@@ -54,6 +54,9 @@ Opening Datasets from another workspace does not select an unrelated Chat destin
 Add an objective and
 select a chat scorer if you want automated assessment of responses.
 
+In a narrow chat area, the **Conversations** panel opens over the chat instead of
+beside it.
+
 To score a saved response, open the objective outcome, expand **Automated scorer**,
 and select a scorer. **Apply scorer** evaluates only the latest saved assistant
 response in the open conversation. It keeps an existing complete result for the
