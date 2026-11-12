@@ -62,6 +62,7 @@ import { resolveChatScorerReference } from '@/utils/scorerPresentation'
 import { getOperationWarning } from '@/utils/operationWarnings'
 import { useTour } from './hooks/useTour'
 import { ChatDraftProvider, useChatDraftHandoff } from './hooks/useChatDraftHandoff'
+import { AgentPaneProvider } from './hooks/useAgentPane'
 import {
   attackConversationRoutePath,
   attackRoutePath,
@@ -1285,7 +1286,9 @@ function App() {
       <UserPreferencesProvider key={accountKey ?? 'account-loading'} accountKey={accountKey}>
         <ThemeProvider>
           <ChatDraftProvider>
-            <AppContent operatorAlias={operatorAlias} />
+            <AgentPaneProvider>
+              <AppContent operatorAlias={operatorAlias} />
+            </AgentPaneProvider>
           </ChatDraftProvider>
         </ThemeProvider>
       </UserPreferencesProvider>

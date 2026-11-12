@@ -436,6 +436,14 @@ export interface TargetPreferences {
 /** A saved Operation, or a name kept from before Operations were saved records. */
 export type OperationSelection = { readonly id: string } | { readonly name: string }
 
+/** Agent pane settings kept across refreshes. The draft is never saved. */
+export interface AgentPanePreferences {
+  readonly open: boolean
+  /** In pixels, at least 240. */
+  readonly width: number
+  readonly target: TargetReference | null
+}
+
 export interface UserPreferences {
   readonly targets: Pick<TargetPreferences, 'adversarial'>
   readonly lastUsedTargets?: TargetPreferences
@@ -448,6 +456,7 @@ export interface UserPreferences {
   readonly chatMarkdown: boolean
   readonly chatScorer?: RegisteredComponentReference | null | undefined
   readonly sidebarExpanded?: boolean
+  readonly agentPane?: AgentPanePreferences
 }
 
 export interface RegisteredComponentReference {
