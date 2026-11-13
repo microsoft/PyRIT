@@ -7,6 +7,7 @@ import { ThemeProvider, useTheme } from './hooks/useTheme'
 import { UserPreferencesProvider, useUserPreferences } from './hooks/useUserPreferences'
 import { RuntimeBanner, RuntimeProvider, useRuntime } from '@/hooks/useRuntime'
 import MainLayout from './components/Layout/MainLayout'
+import AgentPane from './components/Agent/AgentPane'
 import PageNotFound from './components/Layout/PageNotFound'
 import AttackNotFound from './components/Chat/AttackNotFound'
 import Home from './components/Home/Home'
@@ -1036,6 +1037,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
             onRetryOperation={operation.retry}
             operatorReadOnly={Boolean(operatorAlias)}
             toolbarRef={setChatToolbarContainer}
+            agentPane={<AgentPane />}
             featureNavigation={(currentView === 'chat' || currentView === 'scenarios') && (
               <FeatureNavigation
                 feature={currentView === 'chat' ? 'attacks' : 'scanner'}

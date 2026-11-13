@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Button,
   DrawerBody,
@@ -7,11 +7,14 @@ import {
   Tooltip,
   mergeClasses,
 } from '@fluentui/react-components'
-import { QuestionCircleRegular } from '@fluentui/react-icons'
+import { QuestionCircleRegular, SparkleRegular } from '@fluentui/react-icons'
 
+import AgentPaneDrawer from '@/components/Agent/AgentPaneDrawer'
+import { AGENT_PANE_ID } from '@/components/Agent/agentPaneIds'
 import LabelsBar, { type OperationControlProps } from '@/components/Labels/LabelsBar'
 import Navigation, { type ViewName } from '@/components/Sidebar/Navigation'
 import { UserAccountButton } from '@/components/UserAccountButton'
+import { useAgentPane } from '@/hooks/useAgentPane'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useTheme } from '@/hooks/useTheme'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
@@ -21,6 +24,7 @@ import { NARROW_SCREEN_QUERY } from '@/styles/touchTargets'
 import type { UserPreferences } from '@/types'
 
 import { useMainLayoutStyles } from './MainLayout.styles'
+import { fluentRef } from '@/utils/fluentRef'
 
 interface MainLayoutProps extends OperationControlProps {
   children: React.ReactNode
@@ -37,6 +41,8 @@ interface MainLayoutProps extends OperationControlProps {
   featureNavigation?: React.ReactNode
   /** Shown above the top bar, so the content below gets smaller instead of losing its bottom. */
   banner?: React.ReactNode
+  /** Contents of the Agent pane, which the layout docks or overlays beside the page. */
+  agentPane?: React.ReactNode
 }
 
 export default function MainLayout({
@@ -56,11 +62,15 @@ export default function MainLayout({
   labelsBusy = false,
   featureNavigation,
   banner,
+  agentPane,
 }: MainLayoutProps) {
   usePreventFileNavigation()
   const styles = useMainLayoutStyles()
   const { background } = useTheme()
   const { preferences, updatePreferences } = useUserPreferences()
+  const { open: agentPaneOpen, setOpen: setAgentPaneOpen } = useAgentPane()
+  const agentButtonRef = useRef<HTMLButtonElement>(null)
+  const workspaceRef = useRef<HTMLDivElement>(null)
   const [version, setVersion] = useState<string>('Loading...')
   const [commit, setCommit] = useState<string | null>(null)
   const [databaseInfo, setDatabaseInfo] = useState<string | null>(null)
@@ -127,6 +137,19 @@ export default function MainLayout({
             </Button>
           </Tooltip>
         )}
+        {agentPane && (
+          <Button
+            ref={fluentRef(agentButtonRef)}
+            appearance="subtle"
+            icon={<SparkleRegular />}
+            aria-expanded={agentPaneOpen}
+            aria-controls={AGENT_PANE_ID}
+            className={styles.agentButton}
+            onClick={() => { setAgentPaneOpen(!agentPaneOpen) }}
+          >
+            Agent
+          </Button>
+        )}
         <UserAccountButton />
       </div>
       <div className={styles.contentArea}>
@@ -166,38 +189,45 @@ export default function MainLayout({
             </DrawerBody>
           </OverlayDrawer>
         )}
-        <main
-          id="main-content"
-          tabIndex={-1}
-          className={mergeClasses(styles.main, background && styles.decorated)}
-        >
-          {background && (
-            <div
-              aria-hidden="true"
-              data-testid="workspace-background"
-              className={styles.background}
-              style={{
-                backgroundImage: `url("${background.imageUrl}")`,
-                opacity: background.opacity,
-              }}
-            />
-          )}
-          <section
-            className={styles.labelsSection}
-            aria-label="Default Labels"
-            data-tour="labels-card"
+        <div ref={workspaceRef} className={styles.workspace}>
+          <main
+            id="main-content"
+            tabIndex={-1}
+            className={mergeClasses(styles.main, background && styles.decorated)}
           >
-            <div className={styles.labelsRow}>
-              <div className={styles.labelsControls} inert={labelsBusy} aria-busy={labelsBusy}>
-                <LabelsBar labels={labels} onLabelsChange={onLabelsChange} operatorReadOnly={operatorReadOnly}
-              operation={operation} onOperationChange={onOperationChange} onRetryOperation={onRetryOperation} />
+            {background && (
+              <div
+                aria-hidden="true"
+                data-testid="workspace-background"
+                className={styles.background}
+                style={{
+                  backgroundImage: `url("${background.imageUrl}")`,
+                  opacity: background.opacity,
+                }}
+              />
+            )}
+            <section
+              className={styles.labelsSection}
+              aria-label="Default Labels"
+              data-tour="labels-card"
+            >
+              <div className={styles.labelsRow}>
+                <div className={styles.labelsControls} inert={labelsBusy} aria-busy={labelsBusy}>
+                  <LabelsBar labels={labels} onLabelsChange={onLabelsChange} operatorReadOnly={operatorReadOnly}
+                operation={operation} onOperationChange={onOperationChange} onRetryOperation={onRetryOperation} />
+                </div>
               </div>
-            </div>
-          </section>
-          {featureNavigation}
-          <div ref={toolbarRef} className={styles.toolbarSlot} />
-          {children}
-        </main>
+            </section>
+            {featureNavigation}
+            <div ref={toolbarRef} className={styles.toolbarSlot} />
+            {children}
+          </main>
+          {agentPane && (
+            <AgentPaneDrawer workspaceRef={workspaceRef} returnFocusRef={agentButtonRef}>
+              {agentPane}
+            </AgentPaneDrawer>
+          )}
+        </div>
       </div>
     </div>
   )

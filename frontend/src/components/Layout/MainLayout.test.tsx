@@ -5,7 +5,9 @@
 
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { FluentProvider, webLightTheme } from "@fluentui/react-components";
+import { FluentProvider, overlayDrawerClassNames, webLightTheme } from "@fluentui/react-components";
+import AgentPane from "@/components/Agent/AgentPane";
+import { AgentPaneProvider } from "@/hooks/useAgentPane";
 import { ThemeProvider, useTheme } from "@/hooks/useTheme";
 import { UserPreferencesProvider } from "@/hooks/useUserPreferences";
 import { readUserPreferences } from "@/utils/userPreferences";
@@ -24,6 +26,11 @@ jest.mock("../../services/api", () => ({
   },
 }));
 
+// Without sign-in configuration the real account button renders nothing.
+jest.mock("@/components/UserAccountButton", () => ({
+  UserAccountButton: () => <button>Account</button>,
+}));
+
 import { versionApi } from "../../services/api";
 
 const mockedVersionApi = versionApi as jest.Mocked<typeof versionApi>;
@@ -31,10 +38,43 @@ const mockedVersionApi = versionApi as jest.Mocked<typeof versionApi>;
 const renderWithProvider = (ui: React.ReactElement) => {
   return render(
     <UserPreferencesProvider accountKey="local">
-      <FluentProvider theme={webLightTheme}>{ui}</FluentProvider>
+      <AgentPaneProvider>
+        <FluentProvider theme={webLightTheme}>{ui}</FluentProvider>
+      </AgentPaneProvider>
     </UserPreferencesProvider>,
   );
 };
+
+const defaultMatchMedia = jest.mocked(window.matchMedia).getMockImplementation();
+
+function mockAppWidth(width: number): void {
+  jest.mocked(window.matchMedia).mockImplementation((query: string) => ({
+    matches: (query === "(max-width: 750px)" && width <= 750) || (query === "(max-width: 600px)" && width <= 600),
+    media: query,
+    onchange: null,
+    addListener: jest.fn(),
+    removeListener: jest.fn(),
+    addEventListener: jest.fn(),
+    removeEventListener: jest.fn(),
+    dispatchEvent: jest.fn(),
+  }));
+}
+
+/** Report a fixed width for every observed element, such as the workspace beside the pane. */
+function mockWorkspaceWidth(width: number): void {
+  jest.spyOn(globalThis, "ResizeObserver").mockImplementation((
+    callback: (entries: ResizeObserverEntry[], observer: ResizeObserver) => void,
+  ) => {
+    const observer: ResizeObserver = {
+      observe: (element: Element) => {
+        callback([{ target: element, contentRect: { width } } as unknown as ResizeObserverEntry], observer);
+      },
+      unobserve: () => {},
+      disconnect: () => {},
+    };
+    return observer;
+  });
+}
 
 describe("MainLayout", () => {
   beforeEach(() => {
@@ -309,7 +349,7 @@ describe("MainLayout", () => {
       );
     }
 
-    render(<UserPreferencesProvider accountKey="local"><ThemeProvider><Workspace /></ThemeProvider></UserPreferencesProvider>);
+    render(<UserPreferencesProvider accountKey="local"><AgentPaneProvider><ThemeProvider><Workspace /></ThemeProvider></AgentPaneProvider></UserPreferencesProvider>);
     await screen.findByText("Co-PyRIT 1.0.0");
     const draft = screen.getByRole("textbox", { name: "Draft" });
     const labels = screen.getByRole("region", { name: "Default Labels" });
@@ -331,5 +371,124 @@ describe("MainLayout", () => {
     expect(draft).toHaveValue("draft");
     expect(screen.getByRole("region", { name: "Default Labels" })).toBe(labels);
     expect(screen.getAllByTestId("labels-bar")).toHaveLength(1);
+  });
+
+  describe("Agent pane", () => {
+    const renderLayout = () => renderWithProvider(
+      <MainLayout {...defaultProps} onStartTour={jest.fn()} agentPane={<AgentPane />}>
+        <div>Page</div>
+      </MainLayout>
+    );
+
+    beforeEach(() => {
+      mockedVersionApi.getVersion.mockResolvedValue({ version: "1.0.0" });
+      mockAppWidth(1280);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+      if (defaultMatchMedia) jest.mocked(window.matchMedia).mockImplementation(defaultMatchMedia);
+    });
+
+    it("should place a collapsed Agent button after the tour and before the account button", async () => {
+      renderLayout();
+
+      const agentButton = screen.getByRole("button", { name: "Agent" });
+      const tourButton = screen.getByRole("button", { name: /take a tour/i });
+      const accountButton = screen.getByRole("button", { name: "Account" });
+      expect(tourButton.compareDocumentPosition(agentButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(agentButton.compareDocumentPosition(accountButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(agentButton).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByRole("complementary", { name: "Agent conversation" })).not.toBeInTheDocument();
+      await screen.findByText("Co-PyRIT 1.0.0");
+    });
+
+    it("should dock at an app width of 751px and focus the message box", async () => {
+      const user = userEvent.setup();
+      mockAppWidth(751);
+      renderLayout();
+
+      await user.click(screen.getByRole("button", { name: "Agent" }));
+
+      expect(screen.getByRole("complementary", { name: "Agent conversation" })).toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: "Agent conversation" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Agent" })).toHaveAttribute("aria-expanded", "true");
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Message the agent" })).toHaveFocus());
+    });
+
+    it("should overlay at an app width of 750px, close on Escape, and return focus to the Agent button", async () => {
+      const user = userEvent.setup();
+      mockAppWidth(750);
+      renderLayout();
+      const agentButton = screen.getByRole("button", { name: "Agent" });
+
+      await user.click(agentButton);
+      expect(await screen.findByRole("dialog", { name: "Agent conversation" })).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Message the agent" })).toHaveFocus());
+
+      await user.keyboard("{Escape}");
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog", { name: "Agent conversation" })).not.toBeInTheDocument();
+      });
+      expect(agentButton).toHaveAttribute("aria-expanded", "false");
+      expect(agentButton).toHaveFocus();
+    });
+
+    it("should close the overlay from its backdrop", async () => {
+      const user = userEvent.setup();
+      mockAppWidth(750);
+      renderLayout();
+
+      await user.click(screen.getByRole("button", { name: "Agent" }));
+      await screen.findByRole("dialog", { name: "Agent conversation" });
+      // The backdrop has no role; Fluent exports its class name.
+      const backdrop = document.querySelector(`.${overlayDrawerClassNames.backdrop}`);
+      if (!backdrop) throw new Error("The overlay has no backdrop");
+      await user.click(backdrop);
+
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog", { name: "Agent conversation" })).not.toBeInTheDocument();
+      });
+    });
+
+    it("should return focus to the Agent button when the pane collapses itself", async () => {
+      const user = userEvent.setup();
+      renderLayout();
+
+      await user.click(screen.getByRole("button", { name: "Agent" }));
+      await user.click(screen.getByRole("button", { name: "Collapse agent pane" }));
+
+      expect(screen.queryByRole("complementary", { name: "Agent conversation" })).not.toBeInTheDocument();
+      await waitFor(() => expect(screen.getByRole("button", { name: "Agent" })).toHaveFocus());
+    });
+
+    it("should keep the draft while collapsed and reopen after a refresh without the draft or a focus jump", async () => {
+      const user = userEvent.setup();
+      const first = renderLayout();
+      await user.click(screen.getByRole("button", { name: "Agent" }));
+      await user.type(screen.getByRole("textbox", { name: "Message the agent" }), "Unsent question");
+      await user.click(screen.getByRole("button", { name: "Collapse agent pane" }));
+      await user.click(screen.getByRole("button", { name: "Agent" }));
+      expect(screen.getByRole("textbox", { name: "Message the agent" })).toHaveValue("Unsent question");
+      first.unmount();
+
+      renderLayout();
+
+      expect(screen.getByRole("complementary", { name: "Agent conversation" })).toBeInTheDocument();
+      expect(screen.getByRole("textbox", { name: "Message the agent" })).toHaveValue("");
+      expect(screen.getByRole("textbox", { name: "Message the agent" })).not.toHaveFocus();
+      await screen.findByText("Co-PyRIT 1.0.0");
+    });
+
+    it("should fit the docked pane to the workspace beside it", async () => {
+      const user = userEvent.setup();
+      mockAppWidth(751);
+      mockWorkspaceWidth(527);
+      renderLayout();
+
+      await user.click(screen.getByRole("button", { name: "Agent" }));
+
+      expect(screen.getByRole("complementary", { name: "Agent conversation" })).toHaveStyle({ width: "240px" });
+    });
   });
 });

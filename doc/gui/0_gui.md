@@ -39,6 +39,13 @@ to new work; changes do not alter saved results.
 
 ![Home page with workflows and recent work](images/home.png)
 
+## Agent pane
+
+Select **Agent** in the header to open the Agent pane from any page. It sits
+beside the page when there's room and opens over it in narrow windows. A message
+you type stays while you move between pages; after a refresh, the pane reopens if
+you left it open, but unsent text is cleared.
+
 ## Chat
 
 Select **Attacks** in the sidebar to open Chat (`/attack/chat`), the manual conversation
