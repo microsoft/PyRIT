@@ -3,15 +3,15 @@ import { useId, type ChangeEvent } from 'react'
 import { mergeClasses } from '@fluentui/react-components'
 import { ChevronDownRegular } from '@fluentui/react-icons'
 
-import ContextualHelpLabel from '@/components/ContextualHelpLabel'
-import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
+import TargetBadge from '@/components/Chat/TargetBadge'
 import type { TargetInstance } from '@/types'
 import { targetModelName } from '@/utils/targetIdentity'
 
-import TargetBadge from './TargetBadge'
-import { useChatTargetPickerStyles } from './ChatTargetPicker.styles'
+import ContextualHelpLabel from './ContextualHelpLabel'
+import { HELP_DEFINITIONS } from './helpDefinitions'
+import { useTargetPickerStyles } from './TargetPicker.styles'
 
-interface ChatTargetPickerProps {
+interface TargetPickerProps {
   target: TargetInstance | null
   targets: TargetInstance[]
   loading: boolean
@@ -32,12 +32,12 @@ interface ChatTargetPickerProps {
   showRegistryName?: boolean
 }
 
-export default function ChatTargetPicker({
+export default function TargetPicker({
   target, targets, loading, error, disabled, onSelect, disabledReason,
   label = 'Objective target', help = HELP_DEFINITIONS.objectiveTarget, emptyLabel = 'No targets registered',
   labelHidden = false, tourAnchor = 'chat-prerequisite', showRegistryName = false,
-}: ChatTargetPickerProps) {
-  const styles = useChatTargetPickerStyles()
+}: TargetPickerProps) {
+  const styles = useTargetPickerStyles()
   const selectId = useId()
   const placeholder = loading ? 'Loading targets...'
     : error ? 'Targets unavailable'

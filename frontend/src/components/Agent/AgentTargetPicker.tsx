@@ -1,5 +1,5 @@
-import ChatTargetPicker from '@/components/Chat/ChatTargetPicker'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
+import TargetPicker from '@/components/TargetPicker'
 import type { TargetInstance } from '@/types'
 
 interface AgentTargetPickerProps {
@@ -20,7 +20,7 @@ export default function AgentTargetPicker({
   targets, target, loading, error, nothingRegistered, onSelect, chip = false,
 }: AgentTargetPickerProps) {
   return (
-    <ChatTargetPicker
+    <TargetPicker
       target={target}
       targets={targets}
       loading={loading}
