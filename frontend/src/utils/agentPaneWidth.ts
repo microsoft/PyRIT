@@ -8,20 +8,34 @@ const AGENT_PANE_MAX_WIDTH_PX = 600
 const AGENT_PANE_ROOMY_MIN_WIDTH_PX = 300
 const DOCKED_WORKSPACE_MIN_WIDTH_PX = 320
 
-interface AgentPaneWidthInput {
-  readonly width: number
-  /** The width the workspace and the pane share. */
+interface AgentPaneSpace {
+  /** The width the workspace and the pane share; Infinity before it's measured. */
   readonly availableWidth: number
   readonly overlay: boolean
 }
 
+interface AgentPaneWidthInput extends AgentPaneSpace {
+  readonly width: number
+}
+
+/** The narrowest and widest the pane can be drawn in the given space. */
+export interface AgentPaneWidthBounds {
+  readonly min: number
+  readonly max: number
+}
+
 /**
- * The width to draw the pane at: the saved width, kept within what the space allows.
- * A docked pane leaves the workspace 320px when it can, and never drops below 240px.
+ * The widths the space allows: at most 600px, and a docked pane leaves the workspace 320px
+ * when it can. The pane is at least 300px when there's room, and never below 240px when docked.
  */
-export function clampAgentPaneWidth({ width, availableWidth, overlay }: AgentPaneWidthInput): number {
+export function agentPaneWidthBounds({ availableWidth, overlay }: AgentPaneSpace): AgentPaneWidthBounds {
   const dockedLimit = Math.max(AGENT_PANE_MIN_WIDTH_PX, availableWidth - DOCKED_WORKSPACE_MIN_WIDTH_PX)
   const max = Math.min(availableWidth, AGENT_PANE_MAX_WIDTH_PX, overlay ? availableWidth : dockedLimit)
-  const min = Math.min(AGENT_PANE_ROOMY_MIN_WIDTH_PX, max)
+  return { min: Math.min(AGENT_PANE_ROOMY_MIN_WIDTH_PX, max), max }
+}
+
+/** The width to draw the pane at: the saved width, kept within what the space allows. */
+export function clampAgentPaneWidth({ width, ...space }: AgentPaneWidthInput): number {
+  const { min, max } = agentPaneWidthBounds(space)
   return Math.min(max, Math.max(min, width))
 }

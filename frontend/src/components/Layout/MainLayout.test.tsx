@@ -497,5 +497,17 @@ describe("MainLayout", () => {
 
       expect(screen.getByRole("complementary", { name: "Agent conversation" })).toHaveStyle({ width: "240px" });
     });
+
+    it("should resize the pane from its edge and save the width", async () => {
+      const user = userEvent.setup();
+      renderLayout();
+      await user.click(screen.getByRole("button", { name: "Agent" }));
+
+      screen.getByRole("separator", { name: "Agent pane width" }).focus();
+      await user.keyboard("{ArrowLeft}");
+
+      expect(screen.getByRole("complementary", { name: "Agent conversation" })).toHaveStyle({ width: "406px" });
+      await waitFor(() => expect(readUserPreferences("local").agentPane?.width).toBe(406));
+    });
   });
 });
