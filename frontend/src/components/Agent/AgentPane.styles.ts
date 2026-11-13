@@ -25,13 +25,34 @@ export const useAgentPaneStyles = makeStyles({
     color: tokens.colorBrandForeground1,
   },
   title: {
-    flex: 1,
+    flexShrink: 0,
     margin: 0,
     fontSize: tokens.fontSizeBase400,
     lineHeight: tokens.lineHeightBase400,
     fontWeight: tokens.fontWeightSemibold,
   },
+  chip: {
+    minWidth: 0,
+  },
   collapse: {
+    marginLeft: 'auto',
+    ...mobileTouchTarget,
+  },
+  targetBlock: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    flexShrink: 0,
+    gap: tokens.spacingVerticalS,
+    padding: `${tokens.spacingVerticalM} ${tokens.spacingHorizontalM} 0`,
+  },
+  excluded: {
+    margin: 0,
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    color: tokens.colorNeutralForeground2,
+  },
+  targetAction: {
     ...mobileTouchTarget,
   },
   conversation: {

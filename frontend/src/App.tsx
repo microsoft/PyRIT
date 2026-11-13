@@ -1037,7 +1037,15 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
             onRetryOperation={operation.retry}
             operatorReadOnly={Boolean(operatorAlias)}
             toolbarRef={setChatToolbarContainer}
-            agentPane={<AgentPane />}
+            agentPane={
+              <AgentPane
+                targets={registry.targets}
+                targetsLoading={registry.loading}
+                targetsError={registry.error}
+                onRetryTargets={registry.refresh}
+                onOpenTargetSetup={() => { handleNavigate('registry') }}
+              />
+            }
             featureNavigation={(currentView === 'chat' || currentView === 'scenarios') && (
               <FeatureNavigation
                 feature={currentView === 'chat' ? 'attacks' : 'scanner'}

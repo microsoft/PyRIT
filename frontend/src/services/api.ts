@@ -6,6 +6,7 @@ import { compatibility, COMPATIBILITY_HEADER } from './compatibility'
 import { getGraphScopes } from '../auth/msalConfig'
 import { MAX_SEED_SEARCH_LENGTH } from './seedSearch'
 import type {
+  AgentStatus,
   ApplyChatScorerRequest,
   ApplyChatScorerResponse,
   AssertPolicyMetrics,
@@ -428,6 +429,12 @@ export const configurationApi = {
 export const runtimeApi = {
   getReadiness: async (): Promise<RuntimeReadiness> => {
     return (await apiClient.get('/runtime')).data
+  },
+}
+
+export const agentApi = {
+  getStatus: async (): Promise<AgentStatus> => {
+    return (await apiClient.get('/agent/status')).data
   },
 }
 

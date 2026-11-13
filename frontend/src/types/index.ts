@@ -444,6 +444,20 @@ export interface AgentPanePreferences {
   readonly target: TargetReference | null
 }
 
+/** A registered target that can't act as the agent, and why. */
+export interface ExcludedAgentTarget {
+  readonly name: string
+  readonly reason: string
+}
+
+/** Whether agent conversations can run, and which registered targets can act as the agent. */
+export interface AgentStatus {
+  readonly available: boolean
+  readonly unavailable_reason: string | null
+  readonly eligible_target_names: string[]
+  readonly excluded_targets: ExcludedAgentTarget[]
+}
+
 export interface UserPreferences {
   readonly targets: Pick<TargetPreferences, 'adversarial'>
   readonly lastUsedTargets?: TargetPreferences

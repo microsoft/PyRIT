@@ -1,6 +1,6 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
-import { mobileTouchTargetHeight } from '@/styles/touchTargets'
+import { mobileTouchTarget, mobileTouchTargetHeight } from '@/styles/touchTargets'
 
 const LINE_HEIGHT = tokens.lineHeightBase300
 const VERTICAL_PADDING = tokens.spacingVerticalS
@@ -33,5 +33,22 @@ export const useAgentComposerStyles = makeStyles({
       color: tokens.colorNeutralForeground4,
     },
     ...mobileTouchTargetHeight,
+  },
+  footer: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalS,
+    marginTop: tokens.spacingVerticalS,
+  },
+  hint: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    color: tokens.colorNeutralForeground3,
+  },
+  send: {
+    flexShrink: 0,
+    ...mobileTouchTarget,
   },
 })
