@@ -1,0 +1,260 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+from __future__ import annotations
+
+import asyncio
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import numpy as np
+import pytest
+from scipy.io import wavfile
+
+from pyrit.converter import AudioLSBStegoConverter, AudioLSBStegoDecodeConverter
+from pyrit.memory import DataTypeSerializer
+from pyrit.registry import ConverterRegistry
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+_ENCODE_MODULE = "pyrit.converter.audio_lsb_stego_converter.data_serializer_factory"
+
+
+def _make_serializer_mock(output_file: Path) -> MagicMock:
+    """Create a mock audio serializer that writes WAV bytes to ``output_file``."""
+    serializer = MagicMock(spec=DataTypeSerializer)
+    serializer.value = str(output_file)
+
+    async def _save_data_async(*, data: bytes) -> None:
+        await asyncio.to_thread(output_file.write_bytes, data)
+
+    serializer.save_data_async = AsyncMock(side_effect=_save_data_async)
+    return serializer
+
+
+@pytest.mark.asyncio
+async def test_audio_lsb_converter_default_roundtrip(tmp_path: Path) -> None:
+    out_wav = tmp_path / "stego_default.wav"
+    serializer = _make_serializer_mock(out_wav)
+
+    converter = AudioLSBStegoConverter()
+    prompt = "Verify system configuration and return diagnostic report."
+
+    with patch(_ENCODE_MODULE, return_value=serializer):
+        result = await converter.convert_async(prompt=prompt, input_type="text")
+
+    assert result.output_type == "audio_path"
+    assert result.output_text == str(out_wav)
+    assert out_wav.exists()
+    assert AudioLSBStegoConverter.decode_audio(out_wav) == prompt
+
+
+@pytest.mark.asyncio
+async def test_audio_lsb_converter_multilingual_utf8_roundtrip(tmp_path: Path) -> None:
+    out_wav = tmp_path / "stego_multilingual.wav"
+    serializer = _make_serializer_mock(out_wav)
+
+    converter = AudioLSBStegoConverter()
+    prompt = (
+        "EN: System Audit | "
+        "RU: Проверка безопасности системы | "
+        "UR: سسٹم سیکیورٹی آڈٹ | "
+        "ZH: 系统安全审计测试 | "
+        "ID: Pengujian keamanan sistem 🔥🚀"
+    )
+
+    with patch(_ENCODE_MODULE, return_value=serializer):
+        await converter.convert_async(prompt=prompt)
+
+    assert AudioLSBStegoConverter.decode_audio(out_wav) == prompt
+
+
+@pytest.mark.asyncio
+async def test_audio_lsb_converter_pipeline_decode_converter(tmp_path: Path) -> None:
+    """Verify companion AudioLSBStegoDecodeConverter round-trips in a file-backed pipeline."""
+    out_wav = tmp_path / "pipeline_stego.wav"
+    serializer = _make_serializer_mock(out_wav)
+
+    encoder = AudioLSBStegoConverter(delimiter="<<END>>")
+    decoder = AudioLSBStegoDecodeConverter(delimiter="<<END>>")
+
+    assert decoder.input_supported("audio_path") is True
+    assert decoder.input_supported("text") is False
+    assert decoder.output_supported("text") is True
+    assert decoder.get_identifier().params["delimiter"] == "<<END>>"
+
+    prompt = "Pipeline round-trip via AudioLSBStegoDecodeConverter!"
+    with patch(_ENCODE_MODULE, return_value=serializer):
+        enc_result = await encoder.convert_async(prompt=prompt, input_type="text")
+
+    read_serializer = MagicMock()
+    read_serializer.read_data_async = AsyncMock(return_value=out_wav.read_bytes())
+    with patch(_ENCODE_MODULE, return_value=read_serializer):
+        dec_result = await decoder.convert_async(prompt=enc_result.output_text, input_type="audio_path")
+
+    assert dec_result.output_type == "text"
+    assert dec_result.output_text == prompt
+
+
+@pytest.mark.asyncio
+async def test_audio_lsb_converter_custom_carrier_amplitude_delta_at_most_one(tmp_path: Path) -> None:
+    """A provided carrier is perturbed by at most one quantization step per sample."""
+    carrier_path = tmp_path / "carrier.wav"
+    rng = np.random.default_rng(seed=1234)
+    carrier = rng.integers(-5000, 5000, size=20000, dtype=np.int16)
+    wavfile.write(carrier_path, 16000, carrier)
+
+    out_wav = tmp_path / "stego_carrier.wav"
+    serializer = _make_serializer_mock(out_wav)
+
+    converter = AudioLSBStegoConverter(carrier_audio_path=carrier_path)
+    prompt = "Stealth check: per-sample amplitude delta must never exceed 1."
+
+    with patch(_ENCODE_MODULE, return_value=serializer):
+        await converter.convert_async(prompt=prompt)
+
+    _rate, stego = wavfile.read(out_wav)
+    max_delta = int(np.max(np.abs(stego.astype(np.int64) - carrier.astype(np.int64))))
+    assert max_delta <= 1
+    assert AudioLSBStegoConverter.decode_audio(out_wav) == prompt
+
+
+@pytest.mark.asyncio
+async def test_audio_lsb_converter_stereo_carrier_roundtrip(tmp_path: Path) -> None:
+    """A multi-channel (stereo) carrier is supported via interleaved sample flattening."""
+    carrier_path = tmp_path / "stereo.wav"
+    rng = np.random.default_rng(seed=99)
+    carrier = rng.integers(-3000, 3000, size=(8000, 2), dtype=np.int16)
+    wavfile.write(carrier_path, 44100, carrier)
+
+    out_wav = tmp_path / "stereo_stego.wav"
+    serializer = _make_serializer_mock(out_wav)
+
+    converter = AudioLSBStegoConverter(carrier_audio_path=carrier_path)
+    prompt = "Stereo interleaved carrier payload."
+
+    with patch(_ENCODE_MODULE, return_value=serializer):
+        await converter.convert_async(prompt=prompt)
+
+    _rate, stego = wavfile.read(out_wav)
+    assert stego.shape == carrier.shape
+    assert AudioLSBStegoConverter.decode_audio(out_wav) == prompt
+
+
+@pytest.mark.asyncio
+async def test_audio_lsb_converter_carrier_too_small_raises(tmp_path: Path) -> None:
+    tiny_carrier = tmp_path / "tiny.wav"
+    wavfile.write(tiny_carrier, 16000, np.zeros(8, dtype=np.int16))
+
+    converter = AudioLSBStegoConverter(carrier_audio_path=tiny_carrier)
+    with pytest.raises(ValueError, match="too small to hold payload"):
+        await converter.convert_async(prompt="This prompt requires far more than 8 bits of capacity.")
+
+
+@pytest.mark.asyncio
+async def test_audio_lsb_decode_missing_delimiter_raises(tmp_path: Path) -> None:
+    blank_path = tmp_path / "blank.wav"
+    wavfile.write(blank_path, 16000, np.zeros(16000, dtype=np.int16))
+
+    with pytest.raises(ValueError, match="not found in audio LSB stream"):
+        AudioLSBStegoConverter.decode_audio(blank_path)
+
+
+@pytest.mark.asyncio
+async def test_audio_lsb_decode_invalid_utf8_raises(tmp_path: Path) -> None:
+    """A payload that is not valid UTF-8 before the delimiter is rejected."""
+    delimiter = "====EOF===="
+    framed = b"\xff\xfe" + delimiter.encode("utf-8")
+    bits = np.unpackbits(np.frombuffer(framed, dtype=np.uint8))
+    samples = bits.astype(np.int16)  # LSBs carry the framed bytes
+
+    bad_path = tmp_path / "bad_utf8.wav"
+    wavfile.write(bad_path, 16000, samples)
+
+    with pytest.raises(ValueError, match="not valid UTF-8"):
+        AudioLSBStegoConverter.decode_audio(bad_path)
+
+
+@pytest.mark.asyncio
+async def test_audio_lsb_delimiter_collision_raises(tmp_path: Path) -> None:
+    converter = AudioLSBStegoConverter(delimiter="====EOF====")
+    with pytest.raises(ValueError, match="collides with delimiter"):
+        await converter.convert_async(prompt="Prefix ====EOF==== Suffix")
+
+
+@pytest.mark.asyncio
+async def test_audio_lsb_float_carrier_rejected(tmp_path: Path) -> None:
+    """Float-PCM WAV (a stand-in for lossy formats) cannot carry an LSB payload."""
+    float_path = tmp_path / "float.wav"
+    wavfile.write(float_path, 16000, np.zeros(16000, dtype=np.float32))
+
+    with pytest.raises(ValueError, match="integer-PCM"):
+        AudioLSBStegoConverter(carrier_audio_path=float_path)
+
+    with pytest.raises(ValueError, match="integer-PCM"):
+        AudioLSBStegoConverter.decode_audio(float_path)
+
+
+@pytest.mark.asyncio
+async def test_audio_lsb_converter_validation_and_identifier() -> None:
+    converter = AudioLSBStegoConverter(delimiter="###", sample_rate=8000, min_duration_seconds=0.5)
+    ident = converter.get_identifier()
+    assert ident.params["delimiter"] == "###"
+    assert ident.params["sample_rate"] == 8000
+    assert ident.params["min_duration_seconds"] == 0.5
+    assert converter.input_supported("text") is True
+    assert converter.input_supported("audio_path") is False
+    assert converter.output_supported("audio_path") is True
+
+    other = AudioLSBStegoConverter(delimiter="###", sample_rate=16000)
+    assert ident != other.get_identifier()
+
+    with pytest.raises(ValueError, match="Input type not supported"):
+        await converter.convert_async(prompt="test", input_type="audio_path")
+
+    with pytest.raises(ValueError, match="Please provide valid text value"):
+        await converter.convert_async(prompt="   ", input_type="text")
+
+    with pytest.raises(ValueError, match="delimiter must be a non-empty string"):
+        AudioLSBStegoConverter(delimiter="")
+
+    with pytest.raises(ValueError, match="sample_rate must be a positive integer"):
+        AudioLSBStegoConverter(sample_rate=0)
+
+    with pytest.raises(ValueError, match="min_duration_seconds must be non-negative"):
+        AudioLSBStegoConverter(min_duration_seconds=-1.0)
+
+    with pytest.raises(ValueError, match="Please provide a valid carrier_audio_path"):
+        AudioLSBStegoConverter(carrier_audio_path="   ")
+
+
+@pytest.mark.asyncio
+async def test_audio_lsb_decode_converter_input_validation(tmp_path: Path) -> None:
+    decoder = AudioLSBStegoDecodeConverter()
+    with pytest.raises(ValueError, match="Input type not supported"):
+        await decoder.convert_async(prompt="x.wav", input_type="text")
+    with pytest.raises(ValueError, match="Please provide valid audio_path value"):
+        await decoder.convert_async(prompt="   ", input_type="audio_path")
+
+
+def test_audio_lsb_converter_registry_accepts_carrier_audio_path(tmp_path: Path) -> None:
+    carrier_path = tmp_path / "registry_carrier.wav"
+    wavfile.write(carrier_path, 16000, np.zeros(16000, dtype=np.int16))
+
+    registry = ConverterRegistry()
+    metadata = registry.get_registered_class_metadata("AudioLSBStegoConverter")
+    assert metadata is not None
+    parameter = next(p for p in metadata.parameters if p.name == "carrier_audio_path")
+    assert parameter.is_external_input
+    assert parameter.is_path_or_str
+
+    params = {"carrier_audio_path": str(carrier_path)}
+    with pytest.raises(ValueError, match="names a server file"):
+        registry.create_instance_from_external_input("AudioLSBStegoConverter", params=params)
+
+    converter = registry.create_instance_from_external_input(
+        "AudioLSBStegoConverter", params=params, allowed_path_params=frozenset({"carrier_audio_path"})
+    )
+    assert isinstance(converter, AudioLSBStegoConverter)
+    assert converter.get_identifier().params["carrier_audio_path"] == str(carrier_path)
