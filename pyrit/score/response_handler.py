@@ -112,14 +112,29 @@ def _callable_replay_identifier(parser: Callable[[str], dict[str, Any]]) -> dict
     }
 
 
-def _callable_component_identifier(parser: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
+def _callable_component_identifier(
+    parser: Callable[[str], dict[str, Any]], *, parser_fingerprint: str | None
+) -> dict[str, Any]:
     """
     Build a JSON-serializable identity description for any parser callable.
 
     Returns:
         dict[str, Any]: Deterministic callable descriptor suitable for ``ComponentIdentifier.params``.
+
+    Raises:
+        ValueError: If opaque parser configuration has no explicit behavioral fingerprint.
     """
     function, parser_args, parser_keywords = _extract_callable_parts(parser)
+    normalized_args = _stable_replay_value(parser_args, fallback_to_type_name=bool(parser_fingerprint))
+    normalized_keywords = _stable_replay_value(parser_keywords, fallback_to_type_name=bool(parser_fingerprint))
+    if not parser_fingerprint and (
+        not inspect.isfunction(function) or _UNSTABLE_REPLAY_VALUE in (normalized_args, normalized_keywords)
+    ):
+        raise ValueError(
+            "parser_fingerprint is required for callable instances, bound methods, or parser "
+            "arguments that cannot be normalized into a stable identity. Use a distinct "
+            "fingerprint for each behaviorally different parser configuration."
+        )
     if hasattr(function, "__module__") and hasattr(function, "__qualname__"):
         function_name = f"{function.__module__}.{function.__qualname__}"
     else:
@@ -127,8 +142,8 @@ def _callable_component_identifier(parser: Callable[[str], dict[str, Any]]) -> d
         function_name = f"{function_type.__module__}.{function_type.__qualname__}"
     return {
         "function": function_name,
-        "args": _stable_replay_value(parser_args, fallback_to_type_name=True),
-        "keywords": _stable_replay_value(parser_keywords, fallback_to_type_name=True),
+        "args": normalized_args,
+        "keywords": normalized_keywords,
     }
 
 
@@ -772,6 +787,9 @@ class CallableResponseHandler(ResponseHandler):
             parser (Callable[[str], dict[str, Any]]): Maps the raw target text to a score
                 dictionary. It may raise ``InvalidJsonException`` to trigger a retry.
             parser_fingerprint (str | None): Explicit versioned identity for parser behavior.
+                Required when building an identifier for callable instances, bound methods, or
+                arguments that cannot be normalized (such as non-string-keyed mappings).
+                Use a distinct fingerprint for each behaviorally different configuration.
                 Replay is disabled when omitted. Defaults to None.
             score_value_output_key (str): Key holding the score value. Defaults to "score_value".
             rationale_output_key (str): Key holding the rationale. Defaults to "rationale".
@@ -793,11 +811,14 @@ class CallableResponseHandler(ResponseHandler):
 
         Returns:
             ComponentIdentifier: The frozen identity snapshot.
+
+        Raises:
+            ValueError: If opaque parser configuration has no explicit behavioral fingerprint.
         """
         return ComponentIdentifier.of(
             self,
             params={
-                "parser": _callable_component_identifier(self._parser),
+                "parser": _callable_component_identifier(self._parser, parser_fingerprint=self._parser_fingerprint),
                 "parser_fingerprint": self._parser_fingerprint,
                 "score_value_output_key": self._score_value_output_key,
                 "rationale_output_key": self._rationale_output_key,

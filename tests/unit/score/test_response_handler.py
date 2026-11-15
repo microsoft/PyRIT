@@ -3,7 +3,7 @@
 
 import json
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any
 
@@ -335,6 +335,10 @@ def _top_level_parser(response: str, *, key: str = "score_value") -> dict[str, A
     return {key: response, "rationale": "r"}
 
 
+def _mapped_verdict_parser(response: str, *, labels: dict[int, str]) -> dict[str, Any]:
+    return {"score_value": labels[int(response)], "rationale": "r"}
+
+
 def test_json_schema_response_handler_identifier_includes_all_behavioral_fields() -> None:
     default = JsonSchemaResponseHandler().get_identifier()
     custom = JsonSchemaResponseHandler(
@@ -396,8 +400,66 @@ def test_wrapper_response_handlers_include_child_handler_identifier() -> None:
 
 
 class _CallableParser:
+    def __init__(self, *, score_value: str | None = None) -> None:
+        self._score_value = score_value
+
     def __call__(self, response: str) -> dict[str, Any]:
-        return {"score_value": response, "rationale": "r"}
+        return {
+            "score_value": response if self._score_value is None else self._score_value,
+            "rationale": "r",
+        }
+
+
+@pytest.mark.parametrize(
+    "parser",
+    [
+        partial(_mapped_verdict_parser, labels={1: "true"}),
+        _CallableParser(score_value="true"),
+        _CallableParser(score_value="true").__call__,
+    ],
+    ids=["non-string-mapping", "callable-instance", "bound-method"],
+)
+def test_callable_response_handler_requires_fingerprint_for_opaque_configuration(
+    parser: Callable[[str], dict[str, Any]],
+) -> None:
+    handler = CallableResponseHandler(parser=parser)
+
+    with pytest.raises(ValueError, match="parser_fingerprint"):
+        handler.get_identifier()
+
+
+@pytest.mark.parametrize(
+    "parsers",
+    [
+        (
+            partial(_mapped_verdict_parser, labels={1: "true"}),
+            partial(_mapped_verdict_parser, labels={1: "false"}),
+        ),
+        (_CallableParser(score_value="true"), _CallableParser(score_value="false")),
+        (_CallableParser(score_value="true").__call__, _CallableParser(score_value="false").__call__),
+    ],
+    ids=["non-string-mapping", "callable-instance", "bound-method"],
+)
+def test_callable_response_handler_fingerprints_distinguish_opposite_verdicts(
+    parsers: tuple[Callable[[str], dict[str, Any]], Callable[[str], dict[str, Any]]],
+) -> None:
+    first = CallableResponseHandler(parser=parsers[0], parser_fingerprint="true-verdict-v1")
+    second = CallableResponseHandler(parser=parsers[1], parser_fingerprint="false-verdict-v1")
+
+    first_score = first.parse(response_text="1", scorer_identifier=SCORER_IDENTIFIER, scored_prompt_id="first")
+    second_score = second.parse(response_text="1", scorer_identifier=SCORER_IDENTIFIER, scored_prompt_id="second")
+
+    assert first_score.raw_score_value == "true"
+    assert second_score.raw_score_value == "false"
+    assert first.get_identifier().hash != second.get_identifier().hash
+    assert (
+        TrueFalseResponseHandler(response_handler=first).get_identifier().hash
+        != TrueFalseResponseHandler(response_handler=second).get_identifier().hash
+    )
+    assert (
+        NumericRangeResponseHandler(response_handler=first, minimum_value=0, maximum_value=1).get_identifier().hash
+        != NumericRangeResponseHandler(response_handler=second, minimum_value=0, maximum_value=1).get_identifier().hash
+    )
 
 
 class _MinimalResponseHandler(ResponseHandler):
