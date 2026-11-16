@@ -10,7 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, parsePath, useLocation, useNavigate } from "react-router";
 import App from "./App";
 
-import { attacksApi, operationsApi, scenariosApi, targetsApi } from "./services/api";
+import { agentApi, attacksApi, operationsApi, scenariosApi, targetsApi } from "./services/api";
 import { deferred } from "./test-utils/deferred";
 import { makeTarget } from "./test-utils/targetFixtures";
 import { LIVE_ATTACK_POLL_INTERVAL_MS } from "./hooks/useLiveAttackMetadata";
@@ -118,6 +118,9 @@ jest.mock("./services/api", () => ({
     getRunProgress: jest.fn(),
     getRunConversation: jest.fn(),
   },
+  agentApi: {
+    getStatus: jest.fn(() => new Promise(() => {})),
+  },
   setMsalInstance: jest.fn(),
 }));
 
@@ -150,6 +153,7 @@ jest.mock("./components/Layout/MainLayout", () => {
     operatorReadOnly,
     featureNavigation,
     banner,
+    agentPane,
   }: {
     children: React.ReactNode;
     currentView: string;
@@ -160,8 +164,11 @@ jest.mock("./components/Layout/MainLayout", () => {
     operatorReadOnly: boolean;
     featureNavigation?: React.ReactNode;
     banner?: React.ReactNode;
+    agentPane?: React.ReactNode;
   }) => {
     const navigate = useNavigate();
+    // The real layout unmounts the pane's contents while it is collapsed.
+    const [agentPaneShown, setAgentPaneShown] = useState(false);
     return (
       <div data-testid="main-layout" data-current-view={currentView}>
         {banner}
@@ -196,6 +203,8 @@ jest.mock("./components/Layout/MainLayout", () => {
           Datasets
         </button>
         <button onClick={onOpenFeedback}>Open feedback</button>
+        <button onClick={() => setAgentPaneShown((shown: boolean) => !shown)}>Toggle agent pane</button>
+        {agentPaneShown && agentPane}
         {featureNavigation}
         {children}
       </div>
@@ -891,6 +900,23 @@ describe("App", () => {
     renderApp();
     expect(screen.getByTestId("main-layout")).toBeInTheDocument();
     expect(screen.getByTestId("home-view")).toBeInTheDocument();
+  });
+
+  it("keeps the agent status while the Agent pane collapses and reopens", async () => {
+    const user = userEvent.setup();
+    jest.mocked(agentApi.getStatus).mockResolvedValueOnce({
+      available: false, unavailable_reason: "The agent isn't ready.", eligible_target_names: [], excluded_targets: [],
+    });
+    renderApp();
+    const toggle = screen.getByRole("button", { name: "Toggle agent pane" });
+
+    await user.click(toggle);
+    expect(await screen.findByText("The agent isn't ready.")).toBeInTheDocument();
+    await user.click(toggle);
+    await user.click(toggle);
+
+    expect(screen.getByText("The agent isn't ready.")).toBeInTheDocument();
+    expect(agentApi.getStatus).toHaveBeenCalledTimes(1);
   });
 
   it("keeps run labels account-scoped and derives the operator without saving it", async () => {

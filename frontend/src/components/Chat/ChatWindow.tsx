@@ -382,6 +382,22 @@ export default function ChatWindow({
   const isNarrowScreen = useMediaQuery(NARROW_SCREEN_QUERY)
   // The window bounds the Attacks area, so it stands in until the area has a measured width.
   const isNarrowArea = attacksArea?.width ? attacksArea.width <= NARROW_ATTACKS_AREA_MAX_WIDTH_PX : isNarrowScreen
+  // Close the drawer when the area narrows: reopening it as an overlay would cover the chat and take focus.
+  // Widening brings it back for the same attack, unless the operator has opened it since.
+  const [wasNarrowArea, setWasNarrowArea] = useState(isNarrowArea)
+  const [closedForRoom, setClosedForRoom] = useState<{ attackResultId: string | null } | null>(null)
+  if (isNarrowArea !== wasNarrowArea) {
+    setWasNarrowArea(isNarrowArea)
+    if (isNarrowArea && isPanelOpen) {
+      setIsPanelOpen(false)
+      setClosedForRoom({ attackResultId })
+    } else if (!isNarrowArea && closedForRoom) {
+      setClosedForRoom(null)
+      if (closedForRoom.attackResultId === attackResultId) setIsPanelOpen(true)
+    }
+  } else if (isPanelOpen && closedForRoom) {
+    setClosedForRoom(null)
+  }
   const [isConverterPanelOpen, setIsConverterPanelOpen] = useState(false)
   const launchStateRef = useRef({ generation: runtime.generation, ready: runtime.ready, defaultsReady, scorerSelectionReady })
   useLayoutEffect(() => {

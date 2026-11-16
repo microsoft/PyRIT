@@ -65,7 +65,8 @@ Add an objective and
 select a chat scorer if you want automated assessment of responses.
 
 In a narrow chat area, the **Conversations** panel opens over the chat instead of
-beside it.
+beside it. If the area narrows while the panel is beside the chat, the panel closes,
+and it returns once there's room again unless you open it in the meantime.
 
 To score a saved response, open the objective outcome, expand **Automated scorer**,
 and select a scorer. **Apply scorer** evaluates only the latest saved assistant

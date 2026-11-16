@@ -144,7 +144,7 @@ export default function MainLayout({
             icon={<SparkleRegular />}
             aria-expanded={agentPaneOpen}
             aria-controls={AGENT_PANE_ID}
-            className={styles.agentButton}
+            className={mergeClasses(styles.agentButton, agentPaneOpen && styles.agentButtonOpen)}
             onClick={() => { setAgentPaneOpen(!agentPaneOpen) }}
           >
             Agent

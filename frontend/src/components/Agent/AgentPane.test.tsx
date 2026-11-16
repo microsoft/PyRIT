@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { render, screen, waitFor, within } from '@testing-library/react'
@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event'
 
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import { AgentPaneProvider } from '@/hooks/useAgentPane'
+import { useAgentStatus } from '@/hooks/useAgentStatus'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { agentApi } from '@/services/api'
 import { makeTarget } from '@/test-utils/targetFixtures'
@@ -48,11 +49,19 @@ interface PaneOptions {
   targetsError?: string | null
 }
 
+type PaneProps = Omit<ComponentProps<typeof AgentPane>, 'agent'>
+
+/** Reads the agent status as App does and passes it to the pane. */
+function PaneWithStatus(props: PaneProps) {
+  const agent = useAgentStatus(props.targets)
+  return <AgentPane {...props} agent={agent} />
+}
+
 function renderPane({ targets = [COPILOT, CHAT, IMAGE], targetsLoading = false, targetsError = null }: PaneOptions = {}) {
   const onRetryTargets = jest.fn()
   const onOpenTargetSetup = jest.fn()
   const view = render(
-    <AgentPane targets={targets} targetsLoading={targetsLoading} targetsError={targetsError}
+    <PaneWithStatus targets={targets} targetsLoading={targetsLoading} targetsError={targetsError}
       onRetryTargets={onRetryTargets} onOpenTargetSetup={onOpenTargetSetup} />,
     { wrapper },
   )
@@ -96,36 +105,37 @@ describe('AgentPane', () => {
       expect(await screen.findByRole('note')).toHaveTextContent(HELP_DEFINITIONS.agentTarget)
     })
 
-    it('should become a header chip that opens the list again, keeping focus on it', async () => {
+    it('should keep the target picker in the header before and after choosing', async () => {
       const user = userEvent.setup()
       renderPane()
-
-      await user.selectOptions(await waitForTargets(), 'chat')
-
-      const chip = within(header()).getByRole('combobox', { name: 'Agent target' })
-      expect(screen.getAllByRole('combobox', { name: 'Agent target' })).toEqual([chip])
-      expect(within(within(header()).getByTestId('target-badge')).getByText('chat')).toBeInTheDocument()
+      const picker = await waitForTargets()
+      expect(within(header()).getByRole('combobox', { name: 'Agent target' })).toBe(picker)
       expect(within(header()).getByRole('button', { name: /Agent target.*information/i })).toBeInTheDocument()
-      await waitFor(() => expect(chip).toHaveFocus())
+
+      await user.selectOptions(picker, 'chat')
+
+      expect(screen.getAllByRole('combobox', { name: 'Agent target' })).toEqual([picker])
+      expect(within(within(header()).getByTestId('target-badge')).getByText('chat')).toBeInTheDocument()
+      expect(picker).toHaveFocus()
       await waitFor(() => {
         expect(readUserPreferences('local').agentPane?.target).toEqual({ registryName: 'chat', identifierHash: 'chat-hash' })
       })
 
-      await user.selectOptions(chip, 'copilot')
+      await user.selectOptions(picker, 'copilot')
       expect(within(within(header()).getByTestId('target-badge')).getByText('copilot')).toBeInTheDocument()
     })
 
-    it('should return to the body when the chosen target can no longer act as the agent', async () => {
+    it('should ask for a target again when the chosen one can no longer act as the agent', async () => {
       const user = userEvent.setup()
       const { rerender } = renderPane()
       await user.selectOptions(await waitForTargets(), 'chat')
       getStatus.mockResolvedValue({ ...STATUS, eligible_target_names: ['copilot'] })
 
-      rerender(<AgentPane targets={[COPILOT, CHAT]} targetsLoading={false} targetsError={null}
+      rerender(<PaneWithStatus targets={[COPILOT, CHAT]} targetsLoading={false} targetsError={null}
         onRetryTargets={jest.fn()} onOpenTargetSetup={jest.fn()} />)
 
-      await waitFor(() => expect(within(header()).queryByRole('combobox')).not.toBeInTheDocument())
-      expect(screen.getByRole('combobox', { name: 'Agent target' })).toHaveValue('')
+      await waitFor(() => expect(within(header()).getByRole('combobox', { name: 'Agent target' })).toHaveValue(''))
+      expect(within(header()).queryByTestId('target-badge')).not.toBeInTheDocument()
     })
 
     it('should show loading targets until both the registry and the status are read', async () => {

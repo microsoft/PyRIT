@@ -104,6 +104,11 @@ export const useMainLayoutStyles = makeStyles({
     whiteSpace: 'nowrap',
     ...mobileTouchTarget,
   },
+  // Fluent's checked look for subtle toggle buttons; the button itself stays a disclosure (aria-expanded).
+  agentButtonOpen: {
+    backgroundColor: tokens.colorSubtleBackgroundSelected,
+    color: tokens.colorNeutralForeground2Selected,
+  },
   contentArea: {
     display: 'flex',
     flex: 1,

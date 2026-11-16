@@ -6,17 +6,19 @@ export const useAgentPaneStyles = makeStyles({
   root: {
     display: 'flex',
     flexDirection: 'column',
+    // Fluent's drawer aligns its children to the start, so fill its width explicitly.
+    alignSelf: 'stretch',
     height: '100%',
     minHeight: 0,
     backgroundColor: tokens.colorNeutralBackground1,
   },
+  // Matches the labels bar beside it: 8px above and below a row of small controls.
   header: {
     display: 'flex',
     alignItems: 'center',
     flexShrink: 0,
     gap: tokens.spacingHorizontalS,
-    minHeight: '48px',
-    padding: `0 ${tokens.spacingHorizontalS} 0 ${tokens.spacingHorizontalM}`,
+    padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalS} ${tokens.spacingVerticalS} ${tokens.spacingHorizontalM}`,
     borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
   },
   mark: {
@@ -35,6 +37,8 @@ export const useAgentPaneStyles = makeStyles({
     minWidth: 0,
   },
   collapse: {
+    // The labels bar's small inputs are 24px; a small button can render a fraction shorter.
+    minHeight: '24px',
     marginLeft: 'auto',
     ...mobileTouchTarget,
   },

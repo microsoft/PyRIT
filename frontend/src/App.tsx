@@ -64,6 +64,7 @@ import { getOperationWarning } from '@/utils/operationWarnings'
 import { useTour } from './hooks/useTour'
 import { ChatDraftProvider, useChatDraftHandoff } from './hooks/useChatDraftHandoff'
 import { AgentPaneProvider } from './hooks/useAgentPane'
+import { useAgentStatus } from './hooks/useAgentStatus'
 import {
   attackConversationRoutePath,
   attackRoutePath,
@@ -288,6 +289,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
   const [isNavigatingToCreatedAttack, startCreatedAttackTransition] = useTransition()
   const location = useLocation()
   const registry = useTargetRegistry()
+  const agentStatus = useAgentStatus(registry.targets)
   const scorerRegistry = useScorerRegistry()
   const { preferences, updatePreferences, error: preferenceError } = useUserPreferences()
   const defaultChatScorer = preferences.chatScorer !== undefined ? preferences.chatScorer
@@ -1044,6 +1046,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                 targetsError={registry.error}
                 onRetryTargets={registry.refresh}
                 onOpenTargetSetup={() => { handleNavigate('registry') }}
+                agent={agentStatus}
               />
             }
             featureNavigation={(currentView === 'chat' || currentView === 'scenarios') && (

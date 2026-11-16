@@ -6,11 +6,18 @@ import type { AgentStatus, TargetInstance } from '@/types'
 
 import { useRuntime } from './useRuntime'
 
+export interface AgentStatusRead {
+  readonly status: AgentStatus | null
+  readonly error: string | null
+  readonly loading: boolean
+  readonly retry: () => void
+}
+
 /**
  * Reads whether the agent can run and which targets can act as it. Reads again on Retry,
  * when the runtime is replaced, and when the registered targets change.
  */
-export function useAgentStatus(targets: TargetInstance[]) {
+export function useAgentStatus(targets: TargetInstance[]): AgentStatusRead {
   const { generation, ready } = useRuntime()
   const [status, setStatus] = useState<AgentStatus | null>(null)
   const [error, setError] = useState<string | null>(null)

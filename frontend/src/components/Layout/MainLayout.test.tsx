@@ -24,9 +24,6 @@ jest.mock("../../services/api", () => ({
   operationsApi: {
     list: jest.fn(() => new Promise(() => {})),
   },
-  agentApi: {
-    getStatus: jest.fn(() => new Promise(() => {})),
-  },
 }));
 
 // Without sign-in configuration the real account button renders nothing.
@@ -379,7 +376,8 @@ describe("MainLayout", () => {
   describe("Agent pane", () => {
     const agentPane = (
       <AgentPane targets={[]} targetsLoading={false} targetsError={null}
-        onRetryTargets={jest.fn()} onOpenTargetSetup={jest.fn()} />
+        onRetryTargets={jest.fn()} onOpenTargetSetup={jest.fn()}
+        agent={{ status: null, error: null, loading: true, retry: jest.fn() }} />
     );
     const renderLayout = () => renderWithProvider(
       <MainLayout {...defaultProps} onStartTour={jest.fn()} agentPane={agentPane}>
