@@ -99,6 +99,8 @@ if TYPE_CHECKING:
     from pyrit.memory.memory_embedding import MemoryEmbedding
 
 from pyrit.memory.memory_models import (
+    AgentConversationEntry,
+    AgentMessageEntry,
     AtomicAttackIdentifierEntry,
     AttackIdentifierEntry,
     AttackResultEntry,
@@ -140,6 +142,7 @@ from pyrit.models import (
     DEFAULT_FINDING_FIELDS,
     MEDIA_PATH_DATA_TYPES,
     AdversarialPrompts,
+    AgentConversation,
     AtomicAttackEvaluationIdentifier,
     AtomicAttackIdentifier,
     AttackIdentifier,
@@ -396,6 +399,29 @@ def _raise_dataset_name_taken(dataset_name: str) -> NoReturn:
     from pyrit.memory.dataset_lifecycle import DatasetNameConflictError
 
     raise DatasetNameConflictError(f"A dataset or generation named '{dataset_name}' already exists.")
+
+
+def _agent_message_entries(
+    *, conversation_id: uuid.UUID, messages: Sequence[Message], first_sequence: int
+) -> list[AgentMessageEntry]:
+    """
+    Build agent message entries, numbering the messages consecutively from ``first_sequence``.
+
+    Returns:
+        list[AgentMessageEntry]: One entry per message piece.
+
+    Raises:
+        ValueError: If a message is invalid or belongs to another conversation.
+    """
+    entries = []
+    for sequence, message in enumerate(messages, start=first_sequence):
+        message.validate()
+        if message.get_piece().conversation_id != str(conversation_id):
+            raise ValueError(f"Agent message belongs to conversation {message.get_piece().conversation_id}.")
+        for piece in message.message_pieces:
+            piece.sequence = sequence
+            entries.append(AgentMessageEntry(piece))
+    return entries
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1907,6 +1933,76 @@ class MemoryInterface(abc.ABC):
     def _sub_finding_order() -> "tuple[ColumnElement[Any], ...]":
         # A decomposition is usually written step by step, so a parent's sub-findings read oldest first.
         return FindingEntry.created_at.asc(), FindingEntry.id.asc()
+
+    async def add_agent_conversation_async(self, *, conversation: AgentConversation, message: Message) -> None:
+        """
+        Save a new agent conversation with its first message in one transaction, so none is saved empty.
+
+        The message's pieces get sequence 0.
+
+        Raises:
+            ValueError: If the message is invalid or belongs to another conversation.
+        """
+        async with await self.get_session_async() as session, session.begin():
+            session.add(AgentConversationEntry(conversation))
+            # SQL Server enforces the messages' foreign key, so the header is inserted first.
+            await session.flush()
+            session.add_all(
+                _agent_message_entries(conversation_id=conversation.id, messages=[message], first_sequence=0)
+            )
+
+    async def add_agent_messages_async(self, *, conversation_id: uuid.UUID, messages: Sequence[Message]) -> None:
+        """
+        Append messages to a saved agent conversation and mark it updated.
+
+        Each message gets the next sequence number. Callers must not add to one conversation concurrently.
+
+        Raises:
+            LookupError: If the conversation does not exist.
+            ValueError: If a message is invalid or belongs to another conversation.
+        """
+        async with await self.get_session_async() as session, session.begin():
+            header = await session.get(AgentConversationEntry, conversation_id)
+            if header is None:
+                raise LookupError(f"Agent conversation {conversation_id} not found")
+            last = await session.scalar(
+                select(func.max(AgentMessageEntry.sequence)).where(AgentMessageEntry.conversation_id == conversation_id)
+            )
+            session.add_all(
+                _agent_message_entries(
+                    conversation_id=conversation_id, messages=messages, first_sequence=0 if last is None else last + 1
+                )
+            )
+            header.updated_at = datetime.now(UTC)
+
+    async def get_agent_conversation_async(self, *, conversation_id: uuid.UUID) -> AgentConversation | None:
+        """
+        Read an agent conversation's header.
+
+        Returns:
+            AgentConversation | None: The header, or None when the conversation does not exist.
+        """
+        async with await self.get_session_async() as session:
+            entry = await session.get(AgentConversationEntry, conversation_id)
+            return None if entry is None else entry.get_agent_conversation()
+
+    async def get_agent_messages_async(
+        self, *, conversation_id: uuid.UUID, after_sequence: int | None = None
+    ) -> list[Message]:
+        """
+        Read an agent conversation's messages in order, optionally only those after a sequence number.
+
+        Returns:
+            list[Message]: The messages, or an empty list for an unknown conversation.
+        """
+        statement = select(AgentMessageEntry).where(AgentMessageEntry.conversation_id == conversation_id)
+        if after_sequence is not None:
+            statement = statement.where(AgentMessageEntry.sequence > after_sequence)
+        async with await self.get_session_async() as session:
+            pieces = [entry.get_message_piece() for entry in (await session.scalars(statement)).all()]
+        # Pieces of one message follow PyRIT's conversation order: timestamp, then ID.
+        pieces.sort(key=lambda piece: (piece.sequence, piece.timestamp, piece.id))
+        return list(group_conversation_message_pieces_by_sequence(message_pieces=pieces))
 
     def _uses_legacy_memory_override(self) -> bool:
         return any(
