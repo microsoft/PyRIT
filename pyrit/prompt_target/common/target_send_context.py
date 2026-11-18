@@ -10,7 +10,15 @@ if TYPE_CHECKING:
 
 
 class TargetSendContext(Protocol):
-    """Internal contract coordinating one target send with caller-owned state."""
+    """
+    Caller-owned history and lifecycle for one ``PromptTarget.send_prompt_async`` call.
+
+    Pass one as ``send_context`` to choose the history a send uses: the target loads the
+    conversation from memory, then sends what ``select_history`` returns, followed by the new
+    message. A caller that keeps its conversation elsewhere can return its own history instead,
+    including a system message. ``send_prompt_async`` itself saves neither the request nor the
+    responses; the prompt normalizer does.
+    """
 
     conversation_id: str
 
@@ -24,7 +32,12 @@ class TargetSendContext(Protocol):
         ...
 
     def select_history(self, *, messages: list[Message]) -> list[Message]:
-        """Select the caller-approved persisted history for this send."""
+        """
+        Return the history this send uses, before the new message.
+
+        Args:
+            messages: The conversation loaded from memory, without failed exchanges.
+        """
         ...
 
     def mark_target_invoked(self) -> None:
