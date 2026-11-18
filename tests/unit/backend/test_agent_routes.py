@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from pyrit.backend.main import app
 from pyrit.backend.services.agent_targets import AgentTargetService
-from pyrit.prompt_target import GitHubCopilotTarget, OpenAIChatTarget, TextTarget
+from pyrit.prompt_target import GitHubCopilotTarget, OpenAIChatTarget, OpenAIResponseTarget, TextTarget
 from pyrit.registry import TargetRegistry
 
 
@@ -43,17 +43,25 @@ class TestAgentStatusRoute:
             OpenAIChatTarget(model_name="gpt-4o", endpoint="https://example.test/v1", api_key="test-only-key"),
             name="chat",
         )
+        registry.instances.register(
+            OpenAIResponseTarget(model_name="gpt-5", endpoint="https://example.test/v1", api_key="test-only-key"),
+            name="responses",
+        )
         registry.instances.register(TextTarget(), name="printer")
 
         with patch("pyrit.backend.routes.agent.find_spec", return_value=ModuleSpec("copilot", None)):
             response = client.get("/api/agent/status")
 
+        no_tool_loop = AgentTargetService.NO_TOOL_LOOP_REASON
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {
             "available": False,
             "unavailable_reason": "This Co-PyRIT server can't run agent conversations yet.",
-            "eligible_target_names": ["chat", "copilot"],
-            "excluded_targets": [{"name": "printer", "reason": AgentTargetService.UNSUPPORTED_TYPE_REASON}],
+            "eligible_target_names": ["chat", "responses"],
+            "excluded_targets": [
+                {"name": "copilot", "reason": no_tool_loop},
+                {"name": "printer", "reason": no_tool_loop},
+            ],
         }
 
     def test_names_the_missing_copilot_sdk(self, client: TestClient) -> None:

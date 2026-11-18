@@ -4,12 +4,12 @@
 """
 Agent target eligibility.
 
-Decides which registered targets can act as the agent. The agent status uses
-this rule, and agent turns use the same rule.
+Decides which registered targets can act as the agent: those whose class runs PyRIT's bounded
+tool loop. The agent status uses this rule, and agent turns use the same rule.
 """
 
 from pyrit.backend.models.agent import ExcludedAgentTarget
-from pyrit.prompt_target import GitHubCopilotTarget, OpenAIChatTarget, OpenAIResponseTarget, PromptTarget
+from pyrit.prompt_target import PromptTarget
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
 from pyrit.registry import TargetRegistry
 
@@ -17,11 +17,9 @@ from pyrit.registry import TargetRegistry
 class AgentTargetService:
     """Decides which registered targets can act as the agent, and explains the others."""
 
-    UNSUPPORTED_TYPE_REASON: str = (
-        "Only GitHub Copilot, OpenAI chat, and OpenAI Responses targets can act as the agent."
-    )
+    NO_TOOL_LOOP_REASON: str = "Its target type can't run tools, so it can't act as the agent."
     MISSING_CAPABILITIES_REASON: str = "Its model isn't known to support {capabilities}. Run Auto-detect capabilities."
-    CREDENTIALS_REASON: str = "Its credentials can't be passed to the agent: {refusal}"
+    COPY_REASON: str = "It can't be copied for the agent: {refusal}"
 
     def __init__(self) -> None:
         """Initialize the service with the target registry."""
@@ -31,9 +29,8 @@ class AgentTargetService:
         """
         Explain why a target can't act as the agent.
 
-        GitHub Copilot targets always can. OpenAI chat and Responses targets can
-        when their capabilities include tool calls, system prompts, and multi-turn
-        conversations, and the registry can pass on their credentials.
+        A target can when its class runs PyRIT's bounded tool loop, its model is known to support
+        tool calls, system prompts, and multi-turn conversations, and the registry can copy it.
 
         Args:
             target: The registered target to check.
@@ -41,17 +38,15 @@ class AgentTargetService:
         Returns:
             str | None: The reason shown to the operator, or None when the target can act as the agent.
         """
-        if isinstance(target, GitHubCopilotTarget):
-            return None
-        if not isinstance(target, (OpenAIChatTarget, OpenAIResponseTarget)):
-            return self.UNSUPPORTED_TYPE_REASON
+        if not self._runs_tool_loop(target=target):
+            return self.NO_TOOL_LOOP_REASON
         missing = self._missing_capabilities(target=target)
         if missing:
             return self.MISSING_CAPABILITIES_REASON.format(capabilities=self._join_with_or(missing))
         try:
             self._registry.get_reconstruction_parameters(target)
         except ValueError as exc:
-            return self.CREDENTIALS_REASON.format(refusal=exc)
+            return self.COPY_REASON.format(refusal=exc)
         return None
 
     def check_registered_targets(self) -> tuple[list[str], list[ExcludedAgentTarget]]:
@@ -71,6 +66,23 @@ class AgentTargetService:
             else:
                 excluded.append(ExcludedAgentTarget(name=entry.name, reason=reason))
         return eligible, excluded
+
+    def _runs_tool_loop(self, *, target: PromptTarget) -> bool:
+        """
+        Tell whether the target's class runs PyRIT's bounded tool loop.
+
+        Targets with the loop take both ``tools`` and ``max_tool_rounds`` when constructed. The
+        registry's constructor metadata is used, as for New Target, so a subclass that passes them
+        on to its base, as ``ClaudeChatTarget`` does, counts too.
+
+        Args:
+            target: The target to check.
+
+        Returns:
+            bool: Whether the target can run the agent's tools.
+        """
+        parameters = {parameter.name for parameter in self._registry.get_class_metadata(type(target)).parameters}
+        return {"tools", "max_tool_rounds"} <= parameters
 
     @staticmethod
     def _missing_capabilities(*, target: PromptTarget) -> list[str]:
