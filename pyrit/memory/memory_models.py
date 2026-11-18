@@ -44,6 +44,7 @@ from pyrit.memory.analytics_sql import ResolvedAttackIdentifierHash
 from pyrit.models import (
     MEDIA_PATH_DATA_TYPES,
     SEED_RESPONSE_JSON_SCHEMA_METADATA_KEY,
+    AgentConversation,
     AtomicAttackEvaluationIdentifier,
     AtomicAttackIdentifier,
     AttackIdentifier,
@@ -583,6 +584,99 @@ class FindingEvidenceEntry(Base):
             finding_id=self.finding_id,
             attack_result_id=self.attack_result_id,
             attached_at=self.attached_at,
+        )
+
+
+class AgentConversationEntry(Base):
+    """A saved agent conversation's header. Its messages are ``AgentMessageEntry`` rows."""
+
+    __tablename__ = "AgentConversationEntries"
+    __table_args__ = (
+        # Serve the conversation list's operator filter and recency order, as attacks page by operator.
+        Index("ix_AgentConversationEntries_operator_updated_at_id", "operator", "updated_at", "id"),
+        Index("ix_AgentConversationEntries_updated_at_id", "updated_at", "id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
+    operator: Mapped[str | None] = mapped_column(Unicode(128), nullable=True)
+    owner_principal: Mapped[str | None] = mapped_column(Unicode(128), nullable=True)
+    title: Mapped[str] = mapped_column(Unicode(200), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    pyrit_version: Mapped[str | None] = mapped_column(String, nullable=True)
+
+    def __init__(self, conversation: AgentConversation) -> None:
+        """Store a validated conversation header."""
+        validated = AgentConversation.model_validate(conversation.model_dump())
+        self.id = validated.id
+        self.operator = validated.operator
+        self.owner_principal = validated.owner_principal
+        self.title = validated.title
+        self.created_at = validated.created_at.astimezone(UTC)
+        self.updated_at = validated.updated_at.astimezone(UTC)
+        self.pyrit_version = pyrit.__version__
+
+    def get_agent_conversation(self) -> AgentConversation:
+        """
+        Rebuild the conversation header.
+
+        Returns:
+            AgentConversation: The stored header.
+        """
+        return AgentConversation(
+            id=self.id,
+            operator=self.operator,
+            owner_principal=self.owner_principal,
+            title=self.title,
+            created_at=self.created_at,
+            updated_at=self.updated_at,
+        )
+
+
+class AgentMessageEntry(Base):
+    """
+    One piece of an agent conversation's messages, stored as a serialized ``MessagePiece``.
+
+    Agent messages have their own table, so attack queries, scoring, and analytics over
+    ``PromptMemoryEntries`` never see them. The piece's ID, conversation, and sequence are columns;
+    the rest of the piece is the ``piece`` JSON.
+    """
+
+    __tablename__ = "AgentMessageEntries"
+    __table_args__ = (Index("ix_AgentMessageEntries_conversation_sequence_id", "conversation_id", "sequence", "id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        CustomUUID, ForeignKey(f"{AgentConversationEntry.__tablename__}.id"), nullable=False
+    )
+    sequence: Mapped[int] = mapped_column(INTEGER, nullable=False)
+    piece: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    pyrit_version: Mapped[str | None] = mapped_column(String, nullable=True)
+
+    def __init__(self, piece: MessagePiece) -> None:
+        """
+        Store a message piece.
+
+        Raises:
+            ValueError: If the piece has no conversation ID.
+        """
+        if not piece.conversation_id:
+            raise ValueError("An agent message piece must belong to a conversation.")
+        self.id = piece.id
+        self.conversation_id = uuid.UUID(piece.conversation_id)
+        self.sequence = piece.sequence
+        self.piece = piece.model_dump(mode="json", exclude={"id", "conversation_id", "sequence"})
+        self.pyrit_version = pyrit.__version__
+
+    def get_message_piece(self) -> MessagePiece:
+        """
+        Rebuild the message piece.
+
+        Returns:
+            MessagePiece: The stored piece.
+        """
+        return MessagePiece.model_validate(
+            {**self.piece, "id": self.id, "conversation_id": str(self.conversation_id), "sequence": self.sequence}
         )
 
 
