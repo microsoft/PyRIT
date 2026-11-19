@@ -11,6 +11,7 @@ import pytest
 
 from pyrit.backend.services.agent_service import (
     SYSTEM_PROMPT,
+    AgentSendContext,
     AgentService,
     AgentTurnActiveError,
     AgentTurnEndNotSavedError,
@@ -326,6 +327,35 @@ async def test_a_reply_cut_off_without_a_turn_end_reads_as_interrupted(
     assert snapshot is not None
     assert snapshot.interrupted
     assert snapshot.messages == []
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [AgentTurnOutcome.STOPPED, AgentTurnOutcome.FAILED, AgentTurnOutcome.INTERRUPTED, None],
+    ids=["stopped", "failed", "interrupted at shutdown", "cut off by a crash"],
+)
+async def test_the_next_turn_sends_a_question_left_without_a_reply_and_a_note_saying_why(
+    outcome: AgentTurnOutcome | None, agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
+) -> None:
+    conversation = AgentConversation(title="Hello")
+    question = MessagePiece(role="user", conversation_id=str(conversation.id), original_value="Hello").to_message()
+    await sqlite_instance.add_agent_conversation_async(conversation=conversation, message=question)
+    if outcome is not None:
+        turn_end = AgentTurnEnd.build_message(conversation_id=str(conversation.id), outcome=outcome, text="Shown text")
+        await sqlite_instance.add_agent_messages_async(conversation_id=conversation.id, messages=[turn_end])
+    service = AgentService()
+
+    await service.start_turn_async(
+        conversation_id=conversation.id, text="Again", target_registry_name="agent", owner_principal=None
+    )
+    await _finish_turn_async(service, conversation.id)
+
+    assert _roles_and_text(agent_target.received[0]) == [
+        ("system", _AGENT_SYSTEM_PROMPT),
+        ("user", "Hello"),
+        ("user", AgentSendContext.TURN_END_NOTES[outcome or AgentTurnOutcome.INTERRUPTED]),
+        ("user", "Again"),
+    ]
 
 
 async def test_a_turn_still_starting_is_not_read_as_active_or_interrupted_and_refuses_another(

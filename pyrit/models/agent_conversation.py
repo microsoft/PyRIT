@@ -76,9 +76,8 @@ class AgentTurnEnd:
     """
     The saved record of an agent turn that ended without a reply.
 
-    It is an assistant ``error`` piece with ``response_error="processing"``, as PyRIT saves a failed send, so
-    ``filter_non_replayable_messages`` drops it together with the operator message it answers. The outcome is
-    stored in ``prompt_metadata``.
+    It is an assistant ``error`` piece with ``response_error="processing"``, as PyRIT saves a failed send. The
+    outcome is stored in ``prompt_metadata``.
     """
 
     METADATA_KEY: ClassVar[str] = "agent_turn_outcome"

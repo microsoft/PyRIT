@@ -14,6 +14,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
+from typing import ClassVar
 
 from pyrit.backend.mappers import agent_conversation_to_response_async
 from pyrit.backend.models.agent import AgentConversationResponse
@@ -87,6 +88,14 @@ class AgentTurnEndNotSavedError(RuntimeError):
 class AgentSendContext:
     """A send context that supplies an agent turn's history from the agent tables."""
 
+    # Sent after an operator message that got no reply, in place of its turn end, so the model knows
+    # the question went unanswered. Marked as Co-PyRIT's, so the model doesn't take it as the operator's words.
+    TURN_END_NOTES: ClassVar[dict[AgentTurnOutcome, str]] = {
+        AgentTurnOutcome.STOPPED: "[Co-PyRIT: the operator stopped the reply to the message above.]",
+        AgentTurnOutcome.FAILED: "[Co-PyRIT: the reply to the message above failed.]",
+        AgentTurnOutcome.INTERRUPTED: "[Co-PyRIT: the reply to the message above stopped when the backend did.]",
+    }
+
     def __init__(self, *, conversation_id: uuid.UUID, history: Sequence[Message], system_prompt: str) -> None:
         """
         Initialize the context with the conversation's saved messages before this turn.
@@ -113,6 +122,8 @@ class AgentSendContext:
         """
         Return the system prompt and the agent tables' history; PyRIT memory holds none of it.
 
+        A question that got no reply is kept, followed by a note saying why, as the operator sees it.
+
         Args:
             messages: The conversation loaded from PyRIT memory, empty for agent conversations.
 
@@ -120,7 +131,7 @@ class AgentSendContext:
             list[Message]: The history this send uses.
         """
         system = MessagePiece(role="system", conversation_id=self.conversation_id, original_value=self._system_prompt)
-        return [system.to_message(), *filter_non_replayable_messages(messages=self._history)]
+        return [system.to_message(), *filter_non_replayable_messages(messages=self._history_with_notes())]
 
     def mark_target_invoked(self) -> None:
         """Count a send that reached the target."""
@@ -133,6 +144,26 @@ class AgentSendContext:
         Args:
             succeeded (bool): Whether the send succeeded.
         """
+
+    def _history_with_notes(self) -> list[Message]:
+        history: list[Message] = []
+        for index, message in enumerate(self._history):
+            outcome = AgentTurnEnd.get_outcome(message)
+            if outcome is not None:
+                history.append(self._note(outcome))
+                continue
+            history.append(message)
+            following = self._history[index + 1] if index + 1 < len(self._history) else None
+            # After a crash, nothing was saved after the question, not even a turn end.
+            if message.api_role == "user" and (following is None or following.api_role == "user"):
+                history.append(self._note(AgentTurnOutcome.INTERRUPTED))
+        return history
+
+    def _note(self, outcome: AgentTurnOutcome) -> Message:
+        piece = MessagePiece(
+            role="user", conversation_id=self.conversation_id, original_value=self.TURN_END_NOTES[outcome]
+        )
+        return piece.to_message()
 
 
 @dataclass
