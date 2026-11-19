@@ -1,7 +1,16 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
+import { mobileTouchTarget } from '@/styles/touchTargets'
+
 export const useAgentConversationStyles = makeStyles({
   root: {
+    position: 'relative',
+    flex: 1,
+    minHeight: 0,
+    display: 'flex',
+    flexDirection: 'column',
+  },
+  log: {
     flex: 1,
     minHeight: 0,
     overflowY: 'auto',
@@ -9,6 +18,15 @@ export const useAgentConversationStyles = makeStyles({
     flexDirection: 'column',
     gap: tokens.spacingVerticalM,
     padding: `${tokens.spacingVerticalM} ${tokens.spacingHorizontalM}`,
+  },
+  // Floats over the conversation's bottom edge, just above the message box.
+  jump: {
+    position: 'absolute',
+    bottom: tokens.spacingVerticalS,
+    left: '50%',
+    transform: 'translateX(-50%)',
+    boxShadow: tokens.shadow8,
+    ...mobileTouchTarget,
   },
   operatorMessage: {
     alignSelf: 'flex-end',
@@ -31,6 +49,13 @@ export const useAgentConversationStyles = makeStyles({
     lineHeight: tokens.lineHeightBase200,
     color: tokens.colorNeutralForeground3,
     overflowWrap: 'anywhere',
+  },
+  // Where the operator switched agent targets.
+  targetSwitch: {
+    flexGrow: 0,
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    color: tokens.colorNeutralForeground3,
   },
   responding: {
     fontSize: tokens.fontSizeBase200,

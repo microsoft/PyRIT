@@ -1,0 +1,122 @@
+import type { ReactNode } from 'react'
+
+import { FluentProvider, webLightTheme } from '@fluentui/react-components'
+import { fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+
+import { useFollowLatest } from '@/hooks/useFollowLatest'
+import type { AgentMessage, Message, TargetInstance } from '@/types'
+
+import AgentConversation from './AgentConversation'
+import { AGENT_MESSAGE_BOX_ID } from './agentPaneIds'
+
+const TIMESTAMP = '2026-11-19T00:00:00Z'
+
+const message = (sequence: number, role: Message['role'], content: string): Message => ({
+  sequence, role, content, timestamp: TIMESTAMP,
+})
+
+const sentWith = (item: Message, agentTargetName: string): AgentMessage => ({ ...item, agentTargetName })
+
+const QUESTION = message(0, 'user', 'Hello')
+const REPLY = message(1, 'assistant', 'Hi there')
+const FOLLOW_UP = message(2, 'user', 'More')
+
+const TARGETS: TargetInstance[] = [
+  { target_registry_name: 'grok', identifier: { class_name: 'OpenAIChatTarget', hash: 'h1', model_name: 'grok-4.3' } },
+  {
+    target_registry_name: 'claude',
+    identifier: {
+      class_name: 'ClaudeChatTarget', hash: 'h2', model_name: 'anthropic/claude-sonnet-4-6',
+      underlying_model_name: 'claude-sonnet-4-6',
+    },
+  },
+]
+
+interface ConversationProps {
+  readonly messages: AgentMessage[]
+  readonly responding: boolean
+  readonly interrupted: boolean
+  readonly targets?: TargetInstance[]
+}
+
+/** The conversation with its own follow state, as the pane gives it. */
+function Conversation({ messages, responding, interrupted, targets = [] }: ConversationProps) {
+  const follow = useFollowLatest<HTMLDivElement>({ content: `${messages.length}:${responding}:${interrupted}` })
+  return (
+    <AgentConversation messages={messages} responding={responding} interrupted={interrupted} follow={follow}
+      targets={targets} />
+  )
+}
+
+function TestWrapper({ children }: { children: ReactNode }) {
+  return (
+    <FluentProvider theme={webLightTheme}>
+      {children}
+      <textarea id={AGENT_MESSAGE_BOX_ID} aria-label="Message the agent" />
+    </FluentProvider>
+  )
+}
+
+function setHeights(log: HTMLElement, scrollHeight: number): void {
+  Object.defineProperties(log, {
+    scrollHeight: { configurable: true, value: scrollHeight },
+    clientHeight: { configurable: true, value: 200 },
+  })
+}
+
+describe('AgentConversation', () => {
+  it('should follow new content until scrolled up, then offer Jump to latest to return and follow again', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<Conversation messages={[QUESTION]} responding interrupted={false} />, { wrapper: TestWrapper })
+    const log = screen.getByRole('log', { name: 'Agent conversation' })
+    setHeights(log, 1000)
+
+    rerender(<Conversation messages={[QUESTION, REPLY]} responding={false} interrupted={false} />)
+    expect(log.scrollTop).toBe(1000)
+    expect(screen.queryByRole('button', { name: 'Jump to latest' })).not.toBeInTheDocument()
+
+    log.scrollTop = 300
+    fireEvent.scroll(log)
+    setHeights(log, 1200)
+    rerender(<Conversation messages={[QUESTION, REPLY, FOLLOW_UP]} responding interrupted={false} />)
+    expect(log.scrollTop).toBe(300)
+
+    await user.click(screen.getByRole('button', { name: 'Jump to latest' }))
+    expect(log.scrollTop).toBe(1200)
+    expect(screen.queryByRole('button', { name: 'Jump to latest' })).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveFocus()
+
+    setHeights(log, 1400)
+    rerender(<Conversation messages={[QUESTION, REPLY, FOLLOW_UP]} responding={false} interrupted />)
+    expect(log.scrollTop).toBe(1400)
+  })
+
+  it('should mark the first message sent to another agent target with its name and model', () => {
+    render(
+      <Conversation responding={false} interrupted={false} targets={TARGETS} messages={[
+        sentWith(QUESTION, 'grok'), sentWith(REPLY, 'grok'),
+        sentWith(FOLLOW_UP, 'claude'), sentWith(message(3, 'assistant', 'Sure'), 'claude'),
+        sentWith(message(4, 'user', 'Back'), 'retired'),
+      ]} />,
+      { wrapper: TestWrapper },
+    )
+
+    const switches = screen.getAllByRole('separator')
+    expect(switches.map((item: HTMLElement) => item.textContent)).toEqual([
+      'Switched to claude · claude-sonnet-4-6', 'Switched to retired',
+    ])
+    expect(switches[0]!.compareDocumentPosition(screen.getByText('More')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(switches[0]!.compareDocumentPosition(screen.getByText('Hi there')) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
+  })
+
+  it.each([
+    ['stays on one target', [sentWith(QUESTION, 'grok'), sentWith(REPLY, 'grok'), sentWith(FOLLOW_UP, 'grok')]],
+    ['follows messages saved without a target', [QUESTION, REPLY, sentWith(FOLLOW_UP, 'grok')]],
+  ])('should not mark a conversation that %s', (_case: string, messages: AgentMessage[]) => {
+    render(<Conversation responding={false} interrupted={false} targets={TARGETS} messages={messages} />,
+      { wrapper: TestWrapper })
+
+    expect(screen.queryAllByRole('separator')).toHaveLength(0)
+  })
+})

@@ -1,7 +1,7 @@
 import type { ComponentProps, ReactNode } from 'react'
 
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
@@ -27,6 +27,7 @@ jest.mock('@/services/api', () => ({
 
 const getStatus = jest.mocked(agentApi.getStatus)
 const startConversation = jest.mocked(agentApi.startConversation)
+const startTurn = jest.mocked(agentApi.startTurn)
 const getConversation = jest.mocked(agentApi.getConversation)
 const stopTurn = jest.mocked(agentApi.stopTurn)
 const COPILOT = makeTarget({ target_registry_name: 'copilot', target_type: 'GitHubCopilotTarget', model_name: 'gpt-5-mini' })
@@ -344,6 +345,30 @@ describe('AgentPane', () => {
 
       expect(await screen.findByText("Can't reach the backend. Retrying…")).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Stop' })).toHaveAttribute('aria-disabled', 'true')
+    })
+
+    it('should bring the newest message into view when a Send is accepted, even after scrolling up', async () => {
+      const user = userEvent.setup()
+      getConversation.mockResolvedValueOnce(read([message(0, 'user', 'Hello'), message(1, 'assistant', 'Hi there')]))
+      renderPane()
+      await sendHello(user)
+      await screen.findByText('Hi there')
+      const log = screen.getByRole('log', { name: 'Agent conversation' })
+      Object.defineProperties(log, {
+        scrollHeight: { configurable: true, value: 1000 },
+        clientHeight: { configurable: true, value: 200 },
+      })
+      log.scrollTop = 300
+      fireEvent.scroll(log)
+      expect(await screen.findByRole('button', { name: 'Jump to latest' })).toBeInTheDocument()
+
+      startTurn.mockResolvedValue({ conversation_id: 'c1', turn_id: 't2' })
+      getConversation.mockReturnValueOnce(deferred<AgentConversationResponse>().promise)
+      await user.type(screen.getByRole('textbox', { name: 'Message the agent' }), 'More')
+      await user.click(screen.getByRole('button', { name: 'Send to agent' }))
+
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Jump to latest' })).not.toBeInTheDocument())
+      expect(log.scrollTop).toBe(1000)
     })
 
     it('should keep the draft and show why when the turn is refused', async () => {

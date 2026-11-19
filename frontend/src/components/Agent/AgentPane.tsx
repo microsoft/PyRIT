@@ -4,6 +4,7 @@ import { PanelRightContractRegular, SparkleRegular } from '@fluentui/react-icons
 import type { AgentConversationRead } from '@/hooks/useAgentConversation'
 import { useAgentPane } from '@/hooks/useAgentPane'
 import type { AgentStatusRead } from '@/hooks/useAgentStatus'
+import { useFollowLatest } from '@/hooks/useFollowLatest'
 import type { ExcludedAgentTarget, TargetInstance } from '@/types'
 import { resolveTargetReference, targetReference } from '@/utils/targetIdentity'
 
@@ -34,6 +35,9 @@ export default function AgentPane({
   const { setOpen, target, setTarget, draft, setDraft } = useAgentPane()
   const { status } = agent
   const responding = conversation.starting || conversation.activeTurn !== null
+  const follow = useFollowLatest<HTMLDivElement>({
+    content: `${conversation.messages.length}:${responding}:${conversation.interrupted}`,
+  })
 
   const agentTargets = status
     ? targets.filter((item: TargetInstance) => status.eligible_target_names.includes(item.target_registry_name))
@@ -55,8 +59,11 @@ export default function AgentPane({
     if (!chosenTarget) return
     const text = draft
     void conversation.send(text, chosenTarget.target_registry_name).then((accepted: boolean) => {
+      if (!accepted) return
       // Text typed while the turn was being accepted stays.
-      if (accepted) setDraft((current: string) => (current === text ? '' : current))
+      setDraft((current: string) => (current === text ? '' : current))
+      // The operator's own message always comes into view, even after reading earlier ones.
+      follow.jumpToLatest()
     })
   }
 
@@ -100,7 +107,8 @@ export default function AgentPane({
           )}
         </div>
       )}
-      <AgentConversation messages={conversation.messages} responding={responding} interrupted={conversation.interrupted} />
+      <AgentConversation messages={conversation.messages} responding={responding} interrupted={conversation.interrupted}
+        follow={follow} targets={targets} />
       {conversation.error && (
         <MessageBar intent="error" layout="multiline" className={styles.error}>
           <MessageBarBody>{conversation.error}</MessageBarBody>
