@@ -955,6 +955,43 @@ from `frontend`. Set `PYRIT_PYTHON` to this worktree's Python interpreter if Vit
 find `python` (for example, `<worktree>\.venv\Scripts\python.exe` on Windows).
 Stop these test-owned servers after the run.
 
+### Agent conversations
+
+The Agent pane talks to the agent through these endpoints. A registered target can act as
+the agent if its type can run tools, as `OpenAIResponseTarget` can. Its model must also be
+known to support tool calls, system prompts, and multi-turn conversations, and the backend
+must be able to copy it. The status endpoint lists each target that can't, with the reason.
+
+- `GET /api/agent/status` - Whether the agent is available, which targets can act as the
+  agent, and why the others can't.
+- `POST /api/agent/conversations` - Start a conversation with its first message. The body
+  takes `message` (at most 8,000 characters), `agent_target_registry_name`, and `operator`.
+  Returns **202** with `conversation_id` and `turn_id` before the reply arrives, or **400**
+  for a blank message or a target that can't act as the agent.
+- `POST /api/agent/conversations/{id}/turns` - Send the next message, with the same body.
+  Returns **202**, or **409** while a reply is still running.
+- `GET /api/agent/conversations/{id}?after=&wait_ms=` - The messages after sequence `after`,
+  in the same format as attack messages, plus the running turn (`active_turn`) and
+  `interrupted`. `interrupted` is true when the last reply was cut off and nothing was saved,
+  as after a crash. `wait_ms` (0-1000) waits for the reply to finish, without cancelling it.
+  Keep reading until `active_turn` is null.
+- `POST /api/agent/conversations/{id}/turns/{turn_id}/stop` - Stop the reply. Returns
+  **204** once the turn has ended, or **404** if it already ended, for example because the
+  reply just finished. Read the conversation again to see how it ended.
+
+Anyone can read a conversation, but only its owner can send or stop (others get **403**). The
+owner is whoever started it: the signed-in user, or, in local mode, the local user. `operator`
+only labels a new conversation and is ignored with sign-in.
+
+Agent conversations are saved in their own tables, never in attack memory. When a turn ends
+without a reply, because it was stopped, failed, hit the five-minute limit, or was
+interrupted, it is saved as an assistant error message with
+`prompt_metadata.agent_turn_outcome`.
+
+Each conversation runs one turn at a time, inside this backend process. Live runtime
+reinitialization waits for running turns, and shutdown saves them as interrupted. Nothing
+retries a turn.
+
 ### REST tools
 
 MCP tools are generated from this server's OpenAPI document; none are hand-written. To offer
