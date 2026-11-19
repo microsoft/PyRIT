@@ -11,13 +11,15 @@ interface AgentTargetPickerProps {
   /** No targets are registered at all, rather than none that can act as the agent. */
   readonly nothingRegistered: boolean
   readonly onSelect: (target: TargetInstance | null) => void
+  /** Locks the choice, as while the agent replies. */
+  readonly disabled?: boolean
   /** The header chip, which keeps its label for screen readers only. */
   readonly chip?: boolean
 }
 
 /** Co-PyRIT's target dropdown, labeled and explained for the agent target. */
 export default function AgentTargetPicker({
-  targets, target, loading, error, nothingRegistered, onSelect, chip = false,
+  targets, target, loading, error, nothingRegistered, onSelect, disabled = false, chip = false,
 }: AgentTargetPickerProps) {
   return (
     <TargetPicker
@@ -25,7 +27,7 @@ export default function AgentTargetPicker({
       targets={targets}
       loading={loading}
       error={error}
-      disabled={false}
+      disabled={disabled}
       onSelect={onSelect}
       label="Agent target"
       help={HELP_DEFINITIONS.agentTarget}

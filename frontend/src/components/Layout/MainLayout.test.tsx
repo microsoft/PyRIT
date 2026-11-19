@@ -377,7 +377,11 @@ describe("MainLayout", () => {
     const agentPane = (
       <AgentPane targets={[]} targetsLoading={false} targetsError={null}
         onRetryTargets={jest.fn()} onOpenTargetSetup={jest.fn()}
-        agent={{ status: null, error: null, loading: true, retry: jest.fn() }} />
+        agent={{ status: null, error: null, loading: true, retry: jest.fn() }}
+        conversation={{
+          conversation: null, messages: [], activeTurn: null, interrupted: false, starting: false, error: null,
+          send: jest.fn(), stop: jest.fn(),
+        }} />
     );
     const renderLayout = () => renderWithProvider(
       <MainLayout {...defaultProps} onStartTour={jest.fn()} agentPane={agentPane}>

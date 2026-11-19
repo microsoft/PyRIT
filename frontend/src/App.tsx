@@ -64,6 +64,7 @@ import { getOperationWarning } from '@/utils/operationWarnings'
 import { useTour } from './hooks/useTour'
 import { ChatDraftProvider, useChatDraftHandoff } from './hooks/useChatDraftHandoff'
 import { AgentPaneProvider } from './hooks/useAgentPane'
+import { useAgentConversation } from './hooks/useAgentConversation'
 import { useAgentStatus } from './hooks/useAgentStatus'
 import {
   attackConversationRoutePath,
@@ -375,6 +376,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       ...(operatorAlias ? { operator: operatorAlias } : {}),
     }).filter((entry): entry is [string, string] => entry[1] !== null),
   ), [defaultLabels, preferences.labels, operatorAlias])
+  const agentConversation = useAgentConversation(globalLabels.operator ?? null)
 
   const rerunValues = matchPath('/scanner/launch/:scenarioName', location.pathname)
     ? new URLSearchParams(location.search).getAll('rerun') : []
@@ -1047,6 +1049,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                 onRetryTargets={registry.refresh}
                 onOpenTargetSetup={() => { handleNavigate('registry') }}
                 agent={agentStatus}
+                conversation={agentConversation}
               />
             }
             featureNavigation={(currentView === 'chat' || currentView === 'scenarios') && (

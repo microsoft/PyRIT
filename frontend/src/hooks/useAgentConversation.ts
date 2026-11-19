@@ -163,9 +163,10 @@ export function useAgentConversation(operator: string | null): AgentConversation
     }
   }, [view.activeTurn, view.conversationId])
 
+  // An empty partial list makes the mapper keep each message's saved sequence, a stable key.
   const messages = useMemo(() => {
     const targetNames = view.messages.map(agentTargetNameOf)
-    return backendMessagesToFrontend(view.messages).map((message, index: number): AgentMessage => ({
+    return backendMessagesToFrontend(view.messages, []).map((message, index: number): AgentMessage => ({
       ...message, agentTargetName: targetNames[index],
     }))
   }, [view.messages])

@@ -1,25 +1,34 @@
 import type { ComponentProps, ReactNode } from 'react'
 
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
+import { useAgentConversation } from '@/hooks/useAgentConversation'
 import { AgentPaneProvider } from '@/hooks/useAgentPane'
 import { useAgentStatus } from '@/hooks/useAgentStatus'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { agentApi } from '@/services/api'
+import { deferred } from '@/test-utils/deferred'
 import { makeTarget } from '@/test-utils/targetFixtures'
-import type { AgentStatus, TargetInstance } from '@/types'
+import type {
+  ActiveAgentTurn, AgentConversationResponse, AgentStatus, BackendMessage, BackendMessagePiece, TargetInstance,
+} from '@/types'
 import { readUserPreferences } from '@/utils/userPreferences'
 
 import AgentPane from './AgentPane'
 
 jest.mock('@/services/api', () => ({
-  agentApi: { getStatus: jest.fn() },
+  agentApi: {
+    getStatus: jest.fn(), startConversation: jest.fn(), startTurn: jest.fn(), getConversation: jest.fn(), stopTurn: jest.fn(),
+  },
 }))
 
 const getStatus = jest.mocked(agentApi.getStatus)
+const startConversation = jest.mocked(agentApi.startConversation)
+const getConversation = jest.mocked(agentApi.getConversation)
+const stopTurn = jest.mocked(agentApi.stopTurn)
 const COPILOT = makeTarget({ target_registry_name: 'copilot', target_type: 'GitHubCopilotTarget', model_name: 'gpt-5-mini' })
 const CHAT = makeTarget({ target_registry_name: 'chat', model_name: 'gpt-4o' })
 const IMAGE = makeTarget({ target_registry_name: 'image', target_type: 'OpenAIImageTarget' })
@@ -49,12 +58,13 @@ interface PaneOptions {
   targetsError?: string | null
 }
 
-type PaneProps = Omit<ComponentProps<typeof AgentPane>, 'agent'>
+type PaneProps = Omit<ComponentProps<typeof AgentPane>, 'agent' | 'conversation'>
 
-/** Reads the agent status as App does and passes it to the pane. */
+/** Reads the agent status and the open conversation as App does and passes them to the pane. */
 function PaneWithStatus(props: PaneProps) {
   const agent = useAgentStatus(props.targets)
-  return <AgentPane {...props} agent={agent} />
+  const conversation = useAgentConversation('alice')
+  return <AgentPane {...props} agent={agent} conversation={conversation} />
 }
 
 function renderPane({ targets = [COPILOT, CHAT, IMAGE], targetsLoading = false, targetsError = null }: PaneOptions = {}) {
@@ -82,6 +92,37 @@ async function waitForTargets(): Promise<HTMLElement> {
 
 function placeholder(): string | null {
   return within(screen.getByRole('combobox', { name: 'Agent target' })).getAllByRole('option')[0].textContent
+}
+
+const TIMESTAMP = '2026-11-19T00:00:00Z'
+const TURN: ActiveAgentTurn = { id: 't1', target_registry_name: 'chat' }
+const AVAILABLE: AgentStatus = { ...STATUS, available: true, unavailable_reason: null }
+
+function message(sequence: number, role: string, text: string, overrides: Partial<BackendMessagePiece> = {}): BackendMessage {
+  return {
+    turn_number: sequence, role, created_at: TIMESTAMP, message_pieces: [{
+      id: `piece-${sequence}`, sequence, role, timestamp: TIMESTAMP, original_value_data_type: 'text',
+      original_value: text, converted_value_data_type: 'text', converted_value: text, scores: [], response_error: 'none',
+      ...overrides,
+    }],
+  }
+}
+
+function turnEnd(sequence: number, outcome: string, text: string): BackendMessage {
+  return message(sequence, 'assistant', text, { response_error: 'processing', prompt_metadata: { agent_turn_outcome: outcome } })
+}
+
+function read(messages: BackendMessage[], activeTurn: ActiveAgentTurn | null = null, interrupted = false): AgentConversationResponse {
+  return {
+    conversation: { id: 'c1', title: 'Hello', operator: 'alice', created_at: TIMESTAMP, updated_at: TIMESTAMP },
+    messages, active_turn: activeTurn, interrupted,
+  }
+}
+
+async function sendHello(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await user.selectOptions(await waitForTargets(), 'chat')
+  await user.type(screen.getByRole('textbox', { name: 'Message the agent' }), 'Hello')
+  await user.click(screen.getByRole('button', { name: 'Send to agent' }))
 }
 
 describe('AgentPane', () => {
@@ -228,6 +269,95 @@ describe('AgentPane', () => {
       expect(placeholder()).toBe('Targets unavailable')
       expect(screen.queryByRole('button', { name: 'Retry targets' })).not.toBeInTheDocument()
       expect(screen.getByText(UNAVAILABLE_HINT)).toBeInTheDocument()
+    })
+  })
+
+  describe('Conversation', () => {
+    beforeEach(() => {
+      getStatus.mockResolvedValue(AVAILABLE)
+      startConversation.mockResolvedValue({ conversation_id: 'c1', turn_id: 't1' })
+    })
+
+    it('should show Responding… with Stop and a locked target, then the reply as Markdown', async () => {
+      const user = userEvent.setup()
+      const acceptance = deferred<{ conversation_id: string; turn_id: string }>()
+      const reply = deferred<AgentConversationResponse>()
+      startConversation.mockReturnValue(acceptance.promise)
+      getConversation.mockResolvedValueOnce(read([message(0, 'user', 'Hello')], TURN)).mockReturnValueOnce(reply.promise)
+      renderPane()
+
+      await sendHello(user)
+
+      expect(screen.getByRole('status')).toHaveTextContent('Responding…')
+      expect(screen.getByRole('button', { name: 'Stop' })).toHaveAttribute('aria-disabled', 'true')
+      await act(async () => { acceptance.resolve({ conversation_id: 'c1', turn_id: 't1' }) })
+      expect(screen.getByRole('button', { name: 'Stop' })).not.toHaveAttribute('aria-disabled')
+      expect(screen.queryByRole('button', { name: 'Send to agent' })).not.toBeInTheDocument()
+      expect(screen.getByRole('combobox', { name: 'Agent target' })).toBeDisabled()
+      expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('')
+      expect(startConversation).toHaveBeenCalledWith({ message: 'Hello', agent_target_registry_name: 'chat', operator: 'alice' })
+
+      await act(async () => { reply.resolve(read([message(1, 'assistant', '**Hi** there')])) })
+
+      expect(screen.getByText('Hi').tagName).toBe('STRONG')
+      expect(screen.getByText('Hello')).toBeInTheDocument()
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Send to agent' })).toBeInTheDocument()
+      expect(screen.getByRole('combobox', { name: 'Agent target' })).toBeEnabled()
+    })
+
+    it('should end only the reply on Stop and show a line saying so', async () => {
+      const user = userEvent.setup()
+      const ended = deferred<AgentConversationResponse>()
+      getConversation.mockResolvedValueOnce(read([message(0, 'user', 'Hello')], TURN)).mockReturnValueOnce(ended.promise)
+      stopTurn.mockResolvedValue(undefined)
+      renderPane()
+      await sendHello(user)
+
+      await user.click(await screen.findByRole('button', { name: 'Stop' }))
+      await act(async () => { ended.resolve(read([turnEnd(1, 'stopped', 'You stopped the reply.')])) })
+
+      expect(stopTurn).toHaveBeenCalledWith('c1', 't1')
+      expect(screen.getByText('You stopped the reply.')).toBeInTheDocument()
+      expect(screen.getByText('Hello')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Send to agent' })).toBeInTheDocument()
+    })
+
+    it('should show a reply cut off by a crash as interrupted', async () => {
+      const user = userEvent.setup()
+      getConversation.mockResolvedValueOnce(read([message(0, 'user', 'Hello')], null, true))
+      renderPane()
+
+      await sendHello(user)
+
+      expect(await screen.findByText('The backend stopped before the reply finished.')).toBeInTheDocument()
+    })
+
+    it("should turn Stop off while the backend can't be reached", async () => {
+      const user = userEvent.setup()
+      getConversation
+        .mockResolvedValueOnce(read([message(0, 'user', 'Hello')], TURN))
+        .mockRejectedValueOnce({ isAxiosError: true, response: { status: 502, data: '' } })
+      renderPane()
+
+      await sendHello(user)
+
+      expect(await screen.findByText("Can't reach the backend. Retrying…")).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Stop' })).toHaveAttribute('aria-disabled', 'true')
+    })
+
+    it('should keep the draft and show why when the turn is refused', async () => {
+      const user = userEvent.setup()
+      startConversation.mockRejectedValue({
+        isAxiosError: true, response: { status: 400, data: { detail: "Target 'chat' can't act as the agent." } },
+      })
+      renderPane()
+
+      await sendHello(user)
+
+      expect(await screen.findByText("Target 'chat' can't act as the agent.")).toBeInTheDocument()
+      expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('Hello')
+      expect(getConversation).not.toHaveBeenCalled()
     })
   })
 })

@@ -46,7 +46,9 @@ beside the page when there's room and opens over it in narrow windows. A message
 you type stays while you move between pages; after a refresh, the pane reopens if
 you left it open, but unsent text is cleared. The **Agent target** list shows only
 registered targets that can act as the agent, and a banner explains when this
-server can't run agent conversations. Drag the pane's edge to resize it, or click
+server can't run agent conversations. Send a message to get a reply from the agent
+target; while it replies, **Stop** ends only that reply, and the target can't be
+changed until the reply ends. Drag the pane's edge to resize it, or click
 the edge to step through three widths; the pane keeps its width after a refresh.
 
 ## Chat

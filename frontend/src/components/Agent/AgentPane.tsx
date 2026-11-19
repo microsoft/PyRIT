@@ -1,12 +1,14 @@
-import { Button, Tooltip } from '@fluentui/react-components'
+import { Button, MessageBar, MessageBarBody, Tooltip } from '@fluentui/react-components'
 import { PanelRightContractRegular, SparkleRegular } from '@fluentui/react-icons'
 
+import type { AgentConversationRead } from '@/hooks/useAgentConversation'
 import { useAgentPane } from '@/hooks/useAgentPane'
 import type { AgentStatusRead } from '@/hooks/useAgentStatus'
 import type { ExcludedAgentTarget, TargetInstance } from '@/types'
 import { resolveTargetReference, targetReference } from '@/utils/targetIdentity'
 
 import AgentComposer from './AgentComposer'
+import AgentConversation from './AgentConversation'
 import AgentTargetPicker from './AgentTargetPicker'
 import AgentUnavailable from './AgentUnavailable'
 import { useAgentPaneStyles } from './AgentPane.styles'
@@ -20,15 +22,18 @@ interface AgentPaneProps {
   readonly onOpenTargetSetup: () => void
   /** The agent status, read outside the pane so it survives the pane collapsing or switching to an overlay. */
   readonly agent: AgentStatusRead
+  /** The open conversation, read outside the pane for the same reason. */
+  readonly conversation: AgentConversationRead
 }
 
 /** The Agent pane's contents: its header with the agent target, the conversation area, and the message box. */
 export default function AgentPane({
-  targets, targetsLoading, targetsError, onRetryTargets, onOpenTargetSetup, agent,
+  targets, targetsLoading, targetsError, onRetryTargets, onOpenTargetSetup, agent, conversation,
 }: AgentPaneProps) {
   const styles = useAgentPaneStyles()
-  const { setOpen, target, setTarget } = useAgentPane()
+  const { setOpen, target, setTarget, draft, setDraft } = useAgentPane()
   const { status } = agent
+  const responding = conversation.starting || conversation.activeTurn !== null
 
   const agentTargets = status
     ? targets.filter((item: TargetInstance) => status.eligible_target_names.includes(item.target_registry_name))
@@ -46,6 +51,15 @@ export default function AgentPane({
     : !chosenTarget ? 'Choose an agent target to send.'
     : null
 
+  const send = (): void => {
+    if (!chosenTarget) return
+    const text = draft
+    void conversation.send(text, chosenTarget.target_registry_name).then((accepted: boolean) => {
+      // Text typed while the turn was being accepted stays.
+      if (accepted) setDraft((current: string) => (current === text ? '' : current))
+    })
+  }
+
   return (
     <div className={styles.root}>
       <div className={styles.header}>
@@ -53,7 +67,7 @@ export default function AgentPane({
         <h2 className={styles.title}>Agent</h2>
         <div className={styles.chip}>
           <AgentTargetPicker chip targets={agentTargets} target={chosenTarget} loading={pickerLoading}
-            error={pickerError} nothingRegistered={nothingRegistered}
+            error={pickerError} nothingRegistered={nothingRegistered} disabled={responding}
             onSelect={(next: TargetInstance | null) => { setTarget(next ? targetReference(next) : null) }} />
         </div>
         <Tooltip content="Collapse" relationship="description">
@@ -86,8 +100,15 @@ export default function AgentPane({
           )}
         </div>
       )}
-      <div className={styles.conversation} />
-      <AgentComposer sendBlockedReason={sendBlockedReason} />
+      <AgentConversation messages={conversation.messages} responding={responding} interrupted={conversation.interrupted} />
+      {conversation.error && (
+        <MessageBar intent="error" layout="multiline" className={styles.error}>
+          <MessageBarBody>{conversation.error}</MessageBarBody>
+        </MessageBar>
+      )}
+      {/* A backend that can't be reached can't stop anything; Stop returns once a read succeeds. */}
+      <AgentComposer sendBlockedReason={sendBlockedReason} onSend={send} responding={responding}
+        onStop={conversation.activeTurn && !conversation.unreachable ? () => { void conversation.stop() } : undefined} />
     </div>
   )
 }

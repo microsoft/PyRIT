@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useMemo, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { Dispatch, ReactNode, SetStateAction } from 'react'
 
 import type { AgentPanePreferences, TargetReference, UserPreferences } from '@/types'
 import { AGENT_PANE_DEFAULT_WIDTH_PX, AGENT_PANE_MIN_WIDTH_PX } from '@/utils/agentPaneWidth'
@@ -15,7 +15,7 @@ interface AgentPaneContextValue extends AgentPanePreferences {
   setOpen: (open: boolean) => void
   setWidth: (width: number) => void
   setTarget: (target: TargetReference | null) => void
-  setDraft: (draft: string) => void
+  setDraft: Dispatch<SetStateAction<string>>
 }
 
 const DEFAULT_AGENT_PANE: AgentPanePreferences = { open: false, width: AGENT_PANE_DEFAULT_WIDTH_PX, target: null }

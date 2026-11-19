@@ -65,4 +65,21 @@ describe('AgentComposer', () => {
     await user.click(send)
     expect(onSend).toHaveBeenCalledTimes(2)
   })
+
+  it('should replace Send with Stop while the agent replies, and not send on Enter', async () => {
+    const user = userEvent.setup()
+    const onSend = jest.fn()
+    const onStop = jest.fn()
+    render(<AgentComposer sendBlockedReason={null} onSend={onSend} responding onStop={onStop} />, { wrapper })
+    const messageBox = screen.getByRole('textbox', { name: 'Message the agent' })
+
+    await user.type(messageBox, 'Next question{Enter}')
+    await user.click(screen.getByRole('button', { name: 'Stop' }))
+
+    expect(screen.queryByRole('button', { name: 'Send to agent' })).not.toBeInTheDocument()
+    expect(messageBox).toHaveAccessibleDescription('Stop ends only this reply.')
+    expect(messageBox).toHaveValue('Next question')
+    expect(onSend).not.toHaveBeenCalled()
+    expect(onStop).toHaveBeenCalledTimes(1)
+  })
 })

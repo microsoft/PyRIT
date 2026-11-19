@@ -59,9 +59,8 @@ export const useAgentPaneStyles = makeStyles({
   targetAction: {
     ...mobileTouchTarget,
   },
-  conversation: {
-    flex: 1,
-    minHeight: 0,
-    overflowY: 'auto',
+  error: {
+    flexShrink: 0,
+    margin: `0 ${tokens.spacingHorizontalM} ${tokens.spacingVerticalS}`,
   },
 })
