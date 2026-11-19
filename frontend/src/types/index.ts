@@ -458,6 +458,50 @@ export interface AgentStatus {
   readonly excluded_targets: ExcludedAgentTarget[]
 }
 
+/** The operator's message and the agent target for one turn. */
+export interface AgentTurnRequest {
+  readonly message: string
+  readonly agent_target_registry_name: string
+  /** The labels bar's operator label, shown on a new conversation; the backend ignores it with sign-in. */
+  readonly operator: string | null
+}
+
+/** A turn the backend accepted, before its reply arrives. */
+export interface AgentTurnStarted {
+  readonly conversation_id: string
+  readonly turn_id: string
+}
+
+/** An agent conversation's header. */
+export interface AgentConversationSummary {
+  readonly id: string
+  readonly title: string
+  readonly operator: string | null
+  readonly created_at: string
+  readonly updated_at: string
+}
+
+/** A conversation's running turn. */
+export interface ActiveAgentTurn {
+  readonly id: string
+  readonly target_registry_name: string
+}
+
+/** A conversation's messages after a sequence number, and its running turn. */
+export interface AgentConversationResponse {
+  readonly conversation: AgentConversationSummary
+  readonly messages: BackendMessage[]
+  readonly active_turn: ActiveAgentTurn | null
+  /** Whether the last turn ended without a reply or a saved turn end, as after a crash. */
+  readonly interrupted: boolean
+}
+
+/** An agent conversation message, with the agent target it was sent to or answered by. */
+export interface AgentMessage extends Message {
+  /** Registry name of the message's agent target; absent on messages saved without one. */
+  readonly agentTargetName?: string
+}
+
 export interface UserPreferences {
   readonly targets: Pick<TargetPreferences, 'adversarial'>
   readonly lastUsedTargets?: TargetPreferences
