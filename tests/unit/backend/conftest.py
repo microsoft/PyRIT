@@ -17,6 +17,7 @@ from anyio.from_thread import BlockingPortal, start_blocking_portal
 from pyrit.analytics import AttackResultAnalytics
 from pyrit.analytics._execution import AnalyticsExecution
 from pyrit.backend.services import get_attack_service, get_converter_service, get_dataset_service, get_target_service
+from pyrit.backend.services.agent_service import get_agent_service
 from pyrit.backend.services.analytics_service import close_analytics_service_async, get_analytics_service
 from pyrit.backend.services.manual_send_scheduler import get_manual_send_scheduler
 from pyrit.backend.services.message_send_service import get_message_send_service
@@ -24,10 +25,12 @@ from pyrit.backend.services.scorer_service import get_scorer_service
 from pyrit.backend.services.technique_service import get_technique_service
 from pyrit.memory import SQLiteMemory
 from pyrit.models import Finding, FindingField, FindingFields, Operation
+from pyrit.registry import TargetRegistry
 from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
 from pyrit.setup.finding_fields import set_active_finding_fields
 from test_support.fixtures import authentication_policy, compatibility_headers, compatibility_id  # noqa: F401
 from unit.async_utils import TEST_WATCHDOG_SECONDS
+from unit.mocks import MockAgentTarget
 
 
 @pytest.fixture(autouse=True)
@@ -79,7 +82,18 @@ def managed_media_path(*, sqlite_instance: SQLiteMemory, patch_central_database:
     return path.resolve()
 
 
+@pytest.fixture
+def agent_target(*, sqlite_instance: SQLiteMemory, patch_central_database: MagicMock) -> Iterator[MockAgentTarget]:
+    """Register an eligible agent target named ``agent`` over isolated memory."""
+    TargetRegistry.reset_registry_singleton()
+    target = MockAgentTarget()
+    TargetRegistry.get_registry_singleton().instances.register(target, name="agent")
+    yield target
+    TargetRegistry.reset_registry_singleton()
+
+
 _ISOLATED_SERVICE_FACTORIES = (
+    get_agent_service,
     get_attack_service,
     get_message_send_service,
     get_manual_send_scheduler,

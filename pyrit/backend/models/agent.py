@@ -2,15 +2,28 @@
 # Licensed under the MIT license.
 
 """
-REST response types for the agent endpoints.
+REST request and response types for the agent endpoints.
 """
+
+from datetime import datetime
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from pyrit.backend.models.attacks import MessageView
+from pyrit.backend.models.common import IdentifierStr
+
 __all__ = [
+    "ActiveAgentTurnView",
+    "AgentConversationResponse",
+    "AgentConversationSummary",
     "AgentStatusResponse",
+    "AgentTurnRequest",
+    "AgentTurnStarted",
     "ExcludedAgentTarget",
 ]
+
+MAX_AGENT_MESSAGE_LENGTH = 8_000
 
 
 class ExcludedAgentTarget(BaseModel):
@@ -28,4 +41,51 @@ class AgentStatusResponse(BaseModel):
     eligible_target_names: list[str] = Field(..., description="Registry names of targets that can act as the agent")
     excluded_targets: list[ExcludedAgentTarget] = Field(
         ..., description="Registered targets that can't act as the agent"
+    )
+
+
+class AgentTurnRequest(BaseModel):
+    """The operator's message and the agent target for one turn."""
+
+    message: str = Field(..., max_length=MAX_AGENT_MESSAGE_LENGTH, description="The operator's message")
+    agent_target_registry_name: IdentifierStr = Field(..., description="Registry name of this turn's agent target")
+    operator: str | None = Field(
+        None,
+        max_length=128,
+        description="The labels bar's operator label, shown on a new conversation; ignored with sign-in",
+    )
+
+
+class AgentTurnStarted(BaseModel):
+    """A turn that was accepted and is running."""
+
+    conversation_id: UUID = Field(..., description="The agent conversation")
+    turn_id: UUID = Field(..., description="The turn, for Stop")
+
+
+class AgentConversationSummary(BaseModel):
+    """An agent conversation's header."""
+
+    id: UUID = Field(..., description="The agent conversation")
+    title: str = Field(..., description="The first message, shortened")
+    operator: str | None = Field(None, description="The operator who started the conversation")
+    created_at: datetime = Field(..., description="When the conversation started")
+    updated_at: datetime = Field(..., description="When a message was last added")
+
+
+class ActiveAgentTurnView(BaseModel):
+    """The conversation's running turn."""
+
+    id: UUID = Field(..., description="The turn, for Stop")
+    target_registry_name: str = Field(..., description="Registry name of the turn's agent target")
+
+
+class AgentConversationResponse(BaseModel):
+    """A conversation's messages after a sequence number, and its running turn."""
+
+    conversation: AgentConversationSummary = Field(..., description="The conversation's header")
+    messages: list[MessageView] = Field(..., description="Messages after the requested sequence, oldest first")
+    active_turn: ActiveAgentTurnView | None = Field(None, description="The running turn, if any")
+    interrupted: bool = Field(
+        ..., description="Whether the last turn ended without a reply or a saved turn end, as after a crash"
     )

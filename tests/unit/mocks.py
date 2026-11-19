@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import os
 import shutil
 import tempfile
@@ -40,7 +41,14 @@ from pyrit.models import (
 )
 from pyrit.models.catalog import ScenarioRunSummary
 from pyrit.prompt_normalizer import PromptNormalizer
-from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration, limit_requests_per_minute
+from pyrit.prompt_target import (
+    PromptTarget,
+    TargetCapabilities,
+    TargetConfiguration,
+    Tool,
+    limit_requests_per_minute,
+)
+from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
 from pyrit.scenario import ScenarioTechnique, TechniqueRequirements
 
 T = TypeVar("T")
@@ -571,6 +579,50 @@ class MockPromptTarget(PromptTarget):
         """
         Validates the provided message
         """
+
+
+class MockAgentTarget(MockPromptTarget):
+    """An eligible agent target that records each conversation it receives and can hold or fail its reply."""
+
+    def __init__(
+        self,
+        *,
+        tools: Sequence[Tool] | None = None,
+        max_tool_rounds: int = 10,
+        model_name: str = "",
+        underlying_model: str | None = None,
+    ) -> None:
+        super().__init__(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(
+                    supports_multi_turn=True,
+                    supports_system_prompt=True,
+                    input_modalities=frozenset({frozenset({"text"})}) | TOOL_CALL_INPUT_MODALITIES,
+                )
+            )
+        )
+        self._model_name = model_name
+        self._underlying_model = underlying_model
+        self.received: list[list[Message]] = []
+        self.entered = asyncio.Event()
+        self.hold: asyncio.Event | None = None
+        self.error: Exception | None = None
+
+    def get_reconstruction_parameters(self) -> dict[str, object]:
+        return {}
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        self.received.append(normalized_conversation)
+        self.entered.set()
+        if self.hold is not None:
+            await self.hold.wait()
+        if self.error is not None:
+            raise self.error
+        conversation_id = normalized_conversation[-1].get_piece().conversation_id
+        reply = MessagePiece(
+            role="assistant", conversation_id=conversation_id, original_value=f"Reply {len(self.received)}"
+        )
+        return [reply.to_message()]
 
 
 async def get_azure_sql_memory_async() -> AsyncGenerator[AzureSQLMemory, None]:

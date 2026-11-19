@@ -5,19 +5,35 @@
 Tests for the agent API routes.
 """
 
-from collections.abc import Iterator
-from importlib.machinery import ModuleSpec
+import asyncio
+import uuid
+from collections.abc import AsyncGenerator, Iterator
+from contextlib import asynccontextmanager
 from types import ModuleType
+from typing import Any
 from unittest.mock import patch
 
 import pytest
-from fastapi import status
+from fastapi import FastAPI, Request, status
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
+from starlette.middleware.base import RequestResponseEndpoint
+from starlette.responses import Response
 
+from pyrit.backend.authentication_policy import AuthenticationPolicy
 from pyrit.backend.main import app
+from pyrit.backend.middleware import register_error_handlers
+from pyrit.backend.middleware.auth import AuthenticatedUser
+from pyrit.backend.routes import agent
 from pyrit.backend.services.agent_targets import AgentTargetService
+from pyrit.memory import MemoryInterface
 from pyrit.prompt_target import GitHubCopilotTarget, OpenAIChatTarget, OpenAIResponseTarget, TextTarget
 from pyrit.registry import TargetRegistry
+from unit.async_utils import TEST_WATCHDOG_SECONDS
+from unit.mocks import MockAgentTarget
+
+_ALICE = AuthenticatedUser(oid="alice-oid", name="Alice", email="Alice@example.invalid", groups=[])
+_ALICE_ELSEWHERE = AuthenticatedUser(oid="other-oid", name="Alice", email="alice@example.invalid", groups=[])
 
 
 @pytest.fixture(autouse=True)
@@ -32,9 +48,183 @@ def client(compatibility_headers: dict[str, str]) -> TestClient:
     return TestClient(app, headers=compatibility_headers)
 
 
+@asynccontextmanager
+async def _client_async(user: AuthenticatedUser | None = None) -> AsyncGenerator[AsyncClient, None]:
+    """A client signed in as ``user``, or in local mode without one."""
+    application = FastAPI()
+    application.state.authentication_policy = (
+        AuthenticationPolicy(mode="local")
+        if user is None
+        else AuthenticationPolicy(mode="entra", tenant_id="test-tenant", client_id="test-client")
+    )
+    register_error_handlers(application)
+    application.include_router(agent.router, prefix="/api")
+
+    @application.middleware("http")
+    async def sign_in_async(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        if user is not None:
+            request.state.user = user
+        return await call_next(request)
+
+    async with AsyncClient(transport=ASGITransport(app=application), base_url="http://test") as client:
+        yield client
+
+
+def _turn(message: str, *, operator: str | None = "alice", target: str = "agent") -> dict[str, Any]:
+    return {"message": message, "agent_target_registry_name": target, "operator": operator}
+
+
+async def _start_async(client: AsyncClient, message: str, *, operator: str | None = "alice") -> dict[str, Any]:
+    response = await client.post("/api/agent/conversations", json=_turn(message, operator=operator))
+    assert response.status_code == status.HTTP_202_ACCEPTED
+    return response.json()
+
+
+async def _read_when_done_async(client: AsyncClient, conversation_id: str, *, after: int | None = None) -> Any:
+    params: dict[str, int] = {"wait_ms": 1000} if after is None else {"wait_ms": 1000, "after": after}
+    async with asyncio.timeout(TEST_WATCHDOG_SECONDS):
+        while True:
+            response = await client.get(f"/api/agent/conversations/{conversation_id}", params=params)
+            assert response.status_code == status.HTTP_200_OK
+            if response.json()["active_turn"] is None:
+                return response.json()
+
+
+def _roles_and_text(body: Any) -> list[tuple[str, str]]:
+    return [(message["role"], message["message_pieces"][0]["original_value"]) for message in body["messages"]]
+
+
+async def test_a_conversation_starts_continues_and_reads_messages_after_a_sequence(
+    agent_target: MockAgentTarget,
+) -> None:
+    async with _client_async() as client:
+        started = await _start_async(client, "Remember ORCHID.")
+        conversation_id = started["conversation_id"]
+        first = await _read_when_done_async(client, conversation_id)
+        response = await client.post(f"/api/agent/conversations/{conversation_id}/turns", json=_turn("What was it?"))
+        later = await _read_when_done_async(client, conversation_id, after=first["messages"][-1]["turn_number"])
+
+    assert response.status_code == status.HTTP_202_ACCEPTED
+    assert response.json()["conversation_id"] == conversation_id
+    assert response.json()["turn_id"] != started["turn_id"]
+    assert first["conversation"]["title"] == "Remember ORCHID."
+    assert first["conversation"]["operator"] == "alice"
+    assert "owner_principal" not in first["conversation"]
+    assert not first["interrupted"]
+    assert _roles_and_text(first) == [("user", "Remember ORCHID."), ("assistant", "Reply 1")]
+    assert _roles_and_text(later) == [("user", "What was it?"), ("assistant", "Reply 2")]
+
+
+async def test_while_a_reply_runs_a_second_turn_is_refused_and_stop_ends_it(agent_target: MockAgentTarget) -> None:
+    agent_target.hold = asyncio.Event()
+    async with _client_async() as client:
+        started = await _start_async(client, "Write a long story")
+        conversation_id, turn_id = started["conversation_id"], started["turn_id"]
+        await asyncio.wait_for(agent_target.entered.wait(), timeout=TEST_WATCHDOG_SECONDS)
+        running = (await client.get(f"/api/agent/conversations/{conversation_id}")).json()
+        second = await client.post(f"/api/agent/conversations/{conversation_id}/turns", json=_turn("Another"))
+        stop_path = f"/api/agent/conversations/{conversation_id}/turns/{turn_id}/stop"
+        stopped = await client.post(stop_path)
+        ended = await _read_when_done_async(client, conversation_id)
+        stopped_again = await client.post(stop_path)
+
+    assert running["active_turn"] == {"id": turn_id, "target_registry_name": "agent"}
+    assert second.status_code == status.HTTP_409_CONFLICT
+    assert stopped.status_code == status.HTTP_204_NO_CONTENT
+    turn_end = ended["messages"][-1]["message_pieces"][0]
+    assert (turn_end["role"], turn_end["prompt_metadata"]["agent_turn_outcome"]) == ("assistant", "stopped")
+    assert stopped_again.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_only_the_owner_can_continue_or_stop_and_anyone_can_read(agent_target: MockAgentTarget) -> None:
+    agent_target.hold = asyncio.Event()
+    async with _client_async(_ALICE) as owner_client, _client_async(_ALICE_ELSEWHERE) as other_client:
+        started = await _start_async(owner_client, "Hello", operator="mallory")
+        conversation_id, turn_id = started["conversation_id"], started["turn_id"]
+        continued = await other_client.post(f"/api/agent/conversations/{conversation_id}/turns", json=_turn("Mine now"))
+        stop_path = f"/api/agent/conversations/{conversation_id}/turns/{turn_id}/stop"
+        stopped = await other_client.post(stop_path)
+        read = await other_client.get(f"/api/agent/conversations/{conversation_id}")
+        assert (await owner_client.post(stop_path)).status_code == 204
+
+    assert continued.status_code == status.HTTP_403_FORBIDDEN
+    assert stopped.status_code == status.HTTP_403_FORBIDDEN
+    assert read.status_code == status.HTTP_200_OK
+    assert read.json()["conversation"]["operator"] == "alice"
+
+
+async def test_in_local_mode_any_operator_label_can_continue_a_local_conversation(
+    agent_target: MockAgentTarget,
+) -> None:
+    async with _client_async() as client:
+        started = await _start_async(client, "Hello", operator="alice")
+        conversation_id = started["conversation_id"]
+        await _read_when_done_async(client, conversation_id)
+        response = await client.post(
+            f"/api/agent/conversations/{conversation_id}/turns", json=_turn("Me too", operator="bob")
+        )
+        await _read_when_done_async(client, conversation_id)
+
+    assert response.status_code == status.HTTP_202_ACCEPTED
+
+
+@pytest.mark.parametrize(
+    ("starter", "continuer"),
+    [(_ALICE, None), (None, _ALICE)],
+    ids=["signed in, then local", "local, then signed in"],
+)
+async def test_a_conversation_started_in_another_sign_in_mode_cannot_be_continued(
+    starter: AuthenticatedUser | None, continuer: AuthenticatedUser | None, agent_target: MockAgentTarget
+) -> None:
+    async with _client_async(starter) as first, _client_async(continuer) as second:
+        started = await _start_async(first, "Hello")
+        conversation_id = started["conversation_id"]
+        await _read_when_done_async(first, conversation_id)
+        response = await second.post(f"/api/agent/conversations/{conversation_id}/turns", json=_turn("Mine now"))
+
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body", "expected"),
+    [
+        ("post", "/api/agent/conversations", _turn("Hi", target="printer"), status.HTTP_400_BAD_REQUEST),
+        ("post", "/api/agent/conversations", _turn(" "), status.HTTP_400_BAD_REQUEST),
+        ("post", "/api/agent/conversations", _turn("x" * 8001), status.HTTP_422_UNPROCESSABLE_CONTENT),
+        ("post", f"/api/agent/conversations/{uuid.uuid4()}/turns", _turn("Hi"), status.HTTP_404_NOT_FOUND),
+        ("get", f"/api/agent/conversations/{uuid.uuid4()}", None, status.HTTP_404_NOT_FOUND),
+    ],
+    ids=["ineligible target", "blank message", "message too long", "unknown conversation turn", "unknown read"],
+)
+async def test_bad_requests_are_refused_with_their_status(
+    method: str, path: str, body: dict[str, Any] | None, expected: int, agent_target: MockAgentTarget
+) -> None:
+    TargetRegistry.get_registry_singleton().instances.register(TextTarget(), name="printer")
+    async with _client_async() as client:
+        response = await client.request(method, path, json=body)
+
+    assert response.status_code == expected
+
+
+async def test_a_stop_whose_turn_end_cannot_be_saved_reports_a_server_error(
+    agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
+) -> None:
+    agent_target.hold = asyncio.Event()
+    async with _client_async() as client:
+        started = await _start_async(client, "Hello")
+        await asyncio.wait_for(agent_target.entered.wait(), timeout=TEST_WATCHDOG_SECONDS)
+        with patch.object(sqlite_instance, "add_agent_messages_async", side_effect=RuntimeError("database is down")):
+            response = await client.post(
+                f"/api/agent/conversations/{started['conversation_id']}/turns/{started['turn_id']}/stop"
+            )
+
+    assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+    assert "couldn't be saved" in response.json()["detail"]
+
+
 @pytest.mark.usefixtures("patch_central_database")
 class TestAgentStatusRoute:
-    def test_reports_eligible_and_excluded_targets_while_conversations_cannot_run(self, client: TestClient) -> None:
+    def test_reports_eligible_and_excluded_targets(self, client: TestClient) -> None:
         registry = TargetRegistry.get_registry_singleton()
         with patch.dict("sys.modules", {"copilot": ModuleType("copilot")}):
             copilot = GitHubCopilotTarget(model_name="gpt-5-mini", github_token="test-only-token")
@@ -49,30 +239,16 @@ class TestAgentStatusRoute:
         )
         registry.instances.register(TextTarget(), name="printer")
 
-        with patch("pyrit.backend.routes.agent.find_spec", return_value=ModuleSpec("copilot", None)):
-            response = client.get("/api/agent/status")
+        response = client.get("/api/agent/status")
 
         no_tool_loop = AgentTargetService.NO_TOOL_LOOP_REASON
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {
-            "available": False,
-            "unavailable_reason": "This Co-PyRIT server can't run agent conversations yet.",
+            "available": True,
+            "unavailable_reason": None,
             "eligible_target_names": ["chat", "responses"],
             "excluded_targets": [
                 {"name": "copilot", "reason": no_tool_loop},
                 {"name": "printer", "reason": no_tool_loop},
             ],
-        }
-
-    def test_names_the_missing_copilot_sdk(self, client: TestClient) -> None:
-        with patch("pyrit.backend.routes.agent.find_spec", return_value=None) as find_spec:
-            response = client.get("/api/agent/status")
-
-        assert response.status_code == status.HTTP_200_OK
-        assert find_spec.call_args.args == ("copilot",)
-        assert response.json() == {
-            "available": False,
-            "unavailable_reason": "This Co-PyRIT server doesn't have the GitHub Copilot SDK installed.",
-            "eligible_target_names": [],
-            "excluded_targets": [],
         }

@@ -15,9 +15,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 
+from pyrit.backend.mappers import agent_conversation_to_response_async
+from pyrit.backend.models.agent import AgentConversationResponse
 from pyrit.backend.services.agent_targets import AgentTargetService
 from pyrit.memory import CentralMemory
-from pyrit.models import AgentConversation, AgentTurnEnd, AgentTurnOutcome, Message, MessagePiece
+from pyrit.models import AgentConversation, AgentTurnEnd, AgentTurnOutcome, Message, MessagePiece, TargetIdentifier
 from pyrit.prompt_target import PromptTarget
 from pyrit.prompt_target.common.target_history import filter_non_replayable_messages
 from pyrit.registry import TargetRegistry
@@ -34,9 +36,36 @@ SYSTEM_PROMPT = (
 _TITLE_LENGTH = 80
 
 
+def make_agent_system_prompt(*, target_name: str, target: PromptTarget) -> str:
+    """
+    Build the system prompt for a send, naming the model it runs on.
+
+    The prompt is built for every send, so after a switch the model knows its new model.
+
+    Args:
+        target_name (str): Registry name of the agent target.
+        target (PromptTarget): The agent target.
+
+    Returns:
+        str: The system prompt.
+    """
+    identifier = TargetIdentifier.from_component_identifier(target.get_identifier())
+    # A deployment name can be anything, so prefer the underlying model when it's set.
+    model = identifier.underlying_model_name or identifier.model_name
+    runs_on = (
+        f"on the model {model}, through Co-PyRIT's agent target '{target_name}'."
+        if model
+        else f"through Co-PyRIT's agent target '{target_name}'; its model isn't known."
+    )
+    return f"{SYSTEM_PROMPT}\n- You're running {runs_on} If asked which model you are, say that."
+
+
 def make_agent_title(text: str) -> str:
     """
     Title a conversation with its first message, shortened on a word boundary.
+
+    Args:
+        text (str): The conversation's first message.
 
     Returns:
         str: The title.
@@ -51,19 +80,25 @@ class AgentTurnActiveError(RuntimeError):
     """The conversation already has an active turn."""
 
 
+class AgentTurnEndNotSavedError(RuntimeError):
+    """A stopped or interrupted turn ended, but its reply or turn end couldn't be saved."""
+
+
 class AgentSendContext:
     """A send context that supplies an agent turn's history from the agent tables."""
 
-    def __init__(self, *, conversation_id: uuid.UUID, history: Sequence[Message]) -> None:
+    def __init__(self, *, conversation_id: uuid.UUID, history: Sequence[Message], system_prompt: str) -> None:
         """
         Initialize the context with the conversation's saved messages before this turn.
 
         Args:
             conversation_id: The agent conversation.
             history: Its saved messages, oldest first.
+            system_prompt: The system prompt sent before the history.
         """
         self.conversation_id = str(conversation_id)
         self._history = list(history)
+        self._system_prompt = system_prompt
         self._invocations = 0
 
     @property
@@ -84,7 +119,7 @@ class AgentSendContext:
         Returns:
             list[Message]: The history this send uses.
         """
-        system = MessagePiece(role="system", conversation_id=self.conversation_id, original_value=SYSTEM_PROMPT)
+        system = MessagePiece(role="system", conversation_id=self.conversation_id, original_value=self._system_prompt)
         return [system.to_message(), *filter_non_replayable_messages(messages=self._history)]
 
     def mark_target_invoked(self) -> None:
@@ -92,7 +127,12 @@ class AgentSendContext:
         self._invocations += 1
 
     def finish_send(self, *, succeeded: bool) -> None:
-        """Hold no state for the send."""
+        """
+        Hold no state for the send.
+
+        Args:
+            succeeded (bool): Whether the send succeeded.
+        """
 
 
 @dataclass
@@ -106,16 +146,6 @@ class ActiveAgentTurn:
     reply: "asyncio.Task[list[Message]]" = field(init=False)
     task: "asyncio.Task[None]" = field(init=False)
     cancelled_as: AgentTurnOutcome | None = None
-
-
-@dataclass(frozen=True)
-class AgentConversationSnapshot:
-    """A conversation's saved messages and its active turn, as one read saw them."""
-
-    conversation: AgentConversation
-    messages: list[Message]
-    active_turn: ActiveAgentTurn | None
-    interrupted: bool
 
 
 class AgentService:
@@ -148,6 +178,9 @@ class AgentService:
         """
         Return the conversation's active turn.
 
+        Args:
+            conversation_id (uuid.UUID): The agent conversation.
+
         Returns:
             ActiveAgentTurn | None: The turn, or None when no turn is running.
         """
@@ -159,8 +192,17 @@ class AgentService:
         """
         Save a new conversation with the operator's first message and start its first turn.
 
+        Args:
+            text (str): The operator's first message.
+            target_registry_name (str): Registry name of the turn's agent target.
+            operator (str | None): The operator label the conversation shows.
+            owner_principal (str | None): The caller principal that owns the conversation.
+
         Returns:
             tuple[AgentConversation, uuid.UUID]: The conversation and the turn's ID.
+
+        Raises:
+            ValueError: If the message is blank or the target can't act as the agent.
         """
         target = self._get_agent_target(text=text, target_registry_name=target_registry_name)
         conversation = AgentConversation(
@@ -183,20 +225,37 @@ class AgentService:
             self._starting.discard(conversation.id)
         return conversation, turn_id
 
-    async def start_turn_async(self, *, conversation_id: uuid.UUID, text: str, target_registry_name: str) -> uuid.UUID:
+    async def start_turn_async(
+        self,
+        *,
+        conversation_id: uuid.UUID,
+        text: str,
+        target_registry_name: str,
+        owner_principal: str | None,
+    ) -> uuid.UUID:
         """
-        Save the operator's message and start a turn in a saved conversation.
+        Save the operator's message and start a turn in a saved conversation the caller owns.
+
+        Args:
+            conversation_id (uuid.UUID): The agent conversation.
+            text (str): The operator's message.
+            target_registry_name (str): Registry name of the turn's agent target.
+            owner_principal (str | None): The caller principal.
 
         Returns:
             uuid.UUID: The turn's ID.
 
         Raises:
+            LookupError: If the conversation does not exist.
+            PermissionError: If another operator owns the conversation.
+            ValueError: If the message is blank or the target can't act as the agent.
             AgentTurnActiveError: If the conversation already has an active turn.
         """
+        memory = CentralMemory.get_memory_instance()
+        await self._get_owned_conversation_async(conversation_id=conversation_id, owner_principal=owner_principal)
         target = self._get_agent_target(text=text, target_registry_name=target_registry_name)
         question = self._operator_message(conversation_id=conversation_id, text=text, target_name=target_registry_name)
         self._reserve_turn(conversation_id=conversation_id)
-        memory = CentralMemory.get_memory_instance()
         try:
             history = await memory.get_agent_messages_async(conversation_id=conversation_id)
             await memory.add_agent_messages_async(conversation_id=conversation_id, messages=[question])
@@ -210,40 +269,63 @@ class AgentService:
         finally:
             self._starting.discard(conversation_id)
 
-    async def stop_turn_async(self, *, conversation_id: uuid.UUID, turn_id: uuid.UUID) -> None:
+    async def stop_turn_async(
+        self, *, conversation_id: uuid.UUID, turn_id: uuid.UUID, owner_principal: str | None
+    ) -> None:
         """
         Stop an active turn's model call, discarding any partial reply, and wait for the turn to end.
 
         A reply that has already arrived is kept.
 
+        Args:
+            conversation_id (uuid.UUID): The agent conversation.
+            turn_id (uuid.UUID): The turn to stop.
+            owner_principal (str | None): The caller principal.
+
         Raises:
-            LookupError: If the turn is not the conversation's active turn.
+            LookupError: If the conversation does not exist or the turn is not its active turn.
+            PermissionError: If another operator owns the conversation.
+            AgentTurnEndNotSavedError: If the turn ended but its record couldn't be saved.
         """
+        await self._get_owned_conversation_async(conversation_id=conversation_id, owner_principal=owner_principal)
         turn = self._turns.get(conversation_id)
         if turn is None or turn.id != turn_id:
             raise LookupError(f"Turn {turn_id} is not active in agent conversation {conversation_id}")
         await self._cancel_turns_async(turns=[turn], outcome=AgentTurnOutcome.STOPPED)
 
     async def shutdown_async(self) -> None:
-        """Cancel every active turn's model call and wait for each to be saved as interrupted. Nothing retries."""
+        """
+        Cancel every active turn's model call and wait for each to be saved as interrupted. Nothing retries.
+
+        Raises:
+            AgentTurnEndNotSavedError: If a turn ended but its record couldn't be saved.
+        """
         await self._cancel_turns_async(turns=list(self._turns.values()), outcome=AgentTurnOutcome.INTERRUPTED)
 
     async def get_conversation_async(
-        self, *, conversation_id: uuid.UUID, after_sequence: int | None = None
-    ) -> AgentConversationSnapshot | None:
+        self, *, conversation_id: uuid.UUID, after_sequence: int | None = None, wait_ms: int = 0
+    ) -> AgentConversationResponse | None:
         """
         Read a conversation's messages after a sequence number, with its active turn.
 
+        With ``wait_ms``, an active turn is given that long to finish first; waiting never cancels it.
         A conversation whose last message is the operator's and that has no active turn reads as
         interrupted: its reply was cut off without a saved turn end, as after a crash.
 
+        Args:
+            conversation_id (uuid.UUID): The agent conversation.
+            after_sequence (int | None): Return only messages after this sequence, or all when None.
+            wait_ms (int): How long to wait for an active turn to end, in milliseconds. Defaults to 0.
+
         Returns:
-            AgentConversationSnapshot | None: The snapshot, or None when the conversation does not exist.
+            AgentConversationResponse | None: The API view, or None when the conversation does not exist.
         """
         memory = CentralMemory.get_memory_instance()
         conversation = await memory.get_agent_conversation_async(conversation_id=conversation_id)
         if conversation is None:
             return None
+        if wait_ms and (waiting := self._turns.get(conversation_id)) is not None:
+            await asyncio.wait([waiting.task], timeout=wait_ms / 1000)
         # Read before the messages: a turn leaves the active list only after its record is saved.
         turn = self._turns.get(conversation_id)
         # With no active turn, the whole conversation is read to find its last message.
@@ -260,7 +342,7 @@ class AgentService:
         )
         if after_sequence is not None:
             messages = [message for message in messages if message.sequence > after_sequence]
-        return AgentConversationSnapshot(
+        return await agent_conversation_to_response_async(
             conversation=conversation, messages=messages, active_turn=turn, interrupted=interrupted
         )
 
@@ -300,7 +382,11 @@ class AgentService:
         turn = ActiveAgentTurn(
             id=uuid.uuid4(), conversation_id=conversation_id, target_registry_name=target_registry_name
         )
-        context = AgentSendContext(conversation_id=conversation_id, history=history)
+        context = AgentSendContext(
+            conversation_id=conversation_id,
+            history=history,
+            system_prompt=make_agent_system_prompt(target_name=target_registry_name, target=target),
+        )
         # Both tasks exist before the turn is listed, so Stop always has a model call to cancel.
         turn.reply = asyncio.create_task(self._send_async(target=target, question=question, context=context))
         turn.task = asyncio.create_task(self._finish_turn_async(turn=turn))
@@ -318,10 +404,9 @@ class AgentService:
             await asyncio.wait([turn.task for turn in turns])
         results = [turn.task.exception() for turn in owned if not turn.task.cancelled()]
         errors = [error for error in results if isinstance(error, Exception)]
-        if len(errors) == 1:
-            raise errors[0]
         if errors:
-            raise ExceptionGroup("Saving agent turn ends failed.", errors)
+            cause = errors[0] if len(errors) == 1 else ExceptionGroup("Saving agent turn ends failed.", errors)
+            raise AgentTurnEndNotSavedError(f"A turn ended, but its record couldn't be saved: {cause}") from cause
 
     async def _send_async(self, *, target: PromptTarget, question: Message, context: AgentSendContext) -> list[Message]:
         async with asyncio.timeout(self.TURN_TIME_LIMIT_SECONDS):
@@ -359,6 +444,20 @@ class AgentService:
         await CentralMemory.get_memory_instance().add_agent_messages_async(
             conversation_id=conversation_id, messages=[turn_end]
         )
+
+    @staticmethod
+    async def _get_owned_conversation_async(
+        *, conversation_id: uuid.UUID, owner_principal: str | None
+    ) -> AgentConversation:
+        conversation = await CentralMemory.get_memory_instance().get_agent_conversation_async(
+            conversation_id=conversation_id
+        )
+        if conversation is None:
+            raise LookupError(f"Agent conversation {conversation_id} not found")
+        # The registry's rule for private entries: the caller principal must match the owner's.
+        if conversation.owner_principal != owner_principal:
+            raise PermissionError("Only the operator who started this agent conversation can continue or stop it.")
+        return conversation
 
 
 @lru_cache(maxsize=1)
