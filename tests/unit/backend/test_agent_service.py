@@ -13,10 +13,20 @@ from pyrit.backend.services.agent_service import (
     SYSTEM_PROMPT,
     AgentService,
     AgentTurnActiveError,
+    get_agent_service,
     make_agent_title,
 )
+from pyrit.backend.services.service_lifecycle import close_services_async, has_active_agent_turns
 from pyrit.memory import MemoryInterface
-from pyrit.models import AgentTurnEnd, AgentTurnOutcome, Message, MessagePiece, PromptDataType, TargetCapabilities
+from pyrit.models import (
+    AgentConversation,
+    AgentTurnEnd,
+    AgentTurnOutcome,
+    Message,
+    MessagePiece,
+    PromptDataType,
+    TargetCapabilities,
+)
 from pyrit.prompt_target import TargetConfiguration, TextTarget, Tool
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
 from pyrit.registry import TargetRegistry
@@ -133,6 +143,70 @@ async def test_a_second_turn_is_refused_and_stop_saves_a_stopped_turn_end(
     assert target.entered.is_set() == reached_target
 
 
+async def test_a_second_stop_while_the_first_is_saving_adds_no_second_turn_end(
+    target: _RecordingTarget, sqlite_instance: MemoryInterface
+) -> None:
+    save_async = sqlite_instance.add_agent_messages_async
+    saving, release = asyncio.Event(), asyncio.Event()
+
+    async def first_save_held_async(**kwargs: Any) -> None:
+        if not saving.is_set():
+            saving.set()
+            await release.wait()
+        await save_async(**kwargs)
+
+    service = AgentService()
+    with patch.object(sqlite_instance, "add_agent_messages_async", first_save_held_async):
+        conversation, turn_id = await service.start_conversation_async(
+            text="Hello", target_registry_name="agent", operator=None, owner_principal=None
+        )
+
+        async def stop_again_async() -> bool:
+            await saving.wait()
+            await service.stop_turn_async(conversation_id=conversation.id, turn_id=turn_id)
+            return service.get_active_turn(conversation_id=conversation.id) is None
+
+        async def release_soon_async() -> None:
+            await saving.wait()
+            for _ in range(10):
+                await asyncio.sleep(0)
+            release.set()
+
+        second_stop = asyncio.create_task(stop_again_async())
+        releaser = asyncio.create_task(release_soon_async())
+        await service.stop_turn_async(conversation_id=conversation.id, turn_id=turn_id)
+        ended_when_second_stop_returned = await asyncio.wait_for(second_stop, timeout=TEST_WATCHDOG_SECONDS)
+        await releaser
+
+    saved = await sqlite_instance.get_agent_messages_async(conversation_id=conversation.id)
+    assert [message.get_piece().role for message in saved] == ["user", "assistant"]
+    assert ended_when_second_stop_returned
+
+
+async def test_a_cancelled_stop_still_ends_the_turn_as_stopped(
+    target: _RecordingTarget, sqlite_instance: MemoryInterface
+) -> None:
+    target.hold = asyncio.Event()
+    service = AgentService()
+    conversation, turn_id = await service.start_conversation_async(
+        text="Hello", target_registry_name="agent", operator=None, owner_principal=None
+    )
+    await asyncio.wait_for(target.entered.wait(), timeout=TEST_WATCHDOG_SECONDS)
+    turn = service.get_active_turn(conversation_id=conversation.id)
+    assert turn is not None
+
+    stop = asyncio.create_task(service.stop_turn_async(conversation_id=conversation.id, turn_id=turn_id))
+    await asyncio.sleep(0)
+    stop.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stop
+    await asyncio.wait_for(turn.task, timeout=TEST_WATCHDOG_SECONDS)
+
+    saved = await sqlite_instance.get_agent_messages_async(conversation_id=conversation.id)
+    assert AgentTurnEnd.get_outcome(saved[-1]) == AgentTurnOutcome.STOPPED
+    assert service.get_active_turn(conversation_id=conversation.id) is None
+
+
 @pytest.mark.parametrize("failure", ["error", "time limit"])
 async def test_a_failed_turn_saves_a_failed_turn_end(
     failure: str, target: _RecordingTarget, sqlite_instance: MemoryInterface
@@ -156,34 +230,132 @@ async def test_a_failed_turn_saves_a_failed_turn_end(
     assert saved[-1].get_value() == expected
 
 
-async def test_a_turn_end_is_saved_even_if_the_turn_is_cancelled_while_saving_it(
+async def test_backend_shutdown_saves_active_turns_as_interrupted(
     target: _RecordingTarget, sqlite_instance: MemoryInterface
 ) -> None:
-    target.error = RuntimeError("Provider returned 401")
-    save_async = sqlite_instance.add_agent_messages_async
-    saving, release = asyncio.Event(), asyncio.Event()
+    target.hold = asyncio.Event()
+    get_agent_service.cache_clear()
+    try:
+        service = get_agent_service()
+        waiting, _ = await service.start_conversation_async(
+            text="First", target_registry_name="agent", operator=None, owner_principal=None
+        )
+        await asyncio.wait_for(target.entered.wait(), timeout=TEST_WATCHDOG_SECONDS)
+        not_started, _ = await service.start_conversation_async(
+            text="Second", target_registry_name="agent", operator=None, owner_principal=None
+        )
+        assert has_active_agent_turns()
 
-    async def held_save_async(**kwargs: Any) -> None:
-        saving.set()
-        await release.wait()
+        await close_services_async()
+
+        for conversation in (waiting, not_started):
+            saved = await sqlite_instance.get_agent_messages_async(conversation_id=conversation.id)
+            assert AgentTurnEnd.get_outcome(saved[-1]) == AgentTurnOutcome.INTERRUPTED
+        assert not service.has_active_work()
+        assert not has_active_agent_turns()
+    finally:
+        get_agent_service.cache_clear()
+
+
+async def test_a_failed_save_at_shutdown_is_raised_and_other_turns_are_still_saved(
+    target: _RecordingTarget, sqlite_instance: MemoryInterface
+) -> None:
+    target.hold = asyncio.Event()
+    save_async = sqlite_instance.add_agent_messages_async
+    service = AgentService()
+    failing, _ = await service.start_conversation_async(
+        text="First", target_registry_name="agent", operator=None, owner_principal=None
+    )
+    await asyncio.wait_for(target.entered.wait(), timeout=TEST_WATCHDOG_SECONDS)
+    not_started, _ = await service.start_conversation_async(
+        text="Second", target_registry_name="agent", operator=None, owner_principal=None
+    )
+
+    async def save_or_fail_async(**kwargs: Any) -> None:
+        if kwargs["conversation_id"] == failing.id:
+            raise RuntimeError("database is unavailable")
         await save_async(**kwargs)
 
-    service = AgentService()
-    with patch.object(sqlite_instance, "add_agent_messages_async", held_save_async):
-        conversation, _ = await service.start_conversation_async(
-            text="Hello", target_registry_name="agent", operator=None, owner_principal=None
-        )
-        turn = service.get_active_turn(conversation_id=conversation.id)
-        assert turn is not None
-        await asyncio.wait_for(saving.wait(), timeout=TEST_WATCHDOG_SECONDS)
-        turn.task.cancel()
-        release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(turn.task, timeout=TEST_WATCHDOG_SECONDS)
+    with patch.object(sqlite_instance, "add_agent_messages_async", save_or_fail_async):
+        with pytest.raises(RuntimeError, match="database is unavailable"):
+            await service.shutdown_async()
 
+    saved = await sqlite_instance.get_agent_messages_async(conversation_id=not_started.id)
+    assert AgentTurnEnd.get_outcome(saved[-1]) == AgentTurnOutcome.INTERRUPTED
+    assert not service.has_active_work()
+
+
+async def test_reading_a_conversation_returns_messages_after_a_sequence_and_the_active_turn(
+    target: _RecordingTarget,
+) -> None:
+    target.hold = asyncio.Event()
+    service = AgentService()
+    conversation, turn_id = await service.start_conversation_async(
+        text="Hello", target_registry_name="agent", operator=None, owner_principal=None
+    )
+
+    running = await service.get_conversation_async(conversation_id=conversation.id)
+    target.hold.set()
+    await _finish_turn_async(service, conversation.id)
+    finished = await service.get_conversation_async(conversation_id=conversation.id, after_sequence=0)
+
+    assert running is not None
+    assert running.active_turn is not None
+    assert running.active_turn.id == turn_id
+    assert _roles_and_text(running.messages) == [("user", "Hello")]
+    assert not running.interrupted
+    assert finished is not None
+    assert finished.active_turn is None
+    assert _roles_and_text(finished.messages) == [("assistant", "Reply 1")]
+    assert not finished.interrupted
+
+
+async def test_a_reply_cut_off_without_a_turn_end_reads_as_interrupted(sqlite_instance: MemoryInterface) -> None:
+    conversation = AgentConversation(title="Hello")
+    question = MessagePiece(role="user", conversation_id=str(conversation.id), original_value="Hello").to_message()
+    await sqlite_instance.add_agent_conversation_async(conversation=conversation, message=question)
+
+    snapshot = await AgentService().get_conversation_async(conversation_id=conversation.id, after_sequence=0)
+
+    assert snapshot is not None
+    assert snapshot.interrupted
+    assert snapshot.messages == []
+
+
+async def test_a_turn_still_starting_is_not_read_as_active_or_interrupted_and_refuses_another(
+    target: _RecordingTarget, sqlite_instance: MemoryInterface
+) -> None:
+    service = AgentService()
+    conversation, _ = await service.start_conversation_async(
+        text="Hello", target_registry_name="agent", operator=None, owner_principal=None
+    )
+    await _finish_turn_async(service, conversation.id)
+    save_async = sqlite_instance.add_agent_messages_async
+    question_saved, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_after_the_question_async(**kwargs: Any) -> None:
+        await save_async(**kwargs)
+        if not question_saved.is_set():
+            question_saved.set()
+            await release.wait()
+
+    with patch.object(sqlite_instance, "add_agent_messages_async", hold_after_the_question_async):
+        start = asyncio.create_task(
+            service.start_turn_async(conversation_id=conversation.id, text="Again", target_registry_name="agent")
+        )
+        await asyncio.wait_for(question_saved.wait(), timeout=TEST_WATCHDOG_SECONDS)
+        starting = await service.get_conversation_async(conversation_id=conversation.id)
+        with pytest.raises(AgentTurnActiveError):
+            await service.start_turn_async(conversation_id=conversation.id, text="Third", target_registry_name="agent")
+        release.set()
+        await asyncio.wait_for(start, timeout=TEST_WATCHDOG_SECONDS)
+        await _finish_turn_async(service, conversation.id)
+
+    assert starting is not None
+    assert starting.active_turn is None
+    assert not starting.interrupted
     saved = await sqlite_instance.get_agent_messages_async(conversation_id=conversation.id)
-    assert AgentTurnEnd.get_outcome(saved[-1]) == AgentTurnOutcome.FAILED
-    assert service.get_active_turn(conversation_id=conversation.id) is None
+    assert _roles_and_text(saved)[2:] == [("user", "Again"), ("assistant", "Reply 2")]
 
 
 @pytest.mark.parametrize(

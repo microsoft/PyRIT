@@ -10,14 +10,12 @@ background tasks, one per conversation at a time.
 """
 
 import asyncio
-import contextlib
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from functools import partial
+from functools import lru_cache
 
 from pyrit.backend.services.agent_targets import AgentTargetService
-from pyrit.backend.services.manual_send_scheduler import complete_owned_write_async
 from pyrit.memory import CentralMemory
 from pyrit.models import AgentConversation, AgentTurnEnd, AgentTurnOutcome, Message, MessagePiece
 from pyrit.prompt_target import PromptTarget
@@ -104,8 +102,20 @@ class ActiveAgentTurn:
     id: uuid.UUID
     conversation_id: uuid.UUID
     target_registry_name: str
+    # The model call. Stop and shutdown cancel only this, so the turn's task always saves its record.
+    reply: "asyncio.Task[list[Message]]" = field(init=False)
     task: "asyncio.Task[None]" = field(init=False)
-    stopped: bool = False
+    cancelled_as: AgentTurnOutcome | None = None
+
+
+@dataclass(frozen=True)
+class AgentConversationSnapshot:
+    """A conversation's saved messages and its active turn, as one read saw them."""
+
+    conversation: AgentConversation
+    messages: list[Message]
+    active_turn: ActiveAgentTurn | None
+    interrupted: bool
 
 
 class AgentService:
@@ -114,11 +124,25 @@ class AgentService:
     TARGET_METADATA_KEY = "agent_target_registry_name"
     TURN_TIME_LIMIT_SECONDS: float = 300
     TIME_LIMIT_TEXT = "The reply took longer than 5 minutes and was stopped."
-    STOPPED_TEXT = "You stopped the reply."
+    CANCELLED_TEXT = {
+        AgentTurnOutcome.STOPPED: "You stopped the reply.",
+        AgentTurnOutcome.INTERRUPTED: "The backend stopped before the reply finished.",
+    }
 
     def __init__(self) -> None:
         """Initialize the service with no active turns."""
         self._turns: dict[uuid.UUID, ActiveAgentTurn] = {}
+        # Conversations whose turn is saving the operator's message; a turn is listed once its task exists.
+        self._starting: set[uuid.UUID] = set()
+
+    def has_active_work(self) -> bool:
+        """
+        Return whether any turn is starting or still running.
+
+        Returns:
+            bool: Whether a turn is active.
+        """
+        return bool(self._turns or self._starting)
 
     def get_active_turn(self, *, conversation_id: uuid.UUID) -> ActiveAgentTurn | None:
         """
@@ -143,16 +167,21 @@ class AgentService:
             title=make_agent_title(text), operator=operator, owner_principal=owner_principal
         )
         question = self._operator_message(conversation_id=conversation.id, text=text, target_name=target_registry_name)
-        turn = self._reserve_turn(conversation_id=conversation.id, target_registry_name=target_registry_name)
+        self._reserve_turn(conversation_id=conversation.id)
         try:
             await CentralMemory.get_memory_instance().add_agent_conversation_async(
                 conversation=conversation, message=question
             )
-        except BaseException:
-            del self._turns[conversation.id]
-            raise
-        self._run(turn=turn, target=target, question=question, history=[])
-        return conversation, turn.id
+            turn_id = self._run(
+                conversation_id=conversation.id,
+                target_registry_name=target_registry_name,
+                target=target,
+                question=question,
+                history=[],
+            )
+        finally:
+            self._starting.discard(conversation.id)
+        return conversation, turn_id
 
     async def start_turn_async(self, *, conversation_id: uuid.UUID, text: str, target_registry_name: str) -> uuid.UUID:
         """
@@ -166,20 +195,26 @@ class AgentService:
         """
         target = self._get_agent_target(text=text, target_registry_name=target_registry_name)
         question = self._operator_message(conversation_id=conversation_id, text=text, target_name=target_registry_name)
-        turn = self._reserve_turn(conversation_id=conversation_id, target_registry_name=target_registry_name)
+        self._reserve_turn(conversation_id=conversation_id)
         memory = CentralMemory.get_memory_instance()
         try:
             history = await memory.get_agent_messages_async(conversation_id=conversation_id)
             await memory.add_agent_messages_async(conversation_id=conversation_id, messages=[question])
-        except BaseException:
-            del self._turns[conversation_id]
-            raise
-        self._run(turn=turn, target=target, question=question, history=history)
-        return turn.id
+            return self._run(
+                conversation_id=conversation_id,
+                target_registry_name=target_registry_name,
+                target=target,
+                question=question,
+                history=history,
+            )
+        finally:
+            self._starting.discard(conversation_id)
 
     async def stop_turn_async(self, *, conversation_id: uuid.UUID, turn_id: uuid.UUID) -> None:
         """
-        Stop an active turn, discarding its partial reply, and save it as stopped.
+        Stop an active turn's model call, discarding any partial reply, and wait for the turn to end.
+
+        A reply that has already arrived is kept.
 
         Raises:
             LookupError: If the turn is not the conversation's active turn.
@@ -187,16 +222,47 @@ class AgentService:
         turn = self._turns.get(conversation_id)
         if turn is None or turn.id != turn_id:
             raise LookupError(f"Turn {turn_id} is not active in agent conversation {conversation_id}")
-        turn.stopped = True
-        turn.task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await turn.task
-        if self._turns.get(conversation_id) is turn:
-            # Cancelled before it started, so the turn's own cleanup never ran.
-            del self._turns[conversation_id]
-            await self._save_turn_end_async(
-                conversation_id=conversation_id, outcome=AgentTurnOutcome.STOPPED, text=self.STOPPED_TEXT
-            )
+        await self._cancel_turns_async(turns=[turn], outcome=AgentTurnOutcome.STOPPED)
+
+    async def shutdown_async(self) -> None:
+        """Cancel every active turn's model call and wait for each to be saved as interrupted. Nothing retries."""
+        await self._cancel_turns_async(turns=list(self._turns.values()), outcome=AgentTurnOutcome.INTERRUPTED)
+
+    async def get_conversation_async(
+        self, *, conversation_id: uuid.UUID, after_sequence: int | None = None
+    ) -> AgentConversationSnapshot | None:
+        """
+        Read a conversation's messages after a sequence number, with its active turn.
+
+        A conversation whose last message is the operator's and that has no active turn reads as
+        interrupted: its reply was cut off without a saved turn end, as after a crash.
+
+        Returns:
+            AgentConversationSnapshot | None: The snapshot, or None when the conversation does not exist.
+        """
+        memory = CentralMemory.get_memory_instance()
+        conversation = await memory.get_agent_conversation_async(conversation_id=conversation_id)
+        if conversation is None:
+            return None
+        # Read before the messages: a turn leaves the active list only after its record is saved.
+        turn = self._turns.get(conversation_id)
+        # With no active turn, the whole conversation is read to find its last message.
+        messages = await memory.get_agent_messages_async(
+            conversation_id=conversation_id, after_sequence=None if turn is None else after_sequence
+        )
+        # Checked again after: a start saves the operator's message before its turn is listed.
+        turn = turn or self._turns.get(conversation_id)
+        interrupted = (
+            turn is None
+            and conversation_id not in self._starting
+            and bool(messages)
+            and messages[-1].api_role == "user"
+        )
+        if after_sequence is not None:
+            messages = [message for message in messages if message.sequence > after_sequence]
+        return AgentConversationSnapshot(
+            conversation=conversation, messages=messages, active_turn=turn, interrupted=interrupted
+        )
 
     def _get_agent_target(self, *, text: str, target_registry_name: str) -> PromptTarget:
         if not text.strip():
@@ -217,58 +283,85 @@ class AgentService:
             prompt_metadata={self.TARGET_METADATA_KEY: target_name},
         ).to_message()
 
-    def _reserve_turn(self, *, conversation_id: uuid.UUID, target_registry_name: str) -> ActiveAgentTurn:
-        if conversation_id in self._turns:
+    def _reserve_turn(self, *, conversation_id: uuid.UUID) -> None:
+        if conversation_id in self._turns or conversation_id in self._starting:
             raise AgentTurnActiveError(f"Agent conversation {conversation_id} already has an active turn.")
+        self._starting.add(conversation_id)
+
+    def _run(
+        self,
+        *,
+        conversation_id: uuid.UUID,
+        target_registry_name: str,
+        target: PromptTarget,
+        question: Message,
+        history: list[Message],
+    ) -> uuid.UUID:
         turn = ActiveAgentTurn(
             id=uuid.uuid4(), conversation_id=conversation_id, target_registry_name=target_registry_name
         )
+        context = AgentSendContext(conversation_id=conversation_id, history=history)
+        # Both tasks exist before the turn is listed, so Stop always has a model call to cancel.
+        turn.reply = asyncio.create_task(self._send_async(target=target, question=question, context=context))
+        turn.task = asyncio.create_task(self._finish_turn_async(turn=turn))
         self._turns[conversation_id] = turn
-        return turn
+        return turn.id
 
-    def _run(self, *, turn: ActiveAgentTurn, target: PromptTarget, question: Message, history: list[Message]) -> None:
-        turn.task = asyncio.create_task(
-            self._run_turn_async(turn=turn, target=target, question=question, history=history)
-        )
+    async def _cancel_turns_async(self, *, turns: list[ActiveAgentTurn], outcome: AgentTurnOutcome) -> None:
+        # A turn already being cancelled keeps its first outcome; only its first caller reports a failed save.
+        owned = [turn for turn in turns if turn.cancelled_as is None]
+        for turn in owned:
+            turn.cancelled_as = outcome
+            turn.reply.cancel()
+        if turns:
+            # Waiting never cancels the turns, so they save their records even if this caller is cancelled.
+            await asyncio.wait([turn.task for turn in turns])
+        results = [turn.task.exception() for turn in owned if not turn.task.cancelled()]
+        errors = [error for error in results if isinstance(error, Exception)]
+        if len(errors) == 1:
+            raise errors[0]
+        if errors:
+            raise ExceptionGroup("Saving agent turn ends failed.", errors)
 
-    async def _run_turn_async(
-        self, *, turn: ActiveAgentTurn, target: PromptTarget, question: Message, history: list[Message]
-    ) -> None:
-        context = AgentSendContext(conversation_id=turn.conversation_id, history=history)
+    async def _send_async(self, *, target: PromptTarget, question: Message, context: AgentSendContext) -> list[Message]:
+        async with asyncio.timeout(self.TURN_TIME_LIMIT_SECONDS):
+            return await target.send_prompt_async(message=question, send_context=context)
+
+    async def _finish_turn_async(self, *, turn: ActiveAgentTurn) -> None:
+        await asyncio.wait([turn.reply])
         try:
-            async with asyncio.timeout(self.TURN_TIME_LIMIT_SECONDS):
-                responses = await target.send_prompt_async(message=question, send_context=context)
-            await CentralMemory.get_memory_instance().add_agent_messages_async(
-                conversation_id=turn.conversation_id, messages=responses
-            )
-        except TimeoutError:
-            await self._save_turn_end_async(
-                conversation_id=turn.conversation_id, outcome=AgentTurnOutcome.FAILED, text=self.TIME_LIMIT_TEXT
-            )
-        except asyncio.CancelledError:
-            # Saved before the turn leaves the active list, so readers never see it ended without a record.
-            if turn.stopped:
+            if turn.reply.cancelled():
+                outcome = turn.cancelled_as or AgentTurnOutcome.INTERRUPTED
                 await self._save_turn_end_async(
-                    conversation_id=turn.conversation_id, outcome=AgentTurnOutcome.STOPPED, text=self.STOPPED_TEXT
+                    conversation_id=turn.conversation_id, outcome=outcome, text=self.CANCELLED_TEXT[outcome]
                 )
-            raise
-        except Exception as exc:
-            await self._save_turn_end_async(
-                conversation_id=turn.conversation_id,
-                outcome=AgentTurnOutcome.FAILED,
-                text=str(exc) or type(exc).__name__,
-            )
+            elif isinstance(turn.reply.exception(), TimeoutError):
+                await self._save_turn_end_async(
+                    conversation_id=turn.conversation_id, outcome=AgentTurnOutcome.FAILED, text=self.TIME_LIMIT_TEXT
+                )
+            else:
+                try:
+                    await CentralMemory.get_memory_instance().add_agent_messages_async(
+                        conversation_id=turn.conversation_id, messages=turn.reply.result()
+                    )
+                except Exception as error:
+                    await self._save_turn_end_async(
+                        conversation_id=turn.conversation_id,
+                        outcome=AgentTurnOutcome.FAILED,
+                        text=str(error) or type(error).__name__,
+                    )
         finally:
-            if self._turns.get(turn.conversation_id) is turn:
-                del self._turns[turn.conversation_id]
+            # Removed only after the record is saved, so readers never see a turn end without one.
+            del self._turns[turn.conversation_id]
 
     async def _save_turn_end_async(self, *, conversation_id: uuid.UUID, outcome: AgentTurnOutcome, text: str) -> None:
         turn_end = AgentTurnEnd.build_message(conversation_id=str(conversation_id), outcome=outcome, text=text)
-        # Finishes even if the turn is cancelled mid-save, so the conversation never ends without its record.
-        await complete_owned_write_async(
-            partial(
-                CentralMemory.get_memory_instance().add_agent_messages_async,
-                conversation_id=conversation_id,
-                messages=[turn_end],
-            )
+        await CentralMemory.get_memory_instance().add_agent_messages_async(
+            conversation_id=conversation_id, messages=[turn_end]
         )
+
+
+@lru_cache(maxsize=1)
+def get_agent_service() -> AgentService:
+    """Return this worker's owner of active agent turns."""
+    return AgentService()
