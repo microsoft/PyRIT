@@ -60,6 +60,8 @@ import { generateClientId } from './utils/clientId'
 import { resolveChatScorerReference } from '@/utils/scorerPresentation'
 import { getOperationWarning } from '@/utils/operationWarnings'
 import { useTour } from './hooks/useTour'
+import { PREFETCH_ORDER, screenLoaders } from './screenLoaders'
+import { scheduleIdlePrefetch } from './utils/idlePrefetch'
 import { ChatDraftProvider, useChatDraftHandoff } from './hooks/useChatDraftHandoff'
 import {
   attackConversationRoutePath,
@@ -74,34 +76,35 @@ import {
   scenarioRunRoutePath,
 } from './utils/routeParams'
 
-// Screens load on first visit, so the startup bundle carries only the layout and Home.
-const ChatWindow = lazy(() => import('./components/Chat/ChatWindow'))
-const TargetConfig = lazy(() => import('./components/Config/TargetConfig'))
-const ConverterRegistry = lazy(() => import('./components/Registry/ConverterRegistry'))
-const TechniqueRegistry = lazy(() => import('./components/Registry/TechniqueRegistry'))
-const RegistryLayout = lazy(() => import('./components/Registry/RegistryLayout'))
-const ScorerRegistry = lazy(() => import('./components/Registry/ScorerRegistry'))
-const ScenarioPresetRegistry = lazy(() => import('./components/Registry/ScenarioPresetRegistry'))
-const Configuration = lazy(() => import('./components/Configuration/Configuration'))
-const AttackHistory = lazy(() => import('./components/History/AttackHistory'))
-const AnalyticsPage = lazy(() => import('./components/Analytics/AnalyticsPage'))
-const OperationDetailPage = lazy(() => import('./components/Operations/OperationDetailPage'))
-const OperationsPage = lazy(() => import('./components/Operations/OperationsPage'))
-const ScenarioHistory = lazy(() => import('./components/History/ScenarioHistory'))
-const ScenarioCatalog = lazy(() => import('./components/Scenarios/ScenarioCatalog'))
-const ScenarioDetail = lazy(() => import('./components/Scenarios/ScenarioDetail'))
-const ScenarioRunPage = lazy(() => import('./components/Scenarios/ScenarioRunPage'))
-const ScanConversationRedirect = lazy(() => import('./components/Scenarios/ScanConversationRedirect'))
-const ScenarioQueuePage = lazy(() => import('./components/Scenarios/ScenarioQueuePage'))
-const ScenarioPresetEditor = lazy(() => import('./components/ScenarioPresets/ScenarioPresetEditor'))
-const ScenarioSuiteEditor = lazy(() => import('./components/ScenarioSuites/ScenarioSuiteEditor'))
-const ScenarioSuiteExecutionPage = lazy(() => import('./components/ScenarioSuites/ScenarioSuiteExecutionPage'))
-const DatasetCatalog = lazy(() => import('./components/Datasets/DatasetCatalog'))
-const DatasetSelection = lazy(() => import('./components/Datasets/DatasetSelection'))
-const PromptGenerationsPage = lazy(() => import('./components/PromptGeneration/PromptGenerationsPage'))
-const NewPromptGenerationPage = lazy(() => import('./components/PromptGeneration/NewPromptGenerationPage'))
-const PromptGenerationPage = lazy(() => import('./components/PromptGeneration/PromptGenerationPage'))
-const FeedbackDialog = lazy(() => import('./components/Feedback/FeedbackDialog'))
+// Screens load on first visit, so the startup bundle carries only the layout and Home. After
+// startup, a few likely next screens are fetched in the background with the same loaders.
+const ChatWindow = lazy(screenLoaders.chatWindow)
+const TargetConfig = lazy(screenLoaders.targetConfig)
+const ConverterRegistry = lazy(screenLoaders.converterRegistry)
+const TechniqueRegistry = lazy(screenLoaders.techniqueRegistry)
+const RegistryLayout = lazy(screenLoaders.registryLayout)
+const ScorerRegistry = lazy(screenLoaders.scorerRegistry)
+const ScenarioPresetRegistry = lazy(screenLoaders.scenarioPresetRegistry)
+const Configuration = lazy(screenLoaders.configuration)
+const AttackHistory = lazy(screenLoaders.attackHistory)
+const AnalyticsPage = lazy(screenLoaders.analyticsPage)
+const OperationDetailPage = lazy(screenLoaders.operationDetailPage)
+const OperationsPage = lazy(screenLoaders.operationsPage)
+const ScenarioHistory = lazy(screenLoaders.scenarioHistory)
+const ScenarioCatalog = lazy(screenLoaders.scenarioCatalog)
+const ScenarioDetail = lazy(screenLoaders.scenarioDetail)
+const ScenarioRunPage = lazy(screenLoaders.scenarioRunPage)
+const ScanConversationRedirect = lazy(screenLoaders.scanConversationRedirect)
+const ScenarioQueuePage = lazy(screenLoaders.scenarioQueuePage)
+const ScenarioPresetEditor = lazy(screenLoaders.scenarioPresetEditor)
+const ScenarioSuiteEditor = lazy(screenLoaders.scenarioSuiteEditor)
+const ScenarioSuiteExecutionPage = lazy(screenLoaders.scenarioSuiteExecutionPage)
+const DatasetCatalog = lazy(screenLoaders.datasetCatalog)
+const DatasetSelection = lazy(screenLoaders.datasetSelection)
+const PromptGenerationsPage = lazy(screenLoaders.promptGenerationsPage)
+const NewPromptGenerationPage = lazy(screenLoaders.newPromptGenerationPage)
+const PromptGenerationPage = lazy(screenLoaders.promptGenerationPage)
+const FeedbackDialog = lazy(screenLoaders.feedbackDialog)
 
 const AUTO_DISMISS_MS = 5_000
 const HISTORY_ATTACKS_PATH = '/attack/history'
@@ -340,6 +343,13 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
   const routeConversationId = conversationMatch?.params.conversationId ?? null
   const currentView: ViewName = routeAttackId !== null ? 'chat' : viewFromPath(location.pathname)
   const [canManageConfiguration, setCanManageConfiguration] = useState(false)
+
+  // Warm up likely next screens once the runtime is ready and the first screen has rendered.
+  // Only code is fetched; screens are not mounted and their data is not requested.
+  useEffect(() => {
+    if (!ready) return
+    return scheduleIdlePrefetch(PREFETCH_ORDER.map((name) => screenLoaders[name]))
+  }, [ready])
   const [chatToolbarContainer, setChatToolbarContainer] = useState<HTMLDivElement | null>(null)
 
   useEffect(() => {

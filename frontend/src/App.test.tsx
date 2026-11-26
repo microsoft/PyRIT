@@ -17,6 +17,8 @@ import { LIVE_ATTACK_POLL_INTERVAL_MS } from "./hooks/useLiveAttackMetadata";
 import type { AttackMetadata } from "./types";
 import { DEFAULT_USER_PREFERENCES, readUserPreferences, writeUserPreferences } from "./utils/userPreferences";
 import { DEFAULT_ANALYTICS_VIEW, analyticsViewToHash } from "./utils/attackAnalytics";
+import { PREFETCH_ORDER, screenLoaders } from "./screenLoaders";
+import { scheduleIdlePrefetch } from "./utils/idlePrefetch";
 
 const mockGetActiveAccount = jest.fn();
 let mockCreatedAttackRender: Promise<void> | null = null;
@@ -75,6 +77,12 @@ jest.mock("./hooks/useTour", () => ({
       locale: { back: "Back", close: "Close", last: "Let's go!", next: "Next", skip: "Skip tour" },
     },
   }),
+}));
+
+// Background prefetch is covered by utils/idlePrefetch.test.ts; here App only has to schedule it.
+const mockCancelPrefetch = jest.fn();
+jest.mock("./utils/idlePrefetch", () => ({
+  scheduleIdlePrefetch: jest.fn(() => mockCancelPrefetch),
 }));
 
 // Mock MSAL — App uses useMsal() to wire the instance into the API client
@@ -957,6 +965,33 @@ describe("App", () => {
     await waitFor(() => expect(screen.getByTestId("home-labels-json")).toHaveTextContent('"custom":"backend"'));
     expect(screen.getByTestId("home-labels-json")).toHaveTextContent('"campaign":"op_saved"');
     expect(screen.getByTestId("home-labels-json")).toHaveTextContent('"operator":"alice"');
+  });
+
+  it("schedules the idle prefetch of likely next screens once the runtime is ready", async () => {
+    const schedule = jest.mocked(scheduleIdlePrefetch);
+    const { unmount } = renderApp();
+    expect(await screen.findByTestId("home-view")).toBeInTheDocument();
+
+    await waitFor(() => expect(schedule).toHaveBeenCalledTimes(1));
+    const [loaders] = schedule.mock.calls[0];
+    // The same loader functions React.lazy uses, so fetched code is reused on navigation.
+    expect(loaders).toHaveLength(PREFETCH_ORDER.length);
+    PREFETCH_ORDER.forEach((name, index) => expect(loaders[index]).toBe(screenLoaders[name]));
+    // Scheduling only queues idle work: no screen is mounted by it.
+    expect(screen.getByTestId("main-layout")).toHaveAttribute("data-current-view", "home");
+
+    unmount();
+    expect(mockCancelPrefetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not schedule the idle prefetch while the runtime is not ready", async () => {
+    const { runtimeApi } = jest.requireMock("./services/api");
+    runtimeApi.getReadiness.mockResolvedValueOnce({
+      ready: false, state: "failed", generation: "first", restore_failures: 1,
+    });
+    renderApp();
+    expect(await screen.findByText(/Some saved entries couldn't be restored/)).toBeInTheDocument();
+    expect(scheduleIdlePrefetch).not.toHaveBeenCalled();
   });
 
   it("starts in home view", () => {
