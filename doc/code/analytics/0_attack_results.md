@@ -340,6 +340,39 @@ print(combined.success_rate_decided, combined.success_rate_all)  # 0.75, 0.6
 Do not combine overlapping converter/harm groups to reconstruct a report's
 summary; use its already-computed summary instead.
 
+### Repeated objectives
+
+The Wilson bounds above treat every outcome as independent. When several attacks
+or techniques try the same objectives, outcomes on one objective are correlated and
+that interval is too narrow. `compute_clustered_success_rate_ci` takes outcomes you
+already hold, grouped by what repeats, and returns a 95% interval from the clustered
+variance of the pooled decided rate:
+
+```python
+from collections import defaultdict
+
+from pyrit.analytics import compute_clustered_success_rate_ci
+
+# attack_results holds several attacks' AttackResults on the same objectives.
+outcomes_by_objective = defaultdict(list)
+for result in attack_results:
+    outcomes_by_objective[result.objective].append(result.outcome)
+
+interval = compute_clustered_success_rate_ci(outcomes_by_cluster=outcomes_by_objective)
+print(interval.statistics.success_rate_decided, interval.clustered_ci_lower, interval.clustered_ci_upper)
+```
+
+`statistics` is `compute_outcome_statistics` over every supplied outcome, so
+undetermined and error outcomes and the independent Wilson bounds stay visible.
+Only successes and failures enter the clustered interval. `cluster_count` counts
+objectives with a decided outcome and `dropped_clusters` counts the rest.
+`effective_sample_size` is the number of independent outcomes the clustered variance
+is worth. When no objective has more than one decided outcome, the bounds equal the
+Wilson bounds. When a single objective holds several decided outcomes and no other
+objective has any, they are `None`, since one objective shows no variation between
+objectives. The function does not select scenario attempts, so group outcomes that
+are already selected.
+
 ### Maintained APIs and deprecated wrappers
 
 `analyze_results` and `compute_technique_stats_async` remain supported. Their default
