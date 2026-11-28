@@ -113,12 +113,14 @@ class DatasetRegenerationResolver:
 
     async def get_providers_async(self, dataset_names: Collection[str]) -> dict[str, GeneratedDatasetProvider]:
         """
-        Build a provider for each dataset that its newest completed generation can make again, without model calls.
+        Build a provider for each dataset that can be generated again, without model calls.
 
-        A dataset can't regenerate without a completed generation record, when its stored seeds no longer
-        record that generation's request (for example, the dataset was deleted and other data stored under
-        its name), with an unknown generator, or when a target the generation needs is no longer registered
-        or can't run it. Those are left out, and the reason is logged.
+        A provider runs the generation request the dataset's stored seeds record, as **Edit & regenerate**
+        reads it, so a reviewed policy stays part of it, with the targets of the newest completed generation
+        of that name. A dataset can't regenerate without a completed generation record, when no generator
+        recognizes a request in its stored seeds (such as data uploaded under the name of a deleted generated
+        dataset), when that generator isn't the record's, or when a target the generation needs is no longer
+        registered or can't run it. Those are left out, and the reason is logged.
 
         Args:
             dataset_names (Collection[str]): The dataset names to check.
@@ -134,7 +136,8 @@ class DatasetRegenerationResolver:
         for record in await self._memory.get_completed_prompt_generations_async():
             if record.dataset_name in wanted:
                 newest.setdefault(record.dataset_name, record)
-        candidates = [(record, await self._read_sample_seeds_async(name)) for name, record in newest.items()]
+        samples = await asyncio.gather(*(self._read_sample_seeds_async(name) for name in newest))
+        candidates = list(zip(newest.values(), samples, strict=True))
         # Resolving targets and building generators reads prompt files, so it runs off the event loop.
         return await asyncio.to_thread(self._create_providers, candidates)
 
@@ -156,22 +159,37 @@ class DatasetRegenerationResolver:
         return providers
 
     def _create_provider(self, *, record: PromptGenerationRecord, seeds: list[SeedRecord]) -> GeneratedDatasetProvider:
-        adapter = self._adapters.get(record.generator)
-        if adapter is None:
-            raise ValueError(f"Unknown generator '{record.generator}'.")
-        if adapter.request_from_seeds(seeds) != record.request:
-            raise ValueError("Its stored seeds don't come from its newest completed generation.")
+        generator, recorded = self._read_recorded_request(seeds)
+        if generator != record.generator:
+            raise ValueError(
+                f"Its stored seeds come from the {generator} generator, but its newest completed generation "
+                f"used {record.generator}."
+            )
+        adapter = self._adapters[generator]
+        request = adapter.normalize_request(recorded)
         targets = resolve_generation_targets(
-            adapter=adapter,
-            request=record.request,
-            checkpoint=None,
-            targets=record.targets,
-            target_lookup=self._target_lookup,
+            adapter=adapter, request=request, checkpoint=None, targets=record.targets, target_lookup=self._target_lookup
         )
-        adapter.validate_targets(request=record.request, checkpoint=None, targets=targets)
+        adapter.validate_targets(request=request, checkpoint=None, targets=targets)
         return GeneratedDatasetProvider(
-            dataset_name=record.dataset_name, adapter=adapter, request=record.request, targets=targets
+            dataset_name=record.dataset_name, adapter=adapter, request=request, targets=targets
         )
+
+    def _read_recorded_request(self, seeds: list[SeedRecord]) -> tuple[str, dict[str, Any]]:
+        """
+        Find the generator that recognizes the request the stored seeds record.
+
+        Returns:
+            tuple[str, dict[str, Any]]: The generator name and the recorded request.
+
+        Raises:
+            ValueError: If no available generator recognizes a request in the seeds.
+        """
+        for name, adapter in self._adapters.items():
+            request = adapter.request_from_seeds(seeds)
+            if request is not None:
+                return name, request
+        raise ValueError("No available generator recognizes a generation request in its stored seeds.")
 
 
 async def _discard_checkpoint_async(checkpoint: dict[str, Any], *, progress: PromptGenerationProgress) -> None:
