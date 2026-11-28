@@ -6,6 +6,7 @@ from __future__ import annotations
 import inspect
 import re
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, get_type_hints, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, create_model
@@ -13,6 +14,8 @@ from pydantic import BaseModel, ConfigDict, create_model
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
     from contextlib import AbstractAsyncContextManager
+
+    from pyrit.models import ToolCallProvenance
 
 
 class ToolInfrastructureError(Exception):
@@ -35,6 +38,28 @@ class ToolInfrastructureError(Exception):
         """
         super().__init__(message)
         self.invoked = invoked
+
+
+class ToolInputError(ValueError):
+    """
+    The tool rejected a correctable request before anything ran.
+
+    Targets return the reason to the model and record the call as not invoked, without ending the turn.
+    Never use this for an executed operation's error or an unknown execution outcome.
+    """
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    """
+    A tool's output for the model, with provenance the target records but never shows the model.
+
+    Return it from ``Tool.execute_async`` when the tool runs on another system: the target sends
+    ``output`` to the model and stores ``provenance`` with the call's result.
+    """
+
+    output: object
+    provenance: ToolCallProvenance | None = None
 
 
 class Tool(ABC):
@@ -89,7 +114,10 @@ class Tool(ABC):
             arguments: Arguments supplied by the model.
 
         Returns:
-            The JSON-serializable tool result.
+            The JSON-serializable tool result, or a ``ToolResult`` that adds provenance for the target to record.
+
+        Raises:
+            ToolInputError: If the request was rejected and nothing ran.
         """
 
 

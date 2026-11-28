@@ -41,12 +41,17 @@ class RuntimeProfile(BaseModel):
     """
     One trusted way a backend runs program text, such as Python or PowerShell.
 
-    ``name`` is what callers pass; the client maps it to its own configuration.
+    ``name`` is what callers pass; the client maps it to its own configuration. ``tool_name``
+    optionally names the runtime for model tools (``run_<tool_name>``), such as ``powershell`` for a
+    profile named ``windows-powershell``. ``description`` tells a model what the runtime is, such as
+    "Python 3.12".
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: _RuntimeProfileName
+    tool_name: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_]{1,60}$")
+    description: str = Field(default="", max_length=200)
 
 
 class ExecutionCapabilities(BaseModel):
@@ -63,12 +68,14 @@ class ExecutionCapabilities(BaseModel):
     arguments alone, for backends that pass them on a command line. ``max_output_bytes`` is the most
     output of each stream the backend returns before marking it truncated. Timeouts are in seconds;
     ``min_timeout_seconds``, when set, is the shortest per-call timeout the backend can honor, for
-    backends whose deadline also covers starting an environment.
+    backends whose deadline also covers starting an environment. ``description`` tells a model where
+    its code runs.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     runtime_profiles: tuple[RuntimeProfile, ...] = Field(min_length=1)
+    description: str = Field(default="an execution backend", min_length=1, max_length=500)
     features: frozenset[_ProfileName] = frozenset()
     attributes: _Attributes = Field(default_factory=lambda: MappingProxyType({}))
     max_input_bytes: int = Field(default=65_536, ge=1)

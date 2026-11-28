@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import stat
 import threading
@@ -16,6 +17,7 @@ from typing import TYPE_CHECKING, TypeVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from openai.types.responses import ResponseOutputText
 from unit.async_utils import (
     TEST_WATCHDOG_SECONDS,
     drain_tasks_async,
@@ -32,7 +34,9 @@ from pyrit._code_execution import (
     docker_client,
 )
 from pyrit._code_execution.docker_client import _ClientOutput, _ContainerState, _InvocationResult
+from pyrit.models import MessagePiece
 from pyrit.models.code_execution import _ExecutionRun, _ProgramInvocation
+from pyrit.prompt_target import ExecutionToolProvider, OpenAIResponseTarget
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
@@ -735,10 +739,65 @@ def test_capabilities_declare_the_configured_runtimes_and_limits(client: DockerE
     assert capabilities.max_output_bytes == 64_000 and capabilities.max_arguments_bytes == 16_384
 
 
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_model_tool_call_runs_in_a_container_and_returns_its_result_async(
+    client: DockerExecutionClient,
+) -> None:
+    target = OpenAIResponseTarget(
+        model_name="gpt-4",
+        endpoint="https://mock.azure.com",
+        api_key="mock-key",
+        tool_providers=[ExecutionToolProvider(client=client)],
+    )
+    call = MagicMock(status="completed", error=None)
+    call.output = [MagicMock(type="function_call", call_id="call_1", arguments=json.dumps({"program": "print('ok')"}))]
+    call.output[0].name = "run_python"
+    answer = MagicMock(status="completed", error=None)
+    text = ResponseOutputText(annotations=[], text="It printed ok.", type="output_text")
+    answer.output = [MagicMock(type="message", content=[text])]
+    sent: list[list[dict[str, object]]] = []
+
+    async def create_async(**kwargs: object) -> MagicMock:
+        sent.append(kwargs["input"])  # type: ignore[arg-type]
+        return call if len(sent) == 1 else answer
+
+    with (
+        patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=_process(output=b"ok")) as launch,
+        patch.object(client, "_control_async", _control()),
+        patch.object(target._async_client.responses, "create", side_effect=create_async),
+    ):
+        responses = await target.send_prompt_async(
+            message=MessagePiece(role="user", original_value="Run it").to_message()
+        )
+
+    argv = launch.call_args.args
+    assert "--network" in argv and argv[argv.index("--network") + 1] == "none"
+    output = json.loads(sent[1][-1]["output"])  # type: ignore[arg-type]
+    assert (output["exit_code"], output["stdout"], output["timed_out"]) == (0, "ok", False)
+    assert responses[-1].get_value() == "It printed ok."
+
+
 def test_profile_names_that_differ_only_in_punctuation_are_allowed() -> None:
     profile = DockerRuntimeProfile(image=_IMAGE, command=("python3",))
     client = DockerExecutionClient(profiles={"py-3": profile, "py_3": profile})
     assert client.get_runtime_profile_names() == frozenset({"py-3", "py_3"})
+
+
+async def test_runtime_profiles_can_name_and_describe_their_tools_async() -> None:
+    # Without tool names, both profiles would become run_py_3.
+    client = DockerExecutionClient(
+        profiles={
+            "py-3": DockerRuntimeProfile(image=_IMAGE, command=("python3",), tool_name="python_a"),
+            "py_3": DockerRuntimeProfile(
+                image=_IMAGE, command=("python3",), tool_name="python_b", description="Python 3 with numpy"
+            ),
+        }
+    )
+
+    tools = {tool.name: tool for tool in await ExecutionToolProvider(client=client).get_tools_async()}
+
+    assert sorted(tools) == ["run_python_a", "run_python_b"]
+    assert "Python 3 with numpy" in tools["run_python_b"].description
 
 
 @pytest.mark.parametrize(

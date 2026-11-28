@@ -93,12 +93,16 @@ class DockerRuntimeProfile:
     """
     Configure a trusted, digest-pinned image and its program interpreter.
 
-    The command is followed by the program's path and the invocation's arguments.
+    The command is followed by the program's path and the invocation's arguments. ``tool_name`` and
+    ``description`` name and describe the runtime to a model, as ``RuntimeProfile`` does, for example
+    to keep two runtimes' tools apart.
     """
 
     image: str
     command: tuple[str, ...]
     program_filename: str = "main.py"
+    tool_name: str | None = None
+    description: str = ""
 
     def __post_init__(self) -> None:
         """
@@ -213,7 +217,11 @@ class DockerExecutionClient:
         self._max_output_bytes = max_output_bytes
         self._temp_root = Path(tempfile.gettempdir())
         self._capabilities = ExecutionCapabilities(
-            runtime_profiles=tuple(RuntimeProfile(name=name) for name in sorted(self._profiles)),
+            runtime_profiles=tuple(
+                RuntimeProfile(name=name, tool_name=profile.tool_name, description=profile.description)
+                for name, profile in sorted(self._profiles.items())
+            ),
+            description="a disposable Docker container with no network",
             max_input_bytes=self._MAX_INPUT_BYTES,
             max_arguments_bytes=self._MAX_ARGUMENTS_BYTES,
             max_output_bytes=self._max_output_bytes,
