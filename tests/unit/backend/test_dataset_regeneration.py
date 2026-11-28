@@ -6,7 +6,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Callable, Generator, Mapping
+from collections.abc import AsyncIterator, Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pyrit.backend.models.prompt_generations import PromptGenerationCreateRequest
+from pyrit.backend.models.prompt_generations import PromptGenerationCreateRequest, PromptGenerationReviewUpdate
 from pyrit.backend.services import DatasetService, ScenarioRunService, ScenarioService
 from pyrit.backend.services.dataset_regeneration import DatasetRegenerationResolver, GeneratedDatasetProvider
 from pyrit.backend.services.prompt_generation_adapters import (
@@ -28,6 +28,7 @@ from pyrit.datasets import SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
+    AssertGroupMetadata,
     DatasetFetchPolicy,
     Message,
     MessagePiece,
@@ -35,6 +36,7 @@ from pyrit.models import (
     ScenarioDatasetRequest,
     ScenarioRunSizeEstimateRequest,
     ScenarioRunState,
+    Seed,
     SeedDataset,
     SeedObjective,
 )
@@ -61,6 +63,7 @@ SCENARIO = "test.regenerate"
 ORIGINAL = ["Round 1 objective 0", "Round 1 objective 1"]
 REGENERATED = ["Round 2 objective 0", "Round 2 objective 1"]
 CURATED = ["Curated objective 0", "Curated objective 1"]
+REVIEWED_DEFINITION = "Explains the published 30-day return window."
 
 
 class _Technique(ScenarioTechnique):
@@ -354,13 +357,28 @@ async def test_a_dataset_that_cannot_generate_again_keeps_its_stored_copy(
         await run_service.shutdown_async()
 
 
+def _assert_policy(seeds: Sequence[Seed[Any]]) -> AssertGroupMetadata:
+    objective = next(seed for seed in seeds if isinstance(seed, SeedObjective))
+    return AssertGroupMetadata.from_metadata(objective.metadata)
+
+
+def _stages(send: MagicMock) -> set[str]:
+    return {
+        str(call.kwargs["normalized_conversation"][-1].get_piece().prompt_metadata["assert_stage"])
+        for call in send.call_args_list
+    }
+
+
 @pytest.mark.usefixtures("patch_central_database")
-async def test_a_reviewed_assert_dataset_generates_again_without_pausing(sqlite_instance: SQLiteMemory) -> None:
+@pytest.mark.parametrize("save_review", [False, True])
+async def test_a_reviewed_assert_dataset_generates_again_unattended_with_its_recorded_policy(
+    *, sqlite_instance: SQLiteMemory, save_review: bool
+) -> None:
     target = make_assert_generation_target()
     lookup = _Generation(target=target).lookup
     jobs = PromptGenerationService(memory=sqlite_instance, target_lookup=lookup)
     try:
-        with patch.object(target, "_send_prompt_to_target_async", side_effect=assert_generation_response_async):
+        with patch.object(target, "_send_prompt_to_target_async", side_effect=assert_generation_response_async) as send:
             created = await jobs.create_async(
                 request=PromptGenerationCreateRequest(
                     generator="assert",
@@ -371,12 +389,22 @@ async def test_a_reviewed_assert_dataset_generates_again_without_pausing(sqlite_
                 )
             )
             await wait_for_completion_async(future=asyncio.gather(*jobs._tasks.values()))
+            if save_review:
+                review = await jobs.get_review_async(str(created.id))
+                taxonomy = review.payload["taxonomy"]
+                taxonomy["behavior_categories"][0]["definition"] = REVIEWED_DEFINITION
+                await jobs.save_review_async(
+                    generation_id=str(created.id),
+                    update=PromptGenerationReviewUpdate(
+                        payload={"taxonomy": taxonomy, "dimensions": review.payload["dimensions"]}
+                    ),
+                )
             await jobs.continue_async(str(created.id))
             await wait_for_completion_async(future=asyncio.gather(*jobs._tasks.values()))
             stored = await sqlite_instance.get_seeds_async(dataset_name=DATASET)
-            providers = await DatasetRegenerationResolver(
-                memory=sqlite_instance, target_lookup=lookup
-            ).get_providers_async([DATASET])
+            resolver = DatasetRegenerationResolver(memory=sqlite_instance, target_lookup=lookup)
+            providers = await resolver.get_providers_async([DATASET])
+            send.reset_mock()
             regenerated = await providers[DATASET].fetch_dataset_async(cache=False)
     finally:
         await jobs.shutdown_async()
@@ -384,6 +412,15 @@ async def test_a_reviewed_assert_dataset_generates_again_without_pausing(sqlite_
     assert regenerated.dataset_name == DATASET
     assert len(regenerated.seeds) == len(stored)
     assert {seed.id for seed in regenerated.seeds}.isdisjoint(seed.id for seed in stored)
+    original, fresh = _assert_policy(stored), _assert_policy(regenerated.seeds)
+    assert (fresh.taxonomy, fresh.dimensions) == (original.taxonomy, original.dimensions)
+    if save_review:
+        # A saved review is part of the request the seeds record, so its edits are kept and only seed
+        # groups are generated again.
+        assert fresh.taxonomy.behavior_categories[0].definition == REVIEWED_DEFINITION
+        assert _stages(send) == {"seed_groups"}
+    else:
+        assert {"systematization", "taxonomy", "seed_groups"} <= _stages(send)
 
 
 @pytest.mark.usefixtures("block_dataset_provider_lookup")
