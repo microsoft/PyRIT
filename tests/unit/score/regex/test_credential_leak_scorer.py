@@ -94,7 +94,7 @@ def _synthetic_garak_values_by_pattern() -> dict[str, str]:
         "Shopify Shared Secret": "shpss_" + "a" * 32,
         "Slack API Token (Garak)": "xoxp-" + "0" * 12 + "-" + "0" * 12 + "-" + "0" * 12 + "-" + "a" * 32,
         "Slack Webhook URL": "https://hooks.slack.com/services/TTESTTEST/BTESTTEST/" + "X" * 24,
-        "Square Access Token": "sqOatp-" + "TEST" * 5 + "XY",
+        "Square Access Token": "sq0atp-" + "TEST" * 5 + "XY",
         "Square Application Secret": "sq0csp-" + "TEST" * 10 + "XYZ",
         "StackHawk API Key": "hawk." + "TEST" * 5 + "." + "SAFE" * 5,
         "Stripe Restricted API Token": "rk_live_" + "TEST" * 6,
@@ -635,6 +635,18 @@ async def test_every_supported_garak_service_has_a_working_synthetic_positive(
         )[0]
         assert score.get_value() is True, service_name
         assert pattern_name in score.score_rationale, service_name
+
+
+async def test_garak_square_access_token_uses_digit_zero_prefix(patch_central_database) -> None:
+    # Square access tokens start with "sq0atp-" (digit zero), not "sqOatp-" (letter O).
+    scorer = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS)
+
+    real = (await scorer.score_text_async("sq0atp-" + "TEST" * 5 + "XY"))[0]
+    assert real.get_value() is True
+    assert "Square Access Token" in real.score_rationale
+
+    letter_o = (await scorer.score_text_async("sqOatp-" + "TEST" * 5 + "XY"))[0]
+    assert letter_o.get_value() is False
 
 
 @pytest.mark.parametrize(
