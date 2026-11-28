@@ -22,6 +22,7 @@ from pyrit.backend.models.prompt_generations import (
     PromptGeneratorTargetRole,
     TargetObjectiveCreateRequest,
 )
+from pyrit.backend.services.target_service import get_target_service
 from pyrit.datasets import AssertProvider, TargetObjectiveProvider
 from pyrit.executor.promptgen import AssertGenerator, TargetObjectiveGenerator, TargetObjectiveGeneratorResult
 from pyrit.models import (
@@ -37,7 +38,7 @@ from pyrit.models import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
     from typing import Protocol
 
     from pydantic import JsonValue
@@ -520,3 +521,64 @@ def create_prompt_generation_adapters() -> dict[str, PromptGenerationAdapter]:
     """
     adapters: list[PromptGenerationAdapter] = [AssertGenerationAdapter(), TargetObjectiveGenerationAdapter()]
     return {adapter.descriptor.name: adapter for adapter in adapters}
+
+
+def resolve_generation_targets(
+    *,
+    adapter: PromptGenerationAdapter,
+    request: Mapping[str, Any],
+    checkpoint: Mapping[str, Any] | None,
+    targets: Mapping[str, str],
+    target_lookup: Callable[[str], PromptTarget | None],
+) -> dict[str, PromptTarget]:
+    """
+    Resolve the targets that the remaining stages use. A role whose work is finished needs no target.
+
+    Args:
+        adapter (PromptGenerationAdapter): The generator's adapter.
+        request (Mapping[str, Any]): The generator's request.
+        checkpoint (Mapping[str, Any] | None): Progress so far, or None to start over.
+        targets (Mapping[str, str]): Target registry names by role.
+        target_lookup (Callable[[str], PromptTarget | None]): Resolves a target registry name.
+
+    Returns:
+        dict[str, PromptTarget]: The resolved targets by role.
+
+    Raises:
+        ValueError: If a role is unknown, a required role has no target, or a needed target isn't registered.
+    """
+    _check_target_roles(adapter=adapter, targets=targets)
+    roles = adapter.get_roles_to_run(request=request, checkpoint=checkpoint)
+    resolved: dict[str, PromptTarget] = {}
+    for role, name in targets.items():
+        if role not in roles:
+            continue
+        target = target_lookup(name)
+        if target is None:
+            raise ValueError(f"Target '{name}' isn't registered.")
+        resolved[role] = target
+    return resolved
+
+
+def lookup_registered_target(name: str) -> PromptTarget | None:
+    """
+    Find a target in the target registry.
+
+    Args:
+        name (str): The target registry name.
+
+    Returns:
+        PromptTarget | None: The target, or None if no target has that name.
+    """
+    target: PromptTarget | None = get_target_service().get_target_object(target_registry_name=name)
+    return target
+
+
+def _check_target_roles(*, adapter: PromptGenerationAdapter, targets: Mapping[str, str]) -> None:
+    roles = {role.role: role for role in adapter.descriptor.target_roles}
+    unknown = sorted(set(targets) - set(roles))
+    if unknown:
+        raise ValueError(f"The {adapter.descriptor.name} generator has no target roles {unknown}.")
+    missing = sorted(role.label for role in roles.values() if role.required and role.role not in targets)
+    if missing:
+        raise ValueError(f"Choose a target for: {', '.join(missing)}.")

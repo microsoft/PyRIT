@@ -32,6 +32,7 @@ from pyrit.backend.models.datasets import (
     SeedExampleSummary,
     SeedMemberView,
 )
+from pyrit.backend.services.dataset_regeneration import DatasetRegenerationResolver
 from pyrit.common.pagination import DecodedKeysetCursor, decode_keyset_cursor, encode_keyset_cursor, fingerprint_filters
 from pyrit.common.text_search import compile_like_pattern, validate_text_search
 from pyrit.datasets import SeedDatasetProvider
@@ -78,9 +79,16 @@ def parse_dataset_selection_key(selection_key: str) -> str | None:
 class DatasetService:
     """Service for listing seed datasets."""
 
-    def __init__(self) -> None:
-        """Initialize the dataset service."""
+    def __init__(self, *, regeneration: DatasetRegenerationResolver | None = None) -> None:
+        """
+        Initialize the dataset service.
+
+        Args:
+            regeneration (DatasetRegenerationResolver | None): Finds the stored datasets a scan can generate
+                again. Defaults to one that reads the central memory's generation records.
+        """
         self._memory = CentralMemory.get_memory_instance()
+        self._regeneration = regeneration or DatasetRegenerationResolver(memory=self._memory)
 
     async def delete_dataset_async(self, *, selection_key: str) -> DatasetDeletionResponse:
         """
@@ -155,6 +163,7 @@ class DatasetService:
         named_summaries = {summary.dataset_name: summary for summary in summaries if summary.dataset_name}
 
         dataset_names = set(named_summaries) if loaded_only else provider_names | set(named_summaries)
+        regenerable = await self._regeneration.get_providers_async(set(named_summaries))
 
         items: list[DatasetInfo] = []
         for dataset_name in sorted(dataset_names):
@@ -166,6 +175,7 @@ class DatasetService:
                     selection_key=f"dataset:named:{dataset_name}",
                     loaded=summary is not None,
                     provider_available=dataset_name in provider_names,
+                    regeneration_available=dataset_name in regenerable,
                     provider=descriptor,
                     origins=list(summary.origins) if summary else [],
                     logical_examples=summary.logical_examples if summary else None,

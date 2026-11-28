@@ -41,6 +41,7 @@ from pyrit.backend.models import (
     ScenarioRunListResponse,
     filter_sensitive_fields,
 )
+from pyrit.backend.services.dataset_regeneration import DatasetRegenerationResolver
 from pyrit.backend.services.live_attack_reader import LiveAttack
 from pyrit.backend.services.pagination import (
     decode_keyset_cursor,
@@ -123,6 +124,7 @@ from pyrit.registry.instance_registry import (
 from pyrit.registry.resolution import reject_non_external_params, resolve_declared_params
 from pyrit.scenario import IncompatibleTechniquePolicy, Scenario
 from pyrit.scenario.core import get_default_adversarial_target, override_default_adversarial_target
+from pyrit.scenario.core.dataset_configuration import refresh_stored_datasets_with
 from pyrit.setup.initializers import FindingsInitializer
 
 if TYPE_CHECKING:
@@ -289,16 +291,20 @@ class ScenarioRunService:
         max_concurrent_runs: int = _DEFAULT_MAX_CONCURRENT_RUNS,
         memory: MemoryInterface | None = None,
         progress_read_model: ScenarioProgressReadModel | None = None,
+        dataset_regeneration: DatasetRegenerationResolver | None = None,
     ) -> None:
         """
         Initialize the scenario run service.
 
         ``max_concurrent_runs`` remains accepted for configuration compatibility;
-        scenario execution is always serialized to one active run.
+        scenario execution is always serialized to one active run. ``dataset_regeneration``
+        finds the stored generated datasets a new run under ``always`` generates again; it
+        defaults to one that reads this service's memory.
         """
         if max_concurrent_runs < 1:
             raise ValueError("max_concurrent_runs must be at least 1.")
         self._memory = memory if memory is not None else CentralMemory.get_memory_instance()
+        self._dataset_regeneration = dataset_regeneration or DatasetRegenerationResolver(memory=self._memory)
         self._active_tasks: dict[str, _ActiveTask] = {}
         self._configuration_resolver = ScenarioConfigurationResolver()
         self._progress_read_model = (
@@ -1071,12 +1077,26 @@ class ScenarioRunService:
                 references = stored.metadata.get(_LAUNCH_REFERENCES_METADATA_KEY) if stored is not None else None
                 if isinstance(references, dict):
                     metadata["scenario_expected_role_references_v1"] = references
-            scenario = await self._initialize_scenario_async(
-                request=request,
-                init_kwargs=init_kwargs,
-                initial_metadata=metadata,
-            )
+            with self._dataset_regeneration_scope(new_run=not request.scenario_result_id):
+                scenario = await self._initialize_scenario_async(
+                    request=request,
+                    init_kwargs=init_kwargs,
+                    initial_metadata=metadata,
+                )
         return _PreparedRun(scenario=scenario, adversarial_target=adversarial_target)
+
+    def _dataset_regeneration_scope(self, *, new_run: bool) -> contextlib.AbstractContextManager[None]:
+        """
+        Let a new run's dataset preparation generate stored generated datasets again under ``always``.
+
+        A resumed run reads the seeds it planned, so it never regenerates.
+
+        Returns:
+            contextlib.AbstractContextManager[None]: The scope to prepare the run's datasets in.
+        """
+        if not new_run:
+            return contextlib.nullcontext()
+        return refresh_stored_datasets_with(self._dataset_regeneration.get_providers_async)
 
     @staticmethod
     def _validate_initial_metadata(*, initial_metadata: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -1946,7 +1966,8 @@ class ScenarioRunService:
         try:
             with override_default_adversarial_target(active.adversarial_target):
                 if active.prepare_datasets:
-                    await active.scenario.initialize_async()
+                    with self._dataset_regeneration_scope(new_run=True):
+                        await active.scenario.initialize_async()
                 await active.scenario.run_async()
 
         except asyncio.CancelledError:

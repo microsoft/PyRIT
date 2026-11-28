@@ -56,7 +56,7 @@ from pyrit.models import (
 from pyrit.models.dataset_limit import DatasetLimit, ResolvedDatasetLimit, normalize_dataset_limit
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Sequence
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping, Sequence
 
     from pyrit.datasets import SeedDatasetProvider
     from pyrit.memory import MemoryInterface
@@ -89,6 +89,44 @@ def _without_fetch_deprecation() -> Generator[None, None, None]:
         yield
     finally:
         _quiet_fetch_deprecation.reset(token)
+
+
+_stored_dataset_refresh: ContextVar[Callable[[Sequence[str]], Awaitable[Mapping[str, SeedDatasetProvider]]] | None] = (
+    ContextVar("stored_dataset_refresh", default=None)
+)
+
+
+@contextmanager
+def refresh_stored_datasets_with(
+    lookup: Callable[[Sequence[str]], Awaitable[Mapping[str, SeedDatasetProvider]]],
+) -> Generator[None, None, None]:
+    """
+    Supply providers for stored datasets that a refresh would otherwise keep.
+
+    Within this scope, preparation under ``ALWAYS`` passes ``lookup`` the names of stored datasets that have
+    no configured or registered provider, and refreshes each one it returns a provider for. Other datasets
+    and policies never call it, so loading missing datasets and runs that resume are unaffected.
+
+    Args:
+        lookup (Callable[[Sequence[str]], Awaitable[Mapping[str, SeedDatasetProvider]]]): Returns a provider
+            for each name it can refresh. A name it leaves out keeps its stored copy.
+
+    Yields:
+        None: While preparation uses ``lookup``.
+    """
+    token = _stored_dataset_refresh.set(lookup)
+    try:
+        yield
+    finally:
+        _stored_dataset_refresh.reset(token)
+
+
+async def _get_stored_refresh_providers_async(names: list[str]) -> dict[str, SeedDatasetProvider]:
+    lookup = _stored_dataset_refresh.get()
+    if lookup is None or not names:
+        return {}
+    found = await lookup(names)
+    return {name: found[name] for name in names if name in found}
 
 
 def _warn_if_fetch_never(fetch: object) -> None:
@@ -784,9 +822,9 @@ class DatasetConfiguration:
         """
         Check all sources and resolve a provider for each dataset preparation would write, without fetching.
 
-        Under ``ALWAYS``, a stored dataset with no configured or registered provider keeps its stored copy:
-        it's left out of the plan, and preparation logs a warning naming it. A missing dataset without a
-        provider still fails.
+        Under ``ALWAYS``, a stored dataset with no configured or registered provider, and none from a
+        ``refresh_stored_datasets_with`` scope, keeps its stored copy: it's left out of the plan, and
+        preparation logs a warning naming it. A missing dataset without a provider still fails.
 
         Returns:
             tuple[dict[str, DatasetFetchPolicy], dict[str, SeedDatasetProvider]]: Every source's
@@ -829,6 +867,8 @@ class DatasetConfiguration:
         unresolved = [name for name in to_fetch if name not in providers]
         if unresolved:
             providers.update(await SeedDatasetProvider.get_providers_by_name_async(dataset_names=unresolved))
+        kept = [name for name in to_fetch if name not in providers and name in stored_names]
+        providers.update(await _get_stored_refresh_providers_async(kept))
         unavailable = [name for name in to_fetch if name not in providers and name not in stored_names]
         if unavailable:
             raise DatasetConstraintError(f"Datasets {unavailable} are missing and have no provider. Import them first.")
