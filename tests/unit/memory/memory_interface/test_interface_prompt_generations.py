@@ -98,6 +98,21 @@ async def test_list_is_newest_first_then_by_id(sqlite_instance: SQLiteMemory) ->
     assert [generation.id for generation in listed] == [*sorted(tied), older.id]
 
 
+async def test_completed_list_leaves_out_checkpoints_and_other_statuses(sqlite_instance: SQLiteMemory) -> None:
+    newer = _generation(
+        dataset_name="newer",
+        status=PromptGenerationStatus.COMPLETED,
+        checkpoint={"objectives": ["a", "b"]},
+        summary={"group_count": 2},
+    )
+    older = _generation(dataset_name="older", status=PromptGenerationStatus.COMPLETED, created_at=NOW - timedelta(1))
+    await sqlite_instance.add_prompt_generations_async(generations=[older, newer, _generation(dataset_name="queued")])
+
+    completed = await sqlite_instance.get_completed_prompt_generations_async()
+    assert [generation.id for generation in completed] == [newer.id, older.id]
+    assert completed[0] == _changed(newer, checkpoint=None, summary=None, progress=PromptGenerationProgress())
+
+
 async def test_reading_an_unknown_generation_returns_none(sqlite_instance: SQLiteMemory) -> None:
     await sqlite_instance.add_prompt_generations_async(generations=[_generation()])
     assert await sqlite_instance.get_prompt_generation_async(generation_id=uuid.uuid4()) is None
