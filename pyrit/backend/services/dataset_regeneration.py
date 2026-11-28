@@ -155,9 +155,7 @@ class DatasetRegenerationResolver:
                 logger.info("Dataset '%s' can't be generated again: %s", record.dataset_name, error)
         return providers
 
-    def _create_provider(
-        self, *, record: PromptGenerationRecord, seeds: list[SeedRecord]
-    ) -> GeneratedDatasetProvider:
+    def _create_provider(self, *, record: PromptGenerationRecord, seeds: list[SeedRecord]) -> GeneratedDatasetProvider:
         adapter = self._adapters.get(record.generator)
         if adapter is None:
             raise ValueError(f"Unknown generator '{record.generator}'.")

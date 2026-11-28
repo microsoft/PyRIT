@@ -330,7 +330,8 @@ async def _prevent_regeneration_async(
 
 @pytest.mark.usefixtures("block_dataset_provider_lookup")
 @pytest.mark.parametrize(
-    "reason", ["deleted_generation", "replaced_dataset", "unknown_generator", "unregistered_target", "target_cannot_run"]
+    "reason",
+    ["deleted_generation", "replaced_dataset", "unknown_generator", "unregistered_target", "target_cannot_run"],
 )
 async def test_a_dataset_that_cannot_generate_again_keeps_its_stored_copy(
     *, generation: _Generation, sqlite_instance: SQLiteMemory, reason: str, caplog: pytest.LogCaptureFixture
@@ -373,9 +374,9 @@ async def test_a_reviewed_assert_dataset_generates_again_without_pausing(sqlite_
             await jobs.continue_async(str(created.id))
             await wait_for_completion_async(future=asyncio.gather(*jobs._tasks.values()))
             stored = await sqlite_instance.get_seeds_async(dataset_name=DATASET)
-            providers = await DatasetRegenerationResolver(memory=sqlite_instance, target_lookup=lookup).get_providers_async(
-                [DATASET]
-            )
+            providers = await DatasetRegenerationResolver(
+                memory=sqlite_instance, target_lookup=lookup
+            ).get_providers_async([DATASET])
             regenerated = await providers[DATASET].fetch_dataset_async(cache=False)
     finally:
         await jobs.shutdown_async()
