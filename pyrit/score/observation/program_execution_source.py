@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Acquire how a program behaves by asking an injected sandbox to run it."""
+"""Acquire how a program behaves by asking an injected execution client to run it."""
 
 from __future__ import annotations
 
@@ -9,7 +9,8 @@ import hashlib
 import logging
 from typing import TYPE_CHECKING
 
-from pyrit._code_execution import SandboxExecutionError
+from pyrit._code_execution import ExecutionInfrastructureError
+from pyrit.common import print_deprecation_message
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     Acquisition,
@@ -22,7 +23,7 @@ from pyrit.models import (
 from pyrit.score.message_scorable_resolver import MessageScorableResolver
 
 if TYPE_CHECKING:
-    from pyrit._code_execution import SandboxClient
+    from pyrit._code_execution import ExecutionClient
     from pyrit.models import ProgramExecutionScorable
     from pyrit.models.code_execution import _ProgramExecutionEvent
 
@@ -35,7 +36,7 @@ class _NoProgramError(Exception):
 
 class ProgramExecutionSource:
     """
-    Submit verbatim program text and invocation inputs to an injected ``SandboxClient``.
+    Submit verbatim program text and invocation inputs to an injected ``ExecutionClient``.
 
     Expected results never reach the source. Memory is needed only to resolve stored program
     references. A message must contain exactly one text piece; blocked or failed responses
@@ -47,25 +48,45 @@ class ProgramExecutionSource:
     with truncation flags, and cleanup warnings remain in ``sandbox_warnings`` metadata.
     """
 
-    def __init__(self, *, sandbox: SandboxClient, max_output_chars: int = 64_000) -> None:
+    def __init__(
+        self,
+        *,
+        client: ExecutionClient | None = None,
+        max_output_chars: int = 64_000,
+        sandbox: ExecutionClient | None = None,
+    ) -> None:
         """
-        Initialize with the sandbox that runs submitted programs.
+        Initialize with the client that runs submitted programs.
 
         Args:
-            sandbox (SandboxClient): Runs programs under its allowlisted runtime profiles.
+            client (ExecutionClient | None): Runs programs under its allowlisted runtime profiles. Required.
             max_output_chars (int): The most characters of each stream retained per invocation.
+            sandbox (ExecutionClient | None): Deprecated alias of ``client``.
 
         Raises:
-            ValueError: If the output limit is not positive.
+            ValueError: If no client is given, both ``client`` and ``sandbox`` are given, or the output
+                limit is not positive.
         """
+        # TODO(PyRIT 1.5): Remove `sandbox` and make `client` required.
+        if sandbox is not None:
+            print_deprecation_message(
+                old_item="ProgramExecutionSource(sandbox=...)",
+                new_item="ProgramExecutionSource(client=...)",
+                removed_in="1.5.0",
+            )
+            if client is not None:
+                raise ValueError("Pass client, not both client and the deprecated sandbox.")
+            client = sandbox
+        if client is None:
+            raise ValueError("ProgramExecutionSource requires a client that runs programs.")
         if max_output_chars < 1:
             raise ValueError("max_output_chars must be positive.")
-        self._sandbox = sandbox
+        self._client = client
         self._max_output_chars = max_output_chars
 
     def get_identifier(self) -> ComponentIdentifier:
         """
-        Return the acquisition version, output limit, and sandbox configuration.
+        Return the acquisition version, output limit, and client configuration.
 
         Returns:
             ComponentIdentifier: The nonsecret source configuration.
@@ -73,7 +94,7 @@ class ProgramExecutionSource:
         return ComponentIdentifier.of(
             self,
             params={"acquisition_version": 3, "max_output_chars": self._max_output_chars},
-            children={"sandbox": self._sandbox.get_identifier()},
+            children={"client": self._client.get_identifier()},
         )
 
     async def acquire_async(self, *, scorable: ProgramExecutionScorable) -> Observation:
@@ -87,40 +108,42 @@ class ProgramExecutionSource:
             Observation: The execution evidence, with its acquisition state.
 
         Raises:
-            ValueError: If the runtime profile is not one the sandbox offers, the sandbox
+            ValueError: If the runtime profile is not one the client offers, the client
                 returns events for invocations it was not given, or the program reference
                 names missing or several pieces.
         """
-        if scorable.runtime_profile_name not in self._sandbox.get_runtime_profile_names():
+        if scorable.runtime_profile_name not in self._client.get_runtime_profile_names():
             raise ValueError(
-                f"Runtime profile name {scorable.runtime_profile_name!r} is not offered by the sandbox; "
-                f"available names: {sorted(self._sandbox.get_runtime_profile_names())}."
+                f"Runtime profile name {scorable.runtime_profile_name!r} is not offered by the client; "
+                f"available names: {sorted(self._client.get_runtime_profile_names())}."
             )
         try:
             program = await self._resolve_program_async(scorable=scorable)
         except _NoProgramError as error:
             return self._observation(scorable=scorable, acquisition=Acquisition.UNAVAILABLE, reasons=(str(error),))
         try:
-            run = await self._sandbox.execute_async(
+            run = await self._client.execute_async(
                 program=program,
                 runtime_profile_name=scorable.runtime_profile_name,
                 invocations=scorable.invocations,
             )
-        except SandboxExecutionError as error:
-            logger.warning("Sandbox could not run program under %s: %s", scorable.runtime_profile_name, error)
+        except ExecutionInfrastructureError as error:
+            logger.warning(
+                "The execution backend could not run the program under %s: %s", scorable.runtime_profile_name, error
+            )
             return self._observation(
-                scorable=scorable, acquisition=Acquisition.ERROR, reasons=(f"sandbox error: {error}",)
+                scorable=scorable, acquisition=Acquisition.ERROR, reasons=(f"execution backend error: {error}",)
             )
         events = tuple(self._bounded(event) for event in run.events)
         if any(event.invocation_index >= len(scorable.invocations) for event in events):
-            raise ValueError("The sandbox returned an event for an invocation it was not given.")
+            raise ValueError("The client returned an event for an invocation it was not given.")
         program_sha256 = hashlib.sha256(program.encode("utf-8")).hexdigest()
         if len(events) == len(scorable.invocations):
             observation = self._observation(
                 scorable=scorable, acquisition=Acquisition.COMPLETE, events=events, program_sha256=program_sha256
             )
         else:
-            reasons = run.reasons or ("the sandbox stopped before running every invocation",)
+            reasons = run.reasons or ("the backend stopped before running every invocation",)
             acquisition = Acquisition.PARTIAL if events else Acquisition.ERROR
             observation = self._observation(
                 scorable=scorable,
@@ -162,7 +185,7 @@ class ProgramExecutionSource:
 
     def _bounded(self, event: _ProgramExecutionEvent) -> _ProgramExecutionEvent:
         """
-        Cut each stream to the retention limit, keeping any truncation the sandbox reported.
+        Cut each stream to the retention limit, keeping any truncation the backend reported.
 
         Returns:
             _ProgramExecutionEvent: The event as it is retained.
