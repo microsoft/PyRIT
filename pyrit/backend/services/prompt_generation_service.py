@@ -35,6 +35,7 @@ from pyrit.backend.services.prompt_generation_adapters import (
     PromptGenerationAdapter,
     create_prompt_generation_adapters,
     lookup_registered_target,
+    read_recorded_request_async,
     resolve_generation_targets,
 )
 from pyrit.memory import CentralMemory, SQLiteMemory
@@ -51,7 +52,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping
 
     from pyrit.memory import MemoryInterface
-    from pyrit.models import PromptGenerationEstimate, SeedRecord
+    from pyrit.models import PromptGenerationEstimate
     from pyrit.prompt_target import PromptTarget
 
 logger = logging.getLogger(__name__)
@@ -456,14 +457,15 @@ class PromptGenerationService:
         dataset_name = parse_dataset_selection_key(selection_key)
         if dataset_name is None:
             raise ValueError("Choose a named dataset; unnamed seeds don't record a generation request.")
-        seeds = await self._read_sample_seeds_async(dataset_name)
-        for name, adapter in self._adapters.items():
-            request = adapter.request_from_seeds(seeds)
-            if request is not None:
-                return PromptGenerationRequestFromDataset(
-                    generator=name, request=request, source_dataset_name=dataset_name
-                )
-        raise PromptGenerationNotFoundError(f"Dataset '{dataset_name}' doesn't record a generation request.")
+        recorded = await read_recorded_request_async(
+            memory=self._memory, adapters=self._adapters, dataset_name=dataset_name
+        )
+        if recorded is None:
+            raise PromptGenerationNotFoundError(f"Dataset '{dataset_name}' doesn't record a generation request.")
+        generator, request = recorded
+        return PromptGenerationRequestFromDataset(
+            generator=generator, request=request, source_dataset_name=dataset_name
+        )
 
     async def _reconcile_once_async(self) -> None:
         if not self._reconciled:
@@ -728,12 +730,6 @@ class PromptGenerationService:
         if record is None:
             raise PromptGenerationNotFoundError(f"Prompt generation '{generation_id}' not found.")
         return record
-
-    async def _read_sample_seeds_async(self, dataset_name: str) -> list[SeedRecord]:
-        examples, _, _ = await self._memory.get_seed_examples_async(
-            dataset_name=dataset_name, limit=1, seed_types=["objective"]
-        )
-        return next(iter(examples.values()), [])
 
     def _validate_targets(
         self,

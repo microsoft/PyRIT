@@ -43,6 +43,7 @@ if TYPE_CHECKING:
 
     from pydantic import JsonValue
 
+    from pyrit.memory import MemoryInterface
     from pyrit.models import SeedDataset, SeedRecord
     from pyrit.prompt_target import PromptTarget
 
@@ -558,6 +559,30 @@ def resolve_generation_targets(
             raise ValueError(f"Target '{name}' isn't registered.")
         resolved[role] = target
     return resolved
+
+
+async def read_recorded_request_async(
+    *, memory: MemoryInterface, adapters: Mapping[str, PromptGenerationAdapter], dataset_name: str
+) -> tuple[str, dict[str, Any]] | None:
+    """
+    Read the generation request a stored dataset's newest objective records.
+
+    Args:
+        memory (MemoryInterface): Memory that stores the dataset.
+        adapters (Mapping[str, PromptGenerationAdapter]): The generators to ask, by name, in order.
+        dataset_name (str): The stored dataset's name.
+
+    Returns:
+        tuple[str, dict[str, Any]] | None: The name of the first generator that recognizes the request and the
+            request, or None when the newest objective records no generation settings.
+    """
+    examples, _, _ = await memory.get_seed_examples_async(dataset_name=dataset_name, limit=1, seed_types=["objective"])
+    seeds = next(iter(examples.values()), [])
+    for name, adapter in adapters.items():
+        request = adapter.request_from_seeds(seeds)
+        if request is not None:
+            return name, request
+    return None
 
 
 def lookup_registered_target(name: str) -> PromptTarget | None:
