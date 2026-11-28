@@ -454,10 +454,10 @@ test('Regenerate generates a generated dataset again with its saved settings aft
   await section.screenshot({ path: testInfo.outputPath('datasets-regenerate-generated.png') })
   await page.getByRole('button', { name: 'Launch scan', exact: true }).click()
   const preview = page.getByRole('dialog', { name: 'Run preview' })
-  await expect(preview.getByRole('alert').filter({ hasText: 'full stored datasets' }))
-    .toContainText('full stored datasets: regenerable_objectives')
-  await expect(preview.getByRole('alert').filter({ hasText: 'run generation again' })).toContainText(
-    'Regenerate will run generation again for: regenerable_objectives, with its saved settings. This makes model calls',
+  const warning = preview.getByRole('alert')
+  await expect(warning).toContainText('full stored datasets: regenerable_objectives')
+  await expect(warning).toContainText(
+    'Runs generation again with saved settings, which makes model calls and can take minutes: regenerable_objectives.',
   )
   await preview.screenshot({ path: testInfo.outputPath('run-preview-regenerate-generated.png') })
   await preview.getByRole('button', { name: 'Launch scan', exact: true }).click()

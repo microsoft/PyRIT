@@ -106,19 +106,16 @@ export default function ScenarioRunPreviewDialog({
                 Filters and objective limits do not limit replacement. This can remove manual edits; runs
                 that already started keep the seeds they planned. Use a new dataset name to keep both
                 batches.
+                {refresh.regenerated.length > 0 && <Text block>
+                  Runs generation again with saved settings, which makes model calls and can take minutes:
+                  {` ${refresh.regenerated.join(', ')}.`}
+                </Text>}
                 {refresh.edited.length > 0 && <Text block>
                   User or unknown-origin data will be replaced: {refresh.edited.join(', ')}.
                 </Text>}
                 {refresh.unchecked.length > 0 && <Text block>
                   Existing data could not be checked for: {refresh.unchecked.join(', ')}.
                 </Text>}
-              </MessageBarBody>
-            </MessageBar>}
-            {refresh.regenerated.length > 0 && <MessageBar intent="warning">
-              <MessageBarBody role="alert">
-                Regenerate will run generation again for: {refresh.regenerated.join(', ')}, with
-                {refresh.regenerated.length === 1 ? ' its' : ' their'} saved settings. This makes model calls and
-                can take several minutes. Edits made while reviewing the original generation aren't applied again.
               </MessageBarBody>
             </MessageBar>}
             <dl className={styles.previewList}>

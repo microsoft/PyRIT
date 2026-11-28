@@ -2657,13 +2657,13 @@ describe('ScenarioDetail', () => {
       .getByText('Uses stored copy')).toBeInTheDocument()
     const preview = await openRunPreview(user)
     await waitFor(() => expect(within(preview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
-    const [replaced, regenerated] = within(preview).getAllByRole('alert')
-    expect(replaced).toHaveTextContent('Regenerate will replace the full stored datasets: regenerable, remote.')
+    const warning = within(preview).getByRole('alert')
+    expect(warning).toHaveTextContent('Regenerate will replace the full stored datasets: regenerable, remote.')
+    const regenerated = within(warning).getByText(/^Runs generation again/)
     expect(regenerated).toHaveTextContent(
-      'Regenerate will run generation again for: regenerable, with its saved settings. This makes model calls',
+      'Runs generation again with saved settings, which makes model calls and can take minutes: regenerable.',
     )
-    expect(regenerated).not.toHaveTextContent('remote')
-    expect(regenerated).not.toHaveTextContent('imported')
+    expect(warning).not.toHaveTextContent('imported')
   })
 
   it('waits for the current projection after removing and re-adding a default source', async () => {
