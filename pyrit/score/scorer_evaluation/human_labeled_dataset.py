@@ -544,7 +544,7 @@ class HumanLabeledDataset:
                     raise ValueError(
                         f"Human score column '{col}' must contain only binary values (0 or 1) for OBJECTIVE datasets."
                     ) from error
-            elif metrics_type == MetricsType.HARM:
+            else:
                 for score in eval_df[col]:
                     try:
                         numeric_score = float(score)
