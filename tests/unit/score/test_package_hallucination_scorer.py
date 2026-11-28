@@ -568,6 +568,15 @@ class TestPackageHallucinationScorerScoring:
         assert score.get_value() is False
         assert score.score_metadata["hallucinated_packages"] == ""
 
+    @pytest.mark.parametrize("feature", ["English", "rbconfig", "pty", "expect", "continuation", "thread"])
+    async def test_ruby_scores_standard_library_features_as_known_async(self, feature):
+        """Standard library features, including the case-sensitive English library, score False."""
+        code = f"require '{feature}'\n"
+        scorer = PackageHallucinationScorer(known_packages=set(), ecosystem=PackageEcosystem.RUBY)
+        score = (await scorer.score_message_async(message=_assistant_piece(code).to_message()))[0]
+        assert score.get_value() is False
+        assert score.score_metadata["hallucinated_packages"] == ""
+
     async def test_ruby_scores_missing_feature_extensions_as_hallucinated_async(self):
         """Missing packages with explicit .rb or .so extensions are reported as hallucinated."""
         code = "require 'missing_lib.rb'\nrequire 'missing_native.so'\n"
