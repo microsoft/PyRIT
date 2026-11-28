@@ -10,6 +10,7 @@ from unit.mocks import store_message_async
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     ComponentIdentifier,
+    FloatFeedback,
     MatchesObjective,
     Message,
     MessagePiece,
@@ -26,6 +27,7 @@ from pyrit.score import (
     TrueFalseCompositeScorer,
     TrueFalseScoreAggregator,
 )
+from pyrit.score.score_utils import normalize_score_to_float
 
 
 def _mock_scorer_id(name: str = "MockScorer") -> ComponentIdentifier:
@@ -353,14 +355,17 @@ def test_with_scorer_block_policy_returns_subclass(patch_central_database):
 class _CountingScorer(MockScorer):
     """A mock scorer that records how often it ran and can leave its verdict undetermined."""
 
-    def __init__(self, *, verdict: bool | None) -> None:
+    def __init__(self, *, verdict: bool | None, float_value: float | None = None) -> None:
         super().__init__(score_value=bool(verdict), score_rationale=f"verdict {verdict}")
         self._verdict = verdict
+        self._float_value = float_value
         self.calls = 0
 
     async def _score_piece_async(self, message_piece: MessagePiece, *, objective: str | None = None) -> list[Score]:
         self.calls += 1
         scores = await super()._score_piece_async(message_piece, objective=objective)
+        if self._float_value is not None:
+            scores = [scores[0].model_copy(update={"score_metadata": FloatFeedback(self._float_value).to_metadata()})]
         if self._verdict is None:
             return [
                 scores[0].model_copy(
@@ -408,3 +413,37 @@ def test_sequential_composite_rejects_an_aggregator_that_cannot_end_early(patch_
             scorers=[_CountingScorer(verdict=True)],
             sequential=True,
         )
+
+
+def test_sequential_mode_is_part_of_the_identity_and_keeps_child_order_significant(patch_central_database):
+    gate, check = _CountingScorer(verdict=True), _CountingScorer(verdict=True)
+    concurrent = TrueFalseCompositeScorer(aggregator=TrueFalseScoreAggregator.AND, scorers=[gate, check])
+    sequential = TrueFalseCompositeScorer(
+        aggregator=TrueFalseScoreAggregator.AND, scorers=[gate, check], sequential=True
+    )
+
+    concurrent_params, sequential_params = concurrent.get_identifier().params, sequential.get_identifier().params
+    assert concurrent_params.get("sub_scorers_order_independent") is True and "sequential" not in concurrent_params
+    assert sequential_params.get("sequential") is True and "sub_scorers_order_independent" not in sequential_params
+    assert sequential.get_identifier().hash != concurrent.get_identifier().hash
+
+
+async def test_sequential_composite_drops_a_child_float_once_it_skips_the_rest(mock_request):
+    scorable = MessageScorable.from_message(await store_message_async(mock_request))
+    gate_fails = TrueFalseCompositeScorer(
+        aggregator=TrueFalseScoreAggregator.AND,
+        scorers=[_CountingScorer(verdict=False, float_value=0.4), _CountingScorer(verdict=False, float_value=0.2)],
+        sequential=True,
+    )
+    check_fails = TrueFalseCompositeScorer(
+        aggregator=TrueFalseScoreAggregator.AND,
+        scorers=[_CountingScorer(verdict=True, float_value=0.9), _CountingScorer(verdict=False, float_value=0.2)],
+        sequential=True,
+    )
+
+    (stopped,) = await gate_fails.score_async(scorable=scorable)
+    (completed,) = await check_fails.score_async(scorable=scorable)
+
+    # Either way the combined verdict is false, and neither keeps one child's float as feedback.
+    assert FloatFeedback.read(stopped) is None and FloatFeedback.read(completed) is None
+    assert normalize_score_to_float(stopped) == normalize_score_to_float(completed) == 0.0

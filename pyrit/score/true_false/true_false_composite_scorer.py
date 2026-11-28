@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 from pyrit.common.task_utils import gather_with_cleanup_async
 from pyrit.models import (
     ComponentIdentifier,
+    FloatFeedback,
     Scorable,
     ScorableUnion,
     Score,
@@ -48,7 +49,10 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
     skipped once the verdict is settled: after a definite false under AND, or a definite true
     under OR. Put a cheap scorer first, such as an LLM judge of the response, so a slow or costly
     check, such as one that runs code in an environment, runs only when it could change the
-    verdict. An undetermined child settles nothing, so the next one still runs.
+    verdict. An undetermined child settles nothing, so the next one still runs. The verdict is the
+    same as running every child, but the score keeps only the children that ran, so the mode is
+    part of the scorer's identity, and a child's float is not kept as feedback once others were
+    skipped.
     """
 
     _SHORT_CIRCUIT_VERDICTS: dict[TrueFalseAggregatorFunc, bool] = {
@@ -115,8 +119,13 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
                 TrueFalseScoreAggregator.MAJORITY_RAISE_ON_EMPTY,
             )
         )
+        # In order, the first settling child decides the categories, rationale and evidence the score keeps,
+        # so the order matters and the mode is part of the identity.
+        params: dict[str, object] = {"sequential": True} if self._sequential else {}
+        if order_independent and not self._sequential:
+            params["sub_scorers_order_independent"] = True
         return self._create_identifier(
-            params={"sub_scorers_order_independent": True} if order_independent else None,
+            params=params or None,
             score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
             sub_scorers=[s.get_identifier() for s in self._scorers],
         )
@@ -196,8 +205,11 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
             list[Score]: ``[]`` when every child is non-applicable; otherwise, a list
                 containing one completed or undetermined aggregate score.
         """
+        stopped_early = False
         if self._sequential:
-            score_list_results = await self._score_in_order_async(scorable=scorable, expectation=expectation)
+            score_list_results, stopped_early = await self._score_in_order_async(
+                scorable=scorable, expectation=expectation
+            )
         else:
             score_list_results = await gather_with_cleanup_async(
                 scorer._score_nested_async(
@@ -217,6 +229,7 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
             # Score rejects a kind outside the union when it is constructed below.
             scorable=cast("ScorableUnion | None", scorable),
             message_piece_id=self._piece_id_from_scorable(scorable),
+            combines_skipped_scorers=stopped_early,
         )
         _set_snapshot_participation(
             score=result,
@@ -226,13 +239,13 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
 
     async def _score_in_order_async(
         self, *, scorable: Scorable, expectation: ScoringExpectation | None
-    ) -> list[list[Score]]:
+    ) -> tuple[list[list[Score]], bool]:
         """
         Run the children one at a time, stopping once the verdict can no longer change.
 
         Returns:
-            list[list[Score]]: Each child's scores, in order; a skipped child contributes none,
-                like a non-applicable one.
+            tuple[list[list[Score]], bool]: Each child's scores, in order, where a skipped child
+                contributes none, like a non-applicable one; and whether any child was skipped.
         """
         settling_verdict = self._SHORT_CIRCUIT_VERDICTS[self._score_aggregator]
         results: list[list[Score]] = []
@@ -246,8 +259,8 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
                 if skipped:
                     logger.info("Skipping %d later scorer(s): an earlier one settled the verdict.", skipped)
                 results.extend([] for _ in range(skipped))
-                break
-        return results
+                return results, skipped > 0
+        return results, False
 
     def _build_aggregate_score(
         self,
@@ -256,6 +269,7 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
         expectation: ScoringExpectation | None,
         scorable: ScorableUnion | None,
         message_piece_id: "uuid.UUID | str | None",
+        combines_skipped_scorers: bool = False,
     ) -> Score:
         """
         Reduce one score per child into the composite's single verdict.
@@ -265,6 +279,9 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
             expectation (ScoringExpectation | None): What the child scorers looked for.
             scorable (Scorable | None): What the composite was asked about.
             message_piece_id (uuid.UUID | str | None): The message piece anchor, when there is one.
+            combines_skipped_scorers (bool): Whether scorers were skipped after the verdict was settled.
+                A remaining child's float then describes only that child, not the combined verdict,
+                so it is dropped, as it is whenever several children are combined.
 
         Returns:
             Score: The aggregated true/false score.
@@ -284,6 +301,7 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
 
         result = self._score_aggregator(score_list)
         undetermined = result.value is None
+        metadata = FloatFeedback.remove_from(result.metadata) if combines_skipped_scorers else result.metadata
 
         return Score(
             score_value=None if undetermined else str(result.value),
@@ -291,7 +309,7 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
             score_value_description=result.description,
             score_type="true_false",
             score_category=result.category,
-            score_metadata=result.metadata,
+            score_metadata=metadata,
             score_rationale=result.rationale,
             scorer_class_identifier=self.get_identifier(),
             message_piece_id=message_piece_id,
