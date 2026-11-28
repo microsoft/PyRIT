@@ -24,6 +24,8 @@ export interface DatasetRefreshPreview {
   checking: boolean
   unconfirmed: boolean
   refreshed: string[]
+  /** The refreshed datasets that run generation again with their saved settings. */
+  regenerated: string[]
   edited: string[]
   unchecked: string[]
 }
@@ -110,6 +112,13 @@ export default function ScenarioRunPreviewDialog({
                 {refresh.unchecked.length > 0 && <Text block>
                   Existing data could not be checked for: {refresh.unchecked.join(', ')}.
                 </Text>}
+              </MessageBarBody>
+            </MessageBar>}
+            {refresh.regenerated.length > 0 && <MessageBar intent="warning">
+              <MessageBarBody role="alert">
+                Regenerate will run generation again for: {refresh.regenerated.join(', ')}, with
+                {refresh.regenerated.length === 1 ? ' its' : ' their'} saved settings. This makes model calls and
+                can take several minutes. Edits made while reviewing the original generation aren't applied again.
               </MessageBarBody>
             </MessageBar>}
             <dl className={styles.previewList}>
