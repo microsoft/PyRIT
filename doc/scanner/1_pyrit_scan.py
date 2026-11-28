@@ -159,7 +159,7 @@
 # the filtered or sampled objectives. Before any dataset write, fetched and retained sources
 # pass the configuration's filters, grouping, and validators without sampling. A fetch,
 # grouping, or validation failure keeps every selected dataset unchanged.
-# Replacement can remove manual edits and prevent older runs from resuming. A stored dataset
+# Replacement can remove manual edits; started runs keep their planned seeds. A stored dataset
 # without a provider keeps its stored copy. Storage commits are per dataset: a later write
 # failure does not undo an earlier successful write. The GUI loads missing datasets
 # automatically and never refreshes them before launch.

@@ -204,7 +204,7 @@ async def prepare_configurations_async(
         if policy is DatasetFetchPolicy.ALWAYS and name not in providers
     ]
     if kept:
-        logger.warning("Datasets %s have no provider to refresh from; keeping their stored copies.", kept)
+        logger.warning("Datasets %s have no provider, so they keep their stored copies.", kept)
     writers = {(id(config._memory), name): config._memory for config, _, providers in plans for name in providers}
     async with AsyncExitStack() as held:
         # One acquisition order keeps preparations that share datasets from waiting on each other.
@@ -757,7 +757,7 @@ class DatasetConfiguration:
 
         A refresh validates candidate and retained populations through the configuration's
         normal filters, grouping, and validators before any write. Validation does not sample
-        or replace stored seeds. A stored dataset with nothing to refresh from keeps its stored
+        or replace stored seeds. A stored dataset without a provider keeps its stored
         copy, and a warning names it.
 
         Args:

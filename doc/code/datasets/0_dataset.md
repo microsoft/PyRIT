@@ -70,7 +70,7 @@ Datasets can be loaded from local YAML files or fetched remotely from sources li
 
 A scan loads its datasets with one of two policies, set for the whole scan. `if_missing` fetches datasets that aren't
 stored yet; stored contents win, including edited and generated datasets. `always` replaces each dataset with a fresh
-copy from its provider when the scan starts. A stored dataset with no provider to refresh from, such as one generated
+copy from its provider when the scan starts. A stored dataset without a download provider, such as one generated
 or uploaded in the GUI, keeps its stored copy under `always`, and the backend logs a warning naming it. A refresh
 validates the full replacement before committing it, so a rejected refresh leaves the stored datasets unchanged.
 

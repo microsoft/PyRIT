@@ -801,7 +801,7 @@ async def test_refresh_keeps_stored_copy_of_source_without_provider_async(
     ]
     assert {seed.id: seed.value for seed in await sqlite_instance.get_seeds_async(dataset_name="b")} == kept
     # The launch check stays quiet; only preparation reports the kept copy.
-    assert caplog.text.count("Datasets ['b'] have no provider to refresh from; keeping their stored copies.") == 1
+    assert caplog.text.count("Datasets ['b'] have no provider, so they keep their stored copies.") == 1
 
 
 async def test_refresh_still_rejects_missing_source_without_provider_async(*, memory: MagicMock) -> None:

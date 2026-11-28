@@ -423,6 +423,67 @@ async def test_background_launch_honors_never_and_always_for_stored_data(policy:
 
 
 @pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
+async def test_background_launch_resumes_from_its_planned_groups_after_the_dataset_changes() -> None:
+    """A run whose datasets loaded in the background resumes from the seeds it planned, not the dataset now."""
+    memory = CentralMemory.get_memory_instance()
+    target = MockPromptTarget()
+    original_send = target._send_prompt_to_target_async
+    failing = True
+
+    async def send_async(*, normalized_conversation: list[Message]) -> list[Message]:
+        if failing and normalized_conversation[-1].get_value() == "Objective 1":
+            raise RuntimeError("Synthetic target failure")
+        return await original_send(normalized_conversation=normalized_conversation)
+
+    run_service = ScenarioRunService()
+    try:
+        with (
+            _run_patches(registry=_registry("test.resume"), target=target, providers={"manual_load": _provider()}),
+            patch.object(target, "_send_prompt_to_target_async", side_effect=send_async),
+        ):
+            summary = await run_service.start_run_async(
+                request=RunScenarioRequest(
+                    scenario_name="test.resume",
+                    target_name="offline",
+                    include_baseline=False,
+                    prepare_in_background=True,
+                )
+            )
+            run_id = summary.scenario_result_id
+            await _wait_for_run_async(run_service, scenario_result_id=run_id)
+            failed = await run_service.get_run_async(scenario_result_id=run_id)
+            assert failed is not None
+            assert failed.status is ScenarioRunState.FAILED
+            assert not failed.dataset_preparation_pending
+            planned = await memory.get_planned_seed_groups_async(scenario_result_id=run_id)
+            assert sorted(group.objective.value for groups in planned.values() for group in groups) == [
+                "Objective 0",
+                "Objective 1",
+            ]
+
+            # Regenerating the dataset meanwhile doesn't change what the run resumes with.
+            changed = _provider()
+            changed.fetch_dataset_async.return_value = SeedDataset(
+                dataset_name="manual_load",
+                seeds=[SeedObjective(value=f"Changed objective {i}", dataset_name="manual_load") for i in range(2)],
+            )
+            await DatasetAttackConfiguration(
+                sources=[DatasetSource(name="manual_load", provider=changed)], fetch=DatasetFetchPolicy.ALWAYS
+            ).prepare_async()
+            failing = False
+            resumed = await run_service.resume_run_async(scenario_result_id=run_id)
+            assert resumed.scenario_result_id == run_id
+            await _wait_for_run_async(run_service, scenario_result_id=run_id)
+        finished = await run_service.get_run_async(scenario_result_id=run_id)
+        assert finished is not None
+        assert finished.status is ScenarioRunState.COMPLETED, finished.error
+        assert target.prompt_sent.count("Objective 1") == 1
+        assert not any(prompt.startswith("Changed objective") for prompt in target.prompt_sent)
+    finally:
+        await run_service.shutdown_async()
+
+
+@pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
 @pytest.mark.parametrize("path", ["load", "run"])
 async def test_explicit_api_requests_retry_a_transient_provider_failure(
     *, path: str, compatibility_headers: dict[str, str]

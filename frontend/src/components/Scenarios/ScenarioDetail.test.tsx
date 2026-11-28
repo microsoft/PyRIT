@@ -2540,7 +2540,7 @@ describe('ScenarioDetail', () => {
     await waitFor(() => expect(within(preview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
     expect(within(preview).getByRole('alert')).toHaveTextContent('full stored datasets: harmbench')
     expect(within(preview).getByRole('alert')).toHaveTextContent('User or unknown-origin data will be replaced: harmbench')
-    expect(within(preview).getByRole('alert')).toHaveTextContent('prevent older runs from resuming')
+    expect(within(preview).getByRole('alert')).toHaveTextContent('already started keep the seeds they planned')
     await user.click(within(preview).getByRole('button', { name: 'Cancel' }))
     expect(mockStartRun).not.toHaveBeenCalled()
     await user.click(await screen.findByRole('button', { name: 'Launch scan' }))

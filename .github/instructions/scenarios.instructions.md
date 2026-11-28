@@ -170,7 +170,7 @@ Options:
   a new run. A stored dataset with no configured or registered provider keeps its stored copy,
   and a warning names it; a missing one still fails. A filter miss must never trigger another fetch.
 - With `IF_MISSING`, stored rows win even if a configured provider's inputs change.
-  Refresh can remove manual edits and prevent older runs from resuming. All provider results
+  Refresh can remove manual edits; started runs keep their planned seeds. All provider results
   are fetched and checked before any dataset write. Candidates and retained sources must
   pass the same filters, custom grouping, and child/compound validators used by normal reads,
   without sampling. Memory prepares copied candidates first, including checksums, attribution,

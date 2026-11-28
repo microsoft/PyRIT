@@ -382,7 +382,7 @@ test('dataset loading sends one load per missing dataset and only the scan-level
   await section.screenshot({ path: testInfo.outputPath('datasets-regenerate-stored-copy.png') })
   await section.getByRole('radio', { name: 'Cached', exact: true }).check()
   await expect(generated.getByText('Uses stored copy')).toHaveCount(0)
-  // With only a dataset that has nothing to refresh from, there is no loading choice.
+  // With only a dataset that has no provider, there is no loading choice.
   await section.getByRole('button', { name: 'Remove harmbench' }).click()
   await expect(section.getByRole('radiogroup', { name: 'Dataset loading' })).toHaveCount(0)
   await section.screenshot({ path: testInfo.outputPath('datasets-no-loading-choice.png') })
@@ -415,7 +415,7 @@ test('dataset refresh requires preview confirmation and warns before replacing u
   const preview = page.getByRole('dialog', { name: 'Run preview' })
   await expect(preview.getByRole('alert')).toContainText('full stored datasets: custom_objectives')
   await expect(preview.getByRole('alert')).toContainText('User or unknown-origin data will be replaced: custom_objectives')
-  await expect(preview.getByRole('alert')).toContainText('prevent older runs from resuming')
+  await expect(preview.getByRole('alert')).toContainText('already started keep the seeds they planned')
   expect(launches).toHaveLength(0)
   await preview.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(preview).not.toBeVisible()

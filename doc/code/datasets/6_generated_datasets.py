@@ -177,8 +177,8 @@ print(f"Reused {len(reused_seeds)} stored objectives without generation.")
 # every selected dataset unchanged. Storage writes are atomic
 # per dataset, not across all selected datasets: a later write failure does not undo
 # an earlier successful write. Filters and selection limits do not reduce replacement.
-# Refresh removes manual edits and can prevent older runs from resuming if their seed
-# identities are no longer present.
+# Refresh removes manual edits. Runs that already started keep the seeds they planned, so a
+# refresh doesn't change what they resume with.
 # Use a new dataset name to keep both batches. Require one writer per dataset name.
 #
 # This initialization incurs another generation call, but does not run another attack

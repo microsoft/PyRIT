@@ -305,7 +305,7 @@ export default function ScenarioDatasetTable({
             <RadioGroup aria-labelledby={`${loadingId}-label`} aria-describedby={`${loadingId}-hint`}
               value={loadingChoice} layout="horizontal" className={styles.policyTrack}
               disabled={busy} onChange={(_, data) => {
-                // Only the scan-level policy is written; stored datasets with nothing to refresh keep their copy.
+                // Only the scan-level policy is written; stored datasets without a provider keep their copy.
                 if (data.value === 'if_missing' || data.value === 'always') onChange({ ...request, fetch: data.value })
               }}>
               <span aria-hidden className={mergeClasses(styles.policyThumb,
