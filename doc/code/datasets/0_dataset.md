@@ -74,16 +74,16 @@ each dataset with a fresh copy from its provider when the scan starts. A refresh
 committing it, so a rejected refresh leaves the stored datasets unchanged.
 
 Under `always`, a scan launched from the GUI or the REST API generates a dataset made on the **Generate datasets**
-page again with the settings its seeds record, as **Edit & regenerate** reads them, and the targets of its newest
-completed generation, run through every stage without the review pause. A review saved during the original ASSERT
+page again with the settings its newest objective records, as **Edit & regenerate** reads them, and the targets of its
+newest completed generation, run through every stage without the review pause. A review saved during the original ASSERT
 generation is part of those settings, so its edited taxonomy and dimensions are kept and only seed groups are generated
 again. This makes model calls and can take several minutes; the GUI shows the run as **Preparing datasets** meanwhile,
 and cancelling the run stops generation and leaves the stored dataset unchanged. A generated dataset can't be generated
-again when its generation record was deleted, its seeds record no generation request (for example, data uploaded
-later under its name) or come from another generator, its generator is no longer available, or a target it used is no
-longer registered or can no longer run it. Such a dataset, and any other stored dataset without a
-download provider, such as one uploaded in the GUI or generated in Python, keeps its stored copy under `always`, and
-the backend logs a warning naming it.
+again when its generation record was deleted, its newest objective records no generation settings (for example, data
+uploaded later under its name, or an objective added by hand) or settings of another generator, its generator is no
+longer available, or a target it used is no longer registered or can no longer run it. Such a dataset, and any other
+stored dataset without a download provider, such as one uploaded in the GUI or generated in Python, keeps its stored
+copy under `always`, and the backend logs a warning naming it.
 
 The scanner shows the two policies as **Cached** (`if_missing`) and **Regenerate** (`always`). The switch appears only
 when a selected dataset has a provider to refresh from or can be generated again. Under **Regenerate**, a generated
