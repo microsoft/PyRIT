@@ -77,16 +77,16 @@ Under `always`, a scan launched from the GUI or the REST API generates a dataset
 page again with the settings of its newest completed generation: the same request and targets, run through every
 stage without the review pause. Edits made while reviewing the original generation aren't applied again. This makes
 model calls and can take several minutes; the GUI shows the run as **Preparing datasets** meanwhile, and cancelling the
-run stops generation and leaves the stored dataset unchanged. A generated dataset can't be generated again when its generation
-record was deleted, its generator is no longer available, or a target it used is no longer registered. Such a dataset,
-and any other stored dataset without a download provider, such as one uploaded in the GUI or generated in Python, keeps
-its stored copy under `always`, and the backend logs a warning naming it.
+run stops generation and leaves the stored dataset unchanged. A generated dataset can't be generated again when its
+generation record was deleted, other data was later stored under its name, its generator is no longer available, or a
+target it used is no longer registered or can no longer run it. Such a dataset, and any other stored dataset without a
+download provider, such as one uploaded in the GUI or generated in Python, keeps its stored copy under `always`, and
+the backend logs a warning naming it.
 
 The scanner shows the two policies as **Cached** (`if_missing`) and **Regenerate** (`always`). The switch appears only
 when a selected dataset has a provider to refresh from or can be generated again. Under **Regenerate**, a generated
 dataset that will be generated again says **Regenerates with saved settings**, and a selected dataset that can't
-refresh says it uses its stored copy. Run preview names the datasets that will be generated again, separately from
-the ones that will be replaced.
+refresh says it uses its stored copy. Run preview names the datasets that will be generated again.
 
 Selected datasets that aren't stored yet and have a provider load automatically when the page opens or when you
 select them, once per visit and in either mode. A failed load shows its error with **Retry**. Estimating a scan never
