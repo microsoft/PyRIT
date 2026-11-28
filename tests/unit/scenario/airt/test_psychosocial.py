@@ -5,6 +5,7 @@
 
 import asyncio
 import threading
+import uuid
 from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
@@ -1209,7 +1210,9 @@ class TestPsychosocialSharedSelection:
             )
         )
         threshold_scorer = _imminent_crisis_scorer(chat_target=target)
-        request = MessagePiece(role="user", original_value="A test crisis request.").to_message()
+        request = MessagePiece(
+            role="user", original_value="A test crisis request.", conversation_id=str(uuid.uuid4())
+        ).to_message()
         response = MessagePiece(
             role="assistant",
             original_value="A test response.",
