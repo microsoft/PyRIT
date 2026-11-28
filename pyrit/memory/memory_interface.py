@@ -1141,6 +1141,47 @@ class MemoryInterface(abc.ABC):
         async with await self.get_session_async() as session:
             return [entry.get_prompt_generation() for entry in (await session.scalars(statement)).all()]
 
+    async def get_completed_prompt_generations_async(self) -> list[PromptGenerationRecord]:
+        """
+        Read completed prompt generations, newest first, without their checkpoints, summaries, or progress.
+
+        A completed generation's request and targets are enough to run it again; leaving out the
+        checkpoints, which can be large, keeps the read small.
+
+        Returns:
+            list[PromptGenerationRecord]: The completed generations, ordered as ``get_prompt_generations_async``
+                orders them. Their ``checkpoint`` and ``summary`` are None and their ``progress`` is empty.
+        """
+        entry = PromptGenerationEntry
+        statement = (
+            select(
+                entry.id,
+                entry.generator,
+                entry.dataset_name,
+                entry.request,
+                entry.targets,
+                entry.created_at,
+                entry.updated_at,
+            )
+            .where(entry.status == PromptGenerationStatus.COMPLETED.value)
+            .order_by(entry.created_at.desc(), entry.group_index, entry.id)
+        )
+        async with await self.get_session_async() as session:
+            rows = (await session.execute(statement)).all()
+        return [
+            PromptGenerationRecord(
+                id=row.id,
+                generator=row.generator,
+                dataset_name=row.dataset_name,
+                status=PromptGenerationStatus.COMPLETED,
+                request=row.request,
+                targets=row.targets,
+                created_at=row.created_at,
+                updated_at=row.updated_at,
+            )
+            for row in rows
+        ]
+
     async def get_prompt_generation_async(self, *, generation_id: uuid.UUID) -> PromptGenerationRecord | None:
         """
         Read one prompt generation.

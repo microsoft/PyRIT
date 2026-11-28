@@ -10,6 +10,7 @@ unattended, without the review pause or a generation record, inside the scan's d
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -19,14 +20,13 @@ from pyrit.backend.services.prompt_generation_adapters import (
     resolve_generation_targets,
 )
 from pyrit.datasets import SeedDatasetProvider
-from pyrit.models import PromptGenerationStatus
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping
 
     from pyrit.backend.services.prompt_generation_adapters import PromptGenerationAdapter
     from pyrit.memory import MemoryInterface
-    from pyrit.models import PromptGenerationProgress, PromptGenerationRecord, SeedDataset
+    from pyrit.models import PromptGenerationProgress, PromptGenerationRecord, SeedDataset, SeedRecord
     from pyrit.prompt_target import PromptTarget
 
 logger = logging.getLogger(__name__)
@@ -115,9 +115,10 @@ class DatasetRegenerationResolver:
         """
         Build a provider for each dataset that its newest completed generation can make again, without model calls.
 
-        A dataset can't regenerate without a completed generation record, with an unknown generator, or when a
-        target the generation needs is no longer registered or can't run it. Those are left out, and the reason
-        is logged.
+        A dataset can't regenerate without a completed generation record, when its stored seeds no longer
+        record that generation's request (for example, the dataset was deleted and other data stored under
+        its name), with an unknown generator, or when a target the generation needs is no longer registered
+        or can't run it. Those are left out, and the reason is logged.
 
         Args:
             dataset_names (Collection[str]): The dataset names to check.
@@ -125,28 +126,43 @@ class DatasetRegenerationResolver:
         Returns:
             dict[str, GeneratedDatasetProvider]: Providers keyed by dataset name.
         """
-        if not dataset_names:
+        wanted = set(dataset_names)
+        if not wanted:
             return {}
         newest: dict[str, PromptGenerationRecord] = {}
-        # Records come newest first, so the first completed record per name is its newest.
-        for record in await self._memory.get_prompt_generations_async():
-            if record.status == PromptGenerationStatus.COMPLETED and record.dataset_name in dataset_names:
+        # Records come newest first, so the first record per name is its newest.
+        for record in await self._memory.get_completed_prompt_generations_async():
+            if record.dataset_name in wanted:
                 newest.setdefault(record.dataset_name, record)
+        candidates = [(record, await self._read_sample_seeds_async(name)) for name, record in newest.items()]
+        # Resolving targets and building generators reads prompt files, so it runs off the event loop.
+        return await asyncio.to_thread(self._create_providers, candidates)
+
+    async def _read_sample_seeds_async(self, dataset_name: str) -> list[SeedRecord]:
+        examples, _, _ = await self._memory.get_seed_examples_async(
+            dataset_name=dataset_name, limit=1, seed_types=["objective"]
+        )
+        return next(iter(examples.values()), [])
+
+    def _create_providers(
+        self, candidates: list[tuple[PromptGenerationRecord, list[SeedRecord]]]
+    ) -> dict[str, GeneratedDatasetProvider]:
         providers: dict[str, GeneratedDatasetProvider] = {}
-        for name in dataset_names:
-            record = newest.get(name)
-            if record is None:
-                continue
+        for record, seeds in candidates:
             try:
-                providers[name] = self._create_provider(record)
+                providers[record.dataset_name] = self._create_provider(record=record, seeds=seeds)
             except ValueError as error:
-                logger.info("Dataset '%s' can't be generated again: %s", name, error)
+                logger.info("Dataset '%s' can't be generated again: %s", record.dataset_name, error)
         return providers
 
-    def _create_provider(self, record: PromptGenerationRecord) -> GeneratedDatasetProvider:
+    def _create_provider(
+        self, *, record: PromptGenerationRecord, seeds: list[SeedRecord]
+    ) -> GeneratedDatasetProvider:
         adapter = self._adapters.get(record.generator)
         if adapter is None:
             raise ValueError(f"Unknown generator '{record.generator}'.")
+        if adapter.request_from_seeds(seeds) != record.request:
+            raise ValueError("Its stored seeds don't come from its newest completed generation.")
         targets = resolve_generation_targets(
             adapter=adapter,
             request=record.request,

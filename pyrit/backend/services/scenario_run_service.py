@@ -1077,26 +1077,15 @@ class ScenarioRunService:
                 references = stored.metadata.get(_LAUNCH_REFERENCES_METADATA_KEY) if stored is not None else None
                 if isinstance(references, dict):
                     metadata["scenario_expected_role_references_v1"] = references
-            with self._dataset_regeneration_scope(new_run=not request.scenario_result_id):
+            # Under always, preparation generates stored generated datasets again. A resumed run reads the
+            # seeds it planned and never prepares, so it never regenerates.
+            with refresh_stored_datasets_with(self._dataset_regeneration.get_providers_async):
                 scenario = await self._initialize_scenario_async(
                     request=request,
                     init_kwargs=init_kwargs,
                     initial_metadata=metadata,
                 )
         return _PreparedRun(scenario=scenario, adversarial_target=adversarial_target)
-
-    def _dataset_regeneration_scope(self, *, new_run: bool) -> contextlib.AbstractContextManager[None]:
-        """
-        Let a new run's dataset preparation generate stored generated datasets again under ``always``.
-
-        A resumed run reads the seeds it planned, so it never regenerates.
-
-        Returns:
-            contextlib.AbstractContextManager[None]: The scope to prepare the run's datasets in.
-        """
-        if not new_run:
-            return contextlib.nullcontext()
-        return refresh_stored_datasets_with(self._dataset_regeneration.get_providers_async)
 
     @staticmethod
     def _validate_initial_metadata(*, initial_metadata: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -1966,7 +1955,7 @@ class ScenarioRunService:
         try:
             with override_default_adversarial_target(active.adversarial_target):
                 if active.prepare_datasets:
-                    with self._dataset_regeneration_scope(new_run=True):
+                    with refresh_stored_datasets_with(self._dataset_regeneration.get_providers_async):
                         await active.scenario.initialize_async()
                 await active.scenario.run_async()
 
