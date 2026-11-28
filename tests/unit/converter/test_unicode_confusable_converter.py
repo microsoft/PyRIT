@@ -200,10 +200,12 @@ async def test_budget_cyrillic_uses_table_substitutes() -> None:
 async def test_budget_confusables_skips_spaces() -> None:
     converter = UnicodeConfusableConverter(source_package="confusables", budget=50)
 
-    result = await converter.convert_async(prompt="a b", input_type="text")
+    # "e" and "t" only have single-character look-alikes, so positions stay comparable.
+    result = await converter.convert_async(prompt="e t", input_type="text")
 
+    assert converter._substitutes(" ") == []
     assert result.output_text[1] == " "
-    assert _changed_positions("a b", result.output_text) == [0, 2]
+    assert _changed_positions("e t", result.output_text) == [0, 2]
 
 
 async def test_budget_deterministic_picks_last_substitute() -> None:
