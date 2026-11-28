@@ -324,6 +324,9 @@ async def _prevent_regeneration_async(
         )
     elif reason == "unknown_generator":
         return generation.lookup, {"adapters": {"assert": AssertGenerationAdapter()}}
+    elif reason == "generator_mismatch":
+        # Another generator recognizes the seeds' settings than the one the newest completed generation used.
+        return generation.lookup, {"adapters": {"renamed_objectives": TargetObjectiveGenerationAdapter()}}
     elif reason == "unregistered_target":
         return (lambda name: None), {}
     elif reason == "target_cannot_run":
@@ -334,7 +337,14 @@ async def _prevent_regeneration_async(
 @pytest.mark.usefixtures("block_dataset_provider_lookup")
 @pytest.mark.parametrize(
     "reason",
-    ["deleted_generation", "replaced_dataset", "unknown_generator", "unregistered_target", "target_cannot_run"],
+    [
+        "deleted_generation",
+        "replaced_dataset",
+        "unknown_generator",
+        "generator_mismatch",
+        "unregistered_target",
+        "target_cannot_run",
+    ],
 )
 async def test_a_dataset_that_cannot_generate_again_keeps_its_stored_copy(
     *, generation: _Generation, sqlite_instance: SQLiteMemory, reason: str, caplog: pytest.LogCaptureFixture
