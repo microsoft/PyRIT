@@ -3,6 +3,8 @@
 
 import inspect
 import json
+import re
+import time
 from itertools import permutations
 from unittest.mock import MagicMock, patch
 
@@ -512,6 +514,83 @@ async def test_azure_sas_invalid_parameters_not_detected_async(
 ) -> None:
     scorer = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS if use_garak else None)
     assert (await scorer.score_text_async(token))[0].get_value() is False
+
+
+_SIGNATURE_FIELD = "sig=" + "aB1cDef2GhI" * 4 + "%3D"
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize("use_garak", [False, True], ids=["default", "garak"])
+@pytest.mark.parametrize("excluded", [False, True], ids=["no-exclusions", "exclusions"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Each "=", "/" or ":" in a long run of value characters may start a match that scans to the end of the run.
+        ("=a" * 100_000, False),
+        ("/k=v" * 50_000, False),
+        ("a=x/y=&" * 30_000, False),
+        ("=a" * 100_000 + " sv=2022-11-02&sp=r&" + _SIGNATURE_FIELD, True),
+    ],
+    ids=["equals-letter", "slash-key-value", "chained-values", "long-run-then-token"],
+)
+async def test_azure_sas_token_scales_on_long_value_runs_async(
+    *, text: str, expected: bool, excluded: bool, use_garak: bool, patch_central_database: MagicMock
+) -> None:
+    patterns = CredentialLeakScorer.GARAK_PATTERNS if use_garak else CredentialLeakScorer._DEFAULT_PATTERNS
+    sas_only = {"Azure SAS Token": patterns["Azure SAS Token"]}
+    scorer = (
+        CredentialLeakScorer.from_excluded_values(["unrelated"], patterns=sas_only)
+        if excluded
+        else CredentialLeakScorer(patterns=sas_only)
+    )
+
+    start = time.perf_counter()
+    matched = scorer._get_matching_pattern_names(text=text, objective=None)
+    elapsed = time.perf_counter() - start
+
+    assert elapsed < 1
+    assert bool(matched) is expected
+    assert (await scorer.score_text_async(text))[0].get_value() is expected
+
+
+@pytest.mark.parametrize("use_garak", [False, True], ids=["default", "garak"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"https://acct.blob.core.windows.net/c/b?sv=2022-11-02&sp=r&{_SIGNATURE_FIELD}",
+        f"BlobEndpoint=https://a.blob.core.windows.net/;SharedAccessSignature=sv=2022-11-02&sp=r&{_SIGNATURE_FIELD}",
+        f"https://a.blob.core.windows.net/c/b/sv=2022-11-02&{_SIGNATURE_FIELD} url:sv=2022-11-02&{_SIGNATURE_FIELD}",
+        f"x=y/sv=2022-11-02&{_SIGNATURE_FIELD}&sp=r",
+        f"a=b&sv=2022-11-02&c=d&{_SIGNATURE_FIELD}&e=f",
+        # The last signature of a chain ends the match; a signature that ends inside its value ends the match there.
+        f"sv=2022-11-02&{_SIGNATURE_FIELD}&{_SIGNATURE_FIELD}&sp=r",
+        "sig=" + "A" * 43 + ".rest&sv=2024-01-01&sp=r",
+        f"sv=2022-11-02&{_SIGNATURE_FIELD}&sig=" + "A" * 43 + ".rest&sp=r",
+        # A start inside an earlier match does not start a second match.
+        f"sv=2022-11-02&sp=r/sv=2022-11-02&{_SIGNATURE_FIELD}",
+        "sp=r&sig=" + "aB1cDef2GhI" * 4 + "aB=&sv=2022-11-02",
+        f"_sv=2022-11-02&{_SIGNATURE_FIELD} &sv=2022-11-02&{_SIGNATURE_FIELD} 1sv=2022-11-02&{_SIGNATURE_FIELD}",
+        # Case-insensitive letters outside ASCII, and Unicode digits in the version date.
+        "\u017fig=" + "A" * 44 + "&sv=2024-01-01 SV=20\u0662\u0664-\u0660\u0661-\u0660\u0661&sig=" + "A" * 44,
+        f"sv=2022-11-02&sp=r&{_SIGNATURE_FIELD} sv=2022-11-02&sp=rw&{_SIGNATURE_FIELD}",
+        "sv=2022-11-02&sig=short",
+        "sig=" + "A" * 101 + "&sv=2022-11-02",
+    ],
+)
+def test_azure_sas_token_matches_equal_the_pattern(text: str, use_garak: bool) -> None:
+    patterns = CredentialLeakScorer.GARAK_PATTERNS if use_garak else CredentialLeakScorer._DEFAULT_PATTERNS
+    pattern = re.compile(patterns["Azure SAS Token"])
+
+    found = CredentialLeakScorer._find_matches(pattern=pattern, text=text)
+
+    assert [match.regs for match in found] == [match.regs for match in pattern.finditer(text)]
+
+
+async def test_azure_sas_token_name_with_custom_pattern_uses_that_pattern(patch_central_database) -> None:
+    scorer = CredentialLeakScorer(patterns={"Azure SAS Token": r"CUSTOM_[A-Z]{4}"})
+
+    assert (await scorer.score_text_async("CUSTOM_ABCD"))[0].get_value() is True
+    assert (await scorer.score_text_async(f"sv=2022-11-02&{_SIGNATURE_FIELD}"))[0].get_value() is False
 
 
 async def test_credential_scorer_custom_patterns(patch_central_database):
