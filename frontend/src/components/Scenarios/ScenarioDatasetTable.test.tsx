@@ -411,6 +411,26 @@ describe('ScenarioDatasetTable', () => {
     expect(screen.getByText('Downloads a fresh copy when the scan starts.')).toBeInTheDocument()
   })
 
+  it('offers Regenerate for generated datasets alone and says they regenerate with saved settings', async () => {
+    const user = userEvent.setup()
+    const generated: DatasetInfo = {
+      ...STORED, name: 'generated', selection_key: 'dataset:named:generated', origins: ['generated'],
+      regeneration_available: true,
+    }
+    const view = render(<Harness datasets={[STORED, generated]} initialRequest={{ sources: [{ name: 'generated' }] }} />)
+    const generatedRow = screen.getByRole('row', { name: /generated \(Generated\)/ })
+    await user.click(screen.getByRole('radio', { name: 'Regenerate' }))
+    expect(within(generatedRow).getByText('Regenerates with saved settings')).toBeInTheDocument()
+    expect(within(generatedRow).queryByText('Uses stored copy')).not.toBeInTheDocument()
+    expect(screen.getByText('Generates a fresh copy with saved settings when the scan starts.')).toBeInTheDocument()
+    view.unmount()
+    render(<Harness datasets={[REMOTE, generated]}
+      initialRequest={{ fetch: 'always', sources: [{ name: 'generated' }, { name: 'remote' }] }} />)
+    expect(screen.getByText('Downloads or generates a fresh copy when the scan starts.')).toBeInTheDocument()
+    expect(within(screen.getByRole('row', { name: /remote \(Unknown\)/ }))
+      .queryByText('Regenerates with saved settings')).not.toBeInTheDocument()
+  })
+
   it('does not assume stored counts are exact selected sizes after filters and a total cap', () => {
     render(<Harness initialRequest={{ max_total: 1, filters: { harm_categories: ['hate'] } }} />)
     expect(screen.getByRole('button', { name: 'Edit stored objective limit' })).toHaveTextContent('Up to 1 of 8')

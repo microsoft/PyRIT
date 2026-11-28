@@ -2626,6 +2626,46 @@ describe('ScenarioDetail', () => {
     expect(warning).not.toHaveTextContent('generated')
   })
 
+  it('warns that Regenerate runs generation again only for datasets with saved generation settings', async () => {
+    const user = userEvent.setup()
+    const regenerable = { ...MISSING_HARMBENCH, name: 'regenerable', selection_key: 'dataset:named:regenerable', loaded: true,
+      provider_available: false, regeneration_available: true, logical_examples: 4, origins: ['generated'] }
+    const imported = { ...regenerable, name: 'imported', selection_key: 'dataset:named:imported', regeneration_available: false }
+    const remote = { ...MISSING_HARMBENCH, name: 'remote', selection_key: 'dataset:named:remote', loaded: true,
+      logical_examples: 4, origins: ['remote'] }
+    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [regenerable, imported, remote] })
+    mockEstimateRun.mockImplementation(async (_name: string, request: ScenarioRunSizeEstimateRequest) => ({
+      ...makeEstimate(8), effective_datasets: {
+        sources: (request.datasets?.sources ?? [{ name: 'harmbench' }]).map((source) => ({
+          name: source.name, max_size: 5, fetch: request.datasets?.fetch === 'always' ? 'always' : 'if_missing',
+          configured_provider: false,
+        })),
+        max_per_dataset: 5, max_total: 'all', fetch: request.datasets?.fetch === 'always' ? 'always' : 'if_missing', filters: {},
+      },
+    }))
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    const datasets = await screen.findByRole('region', { name: 'Datasets' })
+    for (const option of ['regenerable (Generated)', 'imported (Generated)', 'remote (Remote provider)']) {
+      await user.click(within(datasets).getByRole('combobox', { name: 'Add dataset' }))
+      await user.click(await screen.findByRole('option', { name: option }))
+    }
+    await user.click(within(datasets).getByRole('button', { name: 'Remove harmbench' }))
+    await user.click(within(datasets).getByRole('radio', { name: 'Regenerate' }))
+    expect(within(within(datasets).getByRole('row', { name: /regenerable \(Generated\)/ }))
+      .getByText('Regenerates with saved settings')).toBeInTheDocument()
+    expect(within(within(datasets).getByRole('row', { name: /imported \(Generated\)/ }))
+      .getByText('Uses stored copy')).toBeInTheDocument()
+    const preview = await openRunPreview(user)
+    await waitFor(() => expect(within(preview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+    const [replaced, regenerated] = within(preview).getAllByRole('alert')
+    expect(replaced).toHaveTextContent('Regenerate will replace the full stored datasets: regenerable, remote.')
+    expect(regenerated).toHaveTextContent(
+      'Regenerate will run generation again for: regenerable, with its saved settings. This makes model calls',
+    )
+    expect(regenerated).not.toHaveTextContent('remote')
+    expect(regenerated).not.toHaveTextContent('imported')
+  })
+
   it('waits for the current projection after removing and re-adding a default source', async () => {
     const user = userEvent.setup()
     const defaults: ScenarioDatasetSettings = {

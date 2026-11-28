@@ -22,6 +22,10 @@ const DATASETS = {
     // Generated in the GUI: stored, with no provider to download a fresh copy from.
     { name: 'generated_objectives', selection_key: 'dataset:named:generated_objectives', loaded: true, provider_available: false,
       origins: ['generated'], logical_examples: 4, modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false },
+    // Generated on the Generate datasets page, whose saved settings can generate it again.
+    { name: 'regenerable_objectives', selection_key: 'dataset:named:regenerable_objectives', loaded: true,
+      provider_available: false, regeneration_available: true, origins: ['generated'], logical_examples: 6,
+      modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false },
   ],
 }
 
@@ -426,6 +430,39 @@ test('dataset refresh requires preview confirmation and warns before replacing u
   expect(launches).toEqual([{
     fetch: 'always', sources: [{ name: 'custom_objectives' }],
   }])
+})
+
+test('Regenerate generates a generated dataset again with its saved settings after preview', async ({ page }, testInfo) => {
+  const launches: ScenarioDatasetRequest[] = []
+  await page.route('**/api/scenarios/runs', async (route) => {
+    launches.push(route.request().postDataJSON().datasets)
+    await route.fulfill({ status: 400, json: { detail: 'Mock launch stopped after checking the regeneration request.' } })
+  })
+  await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
+  await page.getByRole('combobox', { name: 'Objective Target', exact: true }).selectOption('mock-target')
+  const section = page.getByRole('region', { name: 'Datasets', exact: true })
+  await section.getByRole('combobox', { name: 'Add dataset' }).click()
+  await page.getByRole('option', { name: 'regenerable_objectives (Generated)', exact: true }).click()
+  await section.getByRole('button', { name: 'Remove harmbench' }).click()
+  // A selection of generated datasets alone still offers the choice, because they can be generated again.
+  await section.getByRole('radio', { name: 'Regenerate', exact: true }).check()
+  const row = section.getByRole('row').filter({ hasText: 'regenerable_objectives (Generated)' })
+  await expect(row.getByText('Regenerates with saved settings', { exact: true })).toBeVisible()
+  await expect(row.getByText('Uses stored copy')).toHaveCount(0)
+  await expect(section.getByText('Generates a fresh copy with saved settings when the scan starts.', { exact: true }))
+    .toBeVisible()
+  await section.screenshot({ path: testInfo.outputPath('datasets-regenerate-generated.png') })
+  await page.getByRole('button', { name: 'Launch scan', exact: true }).click()
+  const preview = page.getByRole('dialog', { name: 'Run preview' })
+  await expect(preview.getByRole('alert').filter({ hasText: 'full stored datasets' }))
+    .toContainText('full stored datasets: regenerable_objectives')
+  await expect(preview.getByRole('alert').filter({ hasText: 'run generation again' })).toContainText(
+    'Regenerate will run generation again for: regenerable_objectives, with its saved settings. This makes model calls',
+  )
+  await preview.screenshot({ path: testInfo.outputPath('run-preview-regenerate-generated.png') })
+  await preview.getByRole('button', { name: 'Launch scan', exact: true }).click()
+  await expect(page.getByText('Mock launch stopped after checking the regeneration request.', { exact: true })).toBeVisible()
+  expect(launches).toEqual([{ fetch: 'always', sources: [{ name: 'regenerable_objectives' }] }])
 })
 
 test('native round-robin weights step once and preserve bounds and integer validation', async ({ page }) => {

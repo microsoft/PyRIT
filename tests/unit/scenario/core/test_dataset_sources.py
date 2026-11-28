@@ -12,7 +12,7 @@ from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 from uuid import uuid4
 
 import aiofiles
@@ -802,6 +802,35 @@ async def test_refresh_keeps_stored_copy_of_source_without_provider_async(
     assert {seed.id: seed.value for seed in await sqlite_instance.get_seeds_async(dataset_name="b")} == kept
     # The launch check stays quiet; only preparation reports the kept copy.
     assert caplog.text.count("Datasets ['b'] have no provider, so they keep their stored copies.") == 1
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("policy", [DatasetFetchPolicy.IF_MISSING, DatasetFetchPolicy.ALWAYS])
+async def test_refresh_scope_supplies_providers_only_for_stored_copies_a_refresh_would_keep_async(
+    *, sqlite_instance: SQLiteMemory, policy: DatasetFetchPolicy
+) -> None:
+    for name in ("registered", "kept"):
+        await sqlite_instance.add_seeds_to_memory_async(seeds=dataset(name, 2).seeds, added_by="test")
+    registered = MagicMock(spec=SeedDatasetProvider)
+    registered.dataset_name = "registered"
+    registered.fetch_dataset_async.return_value = dataset("registered", 3)
+    supplied = MagicMock(spec=SeedDatasetProvider)
+    supplied.dataset_name = "kept"
+    supplied.fetch_dataset_async.return_value = dataset("kept", 3)
+    lookup = AsyncMock(return_value={"kept": supplied})
+    config = DatasetAttackConfiguration(
+        sources=[DatasetSource(name="registered"), DatasetSource(name="kept")], fetch=policy
+    )
+    with (
+        patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={"registered": registered}),
+        dataset_configuration.refresh_stored_datasets_with(lookup),
+    ):
+        await config.prepare_async()
+    refreshed = policy is DatasetFetchPolicy.ALWAYS
+    # Only a stored dataset with no registered provider is offered, and only by a refresh.
+    assert lookup.await_args_list == ([call(["kept"])] if refreshed else [])
+    for name in ("registered", "kept"):
+        assert len(await sqlite_instance.get_seeds_async(dataset_name=name)) == (3 if refreshed else 2)
 
 
 async def test_refresh_still_rejects_missing_source_without_provider_async(*, memory: MagicMock) -> None:
