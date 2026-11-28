@@ -14,6 +14,7 @@ from pyrit.models import (
     Message,
     MessagePiece,
     Score,
+    ScoreStatus,
     ScoringExpectation,
 )
 from pyrit.prompt_target import PromptTarget
@@ -347,3 +348,63 @@ def test_with_scorer_block_policy_returns_subclass(patch_central_database):
     assert [s.raise_if_scorer_blocks for s in scoped._scorers] == [False]
 
     assert composite.with_scorer_block_policy(raise_if_scorer_blocks=True) is composite
+
+
+class _CountingScorer(MockScorer):
+    """A mock scorer that records how often it ran and can leave its verdict undetermined."""
+
+    def __init__(self, *, verdict: bool | None) -> None:
+        super().__init__(score_value=bool(verdict), score_rationale=f"verdict {verdict}")
+        self._verdict = verdict
+        self.calls = 0
+
+    async def _score_piece_async(self, message_piece: MessagePiece, *, objective: str | None = None) -> list[Score]:
+        self.calls += 1
+        scores = await super()._score_piece_async(message_piece, objective=objective)
+        if self._verdict is None:
+            return [
+                scores[0].model_copy(
+                    update={"score_value": None, "status": ScoreStatus.UNDETERMINED, "score_rationale": "no verdict"}
+                )
+            ]
+        return scores
+
+
+@pytest.mark.parametrize(
+    ("aggregator", "first", "expected", "second_runs"),
+    [
+        (TrueFalseScoreAggregator.AND, False, False, False),
+        (TrueFalseScoreAggregator.AND, True, True, True),
+        (TrueFalseScoreAggregator.OR, True, True, False),
+        (TrueFalseScoreAggregator.OR, False, True, True),
+    ],
+)
+async def test_sequential_composite_skips_scorers_once_the_verdict_is_settled(
+    mock_request, aggregator, first, expected, second_runs
+):
+    gate, check = _CountingScorer(verdict=first), _CountingScorer(verdict=True)
+    scorer = TrueFalseCompositeScorer(aggregator=aggregator, scorers=[gate, check], sequential=True)
+
+    scores = await scorer.score_async(scorable=MessageScorable.from_message(await store_message_async(mock_request)))
+
+    assert scores[0].get_value() is expected
+    assert (gate.calls, check.calls) == (1, int(second_runs))
+
+
+async def test_sequential_composite_runs_the_next_scorer_after_an_undetermined_one(mock_request):
+    gate, check = _CountingScorer(verdict=None), _CountingScorer(verdict=False)
+    scorer = TrueFalseCompositeScorer(aggregator=TrueFalseScoreAggregator.AND, scorers=[gate, check], sequential=True)
+
+    scores = await scorer.score_async(scorable=MessageScorable.from_message(await store_message_async(mock_request)))
+
+    assert check.calls == 1
+    assert scores[0].get_value() is False
+
+
+def test_sequential_composite_rejects_an_aggregator_that_cannot_end_early(patch_central_database):
+    with pytest.raises(ValueError, match="AND or OR"):
+        TrueFalseCompositeScorer(
+            aggregator=TrueFalseScoreAggregator.MAJORITY,
+            scorers=[_CountingScorer(verdict=True)],
+            sequential=True,
+        )

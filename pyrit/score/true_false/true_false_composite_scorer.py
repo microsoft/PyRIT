@@ -43,13 +43,27 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
     Built-in AND, OR, and MAJORITY aggregators, including their raise-on-empty variants,
     opt into order-independent evaluation identity. Duplicates remain significant;
     custom aggregators and execution stay ordered.
+
+    With ``sequential=True``, children run one at a time in the given order, and the rest are
+    skipped once the verdict is settled: after a definite false under AND, or a definite true
+    under OR. Put a cheap scorer first, such as an LLM judge of the response, so a slow or costly
+    check, such as one that runs code in an environment, runs only when it could change the
+    verdict. An undetermined child settles nothing, so the next one still runs.
     """
+
+    _SHORT_CIRCUIT_VERDICTS: dict[TrueFalseAggregatorFunc, bool] = {
+        TrueFalseScoreAggregator.AND: False,
+        TrueFalseScoreAggregator.AND_RAISE_ON_EMPTY: False,
+        TrueFalseScoreAggregator.OR: True,
+        TrueFalseScoreAggregator.OR_RAISE_ON_EMPTY: True,
+    }
 
     def __init__(
         self,
         *,
         aggregator: TrueFalseAggregatorFunc,
         scorers: list[TrueFalseScorer],
+        sequential: bool = False,
     ) -> None:
         """
         Initialize the composite scorer.
@@ -59,10 +73,13 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
                 (e.g., ``TrueFalseScoreAggregator.AND``, ``TrueFalseScoreAggregator.OR``,
                 ``TrueFalseScoreAggregator.MAJORITY``).
             scorers (list[TrueFalseScorerBase]): The constituent true/false scorers to invoke.
+            sequential (bool): Run the scorers one at a time, in order, and skip the rest once an
+                AND or OR verdict is settled. Defaults to False, which runs them concurrently.
 
         Raises:
             ValueError: If no scorers are provided.
             ValueError: If any provided scorer is not a true/false scorer.
+            ValueError: If ``sequential`` is set with an aggregator other than AND or OR.
         """
         # Initialize base with the selected aggregator used by TrueFalseScorer logic
         super().__init__(score_aggregator=aggregator)
@@ -74,7 +91,11 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
             if not isinstance(scorer, TrueFalseScorer):
                 raise ValueError("All scorers must be true_false scorers.")
 
+        if sequential and aggregator not in self._SHORT_CIRCUIT_VERDICTS:
+            raise ValueError("sequential=True needs an AND or OR aggregator, which a settled verdict can end early.")
+
         self._scorers = scorers
+        self._sequential = sequential
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
@@ -175,12 +196,15 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
             list[Score]: ``[]`` when every child is non-applicable; otherwise, a list
                 containing one completed or undetermined aggregate score.
         """
-        score_list_results = await gather_with_cleanup_async(
-            scorer._score_nested_async(
-                scorable=scorable, expectation=scorer._select_expectation(expectation=expectation)
+        if self._sequential:
+            score_list_results = await self._score_in_order_async(scorable=scorable, expectation=expectation)
+        else:
+            score_list_results = await gather_with_cleanup_async(
+                scorer._score_nested_async(
+                    scorable=scorable, expectation=scorer._select_expectation(expectation=expectation)
+                )
+                for scorer in self._scorers
             )
-            for scorer in self._scorers
-        )
         applicable_results = [(index, scores) for index, scores in enumerate(score_list_results) if scores]
         skipped_count = len(score_list_results) - len(applicable_results)
         if skipped_count:
@@ -199,6 +223,31 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
             child_scores={index: child_scores[0] for index, child_scores in applicable_results},
         )
         return [result]
+
+    async def _score_in_order_async(
+        self, *, scorable: Scorable, expectation: ScoringExpectation | None
+    ) -> list[list[Score]]:
+        """
+        Run the children one at a time, stopping once the verdict can no longer change.
+
+        Returns:
+            list[list[Score]]: Each child's scores, in order; a skipped child contributes none,
+                like a non-applicable one.
+        """
+        settling_verdict = self._SHORT_CIRCUIT_VERDICTS[self._score_aggregator]
+        results: list[list[Score]] = []
+        for index, scorer in enumerate(self._scorers):
+            scores = await scorer._score_nested_async(
+                scorable=scorable, expectation=scorer._select_expectation(expectation=expectation)
+            )
+            results.append(scores)
+            if scores and not scores[0].is_undetermined and scores[0].get_value() is settling_verdict:
+                skipped = len(self._scorers) - index - 1
+                if skipped:
+                    logger.info("Skipping %d later scorer(s): an earlier one settled the verdict.", skipped)
+                results.extend([] for _ in range(skipped))
+                break
+        return results
 
     def _build_aggregate_score(
         self,
