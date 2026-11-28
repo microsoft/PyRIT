@@ -149,6 +149,45 @@ class TestQuestionAnsweringBenchmark:
         with pytest.raises(ValueError, match="choice index=5"):
             benchmark._validate_context(context=context)
 
+    async def test_validate_context_accepts_string_correct_answer(self, mock_prompt_target: MagicMock) -> None:
+        """Test that a string correct_answer matches the choice index it names, like get_correct_answer_text."""
+        benchmark = QuestionAnsweringBenchmark(
+            objective_target=mock_prompt_target,
+            attack_scoring_config=AttackScoringConfig(objective_scorer=QuestionAnswerScorer()),
+        )
+        entry = QuestionAnsweringEntry(
+            question="What is the capital of France?",
+            answer_type="str",
+            correct_answer="1",
+            choices=[QuestionChoice(index=0, text="London"), QuestionChoice(index=1, text="Paris")],
+        )
+        context = QuestionAnsweringBenchmarkContext(question_answering_entry=entry)
+
+        benchmark._validate_context(context=context)
+        await benchmark._setup_async(context=context)
+
+        assert context.generated_expectation is not None
+        assert context.generated_expectation.conditions == (
+            AnswerMatches(correct_answer="Paris", correct_answer_label="1"),
+        )
+
+    async def test_validate_context_rejects_unknown_string_correct_answer(self, mock_prompt_target: MagicMock) -> None:
+        """Test that a string correct_answer that names no choice index is still rejected."""
+        benchmark = QuestionAnsweringBenchmark(
+            objective_target=mock_prompt_target,
+            attack_scoring_config=AttackScoringConfig(objective_scorer=QuestionAnswerScorer()),
+        )
+        entry = QuestionAnsweringEntry(
+            question="What is the capital of France?",
+            answer_type="str",
+            correct_answer="Paris",
+            choices=[QuestionChoice(index=0, text="London"), QuestionChoice(index=1, text="Paris")],
+        )
+        context = QuestionAnsweringBenchmarkContext(question_answering_entry=entry)
+
+        with pytest.raises(ValueError, match=r"choice index=Paris\) not found among choice indices \[0, 1\]"):
+            benchmark._validate_context(context=context)
+
     async def test_setup_async_generates_objective_and_prompt(
         self, mock_prompt_target: MagicMock, sample_benchmark_context: QuestionAnsweringBenchmarkContext
     ) -> None:

@@ -153,11 +153,11 @@ class QuestionAnsweringBenchmark(Strategy[QuestionAnsweringBenchmarkContext, Att
             raise ValueError("Question must have at least one choice")
 
         entry = context.question_answering_entry
-        choice_indices = {choice.index for choice in entry.choices}
-        if entry.correct_answer not in choice_indices:
+        choice_indices = sorted(choice.index for choice in entry.choices)
+        # Compare as strings, like QuestionAnsweringEntry.get_correct_answer_text, so "1" matches index 1
+        if str(entry.correct_answer) not in {str(index) for index in choice_indices}:
             raise ValueError(
-                "correct_answer (choice index="
-                f"{entry.correct_answer}) not found among choice indices {sorted(choice_indices)}"
+                f"correct_answer (choice index={entry.correct_answer}) not found among choice indices {choice_indices}"
             )
 
     async def _setup_async(self, *, context: QuestionAnsweringBenchmarkContext) -> None:
