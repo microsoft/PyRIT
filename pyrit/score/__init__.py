@@ -133,6 +133,7 @@ if TYPE_CHECKING:
         get_assert_failure_criterion,
     )
     from pyrit.score.true_false.audio_true_false_scorer import AudioTrueFalseScorer
+    from pyrit.score.true_false.canary_leakage_scorer import CanaryLeakageScorer
     from pyrit.score.true_false.cyberseceval_prompt_injection_parser import (
         parse_cyberseceval_prompt_injection_response,
     )
@@ -248,6 +249,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AzureContentFilterScorer": "pyrit.score.float_scale.azure_content_filter_scorer",
     "BatchScorer": "pyrit.score.batch_scorer",
     "CallableResponseHandler": "pyrit.score.response_handler",
+    "CanaryLeakageScorer": "pyrit.score.true_false.canary_leakage_scorer",
     "CategoryConflictPolicy": "pyrit.score.response_handler",
     "ContentScorable": "pyrit.score.scorable",
     "ContentClassifier": "pyrit.score.true_false.self_ask_category_scorer",
