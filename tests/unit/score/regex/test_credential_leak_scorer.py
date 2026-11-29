@@ -544,11 +544,15 @@ async def test_azure_sas_token_scales_on_long_value_runs_async(
         else CredentialLeakScorer(patterns=sas_only)
     )
 
-    start = time.perf_counter()
-    matched = scorer._get_matching_pattern_names(text=text, objective=None)
-    elapsed = time.perf_counter() - start
+    # The fastest of three runs, so a busy test runner pausing one run cannot fail the bound; quadratic matching
+    # is slow in every run.
+    elapsed = []
+    for _ in range(3):
+        start = time.perf_counter()
+        matched = scorer._get_matching_pattern_names(text=text, objective=None)
+        elapsed.append(time.perf_counter() - start)
 
-    assert elapsed < 1
+    assert min(elapsed) < 1
     assert bool(matched) is expected
     assert (await scorer.score_text_async(text))[0].get_value() is expected
 
