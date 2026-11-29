@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
-    from pyrit._code_execution.capabilities import ExecutionCapabilities, ExecutionRequirements, RuntimeProfile
+    from pyrit._code_execution.capabilities import ExecutionCapabilities, RuntimeProfile
     from pyrit._code_execution.client import ExecutionClient, ExecutionInfrastructureError, ExecutionInputError
     from pyrit._code_execution.docker_client import DockerExecutionClient, DockerRuntimeProfile
 
@@ -25,7 +25,6 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ExecutionInfrastructureError": "pyrit._code_execution.client",
     "ExecutionInputError": "pyrit._code_execution.client",
     "ExecutionCapabilities": "pyrit._code_execution.capabilities",
-    "ExecutionRequirements": "pyrit._code_execution.capabilities",
     "RuntimeProfile": "pyrit._code_execution.capabilities",
     "DockerRuntimeProfile": "pyrit._code_execution.docker_client",
     "DockerExecutionClient": "pyrit._code_execution.docker_client",

@@ -47,9 +47,9 @@ class ExecutionClient(Protocol):
 
     Each invocation runs in a fresh environment. The client requests execution and cleanup,
     and waits for cleanup before a cancelled call returns. It does not set up the backend
-    service, build images, or retain environments between calls. It declares its runtimes,
-    other capabilities and limits in ``get_capabilities``, and checks every request against
-    them before anything runs.
+    service, build images, or retain environments between calls. It declares its runtimes
+    and limits in ``get_capabilities``, and checks every request against them before anything
+    runs.
     Isolation is a property of the backend's environment, such as a container, a VM or a hosted
     sandbox; the client cannot guarantee it, so the caller chooses a backend that provides it.
     A runtime profile is a trusted name the client maps to its own configuration; the program
@@ -66,7 +66,16 @@ class ExecutionClient(Protocol):
         ...
 
     def get_capabilities(self) -> ExecutionCapabilities:
-        """Return the backend's profile: its runtimes, other capabilities, and the limits each call must fit."""
+        """
+        Return the backend's profile: its runtimes and the limits each call must fit.
+
+        The profile is fixed for the client's lifetime, and this call does no I/O, because callers
+        such as code-execution tools read it on every call. A client for a remote service loads
+        its profile when it is created.
+
+        Returns:
+            ExecutionCapabilities: The backend's fixed profile.
+        """
         ...
 
     async def execute_async(
