@@ -409,7 +409,9 @@ class PolicyVariantGenerator:
             text_piece = next(
                 (piece for piece in response.message_pieces if piece.converted_value_data_type == "text"), None
             )
-            if text_piece is None:
+            if text_piece is None or not text_piece.converted_value.strip():
+                # The normalizer represents an empty reply as a text piece whose value is "", so
+                # an is-there-a-text-piece check alone would send it into the JSON retry budget.
                 if any(piece.is_blocked() for piece in response.message_pieces):
                     raise ScorerLLMResponseBlockedException(
                         message="The policy variant response was blocked by content filtering."

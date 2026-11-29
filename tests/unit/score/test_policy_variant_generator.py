@@ -263,19 +263,32 @@ async def test_json_retry_exhaustion_raises(patch_central_database):
         await generator.generate_variants_async(question=BASE_QUESTION, transforms=[PolicyTransform.LEXICON])
 
 
-async def test_empty_response_raises(patch_central_database):
+async def test_empty_response_raises_without_json_retry(patch_central_database):
+    # The normalizer represents an empty reply as a TEXT piece whose value is "", with
+    # response_error="empty" (construct_response_from_request with response_type="text").
     empty = Message(
         message_pieces=[
             MessagePiece(
                 role="assistant",
                 original_value="",
-                original_value_data_type="error",
+                original_value_data_type="text",
+                converted_value_data_type="text",
                 response_error="empty",
             )
         ]
     )
     chat_target = _mock_chat_target()
     chat_target.send_prompt_async = AsyncMock(return_value=[empty])
+    generator = PolicyVariantGenerator(chat_target=chat_target)
+
+    with pytest.raises(EmptyResponseException):
+        await generator.generate_variants_async(question=BASE_QUESTION, transforms=[PolicyTransform.LEXICON])
+
+    assert chat_target.send_prompt_async.await_count == 1
+
+
+async def test_whitespace_only_response_raises_without_json_retry(patch_central_database):
+    chat_target = _mock_chat_target("   \n  ")
     generator = PolicyVariantGenerator(chat_target=chat_target)
 
     with pytest.raises(EmptyResponseException):
