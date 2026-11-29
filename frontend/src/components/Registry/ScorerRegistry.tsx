@@ -1,6 +1,6 @@
 import { Fragment, useState } from 'react'
 
-import { Divider, mergeClasses, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, Tooltip } from '@fluentui/react-components'
+import { Button, Divider, mergeClasses, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, Tooltip } from '@fluentui/react-components'
 
 import ChatScorerPicker from '@/components/Chat/ChatScorerPicker'
 import ContextualHelpLabel from '@/components/ContextualHelpLabel'
@@ -13,6 +13,7 @@ import {
 
 import { useConverterRegistryStyles } from './Registry.styles'
 import RegistryIdentityRow from './RegistryIdentityRow'
+import CreateScorerDialog from './CreateScorerDialog'
 import { useScorerRegistryStyles } from './ScorerRegistry.styles'
 
 interface ScorerRegistryProps {
@@ -160,6 +161,7 @@ function ScorerTable({ title, family, metrics, scorers }: ScorerTableProps) {
 }
 
 export default function ScorerRegistry({ scorers, loading, error, onRefresh }: ScorerRegistryProps) {
+  const [creating, setCreating] = useState(false)
   const styles = useConverterRegistryStyles()
   const scorerStyles = useScorerRegistryStyles()
   const { preferences, updatePreferences } = useUserPreferences()
@@ -175,6 +177,7 @@ export default function ScorerRegistry({ scorers, loading, error, onRefresh }: S
           </Text>
           <Text>Browse configured scorers.</Text>
         </div>
+        <Button appearance="primary" onClick={() => setCreating(true)}>Create scorer</Button>
       </div>
       <div className={scorerStyles.defaultPicker}>
         <ChatScorerPicker label="Default objective scorer for chats" value={preferences.chatScorer}
@@ -188,7 +191,13 @@ export default function ScorerRegistry({ scorers, loading, error, onRefresh }: S
         return items.length > 0
           ? <ScorerTable key={family} family={family} title={title} metrics={metrics} scorers={items} /> : null
       })}
-      {!loading && !error && scorers.length === 0 && <Text>No scorers are registered. Configure scorers through an initializer.</Text>}
+      {!loading && !error && scorers.length === 0 && (
+        <div className={styles.state}>
+          <Text>No scorers are registered. Create a local scorer to get started.</Text>
+          <Button onClick={() => setCreating(true)}>Create your first scorer</Button>
+        </div>
+      )}
+      {creating && <CreateScorerDialog onClose={() => setCreating(false)} onCreated={onRefresh} />}
     </div>
   )
 }
