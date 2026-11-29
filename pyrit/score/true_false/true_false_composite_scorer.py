@@ -47,12 +47,12 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
 
     With ``sequential=True``, children run one at a time in the given order, and the rest are
     skipped once the verdict is settled: after a definite false under AND, or a definite true
-    under OR. Put a cheap scorer first, such as an LLM judge of the response, so a slow or costly
-    check, such as one that runs code in an environment, runs only when it could change the
-    verdict. An undetermined child settles nothing, so the next one still runs. The verdict is the
-    same as running every child, but the score keeps only the children that ran, so the mode and
-    the child order are part of the scorer's identity and its metrics entry, and a child's float
-    is not kept as feedback once others were skipped.
+    under OR. Put a cheap scorer first so a costly one, such as an LLM judge or a check that runs
+    code in an environment, runs only when it could change the verdict. An undetermined child
+    settles nothing, so the next one still runs. The verdict is the same as running every child,
+    but the score keeps only the children that ran, so the mode and the child order are part of
+    the scorer's identity and its metrics entry, and a child's float is not kept as feedback once
+    others were skipped.
     """
 
     _SHORT_CIRCUIT_VERDICTS: dict[TrueFalseAggregatorFunc, bool] = {
