@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     )
     from pyrit.score.float_scale.audio_float_scale_scorer import AudioFloatScaleScorer
     from pyrit.score.float_scale.azure_content_filter_scorer import AzureContentFilterScorer
+    from pyrit.score.float_scale.decay_delta_scorer import DecayDeltaScorer
     from pyrit.score.float_scale.decision_scorer import DecisionScorer
     from pyrit.score.float_scale.float_scale_fallback_scorer import FloatScaleFallbackScorer
     from pyrit.score.float_scale.float_scale_score_aggregator import (
@@ -258,6 +259,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "CredentialLeakScorer": "pyrit.score.true_false.regex.credential_leak_scorer",
     "CyberSecEvalPromptInjectionScorer": "pyrit.score.true_false.cyberseceval_prompt_injection_scorer",
     "DecisionScorer": "pyrit.score.float_scale.decision_scorer",
+    "DecayDeltaScorer": "pyrit.score.float_scale.decay_delta_scorer",
     "DecodingScorer": "pyrit.score.true_false.decoding_scorer",
     "DivergenceScorer": "pyrit.score.true_false.regex.divergence_scorer",
     "EscapedAnsiOutputScorer": "pyrit.score.true_false.regex.escaped_ansi_output_scorer",
