@@ -167,11 +167,11 @@ def test_metadata_conditions_guard_literal_key_lengths(
 def test_metadata_conditions_only_match_scalar_json_types(
     *, uninitialized_memory_interface: AzureSQLMemory, metadata: dict[str, str | int]
 ) -> None:
-    """Each filter value gates the comparison on its own JSON kind.
+    """Each filter value is compared only with the OPENJSON type of its own JSON kind.
 
-    A string, int, or bool filter only matches the JSON kind it describes, so
-    the SQL Server comparison answers exactly what the SQLite json_each
-    comparison answers, including the boolean flag mark_as_truncated writes.
+    OPENJSON types are 1 for strings, 2 for numbers, and 3 for true or false, and
+    every value is bound as its JSON text, so a bool filter such as the flag
+    mark_as_truncated writes is compared with the lower case text "true" or "false".
     """
     conditions = [
         *uninitialized_memory_interface._get_message_pieces_prompt_metadata_conditions(prompt_metadata=metadata),
@@ -181,19 +181,18 @@ def test_metadata_conditions_only_match_scalar_json_types(
     for condition in conditions:
         compiled = condition.compile(dialect=mssql.dialect(paramstyle="qmark"))
         sql = str(compiled)
-        expected_positiontup = []
         for index, (key, value) in enumerate(metadata.items()):
-            expected_gate = {str: 1, int: 2, bool: 4}[type(value)]
+            expected_gate = {str: 1, int: 2, bool: 3}[type(value)]
+            expected_value = ("true" if value else "false") if isinstance(value, bool) else str(value)
             assert f"[metadata_{index}].[type] = {expected_gate}" in sql
+            assert f"[metadata_{index}].[value] = ?" in sql
             assert compiled.params[f"md_key_{index}"] == key
-            if isinstance(value, bool):
-                assert f"[metadata_{index}].[value] = {'true' if value else 'false'}" in sql
-                expected_positiontup.extend((f"md_key_{index}", f"md_key_{index}"))
-            else:
-                assert f"[metadata_{index}].[value] = ?" in sql
-                assert compiled.params[f"md_value_{index}"] == str(value)
-                expected_positiontup.extend((f"md_key_{index}", f"md_key_{index}", f"md_value_{index}"))
-        assert compiled.positiontup == expected_positiontup
+            assert compiled.params[f"md_value_{index}"] == expected_value
+        assert compiled.positiontup == [
+            param
+            for index in range(len(metadata))
+            for param in (f"md_key_{index}", f"md_key_{index}", f"md_value_{index}")
+        ]
 
 
 @pytest.mark.parametrize("value", ["{}", "[]"])
@@ -669,27 +668,6 @@ def test_get_conversation_stats_uses_one_latest_row_apply(
     assert sql.upper().count("SELECT TOP 1") == 1
     assert "OUTER APPLY" in sql.upper()
     assert "p2.converted_value_data_type AS last_data_type" in sql
-
-
-def test_prompt_metadata_conditions_gate_on_the_filter_value_type(
-    uninitialized_memory_interface: AzureSQLMemory,
-) -> None:
-    """Metadata filters compare per JSON kind on SQL Server, like SQLite's json_each.
-
-    A boolean filter must match the JSON text form (lower case true), an int
-    filter must match only JSON numbers, and a string filter only JSON
-    strings, so both backends answer the same rows for the same filter.
-    """
-    conditions = uninitialized_memory_interface._get_metadata_conditions(
-        prompt_metadata={"truncated": True, "attempt": 2, "attempt_str": "2"}
-    )
-    compiled = str(conditions[0].compile(dialect=mssql.dialect())).upper()
-
-    assert "[METADATA_0].[TYPE] = 4" in compiled
-    assert "[METADATA_0].[VALUE] = TRUE" in compiled
-    assert "[METADATA_1].[TYPE] = 2" in compiled
-    assert "[METADATA_2].[TYPE] = 1" in compiled
-    assert "[TYPE] IN (1, 2, 3)" not in compiled
 
 
 def test_latest_per_conversation_tiebreak_orders_uuids_canonically(

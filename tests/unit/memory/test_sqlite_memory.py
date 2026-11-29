@@ -1601,13 +1601,7 @@ async def test_get_message_pieces_filters_on_integer_prompt_metadata_async(sqlit
 
 
 async def test_prompt_metadata_bool_filter_matches_the_written_flag(sqlite_instance: SQLiteMemory):
-    """The boolean flag PyRIT itself writes is the filter's documented contract.
-
-    MessagePiece.mark_as_truncated stores prompt_metadata["truncated"] = True;
-    the typed comparison answers it on SQLite, and the SQL Server path gates
-    the same comparison on the JSON boolean kind, so the flag is filterable on
-    both backends instead of silently returning nothing on SQL Server.
-    """
+    """Filtering on the truncated flag MessagePiece.mark_as_truncated writes returns only flagged pieces."""
     truncated = MessagePiece(
         conversation_id=str(uuid.uuid4()),
         role="assistant",
