@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from pyrit.backend.services.prompt_generation_adapters import (
     create_prompt_generation_adapters,
     lookup_registered_target,
-    read_recorded_request_async,
+    recognize_recorded_request,
     resolve_generation_targets,
 )
 from pyrit.datasets import SeedDatasetProvider
@@ -138,12 +138,12 @@ class DatasetRegenerationResolver:
         for record in await self._memory.get_completed_prompt_generations_async():
             if record.dataset_name in wanted:
                 newest.setdefault(record.dataset_name, record)
+        # One batched read, the same examples Edit & regenerate reads one dataset at a time.
+        examples = await self._memory.get_newest_objective_examples_async(dataset_names=list(newest))
         candidates: list[tuple[PromptGenerationRecord, tuple[str, dict[str, Any]] | None]] = []
         for name, record in newest.items():
             try:
-                recorded = await read_recorded_request_async(
-                    memory=self._memory, adapters=self._adapters, dataset_name=name
-                )
+                recorded = recognize_recorded_request(adapters=self._adapters, seeds=examples.get(name, []))
             except ValueError as error:
                 # Unreadable settings leave out only this dataset, never the whole catalog or launch.
                 logger.info("Dataset '%s' can't be generated again: %s", name, error)

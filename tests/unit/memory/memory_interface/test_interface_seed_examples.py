@@ -62,6 +62,42 @@ async def test_get_seed_examples_orders_by_first_date_then_id_and_seeks(sqlite_i
     assert first_total == second_total == 4
 
 
+@pytest.mark.parametrize("bind_limit", [None, 2])
+async def test_newest_objective_examples_match_each_datasets_first_objective_example_async(
+    sqlite_instance: MemoryInterface, bind_limit: int | None
+) -> None:
+    tied_low = UUID("00000000-0000-0000-0000-000000000001")
+    tied_high = UUID("ffffffff-ffff-ffff-ffff-000000000000")
+    grouped = uuid4()
+    await _add(
+        sqlite_instance,
+        # A newer example without an objective is skipped; the newest one with an objective comes with every member.
+        SeedPrompt(value="newer prompt", dataset_name="first", date_added=T0 + timedelta(3)),
+        SeedPrompt(value="group prompt", dataset_name="first", prompt_group_id=grouped, date_added=T0 + timedelta(2)),
+        SeedObjective(
+            value="group objective", dataset_name="first", prompt_group_id=grouped, date_added=T0 + timedelta(2)
+        ),
+        SeedObjective(value="older objective", dataset_name="first", date_added=T0),
+        # Equal dates fall back to the higher textual example ID.
+        SeedObjective(value="tied low", dataset_name="tied", prompt_group_id=tied_low, date_added=T0),
+        SeedObjective(value="tied high", dataset_name="tied", prompt_group_id=tied_high, date_added=T0),
+        SeedPrompt(value="prompt only", dataset_name="prompts", date_added=T0),
+    )
+    names = ["first", "tied", "prompts", "missing"]
+    with patch.object(sqlite_instance, "_MAX_BIND_VARS", bind_limit or sqlite_instance._MAX_BIND_VARS):
+        batched = await sqlite_instance.get_newest_objective_examples_async(dataset_names=names)
+
+    for name in names:
+        examples, _, _ = await sqlite_instance.get_seed_examples_async(
+            dataset_name=name, limit=1, seed_types=["objective"]
+        )
+        assert batched.get(name) == next(iter(examples.values()), None)
+    assert [seed.value for seed in batched["first"]] == ["group objective", "group prompt"]
+    assert [seed.value for seed in batched["tied"]] == ["tied high"]
+    assert set(batched) == {"first", "tied"}
+    assert await sqlite_instance.get_newest_objective_examples_async(dataset_names=[]) == {}
+
+
 async def test_get_seed_examples_uses_textual_uuid_keys_on_both_dialects_async(
     sqlite_instance: MemoryInterface,
 ) -> None:

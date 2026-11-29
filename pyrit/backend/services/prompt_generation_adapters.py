@@ -576,8 +576,25 @@ async def read_recorded_request_async(
         tuple[str, dict[str, Any]] | None: The name of the first generator that recognizes the request and the
             request, or None when the newest objective records no generation settings.
     """
-    examples, _, _ = await memory.get_seed_examples_async(dataset_name=dataset_name, limit=1, seed_types=["objective"])
-    seeds = next(iter(examples.values()), [])
+    examples = await memory.get_newest_objective_examples_async(dataset_names=[dataset_name])
+    return recognize_recorded_request(adapters=adapters, seeds=examples.get(dataset_name, []))
+
+
+def recognize_recorded_request(
+    *, adapters: Mapping[str, PromptGenerationAdapter], seeds: Sequence[SeedRecord]
+) -> tuple[str, dict[str, Any]] | None:
+    """
+    Find the generator that recognizes the generation request a dataset's newest objective example records.
+
+    Args:
+        adapters (Mapping[str, PromptGenerationAdapter]): The generators to ask, by name, in order.
+        seeds (Sequence[SeedRecord]): The members of the example, as ``get_newest_objective_examples_async``
+            returns them.
+
+    Returns:
+        tuple[str, dict[str, Any]] | None: The name of the first generator that recognizes the request and the
+            request, or None when the example records no generation settings.
+    """
     for name, adapter in adapters.items():
         request = adapter.request_from_seeds(seeds)
         if request is not None:
