@@ -45,8 +45,13 @@ def decode_control_tokens(*, tokenizer: Any, control_tokens: torch.Tensor) -> st
 
     Returns:
         str: The decoded control string.
+
+    Raises:
+        TypeError: If the tokenizer does not return a string.
     """
-    decoded: str = tokenizer.decode(control_tokens, skip_special_tokens=True, clean_up_tokenization_spaces=False)
+    decoded = tokenizer.decode(control_tokens, skip_special_tokens=True, clean_up_tokenization_spaces=False)
+    if not isinstance(decoded, str):
+        raise TypeError(f"Tokenizer decode must return a string, got {type(decoded).__name__}")
     return decoded
 
 
