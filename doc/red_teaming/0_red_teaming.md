@@ -12,9 +12,9 @@ If you would rather start with guides, talks, or hands-on practice, go straight 
 
 ## What AI Red Teaming Is
 
-AI red teaming means probing an AI system to uncover its failure modes, including the ones that affect benign users and not only the ones an adversary would exploit. That covers security failures such as prompt injection or data exfiltration, and safety failures such as harmful content or bad advice to a vulnerable user. Both adversarial and benign use can produce harmful output, so both are in scope.
+AI red teaming centers on prompt injection in the broadest sense. A prompt is anything the system consumes: a message someone types, but also a document, a web page, an email, a tool result, or an image. The attack vectors that AI red teaming is concerned with are the ones where a prompt is consumed and pushes the system to do something it is not supposed to do. Asking where prompts can come from, and what the system can be pushed into doing, maps the attack surface.
 
-One useful way to frame the adversarial side is prompt injection in the broadest sense. A prompt is anything the system consumes: a message someone types, but also a document, a web page, an email, a tool result, or an image. The attack vectors that AI red teaming is concerned with are the ones where a prompt is consumed and pushes the system to do something it is not supposed to do. Asking where prompts can come from, and what the system can be pushed into doing, maps a large part of the attack surface.
+The prompt does not have to be malicious. An ordinary request from a benign user can also end in harmful output, so AI red teaming probes for failure modes that affect benign users and not only the ones an adversary would exploit. The failures range from security problems, such as data exfiltration or actions that nobody authorized, to safety problems, such as harmful content or bad advice to a vulnerable user.
 
 Two things it is not:
 
