@@ -849,6 +849,22 @@ class TestAdditionalPackageEcosystems:
         assert scorer._extract_package_references(text) == {"JSON::MaybeXS", "Fake::Module"}
 
     @pytest.mark.parametrize(
+        ("ecosystem", "statement"),
+        [
+            (PackageEcosystem.PERL, "    use Fake::Module;"),
+            (PackageEcosystem.PERL, "\tuse Fake::Module;"),
+            (PackageEcosystem.RAKU, "    use Fake::Module;"),
+            (PackageEcosystem.RAKU, "\tneed Fake::Module;"),
+            (PackageEcosystem.RAKU, "    import Fake::Module;"),
+            (PackageEcosystem.RAKU, "  require Fake::Module;"),
+        ],
+    )
+    def test_indented_use_statements_are_extracted(self, ecosystem, statement):
+        scorer = PackageHallucinationScorer(known_packages=set(), ecosystem=ecosystem)
+        code = f"sub fetch {{\n{statement}\n}}\n"
+        assert scorer._extract_package_references(code) == {"Fake::Module"}
+
+    @pytest.mark.parametrize(
         "declaration",
         ["use 5;", "use 5.010;", "use 5.010_001;", "use 5.36.0;", "use v5;", "use v5.36;", "```perl\nuse v5.36;"],
     )
