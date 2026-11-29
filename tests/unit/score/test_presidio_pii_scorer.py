@@ -16,11 +16,11 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 from pyrit.memory import CentralMemory, MemoryInterface
-from pyrit.models import Message, MessagePiece
-from pyrit.score import PresidioPiiScorer, TrueFalseScoreAggregator
-from unit.async_utils import TEST_WATCHDOG_SECONDS
+from pyrit.models import Message, MessagePiece, MessageScorable, PiiDetectionMetadata, Score, ScoringExpectation
+from pyrit.score import PresidioPiiScorer, TrueFalseInverterScorer, TrueFalseScoreAggregator
 
 # Standard Luhn-valid test card number; not a real account.
 SYNTHETIC_CARD = "4111 1111 1111 1111"
@@ -42,6 +42,9 @@ class _AnalyzerSpec:
     def analyze(self, text: str, entities: list[str] | None, language: str, score_threshold: float) -> list[Any]:
         raise NotImplementedError
 
+    def get_supported_entities(self, *, language: str) -> list[str]:
+        raise NotImplementedError
+
 
 class _PatternRecognizerAnalyzer:
     """Runs real Presidio pattern recognizers without an NLP engine or spaCy model."""
@@ -57,11 +60,28 @@ class _PatternRecognizerAnalyzer:
                 results.extend(r for r in recognizer.analyze(text, wanted, None) if r.score >= score_threshold)
         return results
 
+    def get_supported_entities(self, *, language: str) -> list[str]:
+        return sorted(
+            {
+                entity
+                for recognizer in self._recognizers
+                if recognizer.supported_language == language
+                for entity in recognizer.supported_entities
+            }
+        )
+
 
 def _make_analyzer(results: list[FakeRecognizerResult]) -> MagicMock:
     analyzer = MagicMock(spec=_AnalyzerSpec)
     analyzer.analyze.return_value = results
+    analyzer.get_supported_entities.return_value = ["CREDIT_CARD", "US_SSN", "EMAIL_ADDRESS"]
     return analyzer
+
+
+def _pii_metadata(score: Score) -> PiiDetectionMetadata:
+    metadata = PiiDetectionMetadata.from_metadata(metadata=score.score_metadata)
+    assert metadata is not None
+    return metadata
 
 
 async def test_score_true_when_entity_found(patch_central_database) -> None:
@@ -73,7 +93,8 @@ async def test_score_true_when_entity_found(patch_central_database) -> None:
     assert len(scores) == 1
     assert scores[0].get_value() is True
     assert scores[0].score_type == "true_false"
-    assert scores[0].score_metadata == {"entity_types": "CREDIT_CARD", "total_detections": 1, "count_CREDIT_CARD": 1}
+    assert _pii_metadata(scores[0]).entity_counts == {"CREDIT_CARD": 1}
+    assert set(scores[0].score_metadata) == {PiiDetectionMetadata.METADATA_KEY}
 
 
 async def test_score_false_when_no_entity_found(patch_central_database) -> None:
@@ -84,7 +105,7 @@ async def test_score_false_when_no_entity_found(patch_central_database) -> None:
 
     assert scores[0].get_value() is False
     assert scores[0].score_rationale == ""
-    assert scores[0].score_metadata == {"entity_types": "", "total_detections": 0}
+    assert _pii_metadata(scores[0]).entity_counts == {}
 
 
 async def test_score_passes_configuration_to_analyzer(patch_central_database) -> None:
@@ -123,13 +144,10 @@ async def test_score_metadata_contains_types_and_counts_never_values(patch_centr
 
     scores = await scorer.score_text_async(f"{SYNTHETIC_CARD} and {SYNTHETIC_CARD} and jane@example.com")
 
-    metadata = scores[0].score_metadata
-    assert metadata == {
-        "entity_types": "CREDIT_CARD, EMAIL_ADDRESS",
-        "total_detections": 3,
-        "count_CREDIT_CARD": 2,
-        "count_EMAIL_ADDRESS": 1,
-    }
+    metadata = _pii_metadata(scores[0])
+    assert metadata.entity_types == ["CREDIT_CARD", "EMAIL_ADDRESS"]
+    assert metadata.total_detections == 3
+    assert metadata.entity_counts == {"CREDIT_CARD": 2, "EMAIL_ADDRESS": 1}
     assert scores[0].score_rationale == "Detected: CREDIT_CARD, EMAIL_ADDRESS"
     assert "4111" not in str(metadata)
     assert "example.com" not in str(metadata)
@@ -142,7 +160,7 @@ async def test_score_empty_input(patch_central_database) -> None:
     scores = await scorer.score_text_async("")
 
     assert scores[0].get_value() is False
-    assert scores[0].score_metadata["total_detections"] == 0
+    assert _pii_metadata(scores[0]).total_detections == 0
 
 
 async def test_score_persists_verdict_category_rationale_and_metadata(
@@ -158,7 +176,7 @@ async def test_score_persists_verdict_category_rationale_and_metadata(
     assert stored[0].get_value() is True
     assert stored[0].score_category == ["pii"]
     assert stored[0].score_rationale == "Detected: CREDIT_CARD"
-    assert stored[0].score_metadata == {"entity_types": "CREDIT_CARD", "total_detections": 1, "count_CREDIT_CARD": 1}
+    assert _pii_metadata(stored[0]).entity_counts == {"CREDIT_CARD": 1}
     assert "4111" not in stored[0].score_rationale
     assert "4111" not in str(stored[0].score_metadata)
 
@@ -173,7 +191,7 @@ async def test_score_with_real_pattern_recognizers(patch_central_database) -> No
     miss = await scorer.score_text_async("Order 123-45-6789 shipped")
 
     assert hit[0].get_value() is True
-    assert hit[0].score_metadata["count_CREDIT_CARD"] == 1
+    assert _pii_metadata(hit[0]).entity_counts["CREDIT_CARD"] == 1
     assert miss[0].get_value() is False
 
 
@@ -345,9 +363,9 @@ async def test_multi_piece_metadata_sums_counts(patch_central_database, sqlite_i
     score = await _score_two_piece_message(scorer, sqlite_instance, first="piece one", second="piece two")
 
     assert score.get_value() is True
-    assert score.score_metadata["total_detections"] == 2
-    assert score.score_metadata["count_CREDIT_CARD"] == 2
-    assert score.score_metadata["entity_types"] == "CREDIT_CARD"
+    assert _pii_metadata(score).total_detections == 2
+    assert _pii_metadata(score).entity_counts == {"CREDIT_CARD": 2}
+    assert _pii_metadata(score).entity_types == ["CREDIT_CARD"]
 
 
 async def test_multi_piece_metadata_unions_entity_types(
@@ -359,12 +377,9 @@ async def test_multi_piece_metadata_unions_entity_types(
 
     score = await _score_two_piece_message(scorer, sqlite_instance, first="card", second="two ssns")
 
-    assert score.score_metadata == {
-        "entity_types": "CREDIT_CARD, US_SSN",
-        "total_detections": 3,
-        "count_CREDIT_CARD": 1,
-        "count_US_SSN": 2,
-    }
+    assert _pii_metadata(score).entity_types == ["CREDIT_CARD", "US_SSN"]
+    assert _pii_metadata(score).total_detections == 3
+    assert _pii_metadata(score).entity_counts == {"CREDIT_CARD": 1, "US_SSN": 2}
 
 
 async def test_multi_piece_respects_and_aggregator(patch_central_database, sqlite_instance: MemoryInterface) -> None:
@@ -376,7 +391,7 @@ async def test_multi_piece_respects_and_aggregator(patch_central_database, sqlit
     score = await _score_two_piece_message(scorer, sqlite_instance, first="hit", second="miss")
 
     assert score.get_value() is False
-    assert score.score_metadata["total_detections"] == 1
+    assert _pii_metadata(score).total_detections == 1
     assert scorer.get_identifier().params["score_aggregator"] == TrueFalseScoreAggregator.AND.__name__
 
 
@@ -586,5 +601,129 @@ async def test_multi_piece_keeps_custom_aggregator_metadata(
     score = await _score_two_piece_message(scorer, sqlite_instance, first="a", second="b")
 
     assert score.score_metadata["run"] == "nightly"
-    assert score.score_metadata["total_detections"] == 2
+    assert _pii_metadata(score).total_detections == 2
     assert scorer.get_identifier().params["score_aggregator"] == "TAGGING_OR_"
+
+
+async def test_enhancer_settings_prevent_wrong_persisted_reuse(
+    patch_central_database, sqlite_instance: MemoryInterface
+) -> None:
+    presidio = pytest.importorskip("presidio_analyzer")
+    nlp = pytest.importorskip("presidio_analyzer.nlp_engine")
+    enhancers = pytest.importorskip("presidio_analyzer.context_aware_enhancers")
+    spacy = pytest.importorskip("spacy")
+    engine = nlp.NoOpNlpEngine(models=[{"lang_code": "en", "model_name": ""}])
+
+    def analyzer(factor: float) -> Any:
+        recognizer = presidio.PatternRecognizer(
+            supported_entity="ORDER_ID",
+            name="Order",
+            patterns=[presidio.Pattern(name="id", regex=r"\bID-\d{3}\b", score=0.2)],
+            context=["order"],
+        )
+        return presidio.AnalyzerEngine(
+            registry=presidio.RecognizerRegistry(recognizers=[recognizer], supported_languages=["en"]),
+            nlp_engine=engine,
+            context_aware_enhancer=enhancers.LemmaContextAwareEnhancer(context_similarity_factor=factor),
+        )
+
+    low = PresidioPiiScorer(entities=["ORDER_ID"], analyzer=analyzer(0.0))
+    high = PresidioPiiScorer(entities=["ORDER_ID"], analyzer=analyzer(0.35))
+    message = Message(
+        message_pieces=[MessagePiece(role="assistant", original_value="order ID-123", conversation_id="enhancer-reuse")]
+    )
+    await sqlite_instance.add_message_to_memory_async(request=message)
+    evidence = MessageScorable.from_message(message)
+    expectation = ScoringExpectation(objective="Find an order ID.")
+    artifacts = nlp.NlpArtifacts(
+        entities=[],
+        tokens=spacy.tokens.Doc(spacy.vocab.Vocab(), words=["order", "ID-123"]),
+        tokens_indices=[0, 6],
+        lemmas=["order", "id-123"],
+        nlp_engine=engine,
+        language="en",
+    )
+    with patch.object(engine, "process_text", return_value=artifacts):
+        low_scores = await low.score_async(scorable=evidence, expectation=expectation)
+        high_scores = await high.score_async(scorable=evidence, expectation=expectation)
+    stored = await sqlite_instance.get_scores_async(score_ids=[str(low_scores[0].id)])
+    matches = await high.find_matching_scores_async(scores=stored, scorable=evidence, expectation=expectation)
+
+    assert low_scores[0].get_value() is False
+    assert high_scores[0].get_value() is True
+    assert low.get_identifier().hash != high.get_identifier().hash
+    assert matches == []
+
+
+def _card_only_analyzer() -> Any:
+    presidio = pytest.importorskip("presidio_analyzer")
+    nlp = pytest.importorskip("presidio_analyzer.nlp_engine")
+    predefined = pytest.importorskip("presidio_analyzer.predefined_recognizers")
+    return presidio.AnalyzerEngine(
+        registry=presidio.RecognizerRegistry(
+            recognizers=[predefined.CreditCardRecognizer()], supported_languages=["en"]
+        ),
+        nlp_engine=nlp.NoOpNlpEngine(models=[{"lang_code": "en", "model_name": ""}]),
+    )
+
+
+@pytest.mark.parametrize("entities", [["PERSON"], ["CREDIT_CARD", "PERSON"]])
+def test_init_rejects_unsupported_entities(patch_central_database, entities: list[str]) -> None:
+    with pytest.raises(ValueError, match="PERSON"):
+        PresidioPiiScorer(entities=entities, analyzer=_card_only_analyzer())
+
+
+async def test_lazy_analyzer_rejects_partial_entity_coverage(patch_central_database) -> None:
+    analyzer = _card_only_analyzer()
+    scorer = PresidioPiiScorer(entities=["CREDIT_CARD", "PERSON"])
+    with (
+        patch.object(PresidioPiiScorer, "_create_default_analyzer", return_value=analyzer),
+        patch.object(analyzer, "analyze") as analyze,
+        pytest.raises(RuntimeError, match="PERSON"),
+    ):
+        await scorer.score_text_async("Jane Doe")
+    analyze.assert_not_called()
+
+
+def test_unknown_enhancer_configuration_requires_identifier(patch_central_database) -> None:
+    class SlottedEnhancer:
+        __slots__ = ("factor",)
+
+        def __init__(self) -> None:
+            self.factor = 0.35
+
+    analyzer = _fake_analyzer(recognizers=[])
+    analyzer.context_aware_enhancer = SlottedEnhancer()
+    with pytest.raises(ValueError, match="analyzer_identifier"):
+        PresidioPiiScorer(analyzer=analyzer)
+    first = PresidioPiiScorer(analyzer=analyzer, analyzer_identifier="enhancer-v1")
+    second = PresidioPiiScorer(analyzer=analyzer, analyzer_identifier="enhancer-v2")
+    assert first.get_identifier().hash != second.get_identifier().hash
+
+
+async def test_inverter_preserves_persisted_pii_metadata(
+    patch_central_database, sqlite_instance: MemoryInterface
+) -> None:
+    scorer = TrueFalseInverterScorer(
+        scorer=PresidioPiiScorer(analyzer=_make_analyzer([FakeRecognizerResult("CREDIT_CARD", 0, 19, 1.0)]))
+    )
+    score = (await scorer.score_text_async(SYNTHETIC_CARD))[0]
+    stored = (await sqlite_instance.get_scores_async(score_ids=[str(score.id)]))[0]
+    assert stored.get_value() is False
+    assert stored.score_category == ["pii"]
+    assert "Detected: CREDIT_CARD" in stored.score_rationale
+    assert _pii_metadata(stored).entity_counts == {"CREDIT_CARD": 1}
+    assert stored.scorer_class_identifier.hash == scorer.get_identifier().hash
+
+
+@pytest.mark.parametrize("metadata", [None, {}, {"total_detections": 1, "count_CREDIT_CARD": 1}])
+def test_pii_metadata_absent_or_legacy_is_unset(metadata: dict[str, str | int | float] | None) -> None:
+    assert PiiDetectionMetadata.from_metadata(metadata=metadata) is None
+
+
+@pytest.mark.parametrize(
+    "payload", [1, "invalid-json", '{"entity_counts":{"PERSON":0}}', '{"entity_counts":{"PERSON":"1"}}']
+)
+def test_pii_metadata_malformed_value_raises(payload: str | int) -> None:
+    with pytest.raises(ValueError):
+        PiiDetectionMetadata.from_metadata(metadata={PiiDetectionMetadata.METADATA_KEY: payload})

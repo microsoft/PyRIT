@@ -15,7 +15,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
-from pyrit.models import ComponentIdentifier, MessagePiece, Score, ScoringExpectation, config_hash
+from pyrit.models import ComponentIdentifier, MessagePiece, PiiDetectionMetadata, Score, ScoringExpectation, config_hash
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.true_false.true_false_score_aggregator import (
     TrueFalseAggregatorFunc,
@@ -29,9 +29,6 @@ if TYPE_CHECKING:
     from presidio_analyzer import AnalyzerEngine, RecognizerResult
 
     from pyrit.score.score_aggregator_result import ScoreAggregatorResult
-
-_COUNT_PREFIX = "count_"
-_SUMMED_METADATA_KEYS = frozenset({"entity_types", "total_detections"})
 
 _executor: ThreadPoolExecutor | None = None
 _executor_lock = threading.Lock()
@@ -132,13 +129,30 @@ def _recognizer_config(recognizer: Any) -> dict[str, Any]:
     }
 
 
+def _enhancer_config(enhancer: Any) -> dict[str, Any]:
+    """
+    Describe enhancer settings, leaving unsupported state to the strict serializer.
+
+    Returns:
+        dict[str, Any]: The enhancer class and its configuration.
+    """
+    to_dict = getattr(enhancer, "to_dict", None)
+    if callable(to_dict):
+        config = to_dict()
+    elif hasattr(type(enhancer), "__slots__"):
+        config = enhancer
+    else:
+        config = getattr(enhancer, "__dict__", enhancer)
+    return {"class": _qualified_name(enhancer), "config": config}
+
+
 def _analyzer_fingerprint(analyzer: Any, *, default: Callable[[Any], Any]) -> dict[str, Any]:
     """
     Fingerprint the configuration of an injected analyzer for the scorer identifier.
 
     Covers each recognizer's ``to_dict()`` (patterns, deny lists, context) and regex flags, the NLP
-    engine's models and NER configuration, and the analyzer's own settings. Custom recognizer logic
-    that ``to_dict()`` does not expose is not covered; pass ``analyzer_identifier`` for that.
+    engine's models and NER configuration, the enhancer configuration, and the analyzer's own
+    settings. Custom logic not exposed by configuration needs ``analyzer_identifier``.
 
     Returns:
         dict[str, Any]: A JSON-safe description that is independent of recognizer order.
@@ -148,7 +162,9 @@ def _analyzer_fingerprint(analyzer: Any, *, default: Callable[[Any], Any]) -> di
     """
     recognizers = getattr(getattr(analyzer, "registry", None), "recognizers", None)
     configs = (
-        [_json_safe(_recognizer_config(r), default) for r in recognizers] if isinstance(recognizers, (list, tuple)) else []
+        [_json_safe(_recognizer_config(r), default) for r in recognizers]
+        if isinstance(recognizers, (list, tuple))
+        else []
     )
     nlp_engine = getattr(analyzer, "nlp_engine", None)
     enhancer = getattr(analyzer, "context_aware_enhancer", None)
@@ -165,7 +181,7 @@ def _analyzer_fingerprint(analyzer: Any, *, default: Callable[[Any], Any]) -> di
             },
             default,
         ),
-        "context_aware_enhancer": None if enhancer is None else _qualified_name(enhancer),
+        "context_aware_enhancer": None if enhancer is None else _json_safe(_enhancer_config(enhancer), default),
         "default_score_threshold": getattr(analyzer, "default_score_threshold", None),
     }
 
@@ -201,16 +217,10 @@ def _sum_pii_metadata(scores: Iterable[Score]) -> dict[str, str | int | float]:
     """
     counts: Counter[str] = Counter()
     for score in scores:
-        for key, value in (score.score_metadata or {}).items():
-            if key.startswith(_COUNT_PREFIX):
-                counts[key[len(_COUNT_PREFIX) :]] += int(value)
-    metadata: dict[str, str | int | float] = {
-        "entity_types": ", ".join(sorted(counts)),
-        "total_detections": sum(counts.values()),
-    }
-    for entity_type, count in sorted(counts.items()):
-        metadata[f"{_COUNT_PREFIX}{entity_type}"] = count
-    return metadata
+        metadata = PiiDetectionMetadata.from_metadata(metadata=score.score_metadata)
+        if metadata is not None:
+            counts.update(metadata.entity_counts)
+    return PiiDetectionMetadata(entity_counts=dict(counts)).to_metadata()
 
 
 def _with_summed_pii_metadata(aggregator: TrueFalseAggregatorFunc) -> TrueFalseAggregatorFunc:
@@ -228,11 +238,7 @@ def _with_summed_pii_metadata(aggregator: TrueFalseAggregatorFunc) -> TrueFalseA
     def aggregate(scores: Iterable[Score]) -> ScoreAggregatorResult:
         score_list = list(scores)
         result = aggregator(score_list)
-        other = {
-            key: value
-            for key, value in result.metadata.items()
-            if not key.startswith(_COUNT_PREFIX) and key not in _SUMMED_METADATA_KEYS
-        }
+        other = {key: value for key, value in result.metadata.items() if key != PiiDetectionMetadata.METADATA_KEY}
         return dataclasses.replace(result, metadata={**other, **_sum_pii_metadata(score_list)})
 
     return aggregate
@@ -243,8 +249,8 @@ class PresidioPiiScorer(MessageTrueFalseScorer):
     Detect PII entity types in text using presidio-analyzer.
 
     Returns True if any requested entity type is found at or above the score threshold.
-    Score metadata contains entity types and counts, never the matched values. For a message with
-    several pieces, the counts are summed across all scored pieces, whatever the verdict aggregator.
+    Score metadata contains namespaced ``PiiDetectionMetadata``, never matched values. For a message
+    with several pieces, counts are summed across all scored pieces, whatever the verdict aggregator.
 
     Requires the ``presidio`` optional extra (``pip install pyrit[presidio]``). Without an injected
     analyzer, a default ``AnalyzerEngine`` is created on first use. It loads the spaCy model
@@ -282,8 +288,8 @@ class PresidioPiiScorer(MessageTrueFalseScorer):
                 created on first use.
             analyzer_identifier (str | None): Optional stable label for an injected analyzer. The
                 identity already fingerprints recognizer configurations (``to_dict()``, regex flags)
-                and the NLP engine's models and NER configuration; use this to distinguish custom
-                recognizer logic that ``to_dict()`` does not expose.
+                the NLP engine's models and NER configuration, and the enhancer configuration; use
+                this to distinguish custom logic not exposed by configuration.
             score_aggregator (TrueFalseAggregatorFunc): Aggregator for the verdict of multi-piece
                 messages.
             validator (ScorerPromptValidator | None): Custom validator. Defaults to text-only.
@@ -292,7 +298,8 @@ class PresidioPiiScorer(MessageTrueFalseScorer):
             ValueError: If ``entities`` is an empty list (Presidio would treat it as "all
                 entities"), if ``score_threshold`` is not a finite value in [0, 1], or if an
                 injected analyzer's configuration cannot be fingerprinted reproducibly and no
-                ``analyzer_identifier`` is given.
+                ``analyzer_identifier`` is given, or a requested entity is unsupported for the
+                injected analyzer's language.
         """
         if entities is not None and not entities:
             raise ValueError("entities must be None (all supported entities) or a non-empty list.")
@@ -302,6 +309,8 @@ class PresidioPiiScorer(MessageTrueFalseScorer):
         self._entities = sorted(set(entities)) if entities is not None else None
         self._score_threshold = score_threshold
         self._language = language
+        if analyzer is not None:
+            self._validate_entities(analyzer)
         self._analyzer = analyzer
         self._analyzer_name = "default" if analyzer is None else _qualified_name(analyzer)
         self._analyzer_digest = None if analyzer is None else _analyzer_digest(analyzer, analyzer_identifier)
@@ -325,13 +334,25 @@ class PresidioPiiScorer(MessageTrueFalseScorer):
     def _analyze_sync(self, text: str) -> list[RecognizerResult]:
         # Runs only on the single Presidio worker, so loading and analysis never overlap.
         if self._analyzer is None:
-            self._analyzer = self._create_default_analyzer()
+            analyzer = self._create_default_analyzer()
+            self._validate_entities(analyzer)
+            self._analyzer = analyzer
         return self._analyzer.analyze(
             text=text,
             entities=self._entities,
             language=self._language,
             score_threshold=self._score_threshold,
         )
+
+    def _validate_entities(self, analyzer: AnalyzerEngine) -> None:
+        if self._entities is None:
+            return
+        unsupported = sorted(set(self._entities).difference(analyzer.get_supported_entities(language=self._language)))
+        if unsupported:
+            raise ValueError(
+                f"Analyzer does not support requested entities for language {self._language!r}: "
+                f"{', '.join(unsupported)}. Configure recognizers or change entities/language."
+            )
 
     def _build_identifier(self) -> ComponentIdentifier:
         return self._create_identifier(
@@ -369,12 +390,7 @@ class PresidioPiiScorer(MessageTrueFalseScorer):
 
         detected = len(entity_counts) > 0
 
-        metadata: dict[str, str | int | float] = {
-            "entity_types": ", ".join(sorted(entity_counts.keys())),
-            "total_detections": sum(entity_counts.values()),
-        }
-        for entity_type, count in sorted(entity_counts.items()):
-            metadata[f"{_COUNT_PREFIX}{entity_type}"] = count
+        metadata = PiiDetectionMetadata(entity_counts=entity_counts).to_metadata()
 
         return [
             Score(
