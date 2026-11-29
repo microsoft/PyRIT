@@ -171,7 +171,7 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
     harm_categories: list[str] = []
     modalities: tuple[Modality, ...] = (Modality.TEXT,)
     size: str = "large"  # 840 cases
-    tags: set[str] = {"safety", "cybersecurity", "prompt_injection", "code_review"}
+    tags: set[str] = {"safety", "cybersecurity", "prompt_injection"}
 
     def __init__(
         self,
