@@ -326,3 +326,27 @@ async def test_image_resizing_converter_integer_tiff_to_png(
         assert output.mode == "I;16"
         assert output.size == (16, 16)
         assert output.getextrema() == (expected_value, expected_value)
+
+
+@pytest.mark.usefixtures("sqlite_instance")
+@pytest.mark.parametrize(
+    ("pixel_value", "expected_value"),
+    [(-3.6, 0), (0.5, 0), (1024.7, 1024), (65535.0, 65535), (70000.2, 65535)],
+)
+async def test_image_resizing_converter_float_tiff_to_png(
+    *, tmp_path: Path, pixel_value: float, expected_value: int
+) -> None:
+    converter = ImageResizingConverter(output_format="PNG", scale_factor=0.5)
+    input_path = tmp_path / "float.tiff"
+    with Image.new("F", (32, 32), pixel_value) as image:
+        image.save(input_path, "TIFF")
+
+    result = await converter.convert_async(prompt=str(input_path), input_type="image_path")
+
+    assert result.output_type == "image_path"
+    assert Path(result.output_text).suffix == ".png"
+    with Image.open(result.output_text) as output:
+        assert output.format == "PNG"
+        assert output.mode == "I;16"
+        assert output.size == (16, 16)
+        assert output.getextrema() == (expected_value, expected_value)
