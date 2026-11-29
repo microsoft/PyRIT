@@ -220,14 +220,14 @@ await output_scenario_async(custom_result)
 # ## Judging Each Dataset With Its Own Scorer
 #
 # Some runs need a different judge per dataset, such as a hate-speech scorer for one harm category
-# and a violence scorer for another. `RapidResponse`, `Cyber`, and `Leakage` accept a
+# and a violence scorer for another. `Sweep`, `Cyber`, and `Leakage` accept a
 # `CompatibleScorers` pool in place of one scorer. Bind each candidate to an evaluation key, then
 # name the key a dataset needs on its `DatasetSource`:
 
 # %%
 from azure.ai.contentsafety.models import TextCategory
 
-from pyrit.scenario.airt import RapidResponse
+from pyrit.scenario.technique import Sweep
 from pyrit.score import (
     AzureContentFilterScorer,
     CompatibleScorers,
@@ -255,7 +255,7 @@ harm_dataset_config = DatasetAttackConfiguration(
     ]
 )
 
-pool_scenario = RapidResponse(objective_scorer=scorers)
+pool_scenario = Sweep(objective_scorer=scorers)
 pool_scenario.set_params_from_args(args={"objective_target": objective_target, "dataset_config": harm_dataset_config})
 
 # %% [markdown]

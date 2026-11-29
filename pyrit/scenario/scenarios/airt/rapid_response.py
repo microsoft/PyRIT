@@ -17,7 +17,7 @@ to test.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from pyrit.common import apply_defaults, print_deprecation_message
 from pyrit.common.async_compatibility import run_legacy_sync_async
@@ -93,7 +93,6 @@ class RapidResponse(Scenario):
             scenario_result_id: Optional ID of an existing scenario
                 result to resume.
         """
-        print_deprecation_message(old_item="airt.rapid_response", new_item="technique.sweep", removed_in="1.5.0")
         technique_class = _build_rapid_response_technique()
 
         super().__init__(
@@ -117,6 +116,19 @@ class RapidResponse(Scenario):
             ),
             scenario_result_id=scenario_result_id,
         )
+
+    def set_params_from_args(self, *, args: dict[str, Any]) -> None:
+        """
+        Configure a run and warn that this scenario is deprecated.
+
+        The warning is raised here rather than in the constructor, so catalog builds that only
+        construct scenarios stay quiet while callers that configure a run see it.
+
+        Args:
+            args (dict[str, Any]): Map of parameter name to raw value.
+        """
+        print_deprecation_message(old_item="airt.rapid_response", new_item="technique.sweep", removed_in="1.5.0")
+        super().set_params_from_args(args=args)
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

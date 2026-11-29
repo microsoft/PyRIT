@@ -5,6 +5,7 @@
 
 import pathlib
 import threading
+import warnings
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -209,17 +210,29 @@ class TestRapidResponseBasic:
     def test_version_is_3(self):
         assert RapidResponse.VERSION == 3
 
-    def test_construction_is_deprecated_in_favor_of_sweep(self, mock_objective_scorer):
-        with pytest.warns(
-            DeprecationWarning, match=r"airt\.rapid_response is deprecated .* 1\.5\.0\. Use technique\.sweep"
-        ):
+    def test_construction_for_catalog_introspection_does_not_warn(self, mock_objective_scorer):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
             RapidResponse(objective_scorer=mock_objective_scorer)
 
-    def test_technique_export_is_deprecated_in_favor_of_sweep_technique(self):
+    def test_configuring_a_run_warns_the_caller_that_it_is_deprecated(
+        self, mock_objective_target, mock_objective_scorer
+    ):
+        scenario = RapidResponse(objective_scorer=mock_objective_scorer)
+        with pytest.warns(
+            DeprecationWarning, match=r"airt\.rapid_response is deprecated .* 1\.5\.0\. Use technique\.sweep"
+        ) as caught:
+            scenario.set_params_from_args(args={"objective_target": mock_objective_target})
+        assert {w.filename for w in caught if "airt.rapid_response" in str(w.message)} == {__file__}
+
+    def test_technique_export_warns_the_caller_that_it_is_deprecated(self):
         from pyrit.scenario.scenarios import airt
 
-        with pytest.warns(DeprecationWarning, match=r"RapidResponseTechnique is deprecated .* Use SweepTechnique"):
+        with pytest.warns(
+            DeprecationWarning, match=r"RapidResponseTechnique is deprecated .* Use SweepTechnique"
+        ) as caught:
             assert airt.RapidResponseTechnique is _technique_class()  # type: ignore[attr-defined]
+        assert {w.filename for w in caught if "RapidResponseTechnique" in str(w.message)} == {__file__}
 
     def test_get_technique_class(self, mock_objective_scorer):
         strat = _technique_class()

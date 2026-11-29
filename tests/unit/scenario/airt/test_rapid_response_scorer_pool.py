@@ -23,6 +23,7 @@ from pyrit.scenario import CompoundDatasetAttackConfiguration, DatasetAttackConf
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.atomic_attack import compute_atomic_group_id
 from pyrit.scenario.scenarios.airt import Cyber, Jailbreak, Leakage, RapidResponse
+from pyrit.scenario.scenarios.technique import Sweep
 from pyrit.score import CompatibleScorers, ScorerCandidate, ScorerRequirements, SubStringScorer
 from pyrit.setup.initializers.techniques import build_technique_factories
 
@@ -40,8 +41,14 @@ def technique_registry():
     from pyrit.scenario.scenarios.airt.cyber import _build_cyber_technique
     from pyrit.scenario.scenarios.airt.leakage import _build_leakage_technique
     from pyrit.scenario.scenarios.airt.rapid_response import _build_rapid_response_technique
+    from pyrit.scenario.scenarios.technique.sweep import _build_sweep_technique
 
-    builders = (_build_rapid_response_technique, _build_cyber_technique, _build_leakage_technique)
+    builders = (
+        _build_rapid_response_technique,
+        _build_cyber_technique,
+        _build_leakage_technique,
+        _build_sweep_technique,
+    )
     AttackTechniqueRegistry.reset_registry_singleton()
     TargetRegistry.reset_registry_singleton()
     for builder in builders:
@@ -129,7 +136,7 @@ async def test_scenarios_that_do_not_check_dataset_scorer_requirements_reject_th
 
 
 @pytest.mark.usefixtures(*FIXTURES)
-@pytest.mark.parametrize("scenario_class", [RapidResponse, Cyber, Leakage])
+@pytest.mark.parametrize("scenario_class", [RapidResponse, Cyber, Leakage, Sweep])
 async def test_opted_in_scenarios_judge_each_dataset_with_its_bound_scorer(scenario_class, objective_target, judges):
     hate, violence = judges
     scenario = scenario_class(objective_scorer=_pool(hate, violence))

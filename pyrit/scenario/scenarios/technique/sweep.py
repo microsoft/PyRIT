@@ -5,20 +5,13 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
-from pyrit.models import (
-    IndeterminateDatasetSize,
-    ScenarioDatasetSizeEstimate,
-)
-from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness
+from pyrit.models import ScenarioDatasetOptions
 from pyrit.registry import AttackTechniqueRegistry, ScorerRegistry
-from pyrit.scenario.core.dataset_configuration import (
-    DatasetAttackConfiguration,
-    DatasetSourceKind,
-)
+from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario import Scenario
 
@@ -26,7 +19,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.score import TrueFalseScorer
+    from pyrit.score import CompatibleScorers, TrueFalseScorer
 
 
 @AttackTechniqueRegistry.cache_scenario_technique_class
@@ -45,25 +38,33 @@ class Sweep(Scenario):
 
     Select named datasets or provide inline seed groups, and supply an objective scorer
     or register a default one. There is no built-in harm corpus or refusal-scoring fallback.
+    A ``CompatibleScorers`` pool judges each dataset with the scorer its
+    ``DatasetSource.scorer_requirements`` names.
     All registered techniques are available, with ``light`` selected by default when present.
     Results group by dataset; the baseline, enabled by default, sends the same resolved
     population directly for comparison.
     """
 
     VERSION: int = 1
+    DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
+    SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
+    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
+    _OBJECTIVE_SCORER_REMEDIATION: ClassVar[str] = "Select an objective scorer, or register a default objective scorer."
 
     @apply_defaults
     def __init__(
         self,
         *,
-        objective_scorer: TrueFalseScorer | None = None,
+        objective_scorer: TrueFalseScorer | CompatibleScorers | None = None,
         scenario_result_id: str | None = None,
     ) -> None:
         """
         Initialize a sweep without resolving execution dependencies.
 
         Args:
-            objective_scorer (TrueFalseScorer | None): Scorer for the supplied objectives.
+            objective_scorer (TrueFalseScorer | CompatibleScorers | None): Scorer for the supplied
+                objectives, or a ``CompatibleScorers`` pool from which each dataset selects the first
+                candidate that meets its ``DatasetSource.scorer_requirements`` and accepts its objectives.
                 If omitted, execution requires a registered default objective scorer.
             scenario_result_id (str | None): Existing sweep result to resume.
         """
@@ -88,37 +89,6 @@ class Sweep(Scenario):
                 "technique.sweep requires registered attack techniques. Run the 'technique' initializer "
                 "or register technique factories before launching."
             )
-
-    def _has_population(self) -> bool:
-        """Return whether named datasets or inline inputs were supplied."""
-        return bool(self._dataset_config.dataset_names) or self._dataset_config.source_kind is DatasetSourceKind.INLINE
-
-    def _get_run_size_budget(self) -> ScenarioDatasetSizeEstimate:
-        """Return an indeterminate budget until a population is selected, so catalog previews stay available."""
-        if not self._has_population():
-            return IndeterminateDatasetSize(
-                detail="Select named datasets or inline seed groups to estimate this sweep."
-            )
-        return super()._get_run_size_budget()
-
-    def get_readiness(self) -> ScenarioReadiness:
-        """
-        Report a missing population, which blocks launch before any dataset is prepared.
-
-        Returns:
-            ScenarioReadiness: Execution-role bindings and configuration issues.
-        """
-        readiness = super().get_readiness()
-        if not self._has_population():
-            readiness.issues.append(
-                ScenarioConfigurationIssue(
-                    role="datasets",
-                    component=self.name,
-                    reason="technique.sweep has no default datasets.",
-                    remediation="Select one or more datasets, or supply inline seed groups.",
-                )
-            )
-        return readiness
 
     def _get_default_objective_scorer(self) -> TrueFalseScorer:
         """
@@ -151,6 +121,7 @@ class Sweep(Scenario):
         return await run_legacy_sync_async(
             build_matrix_atomic_attacks,
             context=context,
-            objective_scorer=self._objective_scorer,
+            objective_scorer=self._objective_scorer_input,
+            scorer_requirements=self._get_objective_scorer_requirements(),
             display_group_fn=lambda combo: combo.dataset_name,
         )

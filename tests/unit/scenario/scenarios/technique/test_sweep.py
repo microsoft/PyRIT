@@ -17,10 +17,8 @@ from pyrit.memory import SQLiteMemory
 from pyrit.models import (
     AttackSeedGroup,
     DatasetFetchPolicy,
-    ScenarioRunSizeEstimateStatus,
     SeedObjective,
 )
-from pyrit.models.scenario_readiness import ScenarioConfigurationError
 from pyrit.registry import AttackTechniqueRegistry, Registry, ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import AttackTechnique, AttackTechniqueFactory, DatasetAttackConfiguration, DatasetSource, Scenario
 from pyrit.scenario.scenarios import technique
@@ -82,17 +80,27 @@ def test_catalog_discovery_needs_no_scorer_or_default_datasets(catalog: AttackTe
     assert metadata.default_objective_scorer_identifier is None
 
 
-async def test_missing_population_is_reported_and_rejected_before_preparation_async() -> None:
+async def test_missing_population_asks_for_a_dataset_before_preparation_async() -> None:
     scenario = Sweep(objective_scorer=SubStringScorer(substring="default"))
+    assert scenario.get_dataset_options().min_selected == 1
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
-    estimate = await scenario.get_run_size_estimate_async()
-    assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
-    assert [issue.role for issue in scenario.get_readiness().issues] == ["datasets"]
+    with pytest.raises(ValueError, match=r"^Select a dataset\.$"):
+        await scenario.get_run_size_estimate_async()
     with (
         patch.object(DatasetAttackConfiguration, "prepare_async", side_effect=AssertionError("Prepared data")),
-        pytest.raises(ScenarioConfigurationError, match="no default datasets"),
+        pytest.raises(ValueError, match=r"^Select a dataset\.$"),
     ):
         await scenario.initialize_async()
+
+
+def test_missing_scorer_remediation_does_not_offer_a_rubric_scorer() -> None:
+    TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="objective_scorer_chat")
+    scenario = Sweep()
+    _configure_inline(scenario=scenario, target=MockPromptTarget())
+    issues = [issue for issue in scenario.get_readiness().issues if issue.role == "objective_scorer"]
+    assert [issue.remediation for issue in issues] == [
+        "Select an objective scorer, or register a default objective scorer."
+    ]
 
 
 async def test_missing_techniques_are_rejected_before_preparation_async() -> None:

@@ -51,6 +51,11 @@ def __getattr__(name: str) -> object:
     if _LAZY_EXPORTS.get(name) == "pyrit.scenario.scenarios._dynamic_techniques":
         from pyrit.scenario.scenarios import _dynamic_techniques
 
+        if name == "RapidResponseTechnique":
+            from pyrit.common import print_deprecation_message
+
+            # Warn here, one frame below the caller, so the warning names the caller's line.
+            print_deprecation_message(old_item=name, new_item="SweepTechnique", removed_in="1.5.0")
         return getattr(_dynamic_techniques, name)
     return resolve_lazy_export(
         name=name,
