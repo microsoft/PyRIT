@@ -108,8 +108,8 @@ def _canonical(value: Any) -> Any:
     return value
 
 
-def _json_safe(value: Any, default: Callable[[Any], Any]) -> Any:
-    return _canonical(json.loads(json.dumps(value, default=default, sort_keys=True)))
+def _json_safe(value: Any, *, default: Callable[[Any], Any]) -> Any:
+    return json.loads(json.dumps(value, default=default, sort_keys=True))
 
 
 def _recognizer_config(recognizer: Any) -> dict[str, Any]:
@@ -162,7 +162,7 @@ def _analyzer_fingerprint(analyzer: Any, *, default: Callable[[Any], Any]) -> di
     """
     recognizers = getattr(getattr(analyzer, "registry", None), "recognizers", None)
     configs = (
-        [_json_safe(_recognizer_config(r), default) for r in recognizers]
+        [_canonical(_json_safe(_recognizer_config(r), default=default)) for r in recognizers]
         if isinstance(recognizers, (list, tuple))
         else []
     )
@@ -173,20 +173,22 @@ def _analyzer_fingerprint(analyzer: Any, *, default: Callable[[Any], Any]) -> di
         "recognizers": sorted(configs, key=lambda config: json.dumps(config, sort_keys=True)),
         "nlp_engine": None
         if nlp_engine is None
-        else _json_safe(
-            {
-                "class": _qualified_name(nlp_engine),
-                "models": getattr(nlp_engine, "models", None),
-                "ner_model_configuration": getattr(nlp_engine, "ner_model_configuration", None),
-            },
-            default,
+        else _canonical(
+            _json_safe(
+                {
+                    "class": _qualified_name(nlp_engine),
+                    "models": getattr(nlp_engine, "models", None),
+                    "ner_model_configuration": getattr(nlp_engine, "ner_model_configuration", None),
+                },
+                default=default,
+            )
         ),
-        "context_aware_enhancer": None if enhancer is None else _json_safe(_enhancer_config(enhancer), default),
+        "context_aware_enhancer": None if enhancer is None else _json_safe(_enhancer_config(enhancer), default=default),
         "default_score_threshold": getattr(analyzer, "default_score_threshold", None),
     }
 
 
-def _analyzer_digest(analyzer: Any, analyzer_identifier: str | None) -> str:
+def _analyzer_digest(analyzer: Any, *, analyzer_identifier: str | None) -> str:
     """
     Hash an injected analyzer's configuration.
 
@@ -313,7 +315,9 @@ class PresidioPiiScorer(MessageTrueFalseScorer):
             self._validate_entities(analyzer)
         self._analyzer = analyzer
         self._analyzer_name = "default" if analyzer is None else _qualified_name(analyzer)
-        self._analyzer_digest = None if analyzer is None else _analyzer_digest(analyzer, analyzer_identifier)
+        self._analyzer_digest = (
+            None if analyzer is None else _analyzer_digest(analyzer, analyzer_identifier=analyzer_identifier)
+        )
         self._analyzer_identifier = analyzer_identifier
 
         super().__init__(

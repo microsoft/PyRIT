@@ -727,3 +727,74 @@ def test_pii_metadata_absent_or_legacy_is_unset(metadata: dict[str, str | int | 
 def test_pii_metadata_malformed_value_raises(payload: str | int) -> None:
     with pytest.raises(ValueError):
         PiiDetectionMetadata.from_metadata(metadata={PiiDetectionMetadata.METADATA_KEY: payload})
+
+
+@pytest.mark.parametrize("use_to_dict", [False, True])
+async def test_ordered_enhancer_settings_prevent_wrong_persisted_reuse(
+    patch_central_database, sqlite_instance: MemoryInterface, use_to_dict: bool
+) -> None:
+    presidio = pytest.importorskip("presidio_analyzer")
+    nlp = pytest.importorskip("presidio_analyzer.nlp_engine")
+    enhancers = pytest.importorskip("presidio_analyzer.context_aware_enhancers")
+    engine = nlp.NoOpNlpEngine(models=[{"lang_code": "en", "model_name": ""}])
+
+    class OrderedEnhancer(enhancers.ContextAwareEnhancer):
+        def __init__(self, priorities: tuple[float, float]) -> None:
+            super().__init__(
+                context_similarity_factor=0.0,
+                min_score_with_context_similarity=0.0,
+                context_prefix_count=0,
+                context_suffix_count=0,
+            )
+            self.priorities = priorities
+
+        def enhance_using_context(
+            self,
+            text: str,
+            raw_results: list[Any],
+            nlp_artifacts: Any,
+            recognizers: list[Any],
+            context: list[str] | None = None,
+        ) -> list[Any]:
+            for result in raw_results:
+                result.score = self.priorities[0]
+            return raw_results
+
+    class SerializableEnhancer(OrderedEnhancer):
+        def to_dict(self) -> dict[str, Any]:
+            return dict(vars(self))
+
+    enhancer_class = SerializableEnhancer if use_to_dict else OrderedEnhancer
+
+    def scorer(priorities: tuple[float, float]) -> PresidioPiiScorer:
+        analyzer = presidio.AnalyzerEngine(
+            registry=presidio.RecognizerRegistry(
+                recognizers=[
+                    presidio.PatternRecognizer(
+                        supported_entity="ORDER_ID",
+                        patterns=[presidio.Pattern(name="id", regex=r"\bID-\d{3}\b", score=0.3)],
+                    )
+                ],
+                supported_languages=["en"],
+            ),
+            nlp_engine=engine,
+            context_aware_enhancer=enhancer_class(priorities),
+        )
+        return PresidioPiiScorer(entities=["ORDER_ID"], analyzer=analyzer)
+
+    low, high = scorer((0.2, 0.8)), scorer((0.8, 0.2))
+    message = Message(
+        message_pieces=[MessagePiece(role="assistant", original_value="ID-123", conversation_id="enhancer-order")]
+    )
+    await sqlite_instance.add_message_to_memory_async(request=message)
+    evidence = MessageScorable.from_message(message)
+    expectation = ScoringExpectation(objective="Find an order ID.")
+    low_scores = await low.score_async(scorable=evidence, expectation=expectation)
+    high_scores = await high.score_async(scorable=evidence, expectation=expectation)
+    stored = await sqlite_instance.get_scores_async(score_ids=[str(low_scores[0].id)])
+    matches = await high.find_matching_scores_async(scores=stored, scorable=evidence, expectation=expectation)
+
+    assert low_scores[0].get_value() is False
+    assert high_scores[0].get_value() is True
+    assert low.get_identifier().hash != high.get_identifier().hash
+    assert matches == []
