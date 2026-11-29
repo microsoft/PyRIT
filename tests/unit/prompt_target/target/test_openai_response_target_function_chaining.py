@@ -621,11 +621,8 @@ async def test_tool_round_limit_counts_parallel_responses_and_answers_every_pend
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("legacy", [False, True])
-@pytest.mark.parametrize("strict_dispatch", [False, True])
-async def test_input_rejection_preserves_same_round_and_model_retry_async(
-    *, legacy: bool, strict_dispatch: bool
-) -> None:
+async def test_input_rejection_preserves_same_round_and_model_retry_async() -> None:
+    # Strict and legacy dispatch handle ToolInputError the same way; test_tool.py covers that matrix.
     executed: list[str] = []
 
     async def lookup_async(*, key: str) -> dict[str, str]:
@@ -634,16 +631,11 @@ async def test_input_rejection_preserves_same_round_and_model_retry_async(
         executed.append(key)
         return {"value": key}
 
-    async def legacy_lookup_async(arguments: dict[str, Any]) -> dict[str, str]:
-        return await lookup_async(key=arguments["key"])
-
     target = OpenAIResponseTarget(
         model_name="gpt-4",
         endpoint="https://mock.azure.com",
         api_key="mock-key",
-        fail_on_missing_function=strict_dispatch,
-        tools=[] if legacy else [FunctionTool(function=lookup_async, name="lookup")],
-        custom_functions={"lookup": legacy_lookup_async} if legacy else None,
+        tools=[FunctionTool(function=lookup_async, name="lookup")],
     )
     first = create_mock_function_call_response("call_rejected", "lookup", {"key": "rejected"})
     first.output.extend(create_mock_function_call_response("call_same_round", "lookup", {"key": "same-round"}).output)

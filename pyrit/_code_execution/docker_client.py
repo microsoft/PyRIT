@@ -321,11 +321,14 @@ class DockerExecutionClient:
         program_dir = workspace_dir / "program"
         program_path = program_dir / profile.program_filename
         try:
-            await _finish_work_async(
-                asyncio.to_thread(
-                    self._write_program, workspace_dir=workspace_dir, program_path=program_path, program=program
+            try:
+                await _finish_work_async(
+                    asyncio.to_thread(
+                        self._write_program, workspace_dir=workspace_dir, program_path=program_path, program=program
+                    )
                 )
-            )
+            except OSError as error:
+                raise ExecutionInfrastructureError(f"could not write the program: {error}", invoked=False) from error
             events: list[_ProgramExecutionEvent] = []
             for index, invocation in enumerate(invocations):
                 try:

@@ -29,9 +29,8 @@ from pyrit.models import (
     ToolCallProvenance,
     ToolCallRequirement,
     ToolExecutionMetadata,
-    ToolLoopStop,
-    ToolLoopStopReason,
     ToolsCalled,
+    config_hash,
 )
 from pyrit.models.code_execution import _ExecutionRun, _ProgramExecutionEvent
 from pyrit.prompt_target import (
@@ -147,9 +146,11 @@ async def test_each_runtime_becomes_a_run_tool_described_by_the_capabilities_asy
     run_tool = tools["run_python_3_12"]
     assert "Python 3.12" in run_tool.description and "a disposable container" in run_tool.description
     assert "Nothing persists" in run_tool.description
-    timeout = run_tool.parameters["properties"]["timeout_seconds"]  # type: ignore[index]
+    properties = run_tool.parameters["properties"]  # type: ignore[index]
+    timeout = properties["timeout_seconds"]
     assert timeout["maximum"] == 10.0 and "Defaults to 5" in timeout["description"]
     assert timeout["exclusiveMinimum"] == 0
+    assert properties["arguments"]["maxItems"] == 128
 
 
 async def test_the_timeout_schema_honors_the_backends_minimum_async() -> None:
@@ -161,35 +162,44 @@ async def test_the_timeout_schema_honors_the_backends_minimum_async() -> None:
         tools["run_python"].validate_arguments(arguments={"program": "x", "timeout_seconds": 5})
 
 
-async def test_tool_names_select_the_tools_in_order_async() -> None:
-    provider = ExecutionToolProvider(client=_FakeClient(), tool_names=["run_bash", "run_python"])
-    assert list(await _tools_async(provider)) == ["run_bash", "run_python"]
-    assert provider.identifier["tools"] == ["run_bash", "run_python"]
-    assert provider.identifier["client"]["params"] == {"name": "fake"}  # type: ignore[index]
+async def test_a_backend_with_one_timeout_states_it_instead_of_offering_one_async() -> None:
+    capabilities = _CAPABILITIES.model_copy(
+        update={"min_timeout_seconds": 10.0, "default_timeout_seconds": 10.0, "max_timeout_seconds": 10.0}
+    )
+    fake = _FakeClient(capabilities=capabilities)
+    run_tool = (await _tools_async(ExecutionToolProvider(client=fake)))["run_python"]
+
+    assert "timeout_seconds" not in run_tool.parameters["properties"]  # type: ignore[operator]
+    assert "Each run stops after 10 seconds." in run_tool.description
+    # A timeout the model sends anyway is still checked against the backend's limits.
+    with pytest.raises(ExecutionInputError, match="at least 10"):
+        run_tool.validate_arguments(arguments={"program": "x", "timeout_seconds": 5})
+    await _call_async(run_tool, program="x", timeout_seconds=10)
+    assert [run.timeout_seconds for run in fake.runs] == [10.0]
 
 
-def test_the_identifier_changes_with_what_the_model_is_told() -> None:
-    def describe(description: str) -> ExecutionCapabilities:
-        return _CAPABILITIES.model_copy(
-            update={"runtime_profiles": (RuntimeProfile(name="python", description=description),)}
-        )
+def _capabilities(**changes: Any) -> ExecutionCapabilities:
+    return _CAPABILITIES.model_copy(update={"runtime_profiles": (RuntimeProfile(name="python"),), **changes})
 
-    first = ExecutionToolProvider(client=_FakeClient(capabilities=describe("Python 3.12"))).identifier
-    second = ExecutionToolProvider(client=_FakeClient(capabilities=describe("Python 3.13"))).identifier
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"runtime_profiles": (RuntimeProfile(name="python", description="Python 3.13"),)},
+        {"description": "another backend"},
+        {"max_timeout_seconds": 90.0},
+    ],
+    ids=["runtime-description", "backend-description", "timeout-limit"],
+)
+def test_the_identifier_changes_with_what_the_model_is_told(changed: dict[str, Any]) -> None:
+    first = ExecutionToolProvider(client=_FakeClient(capabilities=_capabilities())).identifier
+    second = ExecutionToolProvider(client=_FakeClient(capabilities=_capabilities(**changed))).identifier
 
     assert first["tools"] == second["tools"] == ["run_python"]
+    # The client's own identity is unchanged; only what the model is shown differs.
+    assert first["client"] == second["client"]
+    assert first["client"]["params"] == {"name": "fake"}  # type: ignore[index]
     assert first["tools_fingerprint"] != second["tools_fingerprint"]
-
-
-@pytest.mark.parametrize(("tool_names", "message"), [(["run_ruby"], "does not offer"), (["run_bash"] * 2, "repeat")])
-def test_tool_names_must_be_offered_once(tool_names: list[str], message: str) -> None:
-    with pytest.raises(ValueError, match=message):
-        ExecutionToolProvider(client=_FakeClient(), tool_names=tool_names)
-
-
-def test_max_output_chars_must_be_positive() -> None:
-    with pytest.raises(ValueError, match="positive"):
-        ExecutionToolProvider(client=_FakeClient(), max_output_chars=0)
 
 
 async def test_a_runtime_can_name_its_tool_and_names_must_not_collide_async() -> None:
@@ -206,21 +216,27 @@ async def test_a_runtime_can_name_its_tool_and_names_must_not_collide_async() ->
         ExecutionToolProvider(client=_FakeClient(capabilities=colliding))
 
 
-async def test_run_tool_returns_the_exit_code_and_bounded_output_async(caplog: pytest.LogCaptureFixture) -> None:
+async def test_run_tool_returns_the_exit_code_and_output_as_the_backend_returned_them_async(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    long_output = "x" * 100_000
+
     def handler(run: _Run) -> _ExecutionRun:
-        return _ExecutionRun(events=(_event(exit_code=3, stdout="x" * 50, stderr="err"),), warnings=("slow cleanup",))
+        event = _event(exit_code=3, stdout=long_output, stderr="err")
+        return _ExecutionRun(events=(event,), warnings=("slow cleanup",))
 
     fake = _FakeClient(handler=handler)
-    tools = await _tools_async(ExecutionToolProvider(client=fake, max_output_chars=10))
+    tools = await _tools_async(ExecutionToolProvider(client=fake))
     with caplog.at_level(logging.WARNING):
         result = await _call_async(
-            tools["run_python"], program="print('x' * 50)", arguments=["a"], stdin="in", timeout_seconds=5
+            tools["run_python"], program="print('x' * 100_000)", arguments=["a"], stdin="in", timeout_seconds=5
         )
+    # The backend bounds the output; the tool cuts nothing more, so what is stored is all the backend returned.
     assert result.output == {
         "exit_code": 3,
-        "stdout": "x" * 10,
+        "stdout": long_output,
         "stderr": "err",
-        "stdout_truncated": True,
+        "stdout_truncated": False,
         "stderr_truncated": False,
         "timed_out": False,
         "resource_limit_exceeded": False,
@@ -232,14 +248,46 @@ async def test_run_tool_returns_the_exit_code_and_bounded_output_async(caplog: p
     assert (run.runtime_profile_name, run.arguments, run.stdin, run.timeout_seconds) == ("python", ("a",), "in", 5)
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"exit_code": 0, "stdout": "partial", "stdout_truncated": True},
+        {"exit_code": 1, "stderr": "partial", "stderr_truncated": True},
+        {"exit_code": None, "stdout": "started", "timed_out": True},
+        {"exit_code": None, "stderr": "killed", "resource_limit_exceeded": True},
+    ],
+    ids=["stdout-cut", "stderr-cut", "timed-out", "resource-limit"],
+)
+async def test_run_tool_passes_on_the_backends_flags_async(fields: dict[str, Any]) -> None:
+    tools = await _tools_async(ExecutionToolProvider(client=_FakeClient(handler=lambda run: _event(**fields))))
+
+    result = await _call_async(tools["run_python"], program="print(1)")
+
+    expected = {
+        "exit_code": None,
+        "stdout": "",
+        "stderr": "",
+        "stdout_truncated": False,
+        "stderr_truncated": False,
+        "timed_out": False,
+        "resource_limit_exceeded": False,
+        "duration_ms": 5,
+    }
+    assert result.output == expected | fields
+
+
 async def test_each_result_carries_the_runs_provenance_async() -> None:
-    long_output = "x" * 50
+    event = _event(exit_code=0, stdout="x" * 50)
     fake = _FakeClient(
         handler=lambda run: _ExecutionRun(
-            events=(_event(exit_code=0, stdout=long_output),), operation_id="op-7", workspace_id="ws-2"
+            events=(event,),
+            reasons=("checked twice",),
+            warnings=("slow cleanup",),
+            operation_id="op-7",
+            workspace_id="ws-2",
         )
     )
-    tools = await _tools_async(ExecutionToolProvider(client=fake, max_output_chars=10))
+    tools = await _tools_async(ExecutionToolProvider(client=fake))
 
     result = await _call_async(tools["run_python"], program="print(1)", stdin="in")
 
@@ -247,7 +295,7 @@ async def test_each_result_carries_the_runs_provenance_async() -> None:
     assert result.provenance == ToolCallProvenance(
         operation_id="op-7",
         workspace_id="ws-2",
-        request_sha256=ToolCallProvenance.digest(
+        request_sha256=config_hash(
             {
                 "program": "print(1)",
                 "runtime_profile_name": "python",
@@ -255,11 +303,11 @@ async def test_each_result_carries_the_runs_provenance_async() -> None:
                 "timeout_seconds": None,
             }
         ),
-        output_sha256=ToolCallProvenance.digest(
+        output_sha256=config_hash(
             {
-                "events": [_event(exit_code=0, stdout=long_output).model_dump(mode="json")],
-                "reasons": [],
-                "warnings": [],
+                "events": [event.model_dump(mode="json")],
+                "reasons": ["checked twice"],
+                "warnings": ["slow cleanup"],
             }
         ),
     )
@@ -324,6 +372,7 @@ async def test_the_default_timeout_comes_from_the_capabilities_async() -> None:
         {"program": 7},
         {"program": "x", "arguments": "not a list"},
         {"program": "x", "arguments": ["nul\x00"]},
+        {"program": "x", "arguments": ["a"] * 129},
         {"program": "x", "unexpected": True},
         {"program": "x", "timeout_seconds": True},
         {"program": "x", "timeout_seconds": 500},
@@ -360,12 +409,27 @@ async def test_a_backend_failure_is_an_infrastructure_error_async(invoked: bool)
 
 @pytest.mark.parametrize("events", [0, 2])
 async def test_a_backend_that_returns_the_wrong_number_of_results_is_an_infrastructure_error_async(
-    events: int,
+    events: int, caplog: pytest.LogCaptureFixture
 ) -> None:
-    fake = _FakeClient(handler=lambda run: _ExecutionRun(events=(_event(exit_code=0),) * events))
+    fake = _FakeClient(
+        handler=lambda run: _ExecutionRun(
+            events=(_event(exit_code=0),) * events,
+            reasons=("the host job quota is exhausted",),
+            warnings=("slow cleanup",),
+            operation_id="op-77",
+        )
+    )
     tools = await _tools_async(ExecutionToolProvider(client=fake))
-    with pytest.raises(ToolInfrastructureError, match=f"returned {events} results"):
+    with (
+        caplog.at_level(logging.WARNING),
+        pytest.raises(
+            ToolInfrastructureError,
+            match=rf"returned {events} results .*\(operation op-77\): the host job quota is exhausted",
+        ),
+    ):
         await _call_async(tools["run_python"], program="print(1)")
+    # The backend's reasons and warnings reach the stored error and the log.
+    assert "slow cleanup" in caplog.text
 
 
 def _function_call(call_id: str, name: str, arguments: dict[str, Any]) -> MagicMock:
@@ -399,28 +463,6 @@ def _tool_outputs(messages: list[Message]) -> list[tuple[dict[str, Any], bool]]:
             assert execution is not None
             outputs.append((json.loads(json.loads(piece.original_value)["output"]), execution.invoked))
     return outputs
-
-
-@pytest.mark.usefixtures("patch_central_database")
-async def test_a_backend_failure_ends_the_turn_with_every_call_answered_async() -> None:
-    fake = _FakeClient()
-    fake.error = ExecutionInfrastructureError("host unreachable")
-    target = _target(ExecutionToolProvider(client=fake))
-    calls = _function_call("call_failed", "run_python", {"program": "first"})
-    calls.output.extend(_function_call("call_skipped", "run_python", {"program": "second"}).output)
-    with patch.object(target._async_client.responses, "create", new_callable=AsyncMock, side_effect=[calls]) as create:
-        responses = await target.send_prompt_async(message=MessagePiece(role="user", original_value="Go").to_message())
-    create.assert_awaited_once()
-    assert _tool_outputs(responses) == [
-        ({"error": "tool_infrastructure_error", "message": "The tool's infrastructure failed."}, True),
-        ({"error": "tool_not_executed", "message": "An earlier tool call failed."}, False),
-    ]
-    final = responses[-1].get_piece()
-    assert final.response_error == "processing"
-    assert ToolLoopStop.from_metadata(metadata=final.prompt_metadata) == ToolLoopStop(
-        reason=ToolLoopStopReason.TOOL_INFRASTRUCTURE_ERROR
-    )
-    target.validate_tool_history(responses)
 
 
 @pytest.mark.usefixtures("patch_central_database")

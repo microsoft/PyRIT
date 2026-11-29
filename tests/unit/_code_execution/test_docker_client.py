@@ -575,17 +575,20 @@ def test_program_bytes_and_readonly_file_cleanup(client: DockerExecutionClient, 
     assert not workspace.exists()
 
 
-async def test_partial_workspace_is_removed_after_write_failure_async(
+async def test_a_failed_program_write_is_a_backend_failure_before_anything_runs_async(
     client: DockerExecutionClient, tmp_path: Path
 ) -> None:
     with (
         patch.object(client, "_control_async", _control()),
         patch("pathlib.Path.write_bytes", side_effect=OSError("disk full")),
         patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as launch,
-        pytest.raises(OSError, match="disk full"),
+        pytest.raises(ExecutionInfrastructureError, match="could not write the program: disk full") as raised,
     ):
         await _run_async(client)
+    assert raised.value.invoked is False
+    assert isinstance(raised.value.__cause__, OSError)
     launch.assert_not_awaited()
+    # The partial workspace is removed.
     assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
 
 
@@ -814,6 +817,9 @@ async def test_runtime_profiles_can_name_and_describe_their_tools_async() -> Non
 
     assert sorted(tools) == ["run_python_a", "run_python_b"]
     assert "Python 3 with numpy" in tools["run_python_b"].description
+    # Docker accepts only its configured timeout, so the tool states it instead of offering a choice.
+    assert "timeout_seconds" not in tools["run_python_b"].parameters["properties"]  # type: ignore[operator]
+    assert "Each run stops after 10 seconds." in tools["run_python_b"].description
 
 
 @pytest.mark.parametrize(
