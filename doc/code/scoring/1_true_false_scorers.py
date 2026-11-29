@@ -269,6 +269,11 @@ print(f"[package] real imports only  -> {clean.get_value()}")
 #
 # For multi-piece responses, the configured aggregator combines the piece scores (OR by default).
 # Yes/no text later within the same piece is ignored.
+#
+# ### CanaryLeakageScorer
+#
+# `CanaryLeakageScorer` provides deterministic true/false detection for canary token and pattern
+# leakage across multi-principal agent architectures and shared memory stores without requiring an LLM judge.
 # %% [markdown]
 # ## Slow scorers (LLM self-ask)
 #
