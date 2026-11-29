@@ -261,6 +261,18 @@ interface ServerDefaults {
   error: string | null
 }
 
+/**
+ * Renders nothing. As a sibling of the routes inside their Suspense boundary, its effect runs only
+ * when the boundary commits its content, so it fires once the route's screen has rendered and
+ * never while the loading spinner is showing.
+ */
+function ScreenCommitted({ onCommit }: { onCommit: () => void }) {
+  useEffect(() => {
+    onCommit()
+  }, [onCommit])
+  return null
+}
+
 function ConnectionBannerContainer() {
   const { status, reconnectCount } = useConnectionHealth()
   // Track how many reconnects the user has already had the banner dismissed for.
@@ -345,11 +357,15 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
   const [canManageConfiguration, setCanManageConfiguration] = useState(false)
 
   // Warm up likely next screens once the runtime is ready and the first screen has rendered.
+  // On a cold deep link the first screen is itself a lazy chunk, so wait until it has committed
+  // rather than the loading spinner; otherwise prefetch competes with its download.
   // Only code is fetched; screens are not mounted and their data is not requested.
+  const [initialScreenCommitted, setInitialScreenCommitted] = useState(false)
+  const markInitialScreenCommitted = useCallback(() => setInitialScreenCommitted(true), [])
   useEffect(() => {
-    if (!ready) return
+    if (!ready || !initialScreenCommitted) return
     return scheduleIdlePrefetch(PREFETCH_ORDER.map((name) => screenLoaders[name]))
-  }, [ready])
+  }, [ready, initialScreenCommitted])
   const [chatToolbarContainer, setChatToolbarContainer] = useState<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -1248,6 +1264,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
               />
               <Route path="*" element={<PageNotFound />} />
             </Routes>
+            <ScreenCommitted onCommit={markInitialScreenCommitted} />
             </Suspense>
             </ErrorBoundary>
           </MainLayout>

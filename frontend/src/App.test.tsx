@@ -984,6 +984,26 @@ describe("App", () => {
     expect(mockCancelPrefetch).toHaveBeenCalledTimes(1);
   });
 
+  it("waits for a deep-linked screen that is still loading before scheduling the idle prefetch", async () => {
+    const { runtimeApi } = jest.requireMock("./services/api");
+    const readiness = deferred<{ ready: boolean; state: string; generation: string }>();
+    runtimeApi.getReadiness.mockReturnValueOnce(readiness.promise);
+    const load = deferred<void>();
+    mockAnalyticsPending = load.promise;
+    renderApp("/analytics");
+
+    // The runtime becomes ready while the deep-linked screen is still downloading.
+    await waitFor(() => expect(runtimeApi.getReadiness).toHaveBeenCalled());
+    await act(async () => { readiness.resolve({ ready: true, state: "ready", generation: "" }); });
+    expect(screen.getByText("Loading...")).toBeInTheDocument();
+    expect(scheduleIdlePrefetch).not.toHaveBeenCalled();
+
+    mockAnalyticsPending = null;
+    await act(async () => { load.resolve(); });
+    expect(await screen.findByRole("region", { name: "Analytics explorer" })).toBeInTheDocument();
+    await waitFor(() => expect(scheduleIdlePrefetch).toHaveBeenCalledTimes(1));
+  });
+
   it("does not schedule the idle prefetch while the runtime is not ready", async () => {
     const { runtimeApi } = jest.requireMock("./services/api");
     runtimeApi.getReadiness.mockResolvedValueOnce({
