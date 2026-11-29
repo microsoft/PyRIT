@@ -322,6 +322,18 @@ async def _prevent_regeneration_async(
         await memory.add_seeds_to_memory_async(
             seeds=[SeedObjective(value=value, dataset_name=DATASET) for value in CURATED], added_by="test"
         )
+    elif reason == "invalid_recorded_settings":
+        # A reupload carrying malformed ASSERT metadata makes the settings reader raise for this dataset alone.
+        await memory.delete_dataset_async(dataset_name=DATASET)
+        await memory.add_seeds_to_memory_async(
+            seeds=[
+                SeedObjective(
+                    value=value, dataset_name=DATASET, metadata={AssertGroupMetadata.METADATA_KEY: {"malformed": True}}
+                )
+                for value in CURATED
+            ],
+            added_by="test",
+        )
     elif reason == "unknown_generator":
         return generation.lookup, {"adapters": {"assert": AssertGenerationAdapter()}}
     elif reason == "generator_mismatch":
@@ -340,6 +352,7 @@ async def _prevent_regeneration_async(
     [
         "deleted_generation",
         "replaced_dataset",
+        "invalid_recorded_settings",
         "unknown_generator",
         "generator_mismatch",
         "unregistered_target",
@@ -459,7 +472,7 @@ async def test_cancelling_a_preparing_run_stops_generation_and_keeps_the_dataset
         await run_service.shutdown_async()
 
 
-@pytest.mark.parametrize("reason", [None, "replaced_dataset", "unregistered_target"])
+@pytest.mark.parametrize("reason", [None, "replaced_dataset", "invalid_recorded_settings", "unregistered_target"])
 async def test_catalog_reports_which_stored_datasets_can_generate_again(
     *, generation: _Generation, sqlite_instance: SQLiteMemory, reason: str | None
 ) -> None:

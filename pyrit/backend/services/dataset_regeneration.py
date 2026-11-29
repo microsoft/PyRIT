@@ -138,13 +138,17 @@ class DatasetRegenerationResolver:
         for record in await self._memory.get_completed_prompt_generations_async():
             if record.dataset_name in wanted:
                 newest.setdefault(record.dataset_name, record)
-        candidates = [
-            (
-                record,
-                await read_recorded_request_async(memory=self._memory, adapters=self._adapters, dataset_name=name),
-            )
-            for name, record in newest.items()
-        ]
+        candidates: list[tuple[PromptGenerationRecord, tuple[str, dict[str, Any]] | None]] = []
+        for name, record in newest.items():
+            try:
+                recorded = await read_recorded_request_async(
+                    memory=self._memory, adapters=self._adapters, dataset_name=name
+                )
+            except ValueError as error:
+                # Unreadable settings leave out only this dataset, never the whole catalog or launch.
+                logger.info("Dataset '%s' can't be generated again: %s", name, error)
+                continue
+            candidates.append((record, recorded))
         # Resolving targets and building generators reads prompt files, so it runs off the event loop.
         return await asyncio.to_thread(self._create_providers, candidates)
 

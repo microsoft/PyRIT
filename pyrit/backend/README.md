@@ -236,11 +236,12 @@ newest completed `/api/prompt-generations` record for its name, and every target
 can run it. It runs the recorded request, which includes a saved ASSERT review, with that record's targets through
 every stage without the review pause, during dataset preparation, which makes model calls and can take several
 minutes. It creates no generation record, and cancelling the run stops it. Any other stored dataset without a
-provider keeps its stored copy, including one whose newest objective records no generation settings, such as data
-uploaded later under its name or an objective added by hand, and the backend logs a warning naming it. `GET /api/datasets` reports
-`regeneration_available` for each stored dataset that `always` would generate again. `if_missing`, the dataset load
-endpoint, estimates, and resumed runs never generate. Requests still accept the deprecated `never` and per-source
-`sources[].fetch` from saved presets and older clients, without a server-side warning; both will be removed in 1.4.0.
+provider keeps its stored copy, including one whose newest objective records no generation settings, or unreadable
+ones, such as data uploaded later under its name or an objective added by hand, and the backend logs a warning naming
+it. `GET /api/datasets` reports `regeneration_available` for each stored dataset that `always` would generate again.
+`if_missing`, the dataset load endpoint, estimates, and resumed runs never generate. Requests still accept the
+deprecated `never` and per-source `sources[].fetch` from saved presets and older clients, without a server-side
+warning; both will be removed in 1.4.0.
 The GUI doesn't send them.
 
 `POST /api/scenarios/runs` accepts `prepare_in_background: true` for a fresh run. Configuration, dependency, and
