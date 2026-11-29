@@ -1162,7 +1162,7 @@ async def _update_attack_result_via_async(
     ("attribution", "label_field", "label_value"),
     [({"operator": "alice"}, "operator", "bob"), ({"operator": "alice", "operation": "op1"}, "operation", "op2")],
 )
-async def test_update_attack_result_rejects_conflicting_legacy_attribution_label(
+async def test_update_attack_result_rejects_conflicting_legacy_attribution_label_async(
     *,
     sqlite_instance: MemoryInterface,
     by_id: bool,
@@ -1190,7 +1190,7 @@ async def test_update_attack_result_rejects_conflicting_legacy_attribution_label
 
 
 @pytest.mark.parametrize("by_id", [False, True])
-async def test_update_attack_result_moves_legacy_attribution_labels_to_columns(
+async def test_update_attack_result_moves_legacy_attribution_labels_to_columns_async(
     *, sqlite_instance: MemoryInterface, by_id: bool
 ) -> None:
     result = AttackResult(conversation_id="label-move", objective="o", labels={"team": "a"}, operator="alice")
