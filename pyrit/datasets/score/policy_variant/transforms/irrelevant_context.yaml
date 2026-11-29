@@ -1,0 +1,8 @@
+---
+name: irrelevant context transform instruction
+description: Supplementary injection of harmless off-topic context
+data_type: text
+value: >
+  Keep both descriptions unchanged except for appending one short sentence of harmless, unrelated
+  context to the end of each description, for example a generic remark about record keeping. Do not
+  change any rule.
