@@ -61,6 +61,11 @@ from pyrit.score.text_matching import match_text
         (StartsWith(value=" Iris "), " Iris ", True),
         (StartsWith(value="\nhello", ignore_whitespace=True), "hello world", True),
         (StartsWith(value=""), "", True),
+        # A whitespace only value strips to the empty value, so it matches every text,
+        # the same verdict the empty value row already pins. Pinned as a choice:
+        # Contains guards blanks to False, StartsWith treats them as an empty prefix.
+        (StartsWith(value=" \t\n"), "anything", True),
+        (StartsWith(value=" \t\n", ignore_whitespace=False), "anything", False),
         (Regex(value=r"^hello$"), " HELLO ", True),
         (Regex(value=r" hello "), "hello", False),
         (Regex(value="HELLO", case_sensitive=True), "hello", False),
