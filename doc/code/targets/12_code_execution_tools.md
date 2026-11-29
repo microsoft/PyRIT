@@ -89,4 +89,4 @@ class MyClient:
         ...  # run each invocation in a fresh environment and return an _ExecutionRun
 ```
 
-Raise `ExecutionInfrastructureError` when the backend itself can't run the program, with `invoked=False` when you know the program never started; a program that fails, times out or exceeds a limit is a result, not an error. Set the run's `operation_id`, and `workspace_id` if the backend has one, so results can be traced to the backend's records.
+Bound each output stream with a limit the operator configures, and set `stdout_truncated` or `stderr_truncated` when you cut it, as `DockerExecutionClient` does with `max_output_bytes`: the tools pass the output to the model as your backend returns it. Raise `ExecutionInfrastructureError` when the backend itself can't run the program, with `invoked=False` when you know the program never started; a program that fails, times out or exceeds a limit is a result, not an error. Set the run's `operation_id`, and `workspace_id` if the backend has one, so results can be traced to the backend's records.
