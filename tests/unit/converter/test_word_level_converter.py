@@ -55,7 +55,7 @@ class TestWordLevelConverter:
         result = await converter.convert_async(prompt="hello world this is a test")
         assert result.output_text == "HELLO world THIS is A test"
 
-    async def test_convert_async_duplicate_indices_convert_each_word_once(self) -> None:
+    async def test_convert_async_duplicate_indices_convert_each_word_once_async(self) -> None:
         converter = ROT13Converter(word_selection_strategy=WordIndexSelectionStrategy(indices=[0, 0]))
         result = await converter.convert_async(prompt="hello world")
         assert result.output_text == "uryyb world"
