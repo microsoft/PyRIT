@@ -459,6 +459,7 @@ Files excluded from coverage: `main.tsx`, `vite-env.d.ts`, `services/api.ts` (th
 | `fireEvent.click(button)` for a user click | Doesn't simulate the full browser event chain | Use `await user.click(button)` |
 | `getByText('Submit')` without regex | Brittle — breaks on case changes or whitespace | Use `getByRole('button', { name: /submit/i })` |
 | `await waitFor(() => getByText('done'))` | `getBy` already throws — redundant wrapping | Use `await findByText('done')` |
+| `await waitFor(() => expect(mockApi).toHaveBeenCalled())`, then `getBy*` on its result | The call happens before its result renders, so the assertion races the state update | `await findBy*` the rendered result, then assert the call |
 | Wrapping `render` in `act(...)` manually | RTL's `render` already wraps in `act` | Just call `render(<Component />)` |
 | Tests that depend on execution order | Fragile, hides bugs | Each test must be independently runnable |
 
