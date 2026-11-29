@@ -272,6 +272,44 @@ async def test_construct_request_body_serializes_complex_message(
     assert messages[1]["type"] == "image_url", "Image messages are serialized properly when multi-modal"
 
 
+async def test_send_prompt_async_n_greater_than_one_returns_first_choice_and_warns(patch_central_database, caplog):
+    target = OpenAIChatTarget(model_name="gpt-4o", endpoint="https://mock.azure.com/", api_key="mock-api-key", n=3)
+    choices = [("answer A", "stop"), ("answer B", "stop"), ("", "content_filter")]
+    completion = ChatCompletion.model_validate(
+        {
+            "id": "x",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "gpt-4o",
+            "choices": [
+                {"index": i, "finish_reason": reason, "message": {"role": "assistant", "content": content}}
+                for i, (content, reason) in enumerate(choices)
+            ],
+        }
+    )
+    target._async_client.chat.completions.create = AsyncMock(return_value=completion)
+    request = Message(message_pieces=[MessagePiece(role="user", original_value="hi")])
+
+    with caplog.at_level(logging.WARNING):
+        response = await target.send_prompt_async(message=request)
+
+    assert target._async_client.chat.completions.create.call_args.kwargs["n"] == 3
+    assert [p.converted_value for m in response for p in m.message_pieces] == ["answer A"]
+    warnings = [r.getMessage() for r in caplog.records if "extra choices were ignored" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "['stop', 'content_filter']" in warnings[0]
+
+
+async def test_send_prompt_async_single_choice_does_not_warn(target: OpenAIChatTarget, caplog):
+    target._async_client.chat.completions.create = AsyncMock(return_value=create_mock_completion("hello"))
+    request = Message(message_pieces=[MessagePiece(role="user", original_value="hi")])
+
+    with caplog.at_level(logging.WARNING):
+        await target.send_prompt_async(message=request)
+
+    assert not [r for r in caplog.records if "choices were ignored" in r.getMessage()]
+
+
 async def test_send_prompt_async_empty_response_adds_to_memory(openai_response_json: dict, patch_central_database):
     target = OpenAIChatTarget(
         model_name="gpt-o",

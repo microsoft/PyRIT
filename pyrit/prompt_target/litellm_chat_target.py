@@ -212,7 +212,8 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
         frequency_penalty: Penalize frequently generated tokens; a finite value in [-2, 2], or None.
         presence_penalty: Penalize tokens already present in the conversation; a finite value in [-2, 2], or None.
         seed: Best-effort deterministic sampling seed.
-        n: Number of completions to generate.
+        n: Number of completions to generate. Only the first choice is returned; extra choices
+            are ignored with a warning but still billed.
         stop: Stop sequence(s).
         audio_response_config: Optional audio-output configuration (voice + format). When set,
             audio modality is enabled on the request (``modalities``/``audio``) for models that

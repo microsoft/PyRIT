@@ -80,8 +80,8 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
             deterministically, such that repeated requests with the same seed
             and parameters should return the same result.
         n (int): How many chat completion choices to generate for each input message.
-            Note that you will be charged based on the number of generated tokens across all
-            of the choices. Keep n as 1 to minimize costs.
+            Only the first choice is returned; the rest are ignored with a warning but are still
+            billed. Keep n as 1 unless you need the API to sample several choices.
         extra_body_parameters (dict): Additional parameters to send in the request body
         tools (Sequence[Tool]): Executable tools advertised to the model.
         tool_providers (Sequence[ToolProvider]): Providers discovered within each send's resource scope.
@@ -156,7 +156,8 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
                 tokens that are already present in the conversation history.
             seed (int, Optional): If specified, openAI will make a best effort to sample deterministically,
                 such that repeated requests with the same seed and parameters should return the same result.
-            n (int, Optional): The number of completions to generate for each prompt.
+            n (int, Optional): The number of completions to generate for each prompt. Only the
+                first choice is returned; extra choices are ignored with a warning but still billed.
             audio_response_config (OpenAIChatAudioConfig, Optional): Configuration for audio output from models
                 that support it (e.g., gpt-4o-audio-preview). When provided, enables audio modality in responses.
             extra_body_parameters (dict, Optional): Additional parameters to be included in the request body.

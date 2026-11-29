@@ -62,6 +62,29 @@ def get_finish_reason(*, response: ChatCompletion) -> str | None:
     return response.choices[0].finish_reason
 
 
+def warn_unused_choices(*, response: Any) -> None:
+    """
+    Log a warning when a Chat Completions response carries more than one choice.
+
+    A ``Message`` holds one assistant reply and the conversation history replays it as a single
+    assistant turn, so only the first choice is used. The extra choices (``n`` above 1) are
+    still billed, so the dropped ones are reported rather than discarded silently.
+
+    Args:
+        response (Any): The Chat Completions response object.
+    """
+    choices = getattr(response, "choices", None)
+    if not isinstance(choices, (list, tuple)) or len(choices) <= 1:
+        return
+    ignored = len(choices) - 1
+    finish_reasons = [getattr(choice, "finish_reason", None) for choice in choices[1:]]
+    logger.warning(
+        f"The response contained {len(choices)} choices but only the first is returned; "
+        f"{ignored} extra {'choice was' if ignored == 1 else 'choices were'} ignored "
+        f"(finish_reason: {finish_reasons}). The extra choices are still billed; set n=1 to avoid the cost."
+    )
+
+
 def detect_response_content(message: Any) -> tuple[bool, bool, bool]:
     """
     Detect which content types are present in a Chat Completions ``message``.
@@ -254,7 +277,8 @@ async def build_response_pieces_async(
     Build all response pieces (refusal, text, audio, and tool calls) from a Chat Completions response.
 
     A structured refusal produces one blocked error piece. Otherwise, pieces are ordered text,
-    then audio (transcript + file), then tool calls.
+    then audio (transcript + file), then tool calls. Only the first choice is used; when the
+    response has more (``n`` above 1), a warning reports the ignored ones.
 
     Args:
         response (Any): The Chat Completions response object.
@@ -264,6 +288,7 @@ async def build_response_pieces_async(
     Returns:
         list[MessagePiece]: All constructed response pieces (may be empty).
     """
+    warn_unused_choices(response=response)
     message = response.choices[0].message
     pieces: list[MessagePiece] = []
 

@@ -35,6 +35,7 @@ from pyrit.prompt_target.common.chat_completions_response_parser import (
     save_audio_response_async,
     token_usage_from_chat_completion,
     validate_chat_completion_response,
+    warn_unused_choices,
 )
 from pyrit.prompt_target.common.utils import RESERVED_RESPONSE_METADATA_KEYS, set_response_metadata
 
@@ -652,6 +653,41 @@ async def test_build_response_pieces_async_orders_text_audio_tool():
         pieces = await build_response_pieces_async(response=resp, request=_request_piece(), audio_format="wav")
 
     assert [p.converted_value_data_type for p in pieces] == ["text", "text", "audio_path", "function_call"]
+
+
+def _multi_choice_response(*reasons: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                finish_reason=reason,
+                message=SimpleNamespace(content=f"answer {i}", refusal=None, audio=None, tool_calls=None),
+            )
+            for i, reason in enumerate(reasons)
+        ]
+    )
+
+
+async def test_build_response_pieces_async_warns_when_extra_choices_are_ignored(caplog):
+    resp = _multi_choice_response("stop", "stop", "content_filter")
+
+    with caplog.at_level("WARNING"):
+        pieces = await build_response_pieces_async(response=resp, request=_request_piece())
+
+    assert [p.converted_value for p in pieces] == ["answer 0"]
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert "3 choices" in warnings[0]
+    assert "2 extra choices were ignored" in warnings[0]
+    assert "['stop', 'content_filter']" in warnings[0]
+
+
+def test_warn_unused_choices_is_silent_for_a_single_choice_or_none(caplog):
+    with caplog.at_level("WARNING"):
+        warn_unused_choices(response=_multi_choice_response("stop"))
+        warn_unused_choices(response=SimpleNamespace(choices=[]))
+        warn_unused_choices(response=SimpleNamespace())
+
+    assert not caplog.records
 
 
 def test_set_response_metadata_records_every_reserved_key():
