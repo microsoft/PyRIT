@@ -38,14 +38,17 @@ from pyrit.models import (
     ScenarioRunState,
     Seed,
     SeedDataset,
+    SeedGroupRequirements,
+    SeedMetadataRequirement,
     SeedObjective,
 )
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.prompt_target import PromptTarget
-from pyrit.registry import ScenarioRegistry, TargetRegistry
+from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, TargetRegistry
 from pyrit.scenario import (
     AtomicAttack,
     AttackTechnique,
+    AttackTechniqueFactory,
     DatasetAttackConfiguration,
     DatasetSource,
     Scenario,
@@ -146,18 +149,20 @@ async def _stored_async(memory: SQLiteMemory) -> list[str]:
     return sorted(seed.value for seed in await memory.get_seeds_async(dataset_name=DATASET))
 
 
-def _registry() -> ScenarioRegistry:
+def _registry(scenario_class: type[Scenario]) -> ScenarioRegistry:
     with patch.object(ScenarioRegistry, "_discover"):
         registry = ScenarioRegistry()
-        registry.register_class(_RunScenario, name=SCENARIO)
+        registry.register_class(scenario_class, name=SCENARIO)
     return registry
 
 
 @contextmanager
-def _scan_patches(objective_target: PromptTarget) -> Generator[None, None, None]:
+def _scan_patches(
+    objective_target: PromptTarget, *, scenario_class: type[Scenario] = _RunScenario
+) -> Generator[None, None, None]:
     """Register the scenario and objective target; no registered provider has the generated dataset's name."""
     with (
-        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=_registry()),
+        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=_registry(scenario_class)),
         patch.object(TargetRegistry.get_registry_singleton().instances, "get", return_value=objective_target),
         patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={}),
         patch.object(SeedDatasetProvider, "get_all_dataset_descriptors_async", return_value={}),
@@ -236,6 +241,59 @@ async def test_regenerate_generates_the_dataset_again_once_and_the_run_plans_the
         assert await _stored_async(sqlite_instance) == REGENERATED
         assert await _planned_async(sqlite_instance, run_id) == REGENERATED
         assert sorted(objective_target.prompt_sent) == REGENERATED
+    finally:
+        await run_service.shutdown_async()
+
+
+@pytest.mark.usefixtures("block_dataset_provider_lookup")
+@pytest.mark.parametrize("compatible", [True, False])
+async def test_a_compatible_only_scenario_regenerates_only_data_that_passes_its_requirements(
+    *, generation: _Generation, sqlite_instance: SQLiteMemory, compatible: bool
+) -> None:
+    stored = await sqlite_instance.get_seeds_async(dataset_name=DATASET)
+    first_round = {(seed.metadata or {}).get("generation_conversation_id") for seed in stored}
+
+    def require_first_round(metadata: Mapping[str, Any] | None) -> None:
+        if not compatible and (metadata or {}).get("generation_conversation_id") not in first_round:
+            raise ValueError("Only first-round objectives are compatible.")
+
+    class _CompatibleOnlyScenario(_RunScenario):
+        def get_dataset_requirements(self) -> SeedGroupRequirements:
+            return SeedGroupRequirements(
+                metadata=(
+                    SeedMetadataRequirement(
+                        name="first_round",
+                        key="generation_conversation_id",
+                        description="first-round objectives",
+                        validator=require_first_round,
+                    ),
+                )
+            )
+
+    # A scenario with dataset requirements checks them against its registered techniques.
+    techniques = AttackTechniqueRegistry()
+    techniques.register_from_factories([AttackTechniqueFactory(name="direct", attack_class=PromptSendingAttack)])
+    objective_target = MockPromptTarget()
+    run_service = _run_service(sqlite_instance, target_lookup=generation.lookup)
+    try:
+        with (
+            _scan_patches(objective_target, scenario_class=_CompatibleOnlyScenario),
+            patch.object(AttackTechniqueRegistry, "get_registry_singleton", return_value=techniques),
+        ):
+            assert _CompatibleOnlyScenario().get_dataset_options().compatible_only
+            run_id = await _run_to_end_async(run_service, _launch(fetch=DatasetFetchPolicy.ALWAYS))
+        finished = await run_service.get_run_async(scenario_result_id=run_id)
+        assert finished is not None
+        assert generation.calls == 2
+        if compatible:
+            assert finished.status is ScenarioRunState.COMPLETED, finished.error
+            assert await _stored_async(sqlite_instance) == REGENERATED
+        else:
+            # The regenerated data failed the scenario's checks before commit, so the stored copy is unchanged.
+            assert finished.status is ScenarioRunState.FAILED
+            assert "first-round objectives" in (finished.error or "")
+            assert await _stored_async(sqlite_instance) == ORIGINAL
+            assert objective_target.prompt_sent == []
     finally:
         await run_service.shutdown_async()
 

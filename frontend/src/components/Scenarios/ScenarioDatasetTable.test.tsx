@@ -431,6 +431,25 @@ describe('ScenarioDatasetTable', () => {
       .queryByText('Regenerates with saved settings')).not.toBeInTheDocument()
   })
 
+  it('offers Regenerate among compatible-only choices when a selected dataset can be generated again', async () => {
+    const user = userEvent.setup()
+    const onReload = jest.fn()
+    const generated: DatasetInfo = {
+      ...STORED, name: 'generated', selection_key: 'dataset:named:generated', origins: ['generated'],
+      regeneration_available: true,
+    }
+    render(<Harness compatibleOnly onReload={onReload} defaults={{ ...DEFAULTS, sources: [] }}
+      datasets={[STORED, generated]} initialRequest={{ sources: [{ name: 'generated' }, { name: 'stored' }] }} />)
+    await user.click(screen.getByRole('radio', { name: 'Regenerate' }))
+    expect(within(screen.getByRole('row', { name: /generated \(Generated\)/ }))
+      .getByText('Regenerates with saved settings')).toBeInTheDocument()
+    expect(within(screen.getByRole('row', { name: /stored \(Local files\)/ }))
+      .getByText('Uses stored copy')).toBeInTheDocument()
+    // Compatible choices still never load on their own.
+    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
+    expect(onReload).not.toHaveBeenCalled()
+  })
+
   it('does not assume stored counts are exact selected sizes after filters and a total cap', () => {
     render(<Harness initialRequest={{ max_total: 1, filters: { harm_categories: ['hate'] } }} />)
     expect(screen.getByRole('button', { name: 'Edit stored objective limit' })).toHaveTextContent('Up to 1 of 8')

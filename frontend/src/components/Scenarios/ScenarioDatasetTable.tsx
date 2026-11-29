@@ -148,9 +148,8 @@ export default function ScenarioDatasetTable({
     datasetCanRefresh(datasets.find((item) => item.name === name), settingsFor(name))
   const regenerates = (name: string): boolean =>
     datasetRegenerates(datasets.find((item) => item.name === name), settingsFor(name))
-  // Compatible choices are stored datasets that were already checked, so there is nothing to load or refresh.
-  const showLoadingChoice = options.supports_overrides && !compatibleOnly
-    && selected.some((source) => canRefresh(source.name))
+  // Compatible choices are stored, so nothing loads automatically, but one can still refresh or be generated again.
+  const showLoadingChoice = options.supports_overrides && selected.some((source) => canRefresh(source.name))
   const loadingChoice = datasetLoadingChoice(request, defaults)
   const anyRegenerates = selected.some((source) => regenerates(source.name))
   const anyDownloads = selected.some((source) => canRefresh(source.name) && !regenerates(source.name))
