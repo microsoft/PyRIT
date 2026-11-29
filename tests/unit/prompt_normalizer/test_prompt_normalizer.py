@@ -824,7 +824,7 @@ def _blocked_response() -> Message:
     )
 
 
-async def test_convert_values_skips_error_pieces_without_data_type_filter(mock_memory_instance):
+async def test_convert_values_skips_error_pieces_without_data_type_filter_async(*, mock_memory_instance) -> None:
     blocked = _blocked_response()
     original_value = blocked.get_value()
     response_converter = ConverterConfiguration(converters=[ROT13Converter()])
@@ -836,7 +836,9 @@ async def test_convert_values_skips_error_pieces_without_data_type_filter(mock_m
     assert blocked.message_pieces[0].converter_identifiers == []
 
 
-async def test_send_prompt_async_response_converters_pass_blocked_response_through(mock_memory_instance, seed_group):
+async def test_send_prompt_async_response_converters_pass_blocked_response_through_async(
+    *, mock_memory_instance, seed_group
+) -> None:
     blocked = _blocked_response()
     original_value = blocked.get_value()
     prompt_target = MagicMock()

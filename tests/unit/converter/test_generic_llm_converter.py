@@ -790,7 +790,7 @@ def _error_response(response_error: str) -> Message:
     )
 
 
-async def test_send_with_retries_raises_when_converter_target_response_is_blocked(mock_target) -> None:
+async def test_send_with_retries_raises_when_converter_target_response_is_blocked_async(*, mock_target) -> None:
     mock_target.send_prompt_async.return_value = [_error_response("blocked")]
     processed: list[str] = []
 
@@ -809,8 +809,8 @@ async def test_send_with_retries_raises_when_converter_target_response_is_blocke
     ("response_error", "expected_exception"),
     [("empty", EmptyResponseException), ("processing", PyritException), ("unknown", PyritException)],
 )
-async def test_send_with_retries_raises_when_converter_target_response_is_error(
-    mock_target, response_error: str, expected_exception: type[Exception]
+async def test_send_with_retries_raises_when_converter_target_response_is_error_async(
+    *, mock_target, response_error: str, expected_exception: type[Exception]
 ) -> None:
     mock_target.send_prompt_async.return_value = [_error_response(response_error)]
     converter = LLMGenericTextConverter(converter_target=mock_target)
@@ -818,7 +818,7 @@ async def test_send_with_retries_raises_when_converter_target_response_is_error(
         await converter.convert_async(prompt="hello")
 
 
-async def test_send_with_retries_retries_blocked_converter_target_response(mock_target) -> None:
+async def test_send_with_retries_retries_blocked_converter_target_response_async(*, mock_target) -> None:
     ok_response = Message(message_pieces=[MessagePiece(role="assistant", original_value="rewritten")])
     mock_target.send_prompt_async.side_effect = [[_error_response("blocked")], [ok_response]]
 
@@ -838,14 +838,14 @@ def _tool_call_response() -> Message:
     )
 
 
-async def test_send_with_retries_raises_when_final_reply_after_tool_calls_is_blocked(mock_target) -> None:
+async def test_send_with_retries_raises_when_final_reply_after_tool_calls_is_blocked_async(*, mock_target) -> None:
     mock_target.send_prompt_async.return_value = [_tool_call_response(), _error_response("blocked")]
     converter = LLMGenericTextConverter(converter_target=mock_target)
     with pytest.raises(ConverterLLMResponseBlockedException):
         await converter.convert_async(prompt="hello")
 
 
-async def test_send_with_retries_uses_final_reply_after_tool_calls(mock_target) -> None:
+async def test_send_with_retries_uses_final_reply_after_tool_calls_async(*, mock_target) -> None:
     final = Message(message_pieces=[MessagePiece(role="assistant", original_value="rewritten")])
     mock_target.send_prompt_async.return_value = [_tool_call_response(), final]
     converter = LLMGenericTextConverter(converter_target=mock_target)
