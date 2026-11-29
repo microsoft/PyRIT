@@ -7683,7 +7683,8 @@ class MemoryInterface(abc.ABC):
             update_fields (dict[str, Any]): The requested column updates.
 
         Returns:
-            dict[str, Any]: The update fields with the aliases moved, or the input when there are none.
+            dict[str, Any]: The update fields with the aliases moved to the columns they name, or the input
+                when there are none.
 
         Raises:
             ValueError: If an alias is invalid or conflicts with the row's (or the update's) dedicated value.
@@ -7696,7 +7697,14 @@ class MemoryInterface(abc.ABC):
             operator=update_fields.get("operator", entry.operator),
             operation=update_fields.get("operation", entry.operation),
         )
-        return {**update_fields, "labels": remaining or None, "operator": operator, "operation": operation}
+        normalized = {**update_fields, "labels": remaining or None}
+        # Write only the columns this update names, so the row's other attribution column is not
+        # rewritten with the value read before the update (a concurrent change would be lost).
+        resolved = {"operator": operator, "operation": operation}
+        for field in ATTRIBUTION_FIELDS:
+            if field in labels or field in update_fields:
+                normalized[field] = resolved[field]
+        return normalized
 
     def _execute_update_attack_result(self, *, conversation_id: str, update_fields: dict[str, Any]) -> bool:
         """

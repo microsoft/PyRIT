@@ -6,7 +6,7 @@ import uuid
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from sqlalchemy import delete, select
@@ -1211,6 +1211,18 @@ async def test_update_attack_result_moves_legacy_attribution_labels_to_columns_a
     (loaded,) = await sqlite_instance.get_attack_results_async(conversation_id="label-move")
     assert loaded.labels == {"team": "b"}
     assert (loaded.operator, loaded.operation) == ("alice", "op1")
+
+
+@pytest.mark.parametrize(("alias", "other"), [("operator", "operation"), ("operation", "operator")])
+def test_normalize_attack_result_label_update_only_writes_named_attribution_column(*, alias: str, other: str) -> None:
+    entry = MagicMock(spec=AttackResultEntry, operator="alice", operation="op1")
+
+    normalized = MemoryInterface._normalize_attack_result_label_update(
+        entry=entry, update_fields={"labels": {"team": "b", alias: getattr(entry, alias)}}
+    )
+
+    assert normalized == {"labels": {"team": "b"}, alias: getattr(entry, alias)}
+    assert other not in normalized
 
 
 @pytest.mark.parametrize("derived_field", ["atomic_attack_identifier_hash", "objective_target_eval_hash_v1"])
