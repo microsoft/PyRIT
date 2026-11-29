@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import stat
+import subprocess
 import threading
 import time
 from contextlib import nullcontext
@@ -134,6 +135,18 @@ async def test_a_failed_inspection_after_a_run_is_not_reported_as_never_started_
     assert raised.value.invoked is True
 
 
+async def test_a_docker_client_that_cannot_start_reports_the_program_as_not_run_async(
+    client: DockerExecutionClient,
+) -> None:
+    with (
+        patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, side_effect=OSError("not found")),
+        patch.object(client, "_control_async", _control()),
+        pytest.raises(ExecutionInfrastructureError, match="could not start") as raised,
+    ):
+        await _run_async(client)
+    assert raised.value.invoked is False
+
+
 async def _run_async(client: DockerExecutionClient) -> _ExecutionRun:
     return await client.execute_async(
         program="print('ok')", runtime_profile_name="python", invocations=(_ProgramInvocation(),)
@@ -205,9 +218,10 @@ async def test_preflight_failures_prevent_execution_async(
     with (
         patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as launch,
         patch.object(client, "_control_async", side_effect=control_async),
-        pytest.raises(ExecutionInfrastructureError, match=f"could not inspect.*{message}"),
+        pytest.raises(ExecutionInfrastructureError, match=f"could not inspect.*{message}") as raised,
     ):
         await _run_async(client)
+    assert raised.value.invoked is False
     launch.assert_not_awaited()
 
 
@@ -489,7 +503,7 @@ async def test_failure_after_a_completed_invocation_returns_partial_results_asyn
             program="print('ok')", runtime_profile_name="python", invocations=(_ProgramInvocation(),) * 2
         )
     assert [event.invocation_index for event in run.events] == [0]
-    assert "invocation 1" in run.reasons[0] and "offline" in run.reasons[0]
+    assert run.reasons[0].startswith("execution backend error at invocation 1: ") and "offline" in run.reasons[0]
 
 
 @pytest.mark.parametrize("failed", [False, True])
@@ -700,12 +714,14 @@ async def test_repeated_cancellation_drains_process_cleanup_async(client: Docker
 
 @pytest.mark.parametrize("case", ["empty", "unknown", "missing-client"])
 async def test_invalid_requests_fail_before_execution_async(client: DockerExecutionClient, case: str) -> None:
-    with pytest.raises(ExecutionInfrastructureError if case == "missing-client" else ExecutionInputError):
+    with pytest.raises(ExecutionInfrastructureError if case == "missing-client" else ExecutionInputError) as raised:
         await client.execute_async(
             program="print(1)",
             runtime_profile_name="unknown" if case == "unknown" else "python",
             invocations=() if case == "empty" else (_ProgramInvocation(),),
         )
+    if case == "missing-client":
+        assert raised.value.invoked is False
 
 
 @pytest.mark.parametrize(
@@ -736,7 +752,7 @@ def test_capabilities_declare_the_configured_runtimes_and_limits(client: DockerE
     assert capabilities.get_runtime_profile_names() == client.get_runtime_profile_names() == frozenset({"python"})
     assert capabilities.min_timeout_seconds == capabilities.default_timeout_seconds == 10.0
     assert capabilities.max_timeout_seconds == 10.0
-    assert capabilities.max_output_bytes == 64_000 and capabilities.max_arguments_bytes == 16_384
+    assert capabilities.max_arguments_bytes == 8_192
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -826,6 +842,30 @@ async def test_requests_over_the_limits_are_rejected_before_docker_is_called_asy
         )
     launch.assert_not_awaited()
     control.assert_not_awaited()
+
+
+@pytest.mark.parametrize("shape", ["quotes", "quotes-and-a-space", "backslash-quote-pairs", "many-arguments"])
+async def test_the_largest_accepted_arguments_fit_the_windows_command_line_async(
+    client: DockerExecutionClient, shape: str
+) -> None:
+    limit = client.get_capabilities().max_arguments_bytes
+    assert limit is not None
+    arguments = {
+        "quotes": ('"' * limit,),
+        "quotes-and-a-space": ('"' * (limit - 1) + " ",),
+        "backslash-quote-pairs": ('\\"' * (limit // 2),),
+        "many-arguments": ('"' * (limit // 128),) * 128,
+    }[shape]
+    with (
+        patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=_process()) as launch,
+        patch.object(client, "_control_async", _control()),
+    ):
+        await client.execute_async(
+            program="print(1)", runtime_profile_name="python", invocations=(_ProgramInvocation(arguments=arguments),)
+        )
+    # Windows quotes each argument this way, which can double it, and CreateProcess accepts at most
+    # 32,767 characters, including the terminating null.
+    assert len(subprocess.list2cmdline(launch.await_args.args)) < 32_767
 
 
 @pytest.mark.parametrize(("timeout_seconds", "expected"), [(None, 10.0), (10, 10.0)])

@@ -1,83 +1,17 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-from dataclasses import FrozenInstanceError
-
 import pytest
 from pydantic import ValidationError
 
-from pyrit._code_execution import ExecutionCapabilities, ExecutionInputError, ExecutionRequirements, RuntimeProfile
+from pyrit._code_execution import ExecutionCapabilities, ExecutionInputError, RuntimeProfile
 from pyrit.models.code_execution import _ProgramInvocation
 
-_WINDOWS = ExecutionCapabilities(
-    runtime_profiles=(RuntimeProfile(name="powershell"),),
-    features=frozenset({"input.keyboard", "observe.http"}),
-    attributes={"os": "windows"},
-)
 
-
-def test_requirements_a_profile_meets_report_nothing() -> None:
-    requirements = ExecutionRequirements(
-        runtime_profile_names=frozenset({"powershell"}),
-        features=frozenset({"input.keyboard"}),
-        attributes={"os": "windows"},
-    )
-
-    assert requirements.check(capabilities=_WINDOWS) == []
-    requirements.validate(capabilities=_WINDOWS)
-
-
-def test_requirements_name_everything_a_profile_lacks() -> None:
-    requirements = ExecutionRequirements(
-        runtime_profile_names=frozenset({"python", "powershell"}),
-        features=frozenset({"input.keyboard", "seed.vss"}),
-        attributes={"os": "linux", "defender": "passive"},
-    )
-
-    assert requirements.check(capabilities=_WINDOWS) == [
-        "runtime 'python'",
-        "feature 'seed.vss'",
-        "attribute defender='passive', where the backend has None",
-        "attribute os='linux', where the backend has 'windows'",
-    ]
-    with pytest.raises(ValueError, match=r"lacks 4 requirement\(s\): runtime 'python'; feature 'seed.vss'"):
-        requirements.validate(capabilities=_WINDOWS)
-
-
-def test_empty_requirements_fit_any_profile() -> None:
-    assert ExecutionRequirements().check(capabilities=_WINDOWS) == []
-
-
-@pytest.mark.parametrize("name", ["", " input", "input keyboard", "x" * 65])
-def test_capability_names_must_be_plain(name: str) -> None:
+def test_profiles_are_immutable() -> None:
+    capabilities = ExecutionCapabilities(runtime_profiles=(RuntimeProfile(name="python"),))
     with pytest.raises(ValidationError):
-        ExecutionCapabilities(runtime_profiles=(RuntimeProfile(name="python"),), features=frozenset({name}))
-    with pytest.raises(ValidationError):
-        ExecutionCapabilities(runtime_profiles=(RuntimeProfile(name="python"),), attributes={name: "value"})
-
-
-def test_requirements_accept_plain_collections_and_compare_by_value() -> None:
-    attributes = {"os": "windows"}
-    requirements = ExecutionRequirements(features={"input.keyboard"}, attributes=attributes)
-    attributes["os"] = "linux"
-
-    assert requirements.features == frozenset({"input.keyboard"})
-    assert requirements.attributes == {"os": "windows"}
-    assert requirements == ExecutionRequirements(features=frozenset({"input.keyboard"}), attributes={"os": "windows"})
-    assert len({requirements, ExecutionRequirements(features={"input.keyboard"}, attributes={"os": "windows"})}) == 1
-
-
-def test_profiles_and_requirements_are_immutable() -> None:
-    requirements = ExecutionRequirements(attributes={"os": "windows"})
-    with pytest.raises(ValidationError):
-        _WINDOWS.features = frozenset()  # type: ignore[misc]
-    with pytest.raises(TypeError):
-        _WINDOWS.attributes["os"] = "linux"  # type: ignore[index]
-    assert _WINDOWS.model_dump(mode="json")["attributes"] == {"os": "windows"}
-    with pytest.raises(FrozenInstanceError):
-        requirements.features = frozenset({"input.keyboard"})  # type: ignore[misc]
-    with pytest.raises(TypeError):
-        requirements.attributes["os"] = "linux"  # type: ignore[index]
+        capabilities.max_input_bytes = 1  # type: ignore[misc]
 
 
 @pytest.mark.parametrize(
@@ -102,3 +36,44 @@ def test_a_minimum_timeout_rejects_shorter_requests(timeout_seconds: float | Non
 def test_the_minimum_timeout_cannot_exceed_the_default() -> None:
     with pytest.raises(ValidationError, match="min_timeout_seconds"):
         ExecutionCapabilities(runtime_profiles=(RuntimeProfile(name="python"),), min_timeout_seconds=31.0)
+
+
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        ({"runtime_profiles": (RuntimeProfile(name="python"),) * 2}, "unique"),
+        ({"runtime_profiles": (RuntimeProfile(name="python"),), "default_timeout_seconds": 121.0}, "cannot exceed"),
+    ],
+)
+def test_contradictory_capabilities_are_rejected(settings: dict[str, object], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        ExecutionCapabilities(**settings)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("stdin", "accepted"), [("x" * 90, True), ("x" * 91, False)])
+def test_the_program_input_and_arguments_together_fit_the_input_limit(stdin: str, accepted: bool) -> None:
+    capabilities = ExecutionCapabilities(runtime_profiles=(RuntimeProfile(name="python"),), max_input_bytes=100)
+    request = {
+        "program": "print(1)",
+        "runtime_profile_name": "python",
+        "invocations": (_ProgramInvocation(arguments=("a", "b"), stdin=stdin),),
+    }
+
+    if accepted:
+        capabilities.validate_request(**request)
+    else:
+        with pytest.raises(ExecutionInputError, match="at most 100"):
+            capabilities.validate_request(**request)
+
+
+@pytest.mark.parametrize("timeout_seconds", [True, float("nan")])
+def test_timeouts_that_are_not_numbers_of_seconds_are_rejected(timeout_seconds: float) -> None:
+    capabilities = ExecutionCapabilities(runtime_profiles=(RuntimeProfile(name="python"),))
+
+    with pytest.raises(ExecutionInputError, match="timeout_seconds"):
+        capabilities.validate_request(
+            program="print(1)",
+            runtime_profile_name="python",
+            invocations=(_ProgramInvocation(),),
+            timeout_seconds=timeout_seconds,
+        )

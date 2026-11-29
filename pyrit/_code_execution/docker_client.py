@@ -169,8 +169,9 @@ class DockerExecutionClient:
     _READ_CHUNK_BYTES = 1 << 16
     _CONTROL_TIMEOUT_SECONDS = 30.0
     # The program and its input travel through files and pipes; its arguments go on a command line.
+    # Windows quoting can double the arguments, and its command line holds at most 32,767 characters.
     _MAX_INPUT_BYTES = 64 << 20
-    _MAX_ARGUMENTS_BYTES = 16_384
+    _MAX_ARGUMENTS_BYTES = 8_192
 
     def __init__(
         self,
@@ -224,7 +225,6 @@ class DockerExecutionClient:
             description="a disposable Docker container with no network",
             max_input_bytes=self._MAX_INPUT_BYTES,
             max_arguments_bytes=self._MAX_ARGUMENTS_BYTES,
-            max_output_bytes=self._max_output_bytes,
             max_timeout_seconds=self._timeout_seconds,
             default_timeout_seconds=self._timeout_seconds,
             # One deadline covers starting the container as well as the program, so a shorter one
@@ -274,8 +274,8 @@ class DockerExecutionClient:
 
         Returns:
             ExecutionCapabilities: One runtime per profile. Every invocation gets the configured timeout,
-            since its deadline also covers starting the container, and arguments are limited to 16 KiB
-            because they go on a command line.
+            since its deadline also covers starting the container, and arguments are limited to 8 KiB
+            because they go on a command line, which quoting can double.
         """
         return self._capabilities
 
@@ -341,7 +341,7 @@ class DockerExecutionClient:
                     if not events:
                         raise
                     return _ExecutionRun(
-                        events=tuple(events), reasons=(f"execution error at invocation {index}: {error}",)
+                        events=tuple(events), reasons=(f"execution backend error at invocation {index}: {error}",)
                     )
                 events.append(event)
                 if cleanup_warning is not None:

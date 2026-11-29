@@ -311,10 +311,9 @@ These modules support every component.
 **Responsibility**: Run programs through caller-configured execution backends and return typed results. The API (`pyrit._code_execution`) is private and may change without deprecation.
 
 - Give every component that runs code (targets, converters, dataset generators, and scorers) the same injected client contract, `ExecutionClient`. Select a runtime profile by name; the client owns its configuration.
-- Each client declares its profile in `get_capabilities()`: its runtimes, other capabilities (`features`, such as `input.keyboard`), facts about its environment (`attributes`, such as `os`), and per-call limits. A request that does not fit raises `ExecutionInputError` before anything runs, so a caller or a model can correct it.
-- A consumer, such as a test, declares what it needs as `ExecutionRequirements`, which names everything a profile lacks before a run starts. The same test runs on any backend whose profile meets it.
+- Each client declares its profile in `get_capabilities()`: its runtimes and the limits each invocation must fit. A request that does not fit raises `ExecutionInputError` before anything runs, so a caller or a model can correct it.
 - Each invocation runs in a fresh environment; clients keep nothing between calls.
-- Leave environments to the caller, who provisions and isolates them. Isolation is a property of the environment, which a client cannot guarantee. The one exception is `DockerExecutionClient`, which manages disposable containers from a caller-supplied daemon and pinned image.
+- Leave environments to the caller, who provisions and isolates them. The one exception is `DockerExecutionClient`, which manages disposable containers from a caller-supplied daemon and pinned image. Isolation is a property of the environment, which a client cannot guarantee.
 - **Does not own**: interpreting results, scoring criteria, or persistence. The consumer does.
 
 # Application Surfaces

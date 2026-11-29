@@ -2,39 +2,24 @@
 # Licensed under the MIT license.
 
 """
-What an execution backend offers (its profile), and the checks that run before anything does.
+What an execution backend offers (its profile), and the check that runs before anything does.
 
-``ExecutionCapabilities.validate_request`` checks one request against the backend's limits, and
-``ExecutionRequirements`` checks what a consumer, such as a test, needs against the whole profile.
+``ExecutionCapabilities.validate_request`` checks one request against the backend's runtimes and limits.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field
-from types import MappingProxyType
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PlainSerializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from pyrit._code_execution.client import ExecutionInputError
 from pyrit.models.code_execution import _RuntimeProfileName  # noqa: TC001 - pydantic field type
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from collections.abc import Set as AbstractSet
 
     from pyrit.models.code_execution import _ProgramInvocation
-
-#: A capability or attribute name, such as ``input.keyboard`` or ``os``.
-_ProfileName = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")]
-
-#: Profile attributes, read-only once validated, so a shared profile can't be changed in place.
-_Attributes = Annotated[
-    Mapping[_ProfileName, str],
-    AfterValidator(lambda value: MappingProxyType(dict(value))),
-    PlainSerializer(dict, return_type=dict[str, str]),
-]
 
 
 class RuntimeProfile(BaseModel):
@@ -58,29 +43,22 @@ class ExecutionCapabilities(BaseModel):
     """
     What an execution backend offers, and its limits: its profile. It stays the same for the client's lifetime.
 
-    ``runtime_profiles`` are the runtimes programs can run in. ``features`` name the other capabilities
-    the environment offers, such as ``input.keyboard`` or ``observe.http``, so that a consumer can
-    require them; the backend chooses the names, conventionally ``<area>.<capability>``.
-    ``attributes`` are facts about the environment a consumer may depend on, such as ``{"os": "windows"}``.
+    ``runtime_profiles`` are the runtimes programs can run in.
 
-    Limits apply to each call. ``max_input_bytes`` bounds the UTF-8 size of the program text, its
+    Limits apply to each invocation. ``max_input_bytes`` bounds the UTF-8 size of the program text, its
     standard input and its arguments together; ``max_arguments_bytes``, when set, also bounds the
-    arguments alone, for backends that pass them on a command line. ``max_output_bytes`` is the most
-    output of each stream the backend returns before marking it truncated. Timeouts are in seconds;
-    ``min_timeout_seconds``, when set, is the shortest per-call timeout the backend can honor, for
-    backends whose deadline also covers starting an environment. ``description`` tells a model where
-    its code runs.
+    arguments alone, for backends that pass them on a command line. Timeouts are in seconds;
+    ``min_timeout_seconds``, when set, is the shortest timeout the backend can honor, for backends
+    whose deadline also covers starting an environment. ``description`` tells a model where its code
+    runs.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     runtime_profiles: tuple[RuntimeProfile, ...] = Field(min_length=1)
     description: str = Field(default="an execution backend", min_length=1, max_length=500)
-    features: frozenset[_ProfileName] = frozenset()
-    attributes: _Attributes = Field(default_factory=lambda: MappingProxyType({}))
     max_input_bytes: int = Field(default=65_536, ge=1)
     max_arguments_bytes: int | None = Field(default=None, ge=1)
-    max_output_bytes: int = Field(default=32_768, ge=1)
     max_timeout_seconds: float = Field(default=120.0, gt=0)
     default_timeout_seconds: float = Field(default=30.0, gt=0)
     min_timeout_seconds: float | None = Field(default=None, gt=0)
@@ -167,72 +145,6 @@ class ExecutionCapabilities(BaseModel):
         ):
             raise ExecutionInputError(f"timeout_seconds must be {lowest} and at most {self.max_timeout_seconds:g}.")
         return float(timeout)
-
-
-@dataclass(frozen=True)
-class ExecutionRequirements:
-    """
-    What a consumer, such as a test or a scorer, needs from an execution backend.
-
-    A test declares its requirements once, and any backend whose profile meets them can run it.
-    ``check`` names everything a profile lacks, so a run can be refused before anything starts,
-    and ``validate`` raises with all of it.
-    """
-
-    runtime_profile_names: AbstractSet[str] = frozenset()
-    features: AbstractSet[str] = frozenset()
-    attributes: Mapping[str, str] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        """Keep the requirements immutable, whatever collections the caller passed."""
-        object.__setattr__(self, "runtime_profile_names", frozenset(self.runtime_profile_names))
-        object.__setattr__(self, "features", frozenset(self.features))
-        object.__setattr__(self, "attributes", MappingProxyType(dict(self.attributes)))
-
-    def __hash__(self) -> int:
-        """
-        Hash by value, like the frozensets the requirements hold.
-
-        Returns:
-            int: The hash.
-        """
-        return hash((self.runtime_profile_names, self.features, frozenset(self.attributes.items())))
-
-    def check(self, *, capabilities: ExecutionCapabilities) -> list[str]:
-        """
-        Return what the capabilities lack, without raising.
-
-        Args:
-            capabilities (ExecutionCapabilities): The backend's profile.
-
-        Returns:
-            list[str]: One message per unmet requirement, or an empty list when the backend can run it.
-        """
-        missing = [
-            f"runtime {name!r}"
-            for name in sorted(self.runtime_profile_names - capabilities.get_runtime_profile_names())
-        ]
-        missing += [f"feature {name!r}" for name in sorted(self.features - capabilities.features)]
-        missing += [
-            f"attribute {key}={value!r}, where the backend has {capabilities.attributes.get(key)!r}"
-            for key, value in sorted(self.attributes.items())
-            if capabilities.attributes.get(key) != value
-        ]
-        return missing
-
-    def validate(self, *, capabilities: ExecutionCapabilities) -> None:
-        """
-        Require the capabilities to meet every requirement.
-
-        Args:
-            capabilities (ExecutionCapabilities): The backend's profile.
-
-        Raises:
-            ValueError: If anything is missing; the message names all of it.
-        """
-        missing = self.check(capabilities=capabilities)
-        if missing:
-            raise ValueError(f"The execution backend lacks {len(missing)} requirement(s): {'; '.join(missing)}.")
 
 
 def _utf8_size(text: str, *, field: str) -> int:
