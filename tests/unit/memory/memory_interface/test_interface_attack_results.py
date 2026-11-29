@@ -1147,6 +1147,72 @@ def test_sync_update_attack_result_identifier_refreshes_normalized_reference(
     assert cleared_entry.objective_target_eval_hash_v1 is None
 
 
+async def _update_attack_result_via_async(
+    *, memory: MemoryInterface, result: AttackResult, by_id: bool, update_fields: dict[str, object]
+) -> bool:
+    if by_id:
+        return await memory.update_attack_result_by_id_async(
+            attack_result_id=result.attack_result_id, update_fields=update_fields
+        )
+    return await memory.update_attack_result_async(conversation_id=result.conversation_id, update_fields=update_fields)
+
+
+@pytest.mark.parametrize("by_id", [False, True])
+@pytest.mark.parametrize(
+    ("attribution", "label_field", "label_value"),
+    [({"operator": "alice"}, "operator", "bob"), ({"operator": "alice", "operation": "op1"}, "operation", "op2")],
+)
+async def test_update_attack_result_rejects_conflicting_legacy_attribution_label(
+    *,
+    sqlite_instance: MemoryInterface,
+    by_id: bool,
+    attribution: dict[str, str],
+    label_field: str,
+    label_value: str,
+) -> None:
+    target = AttackResult(conversation_id="label-target", objective="o", labels={"team": "a"}, **attribution)
+    other = AttackResult(conversation_id="label-other", objective="o", operator="carol")
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[target, other])
+
+    with pytest.raises(ValueError, match=f"{label_field} conflicts with legacy labels.{label_field}"):
+        await _update_attack_result_via_async(
+            memory=sqlite_instance,
+            result=target,
+            by_id=by_id,
+            update_fields={"labels": {"team": "b", label_field: label_value}},
+        )
+
+    # Nothing was committed, so the row and its neighbours still load.
+    results = {r.conversation_id: r for r in await sqlite_instance.get_attack_results_async(objective="o")}
+    assert set(results) == {"label-target", "label-other"}
+    assert results["label-target"].labels == {"team": "a"}
+    assert getattr(results["label-target"], label_field) == attribution[label_field]
+
+
+@pytest.mark.parametrize("by_id", [False, True])
+async def test_update_attack_result_moves_legacy_attribution_labels_to_columns(
+    *, sqlite_instance: MemoryInterface, by_id: bool
+) -> None:
+    result = AttackResult(conversation_id="label-move", objective="o", labels={"team": "a"}, operator="alice")
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[result])
+
+    assert await _update_attack_result_via_async(
+        memory=sqlite_instance,
+        result=result,
+        by_id=by_id,
+        update_fields={"labels": {"team": "b", "operator": "alice", "operation": "op1"}},
+    )
+
+    async with await sqlite_instance.get_session_async() as session:
+        entry = await session.get(AttackResultEntry, uuid.UUID(result.attack_result_id))
+        assert entry is not None
+        assert entry.labels == {"team": "b"}
+        assert (entry.operator, entry.operation) == ("alice", "op1")
+    (loaded,) = await sqlite_instance.get_attack_results_async(conversation_id="label-move")
+    assert loaded.labels == {"team": "b"}
+    assert (loaded.operator, loaded.operation) == ("alice", "op1")
+
+
 @pytest.mark.parametrize("derived_field", ["atomic_attack_identifier_hash", "objective_target_eval_hash_v1"])
 async def test_update_attack_result_rejects_direct_derived_identifier_fields(
     sqlite_instance: MemoryInterface, derived_field: str
