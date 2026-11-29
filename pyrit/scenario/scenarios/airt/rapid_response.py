@@ -17,7 +17,7 @@ to test.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import apply_defaults, print_deprecation_message
 from pyrit.common.async_compatibility import run_legacy_sync_async
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-    from pyrit.score import TrueFalseScorer
+    from pyrit.score import CompatibleScorers, TrueFalseScorer
 
 logger = logging.getLogger(__name__)
 
@@ -66,16 +66,19 @@ class RapidResponse(Scenario):
     the harm datasets you need, or launch the ``rapid_response`` scenario suite.
     """
 
+    SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
+
     #: Bumped from 2 → 3 by dropping the ``core`` pool gate so the selectable
     #: technique pool (and the ``all`` aggregate) reflects whatever the initializer
     #: registered. ``use_cached`` only matches prior runs at the current ``VERSION``.
     VERSION: int = 3
+    _SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE: ClassVar[bool] = True
 
     @apply_defaults
     def __init__(
         self,
         *,
-        objective_scorer: TrueFalseScorer | None = None,
+        objective_scorer: TrueFalseScorer | CompatibleScorers | None = None,
         scenario_result_id: str | None = None,
     ) -> None:
         """
@@ -84,7 +87,9 @@ class RapidResponse(Scenario):
         Args:
             objective_scorer: Scorer for evaluating attack success.
                 Defaults to a composite Azure-Content-Filter + refusal
-                scorer.
+                scorer. Or a ``CompatibleScorers`` pool, from which each
+                harm dataset selects the first candidate that meets its
+                ``DatasetSource.scorer_requirements`` and accepts its objectives.
             scenario_result_id: Optional ID of an existing scenario
                 result to resume.
         """
@@ -131,6 +136,7 @@ class RapidResponse(Scenario):
         return await run_legacy_sync_async(
             build_matrix_atomic_attacks,
             context=context,
-            objective_scorer=self._objective_scorer,
+            objective_scorer=self._objective_scorer_input,
+            scorer_requirements=self._get_objective_scorer_requirements(),
             display_group_fn=lambda combo: combo.dataset_name,
         )
