@@ -417,9 +417,8 @@ test('dataset refresh requires preview confirmation and warns before replacing u
   await expect(section.getByRole('radio', { name: 'Regenerate', exact: true })).toBeChecked()
   await page.getByRole('button', { name: 'Launch scan', exact: true }).click()
   const preview = page.getByRole('dialog', { name: 'Run preview' })
-  await expect(preview.getByRole('alert')).toContainText('full stored datasets: custom_objectives')
-  await expect(preview.getByRole('alert')).toContainText('User or unknown-origin data will be replaced: custom_objectives')
-  await expect(preview.getByRole('alert')).toContainText('already started keep the seeds they planned')
+  await expect(preview.getByRole('alert')).toContainText('including manual edits: custom_objectives')
+  await expect(preview.getByRole('alert')).toContainText('Includes user or unknown-origin data: custom_objectives')
   expect(launches).toHaveLength(0)
   await preview.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(preview).not.toBeVisible()
@@ -455,9 +454,9 @@ test('Regenerate generates a generated dataset again with its saved settings aft
   await page.getByRole('button', { name: 'Launch scan', exact: true }).click()
   const preview = page.getByRole('dialog', { name: 'Run preview' })
   const warning = preview.getByRole('alert')
-  await expect(warning).toContainText('full stored datasets: regenerable_objectives')
+  await expect(warning).toContainText('including manual edits: regenerable_objectives')
   await expect(warning).toContainText(
-    'Runs generation again with saved settings, which makes model calls and can take minutes: regenerable_objectives.',
+    'Generating regenerable_objectives again makes model calls and can take minutes.',
   )
   await preview.screenshot({ path: testInfo.outputPath('run-preview-regenerate-generated.png') })
   await preview.getByRole('button', { name: 'Launch scan', exact: true }).click()
