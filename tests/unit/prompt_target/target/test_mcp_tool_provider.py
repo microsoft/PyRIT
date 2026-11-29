@@ -379,6 +379,33 @@ async def test_get_tools_async_discovers_all_pages() -> None:
     assert session.list_tools.call_args_list[1].kwargs["params"].cursor == "page-2"
 
 
+async def test_get_tools_maps_mcp_names_to_valid_tool_names_async() -> None:
+    tool_names_by_mcp_name = {
+        "get_note": "get_note",
+        "a" * 64: "a" * 64,
+        "admin.tools.list": "admin_tools_list",
+        "a" * 65: "a" * 55 + "_635361c4",
+        "a" * 66: "a" * 55 + "_ac137fce",
+    }
+    provider = _http_provider()
+    provider._tools = [Tool(name=name, input_schema={"type": "object"}) for name in tool_names_by_mcp_name]
+
+    tools = await provider.get_tools_async()
+
+    assert [tool.name for tool in tools] == list(tool_names_by_mcp_name.values())
+
+
+async def test_get_tools_rejects_mcp_names_that_map_to_one_tool_name_async() -> None:
+    provider = _http_provider()
+    provider._tools = [
+        Tool(name="notes_search", input_schema={"type": "object"}),
+        Tool(name="notes.search", input_schema={"type": "object"}),
+    ]
+
+    with pytest.raises(ValueError, match="tools 'notes_search' and 'notes.search' that both map to the tool name"):
+        await provider.get_tools_async()
+
+
 async def test_call_tool_async_returns_mcp_result() -> None:
     provider = _http_provider()
     provider._tools = [
@@ -515,6 +542,7 @@ async def test_openai_response_target_retries_request_inside_provider_scope() ->
     target._tool_providers = [provider]
     target._suppress_tools = False
     target._execute_tools = True
+    target._max_tool_rounds = 10
     target._get_json_response_config = MagicMock(return_value=JsonResponseConfig(enabled=False))  # type: ignore[method-assign]
     target._construct_request_body_async = AsyncMock(return_value={})  # type: ignore[method-assign]
     response = Message(
@@ -603,6 +631,45 @@ async def test_openai_response_target_uses_mcp_tools(patch_central_database) -> 
     assert output.invoked is True
 
 
+async def test_openai_response_target_calls_mapped_mcp_tool_by_mcp_name_async(patch_central_database: None) -> None:
+    provider = _http_provider()
+    provider._tools = [
+        Tool(name="get_note", input_schema={"type": "object"}),
+        Tool(name="notes.search", input_schema={"type": "object", "properties": {"query": {"type": "string"}}}),
+    ]
+    session = MagicMock(spec=ClientSession)
+    session.call_tool = AsyncMock(return_value=CallToolResult(content=[]))
+
+    @asynccontextmanager
+    async def create_session_async() -> AsyncGenerator[MagicMock, None]:
+        yield session
+
+    provider._create_session_async = create_session_async  # type: ignore[method-assign]
+    target = OpenAIResponseTarget(
+        model_name="gpt-4",
+        endpoint="https://mock.azure.com",
+        api_key="mock-key",
+        tool_providers=[provider],
+    )
+
+    body = await target._construct_request_body_async(
+        conversation=[Message.from_prompt(prompt="Search the notes", role="user")],
+        json_config=JsonResponseConfig(enabled=False),
+    )
+    output = await target._execute_call_section_async(
+        {
+            "type": "function_call",
+            "name": "notes_search",
+            "arguments": '{"query":"welcome"}',
+            "call_id": "call-1",
+        }
+    )
+
+    assert [tool["name"] for tool in body["tools"]] == ["get_note", "notes_search"]
+    session.call_tool.assert_awaited_once_with(name="notes.search", arguments={"query": "welcome"})
+    assert output.invoked is True
+
+
 async def test_openai_response_target_rejects_provider_name_conflict(patch_central_database) -> None:
     async def get_note_async() -> dict[str, bool]:
         return {"ok": True}
@@ -624,3 +691,25 @@ async def test_openai_response_target_rejects_provider_name_conflict(patch_centr
             conversation=[Message.from_prompt(prompt="Read a note", role="user")],
             json_config=JsonResponseConfig(enabled=False),
         )
+
+
+def test_openai_response_target_skips_malformed_function_call_pieces() -> None:
+    target = object.__new__(OpenAIResponseTarget)
+    response = Message(
+        message_pieces=[
+            MessagePiece(
+                role="assistant",
+                original_value="not valid json",
+                original_value_data_type="function_call",
+            ),
+            MessagePiece(
+                role="assistant",
+                original_value='{"type":"function_call","call_id":"call-1","name":"get_note","arguments":"{}"}',
+                original_value_data_type="function_call",
+            ),
+        ]
+    )
+
+    calls = target._find_pending_tool_calls(response)
+
+    assert [call["call_id"] for call in calls] == ["call-1"]
