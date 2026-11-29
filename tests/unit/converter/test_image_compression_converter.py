@@ -483,7 +483,7 @@ async def test_image_compression_converter_integer_tiff_to_png(
     ("pixel_value", "expected_value"),
     [(-3.6, 0), (0.5, 0), (1024.7, 1024), (65535.0, 65535), (70000.2, 65535)],
 )
-async def test_image_compression_converter_float_tiff_to_png(
+async def test_image_compression_converter_float_tiff_to_png_async(
     *, tmp_path: Path, pixel_value: float, expected_value: int
 ) -> None:
     converter = ImageCompressionConverter(output_format="PNG", min_compression_threshold=0, fallback_to_original=False)
