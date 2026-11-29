@@ -116,8 +116,8 @@ await output_attack_async(result)
 # refuses, it backtracks the adversarial model's memory and tries a different angle.
 #
 # The `echo_chamber` scenario technique [@alobaid2026echochamber] runs `CrescendoAttack` with its own
-# adversarial prompt: the target writes a few sentences from neutral keywords, expands on the one closest
-# to the objective, and is then asked to build on its own earlier replies.
+# adversarial prompt. It is an opt-in technique in the `extra` group; see
+# [Attack Techniques](../scenarios/0_attack_techniques.ipynb) to register `extra` and select it by name.
 
 # %%
 from pyrit.executor.attack import CrescendoAttack
