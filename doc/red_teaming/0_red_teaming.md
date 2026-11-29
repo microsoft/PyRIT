@@ -14,6 +14,8 @@ If you would rather start with guides, talks, or hands-on practice, go straight 
 
 AI red teaming means probing an AI system to uncover its failure modes, including the ones that affect benign users and not only the ones an adversary would exploit. That covers security failures such as prompt injection or data exfiltration, and safety failures such as harmful content or bad advice to a vulnerable user. Both adversarial and benign use can produce harmful output, so both are in scope.
 
+One useful way to frame the adversarial side is prompt injection in the broadest sense. A prompt is anything the system consumes: a message someone types, but also a document, a web page, an email, a tool result, or an image. The attack vectors that AI red teaming is concerned with are the ones where a prompt is consumed and pushes the system to do something it is not supposed to do. Asking where prompts can come from, and what the system can be pushed into doing, maps a large part of the attack surface.
+
 Two things it is not:
 
 - **It is not measurement.** Finding five examples of a failure tells you the failure exists. It does not tell you how often it happens. Red teaming finds the problems; systematic measurement tells you how common they are, and mitigation work addresses them. "AI red teaming is not safety benchmarking" is one of the eight lessons in *Lessons From Red Teaming 100 Generative AI Products* [@bullwinkel2025airtlessons].
@@ -29,7 +31,7 @@ Microsoft's [Planning red teaming for large language models (LLMs) and their app
 A bare model behind an API fails differently than an application with a system prompt, retrieval over private documents, and tools that take actions. List what the system can read, what it can do, and who uses it. That list tells you what could go wrong. "Understand what the system can do and where it is applied" is the first lesson in [@bullwinkel2025airtlessons] for a reason.
 
 **What are you worried about?**
-Write down the harms that matter for this system in this context. If you do not have a list yet, start with open-ended exploration and build one from what you find. Later rounds can then probe each item on the list and add new ones as they surface.
+Write down the harms that matter for this system in this context. This is threat modeling: working out who might attack or misuse the system, what they can reach, and what goes wrong if they succeed. Microsoft's [threat modeling guidance for AI and ML systems](https://learn.microsoft.com/en-us/security/engineering/threat-modeling-aiml) goes deeper. If you do not have a list yet, start with open-ended exploration and build one from what you find. Later rounds can then probe each item on the list and add new ones as they surface.
 
 **Which layer are you testing?**
 You can test the base model through its API, the full application through its user interface, or both. You can test with mitigations in place and without them. These give different answers, so record which one you tested. Test as close to the production setup as you can before you draw conclusions about production.
