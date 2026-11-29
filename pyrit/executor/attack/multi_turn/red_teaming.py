@@ -287,6 +287,9 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
         Raises:
             ValueError: If the system prompt is not defined
         """
+        # Reset per-run turn tracking state in case the context is reused
+        context.reset_turn_state()
+
         # Ensure the context has a session
         context.session = ConversationSession()
 

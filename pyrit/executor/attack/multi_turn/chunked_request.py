@@ -54,6 +54,11 @@ class ChunkedRequestAttackContext(MultiTurnAttackContext[Any]):
     # Collected chunk responses
     chunk_responses: list[str] = field(default_factory=list)
 
+    def reset_turn_state(self) -> None:
+        """Reset per-execution turn tracking and chunk responses."""
+        super().reset_turn_state()
+        self.chunk_responses.clear()
+
 
 class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, AttackResult]):
     """
@@ -259,6 +264,9 @@ class ChunkedRequestAttack(MultiTurnAttackStrategy[ChunkedRequestAttackContext, 
         Args:
             context (ChunkedRequestAttackContext): The attack context containing attack parameters.
         """
+        # Reset per-run turn tracking state in case the context is reused
+        context.reset_turn_state()
+
         # Ensure the context has a session
         context.session = ConversationSession()
 

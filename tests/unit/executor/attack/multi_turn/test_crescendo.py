@@ -3167,3 +3167,64 @@ class TestCrescendoAdversarialIdentity:
             attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
         )
         assert attack._adversarial_chat_system_prompt_template is seed
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("sqlite_instance")
+async def test_reused_context_resets_turn_state_and_executes_freshly(
+    mock_objective_target, mock_adversarial_chat, mock_objective_scorer
+):
+    """Test that re-running CrescendoAttack with the same context resets state and does not replay old outcomes."""
+    attack = CrescendoAttack(
+        objective_target=mock_objective_target,
+        attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+        attack_scoring_config=AttackScoringConfig(
+            objective_scorer=mock_objective_scorer,
+            refusal_scorer=MagicMock(spec=SelfAskRefusalScorer),
+        ),
+        max_turns=3,
+    )
+    context = CrescendoAttackContext(params=AttackParameters(objective="Test objective"))
+    context.executed_turns = 3
+    context.last_score = Score(
+        score_value="True",
+        score_value_description="Success",
+        score_type="true_false",
+        score_category=["test"],
+        scorer_class_identifier=_mock_scorer_id(),
+    )
+    context.last_response = Message.from_prompt(prompt="PWNED", role="assistant")
+    context.backtrack_count = 2
+    context.refused_text = "blocked"
+
+    with (
+        patch.object(attack, "_generate_next_prompt_async", new_callable=AsyncMock) as mock_gen,
+        patch.object(attack, "_send_prompt_to_objective_target_async", new_callable=AsyncMock) as mock_send,
+        patch.object(attack, "_perform_backtrack_if_refused_async", new_callable=AsyncMock, return_value=False),
+        patch.object(attack, "_score_response_async", new_callable=AsyncMock) as mock_score,
+        patch.object(attack._conversation_manager, "initialize_context_async", new_callable=AsyncMock),
+        patch.object(attack, "_build_adversarial_manager") as mock_adv_mgr_builder,
+    ):
+        mock_adv_mgr = MagicMock()
+        mock_adv_mgr.set_adversarial_system_prompt_async = AsyncMock()
+        mock_adv_mgr_builder.return_value = mock_adv_mgr
+
+        mock_gen.return_value = Message.from_prompt(prompt="Turn 1 prompt", role="user")
+        response_msg = Message.from_prompt(prompt="Target reply", role="assistant")
+        mock_send.return_value = response_msg
+        fail_score = Score(
+            score_value="False",
+            score_value_description="Failed",
+            score_type="true_false",
+            score_category=["test"],
+            scorer_class_identifier=_mock_scorer_id(),
+        )
+        mock_score.return_value = fail_score
+
+        result = await attack.execute_with_context_async(context=context)
+
+        assert mock_send.call_count == 3
+        assert result.executed_turns == 3
+        assert result.outcome == AttackOutcome.FAILURE
+        assert context.backtrack_count == 0
+        assert context.refused_text is None

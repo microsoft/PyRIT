@@ -9,6 +9,8 @@ from abc import ABC
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from typing_extensions import override
+
 from pyrit.common.logger import logger
 from pyrit.executor.attack.component.conversation_manager import ConversationManager
 from pyrit.executor.attack.core import (
@@ -70,6 +72,18 @@ class MultiTurnAttackContext(AttackContext[AttackParamsT]):
     # Score assigned to the latest response by a scorer component
     last_score: Score | None = None
 
+    def reset_turn_state(self) -> None:
+        """
+        Reset per-execution turn tracking state for a fresh execution attempt.
+
+        When an attack context is reused across multiple execution attempts, this
+        resets the executed turns counter and latest turn response/score to ensure
+        the subsequent run does not retain or replay stale turn state.
+        """
+        self.executed_turns = 0
+        self.last_response = None
+        self.last_score = None
+
 
 class MultiTurnAttackStrategy(AttackStrategy[MultiTurnAttackStrategyContextT, AttackStrategyResultT], ABC):
     """
@@ -105,6 +119,27 @@ class MultiTurnAttackStrategy(AttackStrategy[MultiTurnAttackStrategyContextT, At
             prepended_conversation_config=prepended_conversation_config,
             logger=logger,
         )
+
+    @override
+    async def execute_with_context_async(
+        self,
+        *,
+        context: MultiTurnAttackStrategyContextT,
+    ) -> AttackStrategyResultT:
+        """
+        Execute the multi-turn attack with the provided context.
+
+        Resets per-execution turn tracking state prior to lifecycle validation and
+        execution so that reused contexts start fresh.
+
+        Args:
+            context (MultiTurnAttackStrategyContextT): The attack execution context.
+
+        Returns:
+            AttackStrategyResultT: The completed attack result.
+        """
+        context.reset_turn_state()
+        return await super().execute_with_context_async(context=context)
 
     async def _rotate_conversation_for_single_turn_target_async(
         self,

@@ -225,6 +225,9 @@ class MultiPromptSendingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[An
         Args:
             context (MultiTurnAttackContext): The attack context containing attack parameters.
         """
+        # Reset per-run turn tracking state in case the context is reused
+        context.reset_turn_state()
+
         # Ensure the context has a session (like red_teaming.py does)
         context.session = ConversationSession()
 

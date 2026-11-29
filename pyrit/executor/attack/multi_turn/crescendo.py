@@ -91,6 +91,22 @@ class CrescendoAttackContext(MultiTurnAttackContext[Any]):
     # Whether the latest objective attempt was refused, even when no backtracks remain
     last_response_was_refusal: bool = False
 
+    def reset_turn_state(self) -> None:
+        """
+        Reset per-execution turn tracking and Crescendo-specific backtracking state.
+
+        Clears refused text, backtrack counters, seed initialization state, and
+        refusal flags so that repeated executions with the same context start fresh.
+        """
+        super().reset_turn_state()
+        self.refused_text = None
+        self.backtrack_count = 0
+        self.initial_seed_count = 0
+        self.seed_state_initialized = False
+        self.pending_seed_message = None
+        self.last_accepted_response = None
+        self.last_response_was_refusal = False
+
 
 class CrescendoAttackResult(AttackResult):
     """Result of the Crescendo attack strategy execution."""
@@ -352,6 +368,9 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         Args:
             context (CrescendoAttackContext): Attack context with configuration
         """
+        # Reset per-run turn tracking state in case the context is reused
+        context.reset_turn_state()
+
         # Ensure the context has a session
         context.session = ConversationSession()
 
