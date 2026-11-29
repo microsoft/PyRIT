@@ -333,7 +333,7 @@ class DockerExecutionClient:
                     if not events:
                         raise
                     return _ExecutionRun(
-                        events=tuple(events), reasons=(f"execution error at invocation {index}: {error}",)
+                        events=tuple(events), reasons=(f"execution backend error at invocation {index}: {error}",)
                     )
                 events.append(event)
                 if cleanup_warning is not None:

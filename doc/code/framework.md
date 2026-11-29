@@ -314,7 +314,7 @@ These modules support every component.
 - Each client declares its profile in `get_capabilities()`: its runtimes, other capabilities (`features`, such as `input.keyboard`), facts about its environment (`attributes`, such as `os`), and per-call limits. A request that does not fit raises `ExecutionInputError` before anything runs, so a caller or a model can correct it.
 - A consumer, such as a test, declares what it needs as `ExecutionRequirements`, which names everything a profile lacks before a run starts. The same test runs on any backend whose profile meets it.
 - Each invocation runs in a fresh environment; clients keep nothing between calls.
-- Leave environments to the caller, who provisions and isolates them. Isolation is a property of the environment, which a client cannot guarantee. The one exception is `DockerExecutionClient`, which manages disposable containers from a caller-supplied daemon and pinned image.
+- Leave environments to the caller, who provisions and isolates them. The one exception is `DockerExecutionClient`, which manages disposable containers from a caller-supplied daemon and pinned image. Isolation is a property of the environment, which a client cannot guarantee.
 - **Does not own**: interpreting results, scoring criteria, or persistence. The consumer does.
 
 # Application Surfaces

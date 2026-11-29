@@ -485,7 +485,7 @@ async def test_failure_after_a_completed_invocation_returns_partial_results_asyn
             program="print('ok')", runtime_profile_name="python", invocations=(_ProgramInvocation(),) * 2
         )
     assert [event.invocation_index for event in run.events] == [0]
-    assert "invocation 1" in run.reasons[0] and "offline" in run.reasons[0]
+    assert run.reasons[0].startswith("execution backend error at invocation 1: ") and "offline" in run.reasons[0]
 
 
 @pytest.mark.parametrize("failed", [False, True])
