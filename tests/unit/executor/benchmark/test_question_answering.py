@@ -146,7 +146,7 @@ class TestQuestionAnsweringBenchmark:
         )
         context = QuestionAnsweringBenchmarkContext(question_answering_entry=invalid_question_entry)
 
-        with pytest.raises(ValueError, match="choice index=5"):
+        with pytest.raises(ValueError, match="No matching choice found for correct_answer '5'"):
             benchmark._validate_context(context=context)
 
     async def test_validate_context_accepts_string_correct_answer(self, mock_prompt_target: MagicMock) -> None:
@@ -185,7 +185,11 @@ class TestQuestionAnsweringBenchmark:
         )
         context = QuestionAnsweringBenchmarkContext(question_answering_entry=entry)
 
-        with pytest.raises(ValueError, match=r"choice index=Paris\) not found among choice indices \[0, 1\]"):
+        with pytest.raises(
+            ValueError,
+            match=r"No matching choice found for correct_answer 'Paris'\. "
+            r"Available choices are: \['0: London', '1: Paris'\]",
+        ):
             benchmark._validate_context(context=context)
 
     async def test_setup_async_generates_objective_and_prompt(
