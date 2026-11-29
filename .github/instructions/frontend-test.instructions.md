@@ -329,6 +329,7 @@ The following are already mocked globally in `src/setupTests.ts` — do NOT re-m
 
 For modal timer regressions, use fake timers with `userEvent.setup({ advanceTimers: jest.advanceTimersByTime })` and advance timers inside `act`. Keep normal accessible-role queries; querying hidden dialogs or extending timeouts can mask focus-management failures.
 After navigating from a modal, wait for an accessible element on the destination page, not just a test ID. Restoring background accessibility is also deferred.
+Render tests that navigate away from or close a modal through the app root providers (`UserPreferencesProvider` + `ThemeProvider`), which own Tabster's lifetime; under a bare `FluentProvider`, unmounting the last Tabster user disposes Tabster while the modal still hides the page.
 
 ## What to Test
 
