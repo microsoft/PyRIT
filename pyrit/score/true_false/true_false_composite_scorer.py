@@ -41,18 +41,18 @@ class TrueFalseCompositeScorer(TrueFalseScorer):
     Children are true/false scorers of any evidence kind, so a scorer over a message can be
     composed with one over evidence that is not a message at all.
 
-    Built-in AND, OR, and MAJORITY aggregators, including their raise-on-empty variants,
-    opt into order-independent evaluation identity. Duplicates remain significant;
-    custom aggregators and execution stay ordered.
+    Unless ``sequential=True``, built-in AND, OR, and MAJORITY aggregators, including their
+    raise-on-empty variants, opt into order-independent evaluation identity. Duplicates remain
+    significant; custom aggregators and execution stay ordered.
 
     With ``sequential=True``, children run one at a time in the given order, and the rest are
     skipped once the verdict is settled: after a definite false under AND, or a definite true
     under OR. Put a cheap scorer first, such as an LLM judge of the response, so a slow or costly
     check, such as one that runs code in an environment, runs only when it could change the
     verdict. An undetermined child settles nothing, so the next one still runs. The verdict is the
-    same as running every child, but the score keeps only the children that ran, so the mode is
-    part of the scorer's identity, and a child's float is not kept as feedback once others were
-    skipped.
+    same as running every child, but the score keeps only the children that ran, so the mode and
+    the child order are part of the scorer's identity and its metrics entry, and a child's float
+    is not kept as feedback once others were skipped.
     """
 
     _SHORT_CIRCUIT_VERDICTS: dict[TrueFalseAggregatorFunc, bool] = {

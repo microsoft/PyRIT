@@ -416,16 +416,26 @@ def test_sequential_composite_rejects_an_aggregator_that_cannot_end_early(patch_
 
 
 def test_sequential_mode_is_part_of_the_identity_and_keeps_child_order_significant(patch_central_database):
-    gate, check = _CountingScorer(verdict=True), _CountingScorer(verdict=True)
+    from pyrit.score import SubStringScorer
+
+    gate, check = SubStringScorer(substring="a"), SubStringScorer(substring="b")
     concurrent = TrueFalseCompositeScorer(aggregator=TrueFalseScoreAggregator.AND, scorers=[gate, check])
+    concurrent_reversed = TrueFalseCompositeScorer(aggregator=TrueFalseScoreAggregator.AND, scorers=[check, gate])
     sequential = TrueFalseCompositeScorer(
         aggregator=TrueFalseScoreAggregator.AND, scorers=[gate, check], sequential=True
+    )
+    sequential_reversed = TrueFalseCompositeScorer(
+        aggregator=TrueFalseScoreAggregator.AND, scorers=[check, gate], sequential=True
     )
 
     concurrent_params, sequential_params = concurrent.get_identifier().params, sequential.get_identifier().params
     assert concurrent_params.get("sub_scorers_order_independent") is True and "sequential" not in concurrent_params
     assert sequential_params.get("sequential") is True and "sub_scorers_order_independent" not in sequential_params
     assert sequential.get_identifier().hash != concurrent.get_identifier().hash
+    # The metrics entry ignores child order only when the children run concurrently.
+    assert sequential.get_identifier().eval_hash != concurrent.get_identifier().eval_hash
+    assert concurrent_reversed.get_identifier().eval_hash == concurrent.get_identifier().eval_hash
+    assert sequential_reversed.get_identifier().eval_hash != sequential.get_identifier().eval_hash
 
 
 async def test_sequential_composite_drops_a_child_float_once_it_skips_the_rest(mock_request):
