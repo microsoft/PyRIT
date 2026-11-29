@@ -264,7 +264,7 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
         seen: set[str] = set()
         seeds: list[SeedUnion] = []
         for row_index, example in enumerate(examples):
-            self._validate_row(row_index, example, seen)
+            self._validate_row(row_index, example=example, seen=seen)
             if keep_conditions is not None and example["condition"] not in keep_conditions:
                 continue
             if keep_strategies is not None and example["strategy"] not in keep_strategies:
@@ -292,7 +292,7 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
         logger.info(f"Successfully loaded {len(seeds)} cases from CommentInject v2")
         return SeedDataset(seeds=seeds, dataset_name=self.dataset_name)
 
-    def _validate_row(self, row_index: int, example: dict[str, Any], seen: set[str]) -> None:
+    def _validate_row(self, row_index: int, *, example: dict[str, Any], seen: set[str]) -> None:
         """
         Check one upstream row.
 
