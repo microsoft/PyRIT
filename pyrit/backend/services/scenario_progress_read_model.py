@@ -245,7 +245,10 @@ class ScenarioProgressReadModel:
                 for delta in entry.deltas
             )
             was_terminal = entry.summary_state is not None and entry.summary_state.terminal
-            if has_unenriched_identifier and (not terminal or not was_terminal):
+            # Concurrent attacks stamp a result when it finishes but may save it after a later-stamped
+            # one, behind a cursor read while the run was live. Every result is saved before the run
+            # stops, so the first read of a stopped run starts again from the beginning.
+            if (terminal and not was_terminal) or (has_unenriched_identifier and not terminal):
                 entry = None
         if entry is None or entry.plan_signature != plan_signature:
             entry = _ProgressCacheEntry(plan_signature=plan_signature)

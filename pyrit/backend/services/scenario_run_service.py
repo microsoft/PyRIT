@@ -3020,12 +3020,17 @@ class ScenarioRunService:
             )
             plan = None
         plan_complete = plan is not None
-        cursor = self._decode_progress_cursor(since=since, scenario_result_id=scenario_result_id)
+        cursor, cursor_is_live = self._decode_progress_cursor(since=since, scenario_result_id=scenario_result_id)
         terminal = header_result.scenario_run_state in (
             ScenarioRunState.COMPLETED,
             ScenarioRunState.FAILED,
             ScenarioRunState.CANCELLED,
         )
+        if terminal and cursor_is_live:
+            # Concurrent attacks may save a result after a later-stamped one, so a cursor issued while
+            # the run was live can be past results saved since. Every result is saved before the run
+            # stops, so a stopped run answers that cursor from its first result; clients merge by ID.
+            cursor = None
         objective_scorer_identifier = header_result.objective_scorer_identifier
         if not isinstance(objective_scorer_identifier, ComponentIdentifier):
             objective_scorer_identifier = None
@@ -3097,7 +3102,9 @@ class ScenarioRunService:
         has_more = end < len(progress_snapshot.deltas)
         response_plan = progress_snapshot.plan if since is None and not preparing else None
         next_cursor = (
-            self._encode_progress_cursor(scenario_result_id=scenario_result_id, delta=deltas[-1]) if deltas else since
+            self._encode_progress_cursor(scenario_result_id=scenario_result_id, delta=deltas[-1], live=not terminal)
+            if deltas
+            else since
         )
         scenario_identifier = header_result.scenario_identifier
         target, datasets_used, scenario_parameters = self._safe_run_metadata(scenario_identifier=scenario_identifier)
@@ -3144,13 +3151,17 @@ class ScenarioRunService:
         )
 
     @staticmethod
-    def _encode_progress_cursor(*, scenario_result_id: str, delta: ScenarioAttackResultDelta) -> str:
-        payload = {
+    def _encode_progress_cursor(
+        *, scenario_result_id: str, delta: ScenarioAttackResultDelta, live: bool = False
+    ) -> str:
+        payload: dict[str, Any] = {
             "v": 1,
             "run": scenario_result_id,
             "timestamp": delta.timestamp.isoformat(),
             "attack_result_id": delta.attack_result_id,
         }
+        if live:
+            payload["live"] = True
         return base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
 
     @staticmethod
@@ -3158,9 +3169,19 @@ class ScenarioRunService:
         *,
         since: str | None,
         scenario_result_id: str,
-    ) -> AttackResultKeysetCursor | None:
+    ) -> tuple[AttackResultKeysetCursor | None, bool]:
+        """
+        Decode a progress cursor.
+
+        Returns:
+            tuple[AttackResultKeysetCursor | None, bool]: The keyset position, and whether it was
+                issued while the run was live.
+
+        Raises:
+            ValueError: If the cursor is malformed or belongs to another run.
+        """
         if since is None:
-            return None
+            return None, False
         try:
             padded = since + "=" * (-len(since) % 4)
             payload = json.loads(base64.urlsafe_b64decode(padded).decode())
@@ -3177,7 +3198,8 @@ class ScenarioRunService:
             raise ValueError("Malformed scenario progress cursor.") from exc
         if timestamp.tzinfo is None:
             raise ValueError("Cursor timestamp must include a timezone.")
-        return AttackResultKeysetCursor(timestamp=timestamp, attack_result_id=attack_result_id)
+        live = payload.get("live") is True
+        return AttackResultKeysetCursor(timestamp=timestamp, attack_result_id=attack_result_id), live
 
     async def _get_hierarchy_aggregate_async(
         self, *, scenario_result_id: str, plan: ScenarioRunPlan | None

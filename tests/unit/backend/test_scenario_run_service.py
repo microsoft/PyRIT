@@ -5712,8 +5712,14 @@ async def test_progress_page_starts_after_bookmark_when_results_share_timestamp(
     assert (progress.plan is not None) is (since is None)
     assert progress.summary.overall.completed == len(deltas)
     if expected_ids:
+        # The run has not stopped, so its cursor is marked live.
+        assert header.scenario_run_state not in (
+            ScenarioRunState.COMPLETED,
+            ScenarioRunState.FAILED,
+            ScenarioRunState.CANCELLED,
+        )
         assert progress.next_cursor == service._encode_progress_cursor(
-            scenario_result_id=run_id, delta=make_delta(expected_ids[-1])
+            scenario_result_id=run_id, delta=make_delta(expected_ids[-1]), live=True
         )
     else:
         assert progress.next_cursor == since
