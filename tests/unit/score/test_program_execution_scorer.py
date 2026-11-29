@@ -329,7 +329,7 @@ async def test_rejected_input_is_undetermined_with_persisted_unavailable_evidenc
         profiles={_PROFILE: DockerRuntimeProfile(image="python@" + _IMAGE_DIGEST, command=("python3", "-I"))}
     )
     scorer = ProgramExecutionScorer(source=ProgramExecutionSource(client=sandbox))
-    expectation = _expectation(_case("x" * 16_385))
+    expectation = _expectation(_case("x" * 8_193))
     with (
         patch.object(sandbox, "_control_async", new_callable=AsyncMock) as control,
         patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as launch,

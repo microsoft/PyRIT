@@ -67,7 +67,7 @@ class ExecutionClient(Protocol):
 
     def get_capabilities(self) -> ExecutionCapabilities:
         """
-        Return the backend's profile: its runtimes and the limits each call must fit.
+        Return the backend's profile: its runtimes and the limits each invocation must fit.
 
         The profile is fixed for the client's lifetime, and this call does no I/O, because callers
         such as code-execution tools read it on every call. A client for a remote service loads
@@ -94,8 +94,9 @@ class ExecutionClient(Protocol):
             runtime_profile_name (_RuntimeProfileName): One of the names returned by
                 ``get_runtime_profile_names``. The client owns the configuration selected by this name.
             invocations (tuple[_ProgramInvocation, ...]): A nonempty sequence of arguments and input.
-            timeout_seconds (float | None): The time limit of each invocation, at most the declared
-                ``max_timeout_seconds``. Defaults to the declared ``default_timeout_seconds``.
+            timeout_seconds (float | None): The time limit of each invocation: more than 0, at least
+                the declared ``min_timeout_seconds`` when set, and at most ``max_timeout_seconds``.
+                Defaults to the declared ``default_timeout_seconds``.
 
         Returns:
             _ExecutionRun: The invocation results and any execution gaps or cleanup warnings.

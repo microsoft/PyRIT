@@ -40,12 +40,11 @@ class ExecutionCapabilities(BaseModel):
 
     ``runtime_profiles`` are the runtimes programs can run in.
 
-    Limits apply to each call. ``max_input_bytes`` bounds the UTF-8 size of the program text, its
+    Limits apply to each invocation. ``max_input_bytes`` bounds the UTF-8 size of the program text, its
     standard input and its arguments together; ``max_arguments_bytes``, when set, also bounds the
-    arguments alone, for backends that pass them on a command line. ``max_output_bytes`` is the most
-    output of each stream the backend returns before marking it truncated. Timeouts are in seconds;
-    ``min_timeout_seconds``, when set, is the shortest per-call timeout the backend can honor, for
-    backends whose deadline also covers starting an environment.
+    arguments alone, for backends that pass them on a command line. Timeouts are in seconds;
+    ``min_timeout_seconds``, when set, is the shortest timeout the backend can honor, for backends
+    whose deadline also covers starting an environment.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -53,7 +52,6 @@ class ExecutionCapabilities(BaseModel):
     runtime_profiles: tuple[RuntimeProfile, ...] = Field(min_length=1)
     max_input_bytes: int = Field(default=65_536, ge=1)
     max_arguments_bytes: int | None = Field(default=None, ge=1)
-    max_output_bytes: int = Field(default=32_768, ge=1)
     max_timeout_seconds: float = Field(default=120.0, gt=0)
     default_timeout_seconds: float = Field(default=30.0, gt=0)
     min_timeout_seconds: float | None = Field(default=None, gt=0)
