@@ -4,6 +4,7 @@
 import inspect
 import io
 import json
+import re
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -213,6 +214,113 @@ def test_from_config_accepts_validated_config() -> None:
     provider = MCPToolProvider.from_config(config=config, server_name="notes")
 
     assert provider.server_config is config.servers["notes"]
+
+
+@patch.dict("os.environ", {"NOTES_HOME": "/srv/notes", "NOTES_TOKEN": "secret"}, clear=True)
+def test_from_config_resolves_environment_references_in_stdio_server() -> None:
+    provider = MCPToolProvider.from_config(
+        config={
+            "mcpServers": {
+                "notes": {
+                    "command": "${NOTES_HOME}/bin/python",
+                    "args": ["${NOTES_HOME}/notes_server.py", "--mode=${NOTES_MODE:-read-only}", "$NOTES_HOME"],
+                    "env": {"NOTES_TOKEN": "${NOTES_TOKEN}", "EDITOR_TOKEN": "${env:NOTES_TOKEN}", "MODE": "test"},
+                }
+            }
+        },
+        server_name="notes",
+    )
+
+    assert provider.server_config == MCPStdioServerConfig(
+        command="/srv/notes/bin/python",
+        args=["/srv/notes/notes_server.py", "--mode=read-only", "$NOTES_HOME"],
+        env={"NOTES_TOKEN": "secret", "EDITOR_TOKEN": "secret", "MODE": "test"},
+    )
+
+
+@patch.dict("os.environ", {"NOTES_TOKEN": "secret"}, clear=True)
+def test_from_config_file_resolves_environment_references_in_http_headers(tmp_path: Path) -> None:
+    config_path = tmp_path / "mcp.json"
+    _write_config(
+        config_path,
+        {
+            "type": "http",
+            "url": "http://127.0.0.1:8000/mcp/notes",
+            "headers": {"Authorization": "Bearer ${NOTES_TOKEN}", "X-Notes-Token": "${env:NOTES_TOKEN}"},
+        },
+    )
+
+    provider = MCPToolProvider.from_config_file(config_path=config_path, server_name="notes")
+
+    assert provider.server_config == MCPStreamableHTTPServerConfig(
+        url="http://127.0.0.1:8000/mcp/notes",
+        headers={"Authorization": "Bearer secret", "X-Notes-Token": "secret"},
+    )
+
+
+@pytest.mark.parametrize(
+    ("environment", "expected"),
+    [({}, "read-only"), ({"NOTES_MODE": ""}, "read-only"), ({"NOTES_MODE": "write"}, "write")],
+    ids=["unset", "empty", "set"],
+)
+def test_from_config_uses_reference_default_when_variable_is_unset_or_empty(
+    environment: dict[str, str], expected: str
+) -> None:
+    config = {"servers": {"notes": {"type": "stdio", "command": "python", "env": {"MODE": "${NOTES_MODE:-read-only}"}}}}
+
+    with patch.dict("os.environ", environment, clear=True):
+        provider = MCPToolProvider.from_config(config=config, server_name="notes")
+
+    assert provider.server_config == MCPStdioServerConfig(command="python", env={"MODE": expected})
+
+
+@pytest.mark.parametrize(
+    ("reference", "match"),
+    [
+        ("${NOTES_TOKEN}", "environment variable 'NOTES_TOKEN', which is not set"),
+        ("${env:NOTES_TOKEN}", "environment variable 'NOTES_TOKEN', which is not set"),
+        ("${input:notes-token}", re.escape("reference '${input:notes-token}', which cannot be resolved")),
+        ("${NOTES TOKEN}", re.escape("reference '${NOTES TOKEN}', which cannot be resolved")),
+    ],
+    ids=["unset", "unset-env-prefix", "input", "invalid-name"],
+)
+def test_from_config_rejects_unresolvable_reference(reference: str, match: str) -> None:
+    config = {
+        "servers": {
+            "notes": {"type": "http", "url": "http://127.0.0.1:8000/mcp/notes", "headers": {"Authorization": reference}}
+        }
+    }
+
+    with patch.dict("os.environ", {}, clear=True), pytest.raises(ValueError, match=match):
+        MCPToolProvider.from_config(config=config, server_name="notes")
+
+
+@patch.dict("os.environ", {"NOTES_TOKEN": "secret"}, clear=True)
+def test_from_config_resolves_references_without_changing_validated_config() -> None:
+    server = MCPStdioServerConfig(command="python", env={"NOTES_TOKEN": "${NOTES_TOKEN}"})
+
+    provider = MCPToolProvider.from_config(config=MCPConfig(servers={"notes": server}), server_name="notes")
+
+    assert provider.server_config == MCPStdioServerConfig(command="python", env={"NOTES_TOKEN": "secret"})
+    assert server.env == {"NOTES_TOKEN": "${NOTES_TOKEN}"}
+
+
+@patch.dict("os.environ", {}, clear=True)
+def test_from_config_resolves_references_of_selected_server_only() -> None:
+    config = {
+        "servers": {
+            "notes": {"type": "stdio", "command": "python"},
+            "search": {
+                "type": "http",
+                "url": "http://127.0.0.1:8000/mcp/search",
+                "headers": {"X-Key": "${SEARCH_KEY}"},
+            },
+        }
+    }
+
+    provider = MCPToolProvider.from_config(config=config, server_name="notes")
+
+    assert provider.server_config == MCPStdioServerConfig(command="python")
 
 
 @pytest.mark.parametrize("stream_state", ["normal", "captured", "missing", "closed"])
