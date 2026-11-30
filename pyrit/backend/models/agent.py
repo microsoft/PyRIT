@@ -6,18 +6,22 @@ REST request and response types for the agent endpoints.
 """
 
 from datetime import datetime
+from enum import StrEnum
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
 
 from pyrit.backend.models.attacks import MessageView
-from pyrit.backend.models.common import IdentifierStr
+from pyrit.backend.models.common import IdentifierStr, PaginationInfo
 
 __all__ = [
     "ActiveAgentTurnView",
+    "AgentConversationListItem",
+    "AgentConversationListResponse",
     "AgentConversationResponse",
     "AgentConversationSummary",
+    "AgentLastState",
     "AgentLookupView",
     "AgentStatusResponse",
     "AgentTurnRequest",
@@ -108,6 +112,30 @@ class AgentConversationSummary(BaseModel):
     updated_at: datetime = Field(..., description="When a message was last added")
 
 
+class AgentLastState(StrEnum):
+    """How a conversation's last turn ended without a reply, or that a turn is running."""
+
+    RESPONDING = "responding"
+    STOPPED = "stopped"
+    FAILED = "failed"
+    INTERRUPTED = "interrupted"
+
+
+class AgentConversationListItem(AgentConversationSummary):
+    """A listed agent conversation."""
+
+    last_state: AgentLastState | None = Field(
+        None, description="Whether a turn is running or how the last turn ended without a reply; null after a reply"
+    )
+
+
+class AgentConversationListResponse(BaseModel):
+    """A page of agent conversations, most recently updated first."""
+
+    items: list[AgentConversationListItem] = Field(..., description="The conversations on this page")
+    pagination: PaginationInfo = Field(..., description="Pagination metadata")
+
+
 class AgentLookupView(BaseModel):
     """A lookup the running turn has finished."""
 
@@ -133,3 +161,4 @@ class AgentConversationResponse(BaseModel):
     interrupted: bool = Field(
         ..., description="Whether the last turn ended without a reply or a saved turn end, as after a crash"
     )
+    can_continue: bool = Field(..., description="Whether the caller owns the conversation, so can send and stop")

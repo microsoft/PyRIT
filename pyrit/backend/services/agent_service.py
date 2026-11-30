@@ -18,12 +18,19 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import ClassVar
 
-from pyrit.backend.mappers import agent_conversation_to_response_async
-from pyrit.backend.models.agent import AgentConversationResponse, PageReference
+from pyrit.backend.mappers import agent_conversation_to_list_item, agent_conversation_to_response_async
+from pyrit.backend.models import PaginationInfo
+from pyrit.backend.models.agent import (
+    AgentConversationListResponse,
+    AgentConversationResponse,
+    AgentLastState,
+    PageReference,
+)
 from pyrit.backend.rest_tools import RestToolset
 from pyrit.backend.services.agent_targets import AgentTargetService
 from pyrit.backend.services.agent_tools import AgentLookupRecorder
 from pyrit.backend.services.component_lifecycle import construct_component_async, release_component_async
+from pyrit.common.pagination import decode_keyset_cursor, encode_keyset_cursor, fingerprint_filters
 from pyrit.memory import CentralMemory
 from pyrit.models import AgentConversation, AgentTurnEnd, AgentTurnOutcome, Message, MessagePiece, TargetIdentifier
 from pyrit.prompt_target import MCPStreamableHTTPServerConfig, MCPToolProvider, PromptTarget
@@ -411,10 +418,15 @@ class AgentService:
         await self._cancel_turns_async(turns=list(self._turns.values()), outcome=AgentTurnOutcome.INTERRUPTED)
 
     async def get_conversation_async(
-        self, *, conversation_id: uuid.UUID, after_sequence: int | None = None, wait_ms: int = 0
+        self,
+        *,
+        conversation_id: uuid.UUID,
+        caller_principal: str | None,
+        after_sequence: int | None = None,
+        wait_ms: int = 0,
     ) -> AgentConversationResponse | None:
         """
-        Read a conversation's messages after a sequence number, with its active turn.
+        Read a conversation's messages after a sequence number, with its active turn and whether the caller owns it.
 
         With ``wait_ms``, an active turn is given that long to finish first; waiting never cancels it.
         A conversation whose last message is the operator's and that has no active turn reads as
@@ -422,6 +434,7 @@ class AgentService:
 
         Args:
             conversation_id (uuid.UUID): The agent conversation.
+            caller_principal (str | None): The reader's caller principal. Only the owner's can continue.
             after_sequence (int | None): Return only messages after this sequence, or all when None.
             wait_ms (int): How long to wait for an active turn to end, in milliseconds. Defaults to 0.
 
@@ -451,8 +464,60 @@ class AgentService:
         if after_sequence is not None:
             messages = [message for message in messages if message.sequence > after_sequence]
         return await agent_conversation_to_response_async(
-            conversation=conversation, messages=messages, active_turn=turn, interrupted=interrupted
+            conversation=conversation,
+            messages=messages,
+            active_turn=turn,
+            interrupted=interrupted,
+            can_continue=conversation.owner_principal == caller_principal,
         )
+
+    async def list_conversations_async(
+        self, *, operators: Sequence[str] | None = None, limit: int = 50, cursor: str | None = None
+    ) -> AgentConversationListResponse:
+        """
+        List conversations most recently updated first, each with whether a turn is running or how its last ended.
+
+        Args:
+            operators (Sequence[str] | None): Only conversations labeled with one of these operators. None or an
+                empty sequence lists every conversation.
+            limit (int): The most conversations on the page. Defaults to 50.
+            cursor (str | None): The previous page's ``next_cursor``, listed with the same operators.
+
+        Returns:
+            AgentConversationListResponse: The page and its pagination.
+
+        Raises:
+            ValueError: If the cursor is malformed or was minted for other operators.
+        """
+        fingerprint = fingerprint_filters(
+            filters={"kind": "agent-conversations", "operators": sorted(set(operators or []))}
+        )
+        after = decode_keyset_cursor(cursor=cursor, fingerprint=fingerprint)
+        if cursor is not None and after is None:
+            raise ValueError("Invalid agent conversation cursor.")
+        # Checked on both sides of the read, so a turn that starts or ends during it isn't taken for a cut-off reply.
+        busy = {*self._turns, *self._starting}
+        rows = await CentralMemory.get_memory_instance().get_agent_conversations_async(
+            operators=operators, after=after, limit=limit + 1
+        )
+        busy |= {*self._turns, *self._starting}
+        page, next_cursor = rows[:limit], None
+        if len(rows) > limit:
+            last = page[-1][0]
+            next_cursor = encode_keyset_cursor(
+                timestamp=last.updated_at, identifier=str(last.id), fingerprint=fingerprint
+            )
+        items = [
+            agent_conversation_to_list_item(
+                conversation=conversation,
+                last_state=self._last_state(last_message=last_message, responding=conversation.id in busy),
+            )
+            for conversation, last_message in page
+        ]
+        pagination = PaginationInfo(
+            limit=limit, has_more=next_cursor is not None, next_cursor=next_cursor, prev_cursor=cursor
+        )
+        return AgentConversationListResponse(items=items, pagination=pagination)
 
     def _get_agent_target(self, *, text: str, target_registry_name: str) -> PromptTarget:
         if not text.strip():
@@ -595,6 +660,18 @@ class AgentService:
         if conversation.owner_principal != owner_principal:
             raise PermissionError("Only the operator who started this agent conversation can continue or stop it.")
         return conversation
+
+    @staticmethod
+    def _last_state(*, last_message: Message | None, responding: bool) -> AgentLastState | None:
+        if responding:
+            return AgentLastState.RESPONDING
+        if last_message is None:
+            return None
+        outcome = AgentTurnEnd.get_outcome(last_message)
+        if outcome is not None:
+            return AgentLastState(outcome.value)
+        # Cut off without a turn end, as after a crash; the conversation read's rule.
+        return AgentLastState.INTERRUPTED if last_message.api_role == "user" else None
 
 
 @lru_cache(maxsize=1)

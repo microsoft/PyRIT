@@ -204,6 +204,7 @@ from pyrit.models import (
     TargetIdentifier,
     config_hash,
     group_conversation_message_pieces_by_sequence,
+    group_message_pieces_into_conversations,
     sort_message_pieces,
 )
 from pyrit.models.operation import operation_name_key
@@ -422,6 +423,35 @@ def _agent_message_entries(
             piece.sequence = sequence
             entries.append(AgentMessageEntry(piece))
     return entries
+
+
+async def _get_last_agent_messages_async(
+    *, session: AsyncSession, conversation_ids: Sequence[uuid.UUID]
+) -> dict[str, Message]:
+    """
+    Read the pieces at each agent conversation's highest sequence in one query.
+
+    Returns:
+        dict[str, Message]: Each conversation's last message, by conversation ID.
+    """
+    if not conversation_ids:
+        return {}
+    last = (
+        select(AgentMessageEntry.conversation_id, func.max(AgentMessageEntry.sequence).label("sequence"))
+        .where(AgentMessageEntry.conversation_id.in_(conversation_ids))
+        .group_by(AgentMessageEntry.conversation_id)
+        .subquery()
+    )
+    statement = select(AgentMessageEntry).join(
+        last,
+        and_(
+            AgentMessageEntry.conversation_id == last.c.conversation_id, AgentMessageEntry.sequence == last.c.sequence
+        ),
+    )
+    pieces = [entry.get_message_piece() for entry in (await session.scalars(statement)).all()]
+    # Pieces of one message follow PyRIT's conversation order: timestamp, then ID.
+    pieces.sort(key=lambda piece: (piece.timestamp, piece.id))
+    return {messages[-1].conversation_id: messages[-1] for messages in group_message_pieces_into_conversations(pieces)}
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2003,6 +2033,41 @@ class MemoryInterface(abc.ABC):
         # Pieces of one message follow PyRIT's conversation order: timestamp, then ID.
         pieces.sort(key=lambda piece: (piece.sequence, piece.timestamp, piece.id))
         return list(group_conversation_message_pieces_by_sequence(message_pieces=pieces))
+
+    async def get_agent_conversations_async(
+        self, *, operators: Sequence[str] | None = None, after: DecodedKeysetCursor | None = None, limit: int
+    ) -> list[tuple[AgentConversation, Message | None]]:
+        """
+        Read a page of agent conversation headers, most recently updated first, each with its last message.
+
+        Args:
+            operators (Sequence[str] | None): Only conversations labeled with one of these operators. None or an
+                empty sequence lists every conversation.
+            after (DecodedKeysetCursor | None): Only conversations ordered after this ``updated_at`` and ID.
+            limit (int): The most conversations to return.
+
+        Returns:
+            list[tuple[AgentConversation, Message | None]]: Each header with the pieces at its highest sequence.
+        """
+        header = AgentConversationEntry
+        statement = select(header)
+        if operators:
+            statement = statement.where(header.operator.in_(operators))
+        if after is not None:
+            anchor_id = uuid.UUID(after.identifier)
+            statement = statement.where(
+                or_(
+                    header.updated_at < after.timestamp,
+                    and_(header.updated_at == after.timestamp, header.id < anchor_id),
+                )
+            )
+        statement = statement.order_by(header.updated_at.desc(), header.id.desc()).limit(limit)
+        async with await self.get_session_async() as session:
+            conversations = [entry.get_agent_conversation() for entry in (await session.scalars(statement)).all()]
+            last_messages = await _get_last_agent_messages_async(
+                session=session, conversation_ids=[conversation.id for conversation in conversations]
+            )
+        return [(conversation, last_messages.get(str(conversation.id))) for conversation in conversations]
 
     def _uses_legacy_memory_override(self) -> bool:
         return any(

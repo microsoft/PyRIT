@@ -9,9 +9,10 @@ import asyncio
 import uuid
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from types import ModuleType
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import FastAPI, Request, status
@@ -26,6 +27,7 @@ from pyrit.backend.middleware.auth import AuthenticatedUser
 from pyrit.backend.routes import agent
 from pyrit.backend.services.agent_targets import AgentTargetService
 from pyrit.memory import MemoryInterface
+from pyrit.models import AgentConversation, MessagePiece
 from pyrit.prompt_target import (
     GitHubCopilotTarget,
     MCPStreamableHTTPServerConfig,
@@ -116,6 +118,10 @@ async def _read_when_done_async(client: AsyncClient, conversation_id: str, *, af
 
 def _roles_and_text(body: Any) -> list[tuple[str, str]]:
     return [(message["role"], message["message_pieces"][0]["original_value"]) for message in body["messages"]]
+
+
+def _titles(body: Any) -> list[str]:
+    return [item["title"] for item in body["items"]]
 
 
 async def test_a_conversation_starts_continues_and_reads_messages_after_a_sequence(
@@ -217,12 +223,89 @@ async def test_only_the_owner_can_continue_or_stop_and_anyone_can_read(agent_tar
         stop_path = f"/api/agent/conversations/{conversation_id}/turns/{turn_id}/stop"
         stopped = await other_client.post(stop_path)
         read = await other_client.get(f"/api/agent/conversations/{conversation_id}")
+        listed = await other_client.get("/api/agent/conversations")
         assert (await owner_client.post(stop_path)).status_code == 204
 
     assert continued.status_code == status.HTTP_403_FORBIDDEN
     assert stopped.status_code == status.HTTP_403_FORBIDDEN
     assert read.status_code == status.HTTP_200_OK
     assert read.json()["conversation"]["operator"] == "alice"
+    assert [(item["id"], item["last_state"]) for item in listed.json()["items"]] == [(conversation_id, "responding")]
+
+
+@pytest.mark.parametrize(
+    ("starter", "reader", "can_continue"),
+    [
+        (_ALICE, _ALICE, True),
+        (_ALICE, _ALICE_ELSEWHERE, False),
+        (None, None, True),
+        (_ALICE, None, False),
+        (None, _ALICE, False),
+    ],
+    ids=[
+        "signed-in owner",
+        "another signed-in principal",
+        "local owner",
+        "local reader of a signed-in conversation",
+        "signed-in reader of a local conversation",
+    ],
+)
+async def test_a_read_says_whether_the_caller_can_continue(
+    starter: AuthenticatedUser | None,
+    reader: AuthenticatedUser | None,
+    can_continue: bool,
+    agent_target: MockAgentTarget,
+) -> None:
+    async with _client_async(starter) as first, _client_async(reader) as second:
+        started = await _start_async(first, "Hello")
+        await _read_when_done_async(first, started["conversation_id"])
+        read = await second.get(f"/api/agent/conversations/{started['conversation_id']}")
+
+    assert read.status_code == status.HTTP_200_OK
+    assert read.json()["can_continue"] is can_continue
+
+
+async def test_conversations_list_newest_first_for_any_operator_and_page_with_their_cursor(
+    sqlite_instance: MemoryInterface, patch_central_database: MagicMock
+) -> None:
+    saved = []
+    for day, (title, operator) in enumerate([("First", "alice"), ("Second", "bob"), ("Third", "alice")], start=1):
+        conversation = AgentConversation(
+            title=title,
+            operator=operator,
+            created_at=datetime(2026, 1, day, tzinfo=UTC),
+            updated_at=datetime(2026, 1, day, 12, tzinfo=UTC),
+        )
+        question = MessagePiece(role="user", conversation_id=str(conversation.id), original_value=title).to_message()
+        await sqlite_instance.add_agent_conversation_async(conversation=conversation, message=question)
+        saved.append(conversation)
+    path = "/api/agent/conversations"
+
+    async with _client_async() as client:
+        everyone = (await client.get(path)).json()
+        either = (await client.get(path, params=[("operator", "alice"), ("operator", "bob")])).json()
+        first = (await client.get(path, params={"operator": "alice", "limit": 1})).json()
+        cursor = first["pagination"]["next_cursor"]
+        second = (await client.get(path, params={"operator": "alice", "limit": 1, "cursor": cursor})).json()
+        foreign = await client.get(path, params={"operator": "bob", "limit": 1, "cursor": cursor})
+
+    assert _titles(everyone) == _titles(either) == ["Third", "Second", "First"]
+    assert (_titles(first), first["pagination"]["has_more"]) == (["Third"], True)
+    assert (_titles(second), second["pagination"]["has_more"], second["pagination"]["next_cursor"]) == (
+        ["First"],
+        False,
+        None,
+    )
+    assert foreign.status_code == status.HTTP_400_BAD_REQUEST
+    # Each saved conversation holds only the operator's question, so it reads as cut off.
+    assert everyone["items"][0] == {
+        "id": str(saved[2].id),
+        "title": "Third",
+        "operator": "alice",
+        "created_at": "2026-01-03T00:00:00Z",
+        "updated_at": "2026-01-03T12:00:00Z",
+        "last_state": "interrupted",
+    }
 
 
 async def test_in_local_mode_any_operator_label_can_continue_a_local_conversation(
@@ -289,6 +372,8 @@ async def test_a_conversation_started_in_another_sign_in_mode_cannot_be_continue
         ),
         ("post", f"/api/agent/conversations/{uuid.uuid4()}/turns", _turn("Hi"), status.HTTP_404_NOT_FOUND),
         ("get", f"/api/agent/conversations/{uuid.uuid4()}", None, status.HTTP_404_NOT_FOUND),
+        ("get", "/api/agent/conversations?cursor=not-a-cursor", None, status.HTTP_400_BAD_REQUEST),
+        ("get", "/api/agent/conversations?limit=101", None, status.HTTP_422_UNPROCESSABLE_CONTENT),
     ],
     ids=[
         "ineligible target",
@@ -300,6 +385,8 @@ async def test_a_conversation_started_in_another_sign_in_mode_cannot_be_continue
         "page name too long",
         "unknown conversation turn",
         "unknown read",
+        "list with an invalid cursor",
+        "list page too large",
     ],
 )
 async def test_bad_requests_are_refused_with_their_status(

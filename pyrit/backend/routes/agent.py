@@ -13,16 +13,19 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
+from pydantic import Field
 
 from pyrit.backend.mcp_server import MCPEndpoint
 from pyrit.backend.middleware.auth import AuthenticatedUser, caller_principal, current_user_alias
 from pyrit.backend.models import ProblemDetail
 from pyrit.backend.models.agent import (
+    AgentConversationListResponse,
     AgentConversationResponse,
     AgentStatusResponse,
     AgentTurnRequest,
     AgentTurnStarted,
 )
+from pyrit.backend.models.common import MAX_ITEMS, CursorStr
 from pyrit.backend.services.agent_service import (
     AgentToolAccess,
     AgentTurnActiveError,
@@ -115,6 +118,31 @@ async def start_agent_conversation_async(*, body: AgentTurnRequest, request: Req
     return AgentTurnStarted(conversation_id=conversation.id, turn_id=turn_id)
 
 
+@router.get(
+    "/conversations",
+    response_model=AgentConversationListResponse,
+    responses={400: {"model": ProblemDetail, "description": "Invalid cursor, or one listed with other operators"}},
+)
+async def list_agent_conversations_async(
+    *,
+    operator: Annotated[
+        list[Annotated[str, Field(max_length=128)]] | None,
+        Query(max_length=MAX_ITEMS, description="Only conversations of these operators; repeat for any of several"),
+    ] = None,
+    limit: Annotated[int, Query(ge=1, le=100, description="Maximum conversations per page")] = 50,
+    cursor: Annotated[
+        CursorStr | None, Query(description="The previous page's next_cursor, listed with the same operators")
+    ] = None,
+) -> AgentConversationListResponse:
+    """
+    List conversations, most recently updated first, with how each one's last turn ended. Anyone can list.
+
+    Returns:
+        AgentConversationListResponse: The page and its pagination.
+    """
+    return await get_agent_service().list_conversations_async(operators=operator, limit=limit, cursor=cursor)
+
+
 @router.post(
     "/conversations/{conversation_id}/turns",
     response_model=AgentTurnStarted,
@@ -161,6 +189,7 @@ async def start_agent_turn_async(
 async def get_agent_conversation_async(
     *,
     conversation_id: uuid.UUID,
+    request: Request,
     after: Annotated[int | None, Query(ge=0, description="Return only messages after this sequence")] = None,
     wait_ms: Annotated[int, Query(ge=0, le=1000, description="How long to wait for a running turn to end")] = 0,
 ) -> AgentConversationResponse:
@@ -168,10 +197,14 @@ async def get_agent_conversation_async(
     Read a conversation's messages after a sequence number and its running turn. Anyone can read.
 
     Returns:
-        AgentConversationResponse: The messages, the running turn, and whether the last turn was cut off.
+        AgentConversationResponse: The messages, the running turn, whether the last turn was cut off, and whether
+            the caller can continue the conversation.
     """
     response = await get_agent_service().get_conversation_async(
-        conversation_id=conversation_id, after_sequence=after, wait_ms=wait_ms
+        conversation_id=conversation_id,
+        caller_principal=caller_principal(request),
+        after_sequence=after,
+        wait_ms=wait_ms,
     )
     if response is None:
         raise HTTPException(
