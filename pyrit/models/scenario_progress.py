@@ -4,7 +4,7 @@
 """Canonical models for durable scenario run plans and incremental progress."""
 
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
 from typing import Any, Literal, Self
 from uuid import UUID
 
@@ -29,7 +29,7 @@ SCENARIO_RUN_STARTED_AT_METADATA_KEY = "started_at"
 SCENARIO_RUN_PLAN_VERSION = 1
 
 
-class ScenarioRunPlanGroupKind(str, Enum):
+class ScenarioRunPlanGroupKind(StrEnum):
     """What a planned atomic group runs, recorded by the code that builds the group."""
 
     #: An ordinary technique attack.
@@ -102,6 +102,21 @@ class ScenarioRunPlanAtomicGroup(BaseModel):
     #: The selected objective scorer for pool runs; absent for single-scorer runs.
     objective_scorer_binding: ScenarioRunPlanScorerBinding | None = None
 
+    @property
+    def technique_label(self) -> str:
+        """
+        Name the technique this group's results count toward.
+
+        A baseline counts as ``baseline`` whatever its display group. Groups saved without a
+        technique name otherwise count under their display group.
+
+        Returns:
+            str: The technique label.
+        """
+        if self.kind == ScenarioRunPlanGroupKind.BASELINE:
+            return ScenarioRunPlanGroupKind.BASELINE.value
+        return self.technique_name or self.display_group
+
 
 class ScenarioRunPlan(BaseModel):
     """Versioned normalized execution plan persisted in ScenarioResult metadata."""
@@ -114,7 +129,7 @@ class ScenarioRunPlan(BaseModel):
     stores_seed_groups: Literal[True] | None = None
 
     @model_validator(mode="after")
-    def _validate_normalized_plan(self) -> "ScenarioRunPlan":
+    def _validate_normalized_plan(self) -> Self:
         """
         Reject ambiguous IDs and invalid normalized references.
 
@@ -289,7 +304,7 @@ class ScenarioExecutionUnit(BaseModel):
     seed_group_id: str
 
 
-class ScenarioObjectiveScorerAttribution(str, Enum):
+class ScenarioObjectiveScorerAttribution(StrEnum):
     """How a report knows which objective scorer judged a set of execution units."""
 
     #: The unit's effective result recorded the objective scorer it ran with.
@@ -304,7 +319,7 @@ class ScenarioObjectiveScorerAttribution(str, Enum):
     UNKNOWN = "unknown"
 
 
-class ScenarioObjectiveScorerScope(str, Enum):
+class ScenarioObjectiveScorerScope(StrEnum):
     """Whether a scenario's completed results come from one identified objective scorer."""
 
     #: One identified scorer judged every completed unit.
