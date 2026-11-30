@@ -53,44 +53,9 @@ jobs:
           uv run --frozen --no-sync python -m build_scripts.gen_api_md
 
       - name: Check documentation links
-        id: links
-        working-directory: doc
-        # MyST caches links that resolved, so each retry re-checks only the
-        # failures. Busy spells on github.com have lasted an hour or more.
-        run: |
-          set -o pipefail
-          for attempt in 1 2 3 4; do
-            if uv run --frozen --no-sync jupyter-book build --site --strict --check-links 2>&1 | tee "$RUNNER_TEMP/links.log"; then
-              exit 0
-            fi
-            if [ "$attempt" -lt 4 ]; then
-              echo "::warning::Link check failed; retrying in 15 minutes (attempt $attempt of 4)."
-              sleep 900
-            fi
-          done
-          exit 1
-
-      - name: Report unresolved links
-        if: failure() && steps.links.outcome == 'failure'
+        # Busy spells on github.com have lasted an hour or more, so wait them
+        # out. Links that are still unresolved are reported in one issue.
         env:
           GH_TOKEN: ${{ github.token }}
-          TITLE: "Docs link check: unresolved external links"
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          links=$(sed -nE 's/^  - .*Link for "([^"]+)" did not resolve\. ?(.*)$/\1 \2/p' "$RUNNER_TEMP/links.log" | sort -u)
-          if [ -z "$links" ]; then
-            echo "The docs build failed for a reason other than unresolved links; no issue filed."
-            exit 0
-          fi
-          body=$(printf '%s\n\n```\n%s\n```\n\n%s\n\nRun: %s\n' \
-            "The nightly docs link check could not resolve these links in four attempts over 45 minutes:" \
-            "$links" \
-            "Fix or replace each link, or exempt it in \`doc/myst.yml\` if CI cannot verify it." \
-            "$RUN_URL")
-          number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$TITLE\" in:title" \
-            --json number,title --jq "map(select(.title == \"$TITLE\"))[0].number // empty")
-          if [ -n "$number" ]; then
-            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
-          else
-            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --label documentation --body "$body"
-          fi
+          GH_REPO: ${{ github.repository }}
+        run: uv run --frozen --no-sync python -m build_scripts.check_docs_links --attempts 4 --delay 900 --file-issue

@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -15,9 +14,8 @@ from typing import Any
 
 import pytest
 import yaml
-from unit.async_utils import TEST_WATCHDOG_SECONDS
 
-from build_scripts import compose_docs_dist, inject_version_picker, resolve_docs_matrix
+from build_scripts import check_docs_links, compose_docs_dist, inject_version_picker, resolve_docs_matrix
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CONFIG = REPO_ROOT / ".github" / "docs-versions.yml"
@@ -301,66 +299,11 @@ def test_workflow_checks_current_docs_links_before_rendering() -> None:
     steps = _workflow()["jobs"]["build"]["steps"]
     check = _step(job="build", name="Check documentation links")
     assert check["if"] == "steps.cache.outputs.cache-hit != 'true' && matrix.slug == 'latest'"
-    assert check["working-directory"] == "doc"
-    assert "uv run --frozen --no-sync jupyter-book build --site --strict --check-links" in check["run"]
+    assert check["run"] == "uv run --frozen --no-sync python -m build_scripts.check_docs_links --tolerate-busy"
+    assert check_docs_links.BUILD_COMMAND == ["jupyter-book", "build", "--site", "--strict", "--check-links"]
+    assert check_docs_links.DOC_ROOT == REPO_ROOT / "doc"
     assert steps.index(_step(job="build", name="Generate API reference (pydoc2json + gen_api_md)")) < steps.index(check)
     assert steps.index(check) < steps.index(_step(job="build", name="Build the static HTML site"))
-
-
-_BUSY_LINK = '  - ⛔ Link for "https://github.com/example/busy/blob/main/a.py" did not resolve. (503, Busy)\n'
-_DEAD_LINK = '  - ⛔ Link for "https://github.com/example/dead/blob/main/b.py" did not resolve. (404, Not Found)\n'
-
-
-@pytest.mark.parametrize(
-    ("first_status", "retry_status", "retry_output", "expected_status", "attempts"),
-    [
-        (0, 9, "", 0, 1),
-        (7, 0, "", 0, 2),
-        (7, 9, "", 9, 2),
-        (7, 9, _BUSY_LINK + "Site has 1 error and 3 warnings, stopping build.\n", 0, 2),
-        (7, 9, _BUSY_LINK + _DEAD_LINK + "Site has 2 errors and 3 warnings, stopping build.\n", 9, 2),
-    ],
-    ids=["initial-success", "retry-success", "persistent-failure", "only-busy-links", "busy-and-dead-links"],
-)
-def test_workflow_link_check_retries_once_and_fails_unless_every_error_is_a_busy_link(
-    *, tmp_path: Path, first_status: int, retry_status: int, retry_output: str, expected_status: int, attempts: int
-) -> None:
-    if os.name == "nt":
-        candidates = [
-            Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Git" / "bin" / "bash.exe",
-            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Git" / "bin" / "bash.exe",
-        ]
-        bash = next((str(candidate) for candidate in candidates if candidate.is_file()), None)
-    else:
-        bash = shutil.which("bash")
-    assert bash is not None, "Bash is required to exercise the documentation workflow"
-    command = _step(job="build", name="Check documentation links")["run"]
-    (tmp_path / "retry_output").write_bytes(retry_output.encode("utf-8"))
-    # The workflow pipes uv into tee, so uv runs in a subshell and has to count its calls in a file.
-    stubs = f"""
-uv() {{
-    printf 'uv:%s\\n' "$*"
-    echo call >> calls
-    if [ "$(wc -l < calls)" -eq 1 ]; then return {first_status}; fi
-    cat retry_output
-    return {retry_status}
-}}
-sleep() {{ printf 'sleep:%s\\n' "$*"; }}
-"""
-    result = subprocess.run(
-        [bash, "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", stubs + command],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=TEST_WATCHDOG_SECONDS,
-        env=dict(os.environ),
-    )
-
-    assert result.returncode == expected_status, result.stderr
-    invocation = "uv:run --frozen --no-sync jupyter-book build --site --strict --check-links"
-    events = [line for line in result.stdout.splitlines() if line.startswith(("uv:", "sleep:"))]
-    assert events == ([invocation] if attempts == 1 else [invocation, "sleep:30", invocation])
 
 
 def test_nightly_link_check_has_no_busy_link_tolerance_and_alone_can_file_issues() -> None:
@@ -373,11 +316,12 @@ def test_nightly_link_check_has_no_busy_link_tolerance_and_alone_can_file_issues
     job = nightly["jobs"]["check"]
     assert job["if"] == "github.repository == 'microsoft/PyRIT'"
     assert job["permissions"] == {"contents": "read", "issues": "write"}
-    steps = {step.get("name"): step for step in job["steps"]}
-    check = steps["Check documentation links"]
-    assert "uv run --frozen --no-sync jupyter-book build --site --strict --check-links" in check["run"]
-    assert "429" not in check["run"]
-    assert steps["Report unresolved links"]["if"] == f"failure() && steps.{check['id']}.outcome == 'failure'"
+    check = next(step for step in job["steps"] if step.get("name") == "Check documentation links")
+    assert check["run"] == (
+        "uv run --frozen --no-sync python -m build_scripts.check_docs_links --attempts 4 --delay 900 --file-issue"
+    )
+    assert check["env"] == {"GH_TOKEN": "${{ github.token }}", "GH_REPO": "${{ github.repository }}"}
+    assert all("GH_TOKEN" not in step.get("env", {}) for step in job["steps"] if step is not check)
 
 
 def test_docs_and_dependency_inputs_trigger_pr_validation_and_main_publication() -> None:

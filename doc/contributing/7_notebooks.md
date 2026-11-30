@@ -118,7 +118,8 @@ replace this check with blanket build retries or classify every network error as
 transient; permanent HTTP failures, invalid URLs, and local-reference errors must
 remain visible.
 
-The docs workflow is narrower than the native build in two ways:
+The docs workflow runs the check through `build_scripts.check_docs_links` and is
+narrower than the native build in two ways:
 
 - After one retry it passes with a warning when every remaining error is an
   external link that answered 429 or 5xx. Such an answer says the server was

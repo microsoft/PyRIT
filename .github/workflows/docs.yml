@@ -216,29 +216,11 @@ jobs:
         # The latest slot contains main or the tested PR merge. Frozen release
         # docs retain their historical build tolerance.
         if: steps.cache.outputs.cache-hit != 'true' && matrix.slug == 'latest'
-        working-directory: doc
-        # External sites such as github.com intermittently answer CI link
-        # checks with 503, so retry once. MyST caches links that resolved, so
-        # the retry re-checks only the failures. If the retry fails too, pass
-        # only when every error is a link that answered 429 or 5xx: the server
-        # was busy, the link is not known to be broken. Everything else still
-        # fails, and docs_links.yml reports links that stay unresolved.
-        run: |
-          set -o pipefail
-          log=$(mktemp)
-          check() { uv run --frozen --no-sync jupyter-book build --site --strict --check-links 2>&1 | tee "$log"; }
-          check && exit 0
-          echo "::warning::Link check failed; retrying once in 30 seconds."
-          sleep 30
-          check && exit 0
-          status=$?
-          errors=$(sed -nE 's/^Site has ([0-9]+) errors? .*/\1/p' "$log")
-          busy=$(grep -cE '^  - .*Link for "[^"]+" did not resolve\. \((429|5[0-9]{2}), ' "$log" || true)
-          if [ -n "$errors" ] && [ "$errors" = "$busy" ]; then
-            echo "::warning::Link check passed although $busy link(s) answered 429 or 5xx and were not verified."
-            exit 0
-          fi
-          exit "$status"
+        # Retries once, then passes with a warning only when every remaining
+        # error is a link that answered 429 or 5xx: the server was busy, the link
+        # is not known to be broken. docs_links.yml reports links that stay
+        # unresolved.
+        run: uv run --frozen --no-sync python -m build_scripts.check_docs_links --tolerate-busy
 
       - name: Build the static HTML site
         if: steps.cache.outputs.cache-hit != 'true'
