@@ -18,3 +18,12 @@ class Base64Converter(_ByteEncodingConverter):
     relatives (``b16encode``, ``a85encode``, ``b85encode``, ...) remain reachable
     through it in addition to the dedicated named converters.
     """
+
+    def __init__(self, *, encoding_func: _ByteEncodingConverter.EncodingFunc = "b64encode") -> None:
+        """
+        Initialize the Base64Converter.
+
+        Args:
+            encoding_func: The standard-library byte encoder to use. Defaults to "b64encode".
+        """
+        super().__init__(encoding_func=encoding_func)
