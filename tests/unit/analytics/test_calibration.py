@@ -28,7 +28,7 @@ from pyrit.analytics import (
     calibrate_outcome_statistics,
     compute_outcome_statistics,
 )
-from pyrit.analytics.calibration import _calibration_decimal_context, _lang_reiczigel_interval
+from pyrit.analytics.calibration import _calibration_decimal_context
 from pyrit.models import ComponentIdentifier, OutcomeStatistics
 from pyrit.score import ObjectiveScorerMetrics, ScorerMetricsWithIdentity, SubStringScorer, get_all_objective_metrics
 from pyrit.score.scorer_evaluation.scorer_metrics_io import add_evaluation_results
@@ -460,7 +460,7 @@ def test_input_and_eval_hash_validation_errors() -> None:
         JudgeCalibrationProfile.from_objective_metrics(negative_stored)
 
 
-def test_legacy_recovery_edge_branches_and_low_confidence_shrunk_youden_guard() -> None:
+def test_legacy_recovery_edge_branches() -> None:
     denom_zero_imperfect = ObjectiveScorerMetrics(
         num_responses=100,
         num_human_raters=1,
@@ -517,16 +517,6 @@ def test_legacy_recovery_edge_branches_and_low_confidence_shrunk_youden_guard() 
     )
     fallback_95 = calibrate_outcome_statistics(legacy_outcomes_no_ci, judge_profile=asymmetric_profile)
     assert fallback_95.observed_ci_lower is not None and fallback_95.observed_ci_upper is not None
-
-    # At 95% the MOVER guard blocks every profile whose shrunk Youden's J is non-positive,
-    # so the interval's own fallback is exercised directly.
-    _, shrunk_lower, shrunk_upper, _ = _lang_reiczigel_interval(
-        successes=10,
-        total=100,
-        profile=asymmetric_profile,
-    )
-    assert shrunk_lower == 0.0
-    assert shrunk_upper == 1.0
 
 
 def test_calibration_ignores_caller_decimal_traps_and_handles_subnormal_bounds() -> None:

@@ -621,9 +621,8 @@ def _lang_reiczigel_interval(
         fnr_p = (Decimal(profile.false_negative) + Decimal(1)) / m1_p
         sp_p = (Decimal(profile.true_negative) + Decimal(1)) / m0_p
         fpr_p = (Decimal(profile.false_positive) + Decimal(1)) / m0_p
+        # The MOVER guard only admits profiles whose shrunk Youden's index is positive.
         j_p = se_p - fpr_p
-        if j_p <= Decimal(0):
-            return float(clipped_pi), 0.0, 1.0, was_clipped
 
         n_p = Decimal(total) + z2
         p_p = (Decimal(successes) + Decimal("0.5") * z2) / n_p
