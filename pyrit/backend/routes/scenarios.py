@@ -349,13 +349,7 @@ async def start_scenario_run(  # pyrit-async-suffix-exempt
             "description": "Saved configuration is no longer available or compatible",
         },
         404: {"model": ProblemDetail, "description": "Saved run not found"},
-        409: {
-            "model": _SelectionOrProblemDetail,
-            "description": (
-                "Run is ineligible or has no saved launch configuration, "
-                "or a selected example changed since it was read"
-            ),
-        },
+        409: {"model": ProblemDetail, "description": "Run is ineligible or has no saved launch configuration"},
     },
 )
 async def resume_scenario_run_async(*, scenario_result_id: IdentifierStr) -> ScenarioRunSummary:

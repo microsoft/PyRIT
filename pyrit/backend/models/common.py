@@ -14,6 +14,7 @@ from uuid import UUID
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from pydantic.main import IncEx
 
+from pyrit.models import DatasetExampleSelectionErrorCode
 from pyrit.models.request_limits import (
     MAX_IDENTIFIER_LENGTH,
     MAX_ITEMS,
@@ -21,7 +22,6 @@ from pyrit.models.request_limits import (
     MAX_LABEL_VALUE_LENGTH,
     MAX_TEXT_LENGTH,
 )
-from pyrit.models.scenario_dataset import DatasetExampleSelectionErrorCode
 
 REGISTRY_INSTANCE_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 

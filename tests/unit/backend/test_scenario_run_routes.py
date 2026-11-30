@@ -233,7 +233,6 @@ class TestResumeScenarioRunRoute:
             ("/api/scenarios/runs", "400"),
             ("/api/scenarios/runs", "409"),
             ("/api/scenarios/runs/{scenario_result_id}/resume", "400"),
-            ("/api/scenarios/runs/{scenario_result_id}/resume", "409"),
         ],
     )
     def test_selection_errors_are_declared_in_schema(self, *, path: str, status_code: str) -> None:
