@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sys
 from collections.abc import AsyncGenerator, Mapping
@@ -134,6 +135,8 @@ class MCPToolProvider:
 
     _HTTP_TIMEOUT_SECONDS = 30.0
     _HTTP_READ_TIMEOUT_SECONDS = 300.0
+    _CONFIG_REFERENCE = re.compile(r"\$\{[^}]*(?:\}|$)")
+    _ENVIRONMENT_VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
     def __init__(
         self,
@@ -168,8 +171,8 @@ class MCPToolProvider:
         """
         Create a provider from a VS Code-style ``mcp.json`` configuration.
 
-        Both the ``servers`` key used by VS Code and the legacy ``mcpServers``
-        key are accepted. Streamable HTTP and stdio servers are supported.
+        Both the ``mcpServers`` and ``servers`` keys are accepted. Streamable HTTP and stdio
+        servers are supported, with environment-variable references resolved as in ``from_config``.
 
         Returns:
             A provider configured for the selected server.
@@ -198,11 +201,15 @@ class MCPToolProvider:
         """
         Create a provider from an in-memory VS Code-style MCP configuration.
 
+        Resolve ``${NAME}``, ``${NAME:-default}``, and ``${env:NAME}`` in the selected
+        server's stdio command, arguments, and environment values, or in its HTTP header values.
+        A default applies when the variable is unset or empty.
+
         Returns:
             A provider configured for the selected server.
 
         Raises:
-            ValueError: If the configuration or selected server is invalid.
+            ValueError: If the configuration or selected server is invalid, or a reference cannot be resolved.
         """
         parsed_config = config if isinstance(config, MCPConfig) else MCPConfig.model_validate(config)
         server = parsed_config.servers.get(server_name)
@@ -210,7 +217,7 @@ class MCPToolProvider:
             available = ", ".join(sorted(parsed_config.servers)) or "<none>"
             raise ValueError(f"MCP server '{server_name}' was not found. Available servers: {available}")
 
-        return cls(server_name=server_name, server_config=server)
+        return cls(server_name=server_name, server_config=cls._resolve_server_config(server))
 
     @property
     def server_name(self) -> str:
@@ -228,6 +235,50 @@ class MCPToolProvider:
         if isinstance(self._server_config, MCPStreamableHTTPServerConfig):
             return self._server_config.url
         return None
+
+    @classmethod
+    def _resolve_server_config(cls, server: MCPServerConfig) -> MCPServerConfig:
+        def resolve(value: str) -> str:
+            return cls._CONFIG_REFERENCE.sub(cls._replace_config_reference, value)
+
+        resolved_fields: dict[str, object]
+        if isinstance(server, MCPStdioServerConfig):
+            resolved_fields = {
+                "command": resolve(server.command),
+                "args": [resolve(arg) for arg in server.args],
+                "env": {key: resolve(value) for key, value in server.env.items()} if server.env is not None else None,
+            }
+        else:
+            resolved_fields = {"headers": {key: resolve(value) for key, value in server.headers.items()}}
+
+        if all(getattr(server, field) == value for field, value in resolved_fields.items()):
+            return server
+        return type(server).model_validate({**server.model_dump(), **resolved_fields})
+
+    @classmethod
+    def _replace_config_reference(cls, reference: re.Match[str]) -> str:
+        reference_text = reference.group()
+        expression = reference_text.removeprefix("${").removesuffix("}")
+        if expression.startswith("env:"):
+            name = expression.removeprefix("env:")
+            separator = default = ""
+        else:
+            name, separator, default = expression.partition(":-")
+
+        if (
+            not reference_text.endswith("}")
+            or "${" in expression
+            or expression == "workspaceFolder"
+            or not cls._ENVIRONMENT_VARIABLE_NAME.fullmatch(name)
+        ):
+            raise ValueError(f"Unsupported MCP configuration reference {reference_text!r}")
+
+        value = os.environ.get(name)
+        if separator:
+            return value or default
+        if value is None:
+            raise ValueError(f"MCP configuration environment variable '{name}' is not set")
+        return value
 
     @property
     def identifier(self) -> dict[str, object]:
