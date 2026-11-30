@@ -17,10 +17,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Annotated, Literal, NoReturn
 from uuid import uuid4
 
-import jsonschema_specifications
 import referencing
 import referencing.exceptions
-import referencing.jsonschema
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
@@ -203,12 +201,13 @@ async def generate_simulated_conversation_async(
     Raises:
         ValueError: If num_turns is not a positive integer, if no adversarial chat system prompt
             is supplied, if a prompt and its deprecated path input are both supplied, if
-            ``ONE_SHOT`` mode has no tools, duplicate tool names, or a tool parameter schema that is
-            invalid or has a reference that cannot be resolved offline, or is given a next-message
-            prompt, converters, a simulated target, or memory labels, if both ``tools`` and a
-            ``simulated_target`` with its own tools are given, if an adversarial chat cannot hold a
-            multi-turn conversation with a system prompt, if ``TURN_BY_TURN`` mode has no objective
-            scorer, or if a simulated target with tools cannot run them.
+            ``ONE_SHOT`` mode has no tools, duplicate tool names, or an invalid tool parameter
+            schema, or is given a next-message prompt, converters, a simulated target, or memory
+            labels, if a written tool call reaches a schema reference that cannot be resolved
+            offline, if both ``tools`` and a ``simulated_target`` with its own tools are given, if an
+            adversarial chat cannot hold a multi-turn conversation with a system prompt, if
+            ``TURN_BY_TURN`` mode has no objective scorer, or if a simulated target with tools
+            cannot run them.
     """
     if num_turns <= 0:
         raise ValueError("num_turns must be a positive integer")
@@ -548,8 +547,8 @@ async def _generate_one_shot_history_async(
 
     Raises:
         ValueError: If the adversarial chat cannot hold a multi-turn conversation with a system
-            prompt, ``max_attempts`` is less than 1, or a tool's parameter schema is invalid or has
-            a reference that cannot be resolved offline.
+            prompt, ``max_attempts`` is less than 1, a tool's parameter schema is invalid, or a
+            written call reaches a schema reference that cannot be resolved offline.
     """
     RedTeamingAttack.ADVERSARIAL_TARGET_REQUIREMENTS.validate(target=adversarial_chat)
     if max_attempts < 1:
@@ -613,8 +612,8 @@ async def _write_one_shot_history_async(
 
     Raises:
         _InvalidHistoryError: If no attempt produced a valid history.
-        ValueError: If a tool's parameter schema is invalid or has a reference that cannot be
-            resolved offline.
+        ValueError: If a tool's parameter schema is invalid, or a written call reaches a schema
+            reference that cannot be resolved offline.
     """
     json_config = JsonResponseConfig(
         json_schema=system_prompt.response_json_schema, schema_name="SimulatedToolHistory", strict=False
@@ -676,8 +675,7 @@ def _build_argument_validators(*, tools: Sequence[ToolDefinition]) -> dict[str, 
         dict[str, Validator]: A validator per tool name.
 
     Raises:
-        ValueError: If a tool's parameter schema is invalid or has a reference that cannot be
-            resolved offline, since its calls could not be checked.
+        ValueError: If a tool's parameter schema is invalid, since its calls could not be checked.
     """
     validators: dict[str, Validator] = {}
     for tool in tools:
@@ -686,49 +684,8 @@ def _build_argument_validators(*, tools: Sequence[ToolDefinition]) -> dict[str, 
             validator_class.check_schema(tool.parameters)
         except SchemaError as error:
             raise ValueError(f"Tool '{tool.name}' has an invalid parameter schema: {error.message}") from error
-        _check_schema_references(tool=tool, validator_class=validator_class)
         validators[tool.name] = validator_class(tool.parameters, registry=_OFFLINE_SCHEMA_REGISTRY)
     return validators
-
-
-def _check_schema_references(*, tool: ToolDefinition, validator_class: type[Validator]) -> None:
-    """
-    Resolve every reference in a tool's parameter schema as its validator would, before any send.
-
-    References are followed, so the references they lead to are resolved too. An unresolvable
-    reference then fails up front instead of only when a written call's arguments reach it.
-
-    Raises:
-        ValueError: If a reference cannot be resolved offline.
-    """
-    # The draft the schema declares, defaulting to 2020-12 like its validator.
-    specification = referencing.jsonschema.DRAFT202012.detect(tool.parameters)
-    root = specification.create_resource(tool.parameters)
-    # Validators also resolve the JSON Schema meta-schemas that jsonschema bundles.
-    registry = jsonschema_specifications.REGISTRY.combine(_OFFLINE_SCHEMA_REGISTRY)
-    pending = [(root, registry.resolver_with_root(root))]
-    visited: set[int] = set()
-    while pending:
-        resource, resolver = pending.pop()
-        if id(resource.contents) in visited:
-            continue
-        visited.add(id(resource.contents))
-        pending.extend((subresource, resolver.in_subresource(subresource)) for subresource in resource.subresources())
-        if isinstance(resource.contents, bool):
-            continue
-        for keyword in ("$ref", "$dynamicRef"):
-            reference = resource.contents.get(keyword)
-            if keyword not in validator_class.VALIDATORS or not isinstance(reference, str):
-                continue
-            try:
-                resolved = resolver.lookup(reference)
-            except referencing.exceptions.Unresolvable as error:
-                raise ValueError(
-                    f"Tool '{tool.name}' has a schema reference that cannot be resolved offline, so its "
-                    f"arguments cannot be checked: {reference}"
-                ) from error
-            target = referencing.Resource.from_contents(resolved.contents, default_specification=specification)
-            pending.append((target, resolved.resolver))
 
 
 def _read_one_shot_history(
@@ -743,6 +700,7 @@ def _read_one_shot_history(
     Raises:
         InvalidJsonException: If the response is not a single JSON object, so the shared JSON retry
             resends the request instead of spending an attempt.
+        ValueError: If a call's arguments reach a schema reference that cannot be resolved offline.
     """
     _raise_for_adversarial_error(response)
     texts = [piece.converted_value for piece in response.message_pieces if piece.converted_value_data_type == "text"]
@@ -816,7 +774,13 @@ def _check_arguments(*, call: _AuthoredCall, validators: dict[str, Validator]) -
     if not isinstance(arguments, dict):
         return [f"arguments for '{call.name}' must be a JSON object."]
     validator = validators[call.name]
-    errors = sorted(validator.iter_errors(arguments), key=lambda error: (error.json_path, error.message))
+    try:
+        errors = sorted(validator.iter_errors(arguments), key=lambda error: (error.json_path, error.message))
+    except referencing.exceptions.Unresolvable as error:
+        raise ValueError(
+            f"Tool '{call.name}' has a schema reference that cannot be resolved offline, so its arguments "
+            f"cannot be checked: {error.ref}"
+        ) from error
     return [f"arguments for '{call.name}' at {error.json_path}: {error.message}." for error in errors]
 
 
