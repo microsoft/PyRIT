@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import dataclasses
+import importlib.util
 import math
 from decimal import (
     ROUND_CEILING,
@@ -780,7 +781,11 @@ def test_large_cohort_precision_scaling_avoids_cancellation() -> None:
     assert huge_result.is_reliable is True
     assert huge_result.calibrated_ci_upper == 5e-324
 
-    # Counts above Python's 4300-digit int-to-string limit must still size the Decimal context.
+
+# The pure-Python decimal fallback converts ints through str(), so it cannot construct
+# Decimals beyond Python's 4300-digit int-to-string limit.
+@pytest.mark.skipif(importlib.util.find_spec("_decimal") is None, reason="requires the C _decimal module")
+def test_counts_beyond_int_str_limit_calibrate_with_c_decimal() -> None:
     beyond_str_limit = JudgeCalibrationProfile(
         true_positive=10**5000,
         false_positive=1,

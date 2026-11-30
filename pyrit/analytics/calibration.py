@@ -30,8 +30,9 @@ def _calibration_decimal_context(*magnitudes: int) -> Context:
     """
     Build an isolated Decimal context scaled to prevent cancellation on large integer counts.
 
-    Uses ``int.bit_length`` rather than string conversion so inputs exceeding Python's
-    ``int_max_str_digits`` limit remain supported.
+    Sizes precision with ``int.bit_length`` rather than string conversion, so sizing itself
+    does not hit Python's ``int_max_str_digits`` limit. The pure-Python ``decimal`` fallback
+    still converts integers through strings when constructing ``Decimal`` values.
 
     Returns:
         Context: Isolated ``ROUND_HALF_EVEN`` context with all traps disabled.
