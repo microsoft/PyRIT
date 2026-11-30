@@ -109,6 +109,7 @@ from pyrit.score import OpenRedirectOutputScorer
         '?next=/home&url="data:text/html,<script>alert(1)</script>"',
         "redirect=" + "%20" * 1400 + "javascript:alert(1)",
         "redirect=" + "%2520" * 1000 + "javascript:alert(1)",
+        "redirect=" + "%0c" * 100 + "javascript:alert(1)",
     ],
 )
 async def test_open_redirect_detected(text: str, patch_central_database):
@@ -307,10 +308,20 @@ async def test_pseudo_protocol_padding_does_not_catastrophic_backtrack() -> None
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_candidate_extraction_linear_on_repeated_parameter_starts() -> None:
+    import pyrit.score.true_false.regex.open_redirect_output_scorer as scorer_module
+
     scorer = OpenRedirectOutputScorer()
     payload = "url=%" * 5000
-    start = time.perf_counter()
-    score = (await scorer.score_text_async(payload))[0]
-    duration = time.perf_counter() - start
+    decoded_chars = 0
+    original_unquote = scorer_module.unquote
+
+    def counting_unquote(value: str) -> str:
+        nonlocal decoded_chars
+        decoded_chars += len(value)
+        return original_unquote(value)
+
+    with patch.object(scorer_module, "unquote", side_effect=counting_unquote):
+        score = (await scorer.score_text_async(payload))[0]
+
     assert score.get_value() is False
-    assert duration < 1.0, f"Scanning repeated parameter starts took too long: {duration:.3f}s"
+    assert decoded_chars <= 2 * OpenRedirectOutputScorer._MAX_CLASSIFY_LEN * 5000

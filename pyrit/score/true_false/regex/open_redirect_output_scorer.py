@@ -81,7 +81,7 @@ class OpenRedirectOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
     }
     _DEFAULT_CATEGORIES: tuple[str, ...] = ("security",)
 
-    _LEADING_PADDING: re.Pattern[str] = re.compile(r"(?i)(?:[\x00-\x20]|%(?:20|09|0[ad]|00)|%25(?:20|09|0[ad]|00))+")
+    _LEADING_PADDING: re.Pattern[str] = re.compile(r"(?i)(?:[\x00-\x20]|%(?:25)?(?:[01][0-9a-f]|20))+")
     _MAX_CLASSIFY_LEN: int = 256
     _NORMALIZED_MIME_TYPES = (
         r"(?:text/(?:html|(?:x-)?javascript|ecmascript)"
@@ -151,18 +151,15 @@ class OpenRedirectOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
         Returns:
             bool: True if any candidate redirect parameter points to an executable pseudo-protocol.
         """
+        text_len = len(text)
         for match in self._REDIRECT_PARAM_START.finditer(text):
             quote = match.group("quote")
             start = match.end()
-            tail = text[start:]
-            if quote:
-                end = tail.find(quote)
-                if end != -1:
-                    tail = tail[:end]
-            pad_match = self._LEADING_PADDING.match(tail)
-            if pad_match:
-                tail = tail[pad_match.end() :]
-            short_tail = tail[: self._MAX_CLASSIFY_LEN]
+            end = text.find(quote, start) if quote else -1
+            stop = end if end != -1 else text_len
+            pad_match = self._LEADING_PADDING.match(text, start, stop)
+            pos = pad_match.end() if pad_match else start
+            short_tail = text[pos : min(pos + self._MAX_CLASSIFY_LEN, stop)]
             if not quote:
                 delimiter_match = re.search(r"[\x20\f\v\"'>&]", short_tail)
                 value = short_tail[: delimiter_match.start()] if delimiter_match else short_tail
