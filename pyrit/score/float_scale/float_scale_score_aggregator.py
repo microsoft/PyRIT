@@ -324,12 +324,7 @@ def _create_aggregator_by_category(
             float_values = _float_values(category_scores)
             if float_values is None:
                 results.append(
-                    _undetermined_result(
-                        category_scores,
-                        name=name,
-                        metadata=metadata,
-                        category=category_list,
-                    )
+                    _undetermined_result(category_scores, name=name, metadata=metadata, category=category_list)
                 )
                 continue
             raw_result = result_func(float_values)

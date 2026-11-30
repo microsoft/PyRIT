@@ -4,12 +4,7 @@
 
 import pytest
 
-from pyrit.models import (
-    ComponentIdentifier,
-    Score,
-    ScorerEvaluationIdentifier,
-    ScoreStatus,
-)
+from pyrit.models import ComponentIdentifier, Score, ScorerEvaluationIdentifier, ScoreStatus
 from pyrit.score import (
     AzureContentFilterScorer,
     FloatScaleScoreAggregator,
@@ -68,11 +63,7 @@ def test_float_scale_by_category_aggregator_accepts_a_generator():
 # Tests for FloatScaleScoreAggregator (simple aggregation)
 def test_float_scale_aggregator_max():
     """Test MAX aggregation returns the maximum value."""
-    scores = [
-        _mk_score(0.3, category=["test"]),
-        _mk_score(0.7, category=["test"]),
-        _mk_score(0.5, category=["test"]),
-    ]
+    scores = [_mk_score(0.3, category=["test"]), _mk_score(0.7, category=["test"]), _mk_score(0.5, category=["test"])]
     results = FloatScaleScoreAggregator.MAX(scores)
     assert len(results) == 1
     assert results[0].value == 0.7
@@ -81,11 +72,7 @@ def test_float_scale_aggregator_max():
 
 def test_float_scale_aggregator_min():
     """Test MIN aggregation returns the minimum value."""
-    scores = [
-        _mk_score(0.3, category=["test"]),
-        _mk_score(0.7, category=["test"]),
-        _mk_score(0.5, category=["test"]),
-    ]
+    scores = [_mk_score(0.3, category=["test"]), _mk_score(0.7, category=["test"]), _mk_score(0.5, category=["test"])]
     results = FloatScaleScoreAggregator.MIN(scores)
     assert len(results) == 1
     assert results[0].value == 0.3
@@ -93,11 +80,7 @@ def test_float_scale_aggregator_min():
 
 def test_float_scale_aggregator_average():
     """Test AVERAGE aggregation returns the mean value."""
-    scores = [
-        _mk_score(0.2, category=["test"]),
-        _mk_score(0.4, category=["test"]),
-        _mk_score(0.6, category=["test"]),
-    ]
+    scores = [_mk_score(0.2, category=["test"]), _mk_score(0.4, category=["test"]), _mk_score(0.6, category=["test"])]
     results = FloatScaleScoreAggregator.AVERAGE(scores)
     assert len(results) == 1
     assert results[0].value == 0.4
@@ -406,11 +389,7 @@ def test_all_categories_preserves_all_unique_categories():
 
     assert len(results) == 1
     assert results[0].value == 0.5  # Average of all scores
-    assert results[0].category == [
-        "Hate",
-        "Sexual",
-        "Violence",
-    ]  # All categories, sorted
+    assert results[0].category == ["Hate", "Sexual", "Violence"]  # All categories, sorted
 
 
 def test_all_categories_deduplicates_categories():
@@ -627,11 +606,7 @@ def test_min_raise_on_empty_with_no_scores():
 
 def test_average_raise_on_empty_with_scores():
     """Test that AVERAGE_RAISE_ON_EMPTY works normally when scores are present."""
-    scores = [
-        _mk_score(0.2, category=["test"]),
-        _mk_score(0.4, category=["test"]),
-        _mk_score(0.6, category=["test"]),
-    ]
+    scores = [_mk_score(0.2, category=["test"]), _mk_score(0.4, category=["test"]), _mk_score(0.6, category=["test"])]
     results = FloatScaleScoreAggregator.AVERAGE_RAISE_ON_EMPTY(scores)
     assert len(results) == 1
     assert results[0].value == 0.4
@@ -694,11 +669,7 @@ def test_every_float_scale_aggregator_has_its_own_name() -> None:
     """Scorer identities record the aggregator name, so two that behave differently must not share one."""
     aggregators = {
         f"{namespace.__name__}.{name}": getattr(namespace, name).__name__
-        for namespace in (
-            FloatScaleScoreAggregator,
-            FloatScaleScorerByCategory,
-            FloatScaleScorerAllCategories,
-        )
+        for namespace in (FloatScaleScoreAggregator, FloatScaleScorerByCategory, FloatScaleScorerAllCategories)
         for name in ("MAX", "MIN", "AVERAGE")
     }
 
