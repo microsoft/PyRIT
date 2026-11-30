@@ -727,7 +727,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
     if (view === 'datasets') {
       if (matchPath(DATASET_DETAIL_PATH, location.pathname)) {
         const chatOrigin = chatOriginFromNavigationState(location.state)
-        navigate(catalogPathFromNavigationState(location.state), {
+        void navigate(catalogPathFromNavigationState(location.state), {
           state: chatOrigin ? { chatOrigin } : null,
         })
       } else if (isChatPath(location.pathname)) {

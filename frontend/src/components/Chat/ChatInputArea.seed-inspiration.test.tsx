@@ -1,6 +1,6 @@
 import type { ComponentProps } from 'react'
 
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
@@ -77,6 +77,21 @@ describe('ChatInputArea seed inspiration', () => {
 
     expect(onBrowseSeedPrompts).toHaveBeenCalledTimes(2)
     expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it('browses seed prompts when Clippy is clicked', async () => {
+    const user = userEvent.setup()
+    const onBrowseSeedPrompts = jest.fn()
+    render(
+      <FluentProvider theme={webLightTheme}>
+        <ChatInputArea {...defaultProps} onBrowseSeedPrompts={onBrowseSeedPrompts} />
+      </FluentProvider>,
+    )
+
+    const browse = screen.getByRole('button', { name: 'Need inspiration? Browse seed prompts' })
+    await user.click(within(browse).getByTestId('seed-prompts-clippy'))
+    expect(onBrowseSeedPrompts).toHaveBeenCalledTimes(1)
+    expect(defaultProps.onSend).not.toHaveBeenCalled()
   })
 
   it('keeps the helper keyboard accessible for a nonempty draft without sending', async () => {

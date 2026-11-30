@@ -33,6 +33,7 @@ export const usePromptEditorStyles = makeStyles({
     flexShrink: 1,
     minWidth: 0,
     maxWidth: '100%',
+    columnGap: tokens.spacingHorizontalS,
     whiteSpace: 'normal',
     textAlign: 'left',
     fontWeight: tokens.fontWeightRegular,
@@ -52,11 +53,10 @@ export const usePromptEditorStyles = makeStyles({
   },
   seedPromptActions: {
     display: 'flex',
-    alignItems: 'center',
     justifyContent: 'center',
-    columnGap: tokens.spacingHorizontalS,
   },
   clippy: {
+    display: 'block',
     flexShrink: 0,
     color: tokens.colorBrandForegroundLink,
   },
