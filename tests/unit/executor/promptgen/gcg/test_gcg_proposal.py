@@ -4,6 +4,7 @@
 # ruff: noqa: E402
 
 import re
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -519,7 +520,12 @@ class _SpacePrefixTokenizer:
     """Byte-level-BPE-like tokenizer where ``" !"`` and ``"!"`` are different tokens."""
 
     vocab_size = 10
+    all_special_ids: list[int] = []
+    added_tokens_decoder: dict[int, Any] = {}
     _vocab = {"!": 1, " !": 2}
+
+    def __len__(self) -> int:
+        return self.vocab_size
 
     def __call__(self, text: str, **_kwargs):
         result = MagicMock()
