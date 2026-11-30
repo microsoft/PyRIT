@@ -132,7 +132,10 @@ def _is_feature_rejection(error: BaseException) -> bool:
     The first HTTP status found on the error or its causes decides, so PyRIT
     wrappers such as ``PyritException`` and raw SDK or ``httpx`` errors are
     classified alike. A ``ValueError`` without a status is PyRIT's own request
-    validation.
+    validation; a status on the error, even a ``ValueError``, still decides.
+    Wrappers must therefore propagate the provider's status or carry none: a
+    wrapper that sets its own default status (for example 400) would hide the
+    provider's status and could turn an operational failure into a rejection.
 
     Returns:
         bool: Whether the failure is a deterministic rejection of the request.
