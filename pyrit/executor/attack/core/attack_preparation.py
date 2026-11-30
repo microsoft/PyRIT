@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import enum
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from pyrit.exceptions import AdversarialChatRefusedException, AdversarialChatResponseBlockedException
 
@@ -15,11 +15,11 @@ if TYPE_CHECKING:
     from pyrit.models import AttackResult
 
 
-class AttackPreparationFailureKind(str, enum.Enum):
+class AttackPreparationFailureKind(enum.StrEnum):
     """
     Why an attack terminated before it could send anything to the objective target.
 
-    Inherits from ``str`` so the value round-trips through ``AttackResult.metadata``
+    A ``StrEnum``, so the value round-trips through ``AttackResult.metadata``
     persistence without a dedicated mapping function.
     """
 
@@ -111,7 +111,7 @@ class AttackPreparationFailure:
         return {self.METADATA_KEY: self.kind.value}
 
     @classmethod
-    def from_result(cls, *, result: AttackResult) -> AttackPreparationFailure | None:
+    def from_result(cls, *, result: AttackResult) -> Self | None:
         """
         Read the signal back off a result.
 
