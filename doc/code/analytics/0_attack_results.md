@@ -144,17 +144,20 @@ rates, pass `OutcomeStatistics` and an explicit `JudgeCalibrationProfile` to
 
 ```python
 from pyrit.analytics import JudgeCalibrationProfile, calibrate_outcome_statistics
+from pyrit.score import RegistryUpdateBehavior
 
-metrics = scorer.get_scorer_metrics()
+# Score each response once so the error rates match how the attack outcomes were scored.
+metrics = await scorer.evaluate_async(
+    num_scorer_trials=1,
+    update_registry_behavior=RegistryUpdateBehavior.NEVER_UPDATE,
+)
 if metrics is not None:
-    eval_hash = scorer.get_identifier().eval_hash
-    profile = JudgeCalibrationProfile.from_objective_metrics(metrics, eval_hash=eval_hash)
+    profile = JudgeCalibrationProfile.from_objective_metrics(
+        metrics,
+        eval_hash=scorer.get_identifier().eval_hash,
+    )
     if profile is not None:
-        calibrated = calibrate_outcome_statistics(
-            outcomes,
-            judge_profile=profile,
-            expected_eval_hash=eval_hash,
-        )
+        calibrated = calibrate_outcome_statistics(outcomes, judge_profile=profile)
         print(calibrated.observed_success_rate, calibrated.calibrated_success_rate, calibrated.is_reliable)
 ```
 
@@ -163,10 +166,22 @@ containing the clipped Rogan-Gladen prevalence estimate and closed-form
 Lang-Reiczigel confidence bounds alongside the unadjusted rate, Wilson bounds,
 `decided_share`, warning codes, and dataset/scorer provenance. Calibration is
 conditional on non-differential error transfer to single-response verdicts (not
-multi-turn stop-on-first-positive sessions without session-level evaluation). If
-Youden's index (`sensitivity + specificity - 1`) is at or below `min_youden_index`
-(`0.20` by default) or its lower confidence bound is at or below zero,
-`is_reliable` is `False` and the calibrated fields are `None`.
+multi-turn stop-on-first-positive sessions without session-level evaluation).
+`is_reliable` is `False` and the calibrated fields are `None` when:
+
+- Youden's index (`sensitivity + specificity - 1`) is at or below `0.20`, or its
+  lower confidence bound is at or below zero;
+- the profile comes from a majority vote across several scorer trials
+  (`MULTI_TRIAL_CALIBRATION`). The objective metrics PyRIT ships use three
+  trials, which is why the example above evaluates with one;
+- the whole confidence interval falls outside `[0, 1]`
+  (`OBSERVED_RATE_INCONSISTENT_WITH_PROFILE`): the observed rate is too far below
+  the profile's false positive rate or above its sensitivity for those error
+  rates to describe the cohort.
+
+When the profile comes from somewhere other than the live scorer, such as a
+stored registry entry, pass `expected_eval_hash=scorer.get_identifier().eval_hash`
+so a profile for a different scorer configuration is rejected.
 
 ### Compare matched baseline and attack outcomes
 

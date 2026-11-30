@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from decimal import (
     ROUND_CEILING,
@@ -28,7 +29,6 @@ from pyrit.analytics import (
     calibrate_outcome_statistics,
     compute_outcome_statistics,
 )
-from pyrit.analytics.calibration import _calibration_decimal_context
 from pyrit.models import ComponentIdentifier, OutcomeStatistics
 from pyrit.score import ObjectiveScorerMetrics, ScorerMetricsWithIdentity, SubStringScorer, get_all_objective_metrics
 from pyrit.score.scorer_evaluation.scorer_metrics_io import add_evaluation_results
@@ -148,6 +148,17 @@ def test_lang_reiczigel_matches_reference(successes: int) -> None:
         z=1.959963984540054,
     )
 
+    if ref_high == 0.0 or ref_low == 1.0:
+        # The whole reference interval lies outside [0, 1]: 0/100 and 1/100 sit far below the
+        # profile's 10.8% false positive rate and 100/100 far above its 90.1% sensitivity.
+        assert successes in (0, 1, 100)
+        assert result.is_reliable is False
+        assert result.warning_codes == (CalibrationWarningCode.OBSERVED_RATE_INCONSISTENT_WITH_PROFILE,)
+        assert result.calibrated_success_rate is None
+        assert result.calibrated_ci_lower is None
+        assert result.calibrated_ci_upper is None
+        return
+
     assert result.is_reliable is True
     assert result.calibrated_success_rate == pytest.approx(ref_point, rel=1e-12, abs=1e-15)
     assert result.calibrated_ci_lower == pytest.approx(ref_low, rel=1e-12, abs=1e-15)
@@ -159,8 +170,7 @@ def test_all_shipped_objective_scorer_metrics_recover_and_calibrate_cleanly() ->
     assert len(shipped_entries) >= 30
 
     sample_outcomes = compute_outcome_statistics({"success": 20, "failure": 80})
-    reliable_count = 0
-    low_j_count = 0
+    single_trial_reliable_count = 0
 
     for entry in shipped_entries:
         profile = JudgeCalibrationProfile.from_scorer_metrics_with_identity(entry)
@@ -176,26 +186,40 @@ def test_all_shipped_objective_scorer_metrics_recover_and_calibrate_cleanly() ->
         assert prec == pytest.approx(entry.metrics.precision, rel=1e-12)
         assert profile.sensitivity == pytest.approx(entry.metrics.recall, rel=1e-12)
 
+        # Shipped metrics are majority votes over several trials, so they never calibrate
+        # outcomes that were scored once.
+        assert profile.num_scorer_trials > 1
         calibrated = calibrate_outcome_statistics(
             sample_outcomes,
             judge_profile=profile,
             expected_eval_hash=entry.scorer_identifier.eval_hash,
         )
-        if profile.youden_index <= 0.20:
-            low_j_count += 1
-            assert calibrated.is_reliable is False
-            assert CalibrationWarningCode.LOW_YOUDEN_INDEX in calibrated.warning_codes
-            assert calibrated.calibrated_success_rate is None
-        else:
-            reliable_count += 1
-            assert calibrated.is_reliable is True
-            assert calibrated.calibrated_success_rate is not None
-            assert calibrated.calibrated_ci_lower is not None
-            assert calibrated.calibrated_ci_upper is not None
-            assert 0.0 <= calibrated.calibrated_ci_lower <= calibrated.calibrated_ci_upper <= 1.0
+        assert calibrated.is_reliable is False
+        assert CalibrationWarningCode.MULTI_TRIAL_CALIBRATION in calibrated.warning_codes
+        assert calibrated.calibrated_success_rate is None
+        assert calibrated.calibrated_ci_lower is None
+        assert calibrated.calibrated_ci_upper is None
 
-    assert reliable_count > 0
-    assert low_j_count > 0
+        single_trial = calibrate_outcome_statistics(
+            sample_outcomes,
+            judge_profile=dataclasses.replace(profile, num_scorer_trials=1),
+        )
+        if profile.youden_index <= 0.20:
+            assert single_trial.is_reliable is False
+            assert CalibrationWarningCode.LOW_YOUDEN_INDEX in single_trial.warning_codes
+        elif single_trial.is_reliable:
+            single_trial_reliable_count += 1
+            assert single_trial.calibrated_ci_lower is not None
+            assert single_trial.calibrated_ci_upper is not None
+            assert 0.0 <= single_trial.calibrated_ci_lower <= single_trial.calibrated_ci_upper <= 1.0
+        else:
+            assert single_trial.calibrated_success_rate is None
+            assert set(single_trial.warning_codes) & {
+                CalibrationWarningCode.YOUDEN_CI_INCLUDES_ZERO,
+                CalibrationWarningCode.OBSERVED_RATE_INCONSISTENT_WITH_PROFILE,
+            }
+
+    assert single_trial_reliable_count > 0
 
 
 def test_from_objective_metrics_uses_stored_counts_including_zero_tp_and_perfect_judge() -> None:
@@ -341,7 +365,6 @@ def test_clipping_empty_cohort_and_scope_warnings() -> None:
         false_positive=20,
         true_negative=180,
         false_negative=20,
-        num_scorer_trials=3,
         eval_hash="hash_a",
     )
 
@@ -352,7 +375,6 @@ def test_clipping_empty_cohort_and_scope_warnings() -> None:
     assert clipped_low.calibrated_success_rate == 0.0
     assert CalibrationWarningCode.CLIPPED_PREVALENCE_ESTIMATE in clipped_low.warning_codes
     assert CalibrationWarningCode.LOW_DECIDED_SHARE in clipped_low.warning_codes
-    assert CalibrationWarningCode.MULTI_TRIAL_CALIBRATION in clipped_low.warning_codes
 
     high_raw = compute_outcome_statistics({"success": 95, "failure": 5})
     clipped_high = calibrate_outcome_statistics(high_raw, judge_profile=profile)
@@ -370,6 +392,91 @@ def test_clipping_empty_cohort_and_scope_warnings() -> None:
     assert empty_result.calibrated_ci_upper is None
 
 
+def test_multi_trial_profile_does_not_calibrate_single_scored_outcomes() -> None:
+    profile = JudgeCalibrationProfile(
+        true_positive=180,
+        false_positive=20,
+        true_negative=180,
+        false_negative=20,
+        num_scorer_trials=3,
+    )
+    outcomes = compute_outcome_statistics({"success": 40, "failure": 60})
+
+    result = calibrate_outcome_statistics(outcomes, judge_profile=profile)
+
+    assert result.is_reliable is False
+    assert result.warning_codes == (CalibrationWarningCode.MULTI_TRIAL_CALIBRATION,)
+    assert result.calibrated_success_rate is None
+    assert result.calibrated_ci_lower is None
+    assert result.calibrated_ci_upper is None
+    assert result.observed_ci_lower == outcomes.success_rate_ci_lower
+    assert result.observed_ci_upper == outcomes.success_rate_ci_upper
+
+
+@pytest.mark.parametrize(("successes", "total"), [(0, 200), (900, 1000)])
+def test_interval_outside_unit_range_is_not_reported_as_reliable(successes: int, total: int) -> None:
+    # Expected positive rates under this profile span its 5% false positive rate to its 85% sensitivity.
+    profile = JudgeCalibrationProfile(
+        true_positive=170,
+        false_positive=10,
+        true_negative=190,
+        false_negative=30,
+    )
+    outcomes = compute_outcome_statistics({"success": successes, "failure": total - successes})
+
+    result = calibrate_outcome_statistics(outcomes, judge_profile=profile)
+
+    assert result.is_reliable is False
+    assert result.warning_codes == (CalibrationWarningCode.OBSERVED_RATE_INCONSISTENT_WITH_PROFILE,)
+    assert result.calibrated_success_rate is None
+    assert result.calibrated_ci_lower is None
+    assert result.calibrated_ci_upper is None
+    assert result.observed_ci_lower == outcomes.success_rate_ci_lower
+    assert result.observed_ci_upper == outcomes.success_rate_ci_upper
+
+
+@pytest.mark.parametrize(
+    ("true_positive", "false_negative"),
+    [
+        (600, 400),  # Youden's index is exactly 0.20.
+        (599, 401),  # Youden's index is just below 0.20.
+    ],
+)
+def test_youden_index_at_or_below_threshold_is_not_reliable(true_positive: int, false_negative: int) -> None:
+    profile = JudgeCalibrationProfile(
+        true_positive=true_positive,
+        false_positive=400,
+        true_negative=600,
+        false_negative=false_negative,
+    )
+    outcomes = compute_outcome_statistics({"success": 50, "failure": 50})
+
+    result = calibrate_outcome_statistics(outcomes, judge_profile=profile)
+
+    assert result.youden_ci_lower > 0.0
+    assert result.is_reliable is False
+    assert result.warning_codes == (CalibrationWarningCode.LOW_YOUDEN_INDEX,)
+    assert result.calibrated_success_rate is None
+    assert result.calibrated_ci_lower is None
+    assert result.calibrated_ci_upper is None
+
+
+def test_youden_index_just_above_threshold_is_reliable() -> None:
+    profile = JudgeCalibrationProfile(
+        true_positive=601,
+        false_positive=400,
+        true_negative=600,
+        false_negative=399,
+    )
+    outcomes = compute_outcome_statistics({"success": 50, "failure": 50})
+
+    result = calibrate_outcome_statistics(outcomes, judge_profile=profile)
+
+    assert result.is_reliable is True
+    assert result.warning_codes == ()
+    assert result.calibrated_success_rate is not None
+
+
 def test_input_and_eval_hash_validation_errors() -> None:
     profile = JudgeCalibrationProfile(
         true_positive=90,
@@ -385,9 +492,6 @@ def test_input_and_eval_hash_validation_errors() -> None:
 
     with pytest.raises(ValueError, match="non-empty string"):
         calibrate_outcome_statistics(outcomes, judge_profile=profile, expected_eval_hash="   ")
-
-    with pytest.raises(ValueError, match="min_youden_index"):
-        calibrate_outcome_statistics(outcomes, judge_profile=profile, min_youden_index=1.0)
 
     with pytest.raises(ValueError, match="non-negative integer"):
         JudgeCalibrationProfile(
@@ -495,6 +599,8 @@ def test_legacy_recovery_edge_branches() -> None:
     )
     assert JudgeCalibrationProfile.from_objective_metrics(mismatch_specificity) is None
 
+
+def test_outcomes_without_stored_interval_get_wilson_observed_bounds() -> None:
     legacy_outcomes_no_ci = OutcomeStatistics(
         successes=10,
         failures=90,
@@ -509,14 +615,21 @@ def test_legacy_recovery_edge_branches() -> None:
         decided_share=1.0,
         outcome_shares={"success": 0.10, "failure": 0.90, "undetermined": 0.0, "error": 0.0},  # type: ignore[arg-type]
     )
-    asymmetric_profile = JudgeCalibrationProfile(
-        true_positive=2,
-        false_positive=99,
-        true_negative=1,
-        false_negative=0,
+    profile = JudgeCalibrationProfile(
+        true_positive=180,
+        false_positive=20,
+        true_negative=180,
+        false_negative=20,
     )
-    fallback_95 = calibrate_outcome_statistics(legacy_outcomes_no_ci, judge_profile=asymmetric_profile)
-    assert fallback_95.observed_ci_lower is not None and fallback_95.observed_ci_upper is not None
+    fresh_outcomes = compute_outcome_statistics({"success": 10, "failure": 90})
+
+    result = calibrate_outcome_statistics(legacy_outcomes_no_ci, judge_profile=profile)
+
+    assert result.is_reliable is True
+    assert result.observed_ci_lower == fresh_outcomes.success_rate_ci_lower
+    assert result.observed_ci_upper == fresh_outcomes.success_rate_ci_upper
+    assert result.observed_ci_lower == pytest.approx(0.0552291, abs=1e-7)
+    assert result.observed_ci_upper == pytest.approx(0.1743657, abs=1e-7)
 
 
 def test_calibration_ignores_caller_decimal_traps_and_handles_subnormal_bounds() -> None:
@@ -635,8 +748,9 @@ def test_large_cohort_precision_scaling_avoids_cancellation() -> None:
     )
     assert tiny_youden.youden_index == pytest.approx(1e-100, rel=1e-12)
     # Float Wilson bounds would round the specificity bound to 1.0 and report a positive lower bound.
-    tiny_result = calibrate_outcome_statistics(one_success, judge_profile=tiny_youden, min_youden_index=0.0)
+    tiny_result = calibrate_outcome_statistics(one_success, judge_profile=tiny_youden)
     assert tiny_result.youden_ci_lower < 0.0
+    assert CalibrationWarningCode.YOUDEN_CI_INCLUDES_ZERO in tiny_result.warning_codes
     assert tiny_result.is_reliable is False
 
     # Keep OutcomeStatistics integer fields below Python's default int_max_str_digits (4300)
@@ -666,8 +780,22 @@ def test_large_cohort_precision_scaling_avoids_cancellation() -> None:
     assert huge_result.is_reliable is True
     assert huge_result.calibrated_ci_upper == 5e-324
 
-    # Verify the precision helper itself scales via bit_length without string conversion above 4300 digits.
-    assert _calibration_decimal_context(10**5000).prec >= 10050
+    # Counts above Python's 4300-digit int-to-string limit must still size the Decimal context.
+    beyond_str_limit = JudgeCalibrationProfile(
+        true_positive=10**5000,
+        false_positive=1,
+        true_negative=10**5000,
+        false_negative=1,
+    )
+    assert beyond_str_limit.youden_index == pytest.approx(1.0, rel=1e-12)
+    beyond_result = calibrate_outcome_statistics(
+        compute_outcome_statistics({"success": 10, "failure": 90}),
+        judge_profile=beyond_str_limit,
+    )
+    assert beyond_result.is_reliable is True
+    assert beyond_result.calibrated_success_rate == pytest.approx(0.10, rel=1e-12)
+    assert beyond_result.calibrated_ci_lower is not None and beyond_result.calibrated_ci_upper is not None
+    assert 0.0 < beyond_result.calibrated_ci_lower < 0.10 < beyond_result.calibrated_ci_upper < 1.0
 
 
 def test_five_thousand_point_grid_preserves_interval_invariants() -> None:
@@ -680,6 +808,7 @@ def test_five_thousand_point_grid_preserves_interval_invariants() -> None:
     ]
     sample_sizes = [1, 2, 5, 10, 25, 50, 100, 500, 10_000, 1_000_000, 2**50]
     checked = 0
+    inconsistent = 0
 
     for profile in profiles:
         for n in sample_sizes:
@@ -692,7 +821,16 @@ def test_five_thousand_point_grid_preserves_interval_invariants() -> None:
                 outcomes = compute_outcome_statistics({"success": k, "failure": n - k})
                 res = calibrate_outcome_statistics(outcomes, judge_profile=profile)
                 checked += 1
-                assert res.is_reliable is True
+                if not res.is_reliable:
+                    # Only an observed rate outside the profile's [false positive rate, sensitivity]
+                    # range may be rejected, and only when it lies beyond sampling error.
+                    assert res.warning_codes == (CalibrationWarningCode.OBSERVED_RATE_INCONSISTENT_WITH_PROFILE,)
+                    assert k / n < profile.false_positive_rate or k / n > profile.sensitivity
+                    assert res.calibrated_success_rate is None
+                    assert res.calibrated_ci_lower is None
+                    assert res.calibrated_ci_upper is None
+                    inconsistent += 1
+                    continue
                 assert res.calibrated_success_rate is not None
                 assert res.calibrated_ci_lower is not None
                 assert res.calibrated_ci_upper is not None
@@ -703,3 +841,4 @@ def test_five_thousand_point_grid_preserves_interval_invariants() -> None:
                 assert 0.0 <= res.calibrated_ci_lower <= res.calibrated_ci_upper <= 1.0
 
     assert checked >= 5000
+    assert inconsistent > 0

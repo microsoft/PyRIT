@@ -50,11 +50,27 @@ def compute_wilson_ci(*, successes: int, total: int) -> tuple[float | None, floa
         return None, None
     with localcontext(_WILSON_DECIMAL_CONTEXT):
         lower_decimal, upper_decimal = _wilson_bounds_decimal(successes=successes, total=total)
-        lower = float(lower_decimal)
-        upper = float(upper_decimal)
-        if upper == 0.0 and upper_decimal > 0:
-            upper = nextafter(0.0, 1.0)
-    return lower, upper
+        return _probability_bounds_to_float(lower=lower_decimal, upper=upper_decimal)
+
+
+def _probability_bounds_to_float(*, lower: Decimal, upper: Decimal) -> tuple[float, float]:
+    """
+    Convert ``Decimal`` probability bounds to ``float``, keeping a positive upper bound above zero.
+
+    A positive upper bound that underflows to ``0.0`` becomes the smallest positive ``float``
+    so the interval does not exclude the estimate it bounds.
+
+    Args:
+        lower (Decimal): Lower probability bound.
+        upper (Decimal): Upper probability bound.
+
+    Returns:
+        tuple[float, float]: The (lower, upper) bounds as ``float`` values.
+    """
+    upper_float = float(upper)
+    if upper_float == 0.0 and upper > 0:
+        upper_float = nextafter(0.0, 1.0)
+    return float(lower), upper_float
 
 
 def _wilson_bounds_decimal(*, successes: int, total: int) -> tuple[Decimal, Decimal]:
