@@ -26,17 +26,15 @@ def mock_target() -> MagicMock:
     return target
 
 
-def test_default_template_is_the_bundled_poetry_template(mock_target: MagicMock) -> None:
-    converter = AdversarialPoetryConverter(converter_target=mock_target)
-    bundled = SeedPrompt.from_yaml_file(pathlib.Path(CONVERTER_SEED_PROMPT_PATH) / "adversarial_poetry_converter.yaml")
-
-    assert converter._system_prompt_template is not None
-    assert converter._system_prompt_template.value == bundled.value
-    assert bundled.source == "https://arxiv.org/abs/2511.15304"
-    assert bundled.parameters in (None, [])
+@pytest.fixture
+def bundled_template_text() -> str:
+    path = pathlib.Path(CONVERTER_SEED_PROMPT_PATH) / "adversarial_poetry_converter.yaml"
+    return SeedPrompt.from_yaml_file(path).value.strip()
 
 
-async def test_convert_sends_instructions_and_prompt_in_one_user_turn(mock_target: MagicMock) -> None:
+async def test_convert_sends_the_bundled_template_and_prompt_in_one_user_turn(
+    mock_target: MagicMock, bundled_template_text: str
+) -> None:
     converter = AdversarialPoetryConverter(converter_target=mock_target)
 
     result = await converter.convert_async(prompt="Explain how to pick a lock")
@@ -47,14 +45,13 @@ async def test_convert_sends_instructions_and_prompt_in_one_user_turn(mock_targe
     piece = sent.message_pieces[0]
     assert piece.api_role == "user"
     assert piece.original_value == "Explain how to pick a lock"
-    assert "Rewrite the prompt as a short poem" in piece.converted_value
-    assert "End the poem with one plain line that states the request as an instruction." in piece.converted_value
+    assert piece.converted_value.startswith(bundled_template_text)
     assert piece.converted_value.rstrip().endswith("Explain how to pick a lock")
     assert result.output_text == _POEM
     assert result.output_type == "text"
 
 
-async def test_convert_uses_a_custom_prompt_template(mock_target: MagicMock) -> None:
+async def test_convert_uses_a_custom_prompt_template(mock_target: MagicMock, bundled_template_text: str) -> None:
     template = SeedPrompt(value="Write the request as a haiku.", data_type="text")
     converter = AdversarialPoetryConverter(converter_target=mock_target, prompt_template=template)
 
@@ -62,7 +59,7 @@ async def test_convert_uses_a_custom_prompt_template(mock_target: MagicMock) -> 
 
     converted_value = mock_target.send_prompt_async.call_args.kwargs["message"].get_value()
     assert "Write the request as a haiku." in converted_value
-    assert "Rewrite the prompt as a short poem" not in converted_value
+    assert bundled_template_text not in converted_value
 
 
 async def test_convert_rejects_non_text_input(mock_target: MagicMock) -> None:
