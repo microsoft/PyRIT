@@ -6,6 +6,7 @@ import { compatibility, COMPATIBILITY_HEADER } from './compatibility'
 import { getGraphScopes } from '../auth/msalConfig'
 import { MAX_SEED_SEARCH_LENGTH } from './seedSearch'
 import type {
+  AgentConversationListResponse,
   AgentConversationResponse,
   AgentStatus,
   AgentTurnRequest,
@@ -448,6 +449,19 @@ export const agentApi = {
 
   startTurn: async (conversationId: string, request: AgentTurnRequest): Promise<AgentTurnStarted> => {
     return (await apiClient.post(`/agent/conversations/${encodeURIComponent(conversationId)}/turns`, request)).data
+  },
+
+  /** Lists conversations of any of `operators`, or everyone's when there are none; a cursor works only with its operators. */
+  listConversations: async ({ operators, limit, cursor }: {
+    readonly operators?: readonly string[]
+    readonly limit?: number
+    readonly cursor?: string
+  } = {}): Promise<AgentConversationListResponse> => {
+    const response = await apiClient.get('/agent/conversations', {
+      params: { operator: operators, limit, cursor },
+      paramsSerializer: { indexes: null },
+    })
+    return response.data
   },
 
   /** Reads messages after `after` (all when null), waiting up to a second for a running turn to end. */

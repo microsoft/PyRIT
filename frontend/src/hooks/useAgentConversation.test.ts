@@ -24,10 +24,10 @@ const message = (sequence: number, role: string, text: string): BackendMessage =
 })
 
 const read = (
-  messages: BackendMessage[], activeTurn: ActiveAgentTurn | null = null, interrupted = false,
+  messages: BackendMessage[], activeTurn: ActiveAgentTurn | null = null, interrupted = false, id = 'c1',
 ): AgentConversationResponse => ({
-  conversation: { id: 'c1', title: 'Hello', operator: 'alice', created_at: TIMESTAMP, updated_at: TIMESTAMP },
-  messages, active_turn: activeTurn, interrupted,
+  conversation: { id, title: 'Hello', operator: 'alice', created_at: TIMESTAMP, updated_at: TIMESTAMP },
+  messages, active_turn: activeTurn, interrupted, can_continue: true,
 })
 
 const roleAndText = (messages: BackendMessage[]): Array<[string, string]> =>
@@ -182,5 +182,46 @@ describe('useAgentConversation', () => {
     unmount()
 
     expect(api.getConversation.mock.calls[0]?.[2]?.aborted).toBe(true)
+  })
+
+  it('should drop a read of the conversation left that finishes after another is opened', async () => {
+    const late = deferred<AgentConversationResponse>()
+    api.getConversation.mockImplementation(async (conversationId: string) => (
+      conversationId === 'c1' ? late.promise : read([message(0, 'user', 'Other question')], null, false, 'c2')
+    ))
+    const { result } = renderHook(useAgentConversation, { initialProps: 'alice' })
+
+    act(() => { result.current.open('c1') })
+    act(() => { result.current.open('c2') })
+    await waitFor(() => expect(result.current.conversation?.id).toBe('c2'))
+    await act(async () => { late.resolve(read([message(0, 'user', 'Hello')], TURN)) })
+
+    expect(api.getConversation.mock.calls[0]?.[2]?.aborted).toBe(true)
+    expect(result.current.conversationId).toBe('c2')
+    expect(roleAndText(result.current.messages)).toEqual([['user', 'Other question']])
+    expect(result.current.activeTurn).toBeNull()
+  })
+
+  it('should keep the conversation opened while a Send for the one left was being accepted', async () => {
+    const acceptance = deferred<AgentTurnStarted>()
+    api.startConversation.mockReturnValue(acceptance.promise)
+    api.getConversation.mockResolvedValue(read([message(0, 'user', 'Other question')], null, false, 'c2'))
+    const { result } = renderHook(useAgentConversation, { initialProps: 'alice' })
+
+    let accepted = false
+    await act(async () => {
+      const sending = result.current.send('Hello', 'agent')
+      result.current.open('c2')
+      acceptance.resolve({ conversation_id: 'c1', turn_id: 't1' })
+      accepted = await sending
+    })
+    await waitFor(() => expect(result.current.conversation?.id).toBe('c2'))
+
+    // The turn was accepted, so the pane clears the draft it sent.
+    expect(accepted).toBe(true)
+    expect(result.current.conversationId).toBe('c2')
+    expect(result.current.activeTurn).toBeNull()
+    expect(result.current.starting).toBe(false)
+    expect(api.getConversation.mock.calls.map((call) => call[0])).toEqual(['c2'])
   })
 })

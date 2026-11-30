@@ -491,6 +491,21 @@ export interface AgentConversationSummary {
   readonly updated_at: string
 }
 
+/** A turn that's running, or how the last turn ended without a reply. */
+export type AgentLastState = 'responding' | 'stopped' | 'failed' | 'interrupted'
+
+/** A listed agent conversation. */
+export interface AgentConversationListItem extends AgentConversationSummary {
+  /** Null after a normal reply. */
+  readonly last_state: AgentLastState | null
+}
+
+/** A page of agent conversations, most recently updated first. */
+export interface AgentConversationListResponse {
+  readonly items: AgentConversationListItem[]
+  readonly pagination: PaginationInfo
+}
+
 /** A tool the agent called, with the arguments it passed. */
 export interface AgentLookup {
   readonly name: string
@@ -514,6 +529,8 @@ export interface AgentConversationResponse {
   readonly active_turn: ActiveAgentTurn | null
   /** Whether the last turn ended without a reply or a saved turn end, as after a crash. */
   readonly interrupted: boolean
+  /** Whether the caller owns the conversation, so can send and stop. */
+  readonly can_continue: boolean
 }
 
 /** One entry the agent conversation shows, in order. */

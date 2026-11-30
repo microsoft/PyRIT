@@ -282,6 +282,17 @@ describe("api service", () => {
       await agentApi.stopTurn("c/1", "t/1");
       expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations/c%2F1/turns/t%2F1/stop");
     });
+
+    it("should list conversations with one operator parameter per operator", async () => {
+      const response = { items: [], pagination: { limit: 50, has_more: false } };
+      (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: response });
+
+      expect(await agentApi.listConversations({ operators: ["alice", "bob"], limit: 50, cursor: "next" })).toEqual(response);
+      expect(apiClient.get).toHaveBeenLastCalledWith("/agent/conversations", {
+        params: { operator: ["alice", "bob"], limit: 50, cursor: "next" },
+        paramsSerializer: { indexes: null },
+      });
+    });
   });
 
   describe("scenarioPresetsApi", () => {

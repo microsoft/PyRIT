@@ -36,11 +36,13 @@ export const useAgentPaneStyles = makeStyles({
   chip: {
     minWidth: 0,
   },
-  collapse: {
-    // The labels bar's small inputs are 24px; a small button can render a fraction shorter.
+  // The labels bar's small inputs are 24px; a small button can render a fraction shorter.
+  headerButton: {
     minHeight: '24px',
-    marginLeft: 'auto',
     ...mobileTouchTarget,
+  },
+  history: {
+    marginLeft: 'auto',
   },
   targetBlock: {
     display: 'flex',
@@ -62,5 +64,24 @@ export const useAgentPaneStyles = makeStyles({
   error: {
     flexShrink: 0,
     margin: `0 ${tokens.spacingHorizontalM} ${tokens.spacingVerticalS}`,
+  },
+  readOnly: {
+    flexShrink: 0,
+    padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalM}`,
+    borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
+  },
+  statusBanner: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalS,
+    padding: `${tokens.spacingVerticalM} ${tokens.spacingHorizontalM}`,
+    backgroundColor: tokens.colorNeutralBackground3,
+    borderRadius: tokens.borderRadiusMedium,
+    border: `1px solid ${tokens.colorNeutralStroke1}`,
+  },
+  statusBannerText: {
+    minWidth: 0,
+    color: tokens.colorNeutralForeground2,
+    overflowWrap: 'anywhere',
   },
 })

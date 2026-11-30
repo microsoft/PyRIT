@@ -1011,6 +1011,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                 agent={agentStatus}
                 conversation={agentConversation}
                 page={agentPageReference}
+                operator={globalLabels.operator ?? null}
               />
             }
             featureNavigation={(currentView === 'chat' || currentView === 'scenarios') && (
