@@ -371,8 +371,16 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
                 f"max_turns={self._max_turns}. Reduce prepended turns or increase max_turns."
             )
 
-        # Ensure the context has a session
+        # Ensure the context has a session, and drop Crescendo's refusal, backtrack and seed state from
+        # any earlier run of this context (the shared turn state is cleared in execute_with_context_async)
         context.session = ConversationSession()
+        context.refused_text = None
+        context.backtrack_count = 0
+        context.initial_seed_count = 0
+        context.seed_state_initialized = False
+        context.pending_seed_message = None
+        context.last_accepted_response = None
+        context.last_response_was_refusal = False
 
         # Track the adversarial chat conversation ID using related_conversations
         context.related_conversations.add(
@@ -412,9 +420,6 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
                 conversation_context=adversarial_chat_context
             )
         )
-
-        # Initialize backtrack count in context
-        context.backtrack_count = 0
 
     async def _perform_async(self, *, context: CrescendoAttackContext) -> CrescendoAttackResult:
         """

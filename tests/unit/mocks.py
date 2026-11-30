@@ -573,6 +573,26 @@ class MockPromptTarget(PromptTarget):
         """
 
 
+class ScriptedPromptTarget(MockPromptTarget):
+    """MockPromptTarget that answers with ``replies`` in order, repeating the last one when they run out."""
+
+    def __init__(self, *, replies: list[str]) -> None:
+        super().__init__()
+        self._replies = list(replies)
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        message = normalized_conversation[-1]
+        self.prompt_sent.append(message.get_value())
+        reply = self._replies.pop(0) if len(self._replies) > 1 else self._replies[0]
+        return [
+            MessagePiece(
+                role="assistant",
+                original_value=reply,
+                conversation_id=message.message_pieces[0].conversation_id,
+            ).to_message()
+        ]
+
+
 async def get_azure_sql_memory_async() -> AsyncGenerator[AzureSQLMemory, None]:
     # Create a test Azure SQL Server DB using in-memory SQLite
     # This allows testing actual SQL queries (including JOINs and metadata filtering)

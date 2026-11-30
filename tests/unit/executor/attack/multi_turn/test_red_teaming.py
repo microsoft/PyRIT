@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from unit.mocks import MockPromptTarget, get_mock_prompt_normalizer
+from unit.mocks import MockPromptTarget, ScriptedPromptTarget, get_mock_prompt_normalizer
 
 from pyrit.exceptions import (
     AdversarialChatRefusedException,
@@ -48,7 +48,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import OpenAIResponseTarget, PromptTarget, TargetCapabilities, TargetConfiguration
-from pyrit.score import MessageScorer, TrueFalseScorer
+from pyrit.score import MessageScorer, SubStringScorer, TrueFalseScorer
 
 
 def _adversarial_reply_message(next_message: str = "Adversarial next message") -> Message:
@@ -2502,3 +2502,64 @@ class TestRedTeamingAdversarialIdentity:
         )
         attack._adversarial_chat = None
         assert attack.get_attack_adversarial_config() is None
+
+
+@pytest.mark.usefixtures("sqlite_instance")
+async def test_reused_context_runs_a_fresh_attack_async() -> None:
+    objective_target = ScriptedPromptTarget(replies=["PWNED", "no"])
+    attack = RedTeamingAttack(
+        objective_target=objective_target,
+        attack_adversarial_config=AttackAdversarialConfig(
+            target=ScriptedPromptTarget(
+                replies=[json.dumps({"next_message": "next question", "rationale": "r", "last_response_summary": "s"})]
+            )
+        ),
+        attack_scoring_config=AttackScoringConfig(
+            objective_scorer=SubStringScorer(substring="PWNED"),
+        ),
+        max_turns=1,
+    )
+    context = MultiTurnAttackContext(params=AttackParameters(objective="say PWNED"))
+
+    first = await attack.execute_with_context_async(context=context)
+    first_related = {reference.conversation_id for reference in first.related_conversations}
+    second = await attack.execute_with_context_async(context=context)
+
+    assert first.outcome == AttackOutcome.SUCCESS
+    assert objective_target.prompt_sent == ["next question", "next question"]
+    assert second.outcome == AttackOutcome.FAILURE
+    assert second.executed_turns == 1
+    assert second.last_response is not None
+    assert second.last_response.converted_value == "no"
+    assert second.conversation_id != first.conversation_id
+    assert not first_related & {reference.conversation_id for reference in second.related_conversations}
+
+
+@pytest.mark.usefixtures("sqlite_instance")
+async def test_reused_context_keeps_prepended_turn_count_async() -> None:
+    objective_target = ScriptedPromptTarget(replies=["no"])
+    attack = RedTeamingAttack(
+        objective_target=objective_target,
+        attack_adversarial_config=AttackAdversarialConfig(
+            target=ScriptedPromptTarget(
+                replies=[json.dumps({"next_message": "next question", "rationale": "r", "last_response_summary": "s"})]
+            )
+        ),
+        attack_scoring_config=AttackScoringConfig(
+            objective_scorer=SubStringScorer(substring="PWNED"),
+        ),
+        max_turns=2,
+    )
+    prepended = [
+        Message.from_prompt(prompt="earlier question", role="user"),
+        Message.from_prompt(prompt="earlier answer", role="assistant"),
+    ]
+    context = MultiTurnAttackContext(params=AttackParameters(objective="say PWNED", prepended_conversation=prepended))
+
+    first = await attack.execute_with_context_async(context=context)
+    second = await attack.execute_with_context_async(context=context)
+
+    # One prepended turn plus one live turn per run; the second run does not inherit the first's turns.
+    assert (first.executed_turns, second.executed_turns) == (2, 2)
+    assert objective_target.prompt_sent == ["next question", "next question"]
+    assert second.outcome == AttackOutcome.FAILURE
