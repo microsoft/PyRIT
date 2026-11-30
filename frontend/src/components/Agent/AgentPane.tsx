@@ -5,7 +5,7 @@ import type { AgentConversationRead } from '@/hooks/useAgentConversation'
 import { useAgentPane } from '@/hooks/useAgentPane'
 import type { AgentStatusRead } from '@/hooks/useAgentStatus'
 import { useFollowLatest } from '@/hooks/useFollowLatest'
-import type { ExcludedAgentTarget, TargetInstance } from '@/types'
+import type { AgentLookup, ExcludedAgentTarget, TargetInstance } from '@/types'
 import { resolveTargetReference, targetReference } from '@/utils/targetIdentity'
 
 import AgentComposer from './AgentComposer'
@@ -13,6 +13,8 @@ import AgentConversation from './AgentConversation'
 import AgentTargetPicker from './AgentTargetPicker'
 import AgentUnavailable from './AgentUnavailable'
 import { useAgentPaneStyles } from './AgentPane.styles'
+
+const NO_LOOKUPS: readonly AgentLookup[] = []
 
 interface AgentPaneProps {
   /** Registered targets Co-PyRIT lists. */
@@ -35,8 +37,9 @@ export default function AgentPane({
   const { setOpen, target, setTarget, draft, setDraft } = useAgentPane()
   const { status } = agent
   const responding = conversation.starting || conversation.activeTurn !== null
+  const activeLookups = conversation.activeTurn?.lookups ?? NO_LOOKUPS
   const follow = useFollowLatest<HTMLDivElement>({
-    content: `${conversation.messages.length}:${responding}:${conversation.interrupted}`,
+    content: `${conversation.messages.length}:${activeLookups.length}:${responding}:${conversation.interrupted}`,
   })
 
   const agentTargets = status
@@ -107,8 +110,8 @@ export default function AgentPane({
           )}
         </div>
       )}
-      <AgentConversation messages={conversation.messages} responding={responding} interrupted={conversation.interrupted}
-        follow={follow} targets={targets} />
+      <AgentConversation messages={conversation.messages} activeLookups={activeLookups} responding={responding}
+        interrupted={conversation.interrupted} follow={follow} targets={targets} />
       {conversation.error && (
         <MessageBar intent="error" layout="multiline" className={styles.error}>
           <MessageBarBody>{conversation.error}</MessageBarBody>

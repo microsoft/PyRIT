@@ -5,18 +5,34 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { useFollowLatest } from '@/hooks/useFollowLatest'
-import type { AgentMessage, Message, TargetInstance } from '@/types'
+import type { AgentLookup, BackendMessage, BackendMessagePiece, TargetInstance } from '@/types'
 
 import AgentConversation from './AgentConversation'
 import { AGENT_MESSAGE_BOX_ID } from './agentPaneIds'
 
 const TIMESTAMP = '2026-11-19T00:00:00Z'
 
-const message = (sequence: number, role: Message['role'], content: string): Message => ({
-  sequence, role, content, timestamp: TIMESTAMP,
+const message = (sequence: number, role: string, content: string, dataType = 'text'): BackendMessage => ({
+  turn_number: sequence, role, created_at: TIMESTAMP, message_pieces: [{
+    id: `piece-${sequence}`, original_value_data_type: dataType, original_value: content,
+    converted_value_data_type: dataType, converted_value: content, scores: [], response_error: 'none',
+  }],
 })
 
-const sentWith = (item: Message, agentTargetName: string): AgentMessage => ({ ...item, agentTargetName })
+const sentWith = (item: BackendMessage, agentTargetName: string): BackendMessage => ({
+  ...item,
+  message_pieces: item.message_pieces.map((piece: BackendMessagePiece) => ({
+    ...piece, prompt_metadata: { agent_target_registry_name: agentTargetName },
+  })),
+})
+
+const toolCall = (sequence: number, name: string): BackendMessage => message(sequence, 'assistant', JSON.stringify({
+  type: 'function_call', call_id: `call_${sequence}`, name, arguments: '{}',
+}), 'function_call')
+
+const toolOutput = (sequence: number): BackendMessage => message(sequence, 'tool', JSON.stringify({
+  type: 'function_call_output', call_id: `call_${sequence - 1}`, output: '[]',
+}), 'function_call_output')
 
 const QUESTION = message(0, 'user', 'Hello')
 const REPLY = message(1, 'assistant', 'Hi there')
@@ -34,18 +50,21 @@ const TARGETS: TargetInstance[] = [
 ]
 
 interface ConversationProps {
-  readonly messages: AgentMessage[]
+  readonly messages: BackendMessage[]
+  readonly activeLookups?: AgentLookup[]
   readonly responding: boolean
   readonly interrupted: boolean
   readonly targets?: TargetInstance[]
 }
 
 /** The conversation with its own follow state, as the pane gives it. */
-function Conversation({ messages, responding, interrupted, targets = [] }: ConversationProps) {
-  const follow = useFollowLatest<HTMLDivElement>({ content: `${messages.length}:${responding}:${interrupted}` })
+function Conversation({ messages, activeLookups = [], responding, interrupted, targets = [] }: ConversationProps) {
+  const follow = useFollowLatest<HTMLDivElement>({
+    content: `${messages.length}:${activeLookups.length}:${responding}:${interrupted}`,
+  })
   return (
-    <AgentConversation messages={messages} responding={responding} interrupted={interrupted} follow={follow}
-      targets={targets} />
+    <AgentConversation messages={messages} activeLookups={activeLookups} responding={responding}
+      interrupted={interrupted} follow={follow} targets={targets} />
   )
 }
 
@@ -113,10 +132,28 @@ describe('AgentConversation', () => {
   it.each([
     ['stays on one target', [sentWith(QUESTION, 'grok'), sentWith(REPLY, 'grok'), sentWith(FOLLOW_UP, 'grok')]],
     ['follows messages saved without a target', [QUESTION, REPLY, sentWith(FOLLOW_UP, 'grok')]],
-  ])('should not mark a conversation that %s', (_case: string, messages: AgentMessage[]) => {
+  ])('should not mark a conversation that %s', (_case: string, messages: BackendMessage[]) => {
     render(<Conversation responding={false} interrupted={false} targets={TARGETS} messages={messages} />,
       { wrapper: TestWrapper })
 
     expect(screen.queryAllByRole('separator')).toHaveLength(0)
+  })
+
+  it("should show one lookup summary per turn and never the tool calls' saved JSON", () => {
+    render(
+      <Conversation responding={false} interrupted={false} messages={[
+        message(0, 'user', 'Which targets do I have?'), toolCall(1, 'list_targets'), toolOutput(2),
+        message(3, 'assistant', 'You have grok.'),
+        message(4, 'user', 'Any attacks?'), toolCall(5, 'list_attacks'), toolOutput(6), toolCall(7, 'get_attack'),
+        toolOutput(8), message(9, 'assistant', 'One, against grok.'),
+      ]} />,
+      { wrapper: TestWrapper },
+    )
+
+    expect(screen.getAllByRole('button', { name: /^Looked up/ }).map((item: HTMLElement) => item.textContent)).toEqual([
+      'Looked up 1 thing · nothing sent', 'Looked up 2 things · nothing sent',
+    ])
+    expect(screen.getByRole('log', { name: 'Agent conversation' })).not.toHaveTextContent(/call_id|function_call/)
+    expect(screen.getByText('One, against grok.')).toBeInTheDocument()
   })
 })

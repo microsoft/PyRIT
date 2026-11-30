@@ -3,8 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { agentApi } from '@/services/api'
 import { deferred } from '@/test-utils/deferred'
 import type {
-  ActiveAgentTurn, AgentConversationResponse, AgentMessage, AgentTurnStarted, BackendMessage, BackendMessagePiece,
-  Message,
+  ActiveAgentTurn, AgentConversationResponse, AgentTurnStarted, BackendMessage, BackendMessagePiece,
 } from '@/types'
 
 import { useAgentConversation } from './useAgentConversation'
@@ -24,13 +23,6 @@ const message = (sequence: number, role: string, text: string): BackendMessage =
   }],
 })
 
-const sentWith = (item: BackendMessage, targetName: string): BackendMessage => ({
-  ...item,
-  message_pieces: item.message_pieces.map((piece: BackendMessagePiece) => ({
-    ...piece, prompt_metadata: { agent_target_registry_name: targetName },
-  })),
-})
-
 const read = (
   messages: BackendMessage[], activeTurn: ActiveAgentTurn | null = null, interrupted = false,
 ): AgentConversationResponse => ({
@@ -38,8 +30,10 @@ const read = (
   messages, active_turn: activeTurn, interrupted,
 })
 
-const roleAndText = (messages: Message[]): Array<[string, string]> =>
-  messages.map((item: Message): [string, string] => [item.role, item.content])
+const roleAndText = (messages: BackendMessage[]): Array<[string, string]> =>
+  messages.map((item: BackendMessage): [string, string] => [
+    item.role, item.message_pieces.map((piece: BackendMessagePiece) => piece.converted_value).join('\n'),
+  ])
 
 const notFound = { isAxiosError: true, response: { status: 404, data: { detail: 'Turn t1 is not active' } } }
 
@@ -85,20 +79,6 @@ describe('useAgentConversation', () => {
     expect(api.getConversation.mock.calls[2]?.slice(0, 2)).toEqual(['c1', 1])
     expect(api.getConversation.mock.calls[2]?.[3]).toBe(0)
     expect(result.current.activeTurn).toBeNull()
-  })
-
-  it('should tag each message with the agent target it was saved with', async () => {
-    api.getConversation.mockResolvedValueOnce(read([
-      message(0, 'user', 'Saved before targets were recorded'),
-      sentWith(message(1, 'user', 'Hello'), 'grok'),
-      sentWith(message(2, 'assistant', 'Hi there'), 'grok'),
-    ]))
-    const { result } = renderHook(useAgentConversation, { initialProps: 'alice' })
-
-    await act(async () => { await result.current.send('Hello', 'grok') })
-    await waitFor(() => expect(result.current.messages).toHaveLength(3))
-
-    expect(result.current.messages.map((item: AgentMessage) => item.agentTargetName)).toEqual([undefined, 'grok', 'grok'])
   })
 
   const saveFailed = {

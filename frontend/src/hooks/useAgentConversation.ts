@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { agentApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
@@ -6,19 +6,16 @@ import type {
   ActiveAgentTurn,
   AgentConversationResponse,
   AgentConversationSummary,
-  AgentMessage,
   AgentTurnRequest,
   AgentTurnStarted,
   BackendMessage,
 } from '@/types'
-import { backendMessagesToFrontend, mergeBackendMessages } from '@/utils/messageMapper'
+import { mergeBackendMessages } from '@/utils/messageMapper'
 
 const READ_RETRY_DELAY_MS = 2_000
 // Read failures that mean the backend itself is down or restarting, as opposed to refusing the read.
 const UNREACHABLE_STATUSES: ReadonlySet<number> = new Set([502, 503, 504])
 const UNREACHABLE_TEXT = "Can't reach the backend. Retrying…"
-// Saved on each agent message by the backend.
-const AGENT_TARGET_METADATA_KEY = 'agent_target_registry_name'
 
 interface ReadFailure {
   readonly detail: string
@@ -28,7 +25,8 @@ interface ReadFailure {
 export interface AgentConversationRead {
   /** Null until the first read of a new conversation returns. */
   readonly conversation: AgentConversationSummary | null
-  readonly messages: AgentMessage[]
+  /** The saved messages, oldest first. */
+  readonly messages: BackendMessage[]
   readonly activeTurn: ActiveAgentTurn | null
   /** Whether the last turn ended without a reply or a saved turn end, as after a crash. */
   readonly interrupted: boolean
@@ -62,11 +60,6 @@ function waitAsync(milliseconds: number, signal: AbortSignal): Promise<void> {
       resolve()
     }, { once: true })
   })
-}
-
-function agentTargetNameOf(message: BackendMessage): string | undefined {
-  const name = message.message_pieces[0]?.prompt_metadata?.[AGENT_TARGET_METADATA_KEY]
-  return typeof name === 'string' ? name : undefined
 }
 
 /**
@@ -163,17 +156,9 @@ export function useAgentConversation(operator: string | null): AgentConversation
     }
   }, [view.activeTurn, view.conversationId])
 
-  // An empty partial list makes the mapper keep each message's saved sequence, a stable key.
-  const messages = useMemo(() => {
-    const targetNames = view.messages.map(agentTargetNameOf)
-    return backendMessagesToFrontend(view.messages, []).map((message, index: number): AgentMessage => ({
-      ...message, agentTargetName: targetNames[index],
-    }))
-  }, [view.messages])
-
   return {
     conversation: view.conversation,
-    messages,
+    messages: view.messages,
     activeTurn: view.activeTurn,
     interrupted: view.interrupted,
     starting,

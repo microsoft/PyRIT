@@ -1,19 +1,24 @@
-import { Fragment, type ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 
 import { Button, Divider } from '@fluentui/react-components'
 import { ArrowDownRegular } from '@fluentui/react-icons'
 
 import MarkdownContent from '@/components/Markdown/MarkdownContent'
 import type { FollowLatest } from '@/hooks/useFollowLatest'
-import type { AgentMessage, TargetInstance } from '@/types'
+import type { AgentConversationItem, AgentLookup, BackendMessage, TargetInstance } from '@/types'
+import { agentConversationItems } from '@/utils/agentConversationItems'
 
 import { useAgentConversationStyles } from './AgentConversation.styles'
 import { AGENT_MESSAGE_BOX_ID } from './agentPaneIds'
+import LookupSummary from './LookupSummary'
 
 const INTERRUPTED_TEXT = 'The backend stopped before the reply finished.'
 
 interface AgentConversationProps {
-  readonly messages: AgentMessage[]
+  /** The saved messages, oldest first. */
+  readonly messages: readonly BackendMessage[]
+  /** The running turn's finished lookups, until its saved messages arrive. */
+  readonly activeLookups: readonly AgentLookup[]
   /** From Send until the reply ends. */
   readonly responding: boolean
   /** The last reply was cut off without a saved turn end, as after a crash. */
@@ -24,57 +29,41 @@ interface AgentConversationProps {
   readonly targets: readonly TargetInstance[]
 }
 
-function describeSwitch(targetName: string, targets: readonly TargetInstance[]): string {
-  const identifier = targets.find((item: TargetInstance) => item.target_registry_name === targetName)?.identifier
-  // A deployment name can be anything, so prefer the underlying model, as the agent's system prompt does.
-  const model = identifier?.underlying_model_name || identifier?.model_name
-  return model ? `Switched to ${targetName} · ${model}` : `Switched to ${targetName}`
-}
-
-/** For each message, the switch line shown before it, if the operator sent it to a different agent target. */
-function describeSwitches(messages: readonly AgentMessage[], targets: readonly TargetInstance[]): Array<string | null> {
-  let previousTarget: string | undefined
-  return messages.map((message: AgentMessage) => {
-    if (message.role !== 'user' || message.agentTargetName === undefined) return null
-    const switched = previousTarget !== undefined && message.agentTargetName !== previousTarget
-    previousTarget = message.agentTargetName
-    return switched ? describeSwitch(message.agentTargetName, targets) : null
-  })
-}
-
 /**
- * The open agent conversation: the operator's messages, the agent's replies as Markdown, one
- * neutral line for each turn that ended without a reply, and a divider where the operator switched
- * agent targets. It follows new content until the reader scrolls up, then offers Jump to latest.
+ * The open agent conversation: the operator's messages, the agent's replies as Markdown, a summary
+ * of each turn's lookups, one neutral line for each turn that ended without a reply, and a divider
+ * where the operator switched agent targets. It follows new content until the reader scrolls up,
+ * then offers Jump to latest.
  */
-export default function AgentConversation({ messages, responding, interrupted, follow, targets }: AgentConversationProps) {
+export default function AgentConversation({
+  messages, activeLookups, responding, interrupted, follow, targets,
+}: AgentConversationProps) {
   const styles = useAgentConversationStyles()
   const { ref, onScroll, following, jumpToLatest } = follow
-  const switches = describeSwitches(messages, targets)
+  const items = useMemo(
+    () => agentConversationItems(messages, targets, activeLookups), [messages, targets, activeLookups],
+  )
 
-  const renderMessage = (message: AgentMessage): ReactNode => {
-    if (message.error) {
-      return <p className={styles.turnEnd}>{message.error.description ?? message.content}</p>
+  const renderItem = (item: AgentConversationItem): ReactNode => {
+    switch (item.kind) {
+      case 'operator':
+        return <div key={item.key} className={styles.operatorMessage}>{item.text}</div>
+      case 'reply':
+        return <MarkdownContent key={item.key} content={item.text} className={styles.reply} />
+      case 'turnEnd':
+        return <p key={item.key} className={styles.turnEnd}>{item.text}</p>
+      case 'targetSwitch':
+        return <Divider key={item.key} className={styles.targetSwitch}>{item.text}</Divider>
+      case 'lookups':
+        return <LookupSummary key={item.key} lookups={item.lookups} />
     }
-    if (message.role === 'user') {
-      return <div className={styles.operatorMessage}>{message.content}</div>
-    }
-    return message.content ? <MarkdownContent content={message.content} className={styles.reply} /> : null
   }
 
   return (
     <div className={styles.root}>
       <div ref={ref} className={styles.log} role="log" aria-label="Agent conversation" aria-live="polite"
         onScroll={onScroll}>
-        {messages.map((message: AgentMessage, index: number) => {
-          const switchText = switches[index]
-          return (
-            <Fragment key={message.sequence ?? message.timestamp}>
-              {switchText && <Divider className={styles.targetSwitch}>{switchText}</Divider>}
-              {renderMessage(message)}
-            </Fragment>
-          )
-        })}
+        {items.map(renderItem)}
         {interrupted && !responding && <p className={styles.turnEnd}>{INTERRUPTED_TEXT}</p>}
         {responding && (
           <div role="status" className={styles.responding}>

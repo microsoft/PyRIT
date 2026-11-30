@@ -481,10 +481,20 @@ export interface AgentConversationSummary {
   readonly updated_at: string
 }
 
+/** A tool the agent called, with the arguments it passed. */
+export interface AgentLookup {
+  readonly name: string
+  readonly arguments: Record<string, unknown>
+  /** Whether the call didn't run, or ran and reported an error. */
+  readonly failed: boolean
+}
+
 /** A conversation's running turn. */
 export interface ActiveAgentTurn {
   readonly id: string
   readonly target_registry_name: string
+  /** The lookups the turn has finished so far, oldest first; absent until the backend reports them. */
+  readonly lookups?: AgentLookup[]
 }
 
 /** A conversation's messages after a sequence number, and its running turn. */
@@ -496,11 +506,19 @@ export interface AgentConversationResponse {
   readonly interrupted: boolean
 }
 
-/** An agent conversation message, with the agent target it was sent to or answered by. */
-export interface AgentMessage extends Message {
-  /** Registry name of the message's agent target; absent on messages saved without one. */
-  readonly agentTargetName?: string
-}
+/** One entry the agent conversation shows, in order. */
+export type AgentConversationItem =
+  | {
+      readonly kind: 'operator' | 'reply' | 'turnEnd' | 'targetSwitch'
+      readonly key: string
+      readonly text: string
+    }
+  | {
+      /** All of one turn's tool calls, saved or still running, shown as one summary. */
+      readonly kind: 'lookups'
+      readonly key: string
+      readonly lookups: readonly AgentLookup[]
+    }
 
 export interface UserPreferences {
   readonly targets: Pick<TargetPreferences, 'adversarial'>

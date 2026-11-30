@@ -48,8 +48,11 @@ you left it open, but unsent text is cleared. The **Agent target** list shows on
 registered targets that can act as the agent, and a banner explains when this
 server can't run agent conversations. Send a message to get a reply from the agent
 target; while it replies, **Stop** ends only that reply, and the target can't be
-changed until the reply ends. Drag the pane's edge to resize it, or click
-the edge to step through three widths; the pane keeps its width after a refresh.
+changed until the reply ends. The agent looks up Co-PyRIT data as you, and starts a
+scan only after describing it and getting your confirmation; each
+reply shows what it looked up in a summary you can expand. Drag the pane's edge
+to resize it, or click the edge to step through three widths; the pane keeps its
+width after a refresh.
 
 ## Chat
 

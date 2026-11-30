@@ -324,6 +324,46 @@ describe('AgentPane', () => {
       expect(screen.getByRole('button', { name: 'Send to agent' })).toBeInTheDocument()
     })
 
+    it("should show the running reply's lookups above Responding…, then one saved summary that stays open", async () => {
+      const user = userEvent.setup()
+      const saving = deferred<AgentConversationResponse>()
+      const ended = deferred<AgentConversationResponse>()
+      const running = { ...TURN, lookups: [{ name: 'list_targets', arguments: { limit: 50 }, failed: false }] }
+      const toolPiece = (dataType: string) => ({ original_value_data_type: dataType, converted_value_data_type: dataType })
+      getConversation
+        .mockResolvedValueOnce(read([message(0, 'user', 'Hello')], running))
+        .mockReturnValueOnce(saving.promise)
+        .mockReturnValueOnce(ended.promise)
+      renderPane()
+      await sendHello(user)
+
+      const summary = await screen.findByRole('button', { name: 'Looked up 1 thing · nothing sent' })
+      expect(summary.compareDocumentPosition(screen.getByRole('status')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      await user.click(summary)
+
+      // A read can return the turn's saved messages while the turn is still being saved.
+      await act(async () => {
+        saving.resolve(read([
+          message(1, 'assistant', JSON.stringify({
+            type: 'function_call', call_id: 'call_1', name: 'list_targets', arguments: '{"limit":50}',
+          }), toolPiece('function_call')),
+          message(2, 'tool', JSON.stringify({ type: 'function_call_output', call_id: 'call_1', output: '[]' }),
+            toolPiece('function_call_output')),
+          message(3, 'assistant', 'You have no targets yet.'),
+        ], running))
+      })
+
+      expect(screen.getAllByRole('button', { name: /^Looked up/ })).toHaveLength(1)
+      expect(screen.getByRole('button', { name: 'Looked up 1 thing · nothing sent' })).toHaveAttribute('aria-expanded', 'true')
+      expect(screen.getByText('You have no targets yet.')).toBeInTheDocument()
+      expect(screen.getByRole('log', { name: 'Agent conversation' })).not.toHaveTextContent(/call_id|function_call/)
+
+      await act(async () => { ended.resolve(read([])) })
+
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+      expect(screen.getAllByRole('button', { name: /^Looked up/ })).toHaveLength(1)
+    })
+
     it('should show a reply cut off by a crash as interrupted', async () => {
       const user = userEvent.setup()
       getConversation.mockResolvedValueOnce(read([message(0, 'user', 'Hello')], null, true))
