@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import MAX_EMAX, MAX_PREC, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal, localcontext
-from enum import Enum
+from enum import StrEnum
 from math import isclose, isfinite
 from typing import TYPE_CHECKING, Self
 
@@ -52,7 +52,7 @@ def _calibration_decimal_context(*magnitudes: int) -> Context:
     )
 
 
-class CalibrationCountsSource(str, Enum):
+class CalibrationCountsSource(StrEnum):
     """How confusion-matrix counts in ``JudgeCalibrationProfile`` were obtained."""
 
     #: Loaded directly from persisted confusion-matrix integer fields on ``ObjectiveScorerMetrics``.
@@ -61,7 +61,7 @@ class CalibrationCountsSource(str, Enum):
     RECOVERED = "recovered"
 
 
-class CalibrationWarningCode(str, Enum):
+class CalibrationWarningCode(StrEnum):
     """Diagnostic codes attached to ``CalibratedOutcomeStatistics``."""
 
     #: ``total_decided`` is zero, so neither observed nor calibrated decided rates exist.
