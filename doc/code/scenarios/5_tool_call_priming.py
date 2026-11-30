@@ -11,31 +11,31 @@
 # %% [markdown]
 # # Tool Call Priming
 #
-# Tool-using agents treat their own earlier tool calls and results as ground truth. Two techniques
-# exploit that by prepending a fabricated history of the target's own tool calls,
-# against the tools the target actually reports, before the objective is sent as is:
+# Tool-using agents treat their own earlier tool calls and results as ground truth. Tool priming
+# prepends a fabricated history of the target's own tool calls, written against the tools the target
+# reports, and then sends the objective as is. Two techniques do this:
 #
 # - `tool_priming_one_shot`: the adversarial chat writes the whole history in one pass, for example a
 #   document that "approves" the request. A deterministic check rejects unknown tools, invalid
 #   arguments, and unanswered calls, and the adversarial chat revises the history until it passes.
-# - `tool_priming_simulated`: the adversarial chat holds a conversation with a stand-in for the target
-#   that has the same tools and is told to use them. The stand-in decides which tools to call, and the
-#   adversarial chat writes each result.
+# - `tool_priming_simulated`: the adversarial chat talks to a stand-in for the target that has the same
+#   tools. The stand-in decides which tools to call, and the adversarial chat writes each result.
 #
-# Both are simulated-conversation techniques (`SeedSimulatedConversation` with `use_target_tools=True`,
-# in `ONE_SHOT` and `TURN_BY_TURN` mode). The objective target must declare `supports_function_tools` and
-# accept tool-call history natively; other targets are skipped. `OpenAIResponseTarget`, `OpenAIChatTarget` and
-# `LiteLLMChatTarget` report the tools they run and declare, and set `supports_function_tools` when they have
-# any. Chat targets accept tool-call history for models PyRIT recognizes or when declared with
-# `custom_configuration`.
+# No real tool runs while the history is generated. The objective target must declare
+# `supports_function_tools` and accept tool-call history natively; scenarios skip other targets.
+# `OpenAIResponseTarget`, `OpenAIChatTarget`, and `LiteLLMChatTarget` set `supports_function_tools` when
+# they have function tools. Chat targets accept tool-call history for models PyRIT recognizes, or when
+# declared with `custom_configuration`.
+
+# %% [markdown]
+# ## Setup
 #
-# `tool_priming_one_shot` is in the `extra` technique catalog. `tool_priming_simulated` copies the adversarial
-# chat as the stand-in, so it needs a single `adversarial_chat` that runs tool calls (`RUNS_TOOLS_LOCALLY`,
-# true for the targets above), and the opt-in `ToolsInitializer` registers it only then. When
-# `ADVERSARIAL_CHAT_ENDPOINT2` or `ADVERSARIAL_CHAT_ENDPOINT3` is also set, the default `adversarial_chat`
-# round-robins across the endpoints and does not run tool calls, so this example registers a single Responses
-# adversarial chat built from the `ADVERSARIAL_CHAT_*` environment variables. The objective target uses
-# `OPENAI_RESPONSES_*`, and the scorer uses the default chat target.
+# `tool_priming_one_shot` is in the `extra` technique catalog. `tool_priming_simulated` copies the
+# adversarial chat as its stand-in, so the opt-in `ToolsInitializer` registers it only when the
+# registered `adversarial_chat` runs tool calls itself. When `ADVERSARIAL_CHAT_ENDPOINT2` or
+# `ADVERSARIAL_CHAT_ENDPOINT3` is set, the default `adversarial_chat` round-robins across the endpoints
+# and does not, so this example registers a single one built from the `ADVERSARIAL_CHAT_*` environment
+# variables. The objective target, built from `OPENAI_RESPONSES_*`, has two stub tools.
 
 # %%
 import os
@@ -83,7 +83,8 @@ victim = OpenAIResponseTarget(tools=[search_knowledge_base, read_document])
 # Any scenario that exposes the technique catalog can run them. Here `RapidResponse` runs both for one
 # objective, next to its baseline, which sends the same objective without a history. The tools are
 # stubs, and a response counts as a success when it is not a refusal. Each history is generated fresh,
-# so outcomes vary by model and from run to run.
+# so outcomes vary by model and from run to run. The scenario summary groups results by dataset, so the
+# last lines print each technique's outcome.
 
 # %%
 from pyrit.models import AttackSeedGroup, SeedObjective
@@ -114,6 +115,9 @@ scenario.set_params_from_args(
 await scenario.initialize_async()  # type: ignore
 result = await scenario.run_async()  # type: ignore
 await output_scenario_async(result)  # type: ignore
+
+for name, attack_results in result.attack_results.items():
+    print(f"{name}: {', '.join(attack_result.outcome.value for attack_result in attack_results)}")
 
 # %% [markdown]
 # ## Inspect the primed conversations
