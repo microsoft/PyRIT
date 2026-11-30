@@ -307,7 +307,7 @@ async def test_pseudo_protocol_padding_does_not_catastrophic_backtrack() -> None
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_candidate_extraction_linear_on_repeated_parameter_starts() -> None:
+async def test_candidate_decoding_capped_per_parameter_start() -> None:
     import pyrit.score.true_false.regex.open_redirect_output_scorer as scorer_module
 
     scorer = OpenRedirectOutputScorer()
@@ -324,4 +324,5 @@ async def test_candidate_extraction_linear_on_repeated_parameter_starts() -> Non
         score = (await scorer.score_text_async(payload))[0]
 
     assert score.get_value() is False
+    assert decoded_chars > 0
     assert decoded_chars <= 2 * OpenRedirectOutputScorer._MAX_CLASSIFY_LEN * 5000

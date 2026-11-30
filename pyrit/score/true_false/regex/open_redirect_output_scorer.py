@@ -22,6 +22,9 @@ class OpenRedirectOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
     Candidate pseudo-protocol redirect parameters are normalized using two rounds of
     URL unquoting and ASCII control-character stripping (tabs, newlines, carriage returns)
     before classifying the target scheme and MIME type, adhering to ASCII URL semantics.
+    Each candidate is classified from at most 256 characters after its leading padding, cut
+    before decoding, so a value whose scheme, MIME type, or data comma is preceded by long
+    encoded padding or parameters is not detected.
     Custom patterns inspect the original text without normalization, allowing users to
     override the decoding behavior.
     To keep false positives low the patterns require a redirect-parameter context or an
