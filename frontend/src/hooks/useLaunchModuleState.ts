@@ -5,7 +5,7 @@ import { useLocation, useSearchParams } from 'react-router'
 const OPEN_MODULE_PARAM = 'open'
 const SEARCH_PARAM = 'q'
 const CLOSED_MATCH_PARAM = 'closed'
-/** Marks a location whose search this hook wrote from the search box. */
+/** Marks a location whose search this hook wrote, with the key of the location that typing session started from. */
 const TYPED_SEARCH_STATE = 'launchSearchTyped'
 
 interface LaunchModuleState {
@@ -34,8 +34,8 @@ function withValues(current: URLSearchParams, param: string, values: readonly st
   return next
 }
 
-function isTypedSearchState(state: unknown): boolean {
-  return typeof state === 'object' && state !== null && (state as Record<string, unknown>)[TYPED_SEARCH_STATE] === true
+function typedSearchSession(state: unknown): unknown {
+  return typeof state === 'object' && state !== null ? (state as Record<string, unknown>)[TYPED_SEARCH_STATE] : undefined
 }
 
 /**
@@ -48,10 +48,10 @@ export function useLaunchModuleState(): LaunchModuleState {
   const openModules = useMemo(() => searchParams.getAll(OPEN_MODULE_PARAM), [searchParams])
   const closedMatches = useMemo(() => searchParams.getAll(CLOSED_MATCH_PARAM), [searchParams])
   // The app's router commits a URL change after the next keystroke can arrive, so the search box shows
-  // what was typed while the location is one this hook wrote or the one typing started from. Any other
-  // location, such as Back or a link, shows its own ?q=.
+  // what was typed while the location is one this typing session wrote or the one it started from. Any other
+  // location, such as Back, a link, or an entry an earlier session wrote, shows its own ?q=.
   const [typed, setTyped] = useState<TypedSearch | null>(null)
-  const typedLocation = isTypedSearchState(location.state)
+  const typedLocation = typed !== null && typedSearchSession(location.state) === typed.fromKey
   const query = typed && (typedLocation || location.key === typed.fromKey)
     ? typed.query
     : searchParams.get(SEARCH_PARAM) ?? ''
@@ -64,14 +64,15 @@ export function useLaunchModuleState(): LaunchModuleState {
   }, [setSearchParams, navigationState])
 
   const setQuery = useCallback((value: string) => {
-    setTyped({ query: value, fromKey: typedLocation && typed ? typed.fromKey : location.key })
+    const fromKey = typedLocation && typed ? typed.fromKey : location.key
+    setTyped({ query: value, fromKey })
     const state = typeof navigationState === 'object' && navigationState !== null ? navigationState : {}
     setSearchParams((current) => {
       const next = withValues(current, CLOSED_MATCH_PARAM, [])
       if (value) next.set(SEARCH_PARAM, value)
       else next.delete(SEARCH_PARAM)
       return next
-    }, { replace: true, state: { ...state, [TYPED_SEARCH_STATE]: true } })
+    }, { replace: true, state: { ...state, [TYPED_SEARCH_STATE]: fromKey } })
   }, [setSearchParams, navigationState, typedLocation, typed, location.key])
 
   const setClosedMatches = useCallback((modules: readonly string[]) => {

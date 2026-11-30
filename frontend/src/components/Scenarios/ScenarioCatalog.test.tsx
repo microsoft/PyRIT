@@ -287,6 +287,24 @@ describe('ScenarioCatalog', () => {
       expect(search).toHaveValue('doctor')
       expect(screen.getByRole('heading', { level: 3, name: 'Garak 1 of 2 scenarios' })).toBeInTheDocument()
     })
+
+    it('shows the earlier search after typing on a newly opened Launch tab and going Back', async () => {
+      const router = await renderInDataRouter()
+      const search = screen.getByRole<HTMLInputElement>('textbox', { name: 'Search modules and scenarios' })
+      act(() => typeFaster(search, 'encod'))
+      await waitFor(() => expect(router.state.location.search).toBe('?q=encod'))
+      // The Launch tab and the sidebar open a new /scanner/launch entry while the catalog stays mounted.
+      await act(() => router.navigate('/scanner/launch'))
+      expect(search).toHaveValue('')
+      act(() => typeFaster(search, 'doctor'))
+      await waitFor(() => expect(router.state.location.search).toBe('?q=doctor'))
+
+      await act(() => router.navigate(-1))
+
+      expect(router.state.location.search).toBe('?q=encod')
+      expect(search).toHaveValue('encod')
+      expect(screen.getByRole('heading', { level: 3, name: 'Garak 1 of 2 scenarios' })).toBeInTheDocument()
+    })
   })
 
   it.each(['Back to Launch', 'Browser back'])(
