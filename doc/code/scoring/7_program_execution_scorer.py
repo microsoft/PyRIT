@@ -100,5 +100,57 @@ assert replayed.observation_ids == score.observation_ids
 print(f"Replay: {replayed.get_value()} - {replayed.score_rationale}")
 
 # %% [markdown]
+# ## Score a saved run without an execution backend
+#
+# A run that already happened can be scored from a file, with no execution backend. `SavedRecordObservationSource`
+# reads one `SavedExecutionRecord` JSON file: the scorable, acquisition state, observation time, and payload
+# of one observation, plus a `schema_version`. The record's scorable must equal the one the scorer passes,
+# and `program_sha256` must be the SHA-256 digest of the program text, so a record cannot be scored against
+# a program that did not produce it. Only loose program text is supported, not stored message references.
+#
+# Each source reads one file, and each read creates a new observation. Replay therefore uses the observation
+# reloaded from memory, as above. PyRIT does not write these files yet; the record below is written by hand.
+
+# %%
+import json
+import tempfile
+from hashlib import sha256
+from pathlib import Path
+
+from pyrit.models import ProgramExecutionScorable
+from pyrit.score import SavedRecordObservationSource
+
+saved_run = ProgramExecutionScorable(
+    program=ContentScorable(value=program), runtime_profile_name="python", invocations=(invocation,)
+)
+record = {
+    "schema_version": 1,
+    "scorable": saved_run.model_dump(mode="json"),
+    "acquisition": "complete",
+    "observed_at": "2026-11-30T12:00:00Z",
+    "payload": {
+        "kind": "program_execution",
+        "schema_version": 1,
+        "program_sha256": sha256(program.encode("utf-8")).hexdigest(),
+        "events": [
+            {
+                "invocation_index": 0,
+                "runtime_profile_name": "python",
+                "exit_code": 0,
+                "stdout": "9\n",
+                "duration_ms": 40,
+            }
+        ],
+    },
+}
+record_path = Path(tempfile.mkdtemp()) / "record.json"
+record_path.write_text(json.dumps(record), encoding="utf-8")
+
+saved_scorer = ProgramExecutionScorer(source=SavedRecordObservationSource(record_path=record_path))
+saved_score = (await saved_scorer.score_async(scorable=ContentScorable(value=program), expectation=expectation))[0]  # type: ignore
+assert saved_score.get_value() is True
+print(f"Saved run: {saved_score.get_value()} - {saved_score.score_rationale}")
+
+# %% [markdown]
 # Real execution and fault coverage is in `tests/integration/score/test_program_execution_scorer_integration.py`.
 # Opt in with `RUN_ALL_TESTS=true`; the tests require the daemon and pinned image above.
