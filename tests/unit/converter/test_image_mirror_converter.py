@@ -115,14 +115,14 @@ async def test_image_mirror_converter_format_preservation_and_conversion_async(
     with patch("pyrit.converter.base_image_to_image_converter.data_serializer_factory") as mock_factory:
         mock_serializer = AsyncMock()
         mock_serializer.read_data_async.return_value = image_bytes
-        mock_serializer.save_b64_image_async = AsyncMock()
+        mock_serializer.save_data_async = AsyncMock()
         mock_serializer.value = f"test_image.{input_format.lower()}"
         mock_serializer.file_extension = input_format.lower()
         mock_factory.return_value = mock_serializer
 
         await converter.convert_async(prompt=f"test_image.{input_format.lower()}", input_type="image_path")
 
-        mock_serializer.save_b64_image_async.assert_called_once()
+        mock_serializer.save_data_async.assert_called_once()
         mock_serializer.read_data_async.assert_called_once()
         assert mock_serializer.file_extension == expected_output_format.lower()
 
