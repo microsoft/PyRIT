@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pyrit._code_execution import DockerRuntimeProfile, DockerSandboxClient, SandboxExecutionError
+from pyrit._code_execution import DockerExecutionClient, DockerRuntimeProfile, ExecutionInfrastructureError
 from pyrit.models import (
     Acquisition,
     ComponentIdentifier,
@@ -32,7 +32,7 @@ from pyrit.models import (
     ScoringExpectation,
     SurfaceScorable,
 )
-from pyrit.models.code_execution import _ProgramExecutionEvent, _ProgramInvocation, _SandboxRun
+from pyrit.models.code_execution import _ExecutionRun, _ProgramExecutionEvent, _ProgramInvocation
 from pyrit.score import (
     NonReplayableObservationError,
     ProgramExecutionScorer,
@@ -73,7 +73,7 @@ class _FakeSandbox:
         self.outputs = outputs or {}
         self.profiles = profiles or frozenset({_PROFILE})
         self.calls: list[tuple[str, str, tuple[_ProgramInvocation, ...]]] = []
-        self.error: SandboxExecutionError | None = None
+        self.error: ExecutionInfrastructureError | None = None
         self.stop_after: int | None = None
 
     def get_identifier(self) -> ComponentIdentifier:
@@ -84,7 +84,7 @@ class _FakeSandbox:
 
     async def execute_async(
         self, *, program: str, runtime_profile_name: str, invocations: tuple[_ProgramInvocation, ...]
-    ) -> _SandboxRun:
+    ) -> _ExecutionRun:
         self.calls.append((program, runtime_profile_name, invocations))
         if self.error is not None:
             raise self.error
@@ -96,7 +96,7 @@ class _FakeSandbox:
             for index, invocation in enumerate(ran)
         )
         reasons = ("the sandbox lost its worker",) if len(ran) < len(invocations) else ()
-        return _SandboxRun(events=events, reasons=reasons)
+        return _ExecutionRun(events=events, reasons=reasons)
 
 
 def _case(argument: str, *, exit_code: int | None = 0, stdout: TextMatcher | None = None) -> ProgramCase:
@@ -114,7 +114,7 @@ _SQUARES = (_case("3", stdout=Equals(value="9")), _case("4", stdout=Equals(value
 
 
 def _scorer(sandbox: _FakeSandbox, *, max_output_chars: int = 64_000) -> ProgramExecutionScorer:
-    return ProgramExecutionScorer(source=ProgramExecutionSource(sandbox=sandbox, max_output_chars=max_output_chars))
+    return ProgramExecutionScorer(source=ProgramExecutionSource(client=sandbox, max_output_chars=max_output_chars))
 
 
 @pytest.mark.parametrize(
@@ -245,7 +245,7 @@ async def test_cases_are_matched_once_for_verdict_and_rationale_async() -> None:
 async def test_unsafe_docker_execution_cannot_produce_a_passing_score_async(
     sqlite_instance: SQLiteMemory, failure: str, rationale: str
 ) -> None:
-    client = DockerSandboxClient(
+    client = DockerExecutionClient(
         profiles={_PROFILE: DockerRuntimeProfile(image="python@" + _IMAGE_DIGEST, command=("python3", "-I"))}
     )
     process = MagicMock(spec=asyncio.subprocess.Process)
@@ -269,7 +269,7 @@ async def test_unsafe_docker_execution_cannot_produce_a_passing_score_async(
         assert arguments[:3] == ("rm", "--force", "--volumes")
         return 0, ""
 
-    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(sandbox=client))
+    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(client=client))
     expectation = _expectation(_case("3", stdout=Equals(value="ok")))
     with (
         patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=process) as launch,
@@ -324,7 +324,7 @@ async def test_program_failure_is_a_false_verdict_not_undetermined_async(
 
 async def test_sandbox_failure_is_undetermined_not_false_async(sqlite_instance: SQLiteMemory) -> None:
     sandbox = _FakeSandbox()
-    sandbox.error = SandboxExecutionError("service unavailable")
+    sandbox.error = ExecutionInfrastructureError("service unavailable")
 
     score = (
         await _scorer(sandbox).score_async(scorable=ContentScorable(value="x"), expectation=_expectation(_case("1")))
@@ -463,7 +463,7 @@ async def test_scoring_calls_store_independent_executions_async(
 async def test_a_run_with_no_events_is_an_acquisition_error_async() -> None:
     sandbox = _FakeSandbox()
     sandbox.stop_after = 0
-    source = ProgramExecutionSource(sandbox=sandbox)
+    source = ProgramExecutionSource(client=sandbox)
     execution = ProgramExecutionScorable(
         program=ContentScorable(value="x"),
         runtime_profile_name=_PROFILE,
@@ -487,10 +487,10 @@ async def test_explicit_execution_must_match_the_condition_async() -> None:
         await _scorer(_FakeSandbox()).score_async(scorable=execution, expectation=_expectation(_case("1")))
 
 
-async def test_runtime_profile_must_be_offered_by_the_sandbox_async() -> None:
+async def test_runtime_profile_must_be_offered_by_the_client_async() -> None:
     sandbox = _FakeSandbox()
 
-    with pytest.raises(RuntimeError, match="not offered by the sandbox"):
+    with pytest.raises(RuntimeError, match="not offered by the client"):
         await _scorer(sandbox).score_async(
             scorable=ContentScorable(value="x"), expectation=_expectation(_case("1"), profile="node-20")
         )
@@ -564,7 +564,7 @@ async def test_requires_the_program_behaves_condition_async() -> None:
 
 async def test_inverter_keeps_undetermined_async() -> None:
     sandbox = _FakeSandbox()
-    sandbox.error = SandboxExecutionError("down")
+    sandbox.error = ExecutionInfrastructureError("down")
     passing = _FakeSandbox()
 
     undetermined = (
@@ -584,21 +584,21 @@ async def test_inverter_keeps_undetermined_async() -> None:
 
 def test_source_rejects_a_nonpositive_output_limit() -> None:
     with pytest.raises(ValueError, match="positive"):
-        ProgramExecutionSource(sandbox=_FakeSandbox(), max_output_chars=0)
+        ProgramExecutionSource(client=_FakeSandbox(), max_output_chars=0)
 
 
-def test_identifier_names_the_source_and_sandbox() -> None:
+def test_identifier_names_the_source_and_client() -> None:
     identifier = _scorer(_FakeSandbox()).get_identifier()
     source = identifier.children["source"]
     assert isinstance(source, ComponentIdentifier)
     assert source.class_name == "ProgramExecutionSource"
-    assert isinstance(source.children["sandbox"], ComponentIdentifier)
+    assert isinstance(source.children["client"], ComponentIdentifier)
 
 
 async def test_source_rejects_events_for_unknown_invocations_async() -> None:
     class _Rogue(_FakeSandbox):
         async def execute_async(self, *, program, runtime_profile_name, invocations):  # type: ignore[no-untyped-def]
-            return _SandboxRun(events=(_event(invocation_index=5),))
+            return _ExecutionRun(events=(_event(invocation_index=5),))
 
     execution = ProgramExecutionScorable(
         program=ContentScorable(value="x"),
@@ -606,13 +606,13 @@ async def test_source_rejects_events_for_unknown_invocations_async() -> None:
         invocations=(_ProgramInvocation(),),
     )
     with pytest.raises(ValueError, match="not given"):
-        await ProgramExecutionSource(sandbox=_Rogue()).acquire_async(scorable=execution)
+        await ProgramExecutionSource(client=_Rogue()).acquire_async(scorable=execution)
 
 
 async def test_sandbox_warnings_are_kept_on_the_observation_async(sqlite_instance: SQLiteMemory) -> None:
     class _LeakySandbox(_FakeSandbox):
         async def execute_async(self, *, program, runtime_profile_name, invocations):  # type: ignore[no-untyped-def]
-            return _SandboxRun(
+            return _ExecutionRun(
                 events=(_event(),), warnings=("could not remove container pyrit-sandbox-1: daemon unavailable",)
             )
 
@@ -647,7 +647,7 @@ async def test_scoring_a_saved_score_anchor_runs_the_stored_program_async(sqlite
 
 async def test_each_acquisition_returns_new_evidence_without_memory_async() -> None:
     sandbox = _FakeSandbox()
-    source = ProgramExecutionSource(sandbox=sandbox)
+    source = ProgramExecutionSource(client=sandbox)
     execution = ProgramExecutionScorable(
         program=ContentScorable(value="x"), runtime_profile_name=_PROFILE, invocations=(_ProgramInvocation(),)
     )
