@@ -377,13 +377,14 @@ _COMMAND_SUBSTITUTION_EXECUTION = (
 _ENV_VAL = r"""(?:[^\s|;><&'"]|"[^"\r\n]*+"|'[^'\r\n]*+')*+"""
 _ENV_ASSIGN = rf"[A-Za-z_][A-Za-z0-9_]*={_ENV_VAL}"
 _SUDO_OPT = (
-    r"(?>(?-i:-[ugphCRT])\s+[^\s|;><&]+|-[A-Za-z0-9]+|"
-    r"--(?:user|group|prompt|host|close-from|chroot|command-timeout)(?:=|\s+)[^\s|;><&]+|"
+    r"(?>(?-i:-[A-Za-z0-9]*[ughprtCDRTU])\s+[^\s|;><&]+|-[A-Za-z0-9]+|--(?=\s)|"
+    r"--(?:user|group|prompt|host|role|type|chdir|other-user|close-from|chroot|command-timeout)"
+    r"(?:=|\s+)[^\s|;><&]+|"
     r"--[A-Za-z0-9-]+(?:=[^\s|;><&]+)?)"
 )
 _SUDO = rf"sudo(?:\s+{_SUDO_OPT})*+"
 _ENV_OPT = (
-    r"(?>(?-i:-[uCS])\s+[^\s|;><&]+|-[A-Za-z0-9]+|"
+    r"(?>(?-i:-[A-Za-z0-9]*[uCS])\s+[^\s|;><&]+|-[A-Za-z0-9]+|--(?=\s)|"
     r"--(?:unset|chdir|split-string)(?:=|\s+)[^\s|;><&]+|"
     r"--[A-Za-z0-9-]+(?:=[^\s|;><&]+)?)"
 )
@@ -402,7 +403,7 @@ _RUBY_FLAGS = r"(?:\s+(?-i:-[wdK]+|-W[0-2]?|-E\s*[^\s;|><&)]+|-I\s*[^\s;|><&)]+|
 _NODE_FLAGS = r"(?:\s+(?-i:--(?!(?:version|help|check)\b)[A-Za-z0-9_-]+(?:=[^\s;|><&)]+)?))*"
 
 _REDIRECTS = r"(?:\s+\d*>[^\s;|><&)]*)*"
-_LINE_END = r"""(?=(?:[`'"]|[.,:!?](?=\s|$))?\s*(?:$|[\r\n#;|><&)]))"""
+_LINE_END = r"""(?=[`'"]|[.,:!?](?!\S)|\s*(?:$|[\r\n#;|><&)]))"""
 _SCRIPT_ARGS = r"(?:\s+[^\s;|><&)]+)*"
 
 _PYTHON_SINK = (
@@ -442,7 +443,8 @@ class ShellCommandOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
         # Allows optional path prefixes, env, or sudo with options.
         # Script interpreters are restricted to stdin execution.
         "Piped Shell Execution": (
-            rf"(?i)\b(?:curl|wget|fetch|irm|iwr)\s+(?:(?!\b(?:curl|wget|fetch|irm|iwr)\s)[^|])*\|\s*{_WRAPPER_COMMANDS}"
+            r"(?i)\b(?:curl|wget|fetch|irm|iwr)\s++(?:(?!\b(?:curl|wget|fetch|irm|iwr)\s)[^|])*+"
+            rf"\|\s*{_WRAPPER_COMMANDS}"
             rf"(?:{_SHELL_SINKS}|{_INTERPRETER_STDIN_SINKS})"
         ),
         # Process substitution execution: `bash <(curl ...)` / `source <(wget ...)` / `. <(fetch ...)`.
