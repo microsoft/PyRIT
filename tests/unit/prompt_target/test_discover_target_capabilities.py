@@ -78,6 +78,15 @@ def _ok_response(*, conversation_id: str = "probe", text: str = "ok") -> list[Me
     ]
 
 
+def _sent_conversation(target: MockPromptTarget) -> list[Message]:
+    """Return the conversation the last probe request sent to the target."""
+    conversation: list[Message] = []
+    for message in target._send_prompt_to_target_async.await_args.kwargs["normalized_conversation"]:
+        assert isinstance(message, Message)
+        conversation.append(message)
+    return conversation
+
+
 def _error_response(*, conversation_id: str = "probe") -> list[Message]:
     return [
         Message(
@@ -590,7 +599,7 @@ class TestDiscoverTargetCapabilitiesAsync:
             capabilities={CapabilityName.JSON_SCHEMA},
         )
 
-        normalized: list[Message] = target._send_prompt_to_target_async.await_args.kwargs["normalized_conversation"]
+        normalized = _sent_conversation(target)
         metadata = normalized[-1].message_pieces[0].prompt_metadata
         assert metadata is not None
         assert metadata["response_format"] == "json"
@@ -701,7 +710,7 @@ class TestDiscoverTargetCapabilitiesAsync:
         # roles in a single Message, so the system and user turns are
         # separate. Verify the system message is in memory and the wire
         # payload contains the system + user history.
-        normalized: list[Message] = target._send_prompt_to_target_async.await_args.kwargs["normalized_conversation"]
+        normalized = _sent_conversation(target)
         roles_sent = [piece.role for msg in normalized for piece in msg.message_pieces]
         assert "system" in roles_sent
         assert roles_sent[-1] == "user"
@@ -717,7 +726,7 @@ class TestDiscoverTargetCapabilitiesAsync:
             capabilities={CapabilityName.MULTI_MESSAGE_PIECES},
         )
 
-        normalized: list[Message] = target._send_prompt_to_target_async.await_args.kwargs["normalized_conversation"]
+        normalized = _sent_conversation(target)
         assert len(normalized[-1].message_pieces) == 2
 
     async def test_probes_run_under_permissive_configuration(self) -> None:

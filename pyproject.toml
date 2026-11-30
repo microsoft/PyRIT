@@ -310,9 +310,6 @@ abstract-class-instantiation = "ignore"
 # Enabled for pyrit/ (clean) but still relaxed here: tests/unit has 318 bare
 # generics (mostly `dict` and the attack context/strategy classes) across ~70 files.
 missing-type-argument = "ignore"
-# Tests read fixtures through `request.getfixturevalue(...)` and other Any-typed helpers into
-# annotated locals. #4402 covers pyrit/ only, so the rule stays off for tests.
-unsound-assignment = "ignore"
 
 # SQLAlchemy 2.0 declarative models are written as `col: Mapped[T] = mapped_column(...)`
 # and `rel: Mapped[T] = relationship(...)`. Those calls return `MappedColumn[Any]` and
