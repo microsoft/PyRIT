@@ -269,8 +269,9 @@ async def update_operation_finding_async(
     even if its field is configured again. Values that haven't changed may use options that no longer exist.
     A finding moves with its sub-findings. Its paths are unchanged.
 
-    Send the ``version`` returned when reading the finding. A successful edit increments it; a stale edit
-    returns 409 without changing the finding. Read the latest values and reconcile the draft before retrying.
+    Send the ``version`` returned when reading the finding as ``expected_version``. A successful edit increments
+    it; a stale edit returns 409 without changing the finding. Read the latest values and reconcile the draft
+    before retrying.
 
     Returns:
         Finding: The updated finding.

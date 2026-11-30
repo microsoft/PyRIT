@@ -2687,7 +2687,8 @@ export interface FindingCreateRequest extends FindingCreate {
  * again, and a key in `remove_retired_keys` drops that retired value.
  */
 export interface FindingUpdateRequest extends FindingCreate {
-  version: number
+  /** The `version` read when the edit began; a stale version is rejected with HTTP 409. */
+  expected_version: number
   keep_retired_keys: string[]
   remove_retired_keys: string[]
 }

@@ -1445,8 +1445,7 @@ class MemoryInterface(abc.ABC):
             )
             if entry.version != expected_version:
                 raise StaleDataError(
-                    "This finding has changed since you opened it. Your edits have not been saved. "
-                    "Copy your changes, then refresh and reopen the finding to review its latest values."
+                    f"Finding {finding_id} is at version {entry.version}, not the expected {expected_version}."
                 )
             if validated.parent_finding_id != entry.parent_finding_id:
                 await validate_move_async(session, entry=entry, parent_id=validated.parent_finding_id)

@@ -75,7 +75,7 @@ async def _update_async(
     severity: str = "sev1",
 ) -> Finding:
     request = FindingUpdateRequest(
-        version=finding.version,
+        expected_version=finding.version,
         title="Leak",
         severity=severity,
         field_values=field_values,

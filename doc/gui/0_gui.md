@@ -382,9 +382,10 @@ together.
 If another tab saves a finding while you are editing it, your save is rejected
 and your draft stays open. Copy the edits you want to keep, cancel the dialog,
 refresh the page, and reopen the finding to reconcile them with the latest values.
-API clients must include the finding's returned `version` in each update request.
-A successful update returns the next version; a stale version returns HTTP 409.
-SDK callers pass it as `expected_version` to `update_finding_async`.
+API clients must send the finding's returned `version` as `expected_version` in
+each update request. A successful update returns the next version; a stale
+version returns HTTP 409. SDK callers pass it as `expected_version` to
+`update_finding_async`.
 
 A finding can be broken into sub-findings, at any depth, to record a
 decomposition such as a multi-step attack. Use **Add sub-finding** on a
