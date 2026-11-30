@@ -141,6 +141,16 @@ describe('ScenarioModuleCard', () => {
     jest.restoreAllMocks()
   })
 
+  it('does not show an expand control for a fully visible description', () => {
+    jest.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(60)
+    jest.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(61)
+    const row = renderRow(garakScenario('short'))
+
+    expect(within(row).getByText('Red teams a target.')).toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: /row details for short/ })).not.toBeInTheDocument()
+    jest.restoreAllMocks()
+  })
+
   it('shows a spinner per row while default estimates are calculated', () => {
     const row = renderRow(garakScenario('pending'), { estimatesLoading: true })
     expect(within(row).getByText('Calculating...')).toBeInTheDocument()

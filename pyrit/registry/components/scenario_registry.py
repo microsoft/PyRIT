@@ -224,12 +224,13 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             ScenarioModuleSummary: The package's name, display name, and description.
 
         Raises:
-            ValueError: If the package does not declare a ``DISPLAY_NAME`` string.
+            TypeError: If the package does not declare a ``DISPLAY_NAME`` string. This is a packaging
+                defect, not an invalid argument, so the API reports it as a server error.
         """
         package = importlib.import_module(f"{self._DISCOVERY_PACKAGE}.{name}")
         display_name = getattr(package, "DISPLAY_NAME", None)
         if not isinstance(display_name, str) or not display_name:
-            raise ValueError(f"Scenario package '{package.__name__}' must declare a DISPLAY_NAME string.")
+            raise TypeError(f"Scenario package '{package.__name__}' must declare a DISPLAY_NAME string.")
         return ScenarioModuleSummary(
             name=name,
             display_name=display_name,

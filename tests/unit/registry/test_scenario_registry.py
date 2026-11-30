@@ -4,12 +4,14 @@
 """Tests for ScenarioRegistry._build_metadata and create_and_initialize_async."""
 
 import asyncio
+import pkgutil
 import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+import pyrit.scenario.scenarios as scenarios_package
 import pyrit.scenario.scenarios.garak as garak_package
 from pyrit.models import ComponentIdentifier, DatasetSelectionMode, ScenarioDatasetOptions, ScenarioDatasetSettings
 from pyrit.registry import ScenarioRegistry
@@ -281,11 +283,24 @@ def test_list_modules_omits_packages_without_registered_scenarios() -> None:
     assert [module.name for module in _registry_with_modules("garak").list_modules()] == ["garak"]
 
 
+@pytest.mark.parametrize(
+    "package_name",
+    sorted(info.name for info in pkgutil.iter_modules(scenarios_package.__path__) if info.ispkg),
+)
+def test_every_built_in_scenario_package_has_a_display_name_and_description(package_name: str) -> None:
+    """Every package under pyrit.scenario.scenarios names itself and describes its scenarios for the Launch tab."""
+    [module] = _registry_with_modules(package_name).list_modules()
+
+    assert module.name == package_name
+    assert module.display_name.strip()
+    assert module.description.strip()
+
+
 def test_list_modules_requires_a_display_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A built-in package without a DISPLAY_NAME fails loudly instead of guessing a name."""
+    """A built-in package without a DISPLAY_NAME is a packaging defect, not an invalid argument."""
     monkeypatch.delattr(garak_package, "DISPLAY_NAME")
 
-    with pytest.raises(ValueError, match="pyrit.scenario.scenarios.garak' must declare a DISPLAY_NAME"):
+    with pytest.raises(TypeError, match="pyrit.scenario.scenarios.garak' must declare a DISPLAY_NAME"):
         _registry_with_modules("garak").list_modules()
 
 

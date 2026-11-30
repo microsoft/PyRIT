@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { checkScenarioModules } from '@/components/Scenarios/scenarioModules'
 import { useAutoRefresh } from '@/hooks/useAutoRefresh'
 import { useRuntime } from '@/hooks/useRuntime'
 import { scenariosApi } from '@/services/api'
@@ -61,10 +62,11 @@ export function useScenarioCatalog(): ScenarioCatalogState {
     let cancelled = false
     pending.current = true
 
-    const loadScenarioEstimates = async (): Promise<void> => {
+    const loadScenarioEstimates = async (moduleItems: ScenarioModule[]): Promise<void> => {
       try {
         const estimatedItems = await listScenarios(true)
         if (cancelled) return
+        checkScenarioModules(estimatedItems, moduleItems)
         setScenarios(estimatedItems)
         setEstimateError(null)
       } catch (err: unknown) {
@@ -85,6 +87,7 @@ export function useScenarioCatalog(): ScenarioCatalogState {
           listScenarios(false),
           scenariosApi.listModules(),
         ])
+        checkScenarioModules(scenarioItems, moduleResponse.items)
         items = scenarioItems
         moduleItems = moduleResponse.items
       } catch (err: unknown) {
@@ -105,7 +108,7 @@ export function useScenarioCatalog(): ScenarioCatalogState {
         setEstimatesLoading(false)
         return
       }
-      await loadScenarioEstimates()
+      await loadScenarioEstimates(moduleItems)
     }
 
     void loadCatalog().finally(() => { if (!cancelled) pending.current = false })

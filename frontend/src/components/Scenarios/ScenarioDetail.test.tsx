@@ -2757,6 +2757,20 @@ describe('ScenarioDetail', () => {
     )
   })
 
+  it('carries the Launch view it was opened from to the launched scan', async () => {
+    const user = userEvent.setup()
+    mockStartRun.mockResolvedValueOnce({ scenario_result_id: 'sr-1' })
+
+    renderDetail({ pathname: '/scanner/launch/foundry.red_team_agent', state: { launchSearch: '?open=foundry' } })
+    await screen.findByTestId('scenario-target-select')
+
+    await confirmRunPreview(user)
+
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/scanner/history/sr-1', {
+      state: { scenarioName: 'foundry.red_team_agent', launchSearch: '?open=foundry' },
+    }))
+  })
+
   it('shows an API error in a MessageBar and re-enables the button on failure', async () => {
     const user = userEvent.setup()
     mockStartRun.mockRejectedValueOnce({

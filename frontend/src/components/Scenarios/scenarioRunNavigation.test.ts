@@ -14,9 +14,12 @@ describe('scenarioRunBackLink', () => {
       .toEqual({ path: '/scanner/history', label: 'Back to scans' })
   })
 
-  it('returns to the launched scenario, or the Launch tab', () => {
-    expect(scenarioRunBackLink({ scenarioName: 'garak/encoding' }))
-      .toEqual({ path: '/scanner/launch/garak%2Fencoding', label: 'Back to scenario' })
+  it('returns to the launched scenario with its Launch view, or the Launch tab', () => {
+    expect(scenarioRunBackLink({ scenarioName: 'garak/encoding', launchSearch: '?q=inject&open=garak' })).toEqual({
+      path: '/scanner/launch/garak%2Fencoding',
+      label: 'Back to scenario',
+      state: { launchSearch: '?q=inject&open=garak' },
+    })
     expect(scenarioRunBackLink(null)).toEqual({ path: '/scanner/launch', label: 'Back to Launch' })
   })
 })

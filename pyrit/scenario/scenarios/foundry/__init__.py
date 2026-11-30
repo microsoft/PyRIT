@@ -3,8 +3,7 @@
 # ruff: noqa: F401
 
 """
-Scenarios matching Azure AI Foundry red-teaming and policy assertion checks, so results line up
-with Foundry reports.
+Scenarios for the Foundry AI Red Teaming Agent library, and stored ASSERT policy checks.
 """
 
 from typing import TYPE_CHECKING

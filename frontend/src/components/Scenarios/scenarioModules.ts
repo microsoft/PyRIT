@@ -59,13 +59,32 @@ function includesQuery(terms: SearchTerm[], query: string): boolean {
 }
 
 /**
+ * Rejects a scenario whose module is not in the module list. Both come from the same registry,
+ * so a mismatch is a server error to report, not a card to guess.
+ */
+export function checkScenarioModules(
+  scenarios: readonly RegisteredScenario[],
+  modules: readonly ScenarioModule[],
+): void {
+  const listed = new Set(modules.map((module) => module.name))
+  const unlisted = scenarios.find((scenario) => scenario.module && !listed.has(scenario.module))
+  if (unlisted) {
+    throw new Error(
+      `Scenario '${unlisted.scenario_name}' is in module '${unlisted.module}', which the module list does not include.`,
+    )
+  }
+}
+
+/**
  * Groups scenarios into module cards in the order the API lists modules, then scenarios
  * registered outside PyRIT's packages last. Modules without scenarios are left out.
+ * Throws if a scenario's module is not in the module list (see `checkScenarioModules`).
  */
 export function groupScenariosByModule(
   scenarios: readonly RegisteredScenario[],
   modules: readonly ScenarioModule[],
 ): ScenarioModuleGroup[] {
+  checkScenarioModules(scenarios, modules)
   const scenariosByModule = new Map<string, RegisteredScenario[]>()
   const otherScenarios: RegisteredScenario[] = []
   const sortedScenarios = [...scenarios].sort((left, right) => compareNames(left.scenario_name, right.scenario_name))
@@ -87,12 +106,7 @@ export function groupScenariosByModule(
         description: module.description,
         scenarios: moduleScenarios,
       })
-      scenariosByModule.delete(module.name)
     }
-  }
-  // A module registered after the module list loaded still shows, named by its package.
-  for (const [name, moduleScenarios] of scenariosByModule) {
-    groups.push({ key: name, title: name, description: '', scenarios: moduleScenarios })
   }
   if (otherScenarios.length > 0) {
     groups.push({

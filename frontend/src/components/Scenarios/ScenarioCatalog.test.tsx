@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
+import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 
 import { scenariosApi } from '@/services/api'
 import { installAutoRefreshTimers } from '@/test-utils/autoRefresh'
@@ -9,6 +9,7 @@ import { makeScenario } from '@/test-utils/scenarioFixtures'
 import type { ListRegisteredScenariosResponse, RegisteredScenario, ScenarioModule } from '@/types'
 
 import ScenarioCatalog from './ScenarioCatalog'
+import { launchBackPath, type ScenarioLaunchNavigationState } from './scenarioRunNavigation'
 
 installAutoRefreshTimers()
 
@@ -45,7 +46,14 @@ function LocationProbe() {
 
 function ConfigurePage() {
   const location = useLocation()
-  return <output aria-label="Configure state">{JSON.stringify(location.state)}</output>
+  const navigate = useNavigate()
+  return (
+    <>
+      <output aria-label="Configure state">{JSON.stringify(location.state)}</output>
+      <Link to={launchBackPath(location.state as ScenarioLaunchNavigationState | null)}>Back to Launch</Link>
+      <button type="button" onClick={() => { void navigate(-1) }}>Browser back</button>
+    </>
+  )
 }
 
 function renderCatalog(entry = '/scanner/launch') {
@@ -173,7 +181,7 @@ describe('ScenarioCatalog', () => {
     expect(screen.queryByRole('link', { name: 'doctor' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Expand all|Collapse all/ })).not.toBeInTheDocument()
     expect(screen.getByText('1 scenario matches "encodings"')).toBeInTheDocument()
-    expect(currentRoute()).toBe('/scanner/launch')
+    expect(currentRoute()).toBe('/scanner/launch?q=encodings')
   })
 
   it('lists a whole module when the search names it', async () => {
@@ -204,10 +212,11 @@ describe('ScenarioCatalog', () => {
 
     await user.click(moduleToggle(/^Garak/))
     expect(moduleToggle(/^Garak/)).toHaveAttribute('aria-expanded', 'false')
-    expect(currentRoute()).toBe('/scanner/launch')
+    expect(currentRoute()).toBe('/scanner/launch?q=garak&closed=garak')
 
     await user.type(search, '.')
     expect(moduleToggle(/^Garak/)).toHaveAttribute('aria-expanded', 'true')
+    expect(currentRoute()).toBe('/scanner/launch?q=garak.')
   })
 
   it('clears the search on Escape and restores the modules the user had open', async () => {
@@ -220,10 +229,35 @@ describe('ScenarioCatalog', () => {
     await user.keyboard('{Escape}')
 
     expect(search).toHaveValue('')
+    expect(currentRoute()).toBe('/scanner/launch?open=airt')
     expect(moduleToggle(/^AI Red Team/)).toHaveAttribute('aria-expanded', 'true')
     expect(moduleToggle(/^Garak/)).toHaveAttribute('aria-expanded', 'false')
     expect(screen.getByRole('button', { name: 'Expand all' })).toBeInTheDocument()
   })
+
+  it.each(['Back to Launch', 'Browser back'])(
+    'returns from a searched scenario with %s to the same search and cards',
+    async (returnControl) => {
+      const user = userEvent.setup()
+      await renderLoaded('/scanner/launch?open=airt')
+      await user.type(screen.getByRole('textbox', { name: 'Search modules and scenarios' }), 'crescendo')
+      await user.click(moduleToggle(/^AI Red Team/))
+
+      await user.click(screen.getByRole('link', { name: 'doctor' }))
+      await user.click(screen.getByRole(returnControl === 'Back to Launch' ? 'link' : 'button', { name: returnControl }))
+
+      const search = await screen.findByRole('textbox', { name: 'Search modules and scenarios' })
+      expect(search).toHaveValue('crescendo')
+      expect(moduleToggle(/^Garak/)).toHaveAttribute('aria-expanded', 'true')
+      expect(moduleToggle(/^AI Red Team/)).toHaveAttribute('aria-expanded', 'false')
+
+      await user.click(search)
+      await user.keyboard('{Escape}')
+      expect(search).toHaveValue('')
+      expect(moduleToggle(/^AI Red Team/)).toHaveAttribute('aria-expanded', 'true')
+      expect(moduleToggle(/^Garak/)).toHaveAttribute('aria-expanded', 'false')
+    },
+  )
 
   it('explains a load failure in plain words with the details and a retry', async () => {
     const user = userEvent.setup()

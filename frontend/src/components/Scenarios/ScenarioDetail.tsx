@@ -719,7 +719,10 @@ function ScenarioLaunchForm({
       if (requestResult.ok) rememberScanTargets(targets, requestResult.request)
       if (!compatibleDatasetsOnly) datasetMetadata.reload()
       navigate(scenarioRunRoutePath(summary.scenario_result_id), {
-        state: { scenarioName: scenario.scenario_name },
+        state: {
+          scenarioName: scenario.scenario_name,
+          launchSearch: (location.state as ScenarioLaunchNavigationState | null)?.launchSearch,
+        },
       })
     },
   })

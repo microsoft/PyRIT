@@ -132,6 +132,29 @@ describe('useScenarioCatalog', () => {
     expect(result.current.scenarios).toEqual([])
   })
 
+  it('reports a scenario in a module the module list leaves out as a catalog error', async () => {
+    mockListCatalog.mockResolvedValue(catalogPage([makeScenario({ scenario_name: 'newer.probe', module: 'newer' })]))
+
+    const { result } = renderHook(() => useScenarioCatalog())
+
+    await waitFor(() => expect(result.current.error)
+      .toBe("Scenario 'newer.probe' is in module 'newer', which the module list does not include."))
+    expect(result.current.loading).toBe(false)
+    expect(result.current.scenarios).toEqual([])
+  })
+
+  it('keeps the checked scenarios when estimates list a module the module list leaves out', async () => {
+    mockListCatalog
+      .mockResolvedValueOnce(catalogPage([makeScenario({ scenario_name: 'garak.encoding', module: 'garak' })]))
+      .mockResolvedValueOnce(catalogPage([makeScenario({ scenario_name: 'newer.probe', module: 'newer' })]))
+
+    const { result } = renderHook(() => useScenarioCatalog())
+
+    await waitFor(() => expect(result.current.estimateError)
+      .toBe("Scenario 'newer.probe' is in module 'newer', which the module list does not include."))
+    expect(names(result.current.scenarios)).toEqual(['garak.encoding'])
+  })
+
   it('shows the loading state again when retrying after a failure', async () => {
     const retried = deferred<ListRegisteredScenariosResponse>()
     mockListCatalog

@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useMemo, useState } from 'react'
+import { type KeyboardEvent, useMemo } from 'react'
 
 import {
   Button,
@@ -33,10 +33,8 @@ export default function ScenarioCatalog() {
   const styles = useScenarioCatalogStyles()
   const location = useLocation()
   const { scenarios, modules, loading, estimatesLoading, error, estimateError, retry } = useScenarioCatalog()
-  const { openModules, setOpenModules } = useLaunchModuleState()
-  const [query, setQuery] = useState('')
-  // Cards opened or closed during a search; a new search starts with every matching card open.
-  const [searchToggles, setSearchToggles] = useState<ReadonlyMap<string, boolean>>(new Map())
+  // A new search starts with every matching card open; the user may close some of them.
+  const { openModules, setOpenModules, query, setQuery, closedMatches, setClosedMatches } = useLaunchModuleState()
 
   const searchQuery = query.trim()
   const searching = searchQuery !== ''
@@ -47,24 +45,19 @@ export default function ScenarioCatalog() {
   const linkState: ScenarioLaunchNavigationState = { launchSearch: location.search }
 
   const isOpen = (key: string): boolean => (
-    searching ? (searchToggles.get(key) ?? true) : openModules.includes(key)
+    searching ? !closedMatches.includes(key) : openModules.includes(key)
   )
-
-  const changeQuery = (value: string): void => {
-    setQuery(value)
-    setSearchToggles(new Map())
-  }
 
   const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.key === 'Escape' && query) {
       event.preventDefault()
-      changeQuery('')
+      setQuery('')
     }
   }
 
   const changeModuleOpen = (key: string, open: boolean): void => {
     if (searching) {
-      setSearchToggles((current) => new Map(current).set(key, open))
+      setClosedMatches(open ? closedMatches.filter((module) => module !== key) : [...closedMatches, key])
     } else {
       setOpenModules(open ? [...openModules, key] : openModules.filter((module) => module !== key))
     }
@@ -101,7 +94,7 @@ export default function ScenarioCatalog() {
               contentBefore={<SearchRegular />}
               placeholder="Search modules and scenarios..."
               value={query}
-              onChange={(_, data) => changeQuery(data.value)}
+              onChange={(_, data) => setQuery(data.value)}
               onKeyDown={handleSearchKeyDown}
               aria-label="Search modules and scenarios"
             />

@@ -6,7 +6,7 @@ const LAUNCH_PATH = '/scanner/launch'
 export const BACK_TO_LAUNCH_LABEL = 'Back to Launch'
 
 /** Where the run page was opened from, carried in router location state. */
-export interface ScenarioRunNavigationState {
+export interface ScenarioRunNavigationState extends ScenarioLaunchNavigationState {
   fromScenarioHistory?: boolean
   scenarioHistorySearch?: string
   scenarioName?: string
@@ -14,7 +14,7 @@ export interface ScenarioRunNavigationState {
   suiteName?: string
 }
 
-/** The Launch tab's query, such as its open modules, carried in router location state to the configure page. */
+/** The Launch tab's query, such as its search and open modules, carried in router location state to the configure page. */
 export interface ScenarioLaunchNavigationState {
   launchSearch?: string
 }
@@ -22,6 +22,8 @@ export interface ScenarioLaunchNavigationState {
 interface ScenarioRunBackLink {
   readonly path: string
   readonly label: string
+  /** Router state for the link, so the launched scenario still returns to the Launch view it was opened from. */
+  readonly state?: ScenarioLaunchNavigationState
 }
 
 /** Return to the Launch tab as it was when a scenario was opened from it. */
@@ -42,7 +44,11 @@ export function scenarioRunBackLink(state: ScenarioRunNavigationState | null): S
     return { path: `/scanner/history${state.scenarioHistorySearch ?? ''}`, label: 'Back to scans' }
   }
   if (state?.scenarioName) {
-    return { path: `${LAUNCH_PATH}/${encodeURIComponent(state.scenarioName)}`, label: 'Back to scenario' }
+    return {
+      path: `${LAUNCH_PATH}/${encodeURIComponent(state.scenarioName)}`,
+      label: 'Back to scenario',
+      state: { launchSearch: state.launchSearch },
+    }
   }
   return { path: LAUNCH_PATH, label: BACK_TO_LAUNCH_LABEL }
 }

@@ -44,11 +44,9 @@ describe('groupScenariosByModule', () => {
     expect(groups.map((group) => group.key)).toEqual(['airt'])
   })
 
-  it('still shows a module the module list does not describe, named by its package', () => {
-    const groups = groupScenariosByModule([scenario('newer.probe', 'newer')], MODULES)
-    expect(groups).toEqual([
-      { key: 'newer', title: 'newer', description: '', scenarios: [expect.objectContaining({ module: 'newer' })] },
-    ])
+  it('rejects a scenario in a module the module list leaves out', () => {
+    expect(() => groupScenariosByModule([scenario('airt.jailbreak', 'airt'), scenario('newer.probe', 'newer')], MODULES))
+      .toThrow("Scenario 'newer.probe' is in module 'newer', which the module list does not include.")
   })
 })
 
@@ -94,5 +92,48 @@ describe('filterModuleGroups', () => {
 
   it('does not treat the other card title as a module name', () => {
     expect(matchNames('other')).toEqual([])
+  })
+
+  describe('scenario fields', () => {
+    const searchable = makeScenario({
+      scenario_name: 'airt.searchable',
+      module: 'airt',
+      default_technique: 'multi_turn',
+      default_techniques: ['default_pick'],
+      aggregate_techniques: ['multi_turn'],
+      aggregate_technique_expansions: { multi_turn: ['expanded_pick'] },
+      all_techniques: ['listed_pick'],
+      default_datasets: ['declared_dataset'],
+      default_run_size: {
+        dataset_size: { kind: 'bounded', value: 1 },
+        dataset_limit: { state: 'value', value: 1 },
+        estimated_attack_count: null,
+        components: [],
+        datasets: [{
+          name: 'sized_dataset',
+          kind: 'dataset',
+          logical_seed_group_count: 1,
+          selected_seed_group_count: 1,
+          configured_caps: [{ label: 'cap_label', count: 1, configured_on: 'dataset', dataset_name: 'sized_dataset' }],
+          selection_note: 'Selection note text.',
+        }],
+        note: null,
+      },
+    })
+    const fieldGroups = groupScenariosByModule([searchable, scenario('airt.plain', 'airt')], MODULES)
+
+    it.each([
+      ['a default technique', 'default_pick'],
+      ['a technique set name', 'Multi-turn'],
+      ['a technique set expansion', 'expanded_pick'],
+      ['a listed technique', 'listed_pick'],
+      ['a default dataset', 'declared_dataset'],
+      ['a sized dataset', 'sized_dataset'],
+      ['a dataset selection note', 'selection note'],
+      ['a dataset cap', 'cap_label'],
+    ])('matches %s', (_field, query) => {
+      expect(filterModuleGroups(fieldGroups, query).map(({ matches }) => matches.map((item) => item.scenario_name)))
+        .toEqual([['airt.searchable']])
+    })
   })
 })
