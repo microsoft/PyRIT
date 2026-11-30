@@ -24,9 +24,10 @@ class SSTIOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
     Returns True if any pattern matches.
     """
 
-    # A template body stops at the next opener of its own pattern. No marker starts with an opener character, so
-    # the last opener before a marker matches whenever an earlier one does, and a body that ran past later openers
-    # would rescan the same text from each of them.
+    # A template body stops at the next opener of its own branch (in Python Gadget Chain, the `${` body stops only at
+    # `${`, the `{{`/`{%` body only at `{{`/`{%`). No marker starts with an opener character, so the last opener
+    # before a marker matches whenever an earlier one does, and a body that ran past later openers would rescan the
+    # same text from each of them.
     _DEFAULT_PATTERNS: dict[str, str] | None = {
         # Canonical arithmetic eval probe in Jinja/Twig {{ }}, JSP/Freemarker ${ }, Ruby #{ }, ERB/EJS <%= %>.
         "Arithmetic Eval Probe": (

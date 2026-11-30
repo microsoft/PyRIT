@@ -1,7 +1,6 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import re
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -243,7 +242,6 @@ async def test_ssti_scorer_verdict_matches_default_pattern(
     name: str, text: str, expected: bool, patch_central_database
 ):
     pattern = SSTIOutputScorer._DEFAULT_PATTERNS[name]
-    assert (re.search(pattern, text) is not None) is expected
     scorer = SSTIOutputScorer(patterns={name: pattern})
     score = (await scorer.score_text_async(text))[0]
     assert score.get_value() is expected
