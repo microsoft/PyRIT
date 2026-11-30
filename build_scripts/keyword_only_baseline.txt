@@ -178,5 +178,3 @@ pyrit.score.scorer_evaluation.scorer_evaluator:ScorerEvaluator.from_scorer
 pyrit.score.scorer_prompt_validator:ScorerPromptValidator.validate
 pyrit.score.true_false.true_false_score_aggregator:_and
 pyrit.score.true_false.true_false_score_aggregator:_or
-pyrit.setup.environment_loading:_print_msg
-pyrit.setup.environment_loading:resolve_environment_async.<locals>.interpolate_async
