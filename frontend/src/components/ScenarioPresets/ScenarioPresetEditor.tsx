@@ -378,7 +378,7 @@ function ScenarioPresetEditorContent({ mode, presetName }: ScenarioPresetEditorC
       // A router navigate keeps working after unmount, so a save that finishes
       // once the operator has left must not pull them to the library.
       if (mounted.current) {
-        navigate(PRESETS_ROUTE)
+        void navigate(PRESETS_ROUTE)
       }
     } catch (err) {
       setSaveError(toApiError(err).detail)
@@ -405,7 +405,7 @@ function ScenarioPresetEditorContent({ mode, presetName }: ScenarioPresetEditorC
               {status === 'not-found' ? `No preset named "${decodedName}".` : loadError}
             </MessageBarBody>
           </MessageBar>
-          <Button appearance="primary" onClick={() => navigate(PRESETS_ROUTE)}>
+          <Button appearance="primary" onClick={() => { void navigate(PRESETS_ROUTE) }}>
             Back to presets
           </Button>
         </div>
@@ -442,7 +442,7 @@ function ScenarioPresetEditorContent({ mode, presetName }: ScenarioPresetEditorC
         </Text>
       </div>
 
-      <form className={styles.form} onSubmit={handleSubmit} noValidate>
+      <form className={styles.form} onSubmit={(event) => { void handleSubmit(event) }} noValidate>
         {saveError && (
           <MessageBar intent="error">
             <MessageBarBody role="alert">{saveError}</MessageBarBody>
@@ -615,7 +615,7 @@ function ScenarioPresetEditorContent({ mode, presetName }: ScenarioPresetEditorC
             className={styles.touchTarget}
             appearance="secondary"
             disabled={saving}
-            onClick={() => navigate(PRESETS_ROUTE)}
+            onClick={() => { void navigate(PRESETS_ROUTE) }}
           >
             Cancel
           </Button>
