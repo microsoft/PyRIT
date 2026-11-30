@@ -966,7 +966,11 @@ must be able to copy it. The status endpoint lists each target that can't, with 
   agent, and why the others can't. The agent is unavailable while the [MCP endpoint](#mcp)
   isn't running.
 - `POST /api/agent/conversations` - Start a conversation with its first message. The body
-  takes `message` (at most 8,000 characters), `agent_target_registry_name`, and `operator`.
+  takes `message` (at most 8,000 characters), `agent_target_registry_name`, `operator`, and
+  an optional `page_reference`, saved as the message's `prompt_metadata.agent_page_reference`
+  and named to the agent in a note before the message: `{"kind": "attack", "id"}` with an
+  attack result ID, `{"kind": "scan", "id"}` with a scenario result ID, or
+  `{"kind": "page", "name"}` with a page name of at most 40 letters and spaces.
   Returns **202** with `conversation_id` and `turn_id` before the reply arrives, or **400**
   for a blank message or a target that can't act as the agent.
 - `POST /api/agent/conversations/{id}/turns` - Send the next message, with the same body.

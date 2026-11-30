@@ -110,6 +110,7 @@ async def start_agent_conversation_async(*, body: AgentTurnRequest, request: Req
         operator=_operator_label(request=request, operator=body.operator),
         owner_principal=caller_principal(request),
         tool_access=_tool_access(request),
+        page_reference=body.page_reference,
     )
     return AgentTurnStarted(conversation_id=conversation.id, turn_id=turn_id)
 
@@ -141,6 +142,7 @@ async def start_agent_turn_async(
             target_registry_name=body.agent_target_registry_name,
             owner_principal=caller_principal(request),
             tool_access=_tool_access(request),
+            page_reference=body.page_reference,
         )
     except AgentTurnActiveError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc

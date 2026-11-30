@@ -6,7 +6,7 @@ REST request and response types for the agent endpoints.
 """
 
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -22,7 +22,11 @@ __all__ = [
     "AgentStatusResponse",
     "AgentTurnRequest",
     "AgentTurnStarted",
+    "AttackPageReference",
     "ExcludedAgentTarget",
+    "NamedPageReference",
+    "PageReference",
+    "ScanPageReference",
 ]
 
 MAX_AGENT_MESSAGE_LENGTH = 8_000
@@ -46,6 +50,32 @@ class AgentStatusResponse(BaseModel):
     )
 
 
+class AttackPageReference(BaseModel):
+    """An attack the operator is viewing."""
+
+    kind: Literal["attack"]
+    id: UUID = Field(..., description="The attack result's ID")
+
+
+class ScanPageReference(BaseModel):
+    """A scan the operator is viewing."""
+
+    kind: Literal["scan"]
+    id: UUID = Field(..., description="The scan's scenario result ID")
+
+
+class NamedPageReference(BaseModel):
+    """Another page the operator is viewing."""
+
+    kind: Literal["page"]
+    name: str = Field(
+        ..., max_length=40, pattern=r"^[A-Za-z]+( [A-Za-z]+)*$", description="The page's name, such as 'Operations'"
+    )
+
+
+PageReference = Annotated[AttackPageReference | ScanPageReference | NamedPageReference, Field(discriminator="kind")]
+
+
 class AgentTurnRequest(BaseModel):
     """The operator's message and the agent target for one turn."""
 
@@ -55,6 +85,9 @@ class AgentTurnRequest(BaseModel):
         None,
         max_length=128,
         description="The labels bar's operator label, shown on a new conversation; ignored with sign-in",
+    )
+    page_reference: PageReference | None = Field(
+        None, description="The attack, scan, or other page the operator is viewing, to tell the agent"
     )
 
 

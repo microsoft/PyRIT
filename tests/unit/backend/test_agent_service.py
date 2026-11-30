@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from pyrit.backend.models.agent import AttackPageReference, NamedPageReference, PageReference, ScanPageReference
 from pyrit.backend.rest_tools import RestToolset
 from pyrit.backend.services.agent_service import (
     AgentSendContext,
@@ -43,6 +44,7 @@ _UNKNOWN_MODEL_LINE = (
     "\n- You're running through Co-PyRIT's agent target 'agent'; its model isn't known. "
     "If asked which model you are, say that."
 )
+_VIEWED_ID = uuid.UUID("6f1c2a4e-9b7d-4e3a-8c5f-2d1e0b9a7c63")
 
 
 async def _finish_turn_async(service: AgentService, conversation_id: uuid.UUID) -> None:
@@ -148,6 +150,58 @@ async def test_turns_save_messages_in_order_and_send_the_saved_history(
     ]
     assert conversation.title == "Remember ORCHID."
     assert await sqlite_instance.get_message_pieces_async(conversation_id=str(conversation.id)) == []
+
+
+@pytest.mark.parametrize(
+    ("page_reference", "note"),
+    [
+        (
+            AttackPageReference(kind="attack", id=_VIEWED_ID),
+            f"[Co-PyRIT: the operator is viewing attack {_VIEWED_ID}.]",
+        ),
+        (ScanPageReference(kind="scan", id=_VIEWED_ID), f"[Co-PyRIT: the operator is viewing scan {_VIEWED_ID}.]"),
+        (
+            NamedPageReference(kind="page", name="Operations"),
+            "[Co-PyRIT: the operator is viewing the Operations page.]",
+        ),
+    ],
+    ids=["attack", "scan", "page"],
+)
+async def test_a_page_note_precedes_each_question_sent_with_a_page_reference(
+    page_reference: PageReference, note: str, agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
+) -> None:
+    service = AgentService()
+
+    conversation, _ = await service.start_conversation_async(
+        text="What went wrong here?",
+        target_registry_name="agent",
+        operator=None,
+        owner_principal=None,
+        tool_access=_TOOL_ACCESS,
+        page_reference=page_reference,
+    )
+    await _finish_turn_async(service, conversation.id)
+    await service.start_turn_async(
+        conversation_id=conversation.id,
+        text="Thanks",
+        target_registry_name="agent",
+        owner_principal=None,
+        tool_access=_TOOL_ACCESS,
+    )
+    await _finish_turn_async(service, conversation.id)
+
+    system = ("system", make_agent_system_prompt(target_name="agent", target=agent_target))
+    question = ("user", "What went wrong here?")
+    assert _roles_and_text(agent_target.received[0]) == [system, ("user", note), question]
+    assert _roles_and_text(agent_target.received[1]) == [
+        system,
+        ("user", note),
+        question,
+        ("assistant", "Reply 1"),
+        ("user", "Thanks"),
+    ]
+    saved = await sqlite_instance.get_agent_messages_async(conversation_id=conversation.id)
+    assert _roles_and_text(saved) == [question, ("assistant", "Reply 1"), ("user", "Thanks"), ("assistant", "Reply 2")]
 
 
 async def test_each_turn_sends_through_a_copy_that_uses_its_own_callers_tools(
@@ -297,6 +351,14 @@ def test_the_system_prompt_includes_the_tool_guide_and_its_scan_start_rule() -> 
     assert "Before you call start_scenario_run, tell the operator exactly what you will start" in prompt
     assert "wait for them to confirm in their next message" in prompt
     assert "can't see Co-PyRIT's data" not in prompt
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_the_system_prompt_says_page_notes_name_what_the_operator_is_viewing() -> None:
+    prompt = make_agent_system_prompt(target_name="agent", target=MockAgentTarget())
+
+    assert "'[Co-PyRIT: the operator is viewing attack <id>.]'" in prompt
+    assert "look it up with your tools" in prompt
 
 
 @pytest.mark.parametrize(
