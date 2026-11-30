@@ -3,13 +3,14 @@ import {
   getInitialFormValues,
   type ParameterFormValue,
 } from '@/components/Parameters/parameterForm'
-import { COMMON_SCENARIO_PARAMETER_NAMES } from '@/components/Scenarios/scenarioLaunchRequest'
 import type {
   Parameter,
   RegisteredScenario,
   ScenarioDatasetRequest,
   ScenarioTechniqueSummary,
 } from '@/types'
+
+import { scenarioDynamicParameters } from './scenarioLaunchRequest'
 
 export const BASELINE_TECHNIQUE: ScenarioTechniqueSummary = {
   name: 'baseline',
@@ -87,13 +88,6 @@ export function uniqueTechniqueOptions(scenario: RegisteredScenario): TechniqueO
   return { techniques, defaultTechniques }
 }
 
-/** Scenario-specific parameters, excluding the common ones that already have a purpose-built control. */
-export function dynamicScenarioParameters(scenario: RegisteredScenario): Parameter[] {
-  return scenario.supported_parameters.filter(
-    (parameter) => !COMMON_SCENARIO_PARAMETER_NAMES.has(parameter.name),
-  )
-}
-
 export function buildSelectableTechniques(
   techniqueOptions: ScenarioTechniqueSummary[],
   isBaselineForbidden: boolean,
@@ -109,7 +103,7 @@ export function initialScenarioConfigState(scenario: RegisteredScenario): Scenar
     techniques: uniqueTechniqueOptions(scenario).defaultTechniques,
     includeBaseline: scenario.baseline_policy !== 'forbidden' && scenario.include_baseline_by_default,
     datasets: {},
-    scenarioParamValues: getInitialFormValues(dynamicScenarioParameters(scenario)),
+    scenarioParamValues: getInitialFormValues(scenarioDynamicParameters(scenario)),
   }
 }
 

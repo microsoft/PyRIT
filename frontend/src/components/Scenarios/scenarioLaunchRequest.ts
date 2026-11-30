@@ -13,15 +13,15 @@ import type {
 /**
  * Common/opaque parameters the base scenario declares via
  * `Scenario._common_scenario_parameters` (plus Execute's `local_technique_factory`),
- * hidden from the dynamic scenario-specific parameter list of both the launch form
- * and the preset editor. The launch form exposes a purpose-built control for most
- * (target, techniques, datasets, labels, operation, concurrency, retries, baseline);
- * `technique_converters` and the configured `scoring_target` have none.
+ * hidden from the dynamic scenario-specific parameter list. The launch form exposes a
+ * purpose-built control for most (target, techniques, datasets, labels, operation,
+ * concurrency, retries, baseline); `technique_converters` and the configured
+ * `scoring_target` have none.
  *
  * `incompatible_technique_policy` is deliberately absent: it has no purpose-built
  * control, so its dynamic field is the only way to set it.
  */
-export const COMMON_SCENARIO_PARAMETER_NAMES: ReadonlySet<string> = new Set([
+const COMMON_SCENARIO_PARAMETER_NAMES: ReadonlySet<string> = new Set([
   'objective_target',
   'scoring_target',
   'scenario_techniques',
@@ -97,7 +97,10 @@ export function omittedLinkedDatasetsMessage(names: readonly string[]): string {
     : `The linked datasets ${labels} aren't stored datasets this scenario can use, so they weren't selected.`
 }
 
-/** The scenario-specific parameters the launch form renders, without the common ones. */
+/**
+ * The scenario-specific parameters the launch form and the preset editor render, without the
+ * common ones. Both forms share this one filter so a field hidden from one stays hidden from the other.
+ */
 export function scenarioDynamicParameters(scenario: RegisteredScenario): Parameter[] {
   return scenario.supported_parameters.filter(
     (parameter) => supportsParameter(scenario, parameter.name)
