@@ -375,6 +375,8 @@ for name, (template, escape_pattern) in markdown_templates.items():
     print(f"{name}:", text)
 
 # %% [markdown]
+# #### Decision option order
+#
 # Decision models such as those behind `LiteLLMDecisionTarget` take a JSON request with a `state` (the
 # text being judged) and typed `questions`. `DecisionOptionOrderConverter` reverses or shuffles the options
 # of each `choice` question and leaves the state, the option text, and other question types unchanged.
