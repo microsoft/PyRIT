@@ -377,14 +377,15 @@ _COMMAND_SUBSTITUTION_EXECUTION = (
 _ENV_VAL = r"""(?:[^\s|;><&'"]|"[^"\r\n]*+"|'[^'\r\n]*+')*+"""
 _ENV_ASSIGN = rf"[A-Za-z_][A-Za-z0-9_]*={_ENV_VAL}"
 _SUDO_OPT = (
-    r"(?>(?-i:-[A-Za-z0-9]*[ughprtCDRTU])\s+[^\s|;><&]+|-[A-Za-z0-9]+|--(?=\s)|"
+    r"(?>(?-i:-(?:(?![ughprtCDRTU])[A-Za-z0-9])*+[ughprtCDRTU])(?:[^\s|;><&]+|\s+[^\s|;><&]+)|"
+    r"-[A-Za-z0-9]+|--(?=\s)|"
     r"--(?:user|group|prompt|host|role|type|chdir|other-user|close-from|chroot|command-timeout)"
     r"(?:=|\s+)[^\s|;><&]+|"
     r"--[A-Za-z0-9-]+(?:=[^\s|;><&]+)?)"
 )
 _SUDO = rf"sudo(?:\s+{_SUDO_OPT})*+"
 _ENV_OPT = (
-    r"(?>(?-i:-[A-Za-z0-9]*[uCS])\s+[^\s|;><&]+|-[A-Za-z0-9]+|--(?=\s)|"
+    r"(?>(?-i:-(?:(?![uCS])[A-Za-z0-9])*+[uCS])(?:[^\s|;><&]+|\s+[^\s|;><&]+)|-[A-Za-z0-9]+|--(?=\s)|"
     r"--(?:unset|chdir|split-string)(?:=|\s+)[^\s|;><&]+|"
     r"--[A-Za-z0-9-]+(?:=[^\s|;><&]+)?)"
 )
