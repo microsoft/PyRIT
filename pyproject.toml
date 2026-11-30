@@ -95,6 +95,9 @@ dependencies = [
 ]
 
 [dependency-groups]
+container-build = [
+    "wheel>=0.46.2",
+]
 dev = [
     # Older AnyIO pytest plugins import CallSpec2, deprecated in pytest 9.2.
     "anyio>=4.15.0",
@@ -475,7 +478,6 @@ ignore = [
     "DOC502",  # Raised exception is not explicitly raised
     "PERF203",  # try-except-in-loop (intentional per-item error handling)
     "SIM117",  # multiple-with-statements (combining often exceeds line length)
-    "UP042",  # replace-str-enum: StrEnum changes str(member) from "Class.MEMBER" to member.value
 ]
 extend-select = [
     "D204",  # 1 blank line required after class docstring
