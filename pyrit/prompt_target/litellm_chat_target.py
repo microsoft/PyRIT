@@ -54,13 +54,8 @@ from pyrit.prompt_target.common.target_trace_config import (
     record_provider_trace_reference,
     request_trace_headers,
 )
-from pyrit.prompt_target.common.tool_call_history import (
-    TOOL_CALL_INPUT_MODALITIES,
-)
-from pyrit.prompt_target.common.tool_provider import (
-    Tool,
-    ToolProvider,
-)
+from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
+from pyrit.prompt_target.common.tool_provider import Tool, ToolProvider
 from pyrit.prompt_target.common.utils import (
     build_empty_truncated_response,
     limit_requests_per_minute,
