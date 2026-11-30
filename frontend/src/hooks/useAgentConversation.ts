@@ -6,6 +6,7 @@ import type {
   ActiveAgentTurn,
   AgentConversationResponse,
   AgentConversationSummary,
+  AgentPageReference,
   AgentTurnRequest,
   AgentTurnStarted,
   BackendMessage,
@@ -35,8 +36,8 @@ export interface AgentConversationRead {
   readonly error: string | null
   /** The last read couldn't reach the backend; reads keep retrying, and Stop can't be sent meanwhile. */
   readonly unreachable: boolean
-  /** Starts a turn; resolves whether the backend accepted it. */
-  readonly send: (text: string, targetRegistryName: string) => Promise<boolean>
+  /** Starts a turn, sharing the page reference when one is given; resolves whether the backend accepted it. */
+  readonly send: (text: string, targetRegistryName: string, pageReference?: AgentPageReference | null) => Promise<boolean>
   readonly stop: () => Promise<void>
 }
 
@@ -113,8 +114,15 @@ export function useAgentConversation(operator: string | null): AgentConversation
     }
   }, [])
 
-  const send = useCallback(async (text: string, targetRegistryName: string): Promise<boolean> => {
-    const request: AgentTurnRequest = { message: text, agent_target_registry_name: targetRegistryName, operator }
+  const send = useCallback(async (
+    text: string, targetRegistryName: string, pageReference: AgentPageReference | null = null,
+  ): Promise<boolean> => {
+    const request: AgentTurnRequest = {
+      message: text,
+      agent_target_registry_name: targetRegistryName,
+      operator,
+      ...(pageReference === null ? {} : { page_reference: pageReference }),
+    }
     if (sending.current) return false
     sending.current = true
     setStarting(true)

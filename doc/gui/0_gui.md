@@ -50,9 +50,11 @@ server can't run agent conversations. Send a message to get a reply from the age
 target; while it replies, **Stop** ends only that reply, and the target can't be
 changed until the reply ends. The agent looks up Co-PyRIT data as you, and starts a
 scan only after describing it and getting your confirmation; each
-reply shows what it looked up in a summary you can expand. Drag the pane's edge
-to resize it, or click the edge to step through three widths; the pane keeps its
-width after a refresh.
+reply shows what it looked up in a summary you can expand. Above the message box,
+a chip names the attack, scan, or page you're viewing, which your next message
+shares with the agent; remove it to leave the page out, or select
+**Share this page** to add it back. Drag the pane's edge to resize it, or click
+the edge to step through three widths; the pane keeps its width after a refresh.
 
 ## Chat
 

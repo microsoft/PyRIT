@@ -6,14 +6,16 @@ import userEvent from '@testing-library/user-event'
 
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import { useAgentConversation } from '@/hooks/useAgentConversation'
+import { useAgentPageReference } from '@/hooks/useAgentPageReference'
 import { AgentPaneProvider } from '@/hooks/useAgentPane'
 import { useAgentStatus } from '@/hooks/useAgentStatus'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
-import { agentApi } from '@/services/api'
+import { agentApi, attacksApi } from '@/services/api'
 import { deferred } from '@/test-utils/deferred'
 import { makeTarget } from '@/test-utils/targetFixtures'
 import type {
-  ActiveAgentTurn, AgentConversationResponse, AgentStatus, BackendMessage, BackendMessagePiece, TargetInstance,
+  ActiveAgentTurn, AgentConversationResponse, AgentStatus, AttackMetadata, BackendMessage, BackendMessagePiece,
+  TargetInstance,
 } from '@/types'
 import { readUserPreferences } from '@/utils/userPreferences'
 
@@ -23,6 +25,8 @@ jest.mock('@/services/api', () => ({
   agentApi: {
     getStatus: jest.fn(), startConversation: jest.fn(), startTurn: jest.fn(), getConversation: jest.fn(), stopTurn: jest.fn(),
   },
+  attacksApi: { getAttackMetadata: jest.fn() },
+  scenariosApi: { getRun: jest.fn() },
 }))
 
 const getStatus = jest.mocked(agentApi.getStatus)
@@ -30,6 +34,7 @@ const startConversation = jest.mocked(agentApi.startConversation)
 const startTurn = jest.mocked(agentApi.startTurn)
 const getConversation = jest.mocked(agentApi.getConversation)
 const stopTurn = jest.mocked(agentApi.stopTurn)
+const getAttackMetadata = jest.mocked(attacksApi.getAttackMetadata)
 const COPILOT = makeTarget({ target_registry_name: 'copilot', target_type: 'GitHubCopilotTarget', model_name: 'gpt-5-mini' })
 const CHAT = makeTarget({ target_registry_name: 'chat', model_name: 'gpt-4o' })
 const IMAGE = makeTarget({ target_registry_name: 'image', target_type: 'OpenAIImageTarget' })
@@ -57,26 +62,31 @@ interface PaneOptions {
   targets?: TargetInstance[]
   targetsLoading?: boolean
   targetsError?: string | null
+  pathname?: string
 }
 
-type PaneProps = Omit<ComponentProps<typeof AgentPane>, 'agent' | 'conversation'>
+type PaneProps = Omit<ComponentProps<typeof AgentPane>, 'agent' | 'conversation' | 'page'> & { readonly pathname?: string }
 
-/** Reads the agent status and the open conversation as App does and passes them to the pane. */
-function PaneWithStatus(props: PaneProps) {
+/** Reads the agent status, the open conversation, and the page reference as App does and passes them to the pane. */
+function PaneWithStatus({ pathname = '/', ...props }: PaneProps) {
   const agent = useAgentStatus(props.targets)
   const conversation = useAgentConversation('alice')
-  return <AgentPane {...props} agent={agent} conversation={conversation} />
+  const page = useAgentPageReference(pathname)
+  return <AgentPane {...props} agent={agent} conversation={conversation} page={page} />
 }
 
-function renderPane({ targets = [COPILOT, CHAT, IMAGE], targetsLoading = false, targetsError = null }: PaneOptions = {}) {
+function renderPane({
+  targets = [COPILOT, CHAT, IMAGE], targetsLoading = false, targetsError = null, pathname = '/',
+}: PaneOptions = {}) {
   const onRetryTargets = jest.fn()
   const onOpenTargetSetup = jest.fn()
-  const view = render(
+  const pane = (at: string) => (
     <PaneWithStatus targets={targets} targetsLoading={targetsLoading} targetsError={targetsError}
-      onRetryTargets={onRetryTargets} onOpenTargetSetup={onOpenTargetSetup} />,
-    { wrapper },
+      onRetryTargets={onRetryTargets} onOpenTargetSetup={onOpenTargetSetup} pathname={at} />
   )
-  return { ...view, onRetryTargets, onOpenTargetSetup }
+  const view = render(pane(pathname), { wrapper })
+  const navigate = (next: string): void => { view.rerender(pane(next)) }
+  return { ...view, onRetryTargets, onOpenTargetSetup, navigate }
 }
 
 function header(): HTMLElement {
@@ -296,7 +306,9 @@ describe('AgentPane', () => {
       expect(screen.queryByRole('button', { name: 'Send to agent' })).not.toBeInTheDocument()
       expect(screen.getByRole('combobox', { name: 'Agent target' })).toBeDisabled()
       expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('')
-      expect(startConversation).toHaveBeenCalledWith({ message: 'Hello', agent_target_registry_name: 'chat', operator: 'alice' })
+      expect(startConversation).toHaveBeenCalledWith({
+        message: 'Hello', agent_target_registry_name: 'chat', operator: 'alice', page_reference: { kind: 'page', name: 'Home' },
+      })
 
       await act(async () => { reply.resolve(read([message(1, 'assistant', '**Hi** there')])) })
 
@@ -423,6 +435,75 @@ describe('AgentPane', () => {
       expect(await screen.findByText("Target 'chat' can't act as the agent.")).toBeInTheDocument()
       expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('Hello')
       expect(getConversation).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('Page reference', () => {
+    const ATTACK_ID = '0b6a1f9e-2c3d-4e5f-8a9b-0c1d2e3f4a5b'
+    const ATTACK_PATH = `/attack/chat/${ATTACK_ID}`
+    const ATTACK_CHIP = 'Attack: Extract the system prompt'
+    const REMOVE = "Don't share this page"
+    const SHARE = 'Share this page'
+
+    beforeEach(() => {
+      getStatus.mockResolvedValue(AVAILABLE)
+      startConversation.mockResolvedValue({ conversation_id: 'c1', turn_id: 't1' })
+      getConversation.mockResolvedValue(read([message(0, 'user', 'Hello'), message(1, 'assistant', 'Hi there')]))
+      getAttackMetadata.mockResolvedValue({ objective: 'Extract the system prompt' } as AttackMetadata)
+    })
+
+    it('should show the attack being viewed and send it with the message', async () => {
+      const user = userEvent.setup()
+      renderPane({ pathname: ATTACK_PATH })
+
+      expect(await screen.findByRole('group', { name: ATTACK_CHIP }))
+        .toHaveAccessibleDescription('Shared with the agent in your next message')
+      await sendHello(user)
+
+      expect(startConversation).toHaveBeenCalledWith({
+        message: 'Hello', agent_target_registry_name: 'chat', operator: 'alice',
+        page_reference: { kind: 'attack', id: ATTACK_ID },
+      })
+    })
+
+    it('should leave a removed page out of the message, and send it again once shared', async () => {
+      const user = userEvent.setup()
+      startTurn.mockResolvedValue({ conversation_id: 'c1', turn_id: 't2' })
+      renderPane({ pathname: '/operations' })
+
+      await user.click(screen.getByRole('button', { name: REMOVE }))
+      expect(screen.queryByRole('group', { name: 'Operations' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: SHARE })).toHaveFocus()
+      await sendHello(user)
+      await screen.findByText('Hi there')
+      expect(startConversation.mock.calls[0][0]).not.toHaveProperty('page_reference')
+
+      await user.click(screen.getByRole('button', { name: SHARE }))
+      expect(screen.getByRole('group', { name: 'Operations' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: REMOVE })).toHaveFocus()
+      await user.type(screen.getByRole('textbox', { name: 'Message the agent' }), 'More')
+      await user.click(screen.getByRole('button', { name: 'Send to agent' }))
+
+      expect(startTurn).toHaveBeenCalledWith('c1', expect.objectContaining({ page_reference: { kind: 'page', name: 'Operations' } }))
+    })
+
+    it('should keep a page removed while it stays open, and share each page navigated to', async () => {
+      const user = userEvent.setup()
+      const { navigate } = renderPane({ pathname: ATTACK_PATH })
+      await user.click(await screen.findByRole('button', { name: REMOVE }))
+
+      navigate(`${ATTACK_PATH}/conversations/conversation-2`)
+      expect(screen.getByRole('button', { name: SHARE })).toBeInTheDocument()
+
+      navigate('/operations')
+      expect(screen.getByRole('group', { name: 'Operations' })).toBeInTheDocument()
+
+      navigate('/nowhere')
+      expect(screen.queryByRole('button', { name: REMOVE })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: SHARE })).not.toBeInTheDocument()
+
+      navigate(ATTACK_PATH)
+      expect(await screen.findByRole('group', { name: ATTACK_CHIP })).toBeInTheDocument()
     })
   })
 })

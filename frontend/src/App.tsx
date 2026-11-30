@@ -42,6 +42,7 @@ import {
 } from './components/History/scenarioHistoryFilters'
 import type { ScenarioHistoryFilters } from './components/History/scenarioHistoryFilters'
 import type { ViewName } from './components/Sidebar/Navigation'
+import { VIEW_PATHS, viewFromPath } from './components/Sidebar/navigationViews'
 import type {
   AttackMetadata, AttackOutcome, AttackSummary, BackendScore, Operation, TargetInfo, TargetInstance, TargetReference,
   AttackConversationReferencesView, ConversationMessagesResponse, ScenarioActiveConversation, UserPreferences,
@@ -65,6 +66,7 @@ import { useTour } from './hooks/useTour'
 import { ChatDraftProvider, useChatDraftHandoff } from './hooks/useChatDraftHandoff'
 import { AgentPaneProvider } from './hooks/useAgentPane'
 import { useAgentConversation } from './hooks/useAgentConversation'
+import { useAgentPageReference } from './hooks/useAgentPageReference'
 import { useAgentStatus } from './hooks/useAgentStatus'
 import {
   attackConversationRoutePath,
@@ -113,49 +115,6 @@ const FeedbackDialog = lazy(() => import('./components/Feedback/FeedbackDialog')
 const AUTO_DISMISS_MS = 5_000
 const HISTORY_ATTACKS_PATH = '/attack/history'
 const HISTORY_SCANNER_PATH = '/scanner/history'
-
-/** Maps each navigable view to its canonical URL path. */
-const VIEW_PATHS: Record<ViewName, string> = {
-  home: '/',
-  chat: '/attack/chat',
-  analytics: '/analytics',
-  operations: '/operations',
-  registry: '/registry/targets',
-  scenarios: '/scanner/launch',
-  datasets: DATASETS_PATH,
-  configuration: '/config',
-}
-
-/**
- * Resolves the active view from a URL path, defaulting to home for unknown
- * paths. Scanner catalog routes and persisted scanner-history routes are
- * prefix-matched since they carry path parameters rather than single canonical
- * `VIEW_PATHS` entries.
- */
-function viewFromPath(pathname: string): ViewName {
-  if (pathname === '/attack/history') {
-    return 'chat'
-  }
-  if (pathname === '/targets' || pathname.startsWith('/registry')) {
-    return 'registry'
-  }
-  if (pathname.startsWith(`${VIEW_PATHS.operations}/`)) {
-    return 'operations'
-  }
-  if (pathname === '/scanner' || pathname.startsWith('/scanner/')) {
-    return 'scenarios'
-  }
-  if (
-    pathname === VIEW_PATHS.datasets
-    || pathname.startsWith(`${VIEW_PATHS.datasets}/`)
-  ) {
-    return 'datasets'
-  }
-  const match = (Object.entries(VIEW_PATHS) as [ViewName, string][]).find(
-    ([, path]) => path === pathname,
-  )
-  return match ? match[0] : 'home'
-}
 
 // Screens with ids in the URL. Matching on the pattern keeps the ids out of the screen key, so
 // moving between attacks, conversations or runs doesn't remount the screen. Add every new route
@@ -343,7 +302,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
   const attackMatch = matchPath({ path: '/attack/chat/:attackId', end: true }, location.pathname)
   const routeAttackId = conversationMatch?.params.attackId ?? attackMatch?.params.attackId ?? null
   const routeConversationId = conversationMatch?.params.conversationId ?? null
-  const currentView: ViewName = routeAttackId !== null ? 'chat' : viewFromPath(location.pathname)
+  const currentView: ViewName = routeAttackId !== null ? 'chat' : viewFromPath(location.pathname) ?? 'home'
   const [canManageConfiguration, setCanManageConfiguration] = useState(false)
   const [chatToolbarContainer, setChatToolbarContainer] = useState<HTMLDivElement | null>(null)
 
@@ -377,6 +336,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
     }).filter((entry): entry is [string, string] => entry[1] !== null),
   ), [defaultLabels, preferences.labels, operatorAlias])
   const agentConversation = useAgentConversation(globalLabels.operator ?? null)
+  const agentPageReference = useAgentPageReference(location.pathname)
 
   const rerunValues = matchPath('/scanner/launch/:scenarioName', location.pathname)
     ? new URLSearchParams(location.search).getAll('rerun') : []
@@ -1050,6 +1010,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                 onOpenTargetSetup={() => { handleNavigate('registry') }}
                 agent={agentStatus}
                 conversation={agentConversation}
+                page={agentPageReference}
               />
             }
             featureNavigation={(currentView === 'chat' || currentView === 'scenarios') && (

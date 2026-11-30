@@ -12,6 +12,11 @@ export const useAgentComposerStyles = makeStyles({
     borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
     backgroundColor: tokens.colorNeutralBackground1,
   },
+  pageReference: {
+    display: 'flex',
+    minWidth: 0,
+    marginBottom: tokens.spacingVerticalS,
+  },
   messageBox: {
     boxSizing: 'border-box',
     width: '100%',

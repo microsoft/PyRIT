@@ -2,6 +2,7 @@ import { Button, MessageBar, MessageBarBody, Tooltip } from '@fluentui/react-com
 import { PanelRightContractRegular, SparkleRegular } from '@fluentui/react-icons'
 
 import type { AgentConversationRead } from '@/hooks/useAgentConversation'
+import type { AgentPageReferenceRead } from '@/hooks/useAgentPageReference'
 import { useAgentPane } from '@/hooks/useAgentPane'
 import type { AgentStatusRead } from '@/hooks/useAgentStatus'
 import { useFollowLatest } from '@/hooks/useFollowLatest'
@@ -27,11 +28,13 @@ interface AgentPaneProps {
   readonly agent: AgentStatusRead
   /** The open conversation, read outside the pane for the same reason. */
   readonly conversation: AgentConversationRead
+  /** The page the operator is viewing, read outside the pane so a removed reference stays removed. */
+  readonly page: AgentPageReferenceRead
 }
 
 /** The Agent pane's contents: its header with the agent target, the conversation area, and the message box. */
 export default function AgentPane({
-  targets, targetsLoading, targetsError, onRetryTargets, onOpenTargetSetup, agent, conversation,
+  targets, targetsLoading, targetsError, onRetryTargets, onOpenTargetSetup, agent, conversation, page,
 }: AgentPaneProps) {
   const styles = useAgentPaneStyles()
   const { setOpen, target, setTarget, draft, setDraft } = useAgentPane()
@@ -61,7 +64,8 @@ export default function AgentPane({
   const send = (): void => {
     if (!chosenTarget) return
     const text = draft
-    void conversation.send(text, chosenTarget.target_registry_name).then((accepted: boolean) => {
+    const pageReference = page.shared ? page.reference : null
+    void conversation.send(text, chosenTarget.target_registry_name, pageReference).then((accepted: boolean) => {
       if (!accepted) return
       // Text typed while the turn was being accepted stays.
       setDraft((current: string) => (current === text ? '' : current))
@@ -118,7 +122,7 @@ export default function AgentPane({
         </MessageBar>
       )}
       {/* A backend that can't be reached can't stop anything; Stop returns once a read succeeds. */}
-      <AgentComposer sendBlockedReason={sendBlockedReason} onSend={send} responding={responding}
+      <AgentComposer sendBlockedReason={sendBlockedReason} onSend={send} responding={responding} page={page}
         onStop={conversation.activeTurn && !conversation.unreachable ? () => { void conversation.stop() } : undefined} />
     </div>
   )

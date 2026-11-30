@@ -5,9 +5,11 @@ import { Button } from '@fluentui/react-components'
 import { SendRegular, StopRegular } from '@fluentui/react-icons'
 
 import { useAgentPane } from '@/hooks/useAgentPane'
+import type { AgentPageReferenceRead } from '@/hooks/useAgentPageReference'
 
 import { useAgentComposerStyles } from './AgentComposer.styles'
 import { AGENT_MESSAGE_BOX_ID } from './agentPaneIds'
+import PageReferenceChip from './PageReferenceChip'
 
 const RESPONDING_HINT = 'Stop ends only this reply.'
 
@@ -19,10 +21,12 @@ interface AgentComposerProps {
   /** While the agent replies, Stop replaces Send. */
   readonly responding?: boolean
   readonly onStop?: (() => void) | undefined
+  /** The page reference shown above the message box, when the page has one. */
+  readonly page?: AgentPageReferenceRead
 }
 
 /** The Agent pane's message box. It starts at two lines and grows to eight, then scrolls. */
-export default function AgentComposer({ sendBlockedReason, onSend, responding = false, onStop }: AgentComposerProps) {
+export default function AgentComposer({ sendBlockedReason, onSend, responding = false, onStop, page }: AgentComposerProps) {
   const styles = useAgentComposerStyles()
   const hintId = useId()
   const { draft, setDraft } = useAgentPane()
@@ -45,6 +49,11 @@ export default function AgentComposer({ sendBlockedReason, onSend, responding = 
 
   return (
     <div className={styles.root}>
+      {page?.reference && (
+        <div className={styles.pageReference}>
+          <PageReferenceChip reference={page.reference} shared={page.shared} onSharedChange={page.setShared} />
+        </div>
+      )}
       <textarea
         id={AGENT_MESSAGE_BOX_ID}
         ref={messageBoxRef}

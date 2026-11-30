@@ -458,12 +458,22 @@ export interface AgentStatus {
   readonly excluded_targets: ExcludedAgentTarget[]
 }
 
+/**
+ * The attack, scan, or other page the operator is viewing. Attack and scan IDs are UUIDs; a page
+ * name is its navigation label. The agent gets only this and reads the record through lookups.
+ */
+export type AgentPageReference =
+  | { readonly kind: 'attack' | 'scan'; readonly id: string }
+  | { readonly kind: 'page'; readonly name: string }
+
 /** The operator's message and the agent target for one turn. */
 export interface AgentTurnRequest {
   readonly message: string
   readonly agent_target_registry_name: string
   /** The labels bar's operator label, shown on a new conversation; the backend ignores it with sign-in. */
   readonly operator: string | null
+  /** Left out when the operator removed it or the page has none. */
+  readonly page_reference?: AgentPageReference
 }
 
 /** A turn the backend accepted, before its reply arrives. */
