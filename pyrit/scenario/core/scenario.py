@@ -102,7 +102,6 @@ from pyrit.scenario.core.dataset_configuration import (
     DatasetConstraintError,
     DatasetSource,
     DatasetSourceKind,
-    ExactExampleDatasetConfiguration,
     MissingDatasetError,
     prepare_configurations_async,
 )
@@ -900,7 +899,7 @@ class Scenario(ABC):
         self._resolve_runtime_configuration(require_objective_target=False)
         if target_is_configured and self._objective_target is None:
             raise ValueError("target_is_configured requires a resolved objective_target")
-        exact_population = isinstance(self._dataset_config, ExactExampleDatasetConfiguration)
+        exact_population = self._dataset_config.has_exact_population
         budget = self._dataset_config.get_size_budget() if exact_population else self._get_run_size_budget()
         cap = self._dataset_config.max_total
         if not exact_population and cap != "all" and isinstance(budget, BoundedDatasetSize):

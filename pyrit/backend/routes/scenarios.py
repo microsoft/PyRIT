@@ -58,6 +58,9 @@ from pyrit.models.scenario_readiness import ScenarioReadiness
 
 router = APIRouter(prefix="/scenarios", tags=["scenarios"])
 
+# Statuses an exact example selection error shares with other request errors.
+_SelectionOrProblemDetail = DatasetExampleSelectionProblemDetail | ProblemDetail
+
 
 @router.get("/runs/{scenario_result_id}/launch-configuration", response_model=RunScenarioRequest)
 async def get_launch_configuration_async(scenario_result_id: IdentifierStr) -> RunScenarioRequest:
@@ -205,7 +208,7 @@ async def get_scenario(scenario_name: IdentifierStr) -> RegisteredScenario:  # p
     "/catalog/{scenario_name}/estimate",
     response_model=ScenarioRunSizeEstimate,
     responses={
-        400: {"model": ProblemDetail, "description": "Invalid estimate configuration"},
+        400: {"model": _SelectionOrProblemDetail, "description": "Invalid estimate configuration or example selection"},
         404: {"model": ProblemDetail, "description": "Scenario not found"},
         409: {
             "model": DatasetExampleSelectionProblemDetail,
@@ -251,7 +254,7 @@ async def estimate_scenario_run_size(  # pyrit-async-suffix-exempt
     "/catalog/{scenario_name}/datasets/load",
     response_model=ScenarioDatasetLoadResponse,
     responses={
-        400: {"model": ProblemDetail, "description": "Invalid dataset selection"},
+        400: {"model": _SelectionOrProblemDetail, "description": "Invalid dataset selection"},
         404: {"model": ProblemDetail, "description": "Scenario not found"},
     },
 )
@@ -286,11 +289,17 @@ async def load_scenario_datasets_async(
     response_model=ScenarioRunSummary,
     status_code=status.HTTP_202_ACCEPTED,
     responses={
-        400: {"model": ProblemDetail, "description": "Invalid request (bad scenario/target/technique)"},
+        400: {
+            "model": _SelectionOrProblemDetail,
+            "description": "Invalid request (bad scenario/target/technique or example selection)",
+        },
         404: {"model": ProblemDetail, "description": "Saved run not found"},
         409: {
-            "model": ProblemDetail,
-            "description": "Saved run cannot be resumed, or a launch script would replace a saved entry",
+            "model": _SelectionOrProblemDetail,
+            "description": (
+                "Saved run cannot be resumed, a launch script would replace a saved entry, "
+                "or a selected example changed since it was read"
+            ),
         },
     },
 )
@@ -335,9 +344,18 @@ async def start_scenario_run(  # pyrit-async-suffix-exempt
     response_model=ScenarioRunSummary,
     status_code=status.HTTP_202_ACCEPTED,
     responses={
-        400: {"model": ProblemDetail, "description": "Saved configuration is no longer available or compatible"},
+        400: {
+            "model": _SelectionOrProblemDetail,
+            "description": "Saved configuration is no longer available or compatible",
+        },
         404: {"model": ProblemDetail, "description": "Saved run not found"},
-        409: {"model": ProblemDetail, "description": "Run is ineligible or has no saved launch configuration"},
+        409: {
+            "model": _SelectionOrProblemDetail,
+            "description": (
+                "Run is ineligible or has no saved launch configuration, "
+                "or a selected example changed since it was read"
+            ),
+        },
     },
 )
 async def resume_scenario_run_async(*, scenario_result_id: IdentifierStr) -> ScenarioRunSummary:

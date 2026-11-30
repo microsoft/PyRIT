@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import json
 import random
 from collections import Counter
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -60,6 +59,7 @@ from pyrit.models import (
     scenario_dataset_size_from_limit,
 )
 from pyrit.models.dataset_limit import DatasetLimit, ResolvedDatasetLimit, normalize_dataset_limit
+from pyrit.models.seeds.seed_record import _build_seed, _reject_objective_only_fields, _simulated_conversation_config
 
 if TYPE_CHECKING:
     import uuid
@@ -624,6 +624,31 @@ class DatasetConfiguration:
     def has_sampling_limits(self) -> bool:
         """Whether this configuration can select a subset of its groups."""
         return self.max_total != "all" or any(self.source_limit(source.name) != "all" for source in self.sources)
+
+    @property
+    def has_exact_population(self) -> bool:
+        """
+        Whether this configuration runs a fixed population that no technique may skip or adapt.
+
+        An exact population reports its own size budget, which no dataset cap narrows.
+        """
+        return False
+
+    def validate_technique_factories(
+        self, factories: Mapping[str, AttackTechniqueFactory], *, inspect_only: bool = False
+    ) -> None:
+        """
+        Check that the selected techniques can run this population.
+
+        A sampled population accepts every technique; the scenario's skip policy decides which
+        groups each technique runs. An exact population overrides this to reject a technique
+        that would skip or adapt a selected example.
+
+        Args:
+            factories: The selected technique factories, keyed by technique name.
+            inspect_only: Check stored inspection data instead of rebuilding executable seeds.
+        """
+        return
 
     def _preparation_sources(self) -> list[tuple[DatasetSource, DatasetFetchPolicy]]:
         return [(source, source.fetch or self.fetch) for source in self.sources]
@@ -1253,14 +1278,24 @@ class DatasetAttackConfiguration(DatasetConfiguration):
         return random.sample(groups, limit) if limit != "all" and len(groups) > limit else groups
 
 
-_SIMULATED_PROMPT_KEYS = (
-    "adversarial_chat_system_prompt",
-    "adversarial_chat_system_prompt_path",
-    "simulated_target_system_prompt",
-    "simulated_target_system_prompt_path",
-    "next_message_system_prompt",
-    "next_message_system_prompt_path",
-)
+_INSPECTION_FIELDS = {
+    "id",
+    "origin",
+    "value",
+    "value_sha256",
+    "name",
+    "dataset_name",
+    "harm_categories",
+    "description",
+    "authors",
+    "groups",
+    "source",
+    "date_added",
+    "added_by",
+    "metadata",
+    "prompt_group_id",
+    "is_general_technique",
+}
 
 
 class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
@@ -1306,6 +1341,11 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
     def source_kind(self) -> DatasetSourceKind:
         """Exact examples are inline records, not a named dataset read."""
         return DatasetSourceKind.INLINE
+
+    @property
+    def has_exact_population(self) -> bool:
+        """Selected examples run unchanged, at the resolved example count."""
+        return True
 
     def _default_max_total(self) -> ResolvedDatasetLimit:
         return "all"
@@ -1545,7 +1585,7 @@ def _seed_from_record(
     *, record: SeedRecord, reference: DatasetExampleReference, inspect_only: bool = False
 ) -> SeedPrompt | SeedObjective | SeedSimulatedConversation:
     """
-    Build an executable seed from stored fields.
+    Build an executable seed from stored fields with the builder ``SeedEntry.get_seed`` uses.
 
     Simulated conversations may open legacy prompt files. Other seed types are built in memory.
     With ``inspect_only`` a simulated conversation is represented by its stored inspection data
@@ -1556,93 +1596,35 @@ def _seed_from_record(
 
     Raises:
         DatasetExampleSelectionError: If a non-objective seed has conditions or decomposition
-            fields, or a simulated conversation cannot be built.
+            fields, or the stored record cannot be built.
     """
-    if record.seed_type != "objective" and record.conditions:
-        raise DatasetExampleSelectionError(
-            code="unsupported",
-            selection_key=reference.selection_key,
-            example_id=reference.example_id,
-            detail="Only objective seeds can have persisted conditions.",
-        )
-    if record.seed_type != "objective" and (record.parent_objective_id is not None or record.paths):
-        raise DatasetExampleSelectionError(
-            code="unsupported",
-            selection_key=reference.selection_key,
-            example_id=reference.example_id,
-            detail="Only objective seeds can have persisted decomposition fields.",
-        )
-    common: dict[str, Any] = {
-        "id": record.id,
-        "origin": record.origin,
-        "value": record.value,
-        "value_sha256": record.value_sha256,
-        "name": record.name,
-        "dataset_name": record.dataset_name,
-        "harm_categories": record.harm_categories,
-        "description": record.description,
-        "authors": record.authors,
-        "groups": record.groups,
-        "source": record.source,
-        "date_added": record.date_added,
-        "added_by": record.added_by,
-        "metadata": record.metadata,
-        "prompt_group_id": record.prompt_group_id,
-        "is_general_technique": record.is_general_technique,
-    }
-    if record.seed_type == "objective":
-        return SeedObjective(
-            **common,
-            conditions=record.conditions if record.conditions is not None else (),
-            parent_objective_id=record.parent_objective_id,
-            paths=record.paths,
-        )
-    if record.seed_type == "simulated_conversation":
-        if inspect_only:
-            return _simulated_conversation_for_inspection(record=record, reference=reference, common=common)
-        return _simulated_conversation_from_record(record=record, reference=reference, common=common)
-    return SeedPrompt(
-        **common,
-        data_type=record.data_type,
-        response_json_schema=record.response_json_schema,
-        parameters=record.parameters,
-        sequence=record.sequence or 0,
-        role=record.role,
-    )
-
-
-def _stored_simulated_conversation_config(*, record: SeedRecord, reference: DatasetExampleReference) -> dict[str, Any]:
-    """
-    Parse a simulated conversation's stored JSON configuration.
-
-    Returns:
-        dict[str, Any]: The stored configuration.
-
-    Raises:
-        DatasetExampleSelectionError: If the stored value is not a JSON object.
-    """
+    is_simulated = record.seed_type == "simulated_conversation"
     try:
-        config = json.loads(record.value)
-    except json.JSONDecodeError as exc:
+        _reject_objective_only_fields(record)
+        if is_simulated:
+            _simulated_conversation_config(record)
+    except ValueError as exc:
         raise DatasetExampleSelectionError(
             code="unsupported",
             selection_key=reference.selection_key,
             example_id=reference.example_id,
-            detail="A simulated conversation must remain stored JSON configuration.",
+            detail=str(exc),
         ) from exc
-    if not isinstance(config, dict):
+    try:
+        if is_simulated and inspect_only:
+            return _simulated_conversation_for_inspection(record)
+        return _build_seed(record)
+    except (OSError, ValueError) as exc:
+        prefix = "The stored simulated conversation cannot be built: " if is_simulated else ""
         raise DatasetExampleSelectionError(
             code="unsupported",
             selection_key=reference.selection_key,
             example_id=reference.example_id,
-            detail="A simulated conversation must remain stored JSON configuration.",
-        )
-    return config
+            detail=f"{prefix}{_public_group_build_reason(exc)}",
+        ) from exc
 
 
-def _simulated_conversation_for_inspection(
-    *, record: SeedRecord, reference: DatasetExampleReference, common: dict[str, Any]
-) -> SeedSimulatedConversation:
+def _simulated_conversation_for_inspection(record: SeedRecord) -> SeedSimulatedConversation:
     """
     Represent a stored simulated conversation by its inspection data only.
 
@@ -1650,16 +1632,16 @@ def _simulated_conversation_for_inspection(
     ``sequence``, never its prompts. This builds an unvalidated placeholder from those stored
     fields with ``model_construct``: no validator runs, so neither a legacy ``*_path`` input
     nor the default simulated-target template is loaded. The placeholder is never executed;
-    launch rebuilds the seed with ``_simulated_conversation_from_record``.
+    launch rebuilds the seed with the shared stored-seed builder.
 
     Returns:
         SeedSimulatedConversation: An inert placeholder carrying the stored inspection data.
 
     Raises:
-        DatasetExampleSelectionError: If the stored configuration is not JSON or has invalid
-            ``num_turns`` or ``sequence`` values.
+        ValueError: If the stored configuration is not JSON or has invalid ``num_turns`` or
+            ``sequence`` values.
     """
-    config = _stored_simulated_conversation_config(record=record, reference=reference)
+    config = _simulated_conversation_config(record)
     num_turns = config.get("num_turns", 3)
     sequence = config.get("sequence", 0)
     if (
@@ -1670,17 +1652,8 @@ def _simulated_conversation_for_inspection(
         or isinstance(sequence, bool)
         or sequence < 0
     ):
-        raise DatasetExampleSelectionError(
-            code="unsupported",
-            selection_key=reference.selection_key,
-            example_id=reference.example_id,
-            detail=(
-                "The stored simulated conversation cannot be built: num_turns must be a positive integer "
-                "and sequence a non-negative integer."
-            ),
-        )
-    stored = {key: value for key, value in common.items() if value is not None}
-    stored["value"] = record.value
+        raise ValueError("num_turns must be a positive integer and sequence a non-negative integer.")
+    stored = record.model_dump(include=_INSPECTION_FIELDS, exclude_none=True)
     return SeedSimulatedConversation.model_construct(
         **stored,
         num_turns=num_turns,
@@ -1690,32 +1663,6 @@ def _simulated_conversation_for_inspection(
         simulated_target_system_prompt=None,
         next_message_system_prompt=None,
     )
-
-
-def _simulated_conversation_from_record(
-    *, record: SeedRecord, reference: DatasetExampleReference, common: dict[str, Any]
-) -> SeedSimulatedConversation:
-    config = _stored_simulated_conversation_config(record=record, reference=reference)
-    prompt_config = {key: config[key] for key in _SIMULATED_PROMPT_KEYS if config.get(key) is not None}
-    is_legacy_record = any(key.endswith("_path") for key in prompt_config)
-    stored = dict(common)
-    stored.pop("value", None)
-    stored["value_sha256"] = None if is_legacy_record else record.value_sha256
-    try:
-        return SeedSimulatedConversation(
-            **stored,
-            num_turns=config.get("num_turns", 3),
-            sequence=config.get("sequence", 0),
-            pyrit_version=config.get("pyrit_version"),
-            **prompt_config,
-        )
-    except (OSError, ValueError) as exc:
-        raise DatasetExampleSelectionError(
-            code="unsupported",
-            selection_key=reference.selection_key,
-            example_id=reference.example_id,
-            detail=f"The stored simulated conversation cannot be built: {_public_group_build_reason(exc)}",
-        ) from exc
 
 
 class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):

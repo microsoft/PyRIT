@@ -294,7 +294,7 @@ class ScenarioConfigurationResolver:
             resolved["dataset_config"] = dataset_config
         elif datasets is not None:
             resolved["dataset_overrides"] = datasets
-        exact_selection = dataset_config if isinstance(dataset_config, ExactExampleDatasetConfiguration) else None
+        exact_selection = dataset_config if dataset_config is not None and dataset_config.has_exact_population else None
         if not techniques and technique_override is None and exact_selection is None:
             return resolved
 

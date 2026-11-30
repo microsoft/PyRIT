@@ -21,6 +21,7 @@ from pyrit.models.request_limits import (
     MAX_LABEL_VALUE_LENGTH,
     MAX_TEXT_LENGTH,
 )
+from pyrit.models.scenario_dataset import DatasetExampleSelectionErrorCode
 
 REGISTRY_INSTANCE_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 
@@ -171,12 +172,7 @@ class ProblemDetail(BaseModel):
 class DatasetExampleSelectionProblemDetail(ProblemDetail):
     """A problem response for an exact dataset example selection that cannot be resolved."""
 
-    code: str = Field(
-        ...,
-        description=(
-            "Stable selection error code: invalid_key, duplicate, missing, stale, conflicting_mode, or unsupported"
-        ),
-    )
+    code: DatasetExampleSelectionErrorCode = Field(..., description="Stable selection error code")
     selection_key: str | None = Field(None, description="Browse key of the offending reference, when there is one")
     example_id: UUID | None = Field(None, description="Example id of the offending reference, when there is one")
 

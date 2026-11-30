@@ -93,13 +93,19 @@ class DatasetSourceInput(BaseModel):
         return value
 
 
+DatasetExampleSelectionErrorCode = Literal[
+    "invalid_key", "duplicate", "missing", "stale", "conflicting_mode", "unsupported"
+]
+"""Stable codes an exact example selection error reports."""
+
+
 class DatasetExampleSelectionError(ValueError):
     """An exact example selection cannot be resolved."""
 
     def __init__(
         self,
         *,
-        code: str,
+        code: DatasetExampleSelectionErrorCode,
         detail: str,
         selection_key: str | None = None,
         example_id: UUID | None = None,
