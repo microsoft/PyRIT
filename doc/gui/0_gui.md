@@ -44,7 +44,8 @@ to new work; changes do not alter saved results.
 Select **Agent** in the header to open the Agent pane from any page. It sits
 beside the page when there's room and opens over it in narrow windows. A message
 you type stays while you move between pages; after a refresh, the pane reopens if
-you left it open, but unsent text is cleared. The **Agent target** list shows only
+you left it open and returns to the conversation you had open, still following a
+reply in progress, but unsent text is cleared. The **Agent target** list shows only
 registered targets that can act as the agent, and a banner explains when this
 server can't run agent conversations. Send a message to get a reply from the agent
 target; while it replies, **Stop** ends only that reply, and the target can't be

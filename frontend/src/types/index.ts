@@ -442,6 +442,8 @@ export interface AgentPanePreferences {
   /** In pixels, at least 240. */
   readonly width: number
   readonly target: TargetReference | null
+  /** The open conversation, reopened after a refresh; null for a new one. */
+  readonly conversationId: string | null
 }
 
 /** A registered target that can't act as the agent, and why. */

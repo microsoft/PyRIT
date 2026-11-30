@@ -46,24 +46,28 @@ describe('useAgentPane', () => {
     jest.clearAllMocks()
   })
 
-  it('should start collapsed at the default width with no target or draft', () => {
+  it('should start collapsed at the default width with no target, conversation, or draft', () => {
     const { result } = renderHook(() => useAgentPane(), { wrapper })
 
     expect(result.current.open).toBe(false)
     expect(result.current.width).toBe(390)
     expect(result.current.target).toBeNull()
+    expect(result.current.conversationId).toBeNull()
     expect(result.current.draft).toBe('')
   })
 
-  it('should remember open state, width, and target after a refresh, but not the draft', () => {
+  it('should remember open state, width, target, and the open conversation after a refresh, but not the draft', () => {
     const first = renderHook(() => useAgentPane(), { wrapper })
     act(() => {
       first.result.current.setOpen(true)
       first.result.current.setWidth(520)
       first.result.current.setTarget(AGENT_TARGET)
+      first.result.current.setConversationId('c1')
       first.result.current.setDraft('Unsent question')
     })
-    expect(readUserPreferences('tenant:alice').agentPane).toEqual({ open: true, width: 520, target: AGENT_TARGET })
+    expect(readUserPreferences('tenant:alice').agentPane).toEqual({
+      open: true, width: 520, target: AGENT_TARGET, conversationId: 'c1',
+    })
     expect(JSON.stringify(window.localStorage)).not.toContain('Unsent question')
     first.unmount()
 
@@ -71,6 +75,7 @@ describe('useAgentPane', () => {
     expect(result.current.open).toBe(true)
     expect(result.current.width).toBe(520)
     expect(result.current.target).toEqual(AGENT_TARGET)
+    expect(result.current.conversationId).toBe('c1')
     expect(result.current.draft).toBe('')
   })
 

@@ -47,11 +47,18 @@ function isScorerReference(value: unknown): value is RegisteredComponentReferenc
   )
 }
 
-function isAgentPanePreferences(value: unknown): value is AgentPanePreferences {
+function isAgentPanePreferences(
+  value: unknown,
+): value is Omit<AgentPanePreferences, 'conversationId'> & { readonly conversationId?: unknown } {
   return isRecord(value)
     && typeof value.open === 'boolean'
     && typeof value.width === 'number' && Number.isFinite(value.width) && value.width >= AGENT_PANE_MIN_WIDTH_PX
     && isTargetReference(value.target)
+}
+
+/** A bad saved conversation is forgotten rather than costing the other preferences. */
+function savedConversationId(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null
 }
 
 /** Earlier versions kept the Operation's name as a label. It becomes a name selection that the user must resolve. */
@@ -106,6 +113,7 @@ function parsePreferences(raw: string): UserPreferences {
     ...(value.chatScorer !== undefined ? { chatScorer: value.chatScorer } : {}),
     ...(value.agentPane !== undefined ? { agentPane: {
       open: value.agentPane.open, width: value.agentPane.width, target: value.agentPane.target,
+      conversationId: savedConversationId(value.agentPane.conversationId),
     } } : {}),
   }
 }

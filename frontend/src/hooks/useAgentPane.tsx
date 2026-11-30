@@ -15,14 +15,20 @@ interface AgentPaneContextValue extends AgentPanePreferences {
   setOpen: (open: boolean) => void
   setWidth: (width: number) => void
   setTarget: (target: TargetReference | null) => void
+  setConversationId: (conversationId: string | null) => void
   setDraft: Dispatch<SetStateAction<string>>
 }
 
-const DEFAULT_AGENT_PANE: AgentPanePreferences = { open: false, width: AGENT_PANE_DEFAULT_WIDTH_PX, target: null }
+const DEFAULT_AGENT_PANE: AgentPanePreferences = {
+  open: false, width: AGENT_PANE_DEFAULT_WIDTH_PX, target: null, conversationId: null,
+}
 
 const AgentPaneContext = createContext<AgentPaneContextValue | null>(null)
 
-/** Agent pane state above every route; open state, width, and target are saved, the draft only in memory. */
+/**
+ * Agent pane state above every route; open state, width, target, and the open conversation are saved,
+ * the draft only in memory.
+ */
 export function AgentPaneProvider({ children }: AgentPaneProviderProps) {
   const { preferences, updatePreferences } = useUserPreferences()
   const [draft, setDraft] = useState('')
@@ -39,10 +45,13 @@ export function AgentPaneProvider({ children }: AgentPaneProviderProps) {
     update({ width: Math.max(AGENT_PANE_MIN_WIDTH_PX, Math.round(width)) })
   }, [update])
   const setTarget = useCallback((target: TargetReference | null): void => { update({ target }) }, [update])
+  const setConversationId = useCallback((conversationId: string | null): void => {
+    update({ conversationId })
+  }, [update])
 
   const value = useMemo<AgentPaneContextValue>(() => ({
-    ...saved, draft, setOpen, setWidth, setTarget, setDraft,
-  }), [saved, draft, setOpen, setWidth, setTarget])
+    ...saved, draft, setOpen, setWidth, setTarget, setConversationId, setDraft,
+  }), [saved, draft, setOpen, setWidth, setTarget, setConversationId])
 
   return <AgentPaneContext.Provider value={value}>{children}</AgentPaneContext.Provider>
 }

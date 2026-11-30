@@ -13,6 +13,8 @@ import type {
 } from '@/types'
 import { mergeBackendMessages } from '@/utils/messageMapper'
 
+import { useAgentPane } from './useAgentPane'
+
 const READ_RETRY_DELAY_MS = 2_000
 // Read failures that mean the backend itself is down or restarting, as opposed to refusing the read.
 const UNREACHABLE_STATUSES: ReadonlySet<number> = new Set([502, 503, 504])
@@ -62,6 +64,10 @@ const EMPTY_VIEW: AgentConversationView = {
   conversationId: null, conversation: null, messages: [], activeTurn: null, interrupted: false, canContinue: true,
 }
 
+function openingView(conversationId: string): AgentConversationView {
+  return { ...EMPTY_VIEW, conversationId, canContinue: false }
+}
+
 function waitAsync(milliseconds: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve: () => void) => {
     const timer = setTimeout(resolve, milliseconds)
@@ -78,10 +84,17 @@ function waitAsync(milliseconds: number, signal: AbortSignal): Promise<void> {
  * message is already saved, and later reads wait briefly for the turn to end. A failed read is
  * retried while the turn runs, so a reply cut off by a backend restart still shows how it ended.
  * Opening a saved conversation reads it the same way. Opening another or starting a new one drops
- * whatever the previous conversation's reads, Send, or Stop return later.
+ * whatever the previous conversation's reads, Send, or Stop return later. The open conversation is
+ * saved with the pane's settings and read the same way after a refresh, sending nothing; one that
+ * no longer exists is forgotten, leaving a new conversation.
  */
 export function useAgentConversation(operator: string | null): AgentConversationRead {
-  const [view, setView] = useState<AgentConversationView>(EMPTY_VIEW)
+  const { conversationId: savedConversationId, setConversationId: saveConversationId } = useAgentPane()
+  // Kept from the first render, so another tab opening a conversation doesn't switch this one's.
+  const [restoredId] = useState(savedConversationId)
+  const [view, setView] = useState<AgentConversationView>(
+    () => restoredId === null ? EMPTY_VIEW : openingView(restoredId),
+  )
   const [starting, setStarting] = useState(false)
   // A read clears only its own failures, so a refused Send or a failed Stop stays visible.
   const [readError, setReadError] = useState<ReadFailure | null>(null)
@@ -93,7 +106,16 @@ export function useAgentConversation(operator: string | null): AgentConversation
   // another turn.
   const sending = useRef<number | null>(null)
 
-  useEffect(() => () => { reading.current?.abort() }, [])
+  const leave = useCallback((next: AgentConversationView): void => {
+    visit.current += 1
+    reading.current?.abort()
+    reading.current = null
+    setView(next)
+    setStarting(false)
+    setReadError(null)
+    setActionError(null)
+    saveConversationId(next.conversationId)
+  }, [saveConversationId])
 
   const readUntilEndAsync = useCallback(async (
     conversationId: string, known: BackendMessage[], signal: AbortSignal,
@@ -109,6 +131,11 @@ export function useAgentConversation(operator: string | null): AgentConversation
       } catch (cause: unknown) {
         if (signal.aborted) return
         const failure = toApiError(cause)
+        // It no longer exists, as after a database reset, so retrying can't help; a new conversation takes its place.
+        if (failure.status === 404) {
+          leave(EMPTY_VIEW)
+          return
+        }
         const unreachable = failure.isNetworkError || UNREACHABLE_STATUSES.has(failure.status ?? 0)
         setReadError({ detail: unreachable ? UNREACHABLE_TEXT : failure.detail, unreachable })
         await waitAsync(READ_RETRY_DELAY_MS, signal)
@@ -127,7 +154,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
       })
       if (response.active_turn === null) return
     }
-  }, [])
+  }, [leave])
 
   const startReading = useCallback((conversationId: string, known: BackendMessage[]): void => {
     reading.current?.abort()
@@ -135,6 +162,12 @@ export function useAgentConversation(operator: string | null): AgentConversation
     reading.current = controller
     void readUntilEndAsync(conversationId, known, controller.signal)
   }, [readUntilEndAsync])
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the read sets state only once the backend answers
+    if (restoredId !== null) startReading(restoredId, [])
+    return () => { reading.current?.abort() }
+  }, [restoredId, startReading])
 
   const send = useCallback(async (
     text: string, targetRegistryName: string, pageReference: AgentPageReference | null = null,
@@ -164,6 +197,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
     // The turn runs on in the conversation the operator left, and shows when they open it again.
     if (visit.current !== sentDuring) return true
     setActionError(null)
+    if (started.conversation_id !== view.conversationId) saveConversationId(started.conversation_id)
     setView((current: AgentConversationView) => ({
       ...current,
       conversationId: started.conversation_id,
@@ -172,7 +206,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
     }))
     startReading(started.conversation_id, view.messages)
     return true
-  }, [operator, startReading, view.conversationId, view.messages])
+  }, [operator, saveConversationId, startReading, view.conversationId, view.messages])
 
   const stop = useCallback(async (): Promise<void> => {
     if (view.conversationId === null || view.activeTurn === null) return
@@ -187,19 +221,8 @@ export function useAgentConversation(operator: string | null): AgentConversation
     }
   }, [view.activeTurn, view.conversationId])
 
-  const leave = useCallback((next: AgentConversationView): void => {
-    visit.current += 1
-    reading.current?.abort()
-    reading.current = null
-    setView(next)
-    setStarting(false)
-    setReadError(null)
-    setActionError(null)
-  }, [])
-
   const open = useCallback((conversationId: string): void => {
-    // Whether the caller owns it is unknown until the first read.
-    leave({ ...EMPTY_VIEW, conversationId, canContinue: false })
+    leave(openingView(conversationId))
     startReading(conversationId, [])
   }, [leave, startReading])
 

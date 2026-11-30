@@ -33,6 +33,7 @@ const chosenPreferences: UserPreferences = {
     open: true,
     width: 520,
     target: { registryName: 'agent', identifierHash: 'agent-hash' },
+    conversationId: 'agent-conversation',
   },
 }
 
@@ -323,6 +324,24 @@ describe('useUserPreferences', () => {
     act(() => result.current.updatePreferences(() => chosenPreferences))
     expect(result.current.error).toBeNull()
     expect(readUserPreferences('tenant:alice')).toEqual(chosenPreferences)
+  })
+
+  it.each([
+    ['none', null],
+    ['missing, as saved before it was remembered', undefined],
+    ['not a string', 42],
+    ['empty', ''],
+  ])('keeps the other agent pane settings when its saved conversation is %s', (_case: string, conversationId: unknown) => {
+    window.localStorage.setItem('pyrit.userPreferences.v1.tenant:alice', JSON.stringify({
+      ...chosenPreferences, agentPane: { ...chosenPreferences.agentPane, conversationId },
+    }))
+
+    const { result } = renderHook(() => useUserPreferences(), { wrapper })
+
+    expect(result.current.error).toBeNull()
+    expect(result.current.preferences).toEqual({
+      ...chosenPreferences, agentPane: { ...chosenPreferences.agentPane, conversationId: null },
+    })
   })
 
   it('reports unavailable storage and keeps edits in memory', async () => {

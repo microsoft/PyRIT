@@ -772,7 +772,8 @@ describe('AgentPane', () => {
 
     function renderOpenPane({ unsavedWork = false }: { unsavedWork?: boolean } = {}): void {
       writeUserPreferences('local', {
-        ...DEFAULT_USER_PREFERENCES, agentPane: { open: true, width: AGENT_PANE_DEFAULT_WIDTH_PX, target: null },
+        ...DEFAULT_USER_PREFERENCES,
+        agentPane: { open: true, width: AGENT_PANE_DEFAULT_WIDTH_PX, target: null, conversationId: null },
       })
       const router = createMemoryRouter([{ path: '*', element: <Shell unsavedWork={unsavedWork} /> }], {
         initialEntries: ['/operations'],
