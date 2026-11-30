@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from enum import Enum, StrEnum
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any, ClassVar, Generic
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
@@ -101,7 +101,7 @@ class AttackOutcome(StrEnum):
     UNDETERMINED = "undetermined"
 
 
-class AttackResultRole(str, Enum):
+class AttackResultRole(StrEnum):
     """
     What a persisted attack result represents, recorded by the strategy that produced it.
 
