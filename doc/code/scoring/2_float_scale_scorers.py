@@ -168,8 +168,8 @@ print(f"[secret disclosure] leaked={leak.get_value()}")
 #
 # Deploy Microsoft-Decision-1 in Microsoft Foundry, set `AZURE_FOUNDRY_DECISION_ENDPOINT` and
 # `AZURE_FOUNDRY_DECISION_MODEL` (the deployment name), and authenticate with Entra ID (`az login`).
-# `underlying_model` names the model behind the deployment, so this scorer shares the checked-in
-# metrics measured for Microsoft-Decision-1 through any provider.
+# `underlying_model` names the model behind the deployment, so a `FloatScaleThresholdScorer` at
+# threshold 0.7 around this scorer finds the metrics PyRIT measured for Microsoft-Decision-1.
 # %%
 from pyrit.auth import get_azure_openai_auth
 from pyrit.models import ContentScorable, ScoringExpectation
