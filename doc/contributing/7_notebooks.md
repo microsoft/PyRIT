@@ -117,3 +117,16 @@ A later HTTP probe cannot recover an earlier response's requested delay. Do not
 replace this check with blanket build retries or classify every network error as
 transient; permanent HTTP failures, invalid URLs, and local-reference errors must
 remain visible.
+
+The docs workflow is narrower than the native build in two ways:
+
+- After one retry it passes with a warning when every remaining error is an
+  external link that answered 429 or 5xx. Such an answer says the server was
+  busy, not that the link is dead. A 404, a link with no response, an invalid
+  URL, or a local-reference error still fails.
+- Links to this repository's `main` branch are exempt from the network check in
+  `doc/myst.yml`. `build_scripts.validate_docs` checks them against the checkout
+  instead, so a change that moves or deletes a linked file fails before it merges.
+
+The nightly `docs-links` workflow has no such tolerance. It retries over 45
+minutes and files an issue listing the links that are still unresolved.

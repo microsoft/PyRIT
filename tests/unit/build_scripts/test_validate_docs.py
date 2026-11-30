@@ -3,7 +3,16 @@
 
 from pathlib import Path
 
-from build_scripts.validate_docs import find_orphaned_files, parse_toc_files, validate_toc_files
+import pytest
+
+from build_scripts.validate_docs import (
+    find_broken_repo_links,
+    find_orphaned_files,
+    parse_toc_files,
+    validate_toc_files,
+)
+
+MAIN = "https://github.com/microsoft/PyRIT/blob/main"
 
 
 def test_parse_toc_files_extracts_single_file() -> None:
@@ -129,3 +138,47 @@ def test_find_orphaned_files_detects_orphaned_api_pages_when_dir_exists(tmp_path
 
     assert any("pyrit_orphan.md" in o for o in orphaned)
     assert not any("pyrit_listed.md" in o for o in orphaned)
+
+
+def _repo(tmp_path: Path) -> Path:
+    (tmp_path / "doc").mkdir()
+    (tmp_path / "pyrit" / "score").mkdir(parents=True)
+    (tmp_path / "pyrit" / "score" / "scorer.py").write_text("# scorer")
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        f"[scorer]({MAIN}/pyrit/score/scorer.py)",
+        f"[lines]({MAIN}/pyrit/score/scorer.py#L10-L20)",
+        f"See {MAIN}/pyrit/score/scorer.py.",
+        "[folder](https://github.com/microsoft/PyRIT/tree/main/pyrit/score/)",
+        "[release](https://github.com/microsoft/PyRIT/tree/releases/v0.9.0/doc)",
+        "[elsewhere](https://github.com/NVIDIA/garak/blob/main/missing.py)",
+    ],
+    ids=["file", "line-anchor", "trailing-period", "folder", "other-branch", "other-repository"],
+)
+def test_find_broken_repo_links_accepts_resolving_and_unchecked_links(tmp_path: Path, link: str) -> None:
+    repo = _repo(tmp_path)
+    (repo / "doc" / "page.md").write_text(link)
+
+    assert find_broken_repo_links(repo) == []
+
+
+@pytest.mark.parametrize("source", ["doc/page.md", "doc/code/notebook.py", "pyrit/score/scorer.py"])
+def test_find_broken_repo_links_reports_missing_path_in_docs_and_docstrings(tmp_path: Path, source: str) -> None:
+    repo = _repo(tmp_path)
+    (repo / source).parent.mkdir(parents=True, exist_ok=True)
+    (repo / source).write_text(f"[moved]({MAIN}/pyrit/score/moved.py)")
+
+    assert find_broken_repo_links(repo) == [f"{source} links to 'pyrit/score/moved.py' on main, which does not exist"]
+
+
+def test_find_broken_repo_links_skips_generated_pages(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    for generated in ("_build", "api"):
+        (repo / "doc" / generated).mkdir()
+        (repo / "doc" / generated / "page.md").write_text(f"[moved]({MAIN}/pyrit/score/moved.py)")
+
+    assert find_broken_repo_links(repo) == []

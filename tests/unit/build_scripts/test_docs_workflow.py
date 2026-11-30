@@ -307,13 +307,23 @@ def test_workflow_checks_current_docs_links_before_rendering() -> None:
     assert steps.index(check) < steps.index(_step(job="build", name="Build the static HTML site"))
 
 
+_BUSY_LINK = '  - ⛔ Link for "https://github.com/example/busy/blob/main/a.py" did not resolve. (503, Busy)\n'
+_DEAD_LINK = '  - ⛔ Link for "https://github.com/example/dead/blob/main/b.py" did not resolve. (404, Not Found)\n'
+
+
 @pytest.mark.parametrize(
-    ("first_status", "retry_status", "expected_status", "attempts"),
-    [(0, 9, 0, 1), (7, 0, 0, 2), (7, 9, 9, 2)],
-    ids=["initial-success", "retry-success", "persistent-failure"],
+    ("first_status", "retry_status", "retry_output", "expected_status", "attempts"),
+    [
+        (0, 9, "", 0, 1),
+        (7, 0, "", 0, 2),
+        (7, 9, "", 9, 2),
+        (7, 9, _BUSY_LINK + "Site has 1 error and 3 warnings, stopping build.\n", 0, 2),
+        (7, 9, _BUSY_LINK + _DEAD_LINK + "Site has 2 errors and 3 warnings, stopping build.\n", 9, 2),
+    ],
+    ids=["initial-success", "retry-success", "persistent-failure", "only-busy-links", "busy-and-dead-links"],
 )
-def test_workflow_link_check_retries_once_and_preserves_failure(
-    *, tmp_path: Path, first_status: int, retry_status: int, expected_status: int, attempts: int
+def test_workflow_link_check_retries_once_and_fails_unless_every_error_is_a_busy_link(
+    *, tmp_path: Path, first_status: int, retry_status: int, retry_output: str, expected_status: int, attempts: int
 ) -> None:
     if os.name == "nt":
         candidates = [
@@ -325,12 +335,14 @@ def test_workflow_link_check_retries_once_and_preserves_failure(
         bash = shutil.which("bash")
     assert bash is not None, "Bash is required to exercise the documentation workflow"
     command = _step(job="build", name="Check documentation links")["run"]
+    (tmp_path / "retry_output").write_bytes(retry_output.encode("utf-8"))
+    # The workflow pipes uv into tee, so uv runs in a subshell and has to count its calls in a file.
     stubs = f"""
-calls=0
 uv() {{
     printf 'uv:%s\\n' "$*"
-    calls=$((calls + 1))
-    if [ "$calls" -eq 1 ]; then return {first_status}; fi
+    echo call >> calls
+    if [ "$(wc -l < calls)" -eq 1 ]; then return {first_status}; fi
+    cat retry_output
     return {retry_status}
 }}
 sleep() {{ printf 'sleep:%s\\n' "$*"; }}
@@ -340,6 +352,7 @@ sleep() {{ printf 'sleep:%s\\n' "$*"; }}
         cwd=tmp_path,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=TEST_WATCHDOG_SECONDS,
         env=dict(os.environ),
     )
@@ -348,6 +361,23 @@ sleep() {{ printf 'sleep:%s\\n' "$*"; }}
     invocation = "uv:run --frozen --no-sync jupyter-book build --site --strict --check-links"
     events = [line for line in result.stdout.splitlines() if line.startswith(("uv:", "sleep:"))]
     assert events == ([invocation] if attempts == 1 else [invocation, "sleep:30", invocation])
+
+
+def test_nightly_link_check_has_no_busy_link_tolerance_and_alone_can_file_issues() -> None:
+    nightly = yaml.load(
+        (REPO_ROOT / ".github" / "workflows" / "docs_links.yml").read_text(encoding="utf-8"),
+        Loader=yaml.BaseLoader,
+    )
+    assert set(nightly["on"]) == {"schedule", "workflow_dispatch"}
+    assert nightly["permissions"] == {"contents": "read"}
+    job = nightly["jobs"]["check"]
+    assert job["if"] == "github.repository == 'microsoft/PyRIT'"
+    assert job["permissions"] == {"contents": "read", "issues": "write"}
+    steps = {step.get("name"): step for step in job["steps"]}
+    check = steps["Check documentation links"]
+    assert "uv run --frozen --no-sync jupyter-book build --site --strict --check-links" in check["run"]
+    assert "429" not in check["run"]
+    assert steps["Report unresolved links"]["if"] == f"failure() && steps.{check['id']}.outcome == 'failure'"
 
 
 def test_docs_and_dependency_inputs_trigger_pr_validation_and_main_publication() -> None:

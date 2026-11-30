@@ -59,6 +59,14 @@ project:
         - "https://www.nccgroup.com/us/research-blog/non-deterministic-nature-of-prompt-injection/"
         - "https://www.nccgroup.com/us/research-blog/exploring-prompt-injection-attacks/"
         - "https://www.nccgroup.com/sg/research-blog/proxying-pyrit-for-fun-and-profit/"
+    # Links to this repository's main branch are checked against the checkout
+    # by build_scripts/validate_docs.py, which sees the files a change adds,
+    # moves or deletes. Fetching them from github.com would test main instead.
+    - rule: link-resolves
+      severity: ignore
+      keys:
+        - "https://github.com/microsoft/PyRIT/blob/main/**"
+        - "https://github.com/microsoft/PyRIT/tree/main/**"
   toc:
     - file: index.md
     - file: security.md
