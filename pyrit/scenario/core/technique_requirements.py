@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from pyrit.models import AttackSeedGroup, DatasetExampleSelectionError, SeedGroupRequirements
@@ -33,7 +33,7 @@ _exact_examples: ContextVar[Mapping[tuple[str | None, uuid.UUID], tuple[str, uui
 )
 
 
-class IncompatibleTechniquePolicy(str, Enum):
+class IncompatibleTechniquePolicy(StrEnum):
     """Scenario action when a technique cannot use a target or dataset group."""
 
     SKIP = "skip"
