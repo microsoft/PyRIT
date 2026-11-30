@@ -225,26 +225,29 @@ export default function MediaPreview({
   ) : null
 
   if (type === 'image') {
+    const imageContent = (
+      <>
+        {!loaded && !error && <Spinner size="small" className={spinnerClassName ?? styles.spinner} />}
+        {error
+          ? (recovery
+            ? <RecoveryActions type={type} src={activeSrc} onRetry={() => { void retry() }} refreshFailed={refreshFailed} />
+            : <Text size={200} italic data-testid="image-error">{failureMessage(type, false)}</Text>)
+          : <img
+              key={attempt}
+              src={activeSrc}
+              alt={alt}
+              className={loaded ? (className ?? styles.image) : (hiddenClassName ?? styles.imageHidden)}
+              loading={lazy ? 'lazy' : undefined}
+              onLoad={onLoad}
+              onError={onError}
+            />
+        }
+      </>
+    )
     return (
       <div className={containerClassName ?? styles.imageContainer}>
         {hideButton}
-        <div className={styles.imageContent}>
-          {!loaded && !error && <Spinner size="small" className={spinnerClassName ?? styles.spinner} />}
-          {error
-            ? (recovery
-              ? <RecoveryActions type={type} src={activeSrc} onRetry={() => { void retry() }} refreshFailed={refreshFailed} />
-              : <Text size={200} italic data-testid="image-error">{failureMessage(type, false)}</Text>)
-            : <img
-                key={attempt}
-                src={activeSrc}
-                alt={alt}
-                className={loaded ? (className ?? styles.image) : (hiddenClassName ?? styles.imageHidden)}
-                loading={lazy ? 'lazy' : undefined}
-                onLoad={onLoad}
-                onError={onError}
-              />
-          }
-        </div>
+        {lazy ? <div className={styles.imageContent}>{imageContent}</div> : imageContent}
       </div>
     )
   }
