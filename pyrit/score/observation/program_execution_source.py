@@ -10,7 +10,6 @@ import logging
 from typing import TYPE_CHECKING
 
 from pyrit._code_execution import ExecutionInfrastructureError
-from pyrit.common import print_deprecation_message
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     Acquisition,
@@ -48,37 +47,17 @@ class ProgramExecutionSource:
     with truncation flags, and cleanup warnings remain in ``sandbox_warnings`` metadata.
     """
 
-    def __init__(
-        self,
-        *,
-        client: ExecutionClient | None = None,
-        max_output_chars: int = 64_000,
-        sandbox: ExecutionClient | None = None,
-    ) -> None:
+    def __init__(self, *, client: ExecutionClient, max_output_chars: int = 64_000) -> None:
         """
         Initialize with the client that runs submitted programs.
 
         Args:
-            client (ExecutionClient | None): Runs programs under its allowlisted runtime profiles. Required.
+            client (ExecutionClient): Runs programs under its allowlisted runtime profiles.
             max_output_chars (int): The most characters of each stream retained per invocation.
-            sandbox (ExecutionClient | None): Deprecated alias of ``client``.
 
         Raises:
-            ValueError: If no client is given, both ``client`` and ``sandbox`` are given, or the output
-                limit is not positive.
+            ValueError: If the output limit is not positive.
         """
-        # TODO(PyRIT 1.5): Remove `sandbox` and make `client` required.
-        if sandbox is not None:
-            print_deprecation_message(
-                old_item="ProgramExecutionSource(sandbox=...)",
-                new_item="ProgramExecutionSource(client=...)",
-                removed_in="1.5.0",
-            )
-            if client is not None:
-                raise ValueError("Pass client, not both client and the deprecated sandbox.")
-            client = sandbox
-        if client is None:
-            raise ValueError("ProgramExecutionSource requires a client that runs programs.")
         if max_output_chars < 1:
             raise ValueError("max_output_chars must be positive.")
         self._client = client

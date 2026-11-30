@@ -26,27 +26,10 @@ _LAZY_EXPORTS: dict[str, str] = {
     "DockerExecutionClient": "pyrit._code_execution.docker_client",
 }
 
-# TODO(PyRIT 1.5): Remove these names, renamed in 1.3.
-_RENAMED_EXPORTS: dict[str, str] = {
-    "SandboxClient": "ExecutionClient",
-    "SandboxExecutionError": "ExecutionInfrastructureError",
-    "DockerSandboxClient": "DockerExecutionClient",
-}
-
 __all__ = list(_LAZY_EXPORTS)
 
 
 def __getattr__(name: str) -> object:
-    if name in _RENAMED_EXPORTS:
-        from pyrit.common import print_deprecation_message
-
-        new_name = _RENAMED_EXPORTS[name]
-        print_deprecation_message(
-            old_item=f"{__name__}.{name}",
-            new_item=f"{__name__}.{new_name}",
-            removed_in="1.5.0",
-        )
-        return __getattr__(new_name)
     return resolve_lazy_export(
         name=name,
         module_name=__name__,

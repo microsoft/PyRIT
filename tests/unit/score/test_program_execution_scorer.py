@@ -587,22 +587,6 @@ def test_source_rejects_a_nonpositive_output_limit() -> None:
         ProgramExecutionSource(client=_FakeSandbox(), max_output_chars=0)
 
 
-def test_source_accepts_the_deprecated_sandbox_keyword() -> None:
-    client = _FakeSandbox()
-
-    with pytest.warns(DeprecationWarning, match=r"ProgramExecutionSource\(client=\.\.\.\)"):
-        source = ProgramExecutionSource(sandbox=client)
-
-    assert source.get_identifier().children["client"] == client.get_identifier()
-
-
-def test_source_requires_exactly_one_client() -> None:
-    with pytest.raises(ValueError, match="requires a client"):
-        ProgramExecutionSource()
-    with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match="not both"):
-        ProgramExecutionSource(client=_FakeSandbox(), sandbox=_FakeSandbox())
-
-
 def test_identifier_names_the_source_and_client() -> None:
     identifier = _scorer(_FakeSandbox()).get_identifier()
     source = identifier.children["source"]
