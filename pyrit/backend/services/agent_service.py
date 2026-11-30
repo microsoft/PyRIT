@@ -22,6 +22,7 @@ from pyrit.backend.mappers import agent_conversation_to_response_async
 from pyrit.backend.models.agent import AgentConversationResponse
 from pyrit.backend.rest_tools import RestToolset
 from pyrit.backend.services.agent_targets import AgentTargetService
+from pyrit.backend.services.agent_tools import AgentLookupRecorder
 from pyrit.backend.services.component_lifecycle import construct_component_async, release_component_async
 from pyrit.memory import CentralMemory
 from pyrit.models import AgentConversation, AgentTurnEnd, AgentTurnOutcome, Message, MessagePiece, TargetIdentifier
@@ -201,6 +202,7 @@ class ActiveAgentTurn:
     id: uuid.UUID
     conversation_id: uuid.UUID
     target_registry_name: str
+    tools: AgentLookupRecorder
     # The model call. Stop and shutdown cancel only this, so the turn's task always saves its record.
     reply: "asyncio.Task[list[Message]]" = field(init=False)
     task: "asyncio.Task[None]" = field(init=False)
@@ -453,7 +455,15 @@ class AgentService:
         history: list[Message],
     ) -> uuid.UUID:
         turn = ActiveAgentTurn(
-            id=uuid.uuid4(), conversation_id=conversation_id, target_registry_name=target_registry_name
+            id=uuid.uuid4(),
+            conversation_id=conversation_id,
+            target_registry_name=target_registry_name,
+            tools=AgentLookupRecorder(
+                provider=MCPToolProvider(
+                    server_name=self.TOOL_SERVER_NAME,
+                    server_config=MCPStreamableHTTPServerConfig(url=tool_access.url, headers=tool_access.headers),
+                )
+            ),
         )
         context = AgentSendContext(
             conversation_id=conversation_id,
@@ -462,7 +472,7 @@ class AgentService:
         )
         # Both tasks exist before the turn is listed, so Stop always has a model call to cancel.
         turn.reply = asyncio.create_task(
-            self._send_async(target=target, tool_access=tool_access, question=question, context=context)
+            self._send_async(target=target, tools=turn.tools, question=question, context=context)
         )
         turn.task = asyncio.create_task(self._finish_turn_async(turn=turn))
         self._turns[conversation_id] = turn
@@ -484,12 +494,8 @@ class AgentService:
             raise AgentTurnEndNotSavedError(f"A turn ended, but its record couldn't be saved: {cause}") from cause
 
     async def _send_async(
-        self, *, target: PromptTarget, tool_access: AgentToolAccess, question: Message, context: AgentSendContext
+        self, *, target: PromptTarget, tools: AgentLookupRecorder, question: Message, context: AgentSendContext
     ) -> list[Message]:
-        tools = MCPToolProvider(
-            server_name=self.TOOL_SERVER_NAME,
-            server_config=MCPStreamableHTTPServerConfig(url=tool_access.url, headers=tool_access.headers),
-        )
         turn_target = await construct_component_async(
             TargetRegistry.get_registry_singleton().recreate_instance,
             source=target,

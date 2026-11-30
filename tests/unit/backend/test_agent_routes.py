@@ -150,7 +150,7 @@ async def test_turns_look_things_up_at_the_address_their_request_arrived_on_as_t
         await client.post(f"/api/agent/conversations/{conversation_id}/turns", json=_turn("And my scans?"))
         await _read_when_done_async(client, conversation_id)
 
-    providers = [copy.tool_providers[0] for copy in agent_target.senders]
+    providers = [copy.tool_providers[0].provider for copy in agent_target.senders]
     assert len(providers) == 2
     for provider in providers:
         assert isinstance(provider, MCPToolProvider)
@@ -170,7 +170,7 @@ async def test_while_a_reply_runs_a_second_turn_is_refused_and_stop_ends_it(agen
         ended = await _read_when_done_async(client, conversation_id)
         stopped_again = await client.post(stop_path)
 
-    assert running["active_turn"] == {"id": turn_id, "target_registry_name": "agent"}
+    assert running["active_turn"] == {"id": turn_id, "target_registry_name": "agent", "lookups": []}
     assert second.status_code == status.HTTP_409_CONFLICT
     assert stopped.status_code == status.HTTP_204_NO_CONTENT
     turn_end = ended["messages"][-1]["message_pieces"][0]

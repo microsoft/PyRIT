@@ -994,7 +994,9 @@ Each turn sends through a copy of its agent target whose tools are this server's
 [MCP tools](#mcp), reached at the address the request arrived on and called with the
 caller's `Authorization` header, so lookups see what the caller can. The model's tool calls
 and their results are saved as messages in the conversation, in order, and later turns send
-them back to the model.
+them back to the model. While a turn runs, `active_turn.lookups` lists the lookups it has
+finished (`name`, `arguments`, and `failed`); a turn that ends without a reply saves only its
+turn end, so its lookups aren't sent again.
 
 Each conversation runs one turn at a time, inside this backend process. Live runtime
 reinitialization waits for running turns, and shutdown saves them as interrupted. Nothing

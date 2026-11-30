@@ -2,12 +2,13 @@
 # Licensed under the MIT license.
 
 import asyncio
+import json
 import os
 import shutil
 import tempfile
 import uuid
 from collections.abc import AsyncGenerator, Callable, MutableSequence, Sequence
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
 from unittest.mock import MagicMock, patch
@@ -47,9 +48,12 @@ from pyrit.prompt_target import (
     TargetConfiguration,
     Tool,
     ToolProvider,
+    collect_tools_async,
     limit_requests_per_minute,
 )
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
+from pyrit.prompt_target.common.tool_loop import ToolDispatchResult, make_tool_result_piece
+from pyrit.prompt_target.common.tool_provider import _ScopedToolProvider
 from pyrit.scenario import ScenarioTechnique, TechniqueRequirements
 
 T = TypeVar("T")
@@ -582,11 +586,36 @@ class MockPromptTarget(PromptTarget):
         """
 
 
+class MockToolProvider:
+    """A tool provider whose send scope is observable: ``in_scope`` is True while one is open."""
+
+    def __init__(self, *, tools: Sequence[Tool]) -> None:
+        self.tools = list(tools)
+        self.in_scope = False
+
+    @property
+    def identifier(self) -> dict[str, object]:
+        return {"type": "MockToolProvider"}
+
+    async def get_tools_async(self) -> list[Tool]:
+        return list(self.tools)
+
+    @asynccontextmanager
+    async def execution_scope_async(self) -> AsyncGenerator[None, None]:
+        self.in_scope = True
+        try:
+            yield
+        finally:
+            self.in_scope = False
+
+
 class MockAgentTarget(MockPromptTarget):
     """
     An eligible agent target that records each conversation it receives and can hold, fail, or script its reply.
 
-    A copy made by the registry records into, and replies as, the target it was copied from.
+    A copy made by the registry records into, and replies as, the target it was copied from. With ``calls``, a
+    send runs them through its tool providers before it holds, then replies after their calls and results, as a
+    tool loop does.
     """
 
     def __init__(
@@ -618,6 +647,7 @@ class MockAgentTarget(MockPromptTarget):
         self.hold: asyncio.Event | None = None
         self.error: Exception | None = None
         self.respond: Callable[[MessagePiece], list[Message]] | None = None
+        self.calls: list[tuple[str, dict[str, object]]] = []
         self._source = self
 
     def get_reconstruction_parameters(self) -> dict[str, object]:
@@ -632,18 +662,53 @@ class MockAgentTarget(MockPromptTarget):
         source = self._source
         source.senders.append(self)
         source.received.append(normalized_conversation)
-        source.entered.set()
-        if source.hold is not None:
-            await source.hold.wait()
+        request = normalized_conversation[-1].get_piece()
+        async with AsyncExitStack() as scopes:
+            # Only a send with calls opens its providers, so other sends never reach a real MCP server.
+            for provider in self.tool_providers if source.calls else []:
+                if isinstance(provider, _ScopedToolProvider):
+                    await scopes.enter_async_context(provider.execution_scope_async())
+            lookups = await self._run_calls_async(calls=source.calls, request=request)
+            source.entered.set()
+            if source.hold is not None:
+                await source.hold.wait()
         if source.error is not None:
             raise source.error
-        request = normalized_conversation[-1].get_piece()
         if source.respond is not None:
-            return source.respond(request)
+            return [*lookups, *source.respond(request)]
         reply = MessagePiece(
             role="assistant", conversation_id=request.conversation_id, original_value=f"Reply {len(source.received)}"
         )
-        return [reply.to_message()]
+        return [*lookups, reply.to_message()]
+
+    async def _run_calls_async(
+        self, *, calls: Sequence[tuple[str, dict[str, object]]], request: MessagePiece
+    ) -> list[Message]:
+        if not calls:
+            return []
+        tools = {tool.name: tool for tool in await collect_tools_async(providers=self.tool_providers)}
+        messages: list[Message] = []
+        for index, (name, arguments) in enumerate(calls, start=1):
+            tools[name].validate_arguments(arguments=arguments)
+            output = await tools[name].execute_async(arguments=arguments)
+            call = MessagePiece(
+                role="assistant",
+                conversation_id=request.conversation_id,
+                original_value=json.dumps(
+                    {
+                        "type": "function_call",
+                        "call_id": f"call_{index}",
+                        "name": name,
+                        "arguments": json.dumps(arguments),
+                    }
+                ),
+                original_value_data_type="function_call",
+            )
+            result = make_tool_result_piece(
+                result=ToolDispatchResult(output=output, invoked=True), call_id=f"call_{index}", reference_piece=request
+            )
+            messages += [call.to_message(), Message(message_pieces=[result])]
+        return messages
 
 
 async def get_azure_sql_memory_async() -> AsyncGenerator[AzureSQLMemory, None]:

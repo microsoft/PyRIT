@@ -4,7 +4,7 @@
 import asyncio
 import json
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -31,11 +31,11 @@ from pyrit.models import (
     MessagePiece,
     ToolLoopStopReason,
 )
-from pyrit.prompt_target import MCPStreamableHTTPServerConfig, MCPToolProvider, TextTarget
+from pyrit.prompt_target import FunctionTool, MCPStreamableHTTPServerConfig, MCPToolProvider, TextTarget
 from pyrit.prompt_target.common.tool_loop import ToolDispatchResult, make_tool_result_piece, tool_loop_error
 from pyrit.registry import TargetRegistry
 from unit.async_utils import TEST_WATCHDOG_SECONDS
-from unit.mocks import MockAgentTarget
+from unit.mocks import MockAgentTarget, MockToolProvider
 
 _TOOL_ACCESS = AgentToolAccess(url="http://127.0.0.1:8040/api/mcp", headers={"Authorization": "Bearer alice-token"})
 # The fixture's target has no model name, so the prompt says the model isn't known.
@@ -49,6 +49,27 @@ async def _finish_turn_async(service: AgentService, conversation_id: uuid.UUID) 
     turn = service.get_active_turn(conversation_id=conversation_id)
     assert turn is not None
     await asyncio.wait_for(turn.task, timeout=TEST_WATCHDOG_SECONDS)
+
+
+async def _list_targets() -> dict[str, object]:
+    return {"items": ["agent"]}
+
+
+async def _get_target(name: str) -> dict[str, object]:
+    return {"name": name}
+
+
+@pytest.fixture
+def lookup_tools() -> Iterator[MockToolProvider]:
+    """Serve turns' tools from a mock provider, in place of this backend's MCP endpoint."""
+    provider = MockToolProvider(
+        tools=[
+            FunctionTool(function=_list_targets, name="list_targets"),
+            FunctionTool(function=_get_target, name="get_target"),
+        ]
+    )
+    with patch("pyrit.backend.services.agent_service.MCPToolProvider", return_value=provider):
+        yield provider
 
 
 def _roles_and_text(messages: Sequence[Message]) -> list[tuple[str, str]]:
@@ -155,9 +176,9 @@ async def test_each_turn_sends_through_a_copy_that_uses_its_own_callers_tools(
     first, later = agent_target.senders
     assert first is not agent_target and later is not agent_target and first is not later
     for copy, access in ((first, _TOOL_ACCESS), (later, later_access)):
-        (provider,) = copy.tool_providers
-        assert isinstance(provider, MCPToolProvider)
-        assert provider.server_config == MCPStreamableHTTPServerConfig(url=access.url, headers=access.headers)
+        (recorder,) = copy.tool_providers
+        assert isinstance(recorder.provider, MCPToolProvider)
+        assert recorder.provider.server_config == MCPStreamableHTTPServerConfig(url=access.url, headers=access.headers)
         assert copy.max_tool_rounds == 10
     assert agent_target.tool_providers == []
 
@@ -197,6 +218,74 @@ async def test_lookups_are_saved_in_order_and_replay_paired_on_the_next_turn(
     assert _roles_and_types(history) == [("system", "text"), *lookup, *replayed, ("user", "text")]
     call_ids = {json.loads(message.get_value())["call_id"] for message in history[2:4]}
     assert call_ids == {"call_1"}
+
+
+async def test_stop_after_a_lookup_saves_only_the_turn_end_and_the_next_turn_sends_the_stopped_note(
+    agent_target: MockAgentTarget, lookup_tools: MockToolProvider, sqlite_instance: MemoryInterface
+) -> None:
+    agent_target.calls = [("get_target", {"name": "chat"})]
+    agent_target.hold = asyncio.Event()
+    service = AgentService()
+    conversation, turn_id = await service.start_conversation_async(
+        text="Is chat registered?",
+        target_registry_name="agent",
+        operator=None,
+        owner_principal=None,
+        tool_access=_TOOL_ACCESS,
+    )
+    await asyncio.wait_for(agent_target.entered.wait(), timeout=TEST_WATCHDOG_SECONDS)
+    await service.stop_turn_async(conversation_id=conversation.id, turn_id=turn_id, owner_principal=None)
+    agent_target.calls, agent_target.hold = [], None
+    await service.start_turn_async(
+        conversation_id=conversation.id,
+        text="Thanks",
+        target_registry_name="agent",
+        owner_principal=None,
+        tool_access=_TOOL_ACCESS,
+    )
+    await _finish_turn_async(service, conversation.id)
+
+    saved = await sqlite_instance.get_agent_messages_async(conversation_id=conversation.id)
+    assert _roles_and_types(saved[:2]) == [("user", "text"), ("assistant", "error")]
+    assert AgentTurnEnd.get_outcome(saved[1]) == AgentTurnOutcome.STOPPED
+    history = agent_target.received[1]
+    assert _roles_and_text(history[1:]) == [
+        ("user", "Is chat registered?"),
+        ("user", AgentSendContext.TURN_END_NOTES[AgentTurnOutcome.STOPPED]),
+        ("user", "Thanks"),
+    ]
+
+
+async def test_reading_during_a_turn_returns_its_finished_lookups_in_order(
+    agent_target: MockAgentTarget, lookup_tools: MockToolProvider, sqlite_instance: MemoryInterface
+) -> None:
+    async def start_scenario_run(scenario_name: str) -> dict[str, object]:
+        return {"content": [{"type": "text", "text": f'{{"detail":"No scenario {scenario_name}"}}'}], "is_error": True}
+
+    lookup_tools.tools.append(FunctionTool(function=start_scenario_run))
+    agent_target.calls = [
+        ("list_targets", {}),
+        ("get_target", {"name": "chat"}),
+        ("start_scenario_run", {"scenario_name": "missing"}),
+    ]
+    agent_target.hold = asyncio.Event()
+    service = AgentService()
+    conversation, _ = await service.start_conversation_async(
+        text="Hello", target_registry_name="agent", operator=None, owner_principal=None, tool_access=_TOOL_ACCESS
+    )
+    await asyncio.wait_for(agent_target.entered.wait(), timeout=TEST_WATCHDOG_SECONDS)
+
+    running = await service.get_conversation_async(conversation_id=conversation.id)
+    agent_target.hold.set()
+    await _finish_turn_async(service, conversation.id)
+
+    assert running is not None
+    assert running.active_turn is not None
+    assert [lookup.model_dump() for lookup in running.active_turn.lookups] == [
+        {"name": "list_targets", "arguments": {}, "failed": False},
+        {"name": "get_target", "arguments": {"name": "chat"}, "failed": False},
+        {"name": "start_scenario_run", "arguments": {"scenario_name": "missing"}, "failed": True},
+    ]
 
 
 @pytest.mark.usefixtures("patch_central_database")
