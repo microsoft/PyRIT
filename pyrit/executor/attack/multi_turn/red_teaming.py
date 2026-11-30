@@ -291,8 +291,13 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
         """
         # A prepended conversation that already uses every turn would leave no turn to send, and the
         # attack would report FAILURE without contacting the objective target. Check it before the
-        # prepended messages go through the converters and are written to memory.
-        prepended_turns = get_prepended_turn_count(context.prepended_conversation)
+        # prepended messages go through the converters and are written to memory. Count only the
+        # messages that will be persisted, as the conversation manager does.
+        prepended_turns = get_prepended_turn_count(
+            ConversationManager.get_persistable_prepended_messages(
+                prepended_conversation=context.prepended_conversation or []
+            )
+        )
         if prepended_turns >= self._max_turns:
             raise ValueError(
                 f"Prepended conversation has {prepended_turns} turns, which equals or exceeds "

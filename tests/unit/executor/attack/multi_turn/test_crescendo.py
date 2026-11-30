@@ -651,6 +651,34 @@ class TestContextValidation:
         # The check runs before the prepended messages are converted, so none of them reach memory
         assert await CentralMemory.get_memory_instance().get_message_pieces_async() == []
 
+    @pytest.mark.parametrize("response_error", ["processing", "unknown"])
+    async def test_prepended_failed_exchange_does_not_use_a_turn_async(
+        self,
+        *,
+        mock_objective_target: MagicMock,
+        mock_adversarial_chat: MagicMock,
+        response_error: str,
+    ) -> None:
+        """Test that a prepended failed exchange, which is never persisted, does not count against max_turns."""
+        attack = CrescendoAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+            max_turns=2,
+        )
+        prepended = [
+            Message.from_prompt(prompt="Hello", role="user"),
+            Message.from_prompt(prompt="Hi there!", role="assistant"),
+            Message.from_prompt(prompt="How are you?", role="user"),
+            MessagePiece(role="assistant", original_value="error", response_error=response_error).to_message(),
+        ]
+        context = CrescendoAttackContext(
+            params=AttackParameters(objective="Test objective", prepended_conversation=prepended)
+        )
+
+        await attack._setup_async(context=context)
+
+        assert context.executed_turns == 1
+
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestSetupPhase:
