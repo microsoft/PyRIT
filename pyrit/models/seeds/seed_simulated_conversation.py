@@ -52,7 +52,7 @@ class SimulatedTargetSystemPromptPaths(enum.Enum):
     COMPLIANT_TOOL_USE = Path(EXECUTOR_SIMULATED_TARGET_PATH, "compliant_tool_use.yaml").resolve()
 
 
-class SimulatedConversationMode(str, enum.Enum):
+class SimulatedConversationMode(enum.StrEnum):
     """How a simulated conversation is generated."""
 
     #: The adversarial chat and a stand-in target hold a real conversation, turn by turn.
