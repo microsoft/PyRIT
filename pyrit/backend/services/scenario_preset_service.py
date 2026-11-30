@@ -16,6 +16,7 @@ from pyrit.backend.models import (
 )
 from pyrit.backend.services.scenario_service import get_scenario_service
 from pyrit.models import (
+    PresetIssue,
     ResolveScenarioPresetRequest,
     ScenarioPreset,
     ScenarioRunSizeEstimate,
@@ -24,7 +25,8 @@ from pyrit.models import (
 from pyrit.models.catalog import (
     RunScenarioRequest,
 )
-from pyrit.registry import ScenarioPresetRegistry, resolve_scenario_preset_run_request
+from pyrit.models.component_spec import RegisteredComponentReference
+from pyrit.registry import ScenarioPresetRegistry, bind_preset_objective_scorer, resolve_scenario_preset_run_request
 
 logger = logging.getLogger(__name__)
 
@@ -178,6 +180,7 @@ class ScenarioPresetService:
                 origin=entry.origin,
                 version=entry.version,
                 issues=registry.check_preset(preset=entry.preset),
+                objective_scorer=bind_preset_objective_scorer(preset=entry.preset),
             )
             for entry in registry.list_presets()
         ]
@@ -187,7 +190,7 @@ class ScenarioPresetService:
         *, preset: ScenarioPreset, version: str | None, origin: Literal["stored", "registered"]
     ) -> ScenarioPresetResponse:
         """
-        Attach advisory issues to a preset.
+        Attach advisory issues and the bound objective scorer to a preset.
 
         Args:
             preset (ScenarioPreset): The preset to describe.
@@ -198,8 +201,25 @@ class ScenarioPresetService:
         Returns:
             ScenarioPresetResponse: The wire representation of the preset.
         """
-        issues = await asyncio.to_thread(ScenarioPresetRegistry.get_registry_singleton().check_preset, preset=preset)
-        return ScenarioPresetResponse(preset=preset, origin=origin, version=version, issues=issues)
+        issues, objective_scorer = await asyncio.to_thread(ScenarioPresetService._describe, preset=preset)
+        return ScenarioPresetResponse(
+            preset=preset, origin=origin, version=version, issues=issues, objective_scorer=objective_scorer
+        )
+
+    @staticmethod
+    def _describe(*, preset: ScenarioPreset) -> tuple[list[PresetIssue], RegisteredComponentReference | None]:
+        """
+        Check a preset and bind its objective scorer in one worker-thread hop.
+
+        Args:
+            preset (ScenarioPreset): The preset to describe.
+
+        Returns:
+            tuple[list[PresetIssue], RegisteredComponentReference | None]: The advisory issues and the
+            bound scorer, if any.
+        """
+        issues = ScenarioPresetRegistry.get_registry_singleton().check_preset(preset=preset)
+        return issues, bind_preset_objective_scorer(preset=preset)
 
     async def _estimate_run_size_async(self, *, preset: ScenarioPreset) -> ScenarioRunSizeEstimate | None:
         """

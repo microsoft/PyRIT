@@ -72,8 +72,8 @@ type EntryReadiness =
   | { state: 'ready'; readiness: ScenarioReadiness }
 
 /**
- * Present the library's resolution of one entry's objective scorer. The server owns precedence and
- * binding; this only names the value behind the source it reports.
+ * Present the library's resolution of one entry's objective scorer as name, source and status. The
+ * server owns precedence and binding; reasons and remediation appear once, in the issue bar.
  */
 function entryScorerLabel(
   entry: ScenarioSuiteEntryStatus,
@@ -81,7 +81,7 @@ function entryScorerLabel(
   override: RegisteredComponentReference | null,
 ): string {
   if (readiness.state === 'loading') return 'Resolving...'
-  if (readiness.state === 'error') return `Could not resolve (${readiness.detail})`
+  if (readiness.state === 'error') return 'Could not resolve'
   const forEntry = (item: { entry_id?: string | null }) => item.entry_id === entry.entry_id
   const matches = (item: { entry_id?: string | null; role: string }) =>
     forEntry(item) && item.role === 'objective_scorer'
@@ -95,8 +95,7 @@ function entryScorerLabel(
       return 'Scenario default scorer'
     }
     // Readiness could not configure the entry far enough to resolve a scorer.
-    const reasons = readiness.readiness.issues.filter(forEntry).map((item) => item.reason)
-    return reasons.length > 0 ? `Unresolved (${reasons.join('; ')})` : 'Unresolved'
+    return 'Unresolved'
   }
   const source = binding?.source ?? issue?.source
   if (source === 'unsupported') return 'Scenario default scorer (selected scorer not applicable)'
@@ -106,7 +105,7 @@ function entryScorerLabel(
       ? { name: entry.launch_defaults?.objective_scorer, origin: 'from preset' }
       : null
   const name = configured?.name ?? 'Scenario default scorer'
-  const details = [configured?.origin, issue ? `unavailable: ${issue.reason}` : undefined].filter(Boolean)
+  const details = [configured?.origin, issue ? 'unavailable' : undefined].filter(Boolean)
   return details.length > 0 ? `${name} (${details.join('; ')})` : name
 }
 
@@ -216,6 +215,9 @@ export default function LaunchSuiteDialog({
   const issueMessages = suiteIssueMessages(blockingIssues, suite.entry_statuses)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Launching requires a successful, issue-free readiness check for the current selection.
+  const canLaunch = !staleSelection && runtime.ready && defaultsReady && targetName !== '' && !submitting
+    && readiness.state === 'ready' && blockingIssues.length === 0
 
   useEffect(() => {
     if (staleSelection) onDismiss()
@@ -237,9 +239,7 @@ export default function LaunchSuiteDialog({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
-    if (staleSelection || !runtime.ready || targetName === '' || submitting || !defaultsReady || blockingIssues.length > 0) {
-      return
-    }
+    if (!canLaunch) return
 
     const request: LaunchScenarioSuiteRequest = {
       ...readinessRequest,
@@ -319,6 +319,11 @@ export default function LaunchSuiteDialog({
                   </MessageBarBody>
                 </MessageBar>
               )}
+              {readiness.state === 'error' && (
+                <MessageBar intent="error" aria-label="Suite readiness error" className={styles.issueBar}>
+                  <MessageBarBody>Could not check whether this suite can launch: {readiness.detail}</MessageBarBody>
+                </MessageBar>
+              )}
               {error && (
                 <MessageBar intent="error">
                   <MessageBarBody>{error}</MessageBarBody>
@@ -386,7 +391,7 @@ export default function LaunchSuiteDialog({
               <Button
                 appearance="primary"
                 type="submit"
-                disabled={!runtime.ready || targetName === '' || submitting || !defaultsReady || blockingIssues.length > 0}
+                disabled={!canLaunch}
                 data-testid="confirm-launch-suite"
               >
                 {submitting ? 'Launching...' : 'Launch suite'}

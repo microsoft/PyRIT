@@ -527,6 +527,19 @@ def _launch_default_issues(*, preset: ScenarioPreset, metadata: ScenarioMetadata
     return [
         PresetIssue(
             field="launch_defaults.objective_scorer",
-            message=f"Scenario '{metadata.registry_name}' does not support a custom objective scorer.",
+            message=unsupported_objective_scorer_message(scenario_name=metadata.registry_name),
         )
     ]
+
+
+def unsupported_objective_scorer_message(*, scenario_name: str) -> str:
+    """
+    Describe a preset scorer that its scenario cannot accept.
+
+    Args:
+        scenario_name (str): Registry name of the scenario the preset names.
+
+    Returns:
+        str: The incompatibility message shared by preset checks and preset resolution.
+    """
+    return f"Scenario '{scenario_name}' does not support a custom objective scorer."

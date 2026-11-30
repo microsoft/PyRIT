@@ -256,7 +256,6 @@ function ScenarioPresetEditorContent({
   // A scenario without a scorer control keeps the stored scorer until the operator removes it.
   const unsupportedScorer = scenario && !scenario.supports_objective_scorer && objectiveScorer === storedScorer
     ? storedScorer : null
-  const scorerIssues = loaded?.issues.filter((issue) => issue.field === 'launch_defaults.objective_scorer') ?? []
   const builtConfig = useMemo(
     () => (scenario && config ? buildPresetScenarioConfig(scenario, config, loaded?.preset ?? null) : null),
     [config, loaded, scenario],
@@ -548,8 +547,7 @@ function ScenarioPresetEditorContent({
                   <MessageBar intent="warning" data-testid="unsupported-scorer-warning">
                     <MessageBarBody>
                       This preset stores objective scorer {unsupportedScorer}, which {scenario.scenario_name} cannot
-                      use. {scorerIssues.map((issue) => issue.message).join(' ')} Suite launches refuse this
-                      preset until you remove the scorer.
+                      use. Suite launches refuse this preset until you remove the scorer.
                     </MessageBarBody>
                     <MessageBarActions>
                       <Button disabled={saving} onClick={() => setObjectiveScorer(null)}>Remove scorer</Button>

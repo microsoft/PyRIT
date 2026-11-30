@@ -222,7 +222,8 @@ An explicit target choice, including clearing an optional adversarial target to
 use the server default, is retained when the registry refreshes.
 A preset may name an objective scorer, so presets in one suite can score differently. The suite launch dialog shows each entry's
 effective scorer, and its scorer override replaces the scorer of every entry whose
-scenario accepts one. Scanner History lists each run's scorer. See
+scenario accepts one. Scanner History names each run's scorer by its matching
+registration, or shows the recorded identity hash when none matches. See
 [scenario suites](../code/scenarios/4_scenario_suites.ipynb) for the precedence rules.
 
 Editing a preset preserves unchanged parameter values exactly, including commas

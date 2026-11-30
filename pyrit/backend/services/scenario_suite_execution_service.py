@@ -20,7 +20,6 @@ from pyrit.backend.services.scenario_configuration_resolver import (
 from pyrit.backend.services.scenario_run_service import ScenarioRunService, get_scenario_run_service
 from pyrit.models import (
     LaunchScenarioSuiteRequest,
-    ScenarioPresetLaunchDefaults,
     ScenarioRunState,
     ScenarioSuiteExecutionEntryState,
     ScenarioSuiteExecutionEntrySummary,
@@ -61,37 +60,28 @@ class ScenarioSuiteExecutionCapacityError(RuntimeError):
     """Active suite executions fill the transient coordinator capacity."""
 
 
-_LAUNCH_DEFAULT_FIELD_BY_ROLE = {
-    role: field_name
-    for field_name, role in REQUEST_FIELD_ROLES.items()
-    if field_name in ScenarioPresetLaunchDefaults.model_fields
-}
+_OBJECTIVE_SCORER_ROLE = REQUEST_FIELD_ROLES["objective_scorer"]
 
 
 def _entry_role_attribution(
     *, entry: ResolvedScenarioSuiteEntry, role: str, remediation: str | None = None
 ) -> dict[str, Any]:
     """
-    Attribute a readiness role to its suite entry and, for launch defaults, to its value's source.
+    Attribute a readiness role to its suite entry and, for the objective scorer, to its source.
 
-    A broken value the preset supplied is repaired by editing that preset or overriding it at
+    A broken scorer the preset supplied is repaired by editing that preset or overriding it at
     launch, so the remediation names both instead of the generic one.
 
     Returns:
         dict[str, Any]: Field updates for a readiness issue or binding.
     """
     update: dict[str, Any] = {"entry_id": entry.entry_id}
-    field_name = _LAUNCH_DEFAULT_FIELD_BY_ROLE.get(role)
-    if field_name is None:
+    if role != _OBJECTIVE_SCORER_ROLE:
         return update
-    source = entry.launch_value_sources.get(field_name)
-    if source is None:
-        return update
-    update["source"] = source
-    if remediation is not None and source == "preset":
+    update["source"] = entry.objective_scorer_source
+    if remediation is not None and entry.objective_scorer_source == "preset":
         update["remediation"] = (
-            f"Update the {field_name.replace('_', ' ')} in scenario preset '{entry.preset_name}', "
-            "or override it for this launch."
+            f"Update the objective scorer in scenario preset '{entry.preset_name}', or override it for this launch."
         )
     return update
 
@@ -270,20 +260,20 @@ class ScenarioSuiteExecutionService:
                 request=entry.request,
             )
             prefix = f"Entry {entry.entry_position} ({entry.preset_name})"
-            # A preset value this deployment could not bind replaces what readiness found for its role.
-            unbound_roles = {REQUEST_FIELD_ROLES[field_name] for field_name in entry.launch_default_errors}
-            result.issues.extend(
-                ScenarioConfigurationIssue.model_validate(
-                    {
-                        "role": REQUEST_FIELD_ROLES[field_name],
-                        "component": f"{prefix}: {entry.request.scenario_name}",
-                        "reason": reason,
-                        "remediation": "",
-                        **_entry_role_attribution(entry=entry, role=REQUEST_FIELD_ROLES[field_name], remediation=""),
-                    }
+            # A preset scorer this deployment could not bind replaces what readiness found for its role.
+            unbound_roles = {_OBJECTIVE_SCORER_ROLE} if entry.objective_scorer_error is not None else set()
+            if entry.objective_scorer_error is not None:
+                result.issues.append(
+                    ScenarioConfigurationIssue.model_validate(
+                        {
+                            "role": _OBJECTIVE_SCORER_ROLE,
+                            "component": f"{prefix}: {entry.request.scenario_name}",
+                            "reason": entry.objective_scorer_error,
+                            "remediation": "",
+                            **_entry_role_attribution(entry=entry, role=_OBJECTIVE_SCORER_ROLE, remediation=""),
+                        }
+                    )
                 )
-                for field_name, reason in entry.launch_default_errors.items()
-            )
             result.issues.extend(
                 issue.model_copy(
                     update={

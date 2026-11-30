@@ -21,10 +21,12 @@ from pyrit.models import (
     PresetIssue,
     ScenarioDatasetRequest,
     ScenarioPreset,
+    ScenarioPresetLaunchDefaults,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
 )
 from pyrit.models.catalog import RegisteredScenario
+from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.registry import (
     ScenarioPresetConflictError,
     ScenarioPresetNameRegisteredError,
@@ -312,6 +314,20 @@ class TestAdvisoryIssues:
             await service.save_preset_async(preset=_preset(), expected_version=None)
 
         assert await service.get_preset_async(name="quick_scan") is not None
+
+    async def test_listed_and_read_presets_carry_the_server_bound_scorer(self, service: ScenarioPresetService) -> None:
+        preset = _preset(launch_defaults=ScenarioPresetLaunchDefaults(objective_scorer="refusal"))
+        bound = RegisteredComponentReference(registry_name="refusal", identifier_hash="a" * 64)
+
+        with patch.object(preset_service_module, "bind_preset_objective_scorer", return_value=bound) as mock_bind:
+            saved = await service.save_preset_async(preset=preset, expected_version=None)
+            listed = await service.list_presets_async()
+            read = await service.get_preset_async(name="quick_scan")
+
+        assert saved.objective_scorer == bound
+        assert listed.items[0].objective_scorer == bound
+        assert read is not None and read.objective_scorer == bound
+        assert all(call.kwargs["preset"].name == "quick_scan" for call in mock_bind.call_args_list)
 
 
 class TestRunSizeEstimates:

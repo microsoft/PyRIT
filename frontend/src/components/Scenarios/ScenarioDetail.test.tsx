@@ -2897,10 +2897,13 @@ describe('ScenarioDetail', () => {
       mockGetPreset.mockResolvedValue(makePresetResponse())
     })
 
-    it('should seed the objective scorer from the scorer the preset names', async () => {
+    it('should seed the objective scorer from the server binding of the preset scorer', async () => {
       const user = userEvent.setup()
       mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
-      mockGetPreset.mockResolvedValue(makePresetResponse({ launch_defaults: { objective_scorer: 'inverted_refusal' } }))
+      mockGetPreset.mockResolvedValue(makePresetResponse(
+        { launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        { objective_scorer: { registry_name: 'inverted_refusal', identifier_hash: 'refusal-hash' } },
+      ))
       renderDetail(PRESET_PATH, { scorers: [{
         scorer_registry_name: 'inverted_refusal',
         identifier: { class_name: 'TrueFalseInverterScorer', hash: 'refusal-hash', scorer_type: 'true_false' },
@@ -2915,6 +2918,41 @@ describe('ScenarioDetail', () => {
       expect(mockStartRun.mock.calls[0][0]).toHaveProperty(
         'objective_scorer', { registry_name: 'inverted_refusal', identifier_hash: 'refusal-hash' },
       )
+    })
+
+    it('should keep an unbound preset scorer unavailable rather than binding it by name', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
+      mockGetPreset.mockResolvedValue(makePresetResponse(
+        { launch_defaults: { objective_scorer: 'inverted_refusal' } }, { objective_scorer: null },
+      ))
+      renderDetail(PRESET_PATH, { scorers: [{
+        scorer_registry_name: 'inverted_refusal',
+        identifier: { class_name: 'TrueFalseInverterScorer', hash: 'refusal-hash', scorer_type: 'true_false' },
+      }] })
+
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+      expect(await screen.findAllByText(/selected objective scorer is unavailable/i)).not.toHaveLength(0)
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('should report a preset scorer as loading while scorers load', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
+      mockGetPreset.mockResolvedValue(makePresetResponse(
+        { launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        { objective_scorer: { registry_name: 'inverted_refusal', identifier_hash: 'refusal-hash' } },
+      ))
+      renderDetail(PRESET_PATH, { scorers: [], scorersLoading: true })
+
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+      expect(await screen.findByText('Loading objective scorers…')).toBeInTheDocument()
+      expect(screen.queryByText(/selected objective scorer is unavailable/i)).not.toBeInTheDocument()
+      expect(mockStartRun).not.toHaveBeenCalled()
     })
 
     it('should not seed a preset scorer the scenario cannot use', async () => {

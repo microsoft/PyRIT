@@ -2514,6 +2514,7 @@ class ScenarioRunService:
         scorer = self._safe_scorer_metadata(
             scorer_identifier=scenario_identifier.objective_scorer if scenario_identifier is not None else None
         )
+        scorer_error = None
         if scorer is None and record.objective_scorer_identifier:
             try:
                 scorer = self._safe_scorer_metadata(
@@ -2521,10 +2522,12 @@ class ScenarioRunService:
                         ComponentIdentifier.model_validate(record.objective_scorer_identifier)
                     )
                 )
-            except ValidationError:
+            except ValidationError as exc:
+                scorer_error = self._describe_validation_error(error=exc)
                 logger.warning(
-                    "Scenario run %s has invalid persisted scorer metadata; omitting the scorer summary.",
+                    "Scenario run %s has invalid persisted scorer metadata: %s",
                     record.scenario_result_id,
+                    scorer_error,
                 )
 
         planned_total = (
@@ -2592,6 +2595,7 @@ class ScenarioRunService:
             pyrit_version=record.pyrit_version,
             target=target,
             scorer=scorer,
+            scorer_error=scorer_error,
             datasets_used=datasets_used,
             scenario_parameters=scenario_parameters,
             planned_total_available=atomic_groups is not None,
@@ -2714,6 +2718,19 @@ class ScenarioRunService:
             endpoint=ScenarioRunService._safe_endpoint(target_identifier.endpoint),
             model_name=target_identifier.model_name or target_identifier.underlying_model_name,
             identifier_hash=target_identifier.hash,
+        )
+
+    @staticmethod
+    def _describe_validation_error(*, error: ValidationError) -> str:
+        """
+        Summarize a validation failure by field location and message, without echoing persisted values.
+
+        Returns:
+            str: One ``location: message`` clause per validation error.
+        """
+        return "; ".join(
+            f"{'.'.join(str(part) for part in detail['loc']) or 'identifier'}: {detail['msg']}"
+            for detail in error.errors(include_input=False, include_url=False)
         )
 
     @staticmethod

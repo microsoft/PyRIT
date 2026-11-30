@@ -36,7 +36,7 @@ import { useScenarioRunResume } from '@/hooks/useScenarioRunResume'
 import { labelsApi, operationsApi, scenariosApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type {
-  FilterOption, ScenarioQueueSnapshot, ScenarioRunListItem, ScenarioRunState, ScenarioRunSummary,
+  FilterOption, ScenarioQueueSnapshot, ScenarioRunListItem, ScenarioRunState, ScenarioRunSummary, ScorerInstance,
 } from '@/types'
 import { fetchAllPages } from '@/utils/fetchAllPages'
 import SearchableMultiCombobox from '@/components/SearchableMultiCombobox'
@@ -71,6 +71,8 @@ interface ScenarioHistoryProps {
   onOpenRun: (scenarioResultId: string) => void
   onNavigate: (view: ViewName) => void
   showTitle?: boolean
+  scorers?: ScorerInstance[]
+  scorersLoading?: boolean
 }
 
 interface MultiFilterProps {
@@ -114,6 +116,8 @@ export default function ScenarioHistory({
   onOpenRun,
   onNavigate,
   showTitle = true,
+  scorers,
+  scorersLoading = false,
 }: ScenarioHistoryProps) {
   const styles = useScenarioHistoryStyles()
   const [idDraft, setIdDraft] = useState({
@@ -461,6 +465,8 @@ export default function ScenarioHistory({
             onResume={resume.requestResume}
             resumingRunId={resume.pendingRunId}
             now={now}
+            scorers={scorers}
+            scorersLoading={scorersLoading}
           />
         )}
       </div>
@@ -501,10 +507,12 @@ interface ScenarioHistoryTableProps {
   onResume: (scenarioResultId: string) => void
   resumingRunId: string | null
   now: number
+  scorers: ScorerInstance[] | undefined
+  scorersLoading: boolean
 }
 
 function ScenarioHistoryTable({
-  runs, queueSnapshot, onOpenRun, onResume, resumingRunId, now,
+  runs, queueSnapshot, onOpenRun, onResume, resumingRunId, now, scorers, scorersLoading,
 }: ScenarioHistoryTableProps) {
   const styles = useScenarioHistoryStyles()
   return (
@@ -582,11 +590,7 @@ function ScenarioHistoryTable({
               ) : 'Unavailable'}
             </TableCell>
             <TableCell data-testid={`scenario-history-scorer-${run.scenario_result_id}`}>
-              {run.scorer ? (
-                <Text className={mergeClasses(styles.scorer, styles.truncate)} title={run.scorer.display_type}>
-                  {run.scorer.display_type}
-                </Text>
-              ) : 'Unavailable'}
+              <ScorerCell run={run} scorers={scorers} scorersLoading={scorersLoading} />
             </TableCell>
             <TableCell>
               <div className={mergeClasses(styles.stackedCell, styles.nowrap)}>
@@ -629,6 +633,47 @@ function ScenarioHistoryTable({
         })}
       </TableBody>
     </Table>
+  )
+}
+
+interface ScorerCellProps {
+  run: ScenarioRunListItem
+  scorers: ScorerInstance[] | undefined
+  scorersLoading: boolean
+}
+
+/**
+ * Name a run's scorer by the registration whose identity hash matches the
+ * recorded one. Registrations sharing a class are told apart by hash, never by
+ * class name, and a vanished registration falls back to the recorded identity.
+ */
+function ScorerCell({ run, scorers, scorersLoading }: ScorerCellProps) {
+  const styles = useScenarioHistoryStyles()
+  if (run.scorer_error) {
+    return (
+      <Tooltip content={run.scorer_error} relationship="description">
+        <Text>Invalid scorer record</Text>
+      </Tooltip>
+    )
+  }
+  const scorer = run.scorer
+  if (!scorer) return <>Unavailable</>
+  const names = [...new Set((scorers ?? [])
+    .filter((candidate) => candidate.identifier.hash === scorer.identifier_hash)
+    .map((candidate) => candidate.scorer_registry_name))]
+  const registrationKnown = scorers !== undefined && !scorersLoading
+  const shortHash = scorer.identifier_hash.slice(0, 12)
+  const primary = names.length > 0 ? names.join(', ') : scorer.display_type
+  const secondary = names.length > 0
+    ? scorer.display_type
+    : registrationKnown ? `Not registered · ${shortHash}` : shortHash
+  return (
+    <Tooltip content={`${scorer.display_type} · ${scorer.identifier_hash}`} relationship="description">
+      <div className={styles.scorer}>
+        <Text className={styles.truncate}>{primary}</Text>
+        <Text size={200} className={mergeClasses(styles.secondary, styles.truncate)}>{secondary}</Text>
+      </div>
+    </Tooltip>
   )
 }
 

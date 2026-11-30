@@ -37,7 +37,7 @@ from pyrit.registry import (
     ScorerRegistry,
     resolve_scenario_preset_run_request,
 )
-from pyrit.registry.scenario_suite_resolver import _LAUNCH_DEFAULT_BINDINGS, _resolve_launch_defaults
+from pyrit.registry.scenario_suite_resolver import bind_preset_objective_scorer
 
 ENTRY_ID = UUID("11111111-1111-4111-8111-111111111111")
 EXECUTION_ID = UUID("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
@@ -348,8 +348,8 @@ def test_suite_children_each_receive_their_preset_scorer(
 
     assert refuse.request.objective_scorer == REFUSE_SCORER
     assert allow.request.objective_scorer == ALLOW_SCORER
-    assert refuse.launch_value_sources["objective_scorer"] == "preset"
-    assert allow.launch_value_sources["objective_scorer"] == "preset"
+    assert refuse.objective_scorer_source == "preset"
+    assert allow.objective_scorer_source == "preset"
 
 
 def test_suite_entry_without_a_preset_scorer_keeps_the_scenario_default(
@@ -360,7 +360,7 @@ def test_suite_entry_without_a_preset_scorer_keeps_the_scenario_default(
 
     assert refuse.request.objective_scorer == REFUSE_SCORER
     assert allow.request.objective_scorer is None
-    assert allow.launch_value_sources["objective_scorer"] == "scenario_default"
+    assert allow.objective_scorer_source == "scenario_default"
 
 
 def test_unregistered_preset_scorer_is_reported_on_its_entry_without_blocking_others(
@@ -372,10 +372,10 @@ def test_unregistered_preset_scorer_is_reported_on_its_entry_without_blocking_ot
     )
 
     assert missing.request.objective_scorer is None
-    assert missing.launch_value_sources["objective_scorer"] == "preset"
-    assert "'not_here' is not registered" in missing.launch_default_errors["objective_scorer"]
+    assert missing.objective_scorer_source == "preset"
+    assert "'not_here' is not registered" in (missing.objective_scorer_error or "")
     assert allow.request.objective_scorer == ALLOW_SCORER
-    assert dict(allow.launch_default_errors) == {}
+    assert allow.objective_scorer_error is None
 
 
 def test_launch_scorer_overrides_every_entry(
@@ -388,8 +388,8 @@ def test_launch_scorer_overrides_every_entry(
     )
 
     assert [entry.request.objective_scorer for entry in entries] == [OVERRIDE_SCORER, OVERRIDE_SCORER]
-    assert [entry.launch_value_sources["objective_scorer"] for entry in entries] == ["launch", "launch"]
-    assert [dict(entry.launch_default_errors) for entry in entries] == [{}, {}]
+    assert [entry.objective_scorer_source for entry in entries] == ["launch", "launch"]
+    assert [entry.objective_scorer_error for entry in entries] == [None, None]
     scorer_registry.instances.get.assert_not_called()
 
 
@@ -406,9 +406,9 @@ def test_launch_scorer_skips_entries_whose_scenario_uses_a_built_in_scorer(
     )
 
     assert scored.request.objective_scorer == OVERRIDE_SCORER
-    assert scored.launch_value_sources["objective_scorer"] == "launch"
+    assert scored.objective_scorer_source == "launch"
     assert built_in.request.objective_scorer is None
-    assert built_in.launch_value_sources["objective_scorer"] == "unsupported"
+    assert built_in.objective_scorer_source == "unsupported"
 
 
 def test_suite_without_a_launch_scorer_does_not_consult_scenario_capabilities(
@@ -438,39 +438,66 @@ def test_unregistered_scenario_keeps_the_launch_scorer_for_readiness_to_report(
     assert [entry.request.objective_scorer for entry in entries] == [OVERRIDE_SCORER, OVERRIDE_SCORER]
 
 
-def test_unsupported_field_is_reported_only_when_set() -> None:
-    """Test that an unsupported field left unset still reads as the scenario default."""
-    preset = _preset(launch_defaults=ScenarioPresetLaunchDefaults(objective_scorer="inverted_refusal"))
-    unset = _resolve_launch_defaults(
-        preset=_preset(),
-        launch=ResolveScenarioPresetRequest(target_name="gpt4"),
-        unsupported_fields=frozenset({"objective_scorer"}),
-    )
-    named = _resolve_launch_defaults(
-        preset=preset,
-        launch=ResolveScenarioPresetRequest(target_name="gpt4"),
-        unsupported_fields=frozenset({"objective_scorer"}),
-    )
-
-    assert unset.sources["objective_scorer"] == "scenario_default"
-    assert named.values["objective_scorer"] is None
-    assert named.sources["objective_scorer"] == "unsupported"
+@pytest.fixture
+def scenario_registry() -> Iterator[MagicMock]:
+    """Make the process scenario registry report that only airt.psychosocial uses a built-in scorer."""
+    registry = _scenario_registry(built_in_scorer_scenarios=frozenset({"airt.psychosocial"}))
+    with patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry):
+        yield registry
 
 
+@pytest.mark.usefixtures("scenario_registry")
 def test_single_preset_resolution_binds_the_named_scorer_unless_overridden() -> None:
     """Test that resolving one preset applies the same precedence as a suite entry."""
     preset = _preset(launch_defaults=ScenarioPresetLaunchDefaults(objective_scorer="inverted_refusal"))
 
-    named = _resolve_launch_defaults(preset=preset, launch=ResolveScenarioPresetRequest(target_name="gpt4"))
+    named = resolve_scenario_preset_run_request(preset=preset, launch=ResolveScenarioPresetRequest(target_name="gpt4"))
     overridden = resolve_scenario_preset_run_request(
         preset=preset, launch=ResolveScenarioPresetRequest(target_name="gpt4", objective_scorer=OVERRIDE_SCORER)
     )
 
-    assert named.values["objective_scorer"] == REFUSE_SCORER
-    assert named.sources["objective_scorer"] == "preset"
+    assert named.objective_scorer == REFUSE_SCORER
     assert overridden.objective_scorer == OVERRIDE_SCORER
 
 
+@pytest.mark.usefixtures("scenario_registry")
+@pytest.mark.parametrize("scorer_name", ["inverted_refusal", "not_here"])
+def test_single_preset_resolution_rejects_a_scorer_its_scenario_cannot_use(
+    scorer_name: str, scorer_registry: MagicMock
+) -> None:
+    """Test that an unsupported preset scorer is reported as such, whether or not its name is registered."""
+    preset = _preset(
+        scenario_name="airt.psychosocial", launch_defaults=ScenarioPresetLaunchDefaults(objective_scorer=scorer_name)
+    )
+
+    with pytest.raises(ValueError, match="'airt.psychosocial' does not support a custom objective scorer"):
+        resolve_scenario_preset_run_request(preset=preset, launch=ResolveScenarioPresetRequest(target_name="gpt4"))
+    scorer_registry.instances.get.assert_not_called()
+
+
+@pytest.mark.usefixtures("scenario_registry")
+@pytest.mark.parametrize(
+    ("scenario_name", "scorer_name", "expected"),
+    [
+        ("foundry.red_team_agent", "inverted_refusal", REFUSE_SCORER),
+        ("foundry.red_team_agent", "not_here", None),
+        ("airt.psychosocial", "inverted_refusal", None),
+        ("foundry.red_team_agent", None, None),
+    ],
+)
+def test_bind_preset_objective_scorer_returns_only_a_usable_registration(
+    scenario_name: str, scorer_name: str | None, expected: RegisteredComponentReference | None
+) -> None:
+    """Test that the display binding matches what a launch would bind, and nothing a launch would reject."""
+    preset = _preset(
+        scenario_name=scenario_name,
+        launch_defaults=None if scorer_name is None else ScenarioPresetLaunchDefaults(objective_scorer=scorer_name),
+    )
+
+    assert bind_preset_objective_scorer(preset=preset) == expected
+
+
+@pytest.mark.usefixtures("scenario_registry")
 def test_single_preset_resolution_rejects_an_unregistered_scorer_name() -> None:
     """Test that a single-preset launch reports a scorer name this deployment does not register."""
     preset = _preset(launch_defaults=ScenarioPresetLaunchDefaults(objective_scorer="not_here"))
@@ -479,12 +506,11 @@ def test_single_preset_resolution_rejects_an_unregistered_scorer_name() -> None:
         resolve_scenario_preset_run_request(preset=preset, launch=ResolveScenarioPresetRequest(target_name="gpt4"))
 
 
-def test_every_launch_default_has_one_binding_and_stays_portable() -> None:
-    """Test that launch defaults hold only portable values, each reaching a launch through the binding table."""
+def test_every_launch_default_stays_portable() -> None:
+    """Test that launch defaults hold only portable values, never environment-bound targets or hashes."""
     environment_bound = {"target_name", "scoring_target_name", "adversarial_target_name", "operation_id"}
     fields = ScenarioPresetLaunchDefaults.model_fields
 
-    assert set(fields) == set(_LAUNCH_DEFAULT_BINDINGS)
     for name, info in fields.items():
         assert name not in environment_bound
         assert not name.endswith(("target_name", "hash"))

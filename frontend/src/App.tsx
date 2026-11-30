@@ -1210,6 +1210,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                       onOpenRun={handleOpenScenarioRun}
                       onNavigate={handleNavigate}
                       showTitle={false}
+                      scorers={scorerRegistry.scorers}
+                      scorersLoading={scorerRegistry.loading}
                     />
                 }
               />

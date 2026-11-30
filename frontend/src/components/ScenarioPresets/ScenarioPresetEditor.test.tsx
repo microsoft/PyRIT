@@ -936,8 +936,10 @@ describe('ScenarioPresetEditor edit mode', () => {
       renderEdit('nightly_probe', [REFUSAL])
 
       const warning = await screen.findByTestId('unsupported-scorer-warning')
-      expect(warning).toHaveTextContent('inverted_refusal')
-      expect(warning).toHaveTextContent('This scenario does not support a custom objective scorer.')
+      expect(warning).toHaveTextContent(
+        /^This preset stores objective scorer inverted_refusal, which .+ cannot use\. Suite launches refuse this preset until you remove the scorer\.Remove scorer$/,
+      )
+      expect(warning).not.toHaveTextContent('does not support a custom objective scorer')
       await user.click(screen.getByRole('button', { name: 'Remove scorer' }))
       expect(screen.queryByTestId('unsupported-scorer-warning')).not.toBeInTheDocument()
       await user.click(screen.getByTestId('save-preset-btn'))

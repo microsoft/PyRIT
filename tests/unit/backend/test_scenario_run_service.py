@@ -3377,6 +3377,25 @@ class TestScenarioRunServiceListRuns:
         summary = (await ScenarioRunService().list_runs_async()).items[0]
 
         assert summary.scorer is None
+        assert summary.scorer_error is None
+
+    async def test_history_reports_invalid_scorer_record_without_changing_run_status(self, mock_memory) -> None:
+        record = replace(
+            _make_history_record(result_id="sr-bad-scorer", run_state=ScenarioRunState.COMPLETED),
+            objective_scorer_identifier={
+                "class_name": "SubStringScorer",
+                "class_module": "tests",
+                "children": "judge-secret",
+            },
+        )
+        mock_memory.get_scenario_run_history_page_async = AsyncMock(return_value=([record], {}, False))
+
+        summary = (await ScenarioRunService().list_runs_async()).items[0]
+
+        assert summary.scorer is None
+        assert summary.scorer_error == "children: Input should be a valid dictionary"
+        assert summary.status == ScenarioRunState.COMPLETED
+        assert "judge-secret" not in summary.model_dump_json()
 
     async def test_history_falls_back_honestly_for_incomplete_persisted_plan(self, mock_memory) -> None:
         record = _make_history_record(result_id="sr-legacy", run_state=ScenarioRunState.COMPLETED)

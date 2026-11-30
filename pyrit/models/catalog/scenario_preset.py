@@ -53,8 +53,8 @@ class ScenarioPresetLaunchDefaults(BaseModel):
     Each field holds a portable value, a registered name or a plain value, so the preset
     runs unchanged in any deployment that registers the same names. The effective value
     is the launch's, then this preset's, then the scenario default. The launch resolver
-    binds each field to the deployment through one explicit entry in its binding table;
-    a field added here needs that entry too.
+    binds each field to the deployment explicitly, so a field added here needs its own
+    resolution there too.
     """
 
     model_config = ConfigDict(extra="forbid")

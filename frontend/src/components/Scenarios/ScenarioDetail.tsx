@@ -61,7 +61,7 @@ import type {
   ScorerInstance,
   TargetInstance,
 } from '@/types'
-import { findRegisteredScorer, scorerNameReference } from '@/utils/scorerPresentation'
+import { findRegisteredScorer } from '@/utils/scorerPresentation'
 import { newDraftMessage, toConversationDraft } from '@/utils/conversationDraft'
 import {
   DATASET_QUERY_PARAM, datasetNamesFromSearchParams, routerPathParamValue, scenarioRunRoutePath,
@@ -381,22 +381,18 @@ function ScenarioLaunchForm({
   const [selectionGeneration, setSelectionGeneration] = useState(runtime.generation)
   const staleSelection = selectionGeneration !== runtime.generation
   const presetScorerName = preset?.preset.launch_defaults?.objective_scorer ?? null
-  // Undefined until the operator picks: a preset names its scorer, bound to whichever registration loads.
-  const [selectedObjectiveScorer, setObjectiveScorer] = useState<RegisteredComponentReference | null | undefined>(
-    scenario.supports_objective_scorer
-      ? initialRun?.objective_scorer ?? (presetScorerName ? undefined : null)
-      : null,
-  )
-  // Keyed on the bound hash, not the scorer list, so an unchanged binding keeps one reference.
-  const presetScorerHash = scorerNameReference(presetScorerName, scorers)?.identifier_hash ?? ''
-  const objectiveScorer = useMemo<RegisteredComponentReference | null>(() => {
-    if (selectedObjectiveScorer !== undefined) return selectedObjectiveScorer
-    return presetScorerName ? { registry_name: presetScorerName, identifier_hash: presetScorerHash } : null
-  }, [presetScorerHash, presetScorerName, selectedObjectiveScorer])
+  // The server binds a preset's scorer name to the current registration; an unbound name stays visibly unavailable.
+  const [objectiveScorer, setObjectiveScorer] = useState<RegisteredComponentReference | null>(() => {
+    if (!scenario.supports_objective_scorer) return null
+    if (initialRun?.objective_scorer) return initialRun.objective_scorer
+    if (!presetScorerName) return null
+    return preset?.objective_scorer ?? { registry_name: presetScorerName, identifier_hash: '' }
+  })
   const scoringTargetName = initialRun?.scoring_target_name ?? ''
-  const scorerError = objectiveScorer && (
-    scorersLoading || scorersError || !findRegisteredScorer(objectiveScorer, scorers)
-  ) ? 'The selected objective scorer is unavailable. Select a scorer or use the scenario default.' : undefined
+  const scorerError = !objectiveScorer ? undefined
+    : scorersLoading ? 'Loading objective scorers…'
+      : scorersError || !findRegisteredScorer(objectiveScorer, scorers)
+        ? 'The selected objective scorer is unavailable. Select a scorer or use the scenario default.' : undefined
   const styles = useScenarioDetailStyles()
   const navigate = useNavigate()
   const formId = `scenario-launch-${encodeURIComponent(scenario.scenario_name).replace(/%/g, '-')}`

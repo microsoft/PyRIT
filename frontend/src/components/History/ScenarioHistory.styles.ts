@@ -109,7 +109,8 @@ export const useScenarioHistoryStyles = makeStyles({
     maxWidth: '220px',
   },
   scorer: {
-    display: 'block',
+    display: 'flex',
+    flexDirection: 'column',
     maxWidth: '180px',
   },
   truncate: {

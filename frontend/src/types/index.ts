@@ -1803,6 +1803,11 @@ export interface ScenarioPresetResponse {
   /** Empty when the preset is runnable here. Never blocks a save. */
   issues: PresetIssue[]
   /**
+   * The preset's named objective scorer bound to this deployment's current registration.
+   * Null when it names none, its scenario cannot use one, or the name is not registered here.
+   */
+  objective_scorer?: RegisteredComponentReference | null
+  /**
    * How much this preset runs with its own techniques, datasets, and limits.
    * List responses fill this in only when estimates are explicitly requested
    * (off by default); it stays null for a preset this deployment cannot resolve.
@@ -2241,6 +2246,7 @@ export interface ScenarioRunListItem {
   target?: ScenarioTargetSummary | null
   /** Objective scorer the run recorded, or null when unavailable. */
   scorer?: ScenarioScorerSummary | null
+  scorer_error?: string | null
   datasets_used: string[]
   scenario_parameters: Record<string, unknown>
   planned_total_available: boolean

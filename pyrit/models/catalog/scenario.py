@@ -682,6 +682,10 @@ class ScenarioRunListItem(BaseModel):
     scorer: "ScenarioScorerSummary | None" = Field(
         None, description="Objective scorer the run recorded, or None for runs that recorded none"
     )
+    scorer_error: str | None = Field(
+        None,
+        description="Why the recorded objective scorer could not be read, or None when it was read or never recorded",
+    )
     datasets_used: list[str] = Field(default_factory=list, description="Resolved datasets selected for the run")
     scenario_parameters: dict[str, Any] = Field(
         default_factory=dict,

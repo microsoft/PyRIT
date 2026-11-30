@@ -157,7 +157,7 @@ beforeEach(() => {
 })
 
 describe('LaunchSuiteDialog', () => {
-  it('keeps the original suite controls without inline component creation or readiness fields', () => {
+  it('keeps the original suite controls without inline component creation or readiness fields', async () => {
     renderDialog()
     expect(screen.getAllByRole('combobox')).toHaveLength(3)
     expect(screen.getByRole('combobox', { name: 'Target' })).toHaveValue('objective-target')
@@ -167,7 +167,7 @@ describe('LaunchSuiteDialog', () => {
     expect(screen.queryByRole('button', { name: /Create/i })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Suite configuration issues')).not.toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    expect(screen.getByTestId('confirm-launch-suite')).toBeEnabled()
+    await waitFor(() => expect(screen.getByTestId('confirm-launch-suite')).toBeEnabled())
   })
 
   function dialog(options: RenderOptions) {
@@ -300,9 +300,7 @@ describe('LaunchSuiteDialog', () => {
     renderDialog({ suite: suiteWithPresetScorer(), scorers: [REFUSAL_SCORER] })
 
     await waitFor(() => expect(scorerLabel(FIRST_ENTRY_ID)).toHaveTextContent('Scorer: inverted_refusal (from preset)'))
-    expect(scorerLabel(SECOND_ENTRY_ID)).toHaveTextContent(
-      "Scorer: deleted_scorer (from preset; unavailable: Objective scorer 'deleted_scorer' is not registered in this deployment.)",
-    )
+    expect(scorerLabel(SECOND_ENTRY_ID)).toHaveTextContent(/^Scorer: deleted_scorer \(from preset; unavailable\)$/)
     expect(mockGetReadiness).toHaveBeenCalledWith('nightly_suite', expect.objectContaining({
       expected_version: 'suite-v1',
       target_name: 'objective-target',
@@ -340,8 +338,9 @@ describe('LaunchSuiteDialog', () => {
     })
     renderDialog({ suite: suiteWithPresetScorer() })
     await waitFor(() => expect(scorerLabel(FIRST_ENTRY_ID)).toHaveTextContent('Scorer: inverted_refusal (from preset)'))
-    expect(scorerLabel(SECOND_ENTRY_ID))
-      .toHaveTextContent('Scorer: Unresolved (garak.exploitation does not accept dataset overrides.)')
+    expect(scorerLabel(SECOND_ENTRY_ID)).toHaveTextContent(/^Scorer: Unresolved$/)
+    expect(screen.getByLabelText('Suite configuration issues'))
+      .toHaveTextContent('garak.exploitation does not accept dataset overrides.')
     expect(scorerLabel(SECOND_ENTRY_ID)).not.toHaveTextContent('Scenario default scorer')
   })
 
@@ -391,15 +390,18 @@ describe('LaunchSuiteDialog', () => {
     expect(scorerLabel(SECOND_ENTRY_ID)).not.toHaveStyle({ color: tokens.colorStatusDangerForeground1 })
   })
 
-  it('shows resolving and failure states instead of recomputing the scorer', async () => {
+  it('refuses to launch until readiness succeeds, and reports a failed check once', async () => {
     let rejectReadiness: (reason: unknown) => void = () => undefined
     mockGetReadiness.mockReturnValue(new Promise((_, reject) => { rejectReadiness = reject }))
     renderDialog({ suite: suiteWithPresetScorer(), scorers: [REFUSAL_SCORER] })
+    const confirm = screen.getByTestId('confirm-launch-suite')
     expect(scorerLabel(FIRST_ENTRY_ID)).toHaveTextContent('Scorer: Resolving...')
+    expect(confirm).toBeDisabled()
 
     rejectReadiness(new Error('readiness unavailable'))
-    await waitFor(() => expect(scorerLabel(FIRST_ENTRY_ID)).toHaveTextContent('Scorer: Could not resolve'))
-    expect(scorerLabel(FIRST_ENTRY_ID)).not.toHaveTextContent('inverted_refusal')
+    expect(await screen.findByLabelText('Suite readiness error')).toHaveTextContent('readiness unavailable')
+    expect(scorerLabel(FIRST_ENTRY_ID)).toHaveTextContent(/^Scorer: Could not resolve$/)
+    expect(confirm).toBeDisabled()
   })
 
   function readinessBySource(
