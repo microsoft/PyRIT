@@ -10,10 +10,11 @@ import pytest
 from unit.mocks import make_scenario_result
 
 from pyrit.models import AttackResult, ComponentIdentifier, Message, MessagePiece, Score
-from pyrit.output._json_types import (
+from pyrit.models._json_report_types import (
     AttackInfo,
     ConversationInfo,
     MessageInfo,
+    ObjectiveScorerInfo,
     ReasoningPieceInfo,
     RegularPieceInfo,
     ScenarioAttacks,
@@ -128,6 +129,10 @@ async def test_regular_piece_optional_fields_follow_content(blocked: bool, patch
         assert_type(plain, list[MessageInfo])
         expected_keys = RegularPieceInfo.__required_keys__ | ({"partial_content"} if blocked else set())
         assert plain[0]["pieces"][0].keys() == expected_keys
+        regular = plain[0]["pieces"][0]
+        assert regular["data_type"] != "reasoning"
+        assert_type(regular, RegularPieceInfo)
+        assert regular["original_value"] == "hello"
         scored = await printer.build_async(messages, include_scores=True)
         assert scored[0]["pieces"][0].keys() == expected_keys | {"scores"}
         assert json.loads(await printer.render_async(messages, include_scores=True)) == scored
@@ -147,6 +152,10 @@ async def test_reasoning_null_is_not_an_omitted_regular_field(patch_central_data
     payload = await printer.build_async(messages, include_reasoning_summaries=True)
     assert payload[0]["pieces"] == [{"data_type": "reasoning", "reasoning_summary": None}]
     assert payload[0]["pieces"][0].keys() == ReasoningPieceInfo.__required_keys__
+    reasoning = payload[0]["pieces"][0]
+    assert reasoning["data_type"] == "reasoning"
+    assert_type(reasoning, ReasoningPieceInfo)
+    assert reasoning["reasoning_summary"] is None
 
 
 async def test_scenario_overloads_and_composite_contracts(patch_central_database) -> None:
@@ -160,6 +169,9 @@ async def test_scenario_overloads_and_composite_contracts(patch_central_database
     assert threaded == overview
     assert overview.keys() == ScenarioOverview.__required_keys__
     assert overview["scorer"] is None
+    objective_scorer = overview["objective_scorers"][0]
+    assert_type(objective_scorer, ObjectiveScorerInfo)
+    assert objective_scorer.keys() == ObjectiveScorerInfo.__required_keys__
     attacks = printer.build(result, view="attacks")
     assert_type(attacks, ScenarioAttacks)
     assert attacks.keys() == ScenarioAttacks.__required_keys__

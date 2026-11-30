@@ -5,7 +5,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 from pyrit.models import ComponentIdentifier
-from pyrit.output._json_types import ScorerInfo
+from pyrit.models._json_report_types import ScorerInfo
 from pyrit.output.scorer.json import JsonScorerMemoryPrinter, format_scorer_type, scorer_metrics_to_dict
 from pyrit.score import ObjectiveScorerMetrics
 

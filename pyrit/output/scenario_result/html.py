@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 from pyrit.output.base import PrinterBase
 
 if TYPE_CHECKING:
-    from pyrit.output._json_types import ScenarioFull
+    from pyrit.models._json_report_types import ScenarioFull
 
 # Text-only report template (media pieces render as a placeholder + reference, not inline).
 # Autoescaping is enabled at render time, so transcript values (untrusted) are HTML-escaped.

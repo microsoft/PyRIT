@@ -4,8 +4,8 @@
 import json
 
 from pyrit.models import Score
+from pyrit.models._json_report_types import ScoreInfo
 from pyrit.output._derivation import resolve_scorer_name
-from pyrit.output._json_types import ScoreInfo
 from pyrit.output.base import PrinterBase
 from pyrit.output.sink import Sink
 

@@ -7,7 +7,7 @@ import math
 from typing import Any
 
 from pyrit.models import ComponentIdentifier, ScorerIdentifier, project_behavioral_identity
-from pyrit.output._json_types import ScorerInfo, ScorerNode
+from pyrit.models._json_report_types import ScorerInfo, ScorerNode
 from pyrit.output.scorer.base import ScorerPrinterBase
 from pyrit.output.sink import Sink
 

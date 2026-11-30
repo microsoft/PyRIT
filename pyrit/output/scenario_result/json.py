@@ -7,6 +7,17 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload
 from pydantic import TypeAdapter
 
 from pyrit.models import AttackOutcome, AttackResult, OutcomeStatistics, ScenarioProducerCounts, ScenarioResult
+from pyrit.models._json_report_types import (
+    AttackInfo,
+    ConversationInfo,
+    GroupInfo,
+    MessageInfo,
+    ObjectiveScorerInfo,
+    ScenarioAttacks,
+    ScenarioConversations,
+    ScenarioFull,
+    ScenarioOverview,
+)
 from pyrit.output._derivation import (
     attack_score_display,
     attack_technique_label,
@@ -14,16 +25,6 @@ from pyrit.output._derivation import (
     resolve_target_info,
     scenario_overview,
     select_attacks,
-)
-from pyrit.output._json_types import (
-    AttackInfo,
-    ConversationInfo,
-    GroupInfo,
-    MessageInfo,
-    ScenarioAttacks,
-    ScenarioConversations,
-    ScenarioFull,
-    ScenarioOverview,
 )
 from pyrit.output.scenario_result.base import ScenarioResultPrinterBase, ScenarioView
 from pyrit.output.sink import Sink
@@ -188,7 +189,7 @@ class JsonScenarioResultPrinter(ScenarioResultPrinterBase):
         else:
             scorer = None
 
-        objective_scorers = [
+        objective_scorers: list[ObjectiveScorerInfo] = [
             {
                 "label": objective_scorer_label(objective_scorer),
                 "attribution": objective_scorer.attribution.value,

@@ -3,7 +3,8 @@
 
 from typing import Literal, NotRequired, TypedDict
 
-from pyrit.models import ChatMessageRole, PromptDataType, PromptResponseError, ScoreType
+from pyrit.models.literals import ChatMessageRole, PromptDataType, PromptResponseError
+from pyrit.models.score.score import ScoreType
 
 
 class ScorerNode(TypedDict):
@@ -41,7 +42,18 @@ class ReasoningPieceInfo(TypedDict):
 class RegularPieceInfo(TypedDict):
     """Original/converted values; partial content and nonempty scores are optional."""
 
-    data_type: PromptDataType
+    data_type: Literal[
+        "text",
+        "image_path",
+        "audio_path",
+        "video_path",
+        "binary_path",
+        "url",
+        "error",
+        "function_call",
+        "tool_call",
+        "function_call_output",
+    ]
     original_value_data_type: PromptDataType
     converted_value_data_type: PromptDataType
     original_value: str
@@ -98,6 +110,24 @@ class ScenarioStats(TypedDict):
     outcomes: dict[str, object] | None
     producer_counts: dict[str, object] | None
     unique_objectives: int
+    objective_scorer_scope: str | None
+
+
+class ObjectiveScorerInfo(TypedDict):
+    """Per-objective-scorer report, including nullable attribution and outcome details."""
+
+    label: str
+    attribution: str
+    scorer_hash: str | None
+    candidate_index: int | None
+    evaluation: str | None
+    scorer: ScorerInfo | None
+    planned: int | None
+    num_objective_executions: int
+    outcomes: dict[str, object] | None
+    success_rate_decided: float | None
+    success_rate_all: float | None
+    atomic_attacks: list[str]
 
 
 class ScenarioOverview(TypedDict):
@@ -108,6 +138,7 @@ class ScenarioOverview(TypedDict):
     target: TargetInfo
     scorer: ScorerInfo | None
     stats: ScenarioStats
+    objective_scorers: list[ObjectiveScorerInfo]
     groups: list[GroupInfo]
 
 

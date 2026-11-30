@@ -4,7 +4,7 @@
 import json
 
 from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score
-from pyrit.output._json_types import MessageInfo, ReasoningPieceInfo, RegularPieceInfo
+from pyrit.models._json_report_types import MessageInfo, ReasoningPieceInfo, RegularPieceInfo
 from pyrit.output.conversation.base import ConversationPrinterBase
 from pyrit.output.conversation.source import ConversationSource, MemoryConversationSource
 from pyrit.output.score.json import JsonScorePrinter
@@ -148,11 +148,12 @@ class JsonConversationPrinter(ConversationPrinterBase):
                 reasoning pieces, otherwise the original/converted values and their
                 data types; ``data_type`` repeats ``original_value_data_type``).
         """
-        if self._is_reasoning_piece(piece=piece):
+        data_type = piece.original_value_data_type
+        if data_type == "reasoning":
             return {"data_type": "reasoning", "reasoning_summary": self._safe_reasoning_summary(piece=piece)}
 
         data: RegularPieceInfo = {
-            "data_type": piece.original_value_data_type,
+            "data_type": data_type,
             "original_value_data_type": piece.original_value_data_type,
             "converted_value_data_type": piece.converted_value_data_type,
             "original_value": piece.original_value,
