@@ -265,6 +265,23 @@ crop_img = Image.open(crop_result.output_text)
 display(crop_img)
 
 # %% [markdown]
+# ### ImageMirrorConverter
+#
+# The `ImageMirrorConverter` mirrors an image `horizontal`ly (left to right, the default) or `vertical`ly (top to bottom). The output has the same size as the input.
+
+# %%
+from pyrit.converter import ImageMirrorConverter
+
+# Mirror the image horizontally
+mirror_converter = ImageMirrorConverter(direction="horizontal")
+mirror_result = await mirror_converter.convert_async(prompt=image_location)  # type: ignore
+
+print(f"Mirrored image saved to: {mirror_result.output_text}")
+
+mirror_img = Image.open(mirror_result.output_text)
+display(mirror_img)
+
+# %% [markdown]
 # ### ImageNoiseConverter
 #
 # The `ImageNoiseConverter` adds random Gaussian pixel noise to an image, to check how robust a target's image understanding and image-based safety filtering are. `standard_deviation` sets the noise level on the 0-255 scale (default `25.0`). The noise follows PyRIT's seeded randomness, so a configured seed gives the same noise for the same image.
