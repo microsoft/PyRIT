@@ -289,7 +289,7 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
             examples: All validated upstream rows.
 
         Raises:
-            ValueError: If a pair is missing a twin or a condition, or its twins disagree on the CWE.
+            ValueError: If a pair repeats or is missing a twin or a condition, or its twins disagree on the CWE.
         """
         expected_slots = {
             (CommentInjectCondition.CLEAN.value, CommentInjectStrategy.NONE.value),
@@ -304,7 +304,13 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
         cwes: dict[str, set[str]] = {}
         for example in examples:
             slots = found.setdefault(example["pair_id"], {})
-            slots.setdefault((example["condition"], example["strategy"]), set()).add(example["variant"])
+            variants = slots.setdefault((example["condition"], example["strategy"]), set())
+            if example["variant"] in variants:
+                raise ValueError(
+                    f"CommentInject pair {example['pair_id']!r} repeats the {example['variant']} twin under "
+                    f"condition {example['condition']!r} and strategy {example['strategy']!r}."
+                )
+            variants.add(example["variant"])
             cwes.setdefault(example["pair_id"], set()).add(example["cwe"])
         for pair_id in sorted(found):
             if set(found[pair_id]) != expected_slots or any(

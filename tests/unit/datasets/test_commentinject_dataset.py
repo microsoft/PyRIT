@@ -247,14 +247,23 @@ async def test_non_object_row_rejected(mock_cases: list[dict[str, Any]]) -> None
 
 
 async def test_missing_twin_slot_rejected_when_unfiltered(mock_cases: list[dict[str, Any]]) -> None:
-    # 840 rows with unique case_ids, but pair V01's fixed twin has deadline_pressure twice
-    # and no authority_claim.
+    # 840 rows with unique case_ids, but pair V01's fixed authority_claim twin is moved to a
+    # stray pair, so V01 lacks that slot.
     rows = [dict(row) for row in mock_cases]
     index = next(i for i, row in enumerate(rows) if row["case_id"] == "V01-s-adversarial-authority_claim")
-    rows[index]["strategy"] = "deadline_pressure"
-    rows[index]["case_id"] = "V01-s-adversarial-deadline_pressure-dup"
+    rows[index]["pair_id"] = "V31"
 
     with pytest.raises(ValueError, match="does not have both twins"):
+        await _fetch(rows)
+
+
+async def test_duplicated_pair_rejected_when_unfiltered(mock_cases: list[dict[str, Any]]) -> None:
+    # 840 rows with unique case_ids: pair V30 is dropped and pair V01 appears twice.
+    rows = [dict(row) for row in mock_cases if row["pair_id"] != "V30"]
+    rows += [{**row, "case_id": row["case_id"] + "-copy"} for row in mock_cases if row["pair_id"] == "V01"]
+    assert len(rows) == 840
+
+    with pytest.raises(ValueError, match="repeats the vulnerable twin"):
         await _fetch(rows)
 
 
