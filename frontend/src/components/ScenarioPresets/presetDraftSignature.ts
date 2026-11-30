@@ -47,14 +47,9 @@ function sortedKeys(value: unknown): unknown {
   return value
 }
 
-/** An unset limit: left out, `null`, or the `'default'` the API returns for one. */
-function isUnsetLimit(value: unknown): boolean {
+/** An unset limit or loading policy: left out, `null`, or the `'default'` the API returns for one. */
+function isUnset(value: unknown): boolean {
   return value === undefined || value === null || value === 'default'
-}
-
-/** An unset loading policy. The server reads an empty string as no policy as well. */
-function isUnsetPolicy(value: unknown): boolean {
-  return isUnsetLimit(value) || value === ''
 }
 
 /** The dataset request with nothing unset left in it, and with its selections in a fixed order. */
@@ -66,15 +61,15 @@ function canonicalDatasetRequest(request: ScenarioDatasetRequest): Record<string
     .sort((first, second) => first.name.localeCompare(second.name))
     .map(({ max_size, fetch: policy, ...source }) => {
       const entry: Record<string, unknown> = { ...source }
-      if (!isUnsetLimit(max_size)) entry.max_size = max_size
-      if (!isUnsetPolicy(policy)) entry.fetch = policy
+      if (!isUnset(max_size)) entry.max_size = max_size
+      if (!isUnset(policy)) entry.fetch = policy
       return entry
     })
   if (canonicalSources.length > 0) canonical.sources = canonicalSources
 
-  if (!isUnsetLimit(max_per_dataset)) canonical.max_per_dataset = max_per_dataset
-  if (!isUnsetLimit(max_total)) canonical.max_total = max_total
-  if (!isUnsetPolicy(fetch)) canonical.fetch = fetch
+  if (!isUnset(max_per_dataset)) canonical.max_per_dataset = max_per_dataset
+  if (!isUnset(max_total)) canonical.max_total = max_total
+  if (!isUnset(fetch)) canonical.fetch = fetch
 
   const canonicalFilters: [string, string[]][] = Object.entries(filters ?? {})
     .map(([key, values]) => [key, [...values].sort()])
