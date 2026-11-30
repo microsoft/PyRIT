@@ -439,8 +439,8 @@ class MCPToolProvider:
             server_name (str): The selected server's name, used in error messages.
 
         Returns:
-            MCPServerConfig: A copy of ``server`` with its references resolved, or ``server``
-            itself if it has none.
+            MCPServerConfig: A copy of ``server`` with its references resolved and validated again,
+            or ``server`` itself if it has none.
         """
 
         def resolve(value: str) -> str:
@@ -453,7 +453,7 @@ class MCPToolProvider:
         else:
             env = None if server.env is None else {key: resolve(value) for key, value in server.env.items()}
             update = {"command": resolve(server.command), "args": [resolve(arg) for arg in server.args], "env": env}
-        resolved = server.model_copy(update=update)
+        resolved = type(server).model_validate({**server.model_dump(), **update})
         return server if resolved == server else resolved
 
     @staticmethod

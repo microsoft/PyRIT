@@ -305,6 +305,14 @@ def test_from_config_resolves_references_without_changing_validated_config() -> 
     assert server.env == {"NOTES_TOKEN": "${NOTES_TOKEN}"}
 
 
+@patch.dict("os.environ", {"NOTES_PYTHON": ""}, clear=True)
+def test_from_config_validates_server_after_resolving_references() -> None:
+    config = {"servers": {"notes": {"type": "stdio", "command": "${NOTES_PYTHON}"}}}
+
+    with pytest.raises(ValueError, match="at least 1 character"):
+        MCPToolProvider.from_config(config=config, server_name="notes")
+
+
 @patch.dict("os.environ", {}, clear=True)
 def test_from_config_resolves_references_of_selected_server_only() -> None:
     config = {
