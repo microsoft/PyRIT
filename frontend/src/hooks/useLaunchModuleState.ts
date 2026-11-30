@@ -1,10 +1,12 @@
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 
-import { useSearchParams } from 'react-router'
+import { useLocation, useSearchParams } from 'react-router'
 
 const OPEN_MODULE_PARAM = 'open'
 const SEARCH_PARAM = 'q'
 const CLOSED_MATCH_PARAM = 'closed'
+/** Marks a location whose search this hook wrote from the search box. */
+const TYPED_SEARCH_STATE = 'launchSearchTyped'
 
 interface LaunchModuleState {
   /** Module cards the user opened, kept in the URL so Back and links restore them. */
@@ -19,6 +21,12 @@ interface LaunchModuleState {
   readonly setClosedMatches: (modules: readonly string[]) => void
 }
 
+/** What the user typed, and the location the typing started from. */
+interface TypedSearch {
+  readonly query: string
+  readonly fromKey: string
+}
+
 function withValues(current: URLSearchParams, param: string, values: readonly string[]): URLSearchParams {
   const next = new URLSearchParams(current)
   next.delete(param)
@@ -26,33 +34,51 @@ function withValues(current: URLSearchParams, param: string, values: readonly st
   return next
 }
 
+function isTypedSearchState(state: unknown): boolean {
+  return typeof state === 'object' && state !== null && (state as Record<string, unknown>)[TYPED_SEARCH_STATE] === true
+}
+
 /**
  * The Launch tab's view, kept in the URL so Back and links restore it: the open module cards
  * (`?open=airt&open=garak`), the search (`?q=inject`), and the matching cards closed during it (`?closed=airt`).
  */
 export function useLaunchModuleState(): LaunchModuleState {
+  const location = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
   const openModules = useMemo(() => searchParams.getAll(OPEN_MODULE_PARAM), [searchParams])
   const closedMatches = useMemo(() => searchParams.getAll(CLOSED_MATCH_PARAM), [searchParams])
-  const query = searchParams.get(SEARCH_PARAM) ?? ''
+  // The app's router commits a URL change after the next keystroke can arrive, so the search box shows
+  // what was typed while the location is one this hook wrote or the one typing started from. Any other
+  // location, such as Back or a link, shows its own ?q=.
+  const [typed, setTyped] = useState<TypedSearch | null>(null)
+  const typedLocation = isTypedSearchState(location.state)
+  const query = typed && (typedLocation || location.key === typed.fromKey)
+    ? typed.query
+    : searchParams.get(SEARCH_PARAM) ?? ''
+  const navigationState = location.state as unknown
 
   const setOpenModules = useCallback((modules: readonly string[]) => {
-    setSearchParams((current) => withValues(current, OPEN_MODULE_PARAM, modules), { replace: true })
-  }, [setSearchParams])
+    setSearchParams((current) => withValues(current, OPEN_MODULE_PARAM, modules), {
+      replace: true, state: navigationState,
+    })
+  }, [setSearchParams, navigationState])
 
   const setQuery = useCallback((value: string) => {
-    // The search box is controlled by this URL state and must not lag behind typing.
+    setTyped({ query: value, fromKey: typedLocation && typed ? typed.fromKey : location.key })
+    const state = typeof navigationState === 'object' && navigationState !== null ? navigationState : {}
     setSearchParams((current) => {
       const next = withValues(current, CLOSED_MATCH_PARAM, [])
       if (value) next.set(SEARCH_PARAM, value)
       else next.delete(SEARCH_PARAM)
       return next
-    }, { replace: true, flushSync: true })
-  }, [setSearchParams])
+    }, { replace: true, state: { ...state, [TYPED_SEARCH_STATE]: true } })
+  }, [setSearchParams, navigationState, typedLocation, typed, location.key])
 
   const setClosedMatches = useCallback((modules: readonly string[]) => {
-    setSearchParams((current) => withValues(current, CLOSED_MATCH_PARAM, modules), { replace: true })
-  }, [setSearchParams])
+    setSearchParams((current) => withValues(current, CLOSED_MATCH_PARAM, modules), {
+      replace: true, state: navigationState,
+    })
+  }, [setSearchParams, navigationState])
 
   return { openModules, setOpenModules, query, setQuery, closedMatches, setClosedMatches }
 }

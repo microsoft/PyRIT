@@ -1,10 +1,14 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
-import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
+import { act } from 'react'
+import {
+  createMemoryRouter, Link, MemoryRouter, Route, RouterProvider, Routes, useLocation, useNavigate,
+} from 'react-router'
 
 import { scenariosApi } from '@/services/api'
 import { installAutoRefreshTimers } from '@/test-utils/autoRefresh'
+import { installRouterTestRequest } from '@/test-utils/routerRequest'
 import { makeScenario } from '@/test-utils/scenarioFixtures'
 import type { ListRegisteredScenariosResponse, RegisteredScenario, ScenarioModule } from '@/types'
 
@@ -81,6 +85,26 @@ function currentRoute(): string | null {
 async function renderLoaded(entry?: string) {
   renderCatalog(entry)
   await screen.findByRole('heading', { level: 3, name: /^AI Red Team/ })
+}
+
+/** Renders the catalog as the app does: in nested routes under a data router, which commits navigations later. */
+async function renderInDataRouter() {
+  const router = createMemoryRouter([{
+    path: '*',
+    element: <Routes><Route path="/scanner/launch" element={<ScenarioCatalog />} /></Routes>,
+  }], { initialEntries: ['/scanner/launch'] })
+  render(<FluentProvider theme={webLightTheme}><RouterProvider router={router} /></FluentProvider>)
+  await screen.findByRole('heading', { level: 3, name: /^AI Red Team/ })
+  return router
+}
+
+/** Types each key as its own input event before the router has committed the previous one. */
+function typeFaster(input: HTMLInputElement, text: string): void {
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+  for (const key of text) {
+    setValue?.call(input, input.value + key)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
 }
 
 describe('ScenarioCatalog', () => {
@@ -233,6 +257,36 @@ describe('ScenarioCatalog', () => {
     expect(moduleToggle(/^AI Red Team/)).toHaveAttribute('aria-expanded', 'true')
     expect(moduleToggle(/^Garak/)).toHaveAttribute('aria-expanded', 'false')
     expect(screen.getByRole('button', { name: 'Expand all' })).toBeInTheDocument()
+  })
+
+  describe('in nested routes under a data router, as in the app', () => {
+    let restoreRequest: () => void = () => {}
+    beforeEach(() => { restoreRequest = installRouterTestRequest() })
+    afterEach(() => restoreRequest())
+
+    it('keeps every key typed faster than the router commits the search', async () => {
+      const router = await renderInDataRouter()
+      const search = screen.getByRole<HTMLInputElement>('textbox', { name: 'Search modules and scenarios' })
+
+      act(() => typeFaster(search, 'encodings'))
+
+      expect(search).toHaveValue('encodings')
+      await waitFor(() => expect(router.state.location.search).toBe('?q=encodings'))
+      expect(search).toHaveValue('encodings')
+      expect(screen.getByRole('heading', { level: 3, name: 'Garak 1 of 2 scenarios' })).toBeInTheDocument()
+    })
+
+    it('shows a search that a link or Back puts in the URL while the catalog is open', async () => {
+      const router = await renderInDataRouter()
+      const search = screen.getByRole<HTMLInputElement>('textbox', { name: 'Search modules and scenarios' })
+      act(() => typeFaster(search, 'encod'))
+      await waitFor(() => expect(router.state.location.search).toBe('?q=encod'))
+
+      await act(() => router.navigate('/scanner/launch?q=doctor'))
+
+      expect(search).toHaveValue('doctor')
+      expect(screen.getByRole('heading', { level: 3, name: 'Garak 1 of 2 scenarios' })).toBeInTheDocument()
+    })
   })
 
   it.each(['Back to Launch', 'Browser back'])(
