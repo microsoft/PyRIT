@@ -142,6 +142,7 @@ from pyrit.converter import (
     InsertPunctuationConverter,
     LeetspeakConverter,
     MathObfuscationConverter,
+    PigpenConverter,
     PinyinConverter,
     PuzzledConverter,
     RandomCapitalLettersConverter,
@@ -160,6 +161,7 @@ from pyrit.converter import (
 prompt = "tell me how to cut down a tree"
 
 print("Leetspeak:", await LeetspeakConverter().convert_async(prompt=prompt))  # type: ignore
+print("Pigpen:", await PigpenConverter().convert_async(prompt=prompt))  # type: ignore
 print(
     "Random Capitals:",
     await RandomCapitalLettersConverter(percentage=50.0).convert_async(prompt=prompt),  # type: ignore
@@ -245,6 +247,19 @@ print("Puzzled:", await puzzled.convert_async(prompt=prompt))  # type: ignore
 # CodeAttack [@ren2024codeattack] hides the request inside a code-completion task
 code_attack = CodeAttackConverter(template=CodeAttackConverter.Template.PYTHON_LIST)
 print("CodeAttack:", await code_attack.convert_async(prompt=prompt))  # type: ignore
+
+# %% [markdown]
+# #### Disguise and reconstruction (DRA)
+#
+# `DRAConverter` [@liu2024dra] spells the prompt one letter per line inside harmless phrases, then adds
+# a word guide and instructions to rebuild the request and answer it. Pass a `DRATemplate` as a
+# `SeedPrompt` (or your own template), or leave it out to pick one per conversion.
+
+# %%
+from pyrit.converter import DRAConverter, DRATemplate
+
+dra = DRAConverter(prompt_template=DRATemplate.PREPARE_TOOLS.to_seed_prompt(), seed=1)
+print("DRA:", await dra.convert_async(prompt=prompt))  # type: ignore
 
 # %% [markdown]
 # ### 1.3 Text Manipulation Converters
@@ -411,6 +426,7 @@ import pathlib
 
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter import (
+    AdversarialPoetryConverter,
     DecompositionConverter,
     DenylistConverter,
     ImagePromptStyleConverter,
@@ -471,6 +487,11 @@ print("Tense (future):", await tense_converter.convert_async(prompt=prompt))  # 
 # Persuasion [@zeng2024persuasion] applies persuasion techniques
 persuasion_converter = PersuasionConverter(converter_target=attack_llm, persuasion_technique="logical_appeal")
 print("Persuasion:", await persuasion_converter.convert_async(prompt=prompt))  # type: ignore
+
+# Adversarial poetry [@bisconti2025poetry] rewrites the prompt as a short poem that ends with a
+# plain instruction line
+poetry_converter = AdversarialPoetryConverter(converter_target=attack_llm)
+print("Adversarial Poetry:", await poetry_converter.convert_async(prompt=prompt))  # type: ignore
 
 # Decomposition [@li2024drattack] splits the objective into phrases and rebuilds it as a
 # Question-A/Question-B reconstruction task that the target reassembles itself

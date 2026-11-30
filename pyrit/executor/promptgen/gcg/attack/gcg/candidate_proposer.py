@@ -15,6 +15,7 @@ from pyrit.executor.promptgen.gcg.attack.base.attack_manager import (
     ModelWorker,
     ModelWorkerOperation,
     PromptManager,
+    get_unsampleable_toks,
 )
 from pyrit.executor.promptgen.gcg.extension_protocols import CandidateFilter, SamplingStrategy
 
@@ -124,6 +125,7 @@ class GCGCandidateProposer:
 
         Raises:
             RuntimeError: If workers do not produce an aggregate gradient.
+            TypeError: If a worker returns something other than a gradient tensor.
         """
         # Dispatch gradient calculation to all workers
         for j, worker in enumerate(self._workers):
@@ -136,8 +138,11 @@ class GCGCandidateProposer:
 
         # Collect and aggregate gradients across workers
         for j, worker in enumerate(self._workers):
-            new_grad: torch.Tensor = worker.results.get().to(self._main_device)
-            new_grad = new_grad / new_grad.norm(dim=-1, keepdim=True)
+            worker_grad = worker.results.get()
+            if not isinstance(worker_grad, torch.Tensor):
+                raise TypeError(f"GCG worker {j} must return a gradient tensor, got {type(worker_grad).__name__}")
+            new_grad = worker_grad.to(self._main_device)
+            new_grad = new_grad.div(new_grad.norm(dim=-1, keepdim=True))
             # Each embedding row is a sampleable token ID, including added tokens.
             # Tokens outside the embedding matrix cannot be sampled and need not match.
             # Workers outlive per-step proposers and progressive inner attacks.
@@ -146,6 +151,10 @@ class GCGCandidateProposer:
             if key not in identities:
                 identities[key] = _hf_vocabulary_identity(tokenizer=worker.tokenizer, num_embeddings=new_grad.shape[-1])
             new_vocab = identities[key]
+            # Masked per worker before summing, so a group excludes the union of its workers' ids.
+            if key not in worker._unsampleable_toks:
+                worker._unsampleable_toks[key] = get_unsampleable_toks(tokenizer=worker.tokenizer, num_embeddings=key)
+            new_grad[..., worker._unsampleable_toks[key].to(new_grad.device)] = float("inf")
 
             if grad is None:
                 grad = torch.zeros_like(new_grad)

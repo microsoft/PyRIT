@@ -1260,7 +1260,7 @@ class TestBlockedScoringDefaults:
         """A blocked response goes straight through MessageScorer.score_response_async — no TAP-side
         short-circuit. The scorer is responsible for producing 0.0 via its unified fallback."""
         builder = attack_builder.with_default_mocks()
-        attack = builder.build()
+        builder.build()
 
         adversarial_chat_seed = MagicMock(spec=SeedPrompt)
         adversarial_chat_seed.render_template_value = MagicMock(return_value="seed")
@@ -1328,7 +1328,7 @@ class TestBlockedScoringDefaults:
     async def test_score_response_delegates_to_scorer_for_unknown_error(self, attack_builder):
         """Non-blocked errors (e.g. 'unknown') also flow through the scorer; no special-casing."""
         builder = attack_builder.with_default_mocks()
-        attack = builder.build()
+        builder.build()
 
         adversarial_chat_seed = MagicMock(spec=SeedPrompt)
         adversarial_chat_seed.render_template_value = MagicMock(return_value="seed")
@@ -2961,10 +2961,12 @@ def test_tap_scoring_config_threshold_raises_for_a_scorer_without_a_threshold():
         _ = scoring_config.threshold
 
 
-def test_tap_attack_result_tree_visualization_getter_returns_value():
+@pytest.mark.parametrize("has_root", [False, True])
+def test_tap_attack_result_tree_visualization_getter_returns_value(has_root):
     """Test that TAPAttackResult.tree_visualization returns the stored tree."""
     tree = Tree()
-    tree.create_node("root", "root")
+    if has_root:
+        tree.create_node("root", "root")
     result = TAPAttackResult(
         conversation_id="conv1",
         objective="test",
@@ -2980,6 +2982,14 @@ def test_tap_attack_result_tree_visualization_getter_returns_none_when_missing()
         objective="test",
     )
     assert result.tree_visualization is None
+
+
+@pytest.mark.parametrize("value", [0, "invalid"])
+def test_tap_attack_result_tree_visualization_rejects_invalid_metadata(value):
+    result = TAPAttackResult(conversation_id="conv1", objective="test", metadata={"tree_visualization": value})
+
+    with pytest.raises(TypeError, match="tree_visualization must be a Tree or None"):
+        _ = result.tree_visualization
 
 
 # ---------------------------------------------------------------------------
