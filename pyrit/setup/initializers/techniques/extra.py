@@ -90,7 +90,7 @@ def get_technique_factories() -> list[AttackTechniqueFactory]:
             mode=SimulatedConversationMode.ONE_SHOT,
             use_target_tools=True,
             num_turns=6,
-            technique_tags=["single_turn"],
+            technique_tags=["single_turn", "tools"],
         ),
         AttackTechniqueFactory(
             name="best_of_n",
