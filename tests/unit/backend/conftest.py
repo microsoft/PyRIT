@@ -84,10 +84,12 @@ def managed_media_path(*, sqlite_instance: SQLiteMemory, patch_central_database:
 
 @pytest.fixture
 def agent_target(*, sqlite_instance: SQLiteMemory, patch_central_database: MagicMock) -> Iterator[MockAgentTarget]:
-    """Register an eligible agent target named ``agent`` over isolated memory."""
+    """Register an eligible agent target named ``agent``, which turns can copy, over isolated memory."""
     TargetRegistry.reset_registry_singleton()
     target = MockAgentTarget()
-    TargetRegistry.get_registry_singleton().instances.register(target, name="agent")
+    registry = TargetRegistry.get_registry_singleton()
+    registry.register_class(MockAgentTarget)
+    registry.instances.register(target, name="agent")
     yield target
     TargetRegistry.reset_registry_singleton()
 

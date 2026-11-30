@@ -15,19 +15,25 @@ from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI, Request, status
-from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
 from pyrit.backend.authentication_policy import AuthenticationPolicy
-from pyrit.backend.main import app
+from pyrit.backend.main import app, mcp_endpoint
 from pyrit.backend.middleware import register_error_handlers
 from pyrit.backend.middleware.auth import AuthenticatedUser
 from pyrit.backend.routes import agent
 from pyrit.backend.services.agent_targets import AgentTargetService
 from pyrit.memory import MemoryInterface
-from pyrit.prompt_target import GitHubCopilotTarget, OpenAIChatTarget, OpenAIResponseTarget, TextTarget
+from pyrit.prompt_target import (
+    GitHubCopilotTarget,
+    MCPStreamableHTTPServerConfig,
+    MCPToolProvider,
+    OpenAIChatTarget,
+    OpenAIResponseTarget,
+    TextTarget,
+)
 from pyrit.registry import TargetRegistry
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockAgentTarget
@@ -43,14 +49,14 @@ def reset_registry() -> Iterator[None]:
     TargetRegistry.reset_registry_singleton()
 
 
-@pytest.fixture
-def client(compatibility_headers: dict[str, str]) -> TestClient:
-    return TestClient(app, headers=compatibility_headers)
-
-
 @asynccontextmanager
-async def _client_async(user: AuthenticatedUser | None = None) -> AsyncGenerator[AsyncClient, None]:
-    """A client signed in as ``user``, or in local mode without one."""
+async def _client_async(
+    user: AuthenticatedUser | None = None,
+    *,
+    base_url: str = "http://test",
+    headers: dict[str, str] | None = None,
+) -> AsyncGenerator[AsyncClient, None]:
+    """A client signed in as ``user``, or in local mode without one, reaching the app at ``base_url``."""
     application = FastAPI()
     application.state.authentication_policy = (
         AuthenticationPolicy(mode="local")
@@ -66,7 +72,14 @@ async def _client_async(user: AuthenticatedUser | None = None) -> AsyncGenerator
             request.state.user = user
         return await call_next(request)
 
-    async with AsyncClient(transport=ASGITransport(app=application), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=application), base_url=base_url, headers=headers) as client:
+        yield client
+
+
+@asynccontextmanager
+async def _backend_client_async(headers: dict[str, str]) -> AsyncGenerator[AsyncClient, None]:
+    """A client for the backend app, without running its lifespan."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=headers) as client:
         yield client
 
 
@@ -113,6 +126,35 @@ async def test_a_conversation_starts_continues_and_reads_messages_after_a_sequen
     assert not first["interrupted"]
     assert _roles_and_text(first) == [("user", "Remember ORCHID."), ("assistant", "Reply 1")]
     assert _roles_and_text(later) == [("user", "What was it?"), ("assistant", "Reply 2")]
+
+
+@pytest.mark.parametrize(
+    ("user", "base_url", "headers", "mcp_url"),
+    [
+        (None, "http://127.0.0.1:8040", {}, "http://127.0.0.1:8040/api/mcp"),
+        (_ALICE, "http://[::1]:8040", {"Authorization": "Bearer alice-token"}, "http://[::1]:8040/api/mcp"),
+    ],
+    ids=["IPv4 without sign-in", "IPv6 signed in"],
+)
+async def test_turns_look_things_up_at_the_address_their_request_arrived_on_as_the_caller(
+    user: AuthenticatedUser | None,
+    base_url: str,
+    headers: dict[str, str],
+    mcp_url: str,
+    agent_target: MockAgentTarget,
+) -> None:
+    async with _client_async(user, base_url=base_url, headers=headers) as client:
+        started = await _start_async(client, "Which targets do I have?")
+        conversation_id = started["conversation_id"]
+        await _read_when_done_async(client, conversation_id)
+        await client.post(f"/api/agent/conversations/{conversation_id}/turns", json=_turn("And my scans?"))
+        await _read_when_done_async(client, conversation_id)
+
+    providers = [copy.tool_providers[0] for copy in agent_target.senders]
+    assert len(providers) == 2
+    for provider in providers:
+        assert isinstance(provider, MCPToolProvider)
+        assert provider.server_config == MCPStreamableHTTPServerConfig(url=mcp_url, headers=headers)
 
 
 async def test_while_a_reply_runs_a_second_turn_is_refused_and_stop_ends_it(agent_target: MockAgentTarget) -> None:
@@ -224,7 +266,9 @@ async def test_a_stop_whose_turn_end_cannot_be_saved_reports_a_server_error(
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestAgentStatusRoute:
-    def test_reports_eligible_and_excluded_targets(self, client: TestClient) -> None:
+    async def test_reports_eligible_and_excluded_targets_while_the_mcp_endpoint_runs(
+        self, compatibility_headers: dict[str, str]
+    ) -> None:
         registry = TargetRegistry.get_registry_singleton()
         with patch.dict("sys.modules", {"copilot": ModuleType("copilot")}):
             copilot = GitHubCopilotTarget(model_name="gpt-5-mini", github_token="test-only-token")
@@ -239,7 +283,8 @@ class TestAgentStatusRoute:
         )
         registry.instances.register(TextTarget(), name="printer")
 
-        response = client.get("/api/agent/status")
+        async with mcp_endpoint.run_async(), _backend_client_async(compatibility_headers) as client:
+            response = await client.get("/api/agent/status")
 
         no_tool_loop = AgentTargetService.NO_TOOL_LOOP_REASON
         assert response.status_code == status.HTTP_200_OK
@@ -252,3 +297,13 @@ class TestAgentStatusRoute:
                 {"name": "printer", "reason": no_tool_loop},
             ],
         }
+
+    async def test_reports_the_agent_unavailable_while_the_mcp_endpoint_is_not_running(
+        self, compatibility_headers: dict[str, str]
+    ) -> None:
+        async with _backend_client_async(compatibility_headers) as client:
+            response = await client.get("/api/agent/status")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["available"] is False
+        assert "MCP endpoint" in response.json()["unavailable_reason"]

@@ -61,6 +61,11 @@ class MCPEndpoint:
         )
         self._app: Starlette | None = None
 
+    @property
+    def is_running(self) -> bool:
+        """Whether the endpoint is serving requests, which it does only inside ``run_async``."""
+        return self._app is not None
+
     @asynccontextmanager
     async def run_async(self) -> AsyncGenerator[None, None]:
         """Serve requests until the context exits."""

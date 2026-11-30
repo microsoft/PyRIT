@@ -963,7 +963,8 @@ known to support tool calls, system prompts, and multi-turn conversations, and t
 must be able to copy it. The status endpoint lists each target that can't, with the reason.
 
 - `GET /api/agent/status` - Whether the agent is available, which targets can act as the
-  agent, and why the others can't.
+  agent, and why the others can't. The agent is unavailable while the [MCP endpoint](#mcp)
+  isn't running.
 - `POST /api/agent/conversations` - Start a conversation with its first message. The body
   takes `message` (at most 8,000 characters), `agent_target_registry_name`, and `operator`.
   Returns **202** with `conversation_id` and `turn_id` before the reply arrives, or **400**
@@ -986,7 +987,14 @@ only labels a new conversation and is ignored with sign-in.
 Agent conversations are saved in their own tables, never in attack memory. When a turn ends
 without a reply, because it was stopped, failed, hit the five-minute limit, or was
 interrupted, it is saved as an assistant error message with
-`prompt_metadata.agent_turn_outcome`.
+`prompt_metadata.agent_turn_outcome`. A failed turn's message names the error that ended
+it, and the backend logs it with its traceback.
+
+Each turn sends through a copy of its agent target whose tools are this server's
+[MCP tools](#mcp), reached at the address the request arrived on and called with the
+caller's `Authorization` header, so lookups see what the caller can. The model's tool calls
+and their results are saved as messages in the conversation, in order, and later turns send
+them back to the model.
 
 Each conversation runs one turn at a time, inside this backend process. Live runtime
 reinitialization waits for running turns, and shutdown saves them as interrupted. Nothing

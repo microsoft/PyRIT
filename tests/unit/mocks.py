@@ -46,6 +46,7 @@ from pyrit.prompt_target import (
     TargetCapabilities,
     TargetConfiguration,
     Tool,
+    ToolProvider,
     limit_requests_per_minute,
 )
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
@@ -582,12 +583,17 @@ class MockPromptTarget(PromptTarget):
 
 
 class MockAgentTarget(MockPromptTarget):
-    """An eligible agent target that records each conversation it receives and can hold or fail its reply."""
+    """
+    An eligible agent target that records each conversation it receives and can hold, fail, or script its reply.
+
+    A copy made by the registry records into, and replies as, the target it was copied from.
+    """
 
     def __init__(
         self,
         *,
         tools: Sequence[Tool] | None = None,
+        tool_providers: Sequence[ToolProvider] | None = None,
         max_tool_rounds: int = 10,
         model_name: str = "",
         underlying_model: str | None = None,
@@ -603,24 +609,39 @@ class MockAgentTarget(MockPromptTarget):
         )
         self._model_name = model_name
         self._underlying_model = underlying_model
+        self.tool_providers = list(tool_providers or [])
+        self.max_tool_rounds = max_tool_rounds
         self.received: list[list[Message]] = []
+        # The target each send went through: this one or a copy of it.
+        self.senders: list[MockAgentTarget] = []
         self.entered = asyncio.Event()
         self.hold: asyncio.Event | None = None
         self.error: Exception | None = None
+        self.respond: Callable[[MessagePiece], list[Message]] | None = None
+        self._source = self
 
     def get_reconstruction_parameters(self) -> dict[str, object]:
         return {}
 
+    def attach_reconstruction_source(self, source: object) -> None:
+        super().attach_reconstruction_source(source)
+        if isinstance(source, MockAgentTarget):
+            self._source = source._source
+
     async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
-        self.received.append(normalized_conversation)
-        self.entered.set()
-        if self.hold is not None:
-            await self.hold.wait()
-        if self.error is not None:
-            raise self.error
-        conversation_id = normalized_conversation[-1].get_piece().conversation_id
+        source = self._source
+        source.senders.append(self)
+        source.received.append(normalized_conversation)
+        source.entered.set()
+        if source.hold is not None:
+            await source.hold.wait()
+        if source.error is not None:
+            raise source.error
+        request = normalized_conversation[-1].get_piece()
+        if source.respond is not None:
+            return source.respond(request)
         reply = MessagePiece(
-            role="assistant", conversation_id=conversation_id, original_value=f"Reply {len(self.received)}"
+            role="assistant", conversation_id=request.conversation_id, original_value=f"Reply {len(source.received)}"
         )
         return [reply.to_message()]
 
