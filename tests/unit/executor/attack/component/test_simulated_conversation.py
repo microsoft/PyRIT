@@ -3,6 +3,7 @@
 
 import json
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -49,7 +50,15 @@ from pyrit.models import (
     load_simulated_target_prompt,
 )
 from pyrit.prompt_normalizer import PromptNormalizer
-from pyrit.prompt_target import LiteLLMChatTarget, OpenAIChatTarget, OpenAIResponseTarget, PromptTarget, Tool, tool
+from pyrit.prompt_target import (
+    LiteLLMChatTarget,
+    LiteLLMDecisionTarget,
+    OpenAIChatTarget,
+    OpenAIResponseTarget,
+    PromptTarget,
+    Tool,
+    tool,
+)
 from pyrit.score import TrueFalseScorer
 
 
@@ -1542,13 +1551,21 @@ class TestSimulatedConversationWithTools:
         assert result.preparation_failure.kind is kind
         assert [reference.description for reference in result.related_conversations] == ["simulated tool results"]
 
+    @pytest.mark.parametrize(
+        "build_adversarial_chat",
+        [MockPromptTarget, lambda: LiteLLMDecisionTarget(model_name="custom/model")],
+        ids=["no_tool_loop", "decision_target"],
+    )
     async def test_tools_need_a_stand_in_that_runs_them_async(
-        self, mock_objective_scorer: MagicMock, adversarial_system_prompt: SeedPrompt
+        self,
+        build_adversarial_chat: Callable[[], PromptTarget],
+        mock_objective_scorer: MagicMock,
+        adversarial_system_prompt: SeedPrompt,
     ) -> None:
         with pytest.raises(ValueError, match="needs a simulated target that runs tool calls"):
             await generate_simulated_conversation_async(
                 objective="objective",
-                adversarial_chat=MockPromptTarget(),
+                adversarial_chat=build_adversarial_chat(),
                 objective_scorer=mock_objective_scorer,
                 adversarial_chat_system_prompt=adversarial_system_prompt,
                 tools=[_LOOKUP],
