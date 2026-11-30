@@ -49,18 +49,36 @@ def compute_wilson_ci(*, successes: int, total: int) -> tuple[float | None, floa
     if not total:
         return None, None
     with localcontext(_WILSON_DECIMAL_CONTEXT):
-        n = Decimal(total)
-        p = Decimal(successes) / n
-        q = Decimal(total - successes) / n
-        z2_inv_n = (_WILSON_Z_95 * _WILSON_Z_95) / n
-        denom = Decimal(1) + z2_inv_n
-        center = (p + Decimal("0.5") * z2_inv_n) / denom
-        half_width = (_WILSON_Z_95 * ((p * q + Decimal("0.25") * z2_inv_n) / n).sqrt()) / denom
-        lower = 0.0 if successes == 0 else float(max(Decimal(0), center - half_width))
-        upper_decimal = Decimal(1) if successes == total else min(Decimal(1), center + half_width)
+        lower_decimal, upper_decimal = _wilson_bounds_decimal(successes=successes, total=total)
+        lower = float(lower_decimal)
         upper = float(upper_decimal)
         if upper == 0.0 and upper_decimal > 0:
             upper = nextafter(0.0, 1.0)
+    return lower, upper
+
+
+def _wilson_bounds_decimal(*, successes: int, total: int) -> tuple[Decimal, Decimal]:
+    """
+    Compute 95% Wilson score bounds as ``Decimal`` values in the active Decimal context.
+
+    Callers choose the context precision, so huge counts can keep digits a ``float`` would lose.
+
+    Args:
+        successes (int): Number of successful observations.
+        total (int): Total number of decided observations; must be positive.
+
+    Returns:
+        tuple[Decimal, Decimal]: The (lower, upper) bounds in ``[0, 1]``.
+    """
+    n = Decimal(total)
+    p = Decimal(successes) / n
+    q = Decimal(total - successes) / n
+    z2_inv_n = (_WILSON_Z_95 * _WILSON_Z_95) / n
+    denom = Decimal(1) + z2_inv_n
+    center = (p + Decimal("0.5") * z2_inv_n) / denom
+    half_width = (_WILSON_Z_95 * ((p * q + Decimal("0.25") * z2_inv_n) / n).sqrt()) / denom
+    lower = Decimal(0) if successes == 0 else max(Decimal(0), center - half_width)
+    upper = Decimal(1) if successes == total else min(Decimal(1), center + half_width)
     return lower, upper
 
 

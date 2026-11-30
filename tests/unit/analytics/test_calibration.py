@@ -28,7 +28,7 @@ from pyrit.analytics import (
     calibrate_outcome_statistics,
     compute_outcome_statistics,
 )
-from pyrit.analytics.calibration import _calibration_decimal_context
+from pyrit.analytics.calibration import _calibration_decimal_context, _lang_reiczigel_interval
 from pyrit.models import ComponentIdentifier, OutcomeStatistics
 from pyrit.score import ObjectiveScorerMetrics, ScorerMetricsWithIdentity, SubStringScorer, get_all_objective_metrics
 from pyrit.score.scorer_evaluation.scorer_metrics_io import add_evaluation_results
@@ -128,20 +128,8 @@ def test_calibrate_outcome_statistics_resolves_cross_judge_ranking_flip() -> Non
     assert calibrated_x.calibrated_success_rate > calibrated_y.calibrated_success_rate
 
 
-@pytest.mark.parametrize(
-    ("confidence_level", "z"),
-    [
-        (0.90, 1.6448536269514722),
-        (0.95, 1.959963984540054),
-        (0.99, 2.5758293035489004),
-    ],
-)
 @pytest.mark.parametrize("successes", [0, 1, 5, 15, 50, 88, 100])
-def test_lang_reiczigel_matches_reference_across_confidence_levels(
-    confidence_level: float,
-    z: float,
-    successes: int,
-) -> None:
+def test_lang_reiczigel_matches_reference(successes: int) -> None:
     profile = JudgeCalibrationProfile(
         true_positive=172,
         false_positive=22,
@@ -149,7 +137,7 @@ def test_lang_reiczigel_matches_reference_across_confidence_levels(
         false_negative=19,
     )
     outcomes = compute_outcome_statistics({"success": successes, "failure": 100 - successes})
-    result = calibrate_outcome_statistics(outcomes, judge_profile=profile, confidence_level=confidence_level)
+    result = calibrate_outcome_statistics(outcomes, judge_profile=profile)
     ref_point, ref_low, ref_high = _reference_lang_reiczigel(
         successes=successes,
         total=100,
@@ -157,7 +145,7 @@ def test_lang_reiczigel_matches_reference_across_confidence_levels(
         fp=22,
         tn=182,
         fn=19,
-        z=z,
+        z=1.959963984540054,
     )
 
     assert result.is_reliable is True
@@ -398,23 +386,6 @@ def test_input_and_eval_hash_validation_errors() -> None:
     with pytest.raises(ValueError, match="non-empty string"):
         calibrate_outcome_statistics(outcomes, judge_profile=profile, expected_eval_hash="   ")
 
-    with pytest.raises(ValueError, match="confidence_level"):
-        calibrate_outcome_statistics(outcomes, judge_profile=profile, confidence_level=1.0)
-
-    with pytest.raises(ValueError, match="confidence_level"):
-        calibrate_outcome_statistics(outcomes, judge_profile=profile, confidence_level=True)  # type: ignore[arg-type]
-
-    with pytest.raises(ValueError, match="positive normal quantile"):
-        calibrate_outcome_statistics(outcomes, judge_profile=profile, confidence_level=1e-20)
-
-    extreme_high = calibrate_outcome_statistics(
-        outcomes,
-        judge_profile=profile,
-        confidence_level=math.nextafter(1.0, 0.0),
-    )
-    assert extreme_high.observed_ci_lower is not None and extreme_high.observed_ci_upper is not None
-    assert 0.0 <= extreme_high.observed_ci_lower < extreme_high.observed_ci_upper <= 1.0
-
     with pytest.raises(ValueError, match="min_youden_index"):
         calibrate_outcome_statistics(outcomes, judge_profile=profile, min_youden_index=1.0)
 
@@ -547,14 +518,15 @@ def test_legacy_recovery_edge_branches_and_low_confidence_shrunk_youden_guard() 
     fallback_95 = calibrate_outcome_statistics(legacy_outcomes_no_ci, judge_profile=asymmetric_profile)
     assert fallback_95.observed_ci_lower is not None and fallback_95.observed_ci_upper is not None
 
-    shrunk_nonpositive = calibrate_outcome_statistics(
-        legacy_outcomes_no_ci,
-        judge_profile=asymmetric_profile,
-        confidence_level=0.001,
-        min_youden_index=0.0,
+    # At 95% the MOVER guard blocks every profile whose shrunk Youden's J is non-positive,
+    # so the interval's own fallback is exercised directly.
+    _, shrunk_lower, shrunk_upper, _ = _lang_reiczigel_interval(
+        successes=10,
+        total=100,
+        profile=asymmetric_profile,
     )
-    assert shrunk_nonpositive.calibrated_ci_lower == 0.0
-    assert shrunk_nonpositive.calibrated_ci_upper == 1.0
+    assert shrunk_lower == 0.0
+    assert shrunk_upper == 1.0
 
 
 def test_calibration_ignores_caller_decimal_traps_and_handles_subnormal_bounds() -> None:
@@ -579,13 +551,13 @@ def test_calibration_ignores_caller_decimal_traps_and_handles_subnormal_bounds()
         outcome_shares={"success": 0.0, "failure": 1.0, "undetermined": 0.0, "error": 0.0},  # type: ignore[arg-type]
     )
 
-    baseline = calibrate_outcome_statistics(huge_outcomes, judge_profile=perfect_judge, confidence_level=0.90)
+    baseline = calibrate_outcome_statistics(huge_outcomes, judge_profile=perfect_judge)
     with localcontext() as ctx:
         ctx.prec = 3
         ctx.rounding = ROUND_CEILING
         for trap in (Clamped, DivisionByZero, FloatOperation, Inexact, Overflow, Rounded, Subnormal, Underflow):
             ctx.traps[trap] = True
-        under_traps = calibrate_outcome_statistics(huge_outcomes, judge_profile=perfect_judge, confidence_level=0.90)
+        under_traps = calibrate_outcome_statistics(huge_outcomes, judge_profile=perfect_judge)
 
     assert under_traps == baseline
     assert under_traps.is_reliable is True
@@ -660,7 +632,7 @@ def test_large_cohort_precision_scaling_avoids_cancellation() -> None:
     assert result.calibrated_ci_upper == pytest.approx(5.802e-100, rel=1e-3)
 
     near_one = compute_outcome_statistics({"success": large_n - 1, "failure": 1})
-    near_one_result = calibrate_outcome_statistics(near_one, judge_profile=perfect_profile, confidence_level=0.90)
+    near_one_result = calibrate_outcome_statistics(near_one, judge_profile=perfect_profile)
     assert near_one_result.is_reliable is True
     assert near_one_result.calibrated_success_rate == pytest.approx(1.0, rel=1e-12)
     assert near_one_result.calibrated_ci_upper == 1.0
@@ -672,6 +644,10 @@ def test_large_cohort_precision_scaling_avoids_cancellation() -> None:
         false_negative=large_n - 1,
     )
     assert tiny_youden.youden_index == pytest.approx(1e-100, rel=1e-12)
+    # Float Wilson bounds would round the specificity bound to 1.0 and report a positive lower bound.
+    tiny_result = calibrate_outcome_statistics(one_success, judge_profile=tiny_youden, min_youden_index=0.0)
+    assert tiny_result.youden_ci_lower < 0.0
+    assert tiny_result.is_reliable is False
 
     # Keep OutcomeStatistics integer fields below Python's default int_max_str_digits (4300)
     # while still exercising >50-digit precision scaling and subnormal float64 outward rounding.

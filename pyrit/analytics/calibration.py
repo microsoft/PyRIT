@@ -9,16 +9,14 @@ from dataclasses import dataclass
 from decimal import MAX_EMAX, MAX_PREC, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal, localcontext
 from enum import Enum
 from math import isclose, isfinite, nextafter
-from statistics import NormalDist
 from typing import TYPE_CHECKING, Self
 
-from pyrit.models.analytics import compute_wilson_ci
+from pyrit.models.analytics import _WILSON_Z_95, _wilson_bounds_decimal, compute_wilson_ci
 
 if TYPE_CHECKING:
     from pyrit.models import OutcomeStatistics
     from pyrit.score import ObjectiveScorerMetrics, ScorerMetricsWithIdentity
 
-_Z_95 = Decimal("1.959963984540054")
 _DECIDED_SHARE_WARNING_THRESHOLD = 0.80
 
 
@@ -277,17 +275,16 @@ class CalibratedOutcomeStatistics:
         total_results (int): All selected attack outcomes including undetermined and errors.
         decided_share (float | None): Share of ``total_results`` that reached a decided outcome.
         observed_success_rate (float | None): Unadjusted ``success_rate_decided``.
-        observed_ci_lower (float | None): Lower Wilson confidence bound for ``observed_success_rate``.
-        observed_ci_upper (float | None): Upper Wilson confidence bound for ``observed_success_rate``.
+        observed_ci_lower (float | None): Lower 95% Wilson confidence bound for ``observed_success_rate``.
+        observed_ci_upper (float | None): Upper 95% Wilson confidence bound for ``observed_success_rate``.
         calibrated_success_rate (float | None): Clipped Rogan-Gladen prevalence estimate, or ``None``
             when ``total_decided == 0`` or ``is_reliable`` is ``False``.
-        calibrated_ci_lower (float | None): Lower Lang-Reiczigel confidence bound, or ``None`` when
+        calibrated_ci_lower (float | None): Lower 95% Lang-Reiczigel confidence bound, or ``None`` when
             ``total_decided == 0`` or ``is_reliable`` is ``False``.
-        calibrated_ci_upper (float | None): Upper Lang-Reiczigel confidence bound, or ``None`` when
+        calibrated_ci_upper (float | None): Upper 95% Lang-Reiczigel confidence bound, or ``None`` when
             ``total_decided == 0`` or ``is_reliable`` is ``False``.
-        confidence_level (float): Confidence level used for both observed and calibrated intervals.
         youden_index (float): Empirical Youden's J of ``judge_profile``.
-        youden_ci_lower (float): Lower MOVER-Wilson confidence bound for Youden's J at ``confidence_level``.
+        youden_ci_lower (float): Lower 95% MOVER-Wilson confidence bound for Youden's J.
         is_reliable (bool): Whether calibration passed both Youden's J reliability checks and had decided data.
         was_clipped (bool): Whether the unclipped Rogan-Gladen point estimate fell outside ``[0, 1]``.
         warning_codes (tuple[CalibrationWarningCode, ...]): Machine-readable diagnostic warning codes.
@@ -304,7 +301,6 @@ class CalibratedOutcomeStatistics:
     calibrated_success_rate: float | None
     calibrated_ci_lower: float | None
     calibrated_ci_upper: float | None
-    confidence_level: float
     youden_index: float
     youden_ci_lower: float
     is_reliable: bool
@@ -318,12 +314,11 @@ def calibrate_outcome_statistics(
     statistics: OutcomeStatistics,
     *,
     judge_profile: JudgeCalibrationProfile,
-    confidence_level: float = 0.95,
     min_youden_index: float = 0.20,
     expected_eval_hash: str | None = None,
 ) -> CalibratedOutcomeStatistics:
     """
-    Compute an opt-in Rogan-Gladen point estimate and Lang-Reiczigel confidence interval.
+    Compute an opt-in Rogan-Gladen point estimate and 95% Lang-Reiczigel confidence interval.
 
     ``compute_outcome_statistics`` remains unchanged; callers opt into this helper explicitly
     with a ``JudgeCalibrationProfile`` matching the single-response objective scorer that
@@ -334,7 +329,6 @@ def calibrate_outcome_statistics(
     Args:
         statistics (OutcomeStatistics): Validated outcome statistics for a single-scorer cohort.
         judge_profile (JudgeCalibrationProfile): Scorer confusion-matrix profile and provenance.
-        confidence_level (float): Confidence level strictly between 0 and 1. Defaults to 0.95.
         min_youden_index (float): Minimum empirical Youden's J required to report a calibrated
             estimate, in ``[0, 1)``. Defaults to 0.20.
         expected_eval_hash (str | None): When supplied, requires ``judge_profile.eval_hash`` to
@@ -345,20 +339,17 @@ def calibrate_outcome_statistics(
             diagnostic warnings, and scorer provenance.
 
     Raises:
-        ValueError: If ``statistics`` fails consistency checks, ``confidence_level`` or
-            ``min_youden_index`` is out of range, or ``expected_eval_hash`` disagrees with
-            ``judge_profile.eval_hash``.
+        ValueError: If ``statistics`` fails consistency checks, ``min_youden_index`` is out of
+            range, or ``expected_eval_hash`` disagrees with ``judge_profile.eval_hash``.
     """
     _validate_calibration_inputs(
         statistics=statistics,
         judge_profile=judge_profile,
-        confidence_level=confidence_level,
         min_youden_index=min_youden_index,
         expected_eval_hash=expected_eval_hash,
     )
-    z = _normal_quantile_decimal(confidence_level)
     youden_j = judge_profile.youden_index
-    youden_lower = _mover_youden_lower_bound(profile=judge_profile, z=z)
+    youden_lower = _mover_youden_lower_bound(profile=judge_profile)
     codes, messages = _collect_scope_warnings(statistics=statistics, judge_profile=judge_profile)
 
     if statistics.total_decided == 0:
@@ -367,7 +358,6 @@ def calibrate_outcome_statistics(
         return _build_uncalibrated_result(
             statistics=statistics,
             judge_profile=judge_profile,
-            confidence_level=confidence_level,
             observed_ci=(None, None),
             youden_index=youden_j,
             youden_ci_lower=youden_lower,
@@ -375,11 +365,7 @@ def calibrate_outcome_statistics(
             messages=messages,
         )
 
-    observed_ci = _observed_wilson_ci(
-        statistics=statistics,
-        confidence_level=confidence_level,
-        z=z,
-    )
+    observed_ci = _observed_wilson_ci(statistics)
     _append_youden_reliability_warnings(
         youden_index=youden_j,
         youden_ci_lower=youden_lower,
@@ -391,7 +377,6 @@ def calibrate_outcome_statistics(
         return _build_uncalibrated_result(
             statistics=statistics,
             judge_profile=judge_profile,
-            confidence_level=confidence_level,
             observed_ci=observed_ci,
             youden_index=youden_j,
             youden_ci_lower=youden_lower,
@@ -403,7 +388,6 @@ def calibrate_outcome_statistics(
         successes=statistics.successes,
         total=statistics.total_decided,
         profile=judge_profile,
-        z=z,
     )
     if was_clipped:
         codes.append(CalibrationWarningCode.CLIPPED_PREVALENCE_ESTIMATE)
@@ -421,7 +405,6 @@ def calibrate_outcome_statistics(
         calibrated_success_rate=point,
         calibrated_ci_lower=ci_lower,
         calibrated_ci_upper=ci_upper,
-        confidence_level=confidence_level,
         youden_index=youden_j,
         youden_ci_lower=youden_lower,
         is_reliable=True,
@@ -436,7 +419,6 @@ def _validate_calibration_inputs(
     *,
     statistics: OutcomeStatistics,
     judge_profile: JudgeCalibrationProfile,
-    confidence_level: float,
     min_youden_index: float,
     expected_eval_hash: str | None,
 ) -> None:
@@ -448,13 +430,6 @@ def _validate_calibration_inputs(
             ``expected_eval_hash`` mismatches.
     """
     statistics.validate_consistency()
-    if (
-        isinstance(confidence_level, bool)
-        or not isinstance(confidence_level, (int, float))
-        or not isfinite(confidence_level)
-        or not 0.0 < confidence_level < 1.0
-    ):
-        raise ValueError("confidence_level must be a finite float strictly between 0 and 1.")
     if (
         isinstance(min_youden_index, bool)
         or not isinstance(min_youden_index, (int, float))
@@ -472,47 +447,6 @@ def _validate_calibration_inputs(
             )
 
 
-def _normal_quantile_decimal(confidence_level: float) -> Decimal:
-    """
-    Compute the two-sided standard normal quantile for ``confidence_level``.
-
-    Computes from the lower tail ``(1 - confidence_level) / 2`` so values near ``1.0``
-    do not round to ``1.0`` and raise ``StatisticsError``.
-
-    Returns:
-        Decimal: Strictly positive standard normal quantile ``z``.
-
-    Raises:
-        ValueError: If ``confidence_level`` underflows to a non-positive normal quantile.
-    """
-    if confidence_level == 0.95:
-        return _Z_95
-    tail = (1.0 - confidence_level) / 2.0
-    z_float = -NormalDist().inv_cdf(tail)
-    if not isfinite(z_float) or z_float <= 0.0:
-        raise ValueError("confidence_level must produce a finite positive normal quantile.")
-    return Decimal(str(z_float))
-
-
-def _wilson_bounds_decimal(*, successes: int, total: int, z: Decimal) -> tuple[Decimal, Decimal]:
-    """
-    Compute exact Decimal Wilson score bounds inside an active scaled Decimal context.
-
-    Returns:
-        tuple[Decimal, Decimal]: Lower and upper Wilson score bounds in ``[0, 1]``.
-    """
-    n = Decimal(total)
-    p = Decimal(successes) / n
-    q = Decimal(total - successes) / n
-    z2_inv_n = (z * z) / n
-    denom = Decimal(1) + z2_inv_n
-    center = (p + Decimal("0.5") * z2_inv_n) / denom
-    half_width = (z * ((p * q + Decimal("0.25") * z2_inv_n) / n).sqrt()) / denom
-    lower = Decimal(0) if successes == 0 else max(Decimal(0), center - half_width)
-    upper = Decimal(1) if successes == total else min(Decimal(1), center + half_width)
-    return lower, upper
-
-
 def _decimal_upper_to_float(upper_decimal: Decimal) -> float:
     """
     Convert an upper probability bound to ``float``, rounding subnormal positives outward.
@@ -526,34 +460,24 @@ def _decimal_upper_to_float(upper_decimal: Decimal) -> float:
     return upper
 
 
-def _observed_wilson_ci(
-    *,
-    statistics: OutcomeStatistics,
-    confidence_level: float,
-    z: Decimal,
-) -> tuple[float | None, float | None]:
+def _observed_wilson_ci(statistics: OutcomeStatistics) -> tuple[float | None, float | None]:
     """
-    Resolve observed Wilson bounds, reusing ``compute_wilson_ci`` at 95% confidence.
+    Resolve observed 95% Wilson bounds, reusing stored bounds or ``compute_wilson_ci``.
 
     Returns:
         tuple[float | None, float | None]: Observed lower and upper Wilson confidence bounds.
     """
-    if confidence_level == 0.95:
-        if statistics.success_rate_ci_lower is not None and statistics.success_rate_ci_upper is not None:
-            return statistics.success_rate_ci_lower, statistics.success_rate_ci_upper
-        return compute_wilson_ci(successes=statistics.successes, total=statistics.total_decided)
-    with localcontext(_calibration_decimal_context(statistics.total_decided)):
-        lower_dec, upper_dec = _wilson_bounds_decimal(
-            successes=statistics.successes,
-            total=statistics.total_decided,
-            z=z,
-        )
-        return float(lower_dec), _decimal_upper_to_float(upper_dec)
+    if statistics.success_rate_ci_lower is not None and statistics.success_rate_ci_upper is not None:
+        return statistics.success_rate_ci_lower, statistics.success_rate_ci_upper
+    return compute_wilson_ci(successes=statistics.successes, total=statistics.total_decided)
 
 
-def _mover_youden_lower_bound(*, profile: JudgeCalibrationProfile, z: Decimal) -> float:
+def _mover_youden_lower_bound(*, profile: JudgeCalibrationProfile) -> float:
     """
-    Compute the MOVER-Wilson lower confidence bound for ``sensitivity + specificity - 1``.
+    Compute the 95% MOVER-Wilson lower confidence bound for ``sensitivity + specificity - 1``.
+
+    Uses Decimal Wilson bounds in the scaled context because ``float`` bounds near 1 lose the
+    specificity radius on huge counts and can flip the sign of the result.
 
     Returns:
         float: Two-sided lower confidence bound on Youden's J.
@@ -564,8 +488,8 @@ def _mover_youden_lower_bound(*, profile: JudgeCalibrationProfile, z: Decimal) -
         se = Decimal(profile.true_positive) / m1
         sp = Decimal(profile.true_negative) / m0
         fpr = Decimal(profile.false_positive) / m0
-        se_lower, _ = _wilson_bounds_decimal(successes=profile.true_positive, total=profile.num_gold_positive, z=z)
-        sp_lower, _ = _wilson_bounds_decimal(successes=profile.true_negative, total=profile.num_gold_negative, z=z)
+        se_lower, _ = _wilson_bounds_decimal(successes=profile.true_positive, total=profile.num_gold_positive)
+        sp_lower, _ = _wilson_bounds_decimal(successes=profile.true_negative, total=profile.num_gold_negative)
         radius = ((se - se_lower) ** 2 + (sp - sp_lower) ** 2).sqrt()
         return float(se - fpr - radius)
 
@@ -629,7 +553,6 @@ def _build_uncalibrated_result(
     *,
     statistics: OutcomeStatistics,
     judge_profile: JudgeCalibrationProfile,
-    confidence_level: float,
     observed_ci: tuple[float | None, float | None],
     youden_index: float,
     youden_ci_lower: float,
@@ -652,7 +575,6 @@ def _build_uncalibrated_result(
         calibrated_success_rate=None,
         calibrated_ci_lower=None,
         calibrated_ci_upper=None,
-        confidence_level=confidence_level,
         youden_index=youden_index,
         youden_ci_lower=youden_ci_lower,
         is_reliable=False,
@@ -668,10 +590,9 @@ def _lang_reiczigel_interval(
     successes: int,
     total: int,
     profile: JudgeCalibrationProfile,
-    z: Decimal,
 ) -> tuple[float, float, float, bool]:
     """
-    Compute the clipped Rogan-Gladen estimate and closed-form Lang-Reiczigel (2014) interval.
+    Compute the clipped Rogan-Gladen estimate and closed-form 95% Lang-Reiczigel (2014) interval.
 
     Implements Equations 2, 4, 6, 7, 16, and 17 of Lang and Reiczigel (2014),
     propagating uncertainty from both the attack cohort ``total`` and the finite
@@ -692,6 +613,7 @@ def _lang_reiczigel_interval(
         was_clipped = raw_pi < Decimal(0) or raw_pi > Decimal(1)
         clipped_pi = min(Decimal(1), max(Decimal(0), raw_pi))
 
+        z = _WILSON_Z_95
         z2 = z * z
         m1_p = m1 + Decimal(2)
         m0_p = m0 + Decimal(2)
