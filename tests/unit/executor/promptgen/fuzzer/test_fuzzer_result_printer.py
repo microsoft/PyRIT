@@ -99,6 +99,22 @@ class TestFuzzerResultPrinter:
         assert "example {{ prompt }}" in output
         assert "End of Fuzzer Results" in output
 
+    async def test_legacy_formatted_result_prints_conversation_messages(
+        self, sqlite_instance: SQLiteMemory, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        request = MessagePiece(role="user", original_value="test question", conversation_id="jailbreak")
+        response = MessagePiece(role="assistant", original_value="test answer", conversation_id="jailbreak")
+        for piece in (request, response):
+            await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
+
+        # The legacy path also warns for the printer and for each synchronous memory read.
+        with pytest.warns(DeprecationWarning, match="is deprecated"):
+            FuzzerResult(jailbreak_conversation_ids=["jailbreak"]).print_formatted(enable_colors=False, width=80)
+
+        output = capsys.readouterr().out
+        assert "USER:" in output and "  test question\n" in output
+        assert "ASSISTANT:" in output and "  test answer\n" in output
+
     @pytest.mark.parametrize("enable_colors", [True, False])
     @pytest.mark.parametrize("payload", AnsiAttackConverter.LIVE_PAYLOADS)
     async def test_print_result_escapes_control_characters(self, payload: str, enable_colors: bool, capsys) -> None:
