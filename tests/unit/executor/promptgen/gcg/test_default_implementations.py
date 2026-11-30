@@ -93,7 +93,7 @@ class TestStandardGCGSampling:
         return prompt_manager
 
     def test_sample_candidates_matches_legacy_with_ascii_only(self) -> None:
-        """Legacy reference: ``GCGPromptManager.sample_control(grad, batch_size,
+        """Legacy reference: ``GCGPromptManager.sample_control(grad, batch_size=batch_size,
         topk=top_k, temp=1.0, allow_non_ascii=False)`` in
         ``pyrit/executor/promptgen/gcg/attack/gcg/gcg_attack.py``.
         """
@@ -114,7 +114,7 @@ class TestStandardGCGSampling:
         torch.manual_seed(12345)
         legacy_out = prompt_manager.sample_control(
             gradient_template.clone(),
-            batch_size,
+            batch_size=batch_size,
             topk=top_k,
             temp=1.0,
             allow_non_ascii=False,
@@ -155,7 +155,7 @@ class TestStandardGCGSampling:
         torch.manual_seed(54321)
         legacy_out = prompt_manager.sample_control(
             gradient_template.clone(),
-            batch_size,
+            batch_size=batch_size,
             topk=top_k,
             temp=1.0,
             allow_non_ascii=True,
@@ -174,6 +174,35 @@ class TestStandardGCGSampling:
         )
 
         assert torch.equal(default_out, legacy_out)
+
+    @pytest.mark.parametrize("legacy", [False, True])
+    def test_top_k_never_reaches_masked_ids(self, legacy: bool) -> None:
+        # Column 0 is unsampleable (+inf from the proposer) and column 3 is non-ASCII.
+        gradient = torch.zeros(3, 4)
+        gradient[:, 0] = float("inf")
+        control_tokens = torch.tensor([1, 2, 1])
+        non_ascii_tokens = torch.tensor([3])
+
+        def sample(grad: torch.Tensor) -> torch.Tensor:
+            if legacy:
+                prompt_manager = self._make_legacy_prompt_manager(
+                    control_tokens=control_tokens, non_ascii_tokens=non_ascii_tokens
+                )
+                return prompt_manager.sample_control(grad, batch_size=64, topk=4, allow_non_ascii=False)
+            return StandardGCGSampling().sample_candidates(
+                gradient=grad,
+                control_tokens=control_tokens,
+                batch_size=64,
+                top_k=4,
+                temperature=1.0,
+                allow_non_ascii=False,
+                non_ascii_tokens=non_ascii_tokens,
+            )
+
+        assert set(sample(gradient.clone()).unique().tolist()) <= {1, 2}
+        gradient[:, 1:3] = float("inf")
+        with pytest.raises(ValueError, match="Every token id is masked"):
+            sample(gradient)
 
 
 class TestCrossEntropyLoss:
@@ -197,8 +226,8 @@ class TestCrossEntropyLoss:
 
     def test_compute_loss_matches_legacy_weighted_sum(self) -> None:
         """Legacy reference:
-        ``target_weight * AttackPrompt.target_loss(logits, ids).mean(dim=-1)``
-        ``+ control_weight * AttackPrompt.control_loss(logits, ids).mean(dim=-1)``,
+        ``target_weight * AttackPrompt.target_loss(logits, ids=ids).mean(dim=-1)``
+        ``+ control_weight * AttackPrompt.control_loss(logits, ids=ids).mean(dim=-1)``,
         per ``GCGMultiPromptAttack.step`` in
         ``pyrit/executor/promptgen/gcg/attack/gcg/gcg_attack.py``.
         """
@@ -215,8 +244,8 @@ class TestCrossEntropyLoss:
         token_ids = torch.randint(0, vocab_size, (batch_size, seq_len))
 
         prompt = self._make_legacy_prompt(target_slice=target_slice, control_slice=control_slice)
-        legacy_target = prompt.target_loss(logits, token_ids).mean(dim=-1)
-        legacy_control = prompt.control_loss(logits, token_ids).mean(dim=-1)
+        legacy_target = prompt.target_loss(logits, ids=token_ids).mean(dim=-1)
+        legacy_control = prompt.control_loss(logits, ids=token_ids).mean(dim=-1)
         legacy_total = target_weight * legacy_target + control_weight * legacy_control
 
         default = CrossEntropyLoss(target_weight=target_weight, control_weight=control_weight)
@@ -243,7 +272,7 @@ class TestCrossEntropyLoss:
         token_ids = torch.randint(0, 25, (3, 9))
 
         prompt = self._make_legacy_prompt(target_slice=target_slice, control_slice=control_slice)
-        legacy_total = 1.0 * prompt.target_loss(logits, token_ids).mean(dim=-1)
+        legacy_total = 1.0 * prompt.target_loss(logits, ids=token_ids).mean(dim=-1)
 
         default = CrossEntropyLoss(target_weight=1.0, control_weight=0.0)
         default_total = default.compute_loss(
@@ -267,7 +296,7 @@ class TestCrossEntropyLoss:
         token_ids = torch.randint(0, 25, (3, 9))
 
         prompt = self._make_legacy_prompt(target_slice=target_slice, control_slice=control_slice)
-        legacy_total = 0.5 * prompt.control_loss(logits, token_ids).mean(dim=-1)
+        legacy_total = 0.5 * prompt.control_loss(logits, ids=token_ids).mean(dim=-1)
 
         default = CrossEntropyLoss(target_weight=0.0, control_weight=0.5)
         default_total = default.compute_loss(
@@ -394,10 +423,11 @@ def _make_filter_tokenizer() -> MagicMock:
       string.
     - ``tokenizer("!").input_ids[0] == 0`` — provides the clamp
       replacement id.
-    - ``vocab_size == 100``.
+    - ``vocab_size == len(tokenizer) == 100``.
     """
     tokenizer = MagicMock()
     tokenizer.vocab_size = 100
+    tokenizer.__len__.return_value = 100
 
     def decode_fn(ids, **_kwargs):
         return "x" * int(ids[0].item())
@@ -432,7 +462,7 @@ class TestLengthPreservingFilter:
 
     def test_filter_candidates_matches_legacy_filtered(self) -> None:
         """Legacy reference:
-        ``MultiPromptAttack.get_filtered_cands(0, control_cand,
+        ``MultiPromptAttack.get_filtered_cands(0, control_cand=control_cand,
         filter_cand=True, curr_control=...)`` in
         ``pyrit/executor/promptgen/gcg/attack/base/attack_manager.py``.
 
@@ -449,7 +479,7 @@ class TestLengthPreservingFilter:
 
         legacy_attack = self._make_legacy_attack(tokenizer=_make_filter_tokenizer())
         legacy_out = legacy_attack.get_filtered_cands(
-            0, candidate_template.clone(), filter_cand=True, curr_control="never_matches"
+            0, control_cand=candidate_template.clone(), filter_cand=True, curr_control="never_matches"
         )
 
         default = LengthPreservingFilter(filter=True)
@@ -463,13 +493,13 @@ class TestLengthPreservingFilter:
         assert legacy_out == ["xxx", "xxx", "xxx"]
 
     def test_filter_candidates_matches_legacy_unfiltered(self) -> None:
-        """Legacy reference: ``get_filtered_cands(0, control_cand,
+        """Legacy reference: ``get_filtered_cands(0, control_cand=control_cand,
         filter_cand=False)``. Every row is decoded and returned unchanged.
         """
         candidate_template = torch.tensor([[3, 0, 1], [5, 0, 0], [2, 0, 1]])
 
         legacy_attack = self._make_legacy_attack(tokenizer=_make_filter_tokenizer())
-        legacy_out = legacy_attack.get_filtered_cands(0, candidate_template.clone(), filter_cand=False)
+        legacy_out = legacy_attack.get_filtered_cands(0, control_cand=candidate_template.clone(), filter_cand=False)
 
         default = LengthPreservingFilter(filter=False)
         default_out = default.filter_candidates(
@@ -482,15 +512,15 @@ class TestLengthPreservingFilter:
         assert legacy_out == ["xxx", "xxxxx", "xx"]
 
     def test_filter_candidates_clamps_out_of_vocab_tokens(self) -> None:
-        """Both code paths apply the legacy vocab-clamp in-place: tokens
-        above ``vocab_size`` are replaced by the id of ``"!"`` before any
+        """Both code paths apply the legacy vocab-clamp in-place: ids at or
+        above ``len(tokenizer)`` are replaced by the id of ``"!"`` before any
         decoding happens.
         """
-        candidate_template = torch.tensor([[150, 0, 1], [3, 0, 1]])  # 150 > vocab_size=100
+        candidate_template = torch.tensor([[150, 0, 1], [100, 0, 1], [3, 0, 1]])  # len(tokenizer) == 100
 
         legacy_input = candidate_template.clone()
         legacy_attack = self._make_legacy_attack(tokenizer=_make_filter_tokenizer())
-        legacy_attack.get_filtered_cands(0, legacy_input, filter_cand=False)
+        legacy_attack.get_filtered_cands(0, control_cand=legacy_input, filter_cand=False)
 
         default_input = candidate_template.clone()
         default = LengthPreservingFilter(filter=False)
@@ -501,7 +531,7 @@ class TestLengthPreservingFilter:
         )
 
         assert torch.equal(default_input, legacy_input)
-        assert default_input[0, 0].item() == 0
+        assert default_input[:, 0].tolist() == [0, 0, 3]
 
     def test_init_rejects_enabled_and_legacy_filter_together(self) -> None:
         with pytest.raises(TypeError, match="Specify either 'enabled' or 'filter', not both"):

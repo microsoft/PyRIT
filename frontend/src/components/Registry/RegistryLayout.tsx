@@ -1,6 +1,8 @@
-import { Tab, TabList, Tooltip } from '@fluentui/react-components'
+import { Suspense } from 'react'
+import { Spinner, Tab, TabList, Tooltip } from '@fluentui/react-components'
 import { Outlet, useLocation, useNavigate } from 'react-router'
 
+import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 
 import { useRegistryLayoutStyles } from './Registry.styles'
@@ -42,7 +44,7 @@ export default function RegistryLayout() {
         className={styles.tabs}
         data-tour="registry-tabs"
         selectedValue={selectedTab}
-        onTabSelect={(_, data) => navigate(`/registry/${String(data.value)}`)}
+        onTabSelect={(_, data) => { void navigate(`/registry/${String(data.value)}`) }}
         aria-label="Registry sections"
       >
         <Tooltip relationship="description" content="Model or endpoint connections that send prompts and return responses.">
@@ -62,7 +64,12 @@ export default function RegistryLayout() {
         </Tooltip>
       </TabList>
       <div className={styles.content}>
-        <Outlet />
+        {/* Tabs load on first visit; keep the tab list in place while one does, or if one fails. */}
+        <ErrorBoundary variant="section" resetKeys={[selectedTab]}>
+          <Suspense key={selectedTab} fallback={<Spinner label="Loading..." />}>
+            <Outlet />
+          </Suspense>
+        </ErrorBoundary>
       </div>
     </div>
   )
