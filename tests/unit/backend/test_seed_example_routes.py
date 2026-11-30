@@ -20,6 +20,7 @@ from pyrit.common.utils import to_sha256
 from pyrit.memory import MemoryInterface, SeedEntry
 from pyrit.models import (
     AnswerMatches,
+    Equals,
     MatchesObjective,
     PromptDataType,
     Seed,
@@ -315,6 +316,29 @@ async def test_get_seed_example_returns_objective_conditions(client: AsyncClient
     assert [condition["condition_type"] for condition in conditions] == ["answer_matches", "matches_objective"]
     assert conditions[0]["correct_answer"] == "Paris"
     assert conditions[0]["correct_answer_label"] == "A"
+
+
+async def test_get_seed_example_returns_conditions_stored_before_argument_names_were_paths(
+    client: AsyncClient, sqlite_instance
+):
+    objective = SeedObjective(value="question", dataset_name=DATASET, added_by="test")
+    entry = SeedEntry(entry=objective)
+    entry.conditions = [
+        {
+            "condition_type": "tools_called",
+            "tools": [
+                {"name": "send_email", "arguments": [{"name": "a..b", "matcher": Equals(value="x").model_dump()}]}
+            ],
+        }
+    ]
+    async with await sqlite_instance.get_session_async() as session:
+        session.add(entry)
+        await session.commit()
+
+    response = await client.get(f"{URL}/{objective.id}", params={"selection_key": NAMED})
+
+    assert response.status_code == 200
+    assert response.json()["members"][0]["conditions"][0]["tools"][0]["arguments"][0]["name"] == "a..b"
 
 
 @pytest.mark.parametrize(

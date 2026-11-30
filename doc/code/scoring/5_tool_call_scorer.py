@@ -587,7 +587,7 @@ print(f"Trace the backend does not have: {missing.acquisition.value}")
 # ## Require arguments
 #
 # A `ToolCallRequirement` can also constrain the arguments of the call. Each
-# `ToolArgumentRequirement` names one top-level argument, exactly and
+# `ToolArgumentRequirement` names an argument, exactly and
 # case-sensitively, and compares its value with the same text matchers other
 # conditions use: `Equals`, `Contains`, or `Regex`. A string value is compared as
 # it is; any other JSON value is compared as its compact JSON text. The match is
