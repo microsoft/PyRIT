@@ -1,3 +1,5 @@
+import { useCallback } from 'react'
+
 import { Button, MessageBar, MessageBarBody, Tooltip } from '@fluentui/react-components'
 import { PanelRightContractRegular, SparkleRegular } from '@fluentui/react-icons'
 
@@ -6,7 +8,9 @@ import type { AgentPageReferenceRead } from '@/hooks/useAgentPageReference'
 import { useAgentPane } from '@/hooks/useAgentPane'
 import type { AgentStatusRead } from '@/hooks/useAgentStatus'
 import { useFollowLatest } from '@/hooks/useFollowLatest'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
 import type { AgentLookup, ExcludedAgentTarget, TargetInstance } from '@/types'
+import { AGENT_PANE_OVERLAY_QUERY } from '@/utils/agentPaneWidth'
 import { resolveTargetReference, targetReference } from '@/utils/targetIdentity'
 
 import AgentComposer from './AgentComposer'
@@ -44,6 +48,10 @@ export default function AgentPane({
   const follow = useFollowLatest<HTMLDivElement>({
     content: `${conversation.messages.length}:${activeLookups.length}:${responding}:${conversation.interrupted}`,
   })
+  const overlay = useMediaQuery(AGENT_PANE_OVERLAY_QUERY)
+  const followAppLink = useCallback((): void => {
+    if (overlay) setOpen(false)
+  }, [overlay, setOpen])
 
   const agentTargets = status
     ? targets.filter((item: TargetInstance) => status.eligible_target_names.includes(item.target_registry_name))
@@ -115,7 +123,7 @@ export default function AgentPane({
         </div>
       )}
       <AgentConversation messages={conversation.messages} activeLookups={activeLookups} responding={responding}
-        interrupted={conversation.interrupted} follow={follow} targets={targets} />
+        interrupted={conversation.interrupted} follow={follow} targets={targets} onFollowAppLink={followAppLink} />
       {conversation.error && (
         <MessageBar intent="error" layout="multiline" className={styles.error}>
           <MessageBarBody>{conversation.error}</MessageBarBody>

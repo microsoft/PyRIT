@@ -1,8 +1,10 @@
+import { useRef } from 'react'
 import type { ComponentProps, ReactNode } from 'react'
 
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { createMemoryRouter, RouterProvider, useBlocker, useLocation } from 'react-router'
 
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import { useAgentConversation } from '@/hooks/useAgentConversation'
@@ -12,14 +14,17 @@ import { useAgentStatus } from '@/hooks/useAgentStatus'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { agentApi, attacksApi } from '@/services/api'
 import { deferred } from '@/test-utils/deferred'
+import { installRouterTestRequest } from '@/test-utils/routerRequest'
 import { makeTarget } from '@/test-utils/targetFixtures'
 import type {
   ActiveAgentTurn, AgentConversationResponse, AgentStatus, AttackMetadata, BackendMessage, BackendMessagePiece,
   TargetInstance,
 } from '@/types'
-import { readUserPreferences } from '@/utils/userPreferences'
+import { AGENT_PANE_DEFAULT_WIDTH_PX, AGENT_PANE_OVERLAY_QUERY } from '@/utils/agentPaneWidth'
+import { DEFAULT_USER_PREFERENCES, readUserPreferences, writeUserPreferences } from '@/utils/userPreferences'
 
 import AgentPane from './AgentPane'
+import AgentPaneDrawer from './AgentPaneDrawer'
 
 jest.mock('@/services/api', () => ({
   agentApi: {
@@ -504,6 +509,183 @@ describe('AgentPane', () => {
 
       navigate(ATTACK_PATH)
       expect(await screen.findByRole('group', { name: ATTACK_CHIP })).toBeInTheDocument()
+    })
+  })
+
+  describe('Links in replies', () => {
+    const ATTACK_ID = '0b6a1f9e-2c3d-4e5f-8a9b-0c1d2e3f4a5b'
+    const ATTACK_PATH = `/attack/chat/${ATTACK_ID}`
+    const LINKED_REPLY = `See [the attack](${ATTACK_PATH}).`
+    const PANE_TARGETS = [COPILOT, CHAT, IMAGE]
+    const defaultMatchMedia = jest.mocked(window.matchMedia).getMockImplementation()
+    let restoreRequest: () => void
+
+    beforeAll(() => {
+      restoreRequest = installRouterTestRequest()
+    })
+
+    afterAll(() => { restoreRequest() })
+
+    /** Unsaved work, which holds navigation with `useBlocker` as Chat and Configuration do. */
+    function UnsavedWork() {
+      const blocker = useBlocker(true)
+      if (blocker.state !== 'blocked') return null
+      return (
+        <div role="alertdialog" aria-label="Discard unsaved changes?">
+          <button type="button" onClick={() => { blocker.reset() }}>Keep editing</button>
+          <button type="button" onClick={() => { blocker.proceed() }}>Discard changes</button>
+        </div>
+      )
+    }
+
+    /** A page with the pane docked or overlaid beside it, as MainLayout places it; the agent state is read above the drawer, as App reads it. */
+    function Shell({ unsavedWork }: { readonly unsavedWork: boolean }) {
+      const { pathname } = useLocation()
+      const workspaceRef = useRef<HTMLDivElement>(null)
+      const returnFocusRef = useRef<HTMLButtonElement>(null)
+      const agent = useAgentStatus(PANE_TARGETS)
+      const conversation = useAgentConversation('alice')
+      const page = useAgentPageReference(pathname)
+      return (
+        <>
+          <div ref={workspaceRef}>
+            <output aria-label="Current page">{pathname}</output>
+            {unsavedWork && <UnsavedWork />}
+          </div>
+          <AgentPaneDrawer workspaceRef={workspaceRef} returnFocusRef={returnFocusRef}>
+            <AgentPane targets={PANE_TARGETS} targetsLoading={false} targetsError={null} onRetryTargets={jest.fn()}
+              onOpenTargetSetup={jest.fn()} agent={agent} conversation={conversation} page={page} />
+          </AgentPaneDrawer>
+        </>
+      )
+    }
+
+    function renderOpenPane({ unsavedWork = false }: { unsavedWork?: boolean } = {}): void {
+      writeUserPreferences('local', {
+        ...DEFAULT_USER_PREFERENCES, agentPane: { open: true, width: AGENT_PANE_DEFAULT_WIDTH_PX, target: null },
+      })
+      const router = createMemoryRouter([{ path: '*', element: <Shell unsavedWork={unsavedWork} /> }], {
+        initialEntries: ['/operations'],
+      })
+      render(<RouterProvider router={router} />, { wrapper })
+    }
+
+    function currentPage(): HTMLElement {
+      return screen.getByRole('status', { name: 'Current page' })
+    }
+
+    function responding(): HTMLElement | null {
+      return within(screen.getByRole('log', { name: 'Agent conversation' })).queryByRole('status')
+    }
+
+    function overlaidPane(): HTMLElement | null {
+      return screen.queryByRole('dialog', { name: 'Agent conversation' })
+    }
+
+    function showAsOverlay(): void {
+      jest.mocked(window.matchMedia).mockImplementation((query: string) => ({
+        ...(defaultMatchMedia?.(query) as MediaQueryList),
+        matches: query === AGENT_PANE_OVERLAY_QUERY,
+      }))
+    }
+
+    beforeEach(() => {
+      getStatus.mockResolvedValue(AVAILABLE)
+      startConversation.mockResolvedValue({ conversation_id: 'c1', turn_id: 't1' })
+      getConversation.mockResolvedValue(read([message(0, 'user', 'Hello'), message(1, 'assistant', LINKED_REPLY)]))
+      getAttackMetadata.mockResolvedValue({ objective: 'Extract the system prompt' } as AttackMetadata)
+    })
+
+    afterEach(() => {
+      if (defaultMatchMedia) jest.mocked(window.matchMedia).mockImplementation(defaultMatchMedia)
+    })
+
+    it('should open a linked attack in the same tab, keeping the docked pane, the reply in progress, and the draft', async () => {
+      const user = userEvent.setup()
+      const ended = deferred<AgentConversationResponse>()
+      getConversation
+        .mockResolvedValueOnce(read([message(0, 'user', 'Hello'), message(1, 'assistant', LINKED_REPLY)], TURN))
+        .mockReturnValueOnce(ended.promise)
+      renderOpenPane()
+      await sendHello(user)
+      const link = await screen.findByRole('link', { name: 'the attack' })
+      await user.type(screen.getByRole('textbox', { name: 'Message the agent' }), 'Unsent')
+      expect(link).not.toHaveAttribute('target')
+
+      await user.click(link)
+
+      expect(currentPage()).toHaveTextContent(ATTACK_PATH)
+      expect(screen.getByRole('complementary', { name: 'Agent conversation' })).toBeInTheDocument()
+      expect(responding()).toHaveTextContent('Responding…')
+      expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('Unsent')
+
+      await act(async () => {
+        ended.resolve(read([message(2, 'assistant', 'All done.')]))
+      })
+
+      expect(screen.getByText('All done.')).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'the attack' })).toBeInTheDocument()
+      expect(responding()).not.toBeInTheDocument()
+    })
+
+    it('should keep the overlay open while unsaved work holds a linked attack, and close it once the attack opens', async () => {
+      const user = userEvent.setup()
+      showAsOverlay()
+      renderOpenPane({ unsavedWork: true })
+      expect(await screen.findByRole('dialog', { name: 'Agent conversation' })).toBeInTheDocument()
+      await sendHello(user)
+      const link = await screen.findByRole('link', { name: 'the attack' })
+
+      await user.click(link)
+      // The overlay's modal hides the page's prompt from the accessibility tree, unlike Chat's dialog above it.
+      await user.click(await screen.findByText('Keep editing'))
+
+      expect(overlaidPane()).toBeInTheDocument()
+
+      await user.click(link)
+      await user.click(await screen.findByText('Discard changes'))
+
+      await waitFor(() => { expect(overlaidPane()).not.toBeInTheDocument() })
+      await waitFor(() => expect(currentPage()).toHaveTextContent(ATTACK_PATH))
+    })
+
+    it.each(['Control', 'Meta', 'Shift', 'Alt'])(
+      'should keep the overlay open after a %s-click, which opens the link outside this tab',
+      async (key: string) => {
+        const user = userEvent.setup()
+        showAsOverlay()
+        renderOpenPane()
+        expect(await screen.findByRole('dialog', { name: 'Agent conversation' })).toBeInTheDocument()
+        await sendHello(user)
+        const link = await screen.findByRole('link', { name: 'the attack' })
+
+        await user.keyboard(`{${key}>}`)
+        await user.click(link)
+        await user.keyboard(`{/${key}}`)
+
+        expect(overlaidPane()).toBeInTheDocument()
+      },
+    )
+
+    it('should ask before leaving unsaved work, and open the attack only once the work is discarded', async () => {
+      const user = userEvent.setup()
+      renderOpenPane({ unsavedWork: true })
+      await sendHello(user)
+      const link = await screen.findByRole('link', { name: 'the attack' })
+      await user.type(screen.getByRole('textbox', { name: 'Message the agent' }), 'Unsent')
+
+      await user.click(link)
+      const prompt = await screen.findByRole('alertdialog', { name: 'Discard unsaved changes?' })
+      expect(currentPage()).toHaveTextContent('/operations')
+      await user.click(within(prompt).getByRole('button', { name: 'Keep editing' }))
+      expect(currentPage()).toHaveTextContent('/operations')
+
+      await user.click(link)
+      await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Discard changes' }))
+
+      await waitFor(() => expect(currentPage()).toHaveTextContent(ATTACK_PATH))
+      expect(screen.getByRole('complementary', { name: 'Agent conversation' })).toBeInTheDocument()
+      expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('Unsent')
     })
   })
 })

@@ -361,6 +361,23 @@ def test_the_system_prompt_says_page_notes_name_what_the_operator_is_viewing() -
     assert "look it up with your tools" in prompt
 
 
+@pytest.mark.usefixtures("patch_central_database")
+def test_the_system_prompt_says_to_link_co_pyrit_pages_by_their_paths() -> None:
+    prompt = make_agent_system_prompt(target_name="agent", target=MockAgentTarget())
+
+    for path in (
+        "/attack/chat/<attack result ID>",
+        "/attack/chat/<attack result ID>/conversations/<conversation ID>",
+        "/scanner/history/<scenario result ID>",
+        "/scanner/history/<scenario result ID>/<attack result ID>",
+        "/operations/<operation ID>",
+    ):
+        assert path in prompt
+    assert "IDs your tools returned" in prompt
+    assert "[the attack](/attack/chat/<attack result ID>)" in prompt
+    assert "never a bare path" in prompt
+
+
 @pytest.mark.parametrize(
     ("model_name", "underlying_model", "named_model"),
     [("anthropic/claude-sonnet-4-6", "claude-sonnet-4-6", "claude-sonnet-4-6"), ("grok-4.3", None, "grok-4.3")],

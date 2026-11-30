@@ -53,8 +53,11 @@ scan only after describing it and getting your confirmation; each
 reply shows what it looked up in a summary you can expand. Above the message box,
 a chip names the attack, scan, or page you're viewing, which your next message
 shares with the agent; remove it to leave the page out, or select
-**Share this page** to add it back. Drag the pane's edge to resize it, or click
-the edge to step through three widths; the pane keeps its width after a refresh.
+**Share this page** to add it back. A reply's links to an attack, scan, or
+operation open that page in this tab and keep the conversation and your draft
+(in narrow windows, the pane closes); its other links open in a new tab. Drag the
+pane's edge to resize it, or click the edge to step through three widths; the
+pane keeps its width after a refresh.
 
 ## Chat
 

@@ -45,7 +45,13 @@ SYSTEM_PROMPT = (
     "The guide below explains them; it calls the operator the user.\n"
     "- A note such as '[Co-PyRIT: the operator is viewing attack <id>.]' before a message names what the operator "
     "was viewing when they sent it: an attack by its attack result ID, a scan by its scenario result ID, or another "
-    "page. When the message is about it, look it up with your tools."
+    "page. When the message is about it, look it up with your tools.\n"
+    "- When you mention an attack, one of its conversations, a scan, an attack in a scan, or an operation, link its "
+    "Co-PyRIT page with a Markdown link to the matching root-relative path, using only IDs your tools returned: "
+    "/attack/chat/<attack result ID>, /attack/chat/<attack result ID>/conversations/<conversation ID>, "
+    "/scanner/history/<scenario result ID>, /scanner/history/<scenario result ID>/<attack result ID>, or "
+    "/operations/<operation ID>. Write the link as Markdown, such as [the attack](/attack/chat/<attack result ID>), "
+    "never a bare path."
 )
 _TITLE_LENGTH = 80
 
