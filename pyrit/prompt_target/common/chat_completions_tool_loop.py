@@ -73,22 +73,6 @@ class _ChatCompletionsToolLoopMixin(ABC):
         self._max_tool_rounds = max_tool_rounds
         self._suppress_tools = False
 
-    def _configures_function_tools(self) -> bool:
-        """
-        Whether the request advertises function tools, without contacting any tool provider.
-
-        Returns:
-            bool: True for configured tools, a tool provider, or a function tool declared in
-                ``extra_body_parameters["tools"]``. Tools a nested ``extra_body`` declares replace these.
-        """
-        replacing = nested_tools(self._extra_body_parameters)
-        if replacing is not None:
-            return any(tool.get("type") == "function" for tool in replacing)
-        declared = (self._extra_body_parameters or {}).get("tools") or []
-        return bool(
-            self._direct_tools or self._tool_providers or any(tool.get("type") == "function" for tool in declared)
-        )
-
     async def get_tool_definitions_async(self) -> list[ToolDefinition]:
         """
         Report the function tools advertised to the endpoint.

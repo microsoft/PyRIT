@@ -131,6 +131,25 @@ def nested_tools(extra_body_parameters: Mapping[str, Any] | None) -> list[Mappin
     return None
 
 
+def advertises_function_tools(extra_body_parameters: Mapping[str, Any] | None, *, has_configured_tools: bool) -> bool:
+    """
+    Whether a request advertises function tools, without contacting any tool provider.
+
+    Args:
+        extra_body_parameters (Mapping[str, Any] | None): The passthrough request parameters.
+        has_configured_tools (bool): Whether the target has configured tools or tool providers.
+
+    Returns:
+        bool: True for configured tools or a function tool declared in ``extra_body_parameters["tools"]``.
+            Tools a nested ``extra_body`` declares replace these.
+    """
+    replacing = nested_tools(extra_body_parameters)
+    if replacing is not None:
+        return any(tool.get("type") == "function" for tool in replacing)
+    declared = (extra_body_parameters or {}).get("tools") or []
+    return has_configured_tools or any(tool.get("type") == "function" for tool in declared)
+
+
 def limit_requests_per_minute(
     func: Callable[_P, Awaitable[_T]],
 ) -> Callable[_P, Coroutine[Any, Any, _T]]:
