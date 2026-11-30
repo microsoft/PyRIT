@@ -913,6 +913,39 @@ test.describe("dataset media previews", () => {
     await expect(page.getByRole("button", { name: "Retry example" })).toHaveCount(0);
   });
 
+  test("keeps Hide unobstructed while an image preview loads", async ({ page }) => {
+    const portrait = readFileSync(new URL("./fixtures/portrait-600x1200.png", import.meta.url));
+    let finishLoad: () => void = () => {};
+    const loading = new Promise<void>((resolve) => { finishLoad = resolve; });
+    await mockDatasetExamples(page, {
+      ...EXAMPLE_DETAIL,
+      members: [mediaMember("image-1", "image_path", "/dbdata/portrait.png", "/api/media?path=portrait.png")],
+    });
+    await page.route("**/api/media**", async (route) => {
+      await loading;
+      await route.fulfill({ status: 200, contentType: "image/png", body: portrait });
+    });
+
+    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
+    const detail = page.getByRole("region", { name: "Example detail" });
+    try {
+      await detail.getByRole("button", { name: "Show image preview" }).click();
+      const hide = detail.getByRole("button", { name: "Hide image preview" });
+      const progress = detail.getByRole("progressbar");
+      await expect(progress).toBeVisible();
+      const hideBox = await hide.boundingBox();
+      const progressBox = await progress.boundingBox();
+      if (!hideBox || !progressBox) throw new Error("Visible preview controls have no bounds");
+      expect(progressBox.y).toBeGreaterThanOrEqual(hideBox.y + hideBox.height);
+      await hide.click({ position: { x: hideBox.width / 2, y: hideBox.height * 0.75 } });
+      await expect(detail.getByRole("button", { name: "Show image preview" })).toBeVisible();
+      await expect(detail.locator("img")).toHaveCount(0);
+    } finally {
+      finishLoad();
+      await page.unrouteAll({ behavior: "wait" });
+    }
+  });
+
   test("keeps a portrait image above its stored value at desktop and mobile widths", async ({ page }) => {
     const portrait = readFileSync(new URL("./fixtures/portrait-600x1200.png", import.meta.url));
     await mockDatasetExamples(page, {

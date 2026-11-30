@@ -228,21 +228,23 @@ export default function MediaPreview({
     return (
       <div className={containerClassName ?? styles.imageContainer}>
         {hideButton}
-        {!loaded && !error && <Spinner size="small" className={spinnerClassName ?? styles.spinner} />}
-        {error
-          ? (recovery
-            ? <RecoveryActions type={type} src={activeSrc} onRetry={() => { void retry() }} refreshFailed={refreshFailed} />
-            : <Text size={200} italic data-testid="image-error">{failureMessage(type, false)}</Text>)
-          : <img
-              key={attempt}
-              src={activeSrc}
-              alt={alt}
-              className={loaded ? (className ?? styles.image) : (hiddenClassName ?? styles.imageHidden)}
-              loading={lazy ? 'lazy' : undefined}
-              onLoad={onLoad}
-              onError={onError}
-            />
-        }
+        <div className={styles.imageContent}>
+          {!loaded && !error && <Spinner size="small" className={spinnerClassName ?? styles.spinner} />}
+          {error
+            ? (recovery
+              ? <RecoveryActions type={type} src={activeSrc} onRetry={() => { void retry() }} refreshFailed={refreshFailed} />
+              : <Text size={200} italic data-testid="image-error">{failureMessage(type, false)}</Text>)
+            : <img
+                key={attempt}
+                src={activeSrc}
+                alt={alt}
+                className={loaded ? (className ?? styles.image) : (hiddenClassName ?? styles.imageHidden)}
+                loading={lazy ? 'lazy' : undefined}
+                onLoad={onLoad}
+                onError={onError}
+              />
+          }
+        </div>
       </div>
     )
   }
