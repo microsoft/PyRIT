@@ -272,24 +272,15 @@ class TestIsAzureOpenAIEndpoint:
 
 
 @pytest.mark.parametrize(
-    ("endpoint", "expected_scope"),
+    "endpoint",
     [
-        (
-            "https://my-resource.services.ai.azure.com/api/projects/my-project/openai/v1",
-            "https://ai.azure.com/.default",
-        ),
-        ("https://MY-RESOURCE.Services.AI.Azure.com/API/Projects/p", "https://ai.azure.com/.default"),
-        ("https://my-resource.services.ai.azure.com/openai/v1", "https://cognitiveservices.azure.com/.default"),
-        ("https://my-resource.openai.azure.com/openai/v1", "https://cognitiveservices.azure.com/.default"),
-        (
-            "https://evil.com/x.services.ai.azure.com/api/projects/p",
-            "https://cognitiveservices.azure.com/.default",
-        ),
-        ("", "https://cognitiveservices.azure.com/.default"),
+        "https://my-resource.services.ai.azure.com/api/projects/my-project/openai/v1",
+        "https://my-resource.openai.azure.com/openai/v1",
+        "https://my-resource.cognitiveservices.azure.com",
     ],
 )
-def test_get_default_azure_scope_selects_audience_by_endpoint(endpoint: str, expected_scope: str) -> None:
-    assert get_default_azure_scope(endpoint) == expected_scope
+def test_get_default_azure_scope_uses_azure_ai_audience(endpoint: str) -> None:
+    assert get_default_azure_scope(endpoint) == "https://ai.azure.com/.default"
 
 
 class TestIsAzureMLEndpoint:

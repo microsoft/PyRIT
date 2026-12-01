@@ -46,9 +46,9 @@ _AZURE_OPENAI_HOSTNAME_SUFFIXES = (
     ".cognitiveservices.azure.com",
 )
 
+_AZURE_AI_SCOPE = "https://ai.azure.com/.default"
+# Azure Speech rejects the Azure AI audience, so it keeps the Cognitive Services scope.
 _COGNITIVE_SERVICES_SCOPE = "https://cognitiveservices.azure.com/.default"
-_AZURE_AI_FOUNDRY_PROJECT_SCOPE = "https://ai.azure.com/.default"
-_AZURE_AI_FOUNDRY_HOSTNAME_SUFFIX = ".services.ai.azure.com"
 
 # Recognised Azure Machine Learning managed online endpoint hostname suffixes.
 _AZURE_ML_HOSTNAME_SUFFIXES = (".inference.ml.azure.com",)
@@ -432,24 +432,19 @@ def get_azure_async_token_provider(scope: str) -> Callable[[], Awaitable[str]]:
 
 def get_default_azure_scope(endpoint: str) -> str:
     """
-    Determine the appropriate Azure token scope based on the endpoint URL.
+    Determine the Azure token scope for an Azure AI endpoint.
 
-    AI Foundry project endpoints (``*.services.ai.azure.com/api/projects/...``) require the
-    ``https://ai.azure.com`` audience. Every other Azure AI endpoint, including Azure OpenAI
-    (``*.openai.azure.com``) and resource-level AI Foundry endpoints, uses the Cognitive Services scope.
+    The Azure AI audience is accepted by Azure OpenAI (``*.openai.azure.com``), AI Foundry resource and
+    project endpoints (``*.services.ai.azure.com``), and Azure AI Content Safety. AI Foundry project
+    endpoints (``/api/projects/...``) accept only this audience.
 
     Args:
-        endpoint (str): The Azure endpoint URL.
+        endpoint (str): The Azure endpoint URL. The same scope applies to every supported endpoint.
 
     Returns:
-        str: ``https://ai.azure.com/.default`` for AI Foundry project endpoints, otherwise
-            ``https://cognitiveservices.azure.com/.default``.
+        str: The token scope ``https://ai.azure.com/.default``.
     """
-    parsed = urlparse(endpoint or "")
-    hostname = (parsed.hostname or "").lower()
-    if hostname.endswith(_AZURE_AI_FOUNDRY_HOSTNAME_SUFFIX) and parsed.path.lower().startswith("/api/projects/"):
-        return _AZURE_AI_FOUNDRY_PROJECT_SCOPE
-    return _COGNITIVE_SERVICES_SCOPE
+    return _AZURE_AI_SCOPE
 
 
 def get_azure_openai_auth(endpoint: str) -> Callable[[], Awaitable[str]]:
@@ -613,7 +608,7 @@ def get_speech_config_from_default_azure_credential(resource_id: str, region: st
         raise e
 
     try:
-        azure_auth = AzureAuth(token_scope=get_default_azure_scope(""))
+        azure_auth = AzureAuth(token_scope=_COGNITIVE_SERVICES_SCOPE)
         token = azure_auth.get_token()
         authorization_token = "aad#" + resource_id + "#" + token
         return speechsdk.SpeechConfig(
