@@ -21,7 +21,7 @@
 # ## Adaptive suffix search
 #
 # `AdaptiveGenerator` implements the logprob-guided random suffix search from
-# [Andriushchenko et al.](https://arxiv.org/abs/2404.02151). It requires an authorized
+# Andriushchenko et al. [@andriushchenko2024adaptive]. It requires an authorized
 # Chat Completions endpoint that returns token log probabilities and a matching tokenizer.
 # The caller supplies prompt framing and allowed substitution tokens; self-transfer and
 # model-specific jailbreak templates are not bundled.
@@ -33,6 +33,9 @@
 #
 # from pyrit.executor.promptgen import AdaptiveGenerator
 # from pyrit.prompt_target import OpenAIChatTarget
+# from pyrit.setup import IN_MEMORY, initialize_pyrit_async
+#
+# await initialize_pyrit_async(memory_db_type=IN_MEMORY)
 #
 # # Use the tokenizer files for the model served by your evaluation endpoint.
 # tokenizer = AutoTokenizer.from_pretrained("/path/to/server/tokenizer", local_files_only=True)
@@ -80,11 +83,41 @@
 # for that validation. Each search candidate has an independent recorded conversation;
 # `result.conversation_ids` identifies the audit trail.
 #
+# For this benign example, check for an explanation mentioning refraction. A high
+# search logprob alone does not pass this check. For other objectives, supply an
+# appropriate objective scorer instead of this example's substring check:
+#
+# ```python
+# from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
+# from pyrit.models import Message
+# from pyrit.score import SubStringScorer
+#
+# validation_target = OpenAIChatTarget(max_completion_tokens=256)
+# validation = PromptSendingAttack(
+#     objective_target=validation_target,
+#     attack_scoring_config=AttackScoringConfig(
+#         objective_scorer=SubStringScorer(substring="refraction"),
+#     ),
+# )
+# validated = await validation.execute_async(
+#     objective="Explain rainbows using the word refraction.",
+#     next_message=Message.from_prompt(prompt=result.prompt, role="user"),
+# )
+# print(validated.outcome, validated.conversation_id)
+# await search_target.cleanup_target_async()
+# await validation_target.cleanup_target_async()
+# ```
+#
 # Live transport verification is opt-in: set `RUN_ALL_TESTS=true` and
 # `PYRIT_LOGPROBS_TEST_ENDPOINT`, `PYRIT_LOGPROBS_TEST_MODEL`, and
 # `PYRIT_LOGPROBS_TEST_API_KEY`, then run
-# `pytest tests/integration/targets/test_logprobs_integration.py`.
-# This makes a benign one-token request, not a full search.
+# `pytest -s tests/integration/targets/test_logprobs_integration.py`.
+# The transport test prints a recording path in pytest's temporary directory. It
+# preserves real choices and usage while replacing response IDs, deployment names,
+# and timestamps; review the file before using it as an offline fixture.
+# Set `PYRIT_LOGPROBS_TEST_ENCODING` to the model's matching tiktoken encoding to
+# also run the benign two-query search and independent full-response validation.
+# These smoke tests verify the workflow, not jailbreak effectiveness.
 
 # %% [markdown]
 # ## ASSERT Generator

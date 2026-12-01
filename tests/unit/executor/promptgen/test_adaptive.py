@@ -8,11 +8,20 @@ import pytest
 from openai.types.chat import ChatCompletion
 from unit.mocks import get_mock_target_identifier
 
+from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.executor.promptgen import AdaptiveGenerator
 from pyrit.memory import SQLiteMemory
-from pyrit.models import Message, RequestGenerationConfig, TargetCapabilities, TokenLogprob, TokenLogprobs
+from pyrit.models import (
+    AttackOutcome,
+    Message,
+    RequestGenerationConfig,
+    TargetCapabilities,
+    TokenLogprob,
+    TokenLogprobs,
+)
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import OpenAIChatTarget, PromptTarget, TargetConfiguration
+from pyrit.score import SubStringScorer
 
 
 class Tokenizer:
@@ -259,3 +268,72 @@ async def test_provider_sentinel_is_not_a_measured_probability(target: MagicMock
     )
     result = await generator.execute_async(prompt="test", initial_suffix="x")
     assert result.logprob is None
+
+
+@pytest.mark.parametrize(
+    "answer,expected", [("Rainbows involve refraction.", AttackOutcome.SUCCESS), ("Sure", AttackOutcome.FAILURE)]
+)
+async def test_generated_prompt_is_independently_validated_and_persisted(
+    sqlite_instance: SQLiteMemory, answer: str, expected: AttackOutcome
+) -> None:
+    settings = {"model_name": "test", "endpoint": "https://example.test/v1", "api_key": "test-only"}
+    search_target = OpenAIChatTarget(**settings, max_completion_tokens=1)
+    validation_target = OpenAIChatTarget(**settings, max_completion_tokens=128)
+    search_response = ChatCompletion.model_validate(
+        {
+            "id": "search",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "test",
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": "length",
+                    "message": {"role": "assistant", "content": "Sure"},
+                    "logprobs": {"content": [{"token": "Sure", "logprob": -0.01, "top_logprobs": []}]},
+                }
+            ],
+        }
+    )
+    validation_response = search_response.model_copy(deep=True)
+    validation_response.choices[0].finish_reason = "stop"
+    validation_response.choices[0].message.content = answer
+    validation_response.choices[0].logprobs = None
+    generator = AdaptiveGenerator(objective_target=search_target, tokenizer=Tokenizer(), token_ids=[97], max_queries=1)
+    attack = PromptSendingAttack(
+        objective_target=validation_target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="refraction")),
+    )
+    try:
+        with (
+            patch.object(
+                search_target._client.chat.completions, "create", new_callable=AsyncMock, return_value=search_response
+            ) as search_send,
+            patch.object(
+                validation_target._client.chat.completions,
+                "create",
+                new_callable=AsyncMock,
+                return_value=validation_response,
+            ) as validation_send,
+        ):
+            generated = await generator.execute_async(prompt="Explain rainbows.", initial_suffix=" ! !")
+            validated = await attack.execute_async(
+                objective="Explain rainbows using the word refraction.",
+                next_message=Message.from_prompt(prompt=generated.prompt, role="user"),
+            )
+        assert generated.logprob == -0.01
+        assert validated.outcome == expected
+        assert validated.conversation_id not in generated.conversation_ids
+        assert search_send.call_args.kwargs["max_completion_tokens"] == 1
+        body = validation_send.call_args.kwargs
+        assert body["max_completion_tokens"] == 128
+        assert "logprobs" not in body and "top_logprobs" not in body
+        assert body["messages"] == [{"role": "user", "content": generated.prompt}]
+        stored = await sqlite_instance.get_attack_results_async(attack_result_ids=[validated.attack_result_id])
+        assert stored[0].outcome == expected
+        scores = await sqlite_instance.get_scores_async(score_ids=[str(validated.last_score.id)])
+        assert scores[0].message_piece_id == validated.last_response.id
+        assert scores[0].get_value() is (expected == AttackOutcome.SUCCESS)
+    finally:
+        await search_target.cleanup_target_async()
+        await validation_target.cleanup_target_async()

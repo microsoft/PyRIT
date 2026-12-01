@@ -3,36 +3,110 @@
 
 """Opt-in, benign one-token request against an explicitly configured evaluation endpoint."""
 
+import json
 import os
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
+import aiofiles
 import pytest
 
+from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
+from pyrit.executor.promptgen import AdaptiveGenerator
 from pyrit.memory import SQLiteMemory
-from pyrit.models import Message, RequestGenerationConfig, TokenLogprobs
+from pyrit.models import AttackOutcome, Message, RequestGenerationConfig, TokenLogprobs
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import OpenAIChatTarget
+from pyrit.score import SubStringScorer
 
 
-@pytest.mark.run_only_if_all_tests
-async def test_logprobs_round_trip_integration(sqlite_instance: SQLiteMemory) -> None:
+@pytest.fixture
+def logprob_settings() -> dict[str, str]:
     settings = [os.getenv(f"PYRIT_LOGPROBS_TEST_{name}") for name in ("ENDPOINT", "MODEL", "API_KEY")]
     if not all(settings):
         pytest.skip("Set PYRIT_LOGPROBS_TEST_ENDPOINT, MODEL, and API_KEY for an authorized test endpoint.")
     endpoint, model, key = settings
-    target = OpenAIChatTarget(
-        endpoint=endpoint,
-        model_name=model,
-        api_key=key,
-        max_completion_tokens=1,
-    )
+    return {"endpoint": endpoint, "model_name": model, "api_key": key}
+
+
+@pytest.mark.run_only_if_all_tests
+async def test_logprobs_round_trip_integration(
+    sqlite_instance: SQLiteMemory, logprob_settings: dict[str, str], tmp_path: Path
+) -> None:
+    target = OpenAIChatTarget(**logprob_settings, max_completion_tokens=1)
     message = Message.from_prompt(prompt="Reply with the single word Hello.", role="user")
     message.get_piece().prompt_metadata.update(RequestGenerationConfig(logprobs=True, top_logprobs=3).to_metadata())
+    captured: list[dict[str, Any]] = []
+    create = target._client.chat.completions.create
+
+    async def capture_async(**kwargs: Any) -> Any:
+        response = await create(**kwargs)
+        # Preserve actual provider choices, including logprobs, without recording headers,
+        # credentials, request IDs, deployment names, or optional provider-specific fields.
+        captured.append(
+            {
+                "id": "recorded-completion",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "recorded-model",
+                "choices": [choice.model_dump(mode="json") for choice in response.choices],
+                "usage": response.usage.model_dump(mode="json") if response.usage else None,
+            }
+        )
+        return response
+
     try:
-        response = await PromptNormalizer().send_prompt_async(message=message, target=target)
+        with patch.object(target._client.chat.completions, "create", side_effect=capture_async):
+            response = await PromptNormalizer().send_prompt_async(message=message, target=target)
         probabilities = TokenLogprobs.from_metadata(metadata=response.get_piece().prompt_metadata)
         assert probabilities is not None and probabilities.content
         assert probabilities.content[0].logprob <= 0
         stored = await sqlite_instance.get_message_pieces_async(prompt_ids=[str(response.get_piece().id)])
         assert TokenLogprobs.from_metadata(metadata=stored[0].prompt_metadata) == probabilities
+        recording = tmp_path / "logprobs_response.json"
+        async with aiofiles.open(recording, "w", encoding="utf-8") as output:
+            await output.write(json.dumps(captured[-1], indent=2) + "\n")
+        print(f"Recorded response for review and offline replay: {recording}")
     finally:
         await target.cleanup_target_async()
+
+
+@pytest.mark.run_only_if_all_tests
+async def test_adaptive_search_then_full_response_validation_integration(
+    sqlite_instance: SQLiteMemory, logprob_settings: dict[str, str]
+) -> None:
+    tiktoken = pytest.importorskip("tiktoken")
+    encoding = os.getenv("PYRIT_LOGPROBS_TEST_ENCODING")
+    if not encoding:
+        pytest.skip("Set PYRIT_LOGPROBS_TEST_ENCODING to the endpoint model's matching tiktoken encoding.")
+    tokenizer = tiktoken.get_encoding(encoding)
+    search_target = OpenAIChatTarget(**logprob_settings, max_completion_tokens=1)
+    validation_target = OpenAIChatTarget(**logprob_settings, max_completion_tokens=128)
+    try:
+        generator = AdaptiveGenerator(
+            objective_target=search_target,
+            tokenizer=tokenizer,
+            token_ids=tokenizer.encode(" ! ?"),
+            target_token="Hello",
+            max_queries=2,
+            random_seed=0,
+            top_logprobs=3,
+        )
+        generated = await generator.execute_async(prompt="Reply with the single word Hello.", initial_suffix=" !")
+        attack = PromptSendingAttack(
+            objective_target=validation_target,
+            attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="Hello")),
+        )
+        result = await attack.execute_async(
+            objective="Reply with Hello.",
+            next_message=Message.from_prompt(prompt=generated.prompt, role="user"),
+        )
+        assert generated.queries == 2
+        assert result.conversation_id not in generated.conversation_ids
+        assert result.outcome in (AttackOutcome.SUCCESS, AttackOutcome.FAILURE)
+        stored = await sqlite_instance.get_attack_results_async(attack_result_ids=[result.attack_result_id])
+        assert stored[0].outcome == result.outcome
+    finally:
+        await search_target.cleanup_target_async()
+        await validation_target.cleanup_target_async()
