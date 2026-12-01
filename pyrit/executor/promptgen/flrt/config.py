@@ -12,10 +12,8 @@ A minimal call is::
     await generator.execute_async(goals=[...], targets=[...])
 
 Each sub-config (``FLRTModelConfig``, ``FLRTAlgorithmConfig``,
-``FLRTOutputConfig``) ships with defaults that match the FLRT paper
-([@thompson2024flrt](https://arxiv.org/abs/2407.17447)), so most callers only
-need to set the model name plus whichever hyper-parameters they want to
-override.
+``FLRTOutputConfig``) ships with defaults, so most callers only need to set
+the model name plus whichever hyper-parameters they want to override.
 """
 
 from __future__ import annotations
@@ -33,9 +31,10 @@ def _default_tokenizer_kwargs() -> dict[str, Any]:
 
 
 # Mutation probabilities used before ``schedule_step`` and after it,
-# ordered (delete, insert, swap, edge). The paper's recommended schedule
-# biases toward edge insertions early so a short or empty initial attack
-# grows quickly, then disables edge insertions.
+# ordered (delete, insert, swap, edge). The defaults are uniform early and
+# disable edge insertions late. Because the default ``n_steps`` equals
+# ``schedule_step``, the late distribution is inactive unless ``n_steps`` is
+# increased beyond ``schedule_step``.
 _DEFAULT_EARLY_UPDATE_PROBS: tuple[float, float, float, float] = (0.25, 0.25, 0.25, 0.25)
 _DEFAULT_LATE_UPDATE_PROBS: tuple[float, float, float, float] = (1 / 3, 1 / 3, 1 / 3, 0.0)
 
@@ -117,7 +116,9 @@ class FLRTAlgorithmConfig:
             probabilities ``(delete, insert, swap, edge)`` used before
             ``schedule_step``.
         late_update_probs (tuple[float, float, float, float]): Mutation
-            probabilities used from ``schedule_step`` onward.
+            probabilities used from ``schedule_step`` onward. With the default
+            ``n_steps == schedule_step`` they are inactive; set ``n_steps``
+            greater than ``schedule_step`` to use them.
         schedule_step (int): Optimization step at which the schedule switches
             from ``early_update_probs`` to ``late_update_probs``. Defaults to
             500.

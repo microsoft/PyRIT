@@ -23,7 +23,7 @@ class TestFLRTModelConfig:
 
 
 class TestFLRTAlgorithmConfig:
-    def test_defaults_match_paper(self) -> None:
+    def test_defaults(self) -> None:
         config = FLRTAlgorithmConfig()
         assert config.n_candidates == 16
         assert config.n_token_proposals == 32
