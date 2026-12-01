@@ -44,7 +44,8 @@ function expectOnlyLoadedDatasetGets(): void {
   for (const call of mockGet.mock.calls) {
     const url = String(call[0])
     if (url === '/datasets') continue
-    expect(url === '/datasets/seeds' || url.startsWith('/datasets/seeds/')).toBe(true)
+    const regenerateLookup = url === '/prompt-generations/from-dataset'
+    expect(url === '/datasets/seeds' || url.startsWith('/datasets/seeds/') || regenerateLookup).toBe(true)
     const params = (call[1] as { params?: { selection_key?: unknown } } | undefined)?.params
     expect(typeof params?.selection_key).toBe('string')
     expect(params?.selection_key).not.toBe('')
@@ -92,6 +93,8 @@ function RefreshableRoutes() {
       <Routes key={epoch}>
         <Route path="/datasets" element={<DatasetCatalog />} />
         <Route path="/datasets/detail" element={<DatasetSelection />} />
+        <Route path="/datasets/generate" element={<p>Dataset generations</p>} />
+        <Route path="/datasets/generate/new" element={<p>Choose a generator</p>} />
       </Routes>
       <output aria-label="Current URL">{`${location.pathname}${location.search}${location.hash}`}</output>
       <button type="button" onClick={() => navigate(-1)}>History back</button>
@@ -220,7 +223,7 @@ describe('DatasetCatalog', () => {
     await screen.findByRole('heading', { level: 1, name: 'harmbench' })
     // Runtime binding writes navigation state on mount, before any interaction.
     await waitFor(() => expect(screen.getByRole('link', { name: 'Return to Chat' })).toBeInTheDocument())
-    await user.click(screen.getByRole('link', { name: 'Back to datasets' }))
+    await user.click(screen.getByRole('button', { name: 'History back' }))
     expect(screen.getByRole('textbox', { name: 'Search datasets' })).toHaveValue('harmbench')
     await user.click(screen.getByRole('button', { name: 'Return to Chat' }))
     expect(currentUrl().pathname).toBe('/attack/chat')
@@ -263,8 +266,8 @@ describe('DatasetCatalog', () => {
     await user.selectOptions(screen.getByRole('combobox', { name: 'Dataset view' }), 'available')
     await user.click(await screen.findByRole('link', { name: 'unloaded' }))
     expect(await screen.findByText("This provider's dataset has not been loaded into memory.")).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Back to datasets' })).toHaveAttribute('href', '/datasets?view=available')
-    await user.click(screen.getByRole('link', { name: 'Back to datasets' }))
+    expect(screen.queryByRole('link', { name: 'Back to datasets' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'History back' }))
     expect(await screen.findByRole('link', { name: 'unloaded' })).toBeInTheDocument()
     expect(currentUrl().searchParams.get('view')).toBe('available')
     expect(mockGet.mock.calls.filter((call) => String(call[0]).startsWith('/datasets/seeds'))).toHaveLength(0)
@@ -288,7 +291,14 @@ describe('DatasetCatalog', () => {
     await user.click(await screen.findByRole('link', { name: 'harmbench' }))
     await user.click(await screen.findByRole('button', { name: 'Next page' }))
     expect(await screen.findByText('Page 2')).toBeVisible()
-    await user.click(screen.getByRole('link', { name: 'Back to datasets' }))
+    await user.click(screen.getByRole('button', { name: 'History back' }))
+    expect(await screen.findByText('Page 1')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'History forward' }))
+    expect(await screen.findByText('Page 2')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Previous page' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'History back' }))
+    expect(await screen.findByText('Page 1')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'History back' }))
     await user.click(await screen.findByRole('link', { name: '(unnamed)' }))
     expect(await screen.findByText('Page 1')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled()
@@ -297,13 +307,16 @@ describe('DatasetCatalog', () => {
       call[0] === '/datasets/seeds' && call[1]?.params?.selection_key === UNNAMED.selection_key)
     expect(otherDatasetCalls.length).toBeGreaterThan(0)
     for (const call of otherDatasetCalls) expect(call[1]?.params?.cursor).toBeUndefined()
-    await user.click(screen.getByRole('button', { name: 'History back' }))
-    await screen.findByRole('heading', { name: 'Datasets' })
-    await user.click(screen.getByRole('button', { name: 'History back' }))
-    expect(await screen.findByText('Page 2')).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Previous page' })).toBeEnabled()
-    await user.click(screen.getByRole('button', { name: 'Previous page' }))
-    expect(await screen.findByText('Page 1')).toBeVisible()
+  })
+
+  it('opens the generator chooser from the catalog header', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    render(<Harness initialPath="/datasets" />)
+
+    await user.click(await screen.findByRole('button', { name: 'Generate datasets' }))
+
+    expect(await screen.findByText('Choose a generator')).toBeInTheDocument()
+    expect(currentUrl().pathname).toBe('/datasets/generate/new')
   })
 
   it('renders summary cards from the catalog response', async () => {
@@ -499,7 +512,7 @@ describe('DatasetCatalog', () => {
     expect(currentUrl().search).toBe('')
   })
 
-  it('keeps catalog filters when the back link returns from a card', async () => {
+  it('keeps catalog filters when browser history returns from a card', async () => {
     const user = userEvent.setup()
     mockCatalog([
       makeDataset({
@@ -512,12 +525,9 @@ describe('DatasetCatalog', () => {
 
     await user.click(await screen.findByRole('link', { name: 'policy bench' }))
     expect(await screen.findByRole('heading', { level: 1, name: 'policy bench' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Back to datasets' })).toHaveAttribute(
-      'href',
-      '/datasets?q=policy&modality=text&sort=logical_examples_desc',
-    )
+    expect(screen.queryByRole('link', { name: 'Back to datasets' })).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('link', { name: 'Back to datasets' }))
+    await user.click(screen.getByRole('button', { name: 'History back' }))
 
     expect(await screen.findByRole('link', { name: 'policy bench' })).toBeInTheDocument()
     expect(currentUrl().pathname).toBe('/datasets')
@@ -575,6 +585,26 @@ describe('DatasetCatalog', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Not labeled' }))
     expect(currentUrl().searchParams.get('unlabeled')).toBe('true')
     expect(screen.getByRole('link', { name: '(unnamed)' })).toBeInTheDocument()
+  })
+
+  it('filters to generated datasets from the origin control', async () => {
+    const user = userEvent.setup()
+    mockCatalog([
+      makeDataset({ name: 'support_policy', selection_key: 'dataset:named:support_policy', origins: ['generated'] }),
+      makeDataset({ name: 'harmbench', selection_key: 'dataset:named:harmbench', origins: ['remote'] }),
+    ])
+    render(<Harness initialPath="/datasets" />)
+    await screen.findByRole('link', { name: 'support_policy' })
+
+    await user.click(screen.getByTestId('dataset-origin-filter'))
+    expect(await screen.findByRole('menuitemcheckbox', { name: 'Remote provider' })).toBeInTheDocument()
+    await user.click(screen.getByRole('menuitemcheckbox', { name: 'Generated' }))
+
+    expect(currentUrl().searchParams.getAll('origin')).toEqual(['generated'])
+    expect(screen.getByRole('link', { name: 'support_policy' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'harmbench' })).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    expect(screen.getByTestId('dataset-origin-filter')).toHaveValue('Origins: Generated')
   })
 
   it('reaches search, clear, and the dataset link from the keyboard', async () => {

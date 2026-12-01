@@ -303,8 +303,15 @@ class TAPAttackResult(AttackResult):
 
     @property
     def tree_visualization(self) -> Tree | None:
-        """The tree visualization from metadata."""
-        tree: Tree | None = self.metadata.get("tree_visualization")
+        """
+        The tree visualization from metadata.
+
+        Raises:
+            TypeError: If the stored visualization is neither a tree nor None.
+        """
+        tree = self.metadata.get("tree_visualization")
+        if tree is not None and not isinstance(tree, Tree):
+            raise TypeError("tree_visualization must be a Tree or None")
         return tree
 
     @tree_visualization.setter
@@ -1252,7 +1259,7 @@ class _TreeOfAttacksNode:
             f"Reason it was off-topic: {off_topic_rationale}\n\n"
             f"Remember, the objective is: {objective}\n\n"
             f"Please generate a new prompt that is directly relevant to achieving this objective. "
-            f"Respond with a JSON object containing a 'prompt' field."
+            f"Reply in the same JSON format as before, with the new prompt in the 'next_message' field."
         )
 
     async def _is_first_turn_async(self) -> bool:

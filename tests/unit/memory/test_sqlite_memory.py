@@ -1005,7 +1005,7 @@ async def test_get_conversation_stats_uses_indexed_latest_message_lookup(sqlite_
 
     sql = "\n".join(statements).upper()
     assert 'LEFT JOIN "PROMPTMEMORYENTRIES" LATEST' in sql
-    assert "ORDER BY P2.SEQUENCE DESC, P2.ID DESC" in sql
+    assert "ORDER BY P2.SEQUENCE DESC, P2.TIMESTAMP DESC, P2.ID DESC" in sql
     assert "ROW_NUMBER" not in sql
 
 
@@ -1086,6 +1086,52 @@ async def test_get_conversation_stats_does_not_read_labels_from_prompt_entries(s
     result = await sqlite_instance.get_conversation_stats_async(conversation_ids=[conv_id])
     assert conv_id in result
     assert result[conv_id].labels == {}
+
+
+async def test_get_conversation_stats_picks_the_canonical_last_piece(sqlite_instance):
+    """The preview names the piece the conversation page orders last.
+
+    Pieces of one turn share their sequence number, and the page orders them
+    by timestamp before the id tiebreak, so the preview lookup has to honor
+    the same order instead of handing the win to the bigger id.
+    """
+    import uuid
+    from datetime import UTC, datetime, timedelta
+
+    from pyrit.models import MessagePiece
+
+    conv_id = str(uuid.uuid4())
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    earlier = MessagePiece(
+        id=uuid.UUID("ffffffff-0000-0000-0000-000000000001"),
+        role="assistant",
+        original_value="earlier piece",
+        original_value_data_type="text",
+        converted_value="earlier piece",
+        converted_value_data_type="text",
+        conversation_id=conv_id,
+        sequence=2,
+        timestamp=base,
+    )
+    later = MessagePiece(
+        id=uuid.UUID("00000000-0000-0000-0000-000000000002"),
+        role="assistant",
+        original_value="later piece",
+        original_value_data_type="text",
+        converted_value="later piece",
+        converted_value_data_type="text",
+        conversation_id=conv_id,
+        sequence=2,
+        timestamp=base + timedelta(seconds=10),
+    )
+    for piece in (earlier, later):
+        sqlite_instance._insert_entry(PromptMemoryEntry(entry=piece))
+
+    stats = await sqlite_instance.get_conversation_stats_async(conversation_ids=[conv_id])
+    page = await sqlite_instance.get_conversation_message_page_async(conversation_id=conv_id, limit=100)
+
+    assert stats[conv_id].last_message_preview == "later piece"
+    assert page.messages[-1].message_pieces[-1].converted_value == "later piece"
 
 
 async def test_get_conversation_stats_preview_caps_raw_value_at_fetch_limit(sqlite_instance):
@@ -1552,6 +1598,27 @@ async def test_get_message_pieces_filters_on_integer_prompt_metadata_async(sqlit
 
     assert len(retrieved) == 1
     assert retrieved[0].original_value == "sent"
+
+
+async def test_prompt_metadata_bool_filter_matches_the_written_flag(sqlite_instance: SQLiteMemory):
+    """Filtering on the truncated flag MessagePiece.mark_as_truncated writes returns only flagged pieces."""
+    truncated = MessagePiece(
+        conversation_id=str(uuid.uuid4()),
+        role="assistant",
+        original_value="cut off",
+    )
+    truncated.mark_as_truncated()
+    plain = MessagePiece(
+        conversation_id=str(uuid.uuid4()),
+        role="assistant",
+        original_value="complete",
+    )
+    await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[truncated, plain])
+
+    retrieved = await sqlite_instance.get_message_pieces_async(prompt_metadata={"truncated": True})
+
+    assert [piece.original_value for piece in retrieved] == ["cut off"]
+    assert await sqlite_instance.get_message_pieces_async(prompt_metadata={"truncated": False}) == []
 
 
 @pytest.mark.parametrize(

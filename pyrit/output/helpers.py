@@ -20,6 +20,7 @@ from pyrit.models import (
     ScenarioResult,
     ScenarioSuiteExecutionSummary,
     Score,
+    ScorerSelectionReport,
 )
 from pyrit.output._derivation import attack_objective_scorer_identifier, select_attacks
 from pyrit.output.attack_result.markdown import MarkdownAttackResultMemoryPrinter
@@ -42,6 +43,7 @@ from pyrit.output.scenario_suite_result.json import JsonScenarioSuiteResultMemor
 from pyrit.output.scenario_suite_result.pretty import PrettyScenarioSuiteResultMemoryPrinter
 from pyrit.output.score.pretty import PrettyScorePrinter
 from pyrit.output.scorer.pretty import PrettyScorerMemoryPrinter
+from pyrit.output.scorer_selection.pretty import PrettyScorerSelectionReportPrinter
 from pyrit.output.sink import OutputFormat, Sink, StdoutSink, get_default_sink
 
 
@@ -132,7 +134,8 @@ async def output_scenario_async(
         format (OutputFormat): Output format. Defaults to "pretty".
         sink (Sink | None): Output sink. Defaults to StdoutSink.
         sort_groups_by_success_rate (bool): When True, the Per-Group Breakdown is sorted so
-            that the group with the highest success rate appears first. Defaults to False,
+            that the group with the highest success rate appears first, unless different objective
+            scorers judged the groups, which then stay unsorted with a notice. Defaults to False,
             which preserves the original insertion order.
 
     Raises:
@@ -283,7 +286,8 @@ async def output_scenario_full_async(
         result=result, attack_result_ids=attack_result_ids, limit=limit, outcome=outcome
     )
     # The overview's scorer metrics are read from a JSONL file, so build it off the event loop.
-    overview = await asyncio.to_thread(JsonScenarioResultMemoryPrinter().build, result, view="overview")
+    printer = JsonScenarioResultMemoryPrinter()
+    overview = await asyncio.to_thread(lambda: printer.build(result, view="overview"))
     if format == "html":
         payload = build_scenario_full_payload(result=result, overview=overview, entries=entries)
         await HtmlScenarioReportPrinter(sink=sink).write_async(payload)
@@ -462,6 +466,30 @@ async def output_conversation_async(
         include_scores=include_scores,
         include_reasoning_summaries=include_reasoning_summaries,
     )
+
+
+async def output_scorer_selection_report_async(
+    report: ScorerSelectionReport,
+    *,
+    format: OutputFormat = "pretty",  # noqa: A002
+    sink: Sink | None = None,
+) -> None:
+    """
+    Print which objective scorer each planned atomic group will use, and why earlier candidates were passed over.
+
+    Args:
+        report (ScorerSelectionReport): The report, from ``Scenario.get_scorer_selection_report()``.
+        format (OutputFormat): Output format. Only "pretty" is supported, so it is the default.
+        sink (Sink | None): Output sink. Defaults to StdoutSink.
+
+    Raises:
+        ValueError: If ``format`` is not "pretty".
+    """
+    if format != "pretty":
+        raise ValueError(f"Unsupported format for scorer selection reports: {format!r}. Only 'pretty' is available.")
+
+    printer = PrettyScorerSelectionReportPrinter(sink=sink or get_default_sink(StdoutSink))
+    await printer.write_async(report)
 
 
 async def output_score_async(
