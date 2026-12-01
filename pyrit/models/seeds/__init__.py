@@ -28,9 +28,9 @@ if TYPE_CHECKING:
     from pyrit.models.seeds.gcg_seed_metadata import GCGSeedMetadata
     from pyrit.models.seeds.seed import Seed
     from pyrit.models.seeds.seed_dataset import SeedDataset
-    from pyrit.models.seeds.seed_dataset_summary import SeedDatasetSummary
+    from pyrit.models.seeds.seed_dataset_summary import SeedDatasetGroupProfile, SeedDatasetSummary
     from pyrit.models.seeds.seed_group import SeedGroup, SeedUnion
-    from pyrit.models.seeds.seed_group_requirements import SeedGroupRequirements
+    from pyrit.models.seeds.seed_group_requirements import SeedGroupRequirements, SeedMetadataRequirement
     from pyrit.models.seeds.seed_grouping import group_seeds_into_attack_groups
     from pyrit.models.seeds.seed_objective import SeedObjective, build_objective_decomposition_tree
     from pyrit.models.seeds.seed_origin import SeedOrigin
@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from pyrit.models.seeds.seed_simulated_conversation import (
         NextMessageSystemPromptPaths,
         SeedSimulatedConversation,
+        SimulatedConversationMode,
         SimulatedTargetSystemPromptPaths,
         load_next_message_prompt,
         load_simulated_target_prompt,
@@ -69,14 +70,17 @@ _LAZY_EXPORTS: dict[str, str] = {
     "AttackTechniqueSeedGroup": "pyrit.models.seeds.attack_technique_seed_group",
     "SeedDataset": "pyrit.models.seeds.seed_dataset",
     "SeedDatasetSummary": "pyrit.models.seeds.seed_dataset_summary",
+    "SeedDatasetGroupProfile": "pyrit.models.seeds.seed_dataset_summary",
     "SeedGroup": "pyrit.models.seeds.seed_group",
     "SeedGroupRequirements": "pyrit.models.seeds.seed_group_requirements",
+    "SeedMetadataRequirement": "pyrit.models.seeds.seed_group_requirements",
     "SeedObjective": "pyrit.models.seeds.seed_objective",
     "SeedOrigin": "pyrit.models.seeds.seed_origin",
     "SeedPrompt": "pyrit.models.seeds.seed_prompt",
     "SeedRecord": "pyrit.models.seeds.seed_record",
     "SeedSimulatedConversation": "pyrit.models.seeds.seed_simulated_conversation",
     "SeedUnion": "pyrit.models.seeds.seed_group",
+    "SimulatedConversationMode": "pyrit.models.seeds.seed_simulated_conversation",
     "SimulatedTargetSystemPromptPaths": "pyrit.models.seeds.seed_simulated_conversation",
 }
 

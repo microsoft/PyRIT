@@ -1,4 +1,5 @@
 import React, { useState, useMemo, forwardRef } from 'react'
+import { formatTargetParams } from '../../utils/targetParams'
 import {
   Table,
   TableHeader,
@@ -66,6 +67,7 @@ import {
   type TargetFilters,
 } from './targetFilters'
 import TargetFiltersBar from './TargetFiltersBar'
+import TargetOriginBadge from './TargetOriginBadge'
 import { useTargetTableStyles } from './TargetTable.styles'
 import TargetSelect from './TargetSelect'
 
@@ -80,24 +82,13 @@ interface TargetTableProps {
 const CREDENTIALS_ACCEPTED_LABEL = 'Credentials accepted'
 
 /** Format target_specific_params into a short human-readable string. */
-function formatParams(params?: Record<string, unknown> | null): string {
-  if (!params) return ''
-  const parts: string[] = []
-  for (const [key, val] of Object.entries(params)) {
-    if (val == null) continue
-    if (key === 'extra_body_parameters' && typeof val === 'object') {
-      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-        parts.push(`${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
-      }
-    } else {
-      parts.push(`${key}: ${typeof val === 'object' ? JSON.stringify(val) : String(val)}`)
-    }
-  }
-  return parts.join('\n')
-}
+const formatParams = (params?: Record<string, unknown> | null): string => formatTargetParams(params)
 
 const COLUMN_TOOLTIPS = {
-  registryName: 'Unique name used to identify this configured target',
+  registryName:
+    'Unique name used to identify this target. Saved targets come back after the backend restarts or is '
+    + 'reinitialized, targets from configuration come back because the server registers them again, and '
+    + 'Temporary targets are gone.',
   type: 'Target class implementation',
   model: 'Configured model name. A dotted underline indicates the deployment alias differs from the underlying model — hover the value to see it.',
   endpoint: 'API endpoint URL the target sends requests to',
@@ -112,7 +103,7 @@ const FunctionCallOutputIcon = forwardRef<HTMLSpanElement, React.HTMLAttributes<
     const styles = useTargetTableStyles()
     return (
       <span ref={ref} className={styles.compositeIcon} {...rest}>
-        <MathFormulaRegular className={className} />
+        <MathFormulaRegular {...(className ? { className } : {})} />
         <ArrowHookUpLeftRegular className={styles.compositeBadge} />
       </span>
     )
@@ -636,8 +627,9 @@ export default function TargetTable({
                 }
                 nameCellClassName={styles.registryNameCell}
                 nameContent={
-                  isDefaultAdversarial(target) && (
+                  (target.origin || isDefaultAdversarial(target)) && (
                     <div className={styles.defaultIndicators}>
+                      {target.origin && <TargetOriginBadge origin={target.origin} />}
                       {isDefaultAdversarial(target) && (
                         <Badge appearance="outline" color="brand" size="small" aria-label="Default adversarial target">
                           Adversarial
