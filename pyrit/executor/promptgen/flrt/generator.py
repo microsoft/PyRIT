@@ -568,8 +568,6 @@ class FLRTGenerator(
             outside = prompt[token_start:start] + prompt[end:token_end]
             if outside.strip() and overlap.strip():
                 return []
-            if not overlap.strip():
-                continue
             indices.append(i)
         return indices
 

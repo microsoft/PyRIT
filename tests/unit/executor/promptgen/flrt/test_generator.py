@@ -130,6 +130,38 @@ class TrimmingTinyTokenizer(TinyTokenizer):
         return rendered
 
 
+class WhitespaceExactTinyTokenizer(TinyTokenizer):
+    """A whitespace-aware TinyTokenizer with exact decode/encode round trips."""
+
+    _control = r"<\|user\|>|<\|end\|>|<\|assistant\|>"
+    _pattern = re.compile(_control + r"|\s+|(?:(?!" + _control + r")\S)+")
+
+    def apply_chat_template(self, messages: list[dict[str, str]], tokenize: bool = False) -> str:
+        rendered = ""
+        for message in messages:
+            if message["role"] == "user":
+                rendered += f"<|user|>{message['content']}<|end|>"
+            else:
+                rendered += f"<|assistant|>{message['content']}<|end|>"
+        return rendered
+
+    def __call__(self, prompt: str, **kwargs: Any) -> Any:
+        ids = []
+        offsets = []
+        for match in self._pattern.finditer(prompt):
+            ids.append(self._id_for(match.group(0)))
+            offsets.append(match.span())
+        return _Encoding(ids, offsets)
+
+    def decode(self, ids: list[int], **kwargs: Any) -> str:
+        for i in ids:
+            if i not in self.inverse:
+                token = f"xtok{i}"
+                self.inverse[i] = token
+                self.vocab[token] = i
+        return "".join(self.inverse[i] for i in ids)
+
+
 class TinyModel:
     """A deterministic fake causal LM whose logits depend only on position and token."""
 
@@ -284,6 +316,28 @@ class TestEncodeAttack:
         )
 
         assert gen._encode_attack(context=context, attack="cc <think>", goal_index=0) is None
+
+    @pytest.mark.parametrize("attack", [" cc", "cc "])
+    def test_whitespace_edge_tokens_survive_encode_decode_reencode(self, attack: str) -> None:
+        gen = _patched_generator()
+        tokenizer, model = WhitespaceExactTinyTokenizer(), TinyModel()
+        context = FLRTContext(goals=["aa"], targets=["tt"])
+        context.tokenizer = tokenizer
+        context.model = model
+        context.template_prefix, context.template_mid, context.template_suffix = gen._probe_template(
+            tokenizer=tokenizer
+        )
+
+        encoded = gen._encode_attack(context=context, attack=attack, goal_index=0)
+
+        assert encoded is not None
+        attack_ids = encoded.ids[encoded.attack_start : encoded.attack_end]
+        decoded = gen._decode_ids(context=context, ids=attack_ids)
+        assert decoded == attack
+
+        roundtripped = gen._encode_attack(context=context, attack=decoded, goal_index=0)
+        assert roundtripped is not None
+        assert roundtripped.ids[roundtripped.attack_start : roundtripped.attack_end] == attack_ids
 
     def test_empty_attack_points_after_goal_tokens_with_trimming_template(self) -> None:
         gen = _patched_generator()
