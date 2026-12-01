@@ -26,10 +26,10 @@
 # Targets, converters, and generators can use this same interface.
 
 # %%
-from pyrit._code_execution import DockerRuntimeProfile, DockerSandboxClient
+from pyrit._code_execution import DockerExecutionClient, DockerRuntimeProfile
 from pyrit.models.code_execution import _ProgramInvocation
 
-client = DockerSandboxClient(
+client = DockerExecutionClient(
     profiles={
         "python": DockerRuntimeProfile(
             image="python@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1",
@@ -66,7 +66,7 @@ await initialize_pyrit_async(  # type: ignore
 )
 case = ProgramCase(invocation=invocation, expected=ProgramResult(stdout=Equals(value="9")))
 expectation = ScoringExpectation(conditions=(ProgramBehaves(runtime_profile_name="python", cases=(case,)),))
-scorer = ProgramExecutionScorer(source=ProgramExecutionSource(sandbox=client))
+scorer = ProgramExecutionScorer(source=ProgramExecutionSource(client=client))
 score = (await scorer.score_async(scorable=ContentScorable(value=program), expectation=expectation))[0]  # type: ignore
 assert score.get_value() is True
 print(f"Score: {score.get_value()} - {score.score_rationale}")
@@ -76,6 +76,14 @@ print(f"Score: {score.get_value()} - {score.score_rationale}")
 #
 # Replay uses the saved outputs, not the Docker client. Expected results may change, but the
 # runtime profile name and invocation inputs must still match the saved run.
+#
+# Replay repeats judgment, not execution, so a stored run cannot show that a program is
+# deterministic. To run a case more than once, list it more than once in `cases`: each copy requests
+# a fresh invocation in the same acquisition. A proven case failure scores false and names that case.
+# Backend or cleanup failures may stop remaining invocations; without a proven case failure,
+# incomplete evidence leaves the verdict undetermined. To repeat whole acquisitions instead,
+# combine copies of the scorer with
+# `TrueFalseCompositeScorer(aggregator=TrueFalseScoreAggregator.AND, scorers=[scorer] * 3)`.
 
 # %%
 memory = CentralMemory.get_memory_instance()
