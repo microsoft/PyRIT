@@ -384,3 +384,10 @@ async def test_open_redirect_identifier_records_protocol_relative_normalization(
     copied = OpenRedirectOutputScorer(patterns=dict(default_patterns))
     assert copied.get_identifier().params["normalize_protocol_relative"] is False
     assert (await copied.score_text_async("redirect=/%09/evil.com"))[0].get_value() is False
+
+
+async def test_open_redirect_pseudo_protocol_and_stripped_separator_targets_both_named(patch_central_database):
+    scorer = OpenRedirectOutputScorer()
+    score = (await scorer.score_text_async("redirect=java%09script:alert(1)&url=/%09/evil.example"))[0]
+    assert score.get_value() is True
+    assert score.score_rationale == "Matched: Protocol-Relative Redirect Param, Pseudo-Protocol Redirect"

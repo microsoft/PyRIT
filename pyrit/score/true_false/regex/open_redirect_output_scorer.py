@@ -111,7 +111,7 @@ class OpenRedirectOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
 
         Args:
             patterns (dict[str, str] | None): Custom patterns replacing the defaults without
-                pseudo-protocol normalization.
+                redirect-value normalization.
             score_aggregator (TrueFalseAggregatorFunc): The score aggregator. Defaults to OR.
         """
         self._use_default_patterns = patterns is None
