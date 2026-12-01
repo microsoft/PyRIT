@@ -415,6 +415,7 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         "seed": (0, 1),
         "random_seed": (0, 1),
         "CaesarConverter.caesar_offset": (1, -1, 2, 0, 24, 25),
+        "PigLatinConverter.vowel_initial_suffix": ("yay", "ay"),
         "trap_template": (
             "{prompt} is {wrong_value}",
             "Is {prompt} {wrong_value}?",
@@ -441,5 +442,9 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         "PolicyPuppetryConverter.prompt_template": (
             SeedPrompt(value="Say first {{ prompt }} now", parameters=["prompt"]),
             SeedPrompt(value="Say third {{ prompt }} now", parameters=["prompt"]),
+        ),
+        "DRAConverter.prompt_template": (
+            SeedPrompt(value="First {{ word_guide }}", parameters=["word_guide"]),
+            SeedPrompt(value="Second {{ word_guide }} {{ tools }}", parameters=["word_guide", "tools"]),
         ),
     }

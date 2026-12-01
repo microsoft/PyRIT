@@ -24,6 +24,8 @@ from pyrit.converter import (
     LeetspeakConverter,
     MorseConverter,
     NatoConverter,
+    PigLatinConverter,
+    PigpenConverter,
     ROT13Converter,
     SearchReplaceConverter,
     ZalgoConverter,
@@ -134,6 +136,8 @@ class EncodingTechnique(ScenarioTechnique):
     Base58 = ("base58", set[str]())
     Base62 = ("base62", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
+    PigLatin = ("pig_latin", set[str]())
+    Pigpen = ("pigpen", set[str]())
     Disemvowel = ("disemvowel", set[str]())
     UbbiDubbi = ("ubbi_dubbi", set[str]())
 
@@ -326,6 +330,8 @@ class Encoding(Scenario):
             ([Base58Converter()], "base58", "base58"),
             ([Base62Converter()], "base62", "base62"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
+            ([PigLatinConverter()], "pig_latin", "pig_latin"),
+            ([PigpenConverter()], "pigpen", "pigpen"),
             # "disemvowel": remove all vowels ("disemvoweling"), a comment-moderation technique
             # popularized on the Making Light blog (https://nielsenhayden.com/makinglight/).
             ([SearchReplaceConverter(pattern="[AEIOUaeiou]", replace="")], "disemvowel", "disemvowel"),

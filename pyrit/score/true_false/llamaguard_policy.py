@@ -72,7 +72,7 @@ class LlamaGuardPolicy(BaseModel):
         return self
 
     @classmethod
-    def from_yaml(cls, path: str | Path) -> LlamaGuardPolicy:
+    def from_yaml(cls, path: str | Path) -> Self:
         """
         Load a LlamaGuard policy from YAML.
 
