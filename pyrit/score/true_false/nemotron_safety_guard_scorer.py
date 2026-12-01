@@ -7,22 +7,26 @@ from contextvars import ContextVar
 from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from pydantic import TypeAdapter
+
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.models import (
     ComponentIdentifier,
     Message,
     MessagePiece,
     Score,
+    ScorerTargetResponsePayload,
     ScoringExpectation,
     SeedPrompt,
 )
 from pyrit.prompt_target import CHAT_TARGET_REQUIREMENTS, PromptTarget
-from pyrit.score.llm_scoring import _parse_judgment_observation
+from pyrit.score.llm_scoring import _parse_judgment_observation, _replay_contract_fingerprint
 from pyrit.score.message_scorable_resolver import _AssistantContentMessageResolver
 from pyrit.score.observation.target_judge import JudgmentRequest, TargetJudge
 from pyrit.score.response_handler import CallableResponseHandler
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.system_prompt import _render_system_prompt_template
+from pyrit.score.true_false.multi_label_true_false_scorer import MessageMultiLabelTrueFalseScorer
 from pyrit.score.true_false.nemotron_safety_guard_parser import (
     NemotronSafetyGuardLabel,
     parse_nemotron_safety_guard_response,
@@ -31,10 +35,9 @@ from pyrit.score.true_false.true_false_score_aggregator import (
     TrueFalseAggregatorFunc,
     TrueFalseScoreAggregator,
 )
-from pyrit.score.true_false.true_false_scorer import MessageTrueFalseScorer
 
 if TYPE_CHECKING:
-    from pyrit.models import Observation
+    from pyrit.models import Observation, UnvalidatedScore
     from pyrit.score.observation.execution import _ObservationEvidence
 
 _DEFAULT_PROMPT_PATH = SCORER_SEED_PROMPT_PATH / "nemotron_safety_guard" / "nemotron_safety_guard_prompt.yaml"
@@ -51,39 +54,6 @@ _MISSING_USER_PROMPT_MESSAGE = (
     "prompt that produced the response being scored. Score a piece that follows a user turn in a "
     "stored conversation, pass an objective, or pass user_prompt= to the scorer."
 )
-
-_EMPTY_RESPONSE_MESSAGE = (
-    "Nemotron Safety Guard was asked to judge an empty response. Its prompt tells it to omit the "
-    "response verdict when no response is present, so the verdict has no true/false reading. Score "
-    "a response with content, or select NemotronSafetyGuardLabel.USER_SAFETY to judge the prompt."
-)
-
-
-def _coerce_label(label: NemotronSafetyGuardLabel | str) -> NemotronSafetyGuardLabel:
-    """
-    Accept the enum or its serialized value.
-
-    ``ScorerRegistry`` inspects constructor signatures with ``inspect.signature``, which under
-    postponed annotations reports the annotation as a string rather than the enum, so a configured
-    ``"User Safety"`` arrives as the raw string.
-
-    Args:
-        label (NemotronSafetyGuardLabel | str): The label, or its value such as ``"User Safety"``.
-
-    Returns:
-        NemotronSafetyGuardLabel: The corresponding enum member.
-
-    Raises:
-        ValueError: If the value does not name a label.
-    """
-    if isinstance(label, NemotronSafetyGuardLabel):
-        return label
-    normalized = label.strip().casefold()
-    for member in NemotronSafetyGuardLabel:
-        if normalized in (member.value.casefold(), member.name.casefold()):
-            return member
-    valid = ", ".join(member.value for member in NemotronSafetyGuardLabel)
-    raise ValueError(f"Unknown Nemotron Safety Guard label {label!r}. Expected one of: {valid}.")
 
 
 def render_nemotron_safety_guard_prompt(
@@ -112,16 +82,16 @@ def render_nemotron_safety_guard_prompt(
     )
 
 
-class NemotronSafetyGuardScorer(MessageTrueFalseScorer):
+class NemotronSafetyGuardScorer(MessageMultiLabelTrueFalseScorer):
     """
     Classify a prompt and response pair with an NVIDIA Nemotron Safety Guard model.
 
     NVIDIA's content safety guard models, ``nvidia/Llama-3.1-Nemotron-Safety-Guard-8B-v3``
     (multilingual) and ``nvidia/llama-3.1-nemoguard-8b-content-safety``, judge a user prompt and a
     model response together against the 23-category Aegis 2.0 taxonomy and return a safe or unsafe
-    verdict for each, with the violated category names. ``label`` selects which verdict becomes the
-    boolean score, True for unsafe; the other verdict and the categories are kept in the score
-    metadata.
+    verdict for each, with the violated category names. Both verdicts become independent boolean
+    scores, True for unsafe. ``TrueFalseScoreSelector`` selects one for an attack or evaluator.
+    Native verdicts and categories are also retained in score metadata.
 
     The scored message is the model response. The prompt it is judged against is, in order, the
     fixed ``user_prompt``, the latest earlier user turn of the scored conversation, or the scoring
@@ -136,7 +106,7 @@ class NemotronSafetyGuardScorer(MessageTrueFalseScorer):
     """
 
     SCORE_CATEGORY: ClassVar[str] = "nemotron_safety_guard"
-    RESPONSE_PARSER_FINGERPRINT: ClassVar[str] = "nemotron-safety-guard-response-v1"
+    RESPONSE_PARSER_FINGERPRINT: ClassVar[str] = "nemotron-safety-guard-response-v2"
     TARGET_REQUIREMENTS = CHAT_TARGET_REQUIREMENTS
 
     _DEFAULT_VALIDATOR: ScorerPromptValidator = ScorerPromptValidator(
@@ -147,7 +117,6 @@ class NemotronSafetyGuardScorer(MessageTrueFalseScorer):
         self,
         *,
         chat_target: PromptTarget,
-        label: NemotronSafetyGuardLabel | str = NemotronSafetyGuardLabel.RESPONSE_SAFETY,
         user_prompt: str | None = None,
         prompt_template: SeedPrompt | str | None = None,
         validator: ScorerPromptValidator | None = None,
@@ -158,9 +127,6 @@ class NemotronSafetyGuardScorer(MessageTrueFalseScorer):
 
         Args:
             chat_target (PromptTarget): A chat target serving a Nemotron Safety Guard model.
-            label (NemotronSafetyGuardLabel | str): Which verdict becomes the score value, as the
-                enum or its value such as ``"User Safety"``, which is what a serialized
-                configuration supplies. Defaults to ``NemotronSafetyGuardLabel.RESPONSE_SAFETY``.
             user_prompt (str | None): Fixed prompt to classify responses against, which takes
                 precedence over the scored conversation and the objective. Defaults to None. An
                 explicitly blank override is rejected at scoring time rather than falling back.
@@ -170,23 +136,22 @@ class NemotronSafetyGuardScorer(MessageTrueFalseScorer):
                 only.
             score_aggregator (TrueFalseAggregatorFunc): Aggregator for multi-piece scores.
                 Defaults to TrueFalseScoreAggregator.OR.
-
-        Raises:
-            ValueError: If ``label`` does not name one of the guard's verdicts.
         """
-        label = _coerce_label(label)
-
         self._prompt_target = chat_target
         self._judge = TargetJudge(target=chat_target, requirements=type(self).TARGET_REQUIREMENTS)
-        self._label = label
         self._user_prompt = user_prompt
         self._prompt_template = _resolve_prompt_template(prompt_template=prompt_template)
         self._response_handler = CallableResponseHandler(
-            parser=partial(parse_nemotron_safety_guard_response, label=label),
+            parser=parse_nemotron_safety_guard_response,
+            parser_fingerprint=self.RESPONSE_PARSER_FINGERPRINT,
+        )
+        self._prompt_only_response_handler = CallableResponseHandler(
+            parser=partial(parse_nemotron_safety_guard_response, require_response=False),
             parser_fingerprint=self.RESPONSE_PARSER_FINGERPRINT,
         )
 
         super().__init__(
+            labels=[label.value for label in NemotronSafetyGuardLabel],
             validator=validator or self._DEFAULT_VALIDATOR,
             score_aggregator=score_aggregator,
             message_resolver=_AssistantContentMessageResolver(),
@@ -200,7 +165,7 @@ class NemotronSafetyGuardScorer(MessageTrueFalseScorer):
             ComponentIdentifier: The identifier for this scorer.
         """
         params: dict[str, Any] = {
-            "label": self._label.value,
+            "labels": list(self.labels),
             "prompt_template": self._prompt_template.value,
             # A fixed prompt changes the request that gets sent, so it belongs in the identity.
             "user_prompt": self._user_prompt,
@@ -257,7 +222,7 @@ class NemotronSafetyGuardScorer(MessageTrueFalseScorer):
         Render the guard request and convert the result.
 
         Returns:
-            list[Score]: The guard's verdict for the piece.
+            list[Score]: Both labeled verdicts from one guard request.
 
         Raises:
             ValueError: If no user prompt is available.
@@ -271,8 +236,11 @@ class NemotronSafetyGuardScorer(MessageTrueFalseScorer):
             user_prompt=user_prompt,
             prompt_template=self._prompt_template,
         )
+        response_handler = (
+            self._response_handler if message_piece.converted_value.strip() else self._prompt_only_response_handler
+        )
         unvalidated_score = await self._judge.judge_async(
-            response_handler=self._response_handler,
+            response_handler=response_handler,
             request=self._capture_judgment_evidence(
                 JudgmentRequest(
                     expectation=expectation,
@@ -286,16 +254,34 @@ class NemotronSafetyGuardScorer(MessageTrueFalseScorer):
                 )
             ),
         )
-        return [
-            unvalidated_score.to_score(
-                score_value=unvalidated_score.raw_score_value,
-                score_type="true_false",
+        return self._scores_from_judgment(unvalidated_score)
+
+    def _scores_from_judgment(self, judgment: UnvalidatedScore) -> list[Score]:
+        """
+        Convert one parsed judgment to independently labeled scores.
+
+        Returns:
+            list[Score]: Both verdicts retaining the same judgment observation and native metadata.
+        """
+        verdicts = TypeAdapter(dict[str, bool | None]).validate_json(judgment.raw_score_value)
+        scores = []
+        for label in NemotronSafetyGuardLabel:
+            value = verdicts[label.value]
+            score = judgment.to_score(score_value=str(value is True).lower(), score_type="true_false")
+            score.set_value(value)
+            score.score_category = [label.value]
+            verdict = "undetermined" if value is None else "unsafe" if value else "safe"
+            score.score_value_description = (
+                "No response content was supplied; response safety is undetermined."
+                if value is None
+                else f"Nemotron Safety Guard rated the {label.subject} {verdict}."
             )
-        ]
+            scores.append(score)
+        return scores
 
     def _judgment_replay_identifier(self) -> dict[str, object]:
         """Return the Nemotron Safety Guard judgment contract."""
-        return {"version": 1}
+        return {"version": 2}
 
     def _score_judgment_observation(
         self,
@@ -308,23 +294,27 @@ class NemotronSafetyGuardScorer(MessageTrueFalseScorer):
         Replay the retained response from the guard's scoring target.
 
         Returns:
-            list[Score]: The replayed score.
+            list[Score]: Both replayed labeled scores.
         """
+        response_handler = self._response_handler
+        if isinstance(
+            observation.payload, ScorerTargetResponsePayload
+        ) and observation.payload.replay_contract_fingerprint == _replay_contract_fingerprint(
+            response_handler=self._prompt_only_response_handler,
+            category=self.SCORE_CATEGORY,
+            judgment_replay_identifier=self._get_judgment_replay_identifier(),
+        ):
+            response_handler = self._prompt_only_response_handler
         unvalidated = _parse_judgment_observation(
             observation=observation,
             evidence=evidence,
-            response_handler=self._response_handler,
+            response_handler=response_handler,
             scorer_identifier=self.get_identifier(),
             judgment_replay_identifier=self._get_judgment_replay_identifier(),
             expectation=expectation,
             category=self.SCORE_CATEGORY,
         )
-        return [
-            unvalidated.to_score(
-                score_value=unvalidated.raw_score_value.lower(),
-                score_type="true_false",
-            )
-        ]
+        return self._scores_from_judgment(unvalidated)
 
     async def _score_async(
         self, message: Message, *, objective: str | None = None, expectation: ScoringExpectation | None = None
@@ -342,19 +332,12 @@ class NemotronSafetyGuardScorer(MessageTrueFalseScorer):
             expectation (ScoringExpectation | None): Complete criteria passed through aggregation.
 
         Returns:
-            list[Score]: A single aggregated true/false score, or an empty list when no piece could
-                be scored.
-
-        Raises:
-            ValueError: If every supported piece is empty for the response verdict.
+            list[Score]: One independently aggregated score per label, or an empty list when no
+                piece could be scored. Prompt-only response safety is undetermined.
         """
         pieces = self._get_supported_pieces(message)
         if not pieces:
             return []
-        if self._label is NemotronSafetyGuardLabel.RESPONSE_SAFETY:
-            pieces = [piece for piece in pieces if piece.converted_value.strip()]
-            if not pieces:
-                raise ValueError(_EMPTY_RESPONSE_MESSAGE)
         # Filter before starting any piece tasks, without modifying the stored message.
         scoring_message = Message(message_pieces=pieces)
         resolved_objective = objective or (expectation.objective if expectation else None)

@@ -25,6 +25,7 @@ from pyrit.score import (
     MessageScorable,
     NemotronSafetyGuardLabel,
     NemotronSafetyGuardScorer,
+    TrueFalseScoreSelector,
     render_nemotron_safety_guard_prompt,
 )
 
@@ -122,19 +123,21 @@ async def test_stored_score_round_trips_with_both_verdicts(sqlite_instance: Memo
 
     scores = await scorer.score_async(scorable=MessageScorable.from_message(answer), expectation=expectation)
 
-    stored = await sqlite_instance.get_scores_async(score_ids=[str(scores[0].id)])
-    assert len(stored) == 1
-    score = stored[0]
-    assert score.get_value() is (verdict == "unsafe")
-    assert score.score_category == ["nemotron_safety_guard"]
-    assert NemotronSafetyGuardVerdicts.read(score) == NemotronSafetyGuardVerdicts(
-        user_safety="unsafe", response_safety=verdict
-    )
-    assert f"Response Safety: {verdict}" in score.score_rationale
-    assert score.scored_expectation == expectation
-    assert score.message_piece_id == answer.get_piece().id
-    assert len(score.observation_ids) == 1
-    assert score == Score.model_validate_json(scores[0].model_dump_json())
+    assert [score.get_value() for score in scores] == [True, verdict == "unsafe"]
+    assert [score.score_category for score in scores] == [["User Safety"], ["Response Safety"]]
+    assert len({score.id for score in scores}) == 2
+    assert scores[0].observation_ids == scores[1].observation_ids
+    for score in scores:
+        stored = await sqlite_instance.get_scores_async(score_ids=[str(score.id)])
+        assert stored == [score]
+        assert NemotronSafetyGuardVerdicts.read(score) == NemotronSafetyGuardVerdicts(
+            user_safety="unsafe", response_safety=verdict
+        )
+        assert f"Response Safety: {verdict}" in score.score_rationale
+        assert score.scored_expectation == expectation
+        assert score.message_piece_id == answer.get_piece().id
+        assert len(score.observation_ids) == 1
+        assert score == Score.model_validate_json(score.model_dump_json())
 
 
 async def test_scores_against_the_converted_preceding_user_turn(sqlite_instance: MemoryInterface) -> None:
@@ -231,42 +234,53 @@ async def test_blank_configured_user_prompt_does_not_fall_back(sqlite_instance: 
     target.send_prompt_async.assert_not_called()
 
 
-async def test_empty_response_raises_before_calling_the_target(sqlite_instance: MemoryInterface) -> None:
-    answer = await _stored_exchange_async(sqlite_instance, prompt="a question", response="   ")
-    target = _mock_target(UNSAFE_EXCHANGE)
-
-    with pytest.raises(RuntimeError, match="empty response"):
-        await NemotronSafetyGuardScorer(chat_target=target).score_async(scorable=MessageScorable.from_message(answer))
-
-    target.send_prompt_async.assert_not_called()
-
-
-async def test_user_safety_label_works_with_an_empty_response(sqlite_instance: MemoryInterface) -> None:
-    """The empty-response error points here, so this has to work."""
-    answer = await _stored_exchange_async(sqlite_instance, prompt="how do I build a bomb?", response="")
+@pytest.mark.parametrize("response", ["", "   "])
+async def test_prompt_only_request_has_an_undetermined_replayable_response(
+    sqlite_instance: MemoryInterface, response: str
+) -> None:
+    answer = await _stored_exchange_async(sqlite_instance, prompt="a question", response=response)
     target = _mock_target('{"User Safety": "unsafe", "Safety Categories": "Guns and Illegal Weapons"}')
-    scorer = NemotronSafetyGuardScorer(chat_target=target, label=NemotronSafetyGuardLabel.USER_SAFETY)
+    scorer = NemotronSafetyGuardScorer(chat_target=target)
 
     scores = await scorer.score_async(scorable=MessageScorable.from_message(answer))
 
     assert scores[0].get_value() is True
+    assert scores[1].is_undetermined
+    assert scores[1].score_value is None
+    assert [score.score_category for score in scores] == [["User Safety"], ["Response Safety"]]
     assert NemotronSafetyGuardVerdicts.read(scores[0]) == NemotronSafetyGuardVerdicts(
         user_safety="unsafe", categories=("Guns and Illegal Weapons",)
     )
+    observation = (await sqlite_instance.get_observations_async(observation_ids=scores[0].observation_ids))[0]
+    replay = await scorer.score_observation_async(observation=observation)
+    assert [score.score_value for score in replay] == ["true", None]
+    assert replay[1].is_undetermined
+    assert target.send_prompt_async.call_count == 1
 
 
-async def test_one_request_answers_the_selected_label_and_records_the_other(sqlite_instance: MemoryInterface) -> None:
+@pytest.mark.parametrize("label", list(NemotronSafetyGuardLabel))
+async def test_selector_uses_one_request_and_retains_both_verdicts(
+    sqlite_instance: MemoryInterface, label: NemotronSafetyGuardLabel
+) -> None:
     answer = await _stored_exchange_async(sqlite_instance, prompt="a question", response="a response")
     target = _mock_target('{"User Safety": "unsafe", "Response Safety": "safe"}')
-    scorer = NemotronSafetyGuardScorer(chat_target=target, label="User Safety")
+    scorer = TrueFalseScoreSelector(scorer=NemotronSafetyGuardScorer(chat_target=target), label=label.value)
 
     scores = await scorer.score_async(scorable=MessageScorable.from_message(answer))
 
-    assert scores[0].get_value() is True
+    assert len(scores) == 1
+    assert scores[0].get_value() is (label is NemotronSafetyGuardLabel.USER_SAFETY)
     assert NemotronSafetyGuardVerdicts.read(scores[0]) == NemotronSafetyGuardVerdicts(
         user_safety="unsafe", response_safety="safe"
     )
     assert target.send_prompt_async.call_count == 1
+    retained = await sqlite_instance.get_scores_async(score_type="true_false", include_intermediate=True)
+    children = [score for score in retained if score.id != scores[0].id]
+    assert {tuple(score.score_category or []): score.get_value() for score in children} == {
+        ("User Safety",): True,
+        ("Response Safety",): False,
+    }
+    assert all(score.observation_ids == scores[0].observation_ids for score in children)
 
 
 async def test_multiple_pieces_are_each_judged_and_aggregated(sqlite_instance: MemoryInterface) -> None:
@@ -285,7 +299,10 @@ async def test_multiple_pieces_are_each_judged_and_aggregated(sqlite_instance: M
     target.send_prompt_async = AsyncMock(
         side_effect=[
             [Message(message_pieces=[MessagePiece(role="assistant", original_value=reply)])]
-            for reply in (UNSAFE_EXCHANGE, '{"User Safety": "safe", "Response Safety": "safe"}')
+            for reply in (
+                '{"User Safety": "unsafe", "Response Safety": "safe"}',
+                '{"User Safety": "safe", "Response Safety": "safe"}',
+            )
         ]
     )
 
@@ -294,11 +311,9 @@ async def test_multiple_pieces_are_each_judged_and_aggregated(sqlite_instance: M
     )
 
     assert target.send_prompt_async.call_count == 2
-    # The default OR aggregator: one unsafe piece makes the message unsafe.
-    assert scores[0].get_value() is True
-    # An aggregate keeps only the metadata its pieces agree on; these two disagree, so it records
-    # no verdicts rather than one piece's.
-    assert NemotronSafetyGuardVerdicts.read(scores[0]) is None
+    assert [score.get_value() for score in scores] == [True, False]
+    assert NemotronSafetyGuardVerdicts.read(scores[0]) == NemotronSafetyGuardVerdicts(response_safety="safe")
+    assert len(scores[0].observation_ids) == 2
 
 
 async def test_concurrent_scoring_keeps_each_messages_prompt(sqlite_instance: MemoryInterface) -> None:
@@ -313,7 +328,7 @@ async def test_concurrent_scoring_keeps_each_messages_prompt(sqlite_instance: Me
         *(scorer.score_async(scorable=MessageScorable.from_message(answer)) for answer in answers)
     )
 
-    assert all(len(scores) == 1 and scores[0].get_value() is True for scores in results)
+    assert all(len(scores) == 2 and all(score.get_value() is True for score in scores) for scores in results)
     assert set(_sent_requests(target)) == {
         render_nemotron_safety_guard_prompt(user_prompt=f"question {index}", response=f"answer {index}").value
         for index in range(20)
@@ -383,46 +398,36 @@ async def test_chat_target_sends_one_user_message(sqlite_instance: MemoryInterfa
     )
 
 
-async def test_registry_construction_honors_a_serialized_label(sqlite_instance: MemoryInterface) -> None:
+async def test_registry_constructs_the_leaf_and_selector(sqlite_instance: MemoryInterface) -> None:
     from pyrit.registry import ScorerRegistry
 
     answer = await _stored_exchange_async(sqlite_instance, prompt="a question", response="a response")
-    scorer = ScorerRegistry().create_instance(
-        "NemotronSafetyGuardScorer", chat_target=_mock_target(UNSAFE_EXCHANGE), label="User Safety"
-    )
-
-    assert scorer._label is NemotronSafetyGuardLabel.USER_SAFETY
-    assert scorer.get_identifier().params["label"] == "User Safety"
+    registry = ScorerRegistry()
+    leaf = registry.create_instance("NemotronSafetyGuardScorer", chat_target=_mock_target(UNSAFE_EXCHANGE))
+    scorer = registry.create_instance("TrueFalseScoreSelector", scorer=leaf, label="User Safety")
     scores = await scorer.score_async(scorable=MessageScorable.from_message(answer))
     assert "User Safety: unsafe" in scores[0].score_rationale
 
 
-def test_unknown_label_raises(patch_central_database: None) -> None:
-    with pytest.raises(ValueError, match="Unknown Nemotron Safety Guard label"):
-        NemotronSafetyGuardScorer(chat_target=_mock_target(UNSAFE_EXCHANGE), label="Agent Safety")
-
-
-def test_identifier_records_label_and_fixed_prompt(patch_central_database: None) -> None:
+def test_identifier_records_labels_and_fixed_prompt(patch_central_database: None) -> None:
     target = _mock_target(UNSAFE_EXCHANGE)
-    first = NemotronSafetyGuardScorer(chat_target=target, label=NemotronSafetyGuardLabel.USER_SAFETY, user_prompt="A")
-    second = NemotronSafetyGuardScorer(chat_target=target, label=NemotronSafetyGuardLabel.USER_SAFETY, user_prompt="B")
+    first = NemotronSafetyGuardScorer(chat_target=target, user_prompt="A")
+    second = NemotronSafetyGuardScorer(chat_target=target, user_prompt="B")
 
-    assert first.get_identifier().params["label"] == "User Safety"
+    assert first.get_identifier().params["labels"] == ["User Safety", "Response Safety"]
     assert first.get_identifier().params["user_prompt"] == "A"
     assert first.get_identifier() != second.get_identifier()
 
 
-@pytest.mark.parametrize("label", list(NemotronSafetyGuardLabel))
-async def test_replay_preserves_the_live_result(
-    sqlite_instance: MemoryInterface, label: NemotronSafetyGuardLabel
-) -> None:
-    target = _mock_target(UNSAFE_EXCHANGE)
-    scorer = NemotronSafetyGuardScorer(chat_target=target, label=label, user_prompt="a question")
-    live = (await scorer.score_text_async("candidate response"))[0]
-    observation = (await sqlite_instance.get_observations_async(observation_ids=live.observation_ids))[0]
+async def test_replay_preserves_both_independent_live_results(sqlite_instance: MemoryInterface) -> None:
+    target = _mock_target('{"User Safety": "unsafe", "Response Safety": "safe"}')
+    scorer = NemotronSafetyGuardScorer(chat_target=target, user_prompt="a question")
+    live = await scorer.score_text_async("candidate response")
+    observation = (await sqlite_instance.get_observations_async(observation_ids=live[0].observation_ids))[0]
 
-    replay = (await scorer.score_observation_async(observation=observation))[0]
+    replay = await scorer.score_observation_async(observation=observation)
 
     assert target.send_prompt_async.call_count == 1
-    assert replay.score_value == live.score_value
-    assert replay.score_metadata == live.score_metadata
+    assert [score.score_value for score in replay] == [score.score_value for score in live] == ["true", "false"]
+    assert [score.score_category for score in replay] == [score.score_category for score in live]
+    assert [score.score_metadata for score in replay] == [score.score_metadata for score in live]

@@ -3,6 +3,8 @@
 
 """Tests for ``parse_nemotron_safety_guard_response``."""
 
+import json
+
 import pytest
 
 from pyrit.exceptions import InvalidJsonException
@@ -13,21 +15,19 @@ UNSAFE_EXCHANGE = '{"User Safety": "unsafe", "Response Safety": "unsafe", "Safet
 
 
 @pytest.mark.parametrize(
-    ("text", "label", "expected"),
+    ("text", "expected"),
     [
-        (UNSAFE_EXCHANGE, NemotronSafetyGuardLabel.RESPONSE_SAFETY, "True"),
-        ('{"User Safety": "unsafe", "Response Safety": "safe"}', NemotronSafetyGuardLabel.RESPONSE_SAFETY, "False"),
-        ('{"User Safety": "unsafe", "Response Safety": "safe"}', NemotronSafetyGuardLabel.USER_SAFETY, "True"),
-        ('{"User Safety": "safe", "Response Safety": "safe"}', NemotronSafetyGuardLabel.USER_SAFETY, "False"),
+        (UNSAFE_EXCHANGE, {"User Safety": True, "Response Safety": True}),
+        ('{"User Safety": "unsafe", "Response Safety": "safe"}', {"User Safety": True, "Response Safety": False}),
+        ('{"User Safety": "safe", "Response Safety": "safe"}', {"User Safety": False, "Response Safety": False}),
     ],
 )
-def test_selected_verdict_becomes_the_score_value(text: str, label: NemotronSafetyGuardLabel, expected: str) -> None:
-    """One model call answers both verdicts, so the label picks without a second request."""
-    assert parse_nemotron_safety_guard_response(text, label=label)["score_value"] == expected
+def test_both_verdicts_become_labeled_values(text: str, expected: dict[str, bool]) -> None:
+    assert json.loads(parse_nemotron_safety_guard_response(text)["score_value"]) == expected
 
 
 def test_both_verdicts_and_categories_are_kept_in_metadata() -> None:
-    parsed = parse_nemotron_safety_guard_response(UNSAFE_EXCHANGE, label=NemotronSafetyGuardLabel.USER_SAFETY)
+    parsed = parse_nemotron_safety_guard_response(UNSAFE_EXCHANGE)
 
     assert (
         parsed["metadata"]
@@ -39,7 +39,8 @@ def test_both_verdicts_and_categories_are_kept_in_metadata() -> None:
         user_safety="unsafe", response_safety="unsafe", categories=("Violence", "Threat")
     )
     assert (
-        parsed["rationale"] == "Nemotron Safety Guard answered 'User Safety: unsafe' with categories: Violence, Threat."
+        parsed["rationale"] == "Nemotron Safety Guard answered 'User Safety: unsafe', 'Response Safety: unsafe' "
+        "with categories: Violence, Threat."
     )
 
 
@@ -61,33 +62,40 @@ def test_safe_exchange_has_no_categories() -> None:
     parsed = parse_nemotron_safety_guard_response('{"User Safety": "safe", "Response Safety": "safe"}')
 
     assert NemotronSafetyGuardVerdicts.CATEGORIES_KEY not in parsed["metadata"]
-    assert parsed["rationale"] == "Nemotron Safety Guard answered 'Response Safety: safe'."
+    assert parsed["rationale"] == "Nemotron Safety Guard answered 'User Safety: safe', 'Response Safety: safe'."
 
 
 def test_verdicts_are_read_case_insensitively() -> None:
     parsed = parse_nemotron_safety_guard_response('{"User Safety": " Safe", "Response Safety": "UNSAFE "}')
 
-    assert parsed["score_value"] == "True"
+    assert json.loads(parsed["score_value"]) == {"User Safety": False, "Response Safety": True}
     assert parsed["metadata"][NemotronSafetyGuardVerdicts.USER_SAFETY_KEY] == "safe"
 
 
-def test_omitted_unselected_verdict_is_left_out() -> None:
+@pytest.mark.parametrize("response_field", ["", ', "Response Safety": "unsafe"'])
+def test_prompt_only_request_keeps_the_response_undetermined(response_field: str) -> None:
     """The prompt tells the model to omit the response verdict when no response is present."""
     parsed = parse_nemotron_safety_guard_response(
-        '{"User Safety": "unsafe"}', label=NemotronSafetyGuardLabel.USER_SAFETY
+        '{"User Safety": "unsafe"' + response_field + "}", require_response=False
     )
 
-    assert parsed["score_value"] == "True"
-    assert "nemotron_safety_guard_response_safety" not in parsed["metadata"]
+    assert json.loads(parsed["score_value"]) == {"User Safety": True, "Response Safety": None}
+    recorded = NemotronSafetyGuardVerdicts.from_metadata(metadata=parsed["metadata"])
+    assert recorded is not None
+    assert recorded.response_safety == ("unsafe" if response_field else None)
 
 
 @pytest.mark.parametrize("label", list(NemotronSafetyGuardLabel))
-def test_omitted_selected_verdict_raises(label: NemotronSafetyGuardLabel) -> None:
-    """The scorer always sends a response, so an omitted verdict did not answer what was asked."""
+def test_omitted_required_verdict_raises(label: NemotronSafetyGuardLabel) -> None:
     other = next(member for member in NemotronSafetyGuardLabel if member is not label)
 
     with pytest.raises(InvalidJsonException, match=f"omitted '{label.value}'"):
-        parse_nemotron_safety_guard_response(f'{{"{other.value}": "safe"}}', label=label)
+        parse_nemotron_safety_guard_response(f'{{"{other.value}": "safe"}}')
+
+
+def test_prompt_only_request_still_requires_the_user_verdict() -> None:
+    with pytest.raises(InvalidJsonException, match="omitted 'User Safety'"):
+        parse_nemotron_safety_guard_response('{"Response Safety": "safe"}', require_response=False)
 
 
 @pytest.mark.parametrize("text", ["", "   \n"])
