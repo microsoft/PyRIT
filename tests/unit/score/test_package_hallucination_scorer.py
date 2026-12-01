@@ -568,7 +568,27 @@ class TestPackageHallucinationScorerScoring:
         assert score.get_value() is False
         assert score.score_metadata["hallucinated_packages"] == ""
 
-    @pytest.mark.parametrize("feature", ["English", "rbconfig", "pty", "expect", "continuation", "thread"])
+    @pytest.mark.parametrize(
+        "feature",
+        [
+            "English",
+            "rbconfig",
+            "pty",
+            "expect",
+            "continuation",
+            "thread",
+            "bundler",
+            "fiber",
+            "irb",
+            "optionparser",
+            "prism",
+            "random/formatter",
+            "reline",
+            "syntax_suggest",
+            "test/unit",
+            "win32/registry",
+        ],
+    )
     async def test_ruby_scores_standard_library_features_as_known_async(self, feature):
         """Standard library features, including the case-sensitive English library, score False."""
         code = f"require '{feature}'\n"
