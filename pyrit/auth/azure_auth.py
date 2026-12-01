@@ -46,6 +46,10 @@ _AZURE_OPENAI_HOSTNAME_SUFFIXES = (
     ".cognitiveservices.azure.com",
 )
 
+_COGNITIVE_SERVICES_SCOPE = "https://cognitiveservices.azure.com/.default"
+_AZURE_AI_FOUNDRY_PROJECT_SCOPE = "https://ai.azure.com/.default"
+_AZURE_AI_FOUNDRY_HOSTNAME_SUFFIX = ".services.ai.azure.com"
+
 # Recognised Azure Machine Learning managed online endpoint hostname suffixes.
 _AZURE_ML_HOSTNAME_SUFFIXES = (".inference.ml.azure.com",)
 
@@ -430,20 +434,22 @@ def get_default_azure_scope(endpoint: str) -> str:
     """
     Determine the appropriate Azure token scope based on the endpoint URL.
 
-    The Cognitive Services scope is accepted by all Azure AI endpoints including
-    Azure OpenAI (*.openai.azure.com) and AI Foundry (*.ai.azure.com).
+    AI Foundry project endpoints (``*.services.ai.azure.com/api/projects/...``) require the
+    ``https://ai.azure.com`` audience. Every other Azure AI endpoint, including Azure OpenAI
+    (``*.openai.azure.com``) and resource-level AI Foundry endpoints, uses the Cognitive Services scope.
 
     Args:
         endpoint (str): The Azure endpoint URL.
 
     Returns:
-        str: The token scope 'https://cognitiveservices.azure.com/.default'.
-
-    Example:
-        >>> scope = get_default_azure_scope('https://myresource.openai.azure.com')
-        >>> # Returns 'https://cognitiveservices.azure.com/.default'
+        str: ``https://ai.azure.com/.default`` for AI Foundry project endpoints, otherwise
+            ``https://cognitiveservices.azure.com/.default``.
     """
-    return "https://cognitiveservices.azure.com/.default"
+    parsed = urlparse(endpoint or "")
+    hostname = (parsed.hostname or "").lower()
+    if hostname.endswith(_AZURE_AI_FOUNDRY_HOSTNAME_SUFFIX) and parsed.path.lower().startswith("/api/projects/"):
+        return _AZURE_AI_FOUNDRY_PROJECT_SCOPE
+    return _COGNITIVE_SERVICES_SCOPE
 
 
 def get_azure_openai_auth(endpoint: str) -> Callable[[], Awaitable[str]]:
