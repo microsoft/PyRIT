@@ -310,8 +310,8 @@ These modules support every component.
 
 **Responsibility**: Run programs through caller-configured execution backends and return typed results. The API (`pyrit._code_execution`) is private and may change without deprecation.
 
-- Give every component that runs code (targets, converters, dataset generators, and scorers) the same injected client contract, `SandboxClient`. Select a runtime profile by name; the client owns its configuration.
-- Leave environments to the caller, who provisions and isolates them. The one exception is `DockerSandboxClient`, which manages disposable containers from a caller-supplied daemon and pinned image.
+- Give every component that runs code (targets, converters, dataset generators, and scorers) the same injected client contract, `ExecutionClient`. Select a runtime profile by name; the client owns its configuration.
+- Leave environments to the caller, who provisions and isolates them. The one exception is `DockerExecutionClient`, which manages disposable containers from a caller-supplied daemon and pinned image. Isolation is a property of the environment, which a client cannot guarantee.
 - **Does not own**: interpreting results, scoring criteria, or persistence. The consumer does.
 
 # Application Surfaces
@@ -320,7 +320,7 @@ Surfaces put PyRIT in front of people. Keep them thin: they expose and present t
 
 ## Backend
 
-**Responsibility**: Expose the library through a FastAPI REST API for the GUI and CLI.
+**Responsibility**: Expose the library through a FastAPI REST API for the GUI, CLI, and MCP clients.
 
 The backend is an adapter, not a second library. It owns HTTP and process concerns: routes, request validation and limits, authentication, error mapping, background runs, and runtime lifecycle. Everything else belongs in the library.
 
