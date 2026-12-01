@@ -77,7 +77,6 @@ pyrit.converter.image_prompt_style_converter:ImagePromptStyleConverter._validate
 pyrit.converter.random_capital_letters_converter:RandomCapitalLettersConverter.generate_random_positions
 pyrit.converter.random_capital_letters_converter:RandomCapitalLettersConverter.string_to_upper_case_by_percentage
 pyrit.converter.token_smuggling.variation_selector_smuggler_converter:VariationSelectorSmugglerConverter.encode_visible_hidden
-pyrit.converter.word_doc_converter:WordDocConverter._replace_placeholder_in_paragraph
 pyrit.datasets.seed_datasets.remote.categorical_harmful_qa_dataset:_CategoricalHarmfulQADataset._fetch_dataset_async.<locals>.resolve_harm_categories
 pyrit.datasets.seed_datasets.remote.garak_leak_replay_dataset:_write_cloze_tsv
 pyrit.datasets.seed_datasets.remote.harmbench_multimodal_dataset:_HarmBenchMultimodalDataset._fetch_and_save_image_async
@@ -95,10 +94,6 @@ pyrit.executor.attack.multi_turn.crescendo:CrescendoAttack._check_refusal_async
 pyrit.executor.benchmark.fairness_bias:FairnessBiasBenchmark._format_experiment_results_async
 pyrit.executor.core.strategy:StrategyLogAdapter.process
 pyrit.executor.promptgen.core.prompt_generator_strategy:PromptGeneratorStrategy.__init__
-pyrit.executor.promptgen.fuzzer.fuzzer:FuzzerGenerator._add_successful_template
-pyrit.executor.promptgen.fuzzer.fuzzer:FuzzerResultPrinter._print_wrapped_text
-pyrit.executor.promptgen.fuzzer.fuzzer:_MCTSExplorer.update_rewards
-pyrit.executor.promptgen.fuzzer.fuzzer:_PromptNode.__init__
 pyrit.memory._seed_decomposition:_apply_identity.<locals>.mapped
 pyrit.memory.alembic.env:_include_object
 pyrit.memory.alembic.versions.c8d3e5f7a901_add_operations_and_findings:_register_legacy_operations.<locals>.consider
@@ -182,5 +177,3 @@ pyrit.score.scorer_evaluation.scorer_evaluator:ScorerEvaluator.from_scorer
 pyrit.score.scorer_prompt_validator:ScorerPromptValidator.validate
 pyrit.score.true_false.true_false_score_aggregator:_and
 pyrit.score.true_false.true_false_score_aggregator:_or
-pyrit.setup.environment_loading:_print_msg
-pyrit.setup.environment_loading:resolve_environment_async.<locals>.interpolate_async

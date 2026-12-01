@@ -13,7 +13,7 @@ import threading
 import time
 from contextlib import nullcontext
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, TypeVar, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -208,8 +208,8 @@ async def test_preflight_failures_prevent_execution_async(
     async def control_async(*arguments: str) -> tuple[int, str]:
         if arguments[0] == command:
             return 1, "unavailable"
-        response: tuple[int, str] = await healthy(*arguments)
-        return response
+        # healthy wraps command_async, which returns tuple[int, str].
+        return cast("tuple[int, str]", await healthy(*arguments))
 
     with (
         patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as launch,
@@ -520,8 +520,8 @@ async def test_startup_is_owned_until_cleanup_async(
 
     async def control_async(*arguments: str) -> tuple[int, str]:
         if arguments[0] in ("info", "image"):
-            response: tuple[int, str] = await healthy(*arguments)
-            return response
+            # healthy wraps command_async, which returns tuple[int, str].
+            return cast("tuple[int, str]", await healthy(*arguments))
         if arguments[:2] == ("container", "ls"):
             assert f"name=^/{created[0]}$" in arguments
             return 0, created[0]
@@ -740,6 +740,65 @@ def test_profiles_are_explicit_trusted_configuration() -> None:
         DockerExecutionClient(profiles={})
     with pytest.raises(ValueError):
         DockerExecutionClient(profiles={"bad name": DockerRuntimeProfile(image=_IMAGE, command=("python3",))})
+
+
+async def test_cleanup_after_a_failed_start_warns_when_the_container_cannot_be_checked_async(
+    client: DockerExecutionClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def failed_start_async() -> asyncio.subprocess.Process:
+        raise ExecutionInfrastructureError("could not start the client")
+
+    startup = asyncio.ensure_future(failed_start_async())
+    with (
+        patch.object(client, "_control_async", AsyncMock(return_value=(1, "daemon unavailable"))),
+        caplog.at_level("WARNING", logger=docker_client.__name__),
+    ):
+        warning = await client._cleanup_invocation_async(startup=startup, name="pyrit-sandbox-1")
+
+    assert warning == "could not verify cleanup of container pyrit-sandbox-1: daemon unavailable"
+    assert "Docker cleanup failed" in caplog.text
+
+
+async def test_a_capture_that_outlives_the_stopped_client_is_an_infrastructure_failure_async(
+    client: DockerExecutionClient,
+) -> None:
+    process = _process(returncode=None)
+    capture = asyncio.ensure_future(asyncio.Event().wait())
+    try:
+        with (
+            patch.object(client, "_control_async", _control(state="running")),
+            patch.object(client, "_CONTROL_TIMEOUT_SECONDS", 0.01),
+            pytest.raises(ExecutionInfrastructureError, match="did not finish after stopping"),
+        ):
+            await client._finish_timed_out_capture_async(process=process, name="pyrit-sandbox-1", capture=capture)  # type: ignore[arg-type]
+    finally:
+        capture.cancel()
+    process.kill.assert_called_once()
+
+
+async def test_unreadable_client_output_is_an_infrastructure_failure_async(client: DockerExecutionClient) -> None:
+    process = _process()
+    process.stdout = MagicMock(read=AsyncMock(side_effect=OSError("pipe closed")))
+
+    with pytest.raises(ExecutionInfrastructureError, match="could not capture Docker client output: pipe closed"):
+        await client._collect_output_async(process=process, stdin=None)
+
+
+@pytest.mark.parametrize(
+    ("state", "message"),
+    [
+        (f"exited not-a-code false {_STARTED}", "invalid exit code: 'not-a-code'"),
+        (f"exited 0 maybe {_STARTED}", "invalid memory-kill state: 'maybe'"),
+    ],
+)
+async def test_malformed_container_state_is_an_infrastructure_failure_async(
+    client: DockerExecutionClient, state: str, message: str
+) -> None:
+    with (
+        patch.object(client, "_control_async", AsyncMock(return_value=(0, state))),
+        pytest.raises(ExecutionInfrastructureError, match=message),
+    ):
+        await client._inspect_async(name="pyrit-sandbox-1", cli_stderr=b"")
 
 
 def test_capabilities_declare_the_configured_runtimes_and_limits(client: DockerExecutionClient) -> None:
