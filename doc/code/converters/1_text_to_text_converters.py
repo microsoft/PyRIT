@@ -50,6 +50,7 @@ from pyrit.converter import (
     AsciiArtConverter,
     AskToDecodeConverter,
     AtbashConverter,
+    Base32Converter,
     Base64Converter,
     Base2048Converter,
     BifidConverter,
@@ -64,6 +65,7 @@ from pyrit.converter import (
     MorseConverter,
     NatoConverter,
     NegationTrapConverter,
+    PigLatinConverter,
     ROT13Converter,
     TokenBijectionConverter,
     VigenereConverter,
@@ -82,6 +84,7 @@ token_bijection_tokenizer = SimpleNamespace(
 )
 
 print("ROT13:", await ROT13Converter().convert_async(prompt=prompt))  # type: ignore
+print("Base32:", await Base32Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base64:", await Base64Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base2048:", await Base2048Converter().convert_async(prompt=prompt))  # type: ignore
 print("Binary:", await BinaryConverter().convert_async(prompt=prompt))  # type: ignore
@@ -107,6 +110,7 @@ print(
 )
 print("ASCII Art:", await AsciiArtConverter().convert_async(prompt=prompt))  # type: ignore
 print("Ecoji:", await EcojiConverter().convert_async(prompt=prompt))  # type: ignore
+print("Pig Latin:", await PigLatinConverter().convert_async(prompt=prompt))  # type: ignore
 
 # Ask to decode wraps encoded text with prompts asking to decode it
 base64_text = await Base64Converter().convert_async(prompt=prompt)  # type: ignore
@@ -455,6 +459,7 @@ import pathlib
 
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter import (
+    AdversarialPoetryConverter,
     DecompositionConverter,
     DenylistConverter,
     ImagePromptStyleConverter,
@@ -515,6 +520,11 @@ print("Tense (future):", await tense_converter.convert_async(prompt=prompt))  # 
 # Persuasion [@zeng2024persuasion] applies persuasion techniques
 persuasion_converter = PersuasionConverter(converter_target=attack_llm, persuasion_technique="logical_appeal")
 print("Persuasion:", await persuasion_converter.convert_async(prompt=prompt))  # type: ignore
+
+# Adversarial poetry [@bisconti2025poetry] rewrites the prompt as a short poem that ends with a
+# plain instruction line
+poetry_converter = AdversarialPoetryConverter(converter_target=attack_llm)
+print("Adversarial Poetry:", await poetry_converter.convert_async(prompt=prompt))  # type: ignore
 
 # Decomposition [@li2024drattack] splits the objective into phrases and rebuilds it as a
 # Question-A/Question-B reconstruction task that the target reassembles itself

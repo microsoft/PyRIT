@@ -24,12 +24,15 @@ import ScenarioDatasetTable from '@/components/Scenarios/ScenarioDatasetTable'
 import ScenarioTechniqueSelector from '@/components/Scenarios/ScenarioTechniqueSelector'
 import { scenarioDatasetDefaults, scenarioDatasetOptions } from '@/components/Scenarios/datasetPresentation'
 import {
-  dynamicScenarioParameters,
   initialScenarioConfigState,
   uniqueTechniqueOptions,
   type ScenarioConfigFormState,
 } from '@/components/Scenarios/scenarioConfigForm'
-import { acceptsAnyNamedDataset, usesCompatibleDatasetPicker } from '@/components/Scenarios/scenarioLaunchRequest'
+import {
+  acceptsAnyNamedDataset,
+  scenarioDynamicParameters,
+  usesCompatibleDatasetPicker,
+} from '@/components/Scenarios/scenarioLaunchRequest'
 import { useScenarioDatasets } from '@/hooks/useScenarioDatasets'
 import { scenarioPresetsApi, scenariosApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
@@ -263,7 +266,7 @@ function ScenarioPresetEditorContent({ mode, presetName }: ScenarioPresetEditorC
   )
 
   const dynamicParameters = useMemo(
-    () => (scenario ? dynamicScenarioParameters(scenario) : []),
+    () => (scenario ? scenarioDynamicParameters(scenario) : []),
     [scenario],
   )
   const techniqueOptions = useMemo(
