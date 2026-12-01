@@ -13,7 +13,7 @@ from pyrit.models import AttackOutcome, OutcomeStatistics
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
-    from pyrit.models import AttackStats
+    from pyrit.models import AttackStats, IndependentTrialSummary
 
 
 def compute_outcome_statistics(counts: Mapping[str, int] | Mapping[AttackOutcome, int]) -> OutcomeStatistics:
@@ -90,6 +90,34 @@ def combine_outcome_statistics(statistics: Iterable[AttackStats]) -> OutcomeStat
             )
         )
     return compute_outcome_statistics(counts)
+
+
+def compute_independent_trial_statistics(summary: IndependentTrialSummary) -> OutcomeStatistics:
+    """
+    Count a validated configured trial population without its orchestration parent.
+
+    Returns:
+        OutcomeStatistics: Outcome counts and generic rates for the recorded trials.
+    """
+    return compute_outcome_statistics(Counter(trial.outcome for trial in summary.trials))
+
+
+def compute_trial_success_rate(statistics: OutcomeStatistics) -> float | None:
+    """
+    Apply decided-trial ASR to one population or pooled disjoint populations.
+
+    Only successes and failures enter the denominator; errors and undetermined
+    outcomes remain available in the statistics but do not change this rate.
+    Callers select the population; this helper does not choose executions or retries.
+
+    Returns:
+        float | None: Successful/decided trials, or None when no trials are decided.
+
+    Raises:
+        ValueError: If supplied outcome statistics are inconsistent.
+    """
+    statistics.validate_consistency()
+    return statistics.success_rate_decided
 
 
 def success_percentage(*, succeeded: int, completed: int) -> int | None:

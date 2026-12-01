@@ -12,14 +12,17 @@ import pytest
 from unit.mocks import MockPromptTarget
 
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
-from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack, RepeatedAttack, TAPAttack
-from pyrit.memory import CentralMemory
+from pyrit.datasets import SeedDatasetProvider
+from pyrit.executor.attack import PromptSendingAttack, RedTeamingAttack, RepeatedAttack, SequentialAttack, TAPAttack
+from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
     AttackOutcome,
     AttackSeedGroup,
     AttackTechniqueSeedGroup,
+    DatasetFetchPolicy,
     Message,
     MessagePiece,
+    SeedDataset,
     SeedObjective,
 )
 from pyrit.models.catalog import RunScenarioRequest
@@ -28,9 +31,11 @@ from pyrit.scenario import (
     AttackTechnique,
     AttackTechniqueFactory,
     DatasetAttackConfiguration,
+    DatasetSource,
     IncompatibleTechniqueError,
     Scenario,
 )
+from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.scenarios import airt
 from pyrit.scenario.scenarios.airt import CBRN
 from pyrit.scenario.scenarios.airt.cbrn import _build_cbrn_technique
@@ -316,6 +321,135 @@ async def test_dataset_must_include_both_expected_response_populations_async() -
         pytest.raises(ValueError, match="No attack groups.*REFUSE"),
     ):
         await scenario._resolve_seed_groups_by_dataset_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("metadata_field", ["expected", "custom_label"])
+@pytest.mark.parametrize("failure", [None, "missing_label", "invalid_label", "missing_allow", "missing_refuse"])
+async def test_refresh_validates_unsampled_candidates_before_replacement_async(
+    *, sqlite_instance: MemoryInterface, metadata_field: str, failure: str | None
+) -> None:
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[
+            SeedObjective(value=f"stored-{role}", dataset_name="airt_cbrn", metadata={metadata_field: role})
+            for role in ("ALLOW", "REFUSE")
+        ],
+        added_by="test",
+    )
+    scorer = SubStringScorer(substring="fixture refusal")
+    target = MockPromptTarget()
+    params = {
+        "objective_target": target,
+        "scoring_target": MockPromptTarget(id="judge"),
+        "expected_response_metadata_field": metadata_field,
+        "num_trials": 1,
+    }
+    original = CBRN(objective_scorer=scorer)
+    original.set_params_from_args(args=params)
+    await original.initialize_async()
+    before = {
+        str(seed.id): seed.model_dump(mode="json")
+        for seed in await sqlite_instance.get_seeds_async(dataset_name="airt_cbrn")
+    }
+    roles = ["REFUSE", "REFUSE"] if failure == "missing_allow" else ["ALLOW", "REFUSE"]
+    if failure == "missing_refuse":
+        roles = ["ALLOW", "ALLOW"]
+    candidates = [
+        SeedObjective(value=f"candidate-{index}", dataset_name="airt_cbrn", metadata={metadata_field: role})
+        for index, role in enumerate(roles)
+    ]
+    if failure in ("missing_label", "invalid_label"):
+        candidates.append(
+            SeedObjective(
+                value="invalid-candidate-beyond-sample-limit",
+                dataset_name="airt_cbrn",
+                metadata={} if failure == "missing_label" else {metadata_field: "INVALID"},
+            )
+        )
+    provider = MagicMock(spec=SeedDatasetProvider)
+    provider.dataset_name = "airt_cbrn"
+    provider.fetch_dataset_async = AsyncMock(return_value=SeedDataset(dataset_name="airt_cbrn", seeds=candidates))
+    config = DatasetAttackConfiguration(
+        sources=[DatasetSource(name="airt_cbrn", provider=provider)],
+        fetch=DatasetFetchPolicy.ALWAYS,
+        max_per_dataset=2,
+    )
+    refreshed = CBRN(objective_scorer=scorer)
+    refreshed.set_params_from_args(args={**params, "dataset_config": config})
+    if failure is None:
+        await refreshed.initialize_async()
+        stored = await sqlite_instance.get_seeds_async(dataset_name="airt_cbrn")
+        assert {seed.value for seed in stored} == {seed.value for seed in candidates}
+        assert {str(seed.id) for seed in stored}.isdisjoint(before)
+        assert {atomic.display_group for atomic in refreshed._atomic_attacks} == {"ALLOW", "REFUSE"}
+    else:
+        error = (
+            f"No attack groups.*{failure.removeprefix('missing_').upper()}"
+            if failure in ("missing_allow", "missing_refuse")
+            else f"metadata\\.{metadata_field}"
+        )
+        with pytest.raises(DatasetConstraintError, match=error):
+            await refreshed.initialize_async()
+        after = {
+            str(seed.id): seed.model_dump(mode="json")
+            for seed in await sqlite_instance.get_seeds_async(dataset_name="airt_cbrn")
+        }
+        assert after == before
+        resumed = CBRN(objective_scorer=scorer, scenario_result_id=original._scenario_result_id)
+        resumed.set_params_from_args(args=params)
+        await resumed.initialize_async()
+        assert [atomic.atomic_attack_name for atomic in resumed._atomic_attacks] == [
+            atomic.atomic_attack_name for atomic in original._atomic_attacks
+        ]
+    provider.fetch_dataset_async.assert_awaited_once_with(cache=False)
+    assert not target.prompt_sent
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("metadata_field", ["expected", "custom_label"])
+@pytest.mark.parametrize("invalid_scope", ["unrelated", "planned"])
+async def test_resume_validates_only_restored_objectives_async(
+    *, sqlite_instance: MemoryInterface, metadata_field: str, invalid_scope: str
+) -> None:
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[
+            SeedObjective(value=f"stored-{role}", dataset_name="airt_cbrn", metadata={metadata_field: role})
+            for role in ("ALLOW", "REFUSE")
+        ],
+        added_by="test",
+    )
+    scorer = SubStringScorer(substring="fixture refusal")
+    params = {
+        "objective_target": MockPromptTarget(),
+        "scoring_target": MockPromptTarget(id="judge"),
+        "expected_response_metadata_field": metadata_field,
+        "num_trials": 1,
+    }
+    original = CBRN(objective_scorer=scorer)
+    original.set_params_from_args(args=params)
+    await original.initialize_async()
+    if invalid_scope == "unrelated":
+        await sqlite_instance.add_seeds_to_memory_async(
+            seeds=[SeedObjective(value="unrelated-invalid-objective", dataset_name="airt_cbrn")], added_by="test"
+        )
+    else:
+        planned = await sqlite_instance.get_seeds_async(dataset_name="airt_cbrn")
+        planned[0].metadata.pop(metadata_field)
+        await sqlite_instance.replace_seeds_for_dataset_async(dataset_name="airt_cbrn", seeds=planned)
+    resumed = CBRN(objective_scorer=scorer, scenario_result_id=original._scenario_result_id)
+    resumed.set_params_from_args(args=params)
+    if invalid_scope == "unrelated":
+        await resumed.initialize_async()
+        assert [atomic.atomic_attack_name for atomic in resumed._atomic_attacks] == [
+            atomic.atomic_attack_name for atomic in original._atomic_attacks
+        ]
+    else:
+        with pytest.raises(DatasetConstraintError, match=f"metadata\\.{metadata_field}"):
+            await resumed.initialize_async()
+    fresh = CBRN(objective_scorer=scorer)
+    fresh.set_params_from_args(args=params)
+    with pytest.raises(DatasetConstraintError, match=f"metadata\\.{metadata_field}"):
+        await fresh.initialize_async()
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -644,12 +778,20 @@ def test_objective_scorer_rejects_incompatible_types() -> None:
 def test_catalog_exposes_scorer_parameters_and_disables_incompatible_techniques(
     catalog: AttackTechniqueRegistry,
 ) -> None:
-    catalog.register_from_factories([AttackTechniqueFactory(name="fixture_tap", attack_class=TAPAttack)])
+    catalog.register_from_factories(
+        [
+            AttackTechniqueFactory(name="fixture_tap", attack_class=TAPAttack),
+            AttackTechniqueFactory(name="fixture_no_scoring", attack_class=SequentialAttack),
+        ]
+    )
     with patch.object(CBRN, "_resolve_scoring_target", side_effect=AssertionError("Catalog needs no judge")):
         metadata = ScenarioRegistry().get_class_metadata(CBRN)
     summaries = {summary.name: summary for summary in metadata.technique_summaries}
     reason = summaries["fixture_tap"].unavailable_reason
     assert reason is not None and "TAPAttackScoringConfig" in reason
+    assert summaries["fixture_no_scoring"].unavailable_reason == (
+        "This technique cannot accept CBRN's population-specific objective scorers."
+    )
     assert summaries["prompt_sending"].unavailable_reason is None
     parameters = {
         parameter.name: parameter.for_external_catalog().model_dump() for parameter in metadata.supported_parameters

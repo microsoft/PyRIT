@@ -4170,7 +4170,7 @@ class TestScenarioRunServiceGetResults:
         db_result = _make_db_scenario_result(result_id="partial-run", run_state=run_state)
         mock_memory.get_scenario_results_async = AsyncMock(return_value=[db_result])
         service = ScenarioRunService()
-        assert await service.get_run_results_async(scenario_result_id="partial-run", allow_partial=True) is db_result
+        assert await service.get_run_artifacts_async(scenario_result_id="partial-run") is db_result
         with pytest.raises(ValueError, match="only available for completed runs"):
             await service.get_run_results_async(scenario_result_id="partial-run")
 
@@ -4181,7 +4181,7 @@ class TestScenarioRunServiceGetResults:
         db_result = _make_db_scenario_result(result_id="active-run", run_state=run_state)
         mock_memory.get_scenario_results_async = AsyncMock(return_value=[db_result])
         with pytest.raises(ValueError, match="only available for terminal runs"):
-            await ScenarioRunService().get_run_results_async(scenario_result_id="active-run", allow_partial=True)
+            await ScenarioRunService().get_run_artifacts_async(scenario_result_id="active-run")
 
 
 class TestScenarioRunServiceProgressReporting:

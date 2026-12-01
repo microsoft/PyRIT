@@ -407,6 +407,7 @@ describe('ScenarioRunPage', () => {
         ...SUMMARY,
         seed_groups: [{
           ...SUMMARY.seed_groups[0],
+          trial_success_rate: 0.6,
           trial_outcomes: {
             successes: 3, failures: 2, errors: 0, undetermined: 0,
             total_results: 5, total_decided: 5, decided_share: 1,
@@ -419,10 +420,31 @@ describe('ScenarioRunPage', () => {
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
     const row = within(objectives.getByRole('row', { name: /First objective/ }))
-    expect(row.getByText('60% (3/5 trials)', { exact: true })).toBeInTheDocument()
+    expect(row.getByText('60% (3/5 decided trials)', { exact: true })).toBeInTheDocument()
     expect(row.getByText('1 / 1', { exact: true })).toBeInTheDocument()
     const attacks = within(screen.getByRole('table', { name: 'Direct attack results' }))
     expect(attacks.getByText('True', { exact: true })).toBeInTheDocument()
+  })
+
+  it('shows excluded trial errors and undetermined counts beside decided trial ASR', () => {
+    state = makeState({
+      summary: {
+        ...SUMMARY,
+        seed_groups: [{
+          ...SUMMARY.seed_groups[0],
+          trial_success_rate: 0.5,
+          trial_outcomes: {
+            successes: 1, failures: 1, errors: 2, undetermined: 1,
+            total_results: 5, total_decided: 2, decided_share: 0.4,
+            success_rate: 0.5, success_rate_decided: 0.5, success_rate_all: 0.2,
+            outcome_shares: { success: 0.2, failure: 0.2, error: 0.4, undetermined: 0.2 },
+          },
+        }],
+      },
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
+    expect(objectives.getByText('50% (1/2 decided trials; 2 errors; 1 undetermined)')).toBeInTheDocument()
   })
 
   it('keeps interrupted saved conversations reachable without inventing an outcome row', () => {

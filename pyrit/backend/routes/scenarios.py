@@ -614,7 +614,7 @@ async def get_scenario_run_artifacts_async(scenario_result_id: IdentifierStr) ->
     """
     service = get_scenario_run_service()
     try:
-        result = await service.get_run_results_async(scenario_result_id=scenario_result_id, allow_partial=True)
+        result = await service.get_run_artifacts_async(scenario_result_id=scenario_result_id)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from None
     if result is None:

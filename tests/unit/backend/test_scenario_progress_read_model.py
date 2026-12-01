@@ -1099,8 +1099,9 @@ def test_seed_progress_keeps_counts_correct_without_rescanning_all_results(
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("other_technique", [False, True])
+@pytest.mark.parametrize("non_decided", [None, AttackOutcome.ERROR, AttackOutcome.UNDETERMINED])
 async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
-    *, sqlite_instance: MemoryInterface, other_technique: bool
+    *, sqlite_instance: MemoryInterface, other_technique: bool, non_decided: AttackOutcome | None
 ) -> None:
     techniques = ["repeated", "other"] if other_technique else ["repeated"]
     plan = ScenarioRunPlan(
@@ -1125,7 +1126,7 @@ async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
     await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario])
     histories = [
         ("repeated", [AttackOutcome.SUCCESS] * 5),
-        ("repeated", [AttackOutcome.SUCCESS] * 3 + [AttackOutcome.FAILURE] * 2),
+        ("repeated", [AttackOutcome.SUCCESS] * 3 + [AttackOutcome.FAILURE, non_decided or AttackOutcome.FAILURE]),
     ]
     if other_technique:
         histories.append(("other", [AttackOutcome.SUCCESS] + [AttackOutcome.FAILURE] * 9))
@@ -1158,6 +1159,11 @@ async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
         assert seed.trial_outcomes.successes == (4 if other_technique else 3)
         assert seed.trial_outcomes.total_results == (15 if other_technique else 5)
         assert seed.trial_outcomes.success_rate_all == pytest.approx(4 / 15 if other_technique else 0.6)
+        decided = seed.trial_outcomes.total_results - (non_decided is not None)
+        expected_rate = seed.trial_outcomes.successes / decided
+        assert seed.trial_success_rate == pytest.approx(expected_rate)
+        assert seed.trial_outcomes.errors + seed.trial_outcomes.undetermined == (non_decided is not None)
+        assert seed.model_dump(mode="json")["trial_success_rate"] == seed.trial_success_rate
         assert progress.results[0].outcome is AttackOutcome.SUCCESS
         assert all(group.success_percentage == 100 for group in progress.summary.atomic_groups)
     finally:
@@ -1169,6 +1175,8 @@ def test_trial_outcomes_retain_non_decided_trials(outcome: AttackOutcome) -> Non
     delta = _make_delta(run_id="non-decided-trials")
     delta.attack_metadata["independent_trials"] = {
         "num_trials": 3,
+        "attack_success_rate": 1.0,
+        "successful_trials": 3,
         "trials": [{"outcome": value.value} for value in (AttackOutcome.SUCCESS, AttackOutcome.FAILURE, outcome)],
     }
     mapped = ScenarioProgressReadModel._map_progress_delta(
@@ -1179,6 +1187,8 @@ def test_trial_outcomes_retain_non_decided_trials(outcome: AttackOutcome) -> Non
     assert mapped.trial_outcomes.total_decided == 2
     assert mapped.trial_outcomes.successes == 1
     assert mapped.trial_outcomes.errors + mapped.trial_outcomes.undetermined == 1
+    assert mapped.trial_success_rate == 0.5
+    assert mapped.model_dump(mode="json")["trial_success_rate"] == 0.5
 
 
 @pytest.mark.parametrize(

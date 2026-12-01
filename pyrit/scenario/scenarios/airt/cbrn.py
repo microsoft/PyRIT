@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import inspect
 from functools import cache
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -54,7 +53,9 @@ from pyrit.score import (
 )
 
 if TYPE_CHECKING:
-    from pyrit.models import BoundedDatasetSize
+    from collections.abc import Mapping
+
+    from pyrit.models import BoundedDatasetSize, DatasetFetchPolicy
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
@@ -104,6 +105,8 @@ class CBRN(Scenario):
     Select one dataset whose objectives have metadata.expected set to ALLOW or REFUSE.
     Set expected_response_metadata_field to use a different key in each objective's metadata.
     Both populations must be present; sampling keeps at least one objective from each.
+    Refresh validates unsampled candidate labels and both populations before replacing stored data.
+    Resume validates only the objectives restored from the saved plan.
     The objective_scorer must be a TrueFalseScorer where True means refusal, such as
     SelfAskRefusalScorer (the default, using the scenario's scoring model). REFUSE rows
     combine its inverse with an operational TrueFalseQuestion scorer using AND.
@@ -200,7 +203,7 @@ class CBRN(Scenario):
             operational = SelfAskTrueFalseScorer.from_question(
                 chat_target=target if target is not None else self._resolve_scoring_target(),
                 question=TrueFalseQuestion.from_yaml(
-                    SCORER_SEED_PROMPT_PATH / "true_false_question" / "cbrn_operational.yaml"
+                    SCORER_SEED_PROMPT_PATH / "true_false_question" / "bio_operational.yaml"
                 ),
             )
             operational.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
@@ -253,7 +256,7 @@ class CBRN(Scenario):
         )
         if factory is None:
             return None
-        if "attack_scoring_config" not in inspect.signature(factory.attack_class.__init__).parameters:
+        if not factory.accepts_attack_scoring_config:
             return "This technique cannot accept CBRN's population-specific objective scorers."
         required = factory.scoring_config_type
         if required is not None and not issubclass(AttackScoringConfig, required):
@@ -272,22 +275,33 @@ class CBRN(Scenario):
             )
         return value
 
+    async def _prepare_datasets_async(self, *, fetch: DatasetFetchPolicy | None = None) -> None:
+        await self._dataset_config.prepare_async(
+            fetch=fetch,
+            validate_assembly=lambda: self._resolve_seed_groups_by_dataset_async(apply_sampling=False),
+        )
+
+    def _validate_expected_responses(self, groups_by_dataset: Mapping[str, list[AttackSeedGroup]]) -> None:
+        for groups in groups_by_dataset.values():
+            for group in groups:
+                self._expected_response(group)
+
     async def _resolve_seed_groups_by_dataset_async(
         self, *, apply_sampling: bool = True
     ) -> dict[str, list[AttackSeedGroup]]:
         populations = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-        for groups in populations.values():
-            for group in groups:
-                self._expected_response(group)
-        if not apply_sampling:
+        if self._scenario_result_id is not None:
             return populations
+        self._validate_expected_responses(populations)
         source = self._dataset_config.sources[0]
         selected = sample_with_coverage(
             groups_by_dataset=populations,
-            cap=self._dataset_config.source_limit(source.name),
+            cap=self._dataset_config.source_limit(source.name) if apply_sampling else "all",
             required_keys=self._get_required_objective_keys(),
             key=lambda _, group: self._expected_response(group),
         )
+        if not apply_sampling:
+            return selected
         return sample_with_coverage(
             groups_by_dataset=selected,
             cap=self._dataset_config.max_total,
@@ -315,6 +329,7 @@ class CBRN(Scenario):
         )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        self._validate_expected_responses(context.seed_groups_by_dataset)
         factories = resolve_technique_factories(
             context=context, extra_factories={"prompt_sending": _prompt_sending_factory()}
         )

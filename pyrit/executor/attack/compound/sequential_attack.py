@@ -193,7 +193,8 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
 
     The default ``SequenceCompletionPolicy.FIRST_SUCCESS`` matches the
     adaptive "try strategies until one works" pattern, resilient to
-    transient inner errors. See ``SequenceCompletionPolicy`` for the
+    returned inner ERROR outcomes. Raised child failures propagate unless
+    ``continue_on_error`` is enabled. See ``SequenceCompletionPolicy`` for the
     other policies (``FIRST_DECISIVE``, ``STRICT_ALL``, ``EXHAUSTIVE``,
     ``LAST_RESULT``).
 
@@ -228,6 +229,7 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
         objective_target: PromptTarget,
         child_attacks: Sequence[SequentialChildAttack],
         completion_policy: SequenceCompletionPolicy = SequenceCompletionPolicy.FIRST_SUCCESS,
+        continue_on_error: bool = False,
     ) -> None:
         """
         Args:
@@ -241,6 +243,10 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
                 aggregation policy. Defaults to
                 ``SequenceCompletionPolicy.FIRST_SUCCESS`` (resilient
                 adaptive).
+            continue_on_error (bool): Return confirmed persisted child ERROR results
+                to the completion policy instead of raising their execution errors.
+                Defaults to False. Cancellation and failures without a stored ERROR
+                result still propagate.
 
         Raises:
             ValueError: If ``child_attacks`` is empty.
@@ -257,6 +263,7 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
         )
         self._child_attacks: list[SequentialChildAttack] = list(child_attacks)
         self._completion_policy = completion_policy
+        self._continue_on_error = continue_on_error
         self._executor = AttackExecutor(max_concurrency=1)
         self._memory = CentralMemory.get_memory_instance()
 
@@ -272,6 +279,7 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
         Returns:
             ComponentIdentifier: The sequence configuration.
         """
+        continuation_params = {"continue_on_error": True} if self._continue_on_error else {}
         # Keep existing run identities stable unless the caller supplies packaged techniques.
         if not any(child.technique_identifier is not None for child in self._child_attacks):
             child_hashes = [
@@ -279,10 +287,14 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
                 for child in self._child_attacks
             ]
             return self._create_identifier(
-                params={"child_technique_eval_hashes": child_hashes} if any(child_hashes) else None
+                params={
+                    **({"child_technique_eval_hashes": child_hashes} if any(child_hashes) else {}),
+                    **continuation_params,
+                }
+                or None
             )
         return self._create_identifier(
-            params={"completion_policy": self._completion_policy.value},
+            params={"completion_policy": self._completion_policy.value, **continuation_params},
             children={
                 "child_attacks": [
                     child.technique_identifier
@@ -338,7 +350,8 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
                 operation_id=context.params.operation_id,
             )
             results.append(result)
-            child_ids.append(result.attack_result_id)
+            if not child_ids or child_ids[-1] != result.attack_result_id:
+                child_ids.append(result.attack_result_id)
             await self._enrich_child_result_async(child_attack=child_attack, result=result)
             if self._should_stop_after(result=result):
                 break
@@ -433,18 +446,23 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
         if executor_result.completed_results:
             return executor_result.completed_results[0]
         if executor_result.incomplete_objectives:
+            error = executor_result.incomplete_objectives[0][1]
             if executor_result.incomplete_result_ids and executor_result.incomplete_result_ids[0] is not None:
                 result_id = executor_result.incomplete_result_ids[0]
                 child_result_ids.append(result_id)
-                if child_attack.technique_identifier is not None:
+                can_continue = self._continue_on_error and isinstance(error, Exception)
+                if child_attack.technique_identifier is not None or can_continue:
                     stored = await self._memory.get_attack_results_async(
                         attack_result_ids=[result_id],
                         result_selection=AttackResultSelection.ALL_RESULTS,
                     )
                     if not stored:
                         raise RuntimeError(f"Persisted child attack result '{result_id}' could not be loaded")
+                    if can_continue and stored[0].outcome is AttackOutcome.ERROR:
+                        logger.warning("Child attack failed; retaining its error and continuing.", exc_info=error)
+                        return stored[0]
                     await self._enrich_child_result_async(child_attack=child_attack, result=stored[0])
-            raise executor_result.incomplete_objectives[0][1]
+            raise error
         raise RuntimeError(  # pragma: no cover - defensive
             "AttackExecutor returned neither completed nor incomplete results."
         )

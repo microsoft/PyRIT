@@ -7,7 +7,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections import Counter, OrderedDict
+from collections import OrderedDict
 from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -17,8 +17,10 @@ from typing import Any, Literal
 
 from pyrit.analytics import (
     combine_outcome_statistics,
+    compute_independent_trial_statistics,
     compute_outcome_statistics,
     compute_scenario_statistics,
+    compute_trial_success_rate,
     count_execution_units,
 )
 from pyrit.analytics.scenario_statistics import (
@@ -39,6 +41,7 @@ from pyrit.models import (
     AttackTechniqueIdentifier,
     ComponentIdentifier,
     ConversationSummary,
+    IndependentTrialSummary,
     OutcomeStatistics,
     ScenarioAtomicGroupProgress,
     ScenarioAttackResultDelta,
@@ -644,19 +647,23 @@ class ScenarioProgressReadModel:
                 units=units,
                 planned=len(units) if plan_complete else None,
             )
+            trial_outcomes = (
+                combine_outcome_statistics(
+                    result.trial_outcomes
+                    if result.trial_outcomes is not None
+                    else compute_outcome_statistics({result.outcome: 1})
+                    for result in latest
+                )
+                if any(result.trial_outcomes is not None for result in latest)
+                else None
+            )
             seed_groups.append(
                 ScenarioSeedGroupProgress(
                     id=seed_id,
                     objective=seed.objective,
-                    trial_outcomes=(
-                        combine_outcome_statistics(
-                            result.trial_outcomes
-                            if result.trial_outcomes is not None
-                            else compute_outcome_statistics({result.outcome: 1})
-                            for result in latest
-                        )
-                        if any(result.trial_outcomes is not None for result in latest)
-                        else None
+                    trial_outcomes=trial_outcomes,
+                    trial_success_rate=(
+                        compute_trial_success_rate(trial_outcomes) if trial_outcomes is not None else None
                     ),
                     **counts.model_dump(),
                 )
@@ -904,6 +911,7 @@ class ScenarioProgressReadModel:
         atomic_group_id = unit.atomic_group_id
         seed_group_id = unit.seed_group_id
         result_metadata = AttackResultMetadata.from_metadata(metadata=delta.attribution_data)
+        trial_outcomes = ScenarioProgressReadModel._read_trial_outcomes(attack_metadata=delta.attack_metadata)
         return ScenarioProgressResult(
             attack_result_id=delta.attack_result_id,
             conversation_id=delta.conversation_id,
@@ -930,7 +938,8 @@ class ScenarioProgressReadModel:
             ),
             related_conversation_ids=ScenarioProgressReadModel._read_related_conversation_ids(delta=delta),
             attempt_index=result_metadata.attempt_index,
-            trial_outcomes=ScenarioProgressReadModel._read_trial_outcomes(attack_metadata=delta.attack_metadata),
+            trial_outcomes=trial_outcomes,
+            trial_success_rate=compute_trial_success_rate(trial_outcomes) if trial_outcomes is not None else None,
         )
 
     @staticmethod
@@ -944,21 +953,8 @@ class ScenarioProgressReadModel:
         Raises:
             ValueError: If independent-trial metadata is malformed or incomplete.
         """
-        if "independent_trials" not in attack_metadata:
-            return None
-        summary = attack_metadata["independent_trials"]
-        if not isinstance(summary, dict) or not isinstance(summary.get("trials"), list):
-            raise ValueError("Invalid independent_trials metadata: expected a summary with a trials list.")
-        counts: Counter[AttackOutcome] = Counter()
-        for trial in summary["trials"]:
-            if not isinstance(trial, dict):
-                raise ValueError("Invalid independent_trials metadata: each trial must be a mapping.")
-            counts[AttackOutcome(trial.get("outcome"))] += 1
-        statistics = compute_outcome_statistics(counts)
-        num_trials = summary.get("num_trials")
-        if type(num_trials) is not int or num_trials < 1 or statistics.total_results != num_trials:
-            raise ValueError("Invalid independent_trials metadata: num_trials must match the recorded trials.")
-        return statistics
+        summary = IndependentTrialSummary.from_metadata(metadata=attack_metadata)
+        return compute_independent_trial_statistics(summary) if summary is not None else None
 
     @staticmethod
     def _read_related_conversation_ids(*, delta: ScenarioAttackResultDelta) -> list[str]:

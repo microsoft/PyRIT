@@ -2188,6 +2188,8 @@ export interface ScenarioProgressResult {
   seed_identifiers?: ScenarioComponentIdentity[]
   related_conversation_ids?: string[]
   trial_outcomes?: OutcomeStatistics | null
+  /** Backend-defined successful/decided trial ASR; null when no trials are decided. */
+  trial_success_rate?: number | null
 }
 
 export interface ScenarioRunPlanSeedGroup {
@@ -2331,6 +2333,8 @@ export interface ScenarioSeedGroupProgress extends ScenarioProgressCounts {
   objective?: string | null
   /** Latest executions expanded into independent trials, not logical parent outcomes. */
   trial_outcomes?: OutcomeStatistics | null
+  /** Backend-defined successful/decided trial ASR for pooled latest executions. */
+  trial_success_rate?: number | null
 }
 
 export interface ScenarioAtomicGroupProgress extends ScenarioProgressCounts {

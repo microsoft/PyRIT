@@ -16,17 +16,44 @@ describe('formatSeedGroupSuccess', () => {
   }
 
   it('uses the trial fraction instead of the successful parent outcome', () => {
-    expect(formatSeedGroupSuccess({ ...seed, trial_outcomes: trials })).toBe('60% (3/5 trials)')
+    expect(formatSeedGroupSuccess({ ...seed, trial_outcomes: trials, trial_success_rate: 0.6 })).toBe('60% (3/5 decided trials)')
   })
 
-  it.each(['errors', 'undetermined'] as const)('does not present partial trial ASR with %s', (outcome: 'errors' | 'undetermined') => {
+  it.each(['errors', 'undetermined'] as const)('shows decided trial ASR and excluded %s', (outcome: 'errors' | 'undetermined') => {
     expect(formatSeedGroupSuccess({
-      ...seed, trial_outcomes: {
+      ...seed, trial_success_rate: 0.75, trial_outcomes: {
         ...trials, [outcome]: 1, failures: 1, total_decided: 4, decided_share: 0.8,
         success_rate: 0.75, success_rate_decided: 0.75,
         outcome_shares: { success: 0.6, failure: 0.2, error: 0, undetermined: 0, [outcome]: 0.2 },
       },
-    })).toBe('Undetermined')
+    })).toBe(`75% (3/4 decided trials; 1 ${outcome === 'errors' ? 'error' : 'undetermined'})`)
+  })
+
+  it('uses the explicit backend rate instead of inferring availability from generic statistics', () => {
+    expect(formatSeedGroupSuccess({
+      ...seed, trial_outcomes: trials, trial_success_rate: null,
+    })).toBe('Undetermined (3/5 decided trials)')
+  })
+
+  it('displays a zero backend rate instead of treating it as unavailable', () => {
+    expect(formatSeedGroupSuccess({
+      ...seed, trial_outcomes: { ...trials, successes: 0, failures: 5, success_rate: 0,
+        success_rate_decided: 0, success_rate_all: 0,
+        outcome_shares: { success: 0, failure: 1, error: 0, undetermined: 0 } },
+      trial_success_rate: 0,
+    })).toBe('0% (0/5 decided trials)')
+  })
+
+  it('shows both excluded counts when there are no decided trials', () => {
+    expect(formatSeedGroupSuccess({
+      ...seed, trial_success_rate: null,
+      trial_outcomes: {
+        successes: 0, failures: 0, errors: 2, undetermined: 3,
+        total_results: 5, total_decided: 0, decided_share: 0,
+        success_rate: null, success_rate_decided: null, success_rate_all: 0,
+        outcome_shares: { success: 0, failure: 0, error: 0.4, undetermined: 0.6 },
+      },
+    })).toBe('Undetermined (0/0 decided trials; 2 errors; 3 undetermined)')
   })
 
   it('preserves ordinary and older result formatting without independent trials', () => {

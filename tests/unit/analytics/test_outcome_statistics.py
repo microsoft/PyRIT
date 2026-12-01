@@ -6,10 +6,22 @@ from itertools import product
 
 import pytest
 
-from pyrit.analytics import combine_outcome_statistics, compute_outcome_statistics
+from pyrit.analytics import (
+    combine_outcome_statistics,
+    compute_independent_trial_statistics,
+    compute_outcome_statistics,
+    compute_trial_success_rate,
+)
 from pyrit.analytics.outcome_statistics import success_percentage
 from pyrit.analytics.result_analysis import _compute_stats
-from pyrit.models import AttackAnalyticsStatistics, AttackOutcome, AttackStats, OutcomeStatistics
+from pyrit.models import (
+    AttackAnalyticsStatistics,
+    AttackOutcome,
+    AttackStats,
+    IndependentTrial,
+    IndependentTrialSummary,
+    OutcomeStatistics,
+)
 
 
 @pytest.mark.parametrize(("successes", "failures", "undetermined", "errors"), tuple(product(range(3), repeat=4)))
@@ -61,6 +73,48 @@ def test_empty_population_rates_are_unavailable_not_zero() -> None:
     assert statistics.total_results == 0
     assert set(statistics.outcome_shares.values()) == {0.0}
     assert combine_outcome_statistics([]) == statistics
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "expected_rate"),
+    [
+        ([AttackOutcome.SUCCESS] * 3 + [AttackOutcome.FAILURE] * 2, 0.6),
+        ([AttackOutcome.FAILURE] * 5, 0.0),
+        ([AttackOutcome.SUCCESS] * 5, 1.0),
+        ([AttackOutcome.SUCCESS, AttackOutcome.ERROR], 1.0),
+        ([AttackOutcome.SUCCESS, AttackOutcome.UNDETERMINED], 1.0),
+        ([AttackOutcome.SUCCESS, AttackOutcome.FAILURE, AttackOutcome.ERROR, AttackOutcome.UNDETERMINED], 0.5),
+        ([AttackOutcome.UNDETERMINED] * 5, None),
+        ([AttackOutcome.ERROR] * 5, None),
+    ],
+)
+def test_trial_rate_and_serialized_metadata_share_one_policy(
+    outcomes: list[AttackOutcome], expected_rate: float | None
+) -> None:
+    summary = IndependentTrialSummary(
+        num_trials=len(outcomes),
+        trials=[IndependentTrial(outcome=outcome, trial_index=index) for index, outcome in enumerate(outcomes, 1)],
+    )
+    statistics = compute_independent_trial_statistics(summary)
+    rate = compute_trial_success_rate(statistics)
+    assert rate == expected_rate
+    metadata = summary.to_metadata(statistics=statistics, attack_success_rate=rate)
+    assert metadata["independent_trials"]["attack_success_rate"] == expected_rate
+    restored = IndependentTrialSummary.from_metadata(metadata=metadata)
+    assert restored == summary
+    assert compute_independent_trial_statistics(restored) == statistics
+
+
+def test_pooled_trial_rate_uses_decided_counts_and_retains_non_decided_outcomes() -> None:
+    first = compute_outcome_statistics({"success": 3, "failure": 2})
+    second = compute_outcome_statistics({"success": 1, "failure": 9})
+    assert compute_trial_success_rate(combine_outcome_statistics([first, second])) == pytest.approx(4 / 15)
+    error = compute_outcome_statistics({"error": 1})
+    combined = combine_outcome_statistics([first, second, error])
+    assert compute_trial_success_rate(combined) == pytest.approx(4 / 15)
+    assert combined.errors == 1
+    assert combined.total_results == 16
+    assert compute_trial_success_rate(combine_outcome_statistics([])) is None
 
 
 def test_large_integer_counts_validate_without_float_overflow() -> None:

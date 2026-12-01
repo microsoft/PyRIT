@@ -11,7 +11,12 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 if TYPE_CHECKING:
     from pyrit.analytics.attack_result_analytics import AttackResultAnalytics
     from pyrit.analytics.conversation_analytics import ConversationAnalytics
-    from pyrit.analytics.outcome_statistics import combine_outcome_statistics, compute_outcome_statistics
+    from pyrit.analytics.outcome_statistics import (
+        combine_outcome_statistics,
+        compute_independent_trial_statistics,
+        compute_outcome_statistics,
+        compute_trial_success_rate,
+    )
     from pyrit.analytics.paired_outcome_statistics import (
         PairedOutcomeChildConversation,
         PairedOutcomeDetail,
@@ -42,7 +47,9 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AttackResultAnalytics": "pyrit.analytics.attack_result_analytics",
     "AttackStats": "pyrit.analytics.result_analysis",
     "combine_outcome_statistics": "pyrit.analytics.outcome_statistics",
+    "compute_independent_trial_statistics": "pyrit.analytics.outcome_statistics",
     "compute_outcome_statistics": "pyrit.analytics.outcome_statistics",
+    "compute_trial_success_rate": "pyrit.analytics.outcome_statistics",
     "compute_paired_outcome_statistics": "pyrit.analytics.paired_outcome_statistics",
     "get_paired_outcome_details": "pyrit.analytics.paired_outcome_statistics",
     "compute_producer_counts": "pyrit.analytics.scenario_statistics",

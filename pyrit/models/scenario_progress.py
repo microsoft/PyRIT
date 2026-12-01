@@ -198,6 +198,8 @@ class ScenarioProgressResult(BaseModel):
     attempt_index: int | None = Field(default=None, ge=1)
     #: Independent trial outcomes recorded by this result, without its orchestration envelope.
     trial_outcomes: OutcomeStatistics | None = None
+    #: Canonical successful/decided trial ASR; None when no trials are decided.
+    trial_success_rate: float | None = Field(default=None, ge=0, le=1)
 
 
 class ScenarioProgressCounts(BaseModel):
@@ -318,6 +320,8 @@ class ScenarioSeedGroupProgress(ScenarioProgressCounts):
     objective: str | None = None
     #: Latest executions expanded into independent trials, separate from logical-unit counts.
     trial_outcomes: OutcomeStatistics | None = None
+    #: Successful/decided trial ASR for the latest executions' pooled trial population.
+    trial_success_rate: float | None = Field(default=None, ge=0, le=1)
 
 
 class ScenarioAtomicGroupProgress(ScenarioProgressCounts):

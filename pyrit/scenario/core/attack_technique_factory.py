@@ -517,10 +517,7 @@ class AttackTechniqueFactory(Identifiable):
             ValueError: If ``use_score_as_feedback`` is set but the attack class
                 does not accept ``attack_scoring_config``.
         """
-        if (
-            self._use_score_as_feedback is not None
-            and "attack_scoring_config" not in self._compatibility_helper.accepted_params
-        ):
+        if self._use_score_as_feedback is not None and not self.accepts_attack_scoring_config:
             raise ValueError(
                 f"Factory '{self._name}': use_score_as_feedback requires {self._attack_class.__name__} "
                 f"to accept 'attack_scoring_config'."
@@ -1018,6 +1015,11 @@ class AttackTechniqueFactory(Identifiable):
         return self.with_attack_kwargs(
             attack_kwargs={"prepended_conversation_config": replace(config, apply_converters_to_roles=[])}
         )
+
+    @property
+    def accepts_attack_scoring_config(self) -> bool:
+        """Whether the attack constructor accepts a scoring config, subject to ``scoring_config_type``."""
+        return self._compatibility_helper.accepts_attack_scoring_config
 
     @property
     def scoring_config_type(self) -> type | None:

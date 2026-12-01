@@ -130,7 +130,7 @@ async def test_persisted_trial_error_does_not_skip_later_trials_async(
     assert send.await_count == 3
     assert result.outcome is expected_outcome
     summary = result.metadata["independent_trials"]
-    assert summary["attack_success_rate"] is None
+    assert summary["attack_success_rate"] == ((1.0 if later_success else 0.0) if num_errors < 3 else None)
     assert summary["valid_trials"] == 3 - num_errors
     expected_trial_outcome = "success" if later_success else "failure"
     assert [trial["outcome"] for trial in summary["trials"]] == ["error"] * num_errors + [expected_trial_outcome] * (

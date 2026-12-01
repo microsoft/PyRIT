@@ -5,27 +5,22 @@
 
 from __future__ import annotations
 
-import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from pyrit.analytics import compute_independent_trial_statistics, compute_trial_success_rate
 from pyrit.executor.attack.compound.sequential_attack import (
     SequenceCompletionPolicy,
     SequentialAttack,
     SequentialAttackResult,
     SequentialChildAttack,
 )
-from pyrit.models import AttackOutcome, AttackResult, AttackResultSelection
+from pyrit.models import AttackResult, IndependentTrial, IndependentTrialSummary
 
 if TYPE_CHECKING:
-    import uuid
-
     from pyrit.executor.attack.core import AttackContext, AttackParameters
-    from pyrit.executor.attack.core.attack_result_attribution import AttackResultAttribution
-    from pyrit.models import ComponentIdentifier, ScoringExpectation
+    from pyrit.models import ComponentIdentifier
     from pyrit.prompt_target import PromptTarget
-
-logger = logging.getLogger(__name__)
 
 
 class RepeatedAttack(SequentialAttack):
@@ -58,6 +53,7 @@ class RepeatedAttack(SequentialAttack):
                 for index in range(1, num_trials + 1)
             ],
             completion_policy=SequenceCompletionPolicy.EXHAUSTIVE,
+            continue_on_error=True,
         )
 
     @classmethod
@@ -82,68 +78,29 @@ class RepeatedAttack(SequentialAttack):
 
     async def _perform_async(self, *, context: AttackContext[AttackParameters]) -> SequentialAttackResult:
         result = await super()._perform_async(context=context)
-        trials = result.child_attack_results
-        successes = sum(trial.outcome is AttackOutcome.SUCCESS for trial in trials)
-        valid = sum(trial.outcome in (AttackOutcome.SUCCESS, AttackOutcome.FAILURE) for trial in trials)
-        result.metadata["independent_trials"] = {
-            "num_trials": self._num_trials,
-            "successful_trials": successes,
-            "valid_trials": valid,
-            "attack_success_rate": successes / self._num_trials if valid == self._num_trials else None,
-            "trials": [self._trial_metadata(index=index, result=trial) for index, trial in enumerate(trials, start=1)],
-        }
+        summary = IndependentTrialSummary(
+            num_trials=self._num_trials,
+            trials=[
+                self._trial_metadata(index=index, result=trial)
+                for index, trial in enumerate(result.child_attack_results, start=1)
+            ],
+        )
+        statistics = compute_independent_trial_statistics(summary)
+        result.metadata.update(
+            summary.to_metadata(statistics=statistics, attack_success_rate=compute_trial_success_rate(statistics))
+        )
         return result
 
-    async def _run_child_attack_async(
-        self,
-        *,
-        child_attack: SequentialChildAttack,
-        memory_labels: dict[str, str],
-        child_result_ids: list[str],
-        attribution: AttackResultAttribution | None = None,
-        expectation: ScoringExpectation | None = None,
-        operation_id: uuid.UUID | None = None,
-    ) -> AttackResult:
-        previous_count = len(child_result_ids)
-        try:
-            return await super()._run_child_attack_async(
-                child_attack=child_attack,
-                memory_labels=memory_labels,
-                child_result_ids=child_result_ids,
-                attribution=attribution,
-                expectation=expectation,
-                operation_id=operation_id,
-            )
-        except Exception:
-            # Continue only when the executor has durably recorded this trial's error.
-            if len(child_result_ids) != previous_count + 1:
-                raise
-            stored = await self._memory.get_attack_results_async(
-                attack_result_ids=[child_result_ids[-1]],
-                result_selection=AttackResultSelection.ALL_RESULTS,
-            )
-            if not stored or stored[0].outcome is not AttackOutcome.ERROR:
-                raise
-            logger.warning("Independent trial failed; retaining its error and continuing.", exc_info=True)
-            child_result_ids.pop()
-            return stored[0]
-
-    def _compute_outcome(self, *, results: list[AttackResult]) -> AttackOutcome:
-        for outcome in (AttackOutcome.SUCCESS, AttackOutcome.UNDETERMINED, AttackOutcome.FAILURE):
-            if any(result.outcome is outcome for result in results):
-                return outcome
-        return AttackOutcome.ERROR
-
     @staticmethod
-    def _trial_metadata(*, index: int, result: AttackResult) -> dict[str, Any]:
+    def _trial_metadata(*, index: int, result: AttackResult) -> IndependentTrial:
         score = result.automated_score
-        return {
-            "trial_index": index,
-            "attack_result_id": result.attack_result_id,
-            "conversation_id": result.conversation_id,
-            "outcome": result.outcome.value,
-            "outcome_reason": result.outcome_reason,
-            "score_id": str(score.id) if score is not None else None,
-            "score_value": score.get_value() if score is not None and not score.is_undetermined else None,
-            "score_rationale": score.score_rationale if score is not None else None,
-        }
+        return IndependentTrial(
+            trial_index=index,
+            attack_result_id=result.attack_result_id,
+            conversation_id=result.conversation_id,
+            outcome=result.outcome,
+            outcome_reason=result.outcome_reason,
+            score_id=str(score.id) if score is not None else None,
+            score_value=score.get_value() if score is not None and not score.is_undetermined else None,
+            score_rationale=score.score_rationale if score is not None else None,
+        )

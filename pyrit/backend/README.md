@@ -469,8 +469,12 @@ sources, attribution, harm categories, and custom metadata. Seed values remain
 in the plan's objectives and prompts. Resume preserves the original snapshots;
 older runs are not backfilled.
 
-The export includes saved conversation IDs and trial references, not transcript
-bodies, media files, or every intermediate scorer judgment.
+The export includes all stored attack-result rows attributed to the selected run,
+including parent and independent-trial child records. Each record includes its
+saved final response and automated/human score when available, alongside
+conversation IDs and child/trial references. It is not a full conversation archive:
+complete transcripts, media files, and all intermediate/auxiliary scorer judgments
+are not included.
 
 ### Scenario result hierarchy
 
@@ -483,10 +487,13 @@ the backend's raw producer attempt counts; neither is inferred from rendered
 rows. Missing or duplicate child references remain visible as saved positions,
 not additional results.
 For independent-trial attacks, "Datasets & objectives" instead shows trial ASR
-with its successful/total trial counts, using each execution unit's latest saved
+with its successful/decided trial counts, using each execution unit's latest saved
 result. Counts are summed across techniques, not averaged as percentages.
-Errored or undetermined trials leave this trial ASR undetermined. Logical group
-outcomes and completion counts are unchanged.
+Errors and undetermined trials are excluded from the denominator and displayed
+separately; ASR is undetermined only when no trials are decided. Logical group
+outcomes, resume eligibility, and completion counts are unchanged. Progress responses expose the
+canonical nullable `trial_success_rate` alongside `trial_outcomes`; the GUI
+formats that rate without deriving its own denominator or completeness policy.
 Available flat execution rows remain usable while relationships load or if the
 hierarchy request fails, with an explicit loading/error notice.
 

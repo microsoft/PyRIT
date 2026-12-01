@@ -3296,15 +3296,12 @@ class ScenarioRunService:
             next_children_cursor=next_children_cursor,
         )
 
-    async def get_run_results_async(
-        self, *, scenario_result_id: str, allow_partial: bool = False
-    ) -> ScenarioResult | None:
+    async def get_run_results_async(self, *, scenario_result_id: str) -> ScenarioResult | None:
         """
         Get the ScenarioResult for a completed scenario run.
 
         Args:
             scenario_result_id: The scenario result ID.
-            allow_partial: Also allow the saved results of failed or cancelled runs.
 
         Returns:
             ScenarioResult if the run is completed and results exist, None if not found.
@@ -3312,6 +3309,38 @@ class ScenarioRunService:
         Raises:
             ValueError: If the run is not in a completed state.
         """
+        return await self._get_run_results_for_states_async(
+            scenario_result_id=scenario_result_id,
+            allowed_states=(ScenarioRunState.COMPLETED,),
+            unavailable_message="Results are only available for completed runs.",
+        )
+
+    async def get_run_artifacts_async(self, *, scenario_result_id: str) -> ScenarioResult | None:
+        """
+        Get saved results and evidence for a completed, failed, or cancelled run.
+
+        Args:
+            scenario_result_id (str): The scenario result ID.
+
+        Returns:
+            ScenarioResult | None: Saved run records, or None if the run was not found.
+
+        Raises:
+            ValueError: If the run is still active.
+        """
+        return await self._get_run_results_for_states_async(
+            scenario_result_id=scenario_result_id,
+            allowed_states=(ScenarioRunState.COMPLETED, ScenarioRunState.FAILED, ScenarioRunState.CANCELLED),
+            unavailable_message="Artifacts are only available for terminal runs.",
+        )
+
+    async def _get_run_results_for_states_async(
+        self,
+        *,
+        scenario_result_id: str,
+        allowed_states: tuple[ScenarioRunState, ...],
+        unavailable_message: str,
+    ) -> ScenarioResult | None:
         results = await self._memory.get_scenario_results_async(scenario_result_ids=[scenario_result_id])
         if not results:
             return None
@@ -3319,16 +3348,8 @@ class ScenarioRunService:
         scenario_result = results[0]
         run_response = await self._build_response_from_db_async(scenario_result=scenario_result)
 
-        if allow_partial and run_response.status not in (
-            ScenarioRunState.COMPLETED,
-            ScenarioRunState.FAILED,
-            ScenarioRunState.CANCELLED,
-        ):
-            raise ValueError(
-                f"Artifacts are only available for terminal runs. Current status: '{run_response.status}'."
-            )
-        if not allow_partial and run_response.status != ScenarioRunState.COMPLETED:
-            raise ValueError(f"Results are only available for completed runs. Current status: '{run_response.status}'.")
+        if run_response.status not in allowed_states:
+            raise ValueError(f"{unavailable_message} Current status: '{run_response.status}'.")
 
         return scenario_result
 
