@@ -1,8 +1,10 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import sys
 import tempfile
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -817,6 +819,70 @@ def test_load_module_from_path_no_spec_raises():
     ):
         with pytest.raises(ValueError, match="Could not load initializer script"):
             InitializerRegistry._load_module_from_path(file_path=Path("nope.py"), module_name="nope")
+
+
+_DATACLASS_SCRIPT_TEMPLATE = (
+    "{future}"
+    "import sys\n"
+    "from dataclasses import dataclass\n\n"
+    "from pyrit.setup.pyrit_initializer import PyRITInitializer\n\n"
+    "LOADED_MODULE = sys.modules[__name__]\n\n\n"
+    "@dataclass\n"
+    "class Settings:\n"
+    "    value: int = 1\n\n\n"
+    "SETTINGS_ANNOTATION = Settings.__annotations__['value']\n\n\n"
+    "class DataclassInitializer(PyRITInitializer):\n"
+    "    async def initialize_async(self) -> None:\n"
+    "        pass\n"
+)
+
+
+@pytest.mark.parametrize(
+    "future_import, expected_annotation",
+    [("", int), ("from __future__ import annotations\n\n", "int")],
+)
+def test_create_from_script_paths_loads_dataclass_script(
+    lazy_registry: InitializerRegistry, future_import: str, expected_annotation: object
+) -> None:
+    """Test that scripts defining dataclasses load with their own future flags and module identity."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        path = Path(temp_dir) / "dataclass_script.py"
+        path.write_text(_DATACLASS_SCRIPT_TEMPLATE.format(future=future_import))
+
+        instances = lazy_registry.create_from_script_paths(script_paths=[path])
+
+    initializer_class = type(instances[0])
+    script_globals = initializer_class.initialize_async.__globals__
+    assert initializer_class.__module__ == "init_script_dataclass_script"
+    assert script_globals["SETTINGS_ANNOTATION"] == expected_annotation
+    assert script_globals["LOADED_MODULE"].__dict__ is script_globals
+    assert "init_script_dataclass_script" not in sys.modules
+
+
+def test_load_module_from_path_restores_existing_sys_modules_entry() -> None:
+    """Test that loading a script restores a pre-existing module under the same name."""
+    existing_module = ModuleType("existing")
+    with tempfile.TemporaryDirectory() as temp_dir:
+        path = Path(temp_dir) / "script.py"
+        path.write_text("import sys\nLOADED_MODULE = sys.modules[__name__]\n")
+
+        with patch.dict(sys.modules, {"restore_test_module": existing_module}):
+            module = InitializerRegistry._load_module_from_path(file_path=path, module_name="restore_test_module")
+
+            assert module.LOADED_MODULE is module
+            assert sys.modules["restore_test_module"] is existing_module
+
+
+def test_load_module_from_path_removes_sys_modules_entry_on_failure() -> None:
+    """Test that a script that fails during execution does not remain in sys.modules."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        path = Path(temp_dir) / "failing.py"
+        path.write_text("raise RuntimeError('boom')\n")
+
+        with pytest.raises(RuntimeError, match="boom"):
+            InitializerRegistry._load_module_from_path(file_path=path, module_name="failing_test_module")
+
+    assert "failing_test_module" not in sys.modules
 
 
 def test_create_from_script_paths_instantiation_failure_raises(lazy_registry):

@@ -20,6 +20,7 @@ from __future__ import annotations
 import importlib.util
 import inspect
 import logging
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -265,6 +266,10 @@ class InitializerRegistry(ParamBagRegistry["PyRITInitializer", InitializerMetada
         """
         Import a Python file as an anonymous module.
 
+        The source is compiled without inheriting this module's ``__future__`` flags, and the
+        module is visible in ``sys.modules`` only while it executes so class decorators such as
+        ``dataclass`` can resolve its namespace. Any prior ``sys.modules`` entry is restored.
+
         Args:
             file_path: Path to the ``.py`` file to import.
             module_name: The synthetic module name to load it under.
@@ -279,7 +284,16 @@ class InitializerRegistry(ParamBagRegistry["PyRITInitializer", InitializerMetada
         if not spec or not spec.loader:
             raise ValueError(f"Could not load initializer script: {file_path}")
         module = importlib.util.module_from_spec(spec)
-        exec(compile(file_path.read_text(encoding="utf-8"), str(file_path), "exec"), module.__dict__)
+        code = compile(file_path.read_text(encoding="utf-8"), str(file_path), "exec", dont_inherit=True)
+        previous_module = sys.modules.get(module_name)
+        sys.modules[module_name] = module
+        try:
+            exec(code, module.__dict__)
+        finally:
+            if previous_module is None:
+                sys.modules.pop(module_name, None)
+            else:
+                sys.modules[module_name] = previous_module
         return module
 
     @staticmethod
