@@ -4,6 +4,7 @@
 """The bounded local tool loop for targets that speak the Chat Completions wire format."""
 
 import json
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
@@ -26,6 +27,8 @@ from pyrit.prompt_target.common.tool_loop import (
 )
 from pyrit.prompt_target.common.tool_provider import Tool, ToolProvider, _ScopedToolProvider, collect_tools_async
 from pyrit.prompt_target.common.utils import nested_tools
+
+logger = logging.getLogger(__name__)
 
 
 class _ChatCompletionsToolLoopMixin(ABC):
@@ -67,6 +70,12 @@ class _ChatCompletionsToolLoopMixin(ABC):
             n=n,
             extra_body_parameters=extra_body_parameters or {},
         )
+        requested_n = _effective_n(n=n, extra_body_parameters=extra_body_parameters or {})
+        if requested_n not in (None, 1):
+            logger.warning(
+                f"{type(self).__name__} requests n={requested_n} choices per request, but only the first choice "
+                "is returned; the others are generated and billed, then discarded. Set n to 1 or leave it unset."
+            )
         self._direct_tools = list(tools or [])
         self._tool_providers = list(tool_providers or [])
         self._execute_tools = execute_tools
@@ -229,6 +238,18 @@ class _ChatCompletionsToolLoopMixin(ABC):
         """
 
 
+def _effective_n(*, n: int | None, extra_body_parameters: Mapping[str, Any]) -> Any:
+    """
+    Return the ``n`` a request sends, after the passthrough parameters and a nested ``extra_body`` override it.
+
+    Returns:
+        Any: The ``n`` value the request sends, or None when it sends none.
+    """
+    nested = extra_body_parameters.get("extra_body")
+    nested_parameters: Mapping[str, Any] = nested if isinstance(nested, Mapping) else {}
+    return nested_parameters.get("n", extra_body_parameters.get("n", n))
+
+
 def _check_tool_settings(
     *,
     has_tools: bool,
@@ -253,7 +274,7 @@ def _check_tool_settings(
             "Tools in extra_body_parameters['extra_body'] would replace the configured tools. "
             "Declare passthrough tools in extra_body_parameters['tools'] instead."
         )
-    effective_n = nested_parameters.get("n", extra_body_parameters.get("n", n))
+    effective_n = _effective_n(n=n, extra_body_parameters=extra_body_parameters)
     if execute_tools and has_tools and effective_n not in (None, 1):
         raise ValueError("Automatic tool execution requires n=1.")
 
