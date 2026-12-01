@@ -161,11 +161,18 @@ def test_metadata_conditions_guard_literal_key_lengths(
         {"payload": "[]"},
         {"payload": "", "count": 7, "enabled": "true"},
         {'branch"."leaf': "{}", r"\u0061": "[]"},
+        {"truncated": True, "kept": False, "count": 2, "note": "2"},
     ],
 )
 def test_metadata_conditions_only_match_scalar_json_types(
     *, uninitialized_memory_interface: AzureSQLMemory, metadata: dict[str, str | int]
 ) -> None:
+    """Each filter value is compared only with the OPENJSON type of its own JSON kind.
+
+    OPENJSON types are 1 for strings, 2 for numbers, and 3 for true or false, and
+    every value is bound as its JSON text, so a bool filter such as the flag
+    mark_as_truncated writes is compared with the lower case text "true" or "false".
+    """
     conditions = [
         *uninitialized_memory_interface._get_message_pieces_prompt_metadata_conditions(prompt_metadata=metadata),
         uninitialized_memory_interface._get_seed_metadata_conditions(metadata=metadata),
@@ -175,9 +182,12 @@ def test_metadata_conditions_only_match_scalar_json_types(
         compiled = condition.compile(dialect=mssql.dialect(paramstyle="qmark"))
         sql = str(compiled)
         for index, (key, value) in enumerate(metadata.items()):
-            assert f"[metadata_{index}].[type] IN (1, 2, 3)" in sql
+            expected_gate = {str: 1, int: 2, bool: 3}[type(value)]
+            expected_value = ("true" if value else "false") if isinstance(value, bool) else str(value)
+            assert f"[metadata_{index}].[type] = {expected_gate}" in sql
+            assert f"[metadata_{index}].[value] = ?" in sql
             assert compiled.params[f"md_key_{index}"] == key
-            assert compiled.params[f"md_value_{index}"] == str(value)
+            assert compiled.params[f"md_value_{index}"] == expected_value
         assert compiled.positiontup == [
             param
             for index in range(len(metadata))
@@ -208,7 +218,7 @@ def test_remove_seeds_metadata_only_matches_scalar_json_types(
     assert removed == 1
     condition = query.filter.call_args_list[-1 if remove_groups else 0].args[0]
     compiled = condition.compile(dialect=mssql.dialect())
-    assert "[metadata_0].[type] IN (1, 2, 3)" in str(compiled)
+    assert "[metadata_0].[type] = 1" in str(compiled)
     assert compiled.params["md_key_0"] == "payload"
     assert compiled.params["md_value_0"] == value
     session.commit.assert_called_once()
@@ -620,6 +630,27 @@ def test_get_conversation_stats_types_created_at_as_utc_datetime(
 
     sql = session.execute.call_args.args[0]
     assert isinstance(sql.selected_columns.created_at.type, UTCDateTime)
+
+
+def test_get_conversation_stats_orders_the_last_piece_canonically(
+    uninitialized_memory_interface: AzureSQLMemory,
+) -> None:
+    """The last message lookup orders pieces the way the conversation page does.
+
+    SQL Server UUID ordering differs from the SDK string comparison the page
+    uses, so the lookup sorts ids through the same lowered collation, and the
+    timestamp decides between pieces that share a sequence number.
+    """
+    session = MagicMock()
+    session.execute.return_value.fetchall.return_value = []
+
+    with patch.object(uninitialized_memory_interface, "_get_session", return_value=session):
+        uninitialized_memory_interface._execute_get_conversation_stats(conversation_ids=["conversation"])
+
+    sql = str(session.execute.call_args.args[0])
+    assert "p2.sequence DESC" in sql
+    assert "p2.timestamp DESC" in sql
+    assert "LOWER(CAST(p2.id AS VARCHAR(36))) COLLATE Latin1_General_100_BIN2 DESC" in sql
 
 
 def test_get_conversation_stats_uses_one_latest_row_apply(
@@ -1411,6 +1442,7 @@ def test_metadata_conditions_match_literal_keys_in_all_wrappers(
     *, uninitialized_memory_interface: AzureSQLMemory, key: str, value: str | int
 ) -> None:
     metadata = {key: value, "selected": 1}
+    expected_gates = [1 if isinstance(entry_value, str) else 2 for entry_value in metadata.values()]
     direct = uninitialized_memory_interface._get_metadata_conditions(prompt_metadata=metadata)[0]
     seed = uninitialized_memory_interface._get_seed_metadata_conditions(metadata=metadata)
     message = uninitialized_memory_interface._get_message_pieces_prompt_metadata_conditions(prompt_metadata=metadata)[0]
@@ -1423,7 +1455,7 @@ def test_metadata_conditions_match_literal_keys_in_all_wrappers(
         for index in range(2):
             assert f"[metadata_{index}].[key] = ?" in sql
             assert f"DATALENGTH([metadata_{index}].[key]) = DATALENGTH(CAST(? AS NVARCHAR(MAX)))" in sql
-            assert f"[metadata_{index}].[type] IN (1, 2, 3)" in sql
+            assert f"[metadata_{index}].[type] = {expected_gates[index]}" in sql
             assert f"[metadata_{index}].[value] = ?" in sql
         assert compiled.params == {
             "md_key_0": key,

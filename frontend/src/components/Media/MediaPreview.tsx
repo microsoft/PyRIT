@@ -23,7 +23,7 @@ export interface MediaPreviewProps {
    * Return that URL so this preview can use it in the same update.
    * Chat leaves this unset, so a retry only remounts the current src.
    */
-  readonly onRetry?: () => Promise<string | void> | string | void
+  readonly onRetry?: (() => Promise<string | void> | string | void) | undefined
 }
 
 function isAbortError(err: unknown): boolean {
@@ -126,6 +126,13 @@ export default function MediaPreview({
   // Hold a refreshed URL until the src prop catches up, without an effect.
   const [replacement, setReplacement] = useState<{ readonly from: string; readonly next: string } | null>(null)
   const activeSrc = replacement != null && replacement.from === src ? replacement.next : src
+  const [shownSrc, setShownSrc] = useState(activeSrc)
+  if (shownSrc !== activeSrc) {
+    setShownSrc(activeSrc)
+    setLoaded(false)
+    setError(false)
+    setRefreshFailed(false)
+  }
   const onLoad = useCallback(() => setLoaded(true), [])
   const onError = useCallback(() => {
     setError(true)
@@ -218,13 +225,12 @@ export default function MediaPreview({
   ) : null
 
   if (type === 'image') {
-    return (
-      <div className={containerClassName ?? styles.imageContainer}>
-        {hideButton}
+    const imageContent = (
+      <>
         {!loaded && !error && <Spinner size="small" className={spinnerClassName ?? styles.spinner} />}
         {error
           ? (recovery
-            ? <RecoveryActions type={type} src={activeSrc} onRetry={retry} refreshFailed={refreshFailed} />
+            ? <RecoveryActions type={type} src={activeSrc} onRetry={() => { void retry() }} refreshFailed={refreshFailed} />
             : <Text size={200} italic data-testid="image-error">{failureMessage(type, false)}</Text>)
           : <img
               key={attempt}
@@ -236,6 +242,12 @@ export default function MediaPreview({
               onError={onError}
             />
         }
+      </>
+    )
+    return (
+      <div className={containerClassName ?? styles.imageContainer}>
+        {hideButton}
+        {lazy ? <div className={styles.imageContent}>{imageContent}</div> : imageContent}
       </div>
     )
   }
@@ -245,7 +257,7 @@ export default function MediaPreview({
       <>
         {hideButton}
         {recovery
-          ? <RecoveryActions type={type} src={activeSrc} onRetry={retry} refreshFailed={refreshFailed} />
+          ? <RecoveryActions type={type} src={activeSrc} onRetry={() => { void retry() }} refreshFailed={refreshFailed} />
           : <Text size={200} italic data-testid={`${type}-error`}>{failureMessage(type, false)}</Text>}
       </>
     )

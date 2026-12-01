@@ -194,6 +194,29 @@ def assert_original_value_in_list(original_value: str, message_pieces: Sequence[
     raise AssertionError(f"Original value {original_value} not found in list")
 
 
+@pytest.mark.parametrize("facet_value", [[], None], ids=["empty", "unset"])
+async def test_seed_list_facets_preserve_empty_and_unset_states_async(
+    *, sqlite_instance: MemoryInterface, facet_value: list[str] | None
+) -> None:
+    """List facets preserve empty and unset states through storage."""
+    seed = SeedPrompt(
+        value="empty facets",
+        dataset_name="facet_round_trip",
+        harm_categories=facet_value,
+        authors=facet_value,
+        groups=facet_value,
+        parameters=facet_value,
+    )
+    await sqlite_instance.add_seed_groups_to_memory_async(prompt_groups=[SeedGroup(seeds=[seed])], added_by="test")
+
+    read_back = (await sqlite_instance.get_seed_groups_async(dataset_name="facet_round_trip"))[0].seeds[0]
+
+    assert read_back.harm_categories == facet_value
+    assert read_back.authors == facet_value
+    assert read_back.groups == facet_value
+    assert read_back.parameters == facet_value
+
+
 async def test_get_seeds_with_audio(sqlite_instance: MemoryInterface):
     """Test adding and retrieving seed prompts with an audio file."""
     temp_files = []
@@ -1841,6 +1864,17 @@ async def test_get_seeds_by_hash(sqlite_instance: MemoryInterface):
     assert len(retrieved_entries) == 1
     assert retrieved_entries[0].value == "Hello 1"
     assert retrieved_entries[0].value_sha256 == hello_1_hash
+
+
+@pytest.mark.parametrize("empty_filter", ["prompt_group_ids", "value_sha256"])
+async def test_get_seeds_empty_id_list_matches_nothing(sqlite_instance: MemoryInterface, empty_filter: str):
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedPrompt(value="Hello 1", dataset_name="ds", data_type="text")], added_by="test"
+    )
+
+    # Like get_message_pieces(prompt_ids=[]), an empty id list selects nothing; None still means no filter.
+    assert await sqlite_instance.get_seeds_async(dataset_name="ds", **{empty_filter: []}) == []
+    assert len(await sqlite_instance.get_seeds_async(dataset_name="ds", **{empty_filter: None})) == 1
 
 
 async def test_add_seed_prompts_no_serialization_for_text(sqlite_instance: MemoryInterface):
