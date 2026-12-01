@@ -382,8 +382,9 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         Generate SQL conditions for filtering by prompt metadata.
 
         Uses OPENJSON() to compare free-form metadata keys literally rather than
-        interpreting them as JSON path expressions. Only strings, numbers, and
-        booleans match, preserving JSON_VALUE() scalar filtering semantics.
+        interpreting them as JSON path expressions. Each filter value matches only
+        stored values of its own JSON kind: a str filter matches JSON strings, an
+        int filter matches JSON numbers, and a bool filter matches JSON true or false.
 
         Args:
             prompt_metadata (dict[str, str | int]): Dictionary of metadata key-value pairs to filter by.
@@ -396,15 +397,22 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         for index, (key, value) in enumerate(prompt_metadata.items()):
             key_param, value_param = f"md_key_{index}", f"md_value_{index}"
             alias = f"metadata_{index}"
+            # OPENJSON [type] is 1 for strings, 2 for numbers, and 3 for true/false,
+            # and [value] holds the JSON text. bool is checked before int because
+            # bool subclasses int, and its JSON text is lower case "true"/"false".
+            if isinstance(value, bool):
+                json_type, json_text = 3, "true" if value else "false"
+            else:
+                json_type, json_text = (2 if isinstance(value, int) else 1), str(value)
             json_conditions.append(
                 f"EXISTS (SELECT 1 FROM OPENJSON(prompt_metadata) AS [{alias}] "
                 f"WHERE [{alias}].[key] = :{key_param} "
                 f"AND DATALENGTH([{alias}].[key]) = DATALENGTH(CAST(:{key_param} AS NVARCHAR(MAX))) "
-                f"AND [{alias}].[type] IN (1, 2, 3) "
+                f"AND [{alias}].[type] = {json_type} "
                 f"AND [{alias}].[value] = :{value_param})"
             )
             bindparams[key_param] = key
-            bindparams[value_param] = str(value)
+            bindparams[value_param] = json_text
 
         # Combine both conditions
         conditions = f"{json_validation} AND " + " AND ".join(json_conditions)
@@ -655,12 +663,18 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         with closing(self._get_session()) as session:
             rows = session.execute(
                 text(
-                    """SELECT DISTINCT JSON_VALUE(atomic_attack_identifier,
-                        '$.children.attack_technique.children.attack.class_name') AS cls
+                    """SELECT DISTINCT COALESCE(
+                        JSON_VALUE(atomic_attack_identifier,
+                            '$.children.attack_technique.children.attack.class_name'),
+                        JSON_VALUE(atomic_attack_identifier, '$.children.attack.class_name')
+                    ) AS cls
                     FROM "AttackResultEntries"
                     WHERE ISJSON(atomic_attack_identifier) = 1
-                    AND JSON_VALUE(atomic_attack_identifier,
-                        '$.children.attack_technique.children.attack.class_name') IS NOT NULL"""
+                    AND COALESCE(
+                        JSON_VALUE(atomic_attack_identifier,
+                            '$.children.attack_technique.children.attack.class_name'),
+                        JSON_VALUE(atomic_attack_identifier, '$.children.attack.class_name')
+                    ) IS NOT NULL"""
                 )
             ).fetchall()
         return sorted(row[0] for row in rows)
@@ -668,7 +682,7 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
     def _execute_get_unique_converter_class_names(self) -> list[str]:
         """
         Azure SQL implementation: extract unique converter class_name values
-        from the children.attack_technique.children.attack.children.request_converters array
+        from the request_converters array of either identifier layout
         in the atomic_attack_identifier JSON column.
 
         Returns:
@@ -681,6 +695,13 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
                     FROM "AttackResultEntries"
                     CROSS APPLY OPENJSON(JSON_QUERY(atomic_attack_identifier,
                         '$.children.attack_technique.children.attack.children.request_converters')) AS c
+                    WHERE ISJSON(atomic_attack_identifier) = 1
+                    AND JSON_VALUE(c.value, '$.class_name') IS NOT NULL
+                    UNION
+                    SELECT DISTINCT JSON_VALUE(c.value, '$.class_name') AS cls
+                    FROM "AttackResultEntries"
+                    CROSS APPLY OPENJSON(JSON_QUERY(atomic_attack_identifier,
+                        '$.children.attack.children.request_converters')) AS c
                     WHERE ISJSON(atomic_attack_identifier) = 1
                     AND JSON_VALUE(c.value, '$.class_name') IS NOT NULL"""
                 )
