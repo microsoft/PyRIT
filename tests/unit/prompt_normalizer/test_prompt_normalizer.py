@@ -50,6 +50,7 @@ from pyrit.models import (
     Message,
     MessagePiece,
     PromptDataType,
+    PromptResponseError,
     SeedGroup,
     SeedPrompt,
 )
@@ -824,16 +825,29 @@ def _blocked_response() -> Message:
     )
 
 
-async def test_convert_values_skips_error_pieces_without_data_type_filter_async(*, mock_memory_instance) -> None:
-    blocked = _blocked_response()
-    original_value = blocked.get_value()
-    response_converter = ConverterConfiguration(converters=[ROT13Converter()])
+@pytest.mark.parametrize(
+    ("response_error", "data_type"),
+    [("blocked", "error"), ("blocked", "text"), ("none", "error")],
+)
+async def test_convert_values_skips_error_pieces_without_data_type_filter_async(
+    *, mock_memory_instance: MagicMock, response_error: PromptResponseError, data_type: PromptDataType
+) -> None:
+    error_piece = _blocked_response().get_piece()
+    error_piece.response_error = response_error
+    error_piece.original_value_data_type = data_type
+    error_piece.converted_value_data_type = data_type
+    error_piece.converter_identifiers = [Base64Converter().get_identifier()]
+    original_error = error_piece.model_dump()
+    healthy_piece = MessagePiece(role="assistant", original_value="Hello", conversation_id=error_piece.conversation_id)
+    message = Message(message_pieces=[error_piece, healthy_piece])
+    converter = ROT13Converter()
+    response_converter = ConverterConfiguration(converters=[converter])
 
-    await PromptNormalizer().convert_values_async(converter_configurations=[response_converter], message=blocked)
+    await PromptNormalizer().convert_values_async(converter_configurations=[response_converter], message=message)
 
-    assert blocked.get_value() == original_value
-    assert blocked.message_pieces[0].converted_value_data_type == "error"
-    assert blocked.message_pieces[0].converter_identifiers == []
+    assert error_piece.model_dump() == original_error
+    assert healthy_piece.converted_value == "Uryyb"
+    assert healthy_piece.converter_identifiers == [converter.get_identifier()]
 
 
 async def test_send_prompt_async_response_converters_pass_blocked_response_through_async(

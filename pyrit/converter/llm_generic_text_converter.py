@@ -10,7 +10,14 @@ from inspect import isroutine
 from pathlib import PurePath
 from typing import TYPE_CHECKING, Any
 
-from tenacity import AsyncRetrying, retry_if_exception_type, stop_after_attempt, wait_exponential, wait_none
+from tenacity import (
+    AsyncRetrying,
+    retry_if_exception_type,
+    retry_if_not_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+    wait_none,
+)
 
 from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.converter.converter import Converter, ConverterResult
@@ -345,7 +352,7 @@ class LLMGenericTextConverter(Converter):
 
         Raises:
             ConverterLLMResponseBlockedException: If the converter target blocked the request.
-                It is retried only when included in the retry exceptions.
+                Content-filter blocks are never retried.
             EmptyResponseException: If the converter target returned an empty response.
             PyritException: If the converter target returned another error response.
             RuntimeError: Defensive guard for an unreachable code path; tenacity always
@@ -368,7 +375,10 @@ class LLMGenericTextConverter(Converter):
         )
 
         async for attempt in AsyncRetrying(
-            retry=retry_if_exception_type(self._retry_exceptions),
+            retry=(
+                retry_if_exception_type(self._retry_exceptions)
+                & retry_if_not_exception_type(ConverterLLMResponseBlockedException)
+            ),
             stop=stop_strategy,
             wait=wait_strategy,
             reraise=True,

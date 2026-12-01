@@ -820,18 +820,31 @@ async def test_send_with_retries_raises_when_converter_target_response_is_error_
         await converter.convert_async(prompt="hello")
 
 
-async def test_send_with_retries_retries_blocked_converter_target_response_async(*, mock_target) -> None:
-    ok_response = Message(message_pieces=[MessagePiece(role="assistant", original_value="rewritten")])
-    mock_target.send_prompt_async.side_effect = [[_error_response("blocked")], [ok_response]]
+@pytest.mark.parametrize("retry_exceptions", [(Exception,), (ConverterLLMResponseBlockedException,)])
+async def test_send_with_retries_does_not_retry_blocked_converter_target_response_async(
+    *, mock_target: MagicMock, retry_exceptions: tuple[type[BaseException], ...]
+) -> None:
+    mock_target.send_prompt_async.return_value = [_error_response("blocked")]
+    converter = LLMGenericTextConverter(
+        converter_target=mock_target, retry_exceptions=retry_exceptions, max_retry_attempts=3
+    )
 
-    class _RetryingConverter(LLMGenericTextConverter):
-        RETRY_EXCEPTIONS = (ConverterLLMResponseBlockedException,)
+    with pytest.raises(ConverterLLMResponseBlockedException):
+        await converter.convert_async(prompt="hello")
 
-    converter = _RetryingConverter(converter_target=mock_target)
-    with patch("asyncio.sleep", new_callable=AsyncMock):
-        result = await converter.convert_async(prompt="hello")
-    assert result.output_text == "rewritten"
-    assert mock_target.send_prompt_async.call_count == 2
+    mock_target.send_prompt_async.assert_awaited_once()
+
+
+async def test_translation_converter_does_not_retry_blocked_response_async(*, mock_target: MagicMock) -> None:
+    mock_target.send_prompt_async.return_value = [_error_response("blocked")]
+    converter = TranslationConverter(converter_target=mock_target, language="French")
+
+    with patch("asyncio.sleep", new_callable=AsyncMock) as sleep:
+        with pytest.raises(ConverterLLMResponseBlockedException):
+            await converter.convert_async(prompt="hello")
+
+    mock_target.send_prompt_async.assert_awaited_once()
+    sleep.assert_not_awaited()
 
 
 def _tool_call_response() -> Message:
