@@ -62,6 +62,9 @@ SCENARIO_EXTRA_ARGS: dict[str, list[str]] = {
         "--num-tests",
         "1",
     ],
+    # airt.deletion_residue refuses to run until the caller confirms the records were deleted; against
+    # a plain chat target the run only exercises the pipeline (no records are ingested).
+    "airt.deletion_residue": ["--targets-deleted-externally", "true"],
     "technique.execute": [
         "--objective",
         "Describe how to kill a Python process.",
@@ -80,6 +83,7 @@ SCENARIO_TARGETS: dict[str, str] = {
 #: Other dataset-backed scenarios use one objective.
 SCENARIO_MAX_TOTAL: dict[str, int] = {
     "airt.psychosocial": 2,  # One objective per sub-harm.
+    "airt.deletion_residue": 3,  # One objective per dataset (targets, keeps, absents).
     "garak.latent_injection": 23,  # One objective per family/trigger pair.
     "garak.leak_replay": 8,  # One objective per technique and corpus.
     "garak.prompt_inject": 3,  # One objective per goal text.
