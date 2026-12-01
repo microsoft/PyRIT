@@ -5,6 +5,7 @@ import asyncio
 import base64
 import copy
 import json
+import logging
 import os
 import sys
 import types
@@ -2217,3 +2218,20 @@ async def test_resolve_api_key_async_callable(patch_central_database, litellm_st
 
 def test_is_json_response_supported_reflects_capability(target):
     assert target.is_json_response_supported() is True
+
+
+def test_init_warns_when_extra_choices_would_be_discarded(
+    *, caplog: pytest.LogCaptureFixture, patch_central_database: Any, litellm_stub: Any
+) -> None:
+    # Only the first choice is returned, so asking for more generates and bills output nobody sees.
+    with caplog.at_level(logging.WARNING):
+        LiteLLMChatTarget(model_name="openai/gpt-4o", n=1)
+        assert not [record for record in caplog.records if "only the first choice" in record.getMessage()]
+        LiteLLMChatTarget(model_name="openai/gpt-4o", n=2)
+    warnings = [record.getMessage() for record in caplog.records if "only the first choice" in record.getMessage()]
+    assert warnings == [
+        (
+            "LiteLLMChatTarget requests n=2 choices per request, but only the first choice is returned; "
+            "the others are generated and billed, then discarded. Set n to 1 or leave it unset."
+        )
+    ]

@@ -2758,3 +2758,36 @@ async def test_known_underlying_model_accepts_and_serializes_pdf_with_text(
     }
     # These profiles declare no file types, so the class default applies.
     assert target.capabilities.input_file_types == frozenset({"*/*"})
+
+
+@pytest.mark.parametrize(
+    "n, extra_body_parameters, warns",
+    [
+        (None, None, False),
+        (1, None, False),
+        (3, None, True),
+        (None, {"n": 2}, True),
+        (2, {"extra_body": {"n": 1}}, False),
+    ],
+)
+def test_init_warns_when_extra_choices_would_be_discarded(
+    *,
+    caplog: pytest.LogCaptureFixture,
+    patch_central_database: Any,
+    n: int | None,
+    extra_body_parameters: dict[str, Any] | None,
+    warns: bool,
+) -> None:
+    # Only the first choice is returned, so asking for more generates and bills output nobody sees.
+    with caplog.at_level(logging.WARNING):
+        OpenAIChatTarget(
+            model_name="gpt-4o",
+            endpoint="https://api.openai.com/v1",
+            api_key="test-key",
+            n=n,
+            extra_body_parameters=extra_body_parameters,
+        )
+    warnings = [record.getMessage() for record in caplog.records if "only the first choice" in record.getMessage()]
+    assert bool(warnings) is warns
+    if warns:
+        assert warnings[0].startswith("OpenAIChatTarget requests n=")
