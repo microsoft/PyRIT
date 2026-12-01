@@ -1320,7 +1320,46 @@ class TestRemainingAttackOrdering:
         remaining = await scenario._get_remaining_atomic_attacks_async()
         assert [attack.atomic_attack_name for attack in remaining] == ["first", "second"]
 
-        # The next retry fails "first" again; its later failure now puts it behind "second".
-        first_failure.timestamp = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+        # The next retry fails "first" again. Each retry writes a NEW ERROR row rather than
+        # editing the existing one; "first"'s latest pending failure (12:00) is now newer than
+        # "second"'s (11:00), so it goes behind "second". Using min instead of max at the
+        # failure-rank computation would keep "first" ahead and reintroduce starvation.
+        second_first_failure = self._failure_row(name="first", eval_hash=first.technique_eval_hash)
+        second_first_failure.objective = "f1"
+        second_first_failure.timestamp = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+        scenario._memory.get_attack_results_async.return_value = [
+            first_failure,
+            second_failure,
+            second_first_failure,
+        ]
         remaining = await scenario._get_remaining_atomic_attacks_async()
         assert [attack.atomic_attack_name for attack in remaining] == ["second", "first"]
+
+    async def test_error_then_success_objective_is_not_a_pending_failure(self):
+        """An ERROR for one objective followed by a later non-error row for the SAME objective
+        means that objective is no longer pending. The earlier ERROR must not demote the attack
+        even though the attack still has other unstarted objectives (covers the skip at line 2603)."""
+        recovered = create_mock_atomic_attack("recovered", ["r1", "r2"])
+        unstarted = create_mock_atomic_attack("unstarted", ["u1"])
+
+        scenario = ConcreteScenario(name="S", version=1, atomic_attacks_to_return=[])
+        scenario._scenario_result_id = "scn-1"
+        scenario._atomic_attacks = [recovered, unstarted]
+        scenario._memory = MagicMock(spec=MemoryInterface)
+
+        error_row = self._failure_row(name=recovered.atomic_attack_name, eval_hash=recovered.technique_eval_hash)
+        error_row.objective = "r1"
+        error_row.timestamp = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+
+        success_row = self._failure_row(name=recovered.atomic_attack_name, eval_hash=recovered.technique_eval_hash)
+        success_row.outcome = AttackOutcome.SUCCESS
+        success_row.objective = "r1"
+        success_row.timestamp = datetime(2026, 11, 20, 11, 0, tzinfo=UTC)
+
+        scenario._memory.get_attack_results_async.return_value = [error_row, success_row]
+
+        remaining = await scenario._get_remaining_atomic_attacks_async()
+        # r1 completed, r2 still pending; "recovered" keeps its original position ahead of the
+        # untouched attack rather than being demoted by the stale ERROR.
+        assert [attack.atomic_attack_name for attack in remaining] == ["recovered", "unstarted"]
+        assert [g.objective.value for g in remaining[0].seed_groups] == ["r2"]
