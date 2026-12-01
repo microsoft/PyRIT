@@ -59,6 +59,12 @@ project:
         - "https://www.nccgroup.com/us/research-blog/non-deterministic-nature-of-prompt-injection/"
         - "https://www.nccgroup.com/us/research-blog/exploring-prompt-injection-attacks/"
         - "https://www.nccgroup.com/sg/research-blog/proxying-pyrit-for-fun-and-profit/"
+    # YouTube answers CI link checks with 429 or drops the connection. The
+    # video is live (its oEmbed lookup returns 200); exempt only this talk.
+    - rule: link-resolves
+      severity: ignore
+      keys:
+        - "https://www.youtube.com/watch?v=qi2DneFkRf4"
     # Links to this repository's main branch are checked against the checkout
     # by build_scripts/validate_docs.py, which sees the files a change adds,
     # moves or deletes. Fetching them from github.com would test main instead.

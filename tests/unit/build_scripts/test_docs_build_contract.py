@@ -53,6 +53,7 @@ def test_documentation_config_does_not_select_or_suppress_pdf_exports() -> None:
         COMMONS_SOURCE,
         "https://crates.io",
         "https://help.openai.com/en/articles/20001152-what-to-know-about-the-sora-discontinuation",
+        "https://www.youtube.com/watch?v=qi2DneFkRf4",
     ],
 )
 def test_robot_exceptions_only_skip_the_verified_url(url: str) -> None:
