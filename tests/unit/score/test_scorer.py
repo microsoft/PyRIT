@@ -6,7 +6,7 @@ import logging
 import uuid
 from dataclasses import replace
 from textwrap import dedent
-from typing import assert_type
+from typing import Any, assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1853,7 +1853,7 @@ async def test_score_response_multiple_scorers_failure_cancels_and_drains_siblin
     slow_started = asyncio.Event()
     allow_slow_completion = asyncio.Event()
     events: list[str] = []
-    slow_task: asyncio.Task[list[Score]] | None = None
+    slow_task: asyncio.Task[Any] | None = None
 
     async def slow_score_async(**kwargs) -> list[Score]:
         nonlocal slow_task
@@ -1903,7 +1903,7 @@ async def test_score_response_multiple_scorers_outer_cancellation_during_drain_w
     slow_cleanup_started = asyncio.Event()
     allow_slow_cleanup = asyncio.Event()
     events: list[str] = []
-    slow_task: asyncio.Task[list[Score]] | None = None
+    slow_task: asyncio.Task[Any] | None = None
 
     async def slow_score_async(**kwargs: object) -> list[Score]:
         nonlocal slow_task

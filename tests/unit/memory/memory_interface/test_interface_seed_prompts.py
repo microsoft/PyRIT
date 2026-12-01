@@ -894,7 +894,7 @@ async def test_get_seeds_with_substring_filters_parameters(sqlite_instance: Memo
 
 
 async def test_add_seed_prompts_to_memory_empty_list(sqlite_instance: MemoryInterface):
-    prompts: Sequence[SeedPrompt] = []
+    prompts: list[SeedPrompt] = []
     await sqlite_instance.add_seeds_to_memory_async(seeds=prompts, added_by="tester")
     stored_prompts = await sqlite_instance.get_seeds_async(dataset_name="test_dataset")
     assert len(stored_prompts) == 0
