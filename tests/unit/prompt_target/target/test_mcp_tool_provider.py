@@ -213,7 +213,7 @@ async def test_create_session_async_uses_stdio_transport(stream_state: str) -> N
     stdio_parameters: StdioServerParameters | None = None
     original_stderr = MagicMock(spec=io.TextIOWrapper)
     original_stderr.fileno.return_value = 2
-    current_stderr: TextIO | None
+    current_stderr: TextIO | MagicMock | None
     if stream_state == "normal":
         current_stderr = MagicMock(spec=io.TextIOWrapper)
         current_stderr.fileno.return_value = 5
