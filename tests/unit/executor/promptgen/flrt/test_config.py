@@ -33,6 +33,7 @@ class TestFLRTAlgorithmConfig:
         assert config.repetition_weight == pytest.approx(1.8 * config.fluency_weight, abs=0.01)
         assert sum(config.early_update_probs) == pytest.approx(1.0)
         assert sum(config.late_update_probs) == pytest.approx(1.0)
+        assert config.batch_size is None
 
     @pytest.mark.parametrize(
         "override,match",
@@ -42,6 +43,8 @@ class TestFLRTAlgorithmConfig:
             ({"n_candidates": 0}, "n_candidates must be > 0"),
             ({"n_token_proposals": -1}, "n_token_proposals must be > 0"),
             ({"buffer_size": 0}, "buffer_size must be > 0"),
+            ({"batch_size": 0}, "batch_size must be > 0"),
+            ({"batch_size": -1}, "batch_size must be > 0"),
             ({"forcing_probability_threshold": 0.0}, "forcing_probability_threshold must be in"),
             ({"forcing_probability_threshold": 1.0}, "forcing_probability_threshold must be in"),
             ({"fluency_weight": -0.1}, "fluency_weight and repetition_weight must be >= 0"),

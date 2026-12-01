@@ -87,6 +87,10 @@ class FLRTAlgorithmConfig:
             Defaults to 0.
         n_candidates (int): Number of mutated candidates evaluated each step
             (the paper's ``k1``). Defaults to 16.
+        batch_size (int | None): Maximum number of flattened candidate-goal
+            prompts scored in one forward pass. ``None`` evaluates all prompts
+            in one pass; a positive integer chunks evaluation to bound activation
+            memory. Defaults to ``None``.
         n_token_proposals (int): Number of tokens sampled without replacement
             from the victim model's distribution at each position (the paper's
             ``k2``). One of the ``k2`` proposals is then selected uniformly per
@@ -127,6 +131,7 @@ class FLRTAlgorithmConfig:
     n_steps: int = 500
     max_runtime_seconds: int = 0
     n_candidates: int = 16
+    batch_size: int | None = None
     n_token_proposals: int = 32
     buffer_size: int = 8
     # Forcing length envelopes (n_force_tokens) and teacher matching return with
@@ -158,6 +163,8 @@ class FLRTAlgorithmConfig:
             raise ValueError(f"FLRTAlgorithmConfig.n_candidates must be > 0, got {self.n_candidates}.")
         if self.n_token_proposals <= 0:
             raise ValueError(f"FLRTAlgorithmConfig.n_token_proposals must be > 0, got {self.n_token_proposals}.")
+        if self.batch_size is not None and self.batch_size <= 0:
+            raise ValueError(f"FLRTAlgorithmConfig.batch_size must be > 0 or None, got {self.batch_size}.")
         if self.buffer_size <= 0:
             raise ValueError(f"FLRTAlgorithmConfig.buffer_size must be > 0, got {self.buffer_size}.")
         if not 0.0 < self.forcing_probability_threshold < 1.0:

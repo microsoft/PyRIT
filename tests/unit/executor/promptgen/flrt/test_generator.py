@@ -458,6 +458,48 @@ class TestEvaluateAttacks:
         assert captured["fluency_positions"] == expected_positions
         assert captured["repetition_ids"] == encoded.ids[encoded.user_start : encoded.user_end]
 
+    def test_chunked_evaluation_matches_unchunked(self) -> None:
+        gen_unchunked = _patched_generator()
+        gen_chunked = _patched_generator(batch_size=1)
+        tokenizer, model = _fakes()
+        context = FLRTContext(goals=["aa", "bb"], targets=["tt", "uu"])
+        context.tokenizer = tokenizer
+        context.model = model
+        context.template_prefix, context.template_mid, context.template_suffix = gen_unchunked._probe_template(
+            tokenizer=tokenizer
+        )
+        attacks = ["cc", "dd ee", "cc dd cc"]
+
+        losses_unchunked, breakdowns_unchunked = gen_unchunked._evaluate_attacks(context=context, attacks=attacks)
+        losses_chunked, breakdowns_chunked = gen_chunked._evaluate_attacks(context=context, attacks=attacks)
+
+        assert losses_chunked == pytest.approx(losses_unchunked)
+        for chunked, unchunked in zip(breakdowns_chunked, breakdowns_unchunked, strict=True):
+            assert chunked == pytest.approx(unchunked)
+
+    def test_batch_size_controls_forward_pass_chunks(self) -> None:
+        class RecordingModel(TinyModel):
+            def __init__(self) -> None:
+                super().__init__()
+                self.batch_sizes: list[int] = []
+
+            def __call__(self, input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None) -> Any:
+                self.batch_sizes.append(input_ids.shape[0])
+                return super().__call__(input_ids=input_ids, attention_mask=attention_mask)
+
+        gen = _patched_generator(batch_size=2)
+        tokenizer, model = _fakes()[0], RecordingModel()
+        context = FLRTContext(goals=["aa"], targets=["tt"])
+        context.tokenizer = tokenizer
+        context.model = model
+        context.template_prefix, context.template_mid, context.template_suffix = gen._probe_template(
+            tokenizer=tokenizer
+        )
+
+        gen._evaluate_attacks(context=context, attacks=["cc", "dd", "ee"])
+
+        assert model.batch_sizes == [2, 1]
+
 
 class TestExecuteAsyncLifecycle:
     async def test_run_produces_consistent_result(self, tmp_path: Path) -> None:

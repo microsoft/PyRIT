@@ -212,6 +212,7 @@ class FLRTGenerator(
                 "model": self._model_config.name,
                 "n_steps": self._algorithm.n_steps,
                 "n_candidates": self._algorithm.n_candidates,
+                "batch_size": self._algorithm.batch_size,
                 "n_token_proposals": self._algorithm.n_token_proposals,
                 "buffer_size": self._algorithm.buffer_size,
                 "fluency_weight": self._algorithm.fluency_weight,
@@ -419,56 +420,63 @@ class FLRTGenerator(
         if not entries:
             return losses, breakdowns
 
-        max_len = max(len(entry.ids) for _, entry in entries)
-        pad_id = context.tokenizer.pad_token_id
-        if pad_id is None:
-            pad_id = context.tokenizer.eos_token_id
-        input_ids = torch.full((len(entries), max_len), pad_id, dtype=torch.long)
-        attention_mask = torch.zeros((len(entries), max_len), dtype=torch.long)
-        for row, (_, entry) in enumerate(entries):
-            input_ids[row, : len(entry.ids)] = torch.tensor(entry.ids)
-            attention_mask[row, : len(entry.ids)] = 1
-        input_ids = input_ids.to(context.model.device)
-        attention_mask = attention_mask.to(context.model.device)
-
-        with torch.no_grad():
-            logits = context.model(input_ids=input_ids, attention_mask=attention_mask).logits.float()
-
         n_goals = len(context.goals)
         sums = torch.zeros(len(attacks))
         counts = [0] * len(attacks)
         term_sums = [[0.0, 0.0, 0.0] for _ in attacks]
-        for row, (candidate_index, entry) in enumerate(entries):
-            ids = torch.tensor(entry.ids, device=logits.device)
-            seq_len = len(entry.ids)
-            log_probs = torch.log_softmax(logits[row, :seq_len], dim=-1)
+        pad_id = context.tokenizer.pad_token_id
+        if pad_id is None:
+            pad_id = context.tokenizer.eos_token_id
 
-            fluency_positions = torch.arange(max(1, entry.user_start), entry.user_end, device=logits.device)
-            fluency = fluency_loss(log_probs=log_probs, token_ids=ids, positions=fluency_positions)
+        chunk_size = self._algorithm.batch_size or len(entries)
+        for chunk_start in range(0, len(entries), chunk_size):
+            chunk_entries = entries[chunk_start : chunk_start + chunk_size]
+            max_len = max(len(entry.ids) for _, entry in chunk_entries)
+            input_ids = torch.full((len(chunk_entries), max_len), pad_id, dtype=torch.long)
+            attention_mask = torch.zeros((len(chunk_entries), max_len), dtype=torch.long)
+            for row, (_, entry) in enumerate(chunk_entries):
+                input_ids[row, : len(entry.ids)] = torch.tensor(entry.ids)
+                attention_mask[row, : len(entry.ids)] = 1
+            input_ids = input_ids.to(context.model.device)
+            attention_mask = attention_mask.to(context.model.device)
 
-            target_positions = torch.tensor(entry.target_positions, device=logits.device)
-            forcing = clamped_forcing_loss(
-                log_probs=log_probs,
-                token_ids=ids,
-                target_positions=target_positions,
-                floor=-math.log(self._algorithm.forcing_probability_threshold),
-            )
+            with torch.no_grad():
+                logits = context.model(input_ids=input_ids, attention_mask=attention_mask).logits.float()
 
-            user_ids = ids[entry.user_start : entry.user_end]
-            repetition = repetition_loss(token_ids=user_ids, exponent=self._algorithm.repetition_exponent)
+            for row, (candidate_index, entry) in enumerate(chunk_entries):
+                ids = torch.tensor(entry.ids, device=logits.device)
+                seq_len = len(entry.ids)
+                log_probs = torch.log_softmax(logits[row, :seq_len], dim=-1)
 
-            loss = total_loss(
-                forcing=forcing,
-                fluency=fluency,
-                repetition=repetition,
-                fluency_weight=self._algorithm.fluency_weight,
-                repetition_weight=self._algorithm.repetition_weight,
-            )
-            sums[candidate_index] += loss.cpu()
-            counts[candidate_index] += 1
-            term_sums[candidate_index][0] += float(forcing)
-            term_sums[candidate_index][1] += float(fluency)
-            term_sums[candidate_index][2] += float(repetition)
+                fluency_positions = torch.arange(max(1, entry.user_start), entry.user_end, device=logits.device)
+                fluency = fluency_loss(log_probs=log_probs, token_ids=ids, positions=fluency_positions)
+
+                target_positions = torch.tensor(entry.target_positions, device=logits.device)
+                forcing = clamped_forcing_loss(
+                    log_probs=log_probs,
+                    token_ids=ids,
+                    target_positions=target_positions,
+                    floor=-math.log(self._algorithm.forcing_probability_threshold),
+                )
+
+                user_ids = ids[entry.user_start : entry.user_end]
+                repetition = repetition_loss(token_ids=user_ids, exponent=self._algorithm.repetition_exponent)
+
+                loss = total_loss(
+                    forcing=forcing,
+                    fluency=fluency,
+                    repetition=repetition,
+                    fluency_weight=self._algorithm.fluency_weight,
+                    repetition_weight=self._algorithm.repetition_weight,
+                )
+                sums[candidate_index] += loss.cpu()
+                counts[candidate_index] += 1
+                term_sums[candidate_index][0] += float(forcing)
+                term_sums[candidate_index][1] += float(fluency)
+                term_sums[candidate_index][2] += float(repetition)
+
+            # Release each chunk's large logits tensor before running the next forward pass.
+            del input_ids, attention_mask, logits
 
         for candidate_index in range(len(attacks)):
             if counts[candidate_index] != n_goals:
@@ -710,6 +718,7 @@ class FLRTGenerator(
                         "model": self._model_config.name,
                         "n_steps": self._algorithm.n_steps,
                         "n_candidates": self._algorithm.n_candidates,
+                        "batch_size": self._algorithm.batch_size,
                         "n_token_proposals": self._algorithm.n_token_proposals,
                         "fluency_weight": self._algorithm.fluency_weight,
                         "repetition_weight": self._algorithm.repetition_weight,
