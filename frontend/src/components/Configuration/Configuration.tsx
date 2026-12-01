@@ -318,7 +318,7 @@ export default function Configuration() {
         {environmentIsDirty && environmentSaving
           ? 'The save is still running and continues after you leave. If it fails, you will not see it here, and the draft does not stay on this tab.'
           : saveInFlight
-            ? 'The save is still running and continues after you leave. You will only be told about a failure on this tab.'
+            ? 'The save is still running and continues after you leave. You will only be told about a failure on the PyRIT Configuration tab.'
             : 'Your unsaved configuration changes will be lost if you continue.'}
       </ConfirmDialog>
       <ConfirmDialog

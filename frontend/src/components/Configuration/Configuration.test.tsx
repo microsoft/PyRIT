@@ -547,6 +547,7 @@ describe('Configuration', () => {
     // The request is already on its way, so nothing can be discarded from here on.
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveAccessibleName('Leave while saving?')
+    expect(dialog).toHaveTextContent('failure on the PyRIT Configuration tab')
     expect(dialog).not.toHaveTextContent(/will be lost/)
     expect(screen.getByRole('button', { name: 'Stay' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Discard changes' })).not.toBeInTheDocument()
@@ -667,7 +668,8 @@ describe('Configuration', () => {
     await leavePendingConfigurationSave(user)
 
     await user.click(screen.getByRole('button', { name: 'Go to scanner' }))
-    expect(await screen.findByRole('dialog', { name: 'Leave while saving?' })).toBeInTheDocument()
+    const dialog = await screen.findByRole('dialog', { name: 'Leave while saving?' })
+    expect(dialog).toHaveTextContent('failure on the PyRIT Configuration tab')
     await act(async () => {
       saving.resolve({
         content: '# retained draft', source: 'C:/Users/test/.pyrit/config.yaml',
