@@ -55,7 +55,7 @@ dependencies = [
     "confusable-homoglyphs>=3.3.1",
     "ecoji>=0.1.1",
     "datasets>=4.8.0",
-    "fastapi>=0.133.0",
+    "fastapi>=0.143.1",
     "httpx[http2]>=0.27.2",
     "httpx2>=2.5.0,<3",
     "jinja2>=3.1.6",
@@ -159,6 +159,11 @@ opencv = [
     "opencv-python>=4.11.0.86",
 ]
 
+presidio = [
+    "presidio-analyzer>=2.2.0",
+    "spacy>=3.8.13,!=3.8.14,!=3.8.15",  # 3.8.14-3.8.15 missing cp314 wheels
+]
+
 speech = [
     "azure-cognitiveservices-speech>=1.44.0",
 ]
@@ -188,6 +193,7 @@ all = [
     "ollama>=0.5.1",
     "opencv-python>=4.11.0.86",
     "playwright>=1.49.0",
+    "presidio-analyzer>=2.2.0",
     "pyarrow>=22.0.0; python_version >= '3.14'",
     "sentencepiece>=0.2.0",
     "spacy>=3.8.13,!=3.8.14,!=3.8.15",  # 3.8.14-3.8.15 missing cp314 wheels
