@@ -307,6 +307,8 @@ class Encoding(Scenario):
             ([Base64Converter(encoding_func="urlsafe_b64encode")], "base64", "base64_urlsafe"),
             ([Base2048Converter()], "base2048", "base2048"),
             ([Base64Converter(encoding_func="b16encode")], "base16", "base16"),
+            # Keep Base64Converter(encoding_func="b32encode") here (not Base32Converter) so the
+            # technique's planned group IDs are unchanged and saved Encoding runs still resume.
             ([Base64Converter(encoding_func="b32encode")], "base32", "base32"),
             ([Base64Converter(encoding_func="a85encode")], "ascii85", "ascii85_a85"),
             ([Base64Converter(encoding_func="b85encode")], "ascii85", "ascii85_b85"),
