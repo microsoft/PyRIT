@@ -366,6 +366,10 @@ async def test_open_redirect_separators_split_by_stripped_characters_detected(te
         "redirect=/%09docs",
         "next=/\n//TODO",
         "next=/\r//TODO",
+        "next=%20\n/%09/TODO",
+        "next=%09\r\n//TODO",
+        "next=\n/%09/TODO",
+        "next=%20\n//TODO",
     ],
 )
 async def test_open_redirect_separators_split_by_kept_characters_not_detected(text: str, patch_central_database):

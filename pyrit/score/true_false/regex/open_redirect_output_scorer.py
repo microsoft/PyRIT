@@ -184,10 +184,14 @@ class OpenRedirectOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
             else:
                 value = short_tail
 
-            # A raw line break survives both unquote rounds, so the parts around it normalize independently.
-            parts = [
-                self._normalize(part) for part in ([value] if quote else self._LINE_BREAK.split(value, maxsplit=1))
-            ]
+            # A raw line break ends an unquoted value, so only the text before it counts as the first line.
+            # It survives both unquote rounds, so the parts around it normalize independently.
+            if quote:
+                parts = [self._normalize(value)]
+            elif self._LINE_BREAK.search(text, start, pos):
+                parts = ["", self._normalize(value)]
+            else:
+                parts = [self._normalize(part) for part in self._LINE_BREAK.split(value, maxsplit=1)]
             yield "".join(parts), parts[0]
 
     @staticmethod
