@@ -41,6 +41,7 @@ from pyrit.prompt_target.common.target_capabilities import (
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.common.tool_provider import Tool, ToolProvider
 from pyrit.prompt_target.common.utils import (
+    advertises_function_tools,
     build_empty_truncated_response,
     limit_requests_per_minute,
     validate_frequency_penalty,
@@ -215,6 +216,15 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
 
         self._extra_body_parameters = extra_body_parameters
         super().__init__(custom_configuration=custom_configuration, **kwargs)
+        # Set even over a custom configuration, since recreate_instance gives a copy its source's configuration.
+        function_tools = advertises_function_tools(
+            self._extra_body_parameters, has_configured_tools=bool(self._direct_tools or self._tool_providers)
+        )
+        if function_tools != self.capabilities.supports_function_tools:
+            self.apply_capabilities(
+                capabilities=self.capabilities.model_copy(update={"supports_function_tools": function_tools})
+            )
+            self._refresh_generation_capabilities()
 
     def _generation_capabilities_for_mode(self, capabilities: TargetCapabilities) -> TargetCapabilities:
         capabilities = super()._generation_capabilities_for_mode(capabilities)

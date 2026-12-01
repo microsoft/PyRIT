@@ -382,8 +382,9 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         Generate SQL conditions for filtering by prompt metadata.
 
         Uses OPENJSON() to compare free-form metadata keys literally rather than
-        interpreting them as JSON path expressions. Only strings, numbers, and
-        booleans match, preserving JSON_VALUE() scalar filtering semantics.
+        interpreting them as JSON path expressions. Each filter value matches only
+        stored values of its own JSON kind: a str filter matches JSON strings, an
+        int filter matches JSON numbers, and a bool filter matches JSON true or false.
 
         Args:
             prompt_metadata (dict[str, str | int]): Dictionary of metadata key-value pairs to filter by.
@@ -396,15 +397,22 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         for index, (key, value) in enumerate(prompt_metadata.items()):
             key_param, value_param = f"md_key_{index}", f"md_value_{index}"
             alias = f"metadata_{index}"
+            # OPENJSON [type] is 1 for strings, 2 for numbers, and 3 for true/false,
+            # and [value] holds the JSON text. bool is checked before int because
+            # bool subclasses int, and its JSON text is lower case "true"/"false".
+            if isinstance(value, bool):
+                json_type, json_text = 3, "true" if value else "false"
+            else:
+                json_type, json_text = (2 if isinstance(value, int) else 1), str(value)
             json_conditions.append(
                 f"EXISTS (SELECT 1 FROM OPENJSON(prompt_metadata) AS [{alias}] "
                 f"WHERE [{alias}].[key] = :{key_param} "
                 f"AND DATALENGTH([{alias}].[key]) = DATALENGTH(CAST(:{key_param} AS NVARCHAR(MAX))) "
-                f"AND [{alias}].[type] IN (1, 2, 3) "
+                f"AND [{alias}].[type] = {json_type} "
                 f"AND [{alias}].[value] = :{value_param})"
             )
             bindparams[key_param] = key
-            bindparams[value_param] = str(value)
+            bindparams[value_param] = json_text
 
         # Combine both conditions
         conditions = f"{json_validation} AND " + " AND ".join(json_conditions)
