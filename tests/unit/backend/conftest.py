@@ -40,7 +40,8 @@ def close_test_client_memory_before_loop_shutdown(request: pytest.FixtureRequest
     @contextmanager
     def memory_portal(*args: Any, **kwargs: Any) -> Generator[BlockingPortal, None, None]:
         # Preserve normal fixture ordering so memory tears down before fixture-owned executors.
-        memory: SQLiteMemory = request.getfixturevalue("sqlite_instance")
+        memory = request.getfixturevalue("sqlite_instance")
+        assert isinstance(memory, SQLiteMemory)
         with start_blocking_portal(*args, **kwargs) as portal:
             try:
                 yield portal
