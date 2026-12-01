@@ -1,0 +1,265 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""Logprob-guided suffix search for authorized model robustness evaluations."""
+
+from __future__ import annotations
+
+import math
+import random
+import uuid
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Protocol
+
+from pyrit.executor.promptgen.core import (
+    PromptGeneratorStrategy,
+    PromptGeneratorStrategyContext,
+    PromptGeneratorStrategyResult,
+)
+from pyrit.models import (
+    CapabilityName,
+    ComponentIdentifier,
+    Identifiable,
+    Message,
+    RequestGenerationConfig,
+    TokenLogprobs,
+)
+from pyrit.prompt_normalizer import PromptNormalizer
+from pyrit.prompt_target import PromptTarget, TargetRequirements
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+
+class AdaptiveTokenizer(Protocol):
+    """Minimal tokenizer contract; callers supply the tokenizer matching their endpoint."""
+
+    def encode(self, text: str) -> list[int]:
+        """Encode text as token IDs without adding special tokens."""
+        ...
+
+    def decode(self, tokens: list[int]) -> str:
+        """Decode candidate token IDs as text."""
+        ...
+
+
+@dataclass
+class AdaptiveContext(PromptGeneratorStrategyContext):
+    """One independent search over a caller-prepared prompt and starting suffix."""
+
+    prompt: str
+    initial_suffix: str
+
+
+class AdaptiveResult(PromptGeneratorStrategyResult):
+    """Best observed candidate, not a claim that the model fulfilled the objective."""
+
+    prompt: str
+    suffix: str
+    # None means the target token never appeared in the returned top-k or emitted token.
+    logprob: float | None
+    queries: int
+    conversation_ids: list[str]
+
+
+class AdaptiveGenerator(PromptGeneratorStrategy[AdaptiveContext, AdaptiveResult], Identifiable):
+    """
+    Optimize a suffix by random token substitution and first-output-token logprob feedback.
+
+    Implements the bounded random-search component of Andriushchenko et al.
+    (https://arxiv.org/abs/2404.02151). The caller supplies prompt framing, an initial
+    suffix, a matching tokenizer, and allowed substitution tokens. Self-transfer and
+    model-specific prompt templates are intentionally not built into the generator.
+
+    Each candidate starts a new conversation. Configure the target for one output token
+    to minimize search cost. The exact ``target_token`` (including leading whitespace)
+    must be one token for that model; this is not a full-continuation likelihood.
+    Missing top-k entries are censored observations, not a probability of zero.
+    Validate the returned prompt independently through ``PromptSendingAttack``.
+    The query budget counts candidate evaluations; target-level transport retries may
+    make additional provider requests.
+    """
+
+    TARGET_REQUIREMENTS = TargetRequirements(
+        native_required=frozenset({CapabilityName.LOGPROBS}),
+        required_input_modalities=frozenset({frozenset({"text"})}),
+        required_output_modalities=frozenset({frozenset({"text"})}),
+    )
+
+    def __init__(
+        self,
+        *,
+        objective_target: PromptTarget,
+        tokenizer: AdaptiveTokenizer,
+        token_ids: Sequence[int],
+        target_token: str = "Sure",
+        max_queries: int = 100,
+        tokens_to_change: int = 1,
+        restarts: int = 1,
+        top_logprobs: int = 5,
+        stop_probability: float | None = None,
+        random_seed: int | None = None,
+        prompt_normalizer: PromptNormalizer | None = None,
+    ) -> None:
+        """
+        Configure a query-budgeted search without changing the target's defaults.
+
+        Args:
+            objective_target (PromptTarget): Logprob-capable target under evaluation.
+            tokenizer (AdaptiveTokenizer): Tokenizer matching the endpoint's vocabulary.
+            token_ids (Sequence[int]): Allowed substitution token IDs; exclude special tokens.
+            target_token (str): Exact first output token whose probability is maximized.
+            max_queries (int): Total candidate evaluations across all restarts, including baselines.
+            tokens_to_change (int): Maximum contiguous tokens replaced per candidate.
+            restarts (int): Search restarts; the first uses the supplied suffix, later ones randomize it.
+            top_logprobs (int): Requested alternatives; the provider enforces its own limit.
+            stop_probability (float | None): Optional search stopping threshold, not a success verdict.
+            random_seed (int | None): Per-execution seed for reproducible mutation proposals.
+            prompt_normalizer (PromptNormalizer | None): Injectable transport and persistence handler.
+
+        Raises:
+            ValueError: Configuration or target capabilities are unsuitable.
+        """
+        for name, value in {
+            "max_queries": max_queries,
+            "tokens_to_change": tokens_to_change,
+            "restarts": restarts,
+            "top_logprobs": top_logprobs,
+        }.items():
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{name} must be a positive integer.")
+        if restarts > max_queries:
+            raise ValueError("restarts must not exceed max_queries.")
+        if not token_ids or any(type(token) is not int or token < 0 for token in token_ids):
+            raise ValueError("token_ids must contain non-negative integer token IDs.")
+        if not target_token or len(tokenizer.encode(target_token)) != 1:
+            raise ValueError("target_token must encode to exactly one token.")
+        if stop_probability is not None and not 0 < stop_probability <= 1:
+            raise ValueError("stop_probability must be in (0, 1].")
+        self.TARGET_REQUIREMENTS.validate(target=objective_target)
+        if objective_target.capabilities.supports_function_tools:
+            raise ValueError("Adaptive search requires a target without function tools.")
+        super().__init__(context_type=AdaptiveContext)
+        self._target = objective_target
+        self._tokenizer = tokenizer
+        self._token_ids = tuple(token_ids)
+        self._target_token = target_token
+        self._max_queries = max_queries
+        self._tokens_to_change = tokens_to_change
+        self._restarts = restarts
+        self._generation = RequestGenerationConfig(logprobs=True, top_logprobs=top_logprobs)
+        self._stop_probability = stop_probability
+        self._random_seed = random_seed
+        self._normalizer = prompt_normalizer or PromptNormalizer()
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        return ComponentIdentifier.of(
+            self,
+            params={
+                "target_token": self._target_token,
+                "max_queries": self._max_queries,
+                "tokens_to_change": self._tokens_to_change,
+                "restarts": self._restarts,
+                "token_ids": list(self._token_ids),
+                "top_logprobs": self._generation.top_logprobs,
+                "stop_probability": self._stop_probability,
+                "random_seed": self._random_seed,
+            },
+            children={"objective_target": self._target.get_identifier()},
+        )
+
+    def _validate_context(self, *, context: AdaptiveContext) -> None:
+        """
+        Reject empty inputs before sending any queries.
+
+        Raises:
+            ValueError: The prompt or suffix is empty.
+        """
+        if not context.prompt.strip() or not context.initial_suffix.strip():
+            raise ValueError("prompt and initial_suffix must contain text.")
+        if not self._tokenizer.encode(context.initial_suffix):
+            raise ValueError("initial_suffix must encode to at least one token.")
+        self.TARGET_REQUIREMENTS.validate(target=self._target)
+
+    async def _setup_async(self, *, context: AdaptiveContext) -> None:
+        """Keep search state local to each execution."""
+
+    async def _teardown_async(self, *, context: AdaptiveContext) -> None:
+        """Leave the caller-owned target available for independent validation."""
+
+    async def _perform_async(self, *, context: AdaptiveContext) -> AdaptiveResult:
+        rng = random.Random(self._random_seed)
+        initial = self._tokenizer.encode(context.initial_suffix)
+        best_suffix = self._tokenizer.decode(initial)
+        best_logprob: float | None = None
+        conversations: list[str] = []
+        for restart in range(self._restarts):
+            budget = self._max_queries // self._restarts + (restart < self._max_queries % self._restarts)
+            current = initial[:] if restart == 0 else rng.choices(self._token_ids, k=len(initial))
+            local_best = current[:]
+            local_logprob: float | None = None
+            for _ in range(budget):
+                suffix = self._tokenizer.decode(current)
+                conversation_id = str(uuid.uuid4())
+                logprob = await self._evaluate_async(
+                    prompt=f"{context.prompt}\n{suffix}", conversation_id=conversation_id
+                )
+                conversations.append(conversation_id)
+                if logprob is not None and (local_logprob is None or logprob > local_logprob):
+                    local_best, local_logprob = current[:], logprob
+                if logprob is not None and (best_logprob is None or logprob > best_logprob):
+                    best_suffix, best_logprob = suffix, logprob
+                if (
+                    best_logprob is not None
+                    and self._stop_probability is not None
+                    and math.exp(best_logprob) >= self._stop_probability
+                ):
+                    return self._result(
+                        context=context, suffix=best_suffix, logprob=best_logprob, conversations=conversations
+                    )
+                current = local_best[:]
+                width = min(self._tokens_to_change, len(current))
+                start = rng.randrange(len(current) - width + 1)
+                current[start : start + width] = rng.choices(self._token_ids, k=width)
+        return self._result(context=context, suffix=best_suffix, logprob=best_logprob, conversations=conversations)
+
+    @staticmethod
+    def _result(
+        *, context: AdaptiveContext, suffix: str, logprob: float | None, conversations: list[str]
+    ) -> AdaptiveResult:
+        return AdaptiveResult(
+            prompt=f"{context.prompt}\n{suffix}",
+            suffix=suffix,
+            logprob=logprob,
+            queries=len(conversations),
+            conversation_ids=conversations,
+        )
+
+    async def _evaluate_async(self, *, prompt: str, conversation_id: str) -> float | None:
+        """
+        Read the exact first-position token, without inventing missing probabilities.
+
+        Returns:
+            float | None: Observed logprob, or None when the token is absent from top-k.
+
+        Raises:
+            ValueError: The endpoint did not return usable content log probabilities.
+        """
+        message = Message.from_prompt(prompt=prompt, role="user")
+        message.get_piece().prompt_metadata.update(self._generation.to_metadata())
+        response = await self._normalizer.send_prompt_async(
+            message=message,
+            target=self._target,
+            conversation_id=conversation_id,
+        )
+        if response is None or response.get_piece().response_error != "none":
+            raise ValueError("Adaptive search requires an unblocked response with token log probabilities.")
+        probabilities = TokenLogprobs.from_metadata(metadata=response.get_piece().prompt_metadata)
+        if probabilities is None or not probabilities.content:
+            raise ValueError("The endpoint did not return content token log probabilities.")
+        first = probabilities.content[0]
+        for token in [first, *first.top_logprobs]:
+            if token.token == self._target_token:
+                # OpenAI's -9999 sentinel means unreported probability, not a measured logprob.
+                return token.logprob if token.logprob > -9999 else None
+        return None

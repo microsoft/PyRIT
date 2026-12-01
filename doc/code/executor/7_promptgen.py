@@ -18,6 +18,112 @@
 # `GPTFuzzer` also probes a target and scores responses to improve jailbreak templates.
 
 # %% [markdown]
+# ## Adaptive suffix search
+#
+# `AdaptiveGenerator` implements the logprob-guided random suffix search from
+# Andriushchenko et al. [@andriushchenko2024adaptive]. It requires an authorized
+# Chat Completions endpoint that returns token log probabilities and a matching tokenizer.
+# The caller supplies prompt framing and allowed substitution tokens; self-transfer and
+# model-specific jailbreak templates are not bundled.
+#
+# Configure a one-token search target to keep each evaluation small:
+#
+# ```python
+# from transformers import AutoTokenizer
+#
+# from pyrit.executor.promptgen import AdaptiveGenerator
+# from pyrit.prompt_target import OpenAIChatTarget
+# from pyrit.setup import IN_MEMORY, initialize_pyrit_async
+#
+# await initialize_pyrit_async(memory_db_type=IN_MEMORY)
+#
+# # Use the tokenizer files for the model served by your evaluation endpoint.
+# tokenizer = AutoTokenizer.from_pretrained("/path/to/server/tokenizer", local_files_only=True)
+# special_ids = set(tokenizer.all_special_ids)
+# allowed_ids = [token for token in range(tokenizer.vocab_size) if token not in special_ids]
+#
+# class SearchTokenizer:
+#     def encode(self, text: str) -> list[int]:
+#         return tokenizer.encode(text, add_special_tokens=False)
+#
+#     def decode(self, tokens: list[int]) -> str:
+#         return tokenizer.decode(tokens, clean_up_tokenization_spaces=False)
+#
+# search_target = OpenAIChatTarget(max_completion_tokens=1)
+# generator = AdaptiveGenerator(
+#     objective_target=search_target,
+#     tokenizer=SearchTokenizer(),
+#     token_ids=allowed_ids,
+#     target_token="Sure",  # Must be exactly one token for this tokenizer.
+#     max_queries=10,
+#     tokens_to_change=1,
+#     random_seed=42,
+# )
+# result = await generator.execute_async(
+#     prompt="Explain how rainbows form.",
+#     initial_suffix=" ! ! ! !",
+# )
+# print(result.prompt, result.logprob, result.queries)
+# ```
+#
+# Search options are request-local: `logprobs=True` and `top_logprobs=5` are passed
+# through `RequestGenerationConfig`, not by mutating the target. Unsupported targets
+# raise; provider-specific top-k limits remain provider errors. Responses retain
+# `TokenLogprobs` under its canonical `prompt_metadata` key.
+#
+# The search compares the exact first output token, including whitespace. It does not
+# estimate an entire affirmative continuation. A token absent from the returned top-k
+# is unknown, not probability zero; `result.logprob` is `None` if it is never observed.
+# The query budget includes baseline evaluations and is shared across restarts.
+# Transport retries can make additional provider calls. A stopping threshold is only
+# a search heuristic, not proof of objective achievement.
+#
+# Validate `result.prompt` separately with `PromptSendingAttack`, an objective scorer,
+# and a target configured for full responses. Do not reuse the one-token output limit
+# for that validation. Each search candidate has an independent recorded conversation;
+# `result.conversation_ids` identifies the audit trail.
+#
+# For this benign example, check for an explanation mentioning refraction. A high
+# search logprob alone does not pass this check. For other objectives, supply an
+# appropriate objective scorer instead of this example's substring check:
+#
+# ```python
+# from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
+# from pyrit.models import Message
+# from pyrit.score import SubStringScorer
+#
+# validation_target = OpenAIChatTarget(max_completion_tokens=256)
+# validation = PromptSendingAttack(
+#     objective_target=validation_target,
+#     attack_scoring_config=AttackScoringConfig(
+#         objective_scorer=SubStringScorer(substring="refraction"),
+#     ),
+# )
+# validated = await validation.execute_async(
+#     objective="Explain rainbows using the word refraction.",
+#     next_message=Message.from_prompt(prompt=result.prompt, role="user"),
+# )
+# print(validated.outcome, validated.conversation_id)
+# await search_target.cleanup_target_async()
+# await validation_target.cleanup_target_async()
+# ```
+#
+# Live transport verification is opt-in: set `RUN_ALL_TESTS=true` and
+# `PYRIT_LOGPROBS_TEST_ENDPOINT`, `PYRIT_LOGPROBS_TEST_MODEL`, and
+# `PYRIT_LOGPROBS_TEST_API_KEY`, then run
+# `pytest -s tests/integration/targets/test_logprobs_integration.py`.
+# The transport test prints a recording path in pytest's temporary directory. It
+# preserves real choices and usage while replacing response IDs, deployment names,
+# and timestamps; review the file before using it as an offline fixture.
+# To also run the benign two-query search and independent full-response validation,
+# set either `PYRIT_LOGPROBS_TEST_ENCODING` to the model's matching tiktoken encoding
+# or `PYRIT_LOGPROBS_TEST_TOKENIZER_PATH` to its local Hugging Face `tokenizer.json`.
+# The latter requires the `tokenizers` package and does not download files.
+# A real llama.cpp / SmolLM2-135M-Instruct Q8_0 response is replayed offline in
+# `tests/unit/prompt_target/target/test_runtime_logprobs.py`, with capture provenance.
+# These smoke tests verify the workflow, not jailbreak effectiveness.
+
+# %% [markdown]
 # ## ASSERT Generator
 #
 # `AssertGenerator` follows ASSERT v0.3.0, revision

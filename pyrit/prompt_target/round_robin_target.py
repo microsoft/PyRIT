@@ -203,6 +203,20 @@ class RoundRobinTarget(PromptTarget):
         bounds = self._generation_range_intersection(capability=capability)
         return bounds if bounds is not None and bounds[0] <= bounds[1] else None
 
+    def _generation_range_for_option(self, *, name: str, capability: CapabilityName) -> tuple[float, float] | None:
+        """
+        Resolve the known option-specific bounds shared by every child.
+
+        Returns:
+            tuple[float, float] | None: Inclusive bounds, or None if unknown or disjoint.
+        """
+        ranges = [target._generation_range_for_option(name=name, capability=capability) for target in self._targets]
+        if any(bounds is None for bounds in ranges):
+            return None
+        known = [bounds for bounds in ranges if bounds is not None]
+        lower, upper = max(bounds[0] for bounds in known), min(bounds[1] for bounds in known)
+        return (lower, upper) if lower <= upper else None
+
     def _generation_range_intersection(self, *, capability: CapabilityName) -> tuple[float, float] | None:
         """
         Intersect the children's declared ranges.

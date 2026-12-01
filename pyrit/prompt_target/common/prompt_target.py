@@ -27,6 +27,7 @@ from pyrit.models import (
     RequestGenerationInfo,
     RequestTraceContext,
     TargetIdentifier,
+    TokenLogprobs,
     ToolCaptureCoverage,
     ToolDefinition,
     WebSearchConfig,
@@ -459,6 +460,8 @@ class PromptTarget(Identifiable):
             # A resent request must not keep the identifiers of its earlier send if this one is rejected.
             ProviderTraceReference.clear_metadata(piece.prompt_metadata)
             RequestGenerationInfo.clear_metadata(piece.prompt_metadata)
+            # Clear response evidence before normalization can copy the outbound request.
+            piece.prompt_metadata.pop(TokenLogprobs.METADATA_KEY, None)
             piece.prompt_metadata[RequestTraceContext.REQUEST_METADATA_KEY] = 1
         message.validate()
         generation_config = self.validate_request_generation_config(message)
@@ -567,7 +570,7 @@ class PromptTarget(Identifiable):
         for name, capability in config.FIELD_CAPABILITIES.items():
             value = getattr(config, name)
             if value is not None:
-                bounds = self.generation_range(capability=capability)
+                bounds = self._generation_range_for_option(name=name, capability=capability)
                 if bounds is not None and not bounds[0] <= value <= bounds[1]:
                     raise ValueError(f"{name} must be between {bounds[0]:g} and {bounds[1]:g} inclusive.")
         self._validate_request_generation_config(config)
@@ -600,7 +603,8 @@ class PromptTarget(Identifiable):
         Called by ``send_prompt_async`` after validation and normalization.
 
         Adapters opting into ``_SUPPORTED_GENERATION_CAPABILITIES`` declare bounds via
-        ``generation_range`` and validate modes in ``_validate_request_generation_config``.
+        ``generation_range`` (or ``_generation_range_for_option`` for options sharing a
+        capability) and validate modes in ``_validate_request_generation_config``.
         After asynchronous payload preparation, revalidate before provider I/O,
         apply overrides to the actual payload (including passthrough settings),
         and write ``RequestGenerationInfo`` to the normalized request's first piece.
@@ -1137,8 +1141,19 @@ class PromptTarget(Identifiable):
         return {
             name: bounds
             for name, capability in RequestGenerationConfig.FIELD_CAPABILITIES.items()
-            if (bounds := self.generation_range(capability=capability)) is not None
+            if (bounds := self._generation_range_for_option(name=name, capability=capability)) is not None
         }
+
+    def _generation_range_for_option(self, *, name: str, capability: CapabilityName) -> tuple[float, float] | None:
+        """
+        Resolve option-specific bounds without conflating fields sharing a capability.
+
+        Returns:
+            tuple[float, float] | None: Inclusive bounds, or None when unspecified.
+        """
+        if list(RequestGenerationConfig.FIELD_CAPABILITIES.values()).count(capability) > 1:
+            return None
+        return self.generation_range(capability=capability)
 
     def generation_range(self, *, capability: CapabilityName) -> tuple[float, float] | None:
         """

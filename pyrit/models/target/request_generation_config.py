@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, FiniteFloat
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
 from pyrit.models.target.target_capabilities import CapabilityName
 
@@ -37,8 +37,29 @@ class RequestGenerationConfig(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True, extra="forbid", allow_inf_nan=False)
 
     METADATA_KEY: ClassVar[str] = "request_generation_config"
-    FIELD_CAPABILITIES: ClassVar[dict[str, CapabilityName]] = {"temperature": CapabilityName.TEMPERATURE}
+    FIELD_CAPABILITIES: ClassVar[dict[str, CapabilityName]] = {
+        "temperature": CapabilityName.TEMPERATURE,
+        "logprobs": CapabilityName.LOGPROBS,
+        "top_logprobs": CapabilityName.LOGPROBS,
+    }
     temperature: float | None = None
+    logprobs: bool | None = None
+    top_logprobs: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _validate_logprobs(self) -> RequestGenerationConfig:
+        """
+        Require log probabilities when requesting alternatives.
+
+        Returns:
+            RequestGenerationConfig: The validated configuration.
+
+        Raises:
+            ValueError: Alternatives were requested without enabling log probabilities.
+        """
+        if self.top_logprobs is not None and self.logprobs is not True:
+            raise ValueError("top_logprobs requires logprobs=True.")
+        return self
 
     @property
     def required_capabilities(self) -> frozenset[CapabilityName]:
@@ -106,6 +127,16 @@ class ParameterResolution(BaseModel):
     source: Literal["request", "target_default", "provider_default"]
 
 
+class LogprobParameterResolution(BaseModel):
+    """Requested and submitted logprob options, retaining boolean and integer types."""
+
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+
+    requested: bool | int | None
+    resolved: bool | int | None
+    source: Literal["request", "target_default", "provider_default"]
+
+
 class RequestGenerationInfo(BaseModel):
     """Framework-authored generation evidence for one logical send, not a provider success claim."""
 
@@ -113,6 +144,8 @@ class RequestGenerationInfo(BaseModel):
 
     METADATA_KEY: ClassVar[str] = "_pyrit_generation"
     temperature: ParameterResolution
+    logprobs: LogprobParameterResolution | None = None
+    top_logprobs: LogprobParameterResolution | None = None
     request_piece_ids: tuple[str, ...] = ()
 
     def to_metadata(self) -> dict[str, Any]:
@@ -122,7 +155,8 @@ class RequestGenerationInfo(BaseModel):
         Returns:
             dict[str, Any]: JSON-compatible evidence metadata.
         """
-        return {self.METADATA_KEY: self.model_dump(mode="json")}
+        excluded = {name for name in ("logprobs", "top_logprobs") if getattr(self, name) is None}
+        return {self.METADATA_KEY: self.model_dump(mode="json", exclude=excluded)}
 
     @classmethod
     def from_metadata(cls, *, metadata: dict[str, Any] | None) -> RequestGenerationInfo | None:

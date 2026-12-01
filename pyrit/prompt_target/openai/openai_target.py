@@ -55,7 +55,7 @@ logger = logging.getLogger(__name__)
 
 class _GenerationDeclarations(TypedDict, total=False):
     supports_temperature: bool
-    ranges: dict[CapabilityName, tuple[float, float]]
+    ranges: dict[str, tuple[float, float]]
 
 
 class _OpenAIModelSampling:
@@ -298,7 +298,9 @@ class OpenAITarget(PromptTarget):
                 capability = RequestGenerationConfig.FIELD_CAPABILITIES.get(name)
                 if capability is None:
                     raise ValueError(f"Unknown generation option: {name}")
-                self._apply_generation_range(capability=capability, bounds=bounds)
+                if name == "logprobs":
+                    raise ValueError("logprobs is boolean and cannot have numeric generation bounds.")
+                self._apply_generation_range(name=name, bounds=bounds)
         self._declared_generation = deepcopy(self._effective_generation)
 
         # Initialize parent with endpoint and model_name
@@ -341,33 +343,50 @@ class OpenAITarget(PromptTarget):
 
     def generation_range(self, *, capability: CapabilityName) -> tuple[float, float] | None:
         """
-        Resolve declared or inferred bounds independently of the current sampling mode.
+        Resolve bounds for a capability identifying exactly one generation option.
 
         Returns:
-            tuple[float, float] | None: Inclusive bounds for implemented generation options.
+            tuple[float, float] | None: Inclusive bounds, or None if unspecified or ambiguous.
         """
-        if capability not in self._SUPPORTED_GENERATION_CAPABILITIES:
+        names = [name for name, flag in RequestGenerationConfig.FIELD_CAPABILITIES.items() if flag == capability]
+        if len(names) != 1 or capability not in self._SUPPORTED_GENERATION_CAPABILITIES:
             return None
-        bounds = self._effective_generation.get("ranges", {}).get(capability)
+        bounds = self._effective_generation.get("ranges", {}).get(names[0])
         if bounds is not None:
             return bounds
         return _OpenAIModelSampling.generation_range(
             capability=capability, model_name=self._effective_generation_parameters()["model"]
         )
 
-    def _apply_generation_range(self, *, capability: CapabilityName, bounds: tuple[float, float] | None) -> None:
+    def _generation_range_for_option(self, *, name: str, capability: CapabilityName) -> tuple[float, float] | None:
         """
-        Apply validated capability-specific bounds until the next model change; None restores inference.
+        Resolve declared or inferred bounds for one numeric generation option.
+
+        Returns:
+            tuple[float, float] | None: Inclusive bounds, or None when unspecified.
+        """
+        if name == "logprobs":
+            return None
+        if list(RequestGenerationConfig.FIELD_CAPABILITIES.values()).count(capability) == 1:
+            return self.generation_range(capability=capability)
+        if capability not in self._SUPPORTED_GENERATION_CAPABILITIES:
+            return None
+        return self._effective_generation.get("ranges", {}).get(name)
+
+    def _apply_generation_range(self, *, name: str, bounds: tuple[float, float] | None) -> None:
+        """
+        Apply validated option-specific bounds until the next model change; None restores inference.
 
         Raises:
             ValueError: The adapter does not implement the generation capability.
         """
         if bounds is None:
-            self._effective_generation.get("ranges", {}).pop(capability, None)
+            self._effective_generation.get("ranges", {}).pop(name, None)
             return
+        capability = RequestGenerationConfig.FIELD_CAPABILITIES[name]
         if capability not in self._SUPPORTED_GENERATION_CAPABILITIES:
             raise ValueError(f"{type(self).__name__} does not implement runtime {capability.name.lower()}.")
-        self._effective_generation.setdefault("ranges", {})[capability] = bounds
+        self._effective_generation.setdefault("ranges", {})[name] = bounds
 
     def _refresh_generation_capabilities(self) -> None:
         self._effective_generation = deepcopy(self._declared_generation)
@@ -498,11 +517,7 @@ class OpenAITarget(PromptTarget):
             "httpx_client_kwargs": dict(self._httpx_client_kwargs),
             "underlying_model": self._underlying_model,
             "custom_configuration": self.configuration,
-            "generation_ranges": {
-                name: bounds
-                for name, capability in RequestGenerationConfig.FIELD_CAPABILITIES.items()
-                if (bounds := self._effective_generation.get("ranges", {}).get(capability)) is not None
-            },
+            "generation_ranges": dict(self._effective_generation.get("ranges", {})),
         }
 
     async def cleanup_target_async(self) -> None:
