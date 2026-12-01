@@ -7,6 +7,7 @@ import asyncio
 import json
 from typing import Any
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -22,7 +23,16 @@ from pyrit.models import (
     TokenLogprobs,
 )
 from pyrit.prompt_normalizer import PromptNormalizer
-from pyrit.prompt_target import OpenAIChatTarget, OpenAICompletionTarget
+from pyrit.prompt_target import (
+    CapabilityHandlingPolicy,
+    OpenAIChatTarget,
+    OpenAICompletionTarget,
+    RoundRobinTarget,
+    TargetCapabilities,
+    TargetConfiguration,
+    UnsupportedCapabilityBehavior,
+)
+from pyrit.registry import TargetRegistry
 
 
 @pytest.fixture
@@ -175,6 +185,183 @@ def completion(*, logprob: float = -0.2, missing: bool = False) -> ChatCompletio
 @pytest.fixture
 def target(patch_central_database: None) -> OpenAIChatTarget:
     return OpenAIChatTarget(model_name="test-model", endpoint="https://example.test/v1", api_key="test-only")
+
+
+@pytest.mark.parametrize(
+    ("options", "valid"),
+    [
+        ({"logprobs": True}, True),
+        ({"logprobs": False}, True),
+        ({"logprobs": True, "top_logprobs": 2}, True),
+        ({"logprobs": True, "top_logprobs": 5}, True),
+        ({"logprobs": True, "top_logprobs": 20}, True),
+        ({"logprobs": True, "top_logprobs": 1}, False),
+        ({"logprobs": True, "top_logprobs": 21}, False),
+    ],
+)
+async def test_top_k_bounds_do_not_constrain_logprobs(
+    patch_central_database: None, options: dict[str, Any], valid: bool
+) -> None:
+    target = OpenAIChatTarget(
+        model_name="test-model",
+        endpoint="https://example.test/v1",
+        api_key="test-only",
+        generation_ranges={"top_logprobs": (2, 20)},
+    )
+    try:
+        message = Message.from_prompt(prompt="Hello", role="user")
+        message.get_piece().prompt_metadata.update(RequestGenerationConfig(**options).to_metadata())
+        with patch.object(
+            target._client.chat.completions, "create", new_callable=AsyncMock, return_value=completion()
+        ) as send:
+            if valid:
+                await target.send_prompt_async(message=message)
+                send.assert_called_once()
+                assert {name: send.call_args.kwargs[name] for name in options} == options
+            else:
+                with pytest.raises(ValueError, match="top_logprobs must be between"):
+                    await target.send_prompt_async(message=message)
+                send.assert_not_called()
+    finally:
+        await target.cleanup_target_async()
+
+
+async def test_top_k_bounds_preserve_option_names_in_reconstruction(patch_central_database: None) -> None:
+    target = OpenAIChatTarget(
+        model_name="test-model",
+        endpoint="https://example.test/v1",
+        api_key="test-only",
+        generation_ranges={"top_logprobs": (2, 20)},
+    )
+    try:
+        assert target.generation_ranges == {"temperature": (0, 2), "top_logprobs": (2, 20)}
+        assert target.generation_range(capability=CapabilityName.LOGPROBS) is None
+        parameters = TargetRegistry.get_registry_singleton().get_reconstruction_parameters(target)
+        assert parameters["generation_ranges"] == {"top_logprobs": (2, 20)}
+        copied = OpenAIChatTarget(**parameters)
+        try:
+            assert copied.generation_ranges == target.generation_ranges
+            copied.set_model_name(model_name="mistral-large-3")
+            assert copied.generation_ranges == {"temperature": (0, 1), "top_logprobs": (2, 20)}
+        finally:
+            await copied.cleanup_target_async()
+    finally:
+        await target.cleanup_target_async()
+
+
+async def test_option_bounds_preserve_existing_temperature_overrides(patch_central_database: None) -> None:
+    class BoundedChatTarget(OpenAIChatTarget):
+        def generation_range(self, *, capability: CapabilityName) -> tuple[float, float] | None:
+            if capability == CapabilityName.TEMPERATURE:
+                return (0, 0.5)
+            return super().generation_range(capability=capability)
+
+    target = BoundedChatTarget(model_name="test-model", endpoint="https://example.test/v1", api_key="test-only")
+    try:
+        assert target.generation_ranges == {"temperature": (0, 0.5)}
+        message = Message.from_prompt(prompt="Hello", role="user")
+        message.get_piece().prompt_metadata.update(RequestGenerationConfig(temperature=1).to_metadata())
+        with pytest.raises(ValueError, match="temperature must be between 0 and 0.5"):
+            target.validate_request_generation_config(message)
+    finally:
+        await target.cleanup_target_async()
+
+
+def test_boolean_generation_bounds_rejected_before_client_creation(patch_central_database: None) -> None:
+    with patch.object(OpenAIChatTarget, "_initialize_openai_client") as initialize:
+        with pytest.raises(ValueError, match="logprobs is boolean"):
+            OpenAIChatTarget(
+                model_name="test-model",
+                endpoint="https://example.test/v1",
+                api_key="test-only",
+                generation_ranges={"logprobs": (0, 1)},
+            )
+        initialize.assert_not_called()
+
+
+@pytest.mark.parametrize("second_bounds", [(4, 10), (21, 30), None])
+async def test_round_robin_top_k_bounds_do_not_disable_boolean_option(
+    patch_central_database: None, second_bounds: tuple[int, int] | None
+) -> None:
+    children = [
+        OpenAIChatTarget(
+            model_name="test-model",
+            endpoint="https://example.test/v1",
+            api_key="test-only",
+            generation_ranges={"top_logprobs": bounds} if bounds else None,
+        )
+        for bounds in [(2, 20), second_bounds]
+    ]
+    try:
+        target = RoundRobinTarget(targets=children)
+        assert target.capabilities.supports_logprobs
+        assert "logprobs" not in target.generation_ranges
+        assert target.generation_ranges.get("top_logprobs") == ((4, 10) if second_bounds == (4, 10) else None)
+        message = Message.from_prompt(prompt="Hello", role="user")
+        message.get_piece().prompt_metadata.update(RequestGenerationConfig(logprobs=True).to_metadata())
+        assert target.validate_request_generation_config(message).logprobs is True
+        message.get_piece().prompt_metadata.update(RequestGenerationConfig(logprobs=True, top_logprobs=5).to_metadata())
+        if second_bounds == (21, 30):
+            with pytest.raises(ValueError, match="top_logprobs must be between"):
+                target.validate_request_generation_config(message)
+        else:
+            assert target.validate_request_generation_config(message).top_logprobs == 5
+    finally:
+        for child in children:
+            await child.cleanup_target_async()
+
+
+@pytest.mark.parametrize("failure", ["processing", "blocked"])
+async def test_history_squashed_failure_never_persists_stale_logprobs(
+    patch_central_database: None, sqlite_instance: SQLiteMemory, failure: str
+) -> None:
+    target = OpenAIChatTarget(
+        model_name="test-model",
+        endpoint="https://example.test/v1",
+        api_key="test-only",
+        custom_configuration=TargetConfiguration(
+            capabilities=TargetCapabilities(
+                supports_multi_turn=False,
+                supports_system_prompt=True,
+                supports_multi_message_pieces=True,
+                input_modalities=frozenset({frozenset({"text"})}),
+            ),
+            policy=CapabilityHandlingPolicy(behaviors={CapabilityName.MULTI_TURN: UnsupportedCapabilityBehavior.ADAPT}),
+        ),
+    )
+    try:
+        conversation_id = str(uuid4())
+        history = Message.from_prompt(prompt="Earlier question", role="user")
+        history.get_piece().conversation_id = conversation_id
+        probabilities = TokenLogprobs.model_validate({"content": [{"token": "STALE", "logprob": -0.1}]})
+        history.get_piece().prompt_metadata.update(probabilities.to_metadata())
+        await sqlite_instance.add_message_to_memory_async(request=history)
+        message = Message.from_prompt(prompt="Follow-up", role="user")
+        message.get_piece().prompt_metadata.update({**probabilities.to_metadata(), "user_note": "preserve"})
+        error = (
+            RuntimeError("simulated provider failure") if failure == "processing" else ContentFilterFinishReasonError()
+        )
+        with patch.object(target._client.chat.completions, "create", new_callable=AsyncMock, side_effect=error) as send:
+            if failure == "processing":
+                with pytest.raises(Exception, match="Error sending prompt"):
+                    await PromptNormalizer().send_prompt_async(
+                        message=message, target=target, conversation_id=conversation_id
+                    )
+            else:
+                await PromptNormalizer().send_prompt_async(
+                    message=message, target=target, conversation_id=conversation_id
+                )
+            send.assert_called_once()
+            assert len(send.call_args.kwargs["messages"]) == 1
+        saved = await sqlite_instance.get_conversation_messages_async(conversation_id=conversation_id)
+        assert len(saved) == 3
+        assert TokenLogprobs.from_metadata(metadata=saved[0].get_piece().prompt_metadata) == probabilities
+        for turn in saved[1:]:
+            assert TokenLogprobs.from_metadata(metadata=turn.get_piece().prompt_metadata) is None
+            assert turn.get_piece().prompt_metadata["user_note"] == "preserve"
+        assert saved[-1].get_piece().response_error == failure
+    finally:
+        await target.cleanup_target_async()
 
 
 @pytest.mark.parametrize(
