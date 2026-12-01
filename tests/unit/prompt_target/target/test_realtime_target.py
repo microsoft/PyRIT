@@ -6,7 +6,7 @@ import base64
 import gc
 import wave
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1498,7 +1498,7 @@ async def test_route_event_committed_event_fires_user_audio_callback_async() -> 
     """input_audio_buffer.committed must fire the registered on_user_audio_committed callback."""
     connection = AsyncMock()
     received: list[CommittedEvent] = []
-    delivered: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    delivered = cast("asyncio.Future[None]", asyncio.get_running_loop().create_future())
 
     async def on_committed_async(event: CommittedEvent) -> None:
         received.append(event)
@@ -1557,7 +1557,7 @@ async def test_route_event_speech_started_audio_start_propagates_to_commit_async
     receive the value reliably.
     """
     received: list[CommittedEvent] = []
-    delivered: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    delivered = cast("asyncio.Future[None]", asyncio.get_running_loop().create_future())
 
     async def on_committed_async(event: CommittedEvent) -> None:
         received.append(event)
@@ -1588,7 +1588,7 @@ async def test_route_event_pending_speech_start_resets_after_commit_async() -> N
     """After commit fires, the dispatcher clears its captured speech_start so a later
     commit (e.g. for a turn whose speech_started never fired) doesn't see stale data."""
     received: list[CommittedEvent] = []
-    delivered: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    delivered = cast("asyncio.Future[None]", asyncio.get_running_loop().create_future())
 
     async def on_committed_async(event: CommittedEvent) -> None:
         received.append(event)
