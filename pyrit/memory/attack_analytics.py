@@ -149,7 +149,9 @@ class AttackAnalyticsReader:
     """
 
     # Frequent Python callbacks serialize concurrent SQLite readers on the GIL.
-    # About one million VM steps still checks the deadline roughly every 100 ms.
+    # One million VM steps checks the deadline every ~100-200 ms on index scans, but
+    # statements that visit wide rows run far fewer steps per second, so their expiry
+    # can be observed up to a few seconds late.
     SQLITE_PROGRESS_STEPS: ClassVar[int] = 1_000_000
     SQLITE_BUSY_RETRY_DELAY: ClassVar[float] = 0.01
     MAX_COMPACT_PROFILES: ClassVar[int] = 4096
