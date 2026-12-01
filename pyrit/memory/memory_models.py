@@ -361,8 +361,8 @@ class PromptGenerationEntry(Base):
         self.id = generation.id
         self.created_at = generation.created_at
         self.pyrit_version = pyrit.__version__
-        for column, value in self.column_values(generation).items():
-            setattr(self, column, value)
+        for column_name, value in self.column_values(generation).items():
+            setattr(self, column_name, value)
 
     @staticmethod
     def column_values(generation: PromptGenerationRecord) -> dict[str, Any]:
@@ -1915,10 +1915,13 @@ class SeedEntry(Base):
         self.data_type = entry.data_type
         self.name = entry.name
         self.dataset_name = entry.dataset_name
-        self.harm_categories = list(entry.harm_categories) if entry.harm_categories else None
+        # The list valued facets keep their shape: an empty list is stored as
+        # an empty list, so a seed read back matches what was written instead
+        # of silently becoming None.
+        self.harm_categories = list(entry.harm_categories) if entry.harm_categories is not None else None
         self.description = entry.description
-        self.authors = list(entry.authors) if entry.authors else None
-        self.groups = list(entry.groups) if entry.groups else None
+        self.authors = list(entry.authors) if entry.authors is not None else None
+        self.groups = list(entry.groups) if entry.groups is not None else None
         self.source = entry.source
         self.date_added = entry.date_added
         self.added_by = entry.added_by
@@ -1941,9 +1944,16 @@ class SeedEntry(Base):
 
         # SeedPrompt-specific fields
         if isinstance(entry, SeedPrompt):
-            self.parameters = list(entry.parameters) if entry.parameters else None
+            self.parameters = list(entry.parameters) if entry.parameters is not None else None
             self.sequence = entry.sequence
             self.role = entry.role
+        elif isinstance(entry, SeedSimulatedConversation):
+            # The simulated conversation occupies its own sequence slot in the
+            # group, and the seed example ordering reads the column, so the
+            # declared sequence persists instead of silently becoming NULL.
+            self.parameters = None
+            self.sequence = entry.sequence
+            self.role = None
         else:
             self.parameters = None
             self.sequence = None
@@ -2148,6 +2158,8 @@ class SeedEntry(Base):
                     prompt_group_id=self.prompt_group_id,
                     num_turns=config.get("num_turns", 3),
                     sequence=config.get("sequence", 0),
+                    mode=config.get("mode", "turn_by_turn"),
+                    use_target_tools=config.get("use_target_tools", False),
                     pyrit_version=config.get("pyrit_version"),
                     is_general_technique=self.is_general_technique,
                     **prompt_config,
