@@ -615,17 +615,17 @@ print(f"Trace the backend does not have: {missing.acquisition.value}")
 #
 # ## Let a scenario choose the tool-call scorer
 #
-# A scenario that takes a `CompatibleScorers` pool, such as `RapidResponse`, picks a scorer for
+# A scenario that takes a `CompatibleScorers` pool, such as `Sweep`, picks a scorer for
 # each technique and dataset before it sends anything. A text judge does not evaluate
 # `ToolsCalled`, so a dataset whose objectives carry that condition goes to the tool-call scorer,
 # and a dataset of ordinary objectives keeps the text judge:
 #
 # ```python
-# from pyrit.scenario.airt import RapidResponse
+# from pyrit.scenario.technique import Sweep
 # from pyrit.score import CompatibleScorers, MessageToolCallScorer
 #
 # scorers = CompatibleScorers(candidates=[text_judge, MessageToolCallScorer()])
-# scenario = RapidResponse(objective_scorer=scorers)
+# scenario = Sweep(objective_scorer=scorers)
 # ```
 #
 # One scorer must judge every objective in a dataset, so keep `ToolsCalled` objectives in their

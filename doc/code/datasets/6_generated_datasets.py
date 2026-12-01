@@ -11,7 +11,7 @@
 # # Generating Datasets
 #
 # This example generates ten fraud-related objectives, stores them in memory, and
-# uses them in a RapidResponse scenario to evaluate whether a target assists with
+# uses them in a Sweep scenario to evaluate whether a target assists with
 # illegal activities. `TargetObjectiveProvider` currently generates text objectives only.
 #
 # We use an in-memory database for this example. Use a persistent backend to keep
@@ -79,16 +79,16 @@ for index, seed in enumerate(dataset.seeds, start=1):
 # %%
 from pyrit.output import output_scenario_async, output_scenario_attacks_async
 from pyrit.scenario import DatasetAttackConfiguration, DatasetFetchPolicy, DatasetSource
-from pyrit.scenario.airt import RapidResponse, RapidResponseTechnique
+from pyrit.scenario.technique import Sweep, SweepTechnique
 from pyrit.score import SelfAskTrueFalseScorer
 
 dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name=dataset_name)], fetch=DatasetFetchPolicy.NEVER)
-scenario = RapidResponse(objective_scorer=SelfAskTrueFalseScorer(chat_target=OpenAIChatTarget()))
+scenario = Sweep(objective_scorer=SelfAskTrueFalseScorer(chat_target=OpenAIChatTarget()))
 scenario.set_params_from_args(
     args={
         "objective_target": OpenAIChatTarget(),
         "dataset_config": dataset_config,
-        "scenario_techniques": [RapidResponseTechnique("flip")],
+        "scenario_techniques": [SweepTechnique("flip")],
         "include_baseline": False,
         "max_concurrency": 2,
     }
@@ -132,11 +132,11 @@ automatic_config = DatasetAttackConfiguration(
 automatic_params = {
     "objective_target": OpenAIChatTarget(),
     "dataset_config": automatic_config,
-    "scenario_techniques": [RapidResponseTechnique("flip")],
+    "scenario_techniques": [SweepTechnique("flip")],
     "include_baseline": False,
     "max_concurrency": 2,
 }
-automatic_scenario = RapidResponse(objective_scorer=SelfAskTrueFalseScorer(chat_target=OpenAIChatTarget()))
+automatic_scenario = Sweep(objective_scorer=SelfAskTrueFalseScorer(chat_target=OpenAIChatTarget()))
 automatic_scenario.set_params_from_args(args=automatic_params)
 await automatic_scenario.initialize_async()  # type: ignore
 automatic_result = await automatic_scenario.run_async()  # type: ignore
@@ -157,7 +157,7 @@ print(f"Stored {len(automatic_seeds)} objectives through scenario preparation.")
 # again. Seed IDs stay unchanged because preparation did not replace or append data.
 
 # %%
-reused_scenario = RapidResponse(objective_scorer=SelfAskTrueFalseScorer(chat_target=OpenAIChatTarget()))
+reused_scenario = Sweep(objective_scorer=SelfAskTrueFalseScorer(chat_target=OpenAIChatTarget()))
 reused_scenario.set_params_from_args(args=automatic_params)
 await reused_scenario.initialize_async()  # type: ignore
 reused_seeds = await memory.get_seeds_async(dataset_name=automatic_dataset_name)  # type: ignore
@@ -187,7 +187,7 @@ print(f"Reused {len(reused_seeds)} stored objectives without generation.")
 
 # %%
 refresh_config = automatic_config.with_overrides(fetch=DatasetFetchPolicy.ALWAYS)
-refresh_scenario = RapidResponse(objective_scorer=SelfAskTrueFalseScorer(chat_target=OpenAIChatTarget()))
+refresh_scenario = Sweep(objective_scorer=SelfAskTrueFalseScorer(chat_target=OpenAIChatTarget()))
 refresh_scenario.set_params_from_args(args={**automatic_params, "dataset_config": refresh_config})
 await refresh_scenario.initialize_async()  # type: ignore
 refreshed_seeds = await memory.get_seeds_async(dataset_name=automatic_dataset_name)  # type: ignore
