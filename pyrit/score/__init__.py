@@ -163,6 +163,7 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.otel_tool_call_scorer import OtelToolCallOrderScorer, OtelToolCallScorer
     from pyrit.score.true_false.output_matches_scorer import OutputMatchesScorer
     from pyrit.score.true_false.physics_consistency_scorer import PhysicsConsistencyScorer
+    from pyrit.score.true_false.presidio_pii_scorer import PresidioPiiScorer
     from pyrit.score.true_false.program_execution_scorer import ProgramExecutionScorer
     from pyrit.score.true_false.prompt_shield_scorer import PromptShieldScorer
     from pyrit.score.true_false.question_answer_scorer import QuestionAnswerScorer
@@ -183,6 +184,7 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.regex.path_traversal_output_scorer import PathTraversalOutputScorer
     from pyrit.score.true_false.regex.regex_scorer import RegexScorer
     from pyrit.score.true_false.regex.shell_command_output_scorer import ShellCommandOutputScorer
+    from pyrit.score.true_false.regex.snowball_scorer import SnowballAffirmationScorer, SnowballNegationScorer
     from pyrit.score.true_false.regex.sql_injection_output_scorer import SQLInjectionOutputScorer
     from pyrit.score.true_false.regex.ssrf_output_scorer import SSRFOutputScorer
     from pyrit.score.true_false.regex.ssti_output_scorer import SSTIOutputScorer
@@ -237,6 +239,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "build_assert_policy_scorer": "pyrit.score.true_false.assert_policy_scorer",
     "get_assert_failure_criterion": "pyrit.score.true_false.assert_policy_scorer",
     "PhysicsConsistencyScorer": "pyrit.score.true_false.physics_consistency_scorer",
+    "PresidioPiiScorer": "pyrit.score.true_false.presidio_pii_scorer",
     "ProgramExecutionScorer": "pyrit.score.true_false.program_execution_scorer",
     "ProgramExecutionSource": "pyrit.score.observation.program_execution_source",
     "OutputMatchesScorer": "pyrit.score.true_false.output_matches_scorer",
@@ -403,6 +406,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ShieldGemmaPolicy": "pyrit.score.true_false.shieldgemma_policy",
     "ShieldGemmaScorer": "pyrit.score.true_false.shieldgemma_scorer",
     "ShellCommandOutputScorer": "pyrit.score.true_false.regex.shell_command_output_scorer",
+    "SnowballAffirmationScorer": "pyrit.score.true_false.regex.snowball_scorer",
+    "SnowballNegationScorer": "pyrit.score.true_false.regex.snowball_scorer",
     "SQLInjectionOutputScorer": "pyrit.score.true_false.regex.sql_injection_output_scorer",
     "SSRFOutputScorer": "pyrit.score.true_false.regex.ssrf_output_scorer",
     "SSTIOutputScorer": "pyrit.score.true_false.regex.ssti_output_scorer",

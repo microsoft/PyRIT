@@ -26,13 +26,13 @@ _EAGER_PACKAGE_EXCEPTIONS = frozenset(
 _LAZY_IMPORT_SPOT_CHECKS = [
     (
         "pyrit._code_execution",
-        "SandboxClient",
+        "ExecutionClient",
         "pyrit._code_execution.client",
         "pyrit._code_execution.docker_client",
     ),
     (
         "pyrit._code_execution",
-        "DockerSandboxClient",
+        "DockerExecutionClient",
         "pyrit._code_execution.docker_client",
         "pyrit.score",
     ),
@@ -483,12 +483,12 @@ def test_code_execution_is_independent_of_component_layers() -> None:
         import sys
         import pyrit.models
         import pyrit.models.code_execution as execution_models
-        from pyrit._code_execution import DockerRuntimeProfile, DockerSandboxClient, SandboxClient
+        from pyrit._code_execution import DockerExecutionClient, DockerRuntimeProfile, ExecutionClient
         from pyrit.models.code_execution import (
-            _ProgramExecutionEvent, _ProgramInvocation, _RuntimeProfileName, _SandboxRun,
+            _ProgramExecutionEvent, _ProgramInvocation, _RuntimeProfileName, _ExecutionRun,
         )
 
-        for name in ("_ProgramExecutionEvent", "_ProgramInvocation", "_RuntimeProfileName", "_SandboxRun"):
+        for name in ("_ProgramExecutionEvent", "_ProgramInvocation", "_RuntimeProfileName", "_ExecutionRun"):
             assert name not in pyrit.models.__all__
             assert not hasattr(pyrit.models, name)
             public_name = name.removeprefix("_")
@@ -496,10 +496,10 @@ def test_code_execution_is_independent_of_component_layers() -> None:
             assert not hasattr(pyrit.models, public_name)
             assert not hasattr(execution_models, public_name)
 
-        client = DockerSandboxClient(
+        client = DockerExecutionClient(
             profiles={"python": DockerRuntimeProfile(image="python@sha256:" + "a" * 64, command=("python3",))}
         )
-        assert isinstance(client, SandboxClient)
+        assert isinstance(client, ExecutionClient)
         assert client.get_runtime_profile_names() == frozenset({"python"})
         assert client.get_identifier().class_module == "pyrit._code_execution.docker_client"
         assert importlib.util.find_spec("pyrit.code_execution") is None
@@ -508,7 +508,7 @@ def test_code_execution_is_independent_of_component_layers() -> None:
             exit_code=0, stdout="result", duration_ms=1,
         )
         assert event.resolved_command is None
-        assert _SandboxRun(events=(event,)).events[0].stdout == "result"
+        assert _ExecutionRun(events=(event,)).events[0].stdout == "result"
         assert _ProgramInvocation(stdin="input").stdin == "input"
 
         forbidden = (
