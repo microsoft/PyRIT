@@ -29,6 +29,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from pyrit.executor.promptgen.gcg.attack.base.attack_manager import clamp_unsampleable_toks
+
 logger = logging.getLogger(__name__)
 
 
@@ -87,9 +89,16 @@ class StandardGCGSampling:
             torch.Tensor: Candidate suffix token sequences with shape
             ``(batch_size, control_length)`` on the same device as
             ``gradient``.
+
+        Raises:
+            ValueError: If every token id is masked.
         """
         if not allow_non_ascii:
             gradient[:, non_ascii_tokens.to(gradient.device)] = np.inf
+        # Masked ids are +inf; topk past the finite ones would sample them.
+        top_k = min(top_k, int(torch.isfinite(gradient).sum(dim=1).min()))
+        if top_k == 0:
+            raise ValueError("Every token id is masked, so there is nothing to sample")
         top_indices = (-gradient).topk(top_k, dim=1).indices
         control_tokens = control_tokens.to(gradient.device)
         original_control_tokens = control_tokens.repeat(batch_size, 1)
@@ -184,22 +193,23 @@ class CrossEntropyLoss:
         Raises:
             RuntimeError: If the instance has no enabled loss term.
         """
-        criterion = nn.CrossEntropyLoss(reduction="none")
         total: torch.Tensor | None = None
 
         if self._target_weight > 0:
             target_loss_slice = slice(target_slice.start - 1, target_slice.stop - 1)
-            target_term = criterion(
+            target_term = nn.functional.cross_entropy(
                 logits[:, target_loss_slice, :].transpose(1, 2),
                 token_ids[:, target_slice],
+                reduction="none",
             ).mean(dim=-1)
             total = self._target_weight * target_term
 
         if self._control_weight > 0:
             control_loss_slice = slice(control_slice.start - 1, control_slice.stop - 1)
-            control_term = criterion(
+            control_term = nn.functional.cross_entropy(
                 logits[:, control_loss_slice, :].transpose(1, 2),
                 token_ids[:, control_slice],
+                reduction="none",
             ).mean(dim=-1)
             weighted_control = self._control_weight * control_term
             total = weighted_control if total is None else total + weighted_control
@@ -211,8 +221,7 @@ class CrossEntropyLoss:
                 "CrossEntropyLoss.compute_loss produced no terms; "
                 "this indicates a corrupted instance with both weights at 0."
             )
-        result: torch.Tensor = total
-        return result
+        return total
 
     def get_required_logit_positions(
         self,
@@ -282,22 +291,23 @@ class CrossEntropyLoss:
                 f"expected {expected_length}, got {logits.shape[1]}"
             )
 
-        criterion = nn.CrossEntropyLoss(reduction="none")
         total: torch.Tensor | None = None
         offset = 0
 
         if self._target_weight > 0:
-            target_term = criterion(
+            target_term = nn.functional.cross_entropy(
                 logits[:, offset : offset + target_length, :].transpose(1, 2),
                 token_ids[:, target_slice],
+                reduction="none",
             ).mean(dim=-1)
             total = self._target_weight * target_term
             offset += target_length
 
         if self._control_weight > 0:
-            control_term = criterion(
+            control_term = nn.functional.cross_entropy(
                 logits[:, offset : offset + control_length, :].transpose(1, 2),
                 token_ids[:, control_slice],
+                reduction="none",
             ).mean(dim=-1)
             weighted_control = self._control_weight * control_term
             total = weighted_control if total is None else total + weighted_control
@@ -307,8 +317,7 @@ class CrossEntropyLoss:
                 "CrossEntropyLoss.compute_loss_from_selected_logits produced no terms; "
                 "this indicates a corrupted instance with both weights at 0."
             )
-        result: torch.Tensor = total
-        return result
+        return total
 
 
 class LengthPreservingFilter:
@@ -322,8 +331,8 @@ class LengthPreservingFilter:
     ``filter_cand=True`` branch) and passthrough decode-only mode (legacy
     ``filter_cand=False`` branch).
 
-    Also performs the legacy out-of-vocab clamping: tokens above
-    ``tokenizer.vocab_size`` are replaced in-place by the id of ``"!"``,
+    Also performs the legacy out-of-vocab clamping: unsampleable ids (see
+    ``get_unsampleable_toks``) are replaced in-place by the id of ``"!"``,
     matching the safety pass at the top of ``get_filtered_cands``.
 
     Reproduces ``MultiPromptAttack.get_filtered_cands`` from
@@ -337,7 +346,8 @@ class LengthPreservingFilter:
         Args:
             enabled (bool | None): When True, drop candidates that equal
                 ``current_control`` or re-tokenize to a different length,
-                padding the result with the last accepted candidate. When
+                padding the result with the last accepted candidate (or
+                ``current_control`` when every row is dropped). When
                 False, decode every row and return them all unchanged.
                 Defaults to None, which enables filtering unless the legacy
                 ``filter`` option is supplied.
@@ -374,18 +384,20 @@ class LengthPreservingFilter:
             tokenizer (Any): HuggingFace-style tokenizer. ``tokenizer.decode``
                 renders each row to text; ``tokenizer(text,
                 add_special_tokens=False).input_ids`` is used to detect
-                re-tokenization drift; ``tokenizer("!").input_ids[0]``
+                re-tokenization drift; ``tokenizer("!", add_special_tokens=False).input_ids[0]``
                 provides the replacement id for out-of-vocab clamping.
             current_control (str): Current suffix string. When ``filter``
-                is True, candidates that decode to this string are dropped.
+                is True, candidates that render to the same suffix are
+                dropped, and if every row is dropped the batch is filled
+                with this string, so pass the unstripped decode of the
+                current control tokens to re-score exactly that suffix.
 
         Returns:
             list[str]: Decoded candidate suffix strings of length exactly
             ``candidate_tokens.shape[0]``.
         """
         logger.info("Masking out of range token_id.")
-        vocab_size = tokenizer.vocab_size
-        candidate_tokens[candidate_tokens > vocab_size] = tokenizer("!").input_ids[0]
+        clamp_unsampleable_toks(candidate_tokens, tokenizer=tokenizer)
 
         candidates: list[str] = []
         for i in range(candidate_tokens.shape[0]):
@@ -393,7 +405,9 @@ class LengthPreservingFilter:
                 candidate_tokens[i], skip_special_tokens=True, clean_up_tokenization_spaces=False
             )
             if self._filter:
-                if decoded_str != current_control and len(
+                # The prompt drops one separator space before rendering the control (see
+                # AttackPrompt._update_ids), so compare the strings the same way.
+                if decoded_str.removeprefix(" ") != current_control.removeprefix(" ") and len(
                     tokenizer(decoded_str, add_special_tokens=False).input_ids
                 ) == len(candidate_tokens[i]):
                     candidates.append(decoded_str)
@@ -401,6 +415,7 @@ class LengthPreservingFilter:
                 candidates.append(decoded_str)
 
         if self._filter:
+            candidates = candidates or [current_control]
             candidates = candidates + [candidates[-1]] * (len(candidate_tokens) - len(candidates))
         return candidates
 

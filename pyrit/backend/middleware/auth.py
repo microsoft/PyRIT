@@ -25,9 +25,18 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp
 
-from pyrit.backend.authentication_policy import AuthenticationPolicy
+from pyrit.auth import caller_principal_scope
+from pyrit.backend.authentication_policy import GRAPH_SCOPES, AuthenticationPolicy
 
 logger = logging.getLogger(__name__)
+
+# Local mode serves one loopback user, so every request acts for the same caller.
+_LOCAL_CALLER_PRINCIPAL = "local"
+
+# MCPEndpoint.PATH, repeated so that importing this middleware doesn't load the MCP SDK.
+_MCP_PATH = "/api/mcp"
+# RFC 9728: a resource's metadata is at this well-known path followed by the resource's own path.
+MCP_RESOURCE_METADATA_PATH = f"/.well-known/oauth-protected-resource{_MCP_PATH}"
 
 
 class AuthenticationError(Exception):
@@ -58,6 +67,54 @@ def get_authentication_policy(request: Request) -> AuthenticationPolicy:
     if not isinstance(policy, AuthenticationPolicy):
         raise RuntimeError("Authentication policy was not initialized during application startup.")
     return policy
+
+
+def _public_origin(request: Request) -> str:
+    """
+    Return the origin the caller connected to.
+
+    MCP clients use sign-in metadata only when it names exactly the URL they connected to. Behind
+    Azure Container Apps or Front Door, requests arrive over HTTP with an internal host, so the
+    forwarded scheme and host are used when they form an origin listed in ``PYRIT_CORS_ORIGINS``.
+
+    Returns:
+        str: The scheme and host, such as ``https://pyrit.example.com``.
+    """
+    base_url = request.base_url
+    scheme = request.headers.get("X-Forwarded-Proto", base_url.scheme).split(",")[0].strip()
+    host = request.headers.get("X-Forwarded-Host", base_url.netloc).split(",")[0].strip()
+    forwarded_origin = f"{scheme}://{host}"
+    if forwarded_origin in getattr(request.app.state, "cors_origins", ()):
+        return forwarded_origin
+    return f"{base_url.scheme}://{base_url.netloc}"
+
+
+def get_mcp_resource_url(request: Request) -> str:
+    """
+    Return the MCP endpoint's URL as the caller reached it.
+
+    Args:
+        request (Request): A request to the MCP endpoint or to its sign-in metadata.
+
+    Returns:
+        str: The MCP endpoint's URL.
+    """
+    return _public_origin(request) + _MCP_PATH
+
+
+def _mcp_challenge(request: Request) -> str:
+    """
+    Return the ``WWW-Authenticate`` value that tells an MCP client where to sign in.
+
+    Returns:
+        str: A Bearer challenge naming the MCP endpoint's metadata and the scopes to request.
+    """
+    metadata_url = _public_origin(request) + MCP_RESOURCE_METADATA_PATH
+    challenge = f'Bearer resource_metadata="{metadata_url}", scope="{" ".join(GRAPH_SCOPES)}"'
+    auth_parts = request.headers.get("Authorization", "").split()
+    if len(auth_parts) == 2 and auth_parts[0].casefold() == "bearer":
+        challenge += ', error="invalid_token"'
+    return challenge
 
 
 def has_admin_access(request: Request) -> bool:
@@ -107,6 +164,29 @@ def current_user_name(request: Request) -> str | None:
     return user.name or user.email or None
 
 
+def caller_principal(request: Request) -> str | None:
+    """
+    Return the stable key of the caller, which owns the private registry entries they create.
+
+    The key comes only from the server-validated identity: the configured tenant and the
+    user's Microsoft Entra object ID. Local mode has one caller. Display names, email
+    addresses, and request fields are never used.
+
+    Args:
+        request (Request): The request whose caller to identify.
+
+    Returns:
+        str | None: The caller principal, or None when the request has no verified caller.
+    """
+    policy = get_authentication_policy(request)
+    if policy.mode == "local":
+        return _LOCAL_CALLER_PRINCIPAL
+    user = getattr(request.state, "user", None)
+    if not isinstance(user, AuthenticatedUser) or not user.oid:
+        return None
+    return f"entra:{policy.tenant_id}:{user.oid}"
+
+
 class EntraAuthMiddleware(BaseHTTPMiddleware):
     """Authenticate API requests through Microsoft Graph."""
 
@@ -144,15 +224,21 @@ class EntraAuthMiddleware(BaseHTTPMiddleware):
         path = get_route_path(request.scope)
         policy = get_authentication_policy(request)
         if policy.mode == "local" or path in self._PUBLIC_PATHS or not path.startswith("/api"):
-            return await call_next(request)
+            with caller_principal_scope(_LOCAL_CALLER_PRINCIPAL if policy.mode == "local" else None):
+                return await call_next(request)
 
         try:
             user = await self._authenticate_request_async(request, policy=policy)
         except AuthenticationError as error:
-            return JSONResponse(status_code=error.status_code, content={"detail": error.detail})
+            headers = None
+            if error.status_code == 401 and path == _MCP_PATH:
+                headers = {"WWW-Authenticate": _mcp_challenge(request)}
+            return JSONResponse(status_code=error.status_code, content={"detail": error.detail}, headers=headers)
 
         request.state.user = user
-        return await call_next(request)
+        # Work admitted by this request, including background tasks it starts, acts for this caller.
+        with caller_principal_scope(caller_principal(request)):
+            return await call_next(request)
 
     async def _authenticate_request_async(self, request: Request, *, policy: AuthenticationPolicy) -> AuthenticatedUser:
         """

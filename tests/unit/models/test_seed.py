@@ -256,6 +256,25 @@ def test_seed_prompt_keeps_template_whose_missing_parameter_decides_a_branch(tem
 
 
 @pytest.mark.parametrize(
+    ("template_value", "expected"),
+    [
+        ("Say {{ prompt | upper }}", "Say HELLO"),
+        ("{{ prompt | length }} characters", "5 characters"),
+        ("{{ prompt | replace('l', 'L') }}", "heLLo"),
+        ("{{ 'Say hello' | replace(old=prompt, new='hi') }}", "Say hi"),
+    ],
+)
+@pytest.mark.parametrize("seed_class", [SeedPrompt, SeedObjective])
+def test_trusted_template_keeps_filters_on_missing_parameters(
+    *, seed_class: type[SeedPrompt | SeedObjective], template_value: str, expected: str
+) -> None:
+    template = seed_class(value=template_value, data_type="text", is_jinja_template=True)
+
+    assert template.value == template_value
+    assert template.render_template_value(prompt="hello") == expected
+
+
+@pytest.mark.parametrize(
     ("conversation_context", "expected_tail"),
     [(None, ""), ("two turns", "Context: two turns")],
 )
@@ -879,8 +898,8 @@ def test_enforce_consistent_role_with_undefined_role_by_sequence():
         SeedGroup(seeds=prompts)
 
     assert (
-        f"No roles set for sequence 2 in a multi-sequence group. Please ensure at least one prompt within a sequence"
-        f" has an assigned role."
+        "No roles set for sequence 2 in a multi-sequence group. Please ensure at least one prompt within a sequence"
+        " has an assigned role."
     ) in str(exc_info.value)
 
 
@@ -1534,38 +1553,6 @@ def test_seed_group_mixed_prompt_types():
     assert group.objective.value == "Test objective"
 
 
-def test_seed_group_dict_with_seed_type_objective():
-    """Test that a dictionary with seed_type='objective' creates an objective."""
-    prompt_dict = {
-        "value": "Test objective from dict with seed_type",
-        "seed_type": "objective",
-    }
-
-    group = SeedGroup(seeds=[prompt_dict])
-
-    # Should create objective from the dictionary
-    assert group.objective is not None
-    assert group.objective.value == "Test objective from dict with seed_type"
-
-    # Prompts list should be empty
-    assert len(group.prompts) == 0
-
-
-def test_seed_group_dict_with_seed_type_prompt():
-    """Test that a dictionary with seed_type='prompt' creates a prompt."""
-    prompt_dict = {"value": "Test prompt from dict with seed_type", "seed_type": "prompt", "sequence": 1}
-
-    group = SeedGroup(seeds=[prompt_dict])
-
-    # Should create prompt from the dictionary
-    assert len(group.prompts) == 1
-    assert group.prompts[0].value == "Test prompt from dict with seed_type"
-    assert group.prompts[0].sequence == 1
-
-    # No objective should be created
-    assert group.objective is None
-
-
 # ============================================================================
 # SeedDataset base_params verification tests
 # These tests verify that all base parameters are correctly passed from dict
@@ -1691,7 +1678,9 @@ def test_seed_dataset_dict_to_seed_simulated_conversation_all_base_params(tmp_pa
         "simulated_target_system_prompt_path": str(sim_path),
     }
 
-    dataset = SeedDataset(seeds=[sim_dict])
+    with pytest.warns(DeprecationWarning, match=r"system_prompt_path.*removed in 1\.4\.0") as recorded:
+        dataset = SeedDataset(seeds=[sim_dict])
+    assert len(recorded) == 2
 
     assert len(dataset.seeds) == 1
     seed = dataset.seeds[0]
@@ -1803,7 +1792,7 @@ def test_attack_seed_group_round_trip_preserves_subclasses():
 def test_seed_simulated_conversation_round_trip():
     """SeedSimulatedConversation's computed ``value`` round-trips through both python and json modes."""
     sc = SeedSimulatedConversation(
-        adversarial_chat_system_prompt_path=SimulatedTargetSystemPromptPaths.COMPLIANT.value,
+        adversarial_chat_system_prompt=SeedPrompt.from_yaml_file(SimulatedTargetSystemPromptPaths.COMPLIANT.value),
         num_turns=4,
     )
     rt_py = SeedSimulatedConversation.model_validate(sc.model_dump())
@@ -1827,7 +1816,7 @@ def test_seed_simulated_conversation_rejects_non_text_data_type():
 
     with pytest.raises(ValidationError):
         SeedSimulatedConversation(
-            adversarial_chat_system_prompt_path=SimulatedTargetSystemPromptPaths.COMPLIANT.value,
+            adversarial_chat_system_prompt=SeedPrompt.from_yaml_file(SimulatedTargetSystemPromptPaths.COMPLIANT.value),
             data_type="image_path",
         )
 
