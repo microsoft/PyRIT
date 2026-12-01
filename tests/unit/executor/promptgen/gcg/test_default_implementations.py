@@ -525,7 +525,7 @@ class TestLengthPreservingFilter:
             )
             return tokenizer
 
-        legacy_out = self._make_legacy_attack(tokenizer=make_tokenizer()).get_filtered_cands(
+        legacy_out: list[str] = self._make_legacy_attack(tokenizer=make_tokenizer()).get_filtered_cands(
             0, control_cand=candidates.clone(), filter_cand=True, curr_control=current_control
         )
         default_out = LengthPreservingFilter(filter=True).filter_candidates(
