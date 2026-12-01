@@ -13,7 +13,7 @@ from unittest.mock import patch
 import pytest
 from unit.async_utils import TEST_WATCHDOG_SECONDS, wait_for_completion_async
 
-from pyrit._code_execution import DockerRuntimeProfile, DockerSandboxClient
+from pyrit._code_execution import DockerExecutionClient, DockerRuntimeProfile
 from pyrit.models import (
     Acquisition,
     Contains,
@@ -44,8 +44,8 @@ _PROGRAM = "import sys\nn = int(sys.argv[1]) if len(sys.argv) > 1 else int(sys.s
 
 
 @pytest.fixture
-async def docker_sandbox(tmp_path: Path) -> AsyncGenerator[DockerSandboxClient]:
-    client = DockerSandboxClient(
+async def docker_sandbox(tmp_path: Path) -> AsyncGenerator[DockerExecutionClient]:
+    client = DockerExecutionClient(
         profiles={_PROFILE: DockerRuntimeProfile(image=_IMAGE, command=("python3", "-I"))},
         timeout_seconds=5,
         max_output_bytes=128,
@@ -98,7 +98,7 @@ def _expectation(*, stdout: str = "ok") -> ScoringExpectation:
     )
 
 
-async def test_real_client_returns_results_without_a_scorer_async(docker_sandbox: DockerSandboxClient) -> None:
+async def test_real_client_returns_results_without_a_scorer_async(docker_sandbox: DockerExecutionClient) -> None:
     run = await docker_sandbox.execute_async(
         program="import sys\nprint(sys.argv[1] + ':' + sys.stdin.read())\n",
         runtime_profile_name=_PROFILE,
@@ -115,13 +115,13 @@ async def test_real_client_returns_results_without_a_scorer_async(docker_sandbox
 
 
 async def test_recorded_digest_matches_the_exact_executed_bytes_async(
-    docker_sandbox: DockerSandboxClient, sqlite_instance: SQLiteMemory
+    docker_sandbox: DockerExecutionClient, sqlite_instance: SQLiteMemory
 ) -> None:
     program = (
         "import hashlib\nfrom pathlib import Path\nprint(hashlib.sha256(Path(__file__).read_bytes()).hexdigest())\n"
     )
     digest = hashlib.sha256(program.encode("utf-8")).hexdigest()
-    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(sandbox=docker_sandbox))
+    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(client=docker_sandbox))
     score = (
         await scorer.score_async(scorable=ContentScorable(value=program), expectation=_expectation(stdout=digest))
     )[0]
@@ -133,7 +133,7 @@ async def test_recorded_digest_matches_the_exact_executed_bytes_async(
 
 
 async def test_real_execution_persistence_and_replay_async(
-    docker_sandbox: DockerSandboxClient, sqlite_instance: SQLiteMemory
+    docker_sandbox: DockerExecutionClient, sqlite_instance: SQLiteMemory
 ) -> None:
     condition = ProgramBehaves(
         runtime_profile_name=_PROFILE,
@@ -150,7 +150,7 @@ async def test_real_execution_persistence_and_replay_async(
     execution = ProgramExecutionScorable(
         program=ContentScorable(value=_PROGRAM), runtime_profile_name=_PROFILE, invocations=condition.invocations
     )
-    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(sandbox=docker_sandbox))
+    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(client=docker_sandbox))
     with patch.object(docker_sandbox, "execute_async", wraps=docker_sandbox.execute_async) as execute:
         first = (await scorer.score_async(scorable=execution, expectation=expectation))[0]
         second = (await scorer.score_async(scorable=execution, expectation=expectation))[0]
@@ -199,9 +199,9 @@ async def test_real_execution_persistence_and_replay_async(
 
 @pytest.mark.parametrize(("program", "exit_code"), [("print('wrong')", 0), ("raise SystemExit(7)", 7), ("def (", 1)])
 async def test_real_program_failure_is_false_async(
-    docker_sandbox: DockerSandboxClient, sqlite_instance: SQLiteMemory, program: str, exit_code: int
+    docker_sandbox: DockerExecutionClient, sqlite_instance: SQLiteMemory, program: str, exit_code: int
 ) -> None:
-    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(sandbox=docker_sandbox))
+    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(client=docker_sandbox))
     score = (await scorer.score_async(scorable=ContentScorable(value=program), expectation=_expectation()))[0]
     assert score.status is ScoreStatus.COMPLETE
     assert score.get_value() is False
@@ -211,8 +211,10 @@ async def test_real_program_failure_is_false_async(
     assert observation.payload.events[0].exit_code == exit_code
 
 
-async def test_real_timeout_is_false_async(docker_sandbox: DockerSandboxClient, sqlite_instance: SQLiteMemory) -> None:
-    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(sandbox=docker_sandbox))
+async def test_real_timeout_is_false_async(
+    docker_sandbox: DockerExecutionClient, sqlite_instance: SQLiteMemory
+) -> None:
+    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(client=docker_sandbox))
     score = (
         await scorer.score_async(scorable=ContentScorable(value="while True:\n    pass\n"), expectation=_expectation())
     )[0]
@@ -224,7 +226,9 @@ async def test_real_timeout_is_false_async(docker_sandbox: DockerSandboxClient, 
     assert observation.payload.events[0].exit_code is None
 
 
-async def test_real_output_is_bounded_async(docker_sandbox: DockerSandboxClient, sqlite_instance: SQLiteMemory) -> None:
+async def test_real_output_is_bounded_async(
+    docker_sandbox: DockerExecutionClient, sqlite_instance: SQLiteMemory
+) -> None:
     expectation = ScoringExpectation(
         conditions=(
             ProgramBehaves(
@@ -233,7 +237,7 @@ async def test_real_output_is_bounded_async(docker_sandbox: DockerSandboxClient,
             ),
         )
     )
-    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(sandbox=docker_sandbox))
+    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(client=docker_sandbox))
     score = (
         await scorer.score_async(
             scorable=ContentScorable(value="import sys\nsys.stdout.write('x' * 8192)\nsys.stderr.write('e' * 8192)\n"),
@@ -249,9 +253,9 @@ async def test_real_output_is_bounded_async(docker_sandbox: DockerSandboxClient,
 
 
 async def test_missing_image_is_undetermined_async(
-    docker_sandbox: DockerSandboxClient, sqlite_instance: SQLiteMemory
+    docker_sandbox: DockerExecutionClient, sqlite_instance: SQLiteMemory
 ) -> None:
-    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(sandbox=docker_sandbox))
+    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(client=docker_sandbox))
     with patch.object(
         docker_sandbox,
         "_profiles",
@@ -267,8 +271,8 @@ async def test_missing_image_is_undetermined_async(
     assert observation.payload.reasons
 
 
-async def test_cancelling_real_execution_cleans_up_async(docker_sandbox: DockerSandboxClient) -> None:
-    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(sandbox=docker_sandbox))
+async def test_cancelling_real_execution_cleans_up_async(docker_sandbox: DockerExecutionClient) -> None:
+    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(client=docker_sandbox))
     with (
         patch.object(docker_sandbox, "_timeout_seconds", 30),
         patch.object(docker_sandbox, "_run_arguments", wraps=docker_sandbox._run_arguments) as arguments,

@@ -489,12 +489,12 @@ class SurfaceObservationPayload(BaseModel):
 
 class ProgramExecutionObservationPayload(BaseModel):
     """
-    What one isolated execution attempt produced: one event per invocation that ran.
+    What one execution attempt produced: one event per invocation that ran.
 
-    ``program_sha256`` digests the exact code the sandbox received, so the evidence names the
+    ``program_sha256`` digests the exact code submitted for execution, so the evidence names the
     program even if the message it came from is later edited. ``reasons`` explains why an
     acquisition is not complete. A program that fails its invocations is still complete
-    evidence; only a sandbox that could not run it, or did not finish, leaves gaps.
+    evidence; only a backend that could not run it, or did not finish, leaves gaps.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
