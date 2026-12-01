@@ -1,10 +1,11 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Wire and persistence regressions using synthetic, SDK-validated Chat Completions."""
+"""Wire and persistence regressions using synthetic and recorded Chat Completions."""
 
 import asyncio
 import json
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -22,6 +23,122 @@ from pyrit.models import (
 )
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import OpenAIChatTarget, OpenAICompletionTarget
+
+
+@pytest.fixture
+def recorded_llama_completion() -> dict[str, Any]:
+    """Real response captured on 2026-11-30 by test_logprobs_round_trip_integration.
+
+    Server: llama.cpp build 12774 (171527522), CPU-only on macOS arm64.
+    Model: bartowski/SmolLM2-135M-Instruct-GGUF, revision
+    09816acd5d99df7be770d85ea30822623dab342c, SmolLM2-135M-Instruct-Q8_0.gguf.
+    Model SHA256: 5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83.
+    Request: user "Reply with the single word Hello.", max_completion_tokens=1,
+    logprobs=True, top_logprobs=3; other sampling settings used server defaults.
+    Only ID, model name, and timestamp were replaced; choices and usage are unchanged.
+    The provider-specific token IDs intentionally remain to catch strict-parser regressions.
+    """
+    return {
+        "id": "recorded-completion",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "recorded-model",
+        "choices": [
+            {
+                "finish_reason": "length",
+                "index": 0,
+                "logprobs": {
+                    "content": [
+                        {
+                            "token": "Hello",
+                            "bytes": [72, 101, 108, 108, 111],
+                            "logprob": -0.5236105918884277,
+                            "top_logprobs": [
+                                {
+                                    "token": "Hello",
+                                    "bytes": [72, 101, 108, 108, 111],
+                                    "logprob": -0.5236105918884277,
+                                    "id": 19556,
+                                },
+                                {"token": '"', "bytes": [34], "logprob": -2.8610873222351074, "id": 18},
+                                {"token": "I", "bytes": [73], "logprob": -3.3450446128845215, "id": 57},
+                            ],
+                            "id": 19556,
+                        }
+                    ],
+                    "refusal": None,
+                },
+                "message": {
+                    "content": "Hello",
+                    "refusal": None,
+                    "role": "assistant",
+                    "annotations": None,
+                    "audio": None,
+                    "function_call": None,
+                    "tool_calls": None,
+                },
+            }
+        ],
+        "usage": {
+            "completion_tokens": 1,
+            "prompt_tokens": 38,
+            "total_tokens": 39,
+            "completion_tokens_details": None,
+            "prompt_tokens_details": {
+                "audio_tokens": None,
+                "cache_write_tokens": None,
+                "cached_tokens": 32,
+                "image_tokens": None,
+                "text_tokens": None,
+            },
+        },
+    }
+
+
+async def test_recorded_llama_response_round_trip(
+    patch_central_database: None, sqlite_instance: SQLiteMemory, recorded_llama_completion: dict[str, Any]
+) -> None:
+    requests: list[dict[str, Any]] = []
+
+    def replay(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/chat/completions"
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json=recorded_llama_completion)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(replay)) as client:
+        target = OpenAIChatTarget(
+            model_name="recorded-model",
+            endpoint="https://example.test/v1",
+            api_key="test-only",
+            max_completion_tokens=1,
+            httpx_client_kwargs={"http_client": client},
+        )
+        message = Message.from_prompt(prompt="Reply with the single word Hello.", role="user")
+        message.get_piece().prompt_metadata.update(RequestGenerationConfig(logprobs=True, top_logprobs=3).to_metadata())
+        try:
+            response = await PromptNormalizer().send_prompt_async(message=message, target=target)
+            assert len(requests) == 1
+            assert requests[0]["logprobs"] is True
+            assert requests[0]["top_logprobs"] == 3
+            assert requests[0]["max_completion_tokens"] == 1
+            piece = response.get_piece()
+            assert piece.converted_value == "Hello"
+            probabilities = TokenLogprobs.from_metadata(metadata=piece.prompt_metadata)
+            assert probabilities is not None and probabilities.content
+            expected = recorded_llama_completion["choices"][0]["logprobs"]["content"][0]
+            emitted = probabilities.content[0]
+            assert emitted.token == expected["token"]
+            assert emitted.logprob == expected["logprob"]
+            assert emitted.bytes == expected["bytes"]
+            assert [item.model_dump() for item in emitted.top_logprobs] == [
+                {key: value for key, value in item.items() if key != "id"} for item in expected["top_logprobs"]
+            ]
+            assert "id" not in emitted.model_dump()
+            assert probabilities.refusal is None
+            saved = await sqlite_instance.get_message_pieces_async(prompt_ids=[str(piece.id)])
+            assert TokenLogprobs.from_metadata(metadata=saved[0].prompt_metadata) == probabilities
+        finally:
+            await target.cleanup_target_async()
 
 
 def completion(*, logprob: float = -0.2, missing: bool = False) -> ChatCompletion:

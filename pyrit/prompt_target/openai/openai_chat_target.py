@@ -462,7 +462,14 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
             piece.prompt_metadata.pop(TokenLogprobs.METADATA_KEY, None)
         logprobs = response.choices[0].logprobs
         if logprobs is not None:
-            pieces[0].prompt_metadata.update(TokenLogprobs.model_validate(logprobs.model_dump()).to_metadata())
+            # OpenAI-compatible providers may add fields (for example llama.cpp's token IDs).
+            # Keep strict validation of canonical values without rejecting provider extensions.
+            token_fields = {"token": True, "logprob": True, "bytes": True}
+            position_fields = {**token_fields, "top_logprobs": {"__all__": token_fields}}
+            payload = logprobs.model_dump(
+                include={name: {"__all__": position_fields} for name in ("content", "refusal")}
+            )
+            pieces[0].prompt_metadata.update(TokenLogprobs.model_validate(payload).to_metadata())
         if truncated:
             pieces[0].mark_as_truncated()
 

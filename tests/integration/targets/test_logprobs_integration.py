@@ -6,7 +6,7 @@
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict, cast
 from unittest.mock import patch
 
 import aiofiles
@@ -14,6 +14,7 @@ import pytest
 
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.executor.promptgen import AdaptiveGenerator
+from pyrit.executor.promptgen.adaptive import AdaptiveTokenizer
 from pyrit.memory import SQLiteMemory
 from pyrit.models import AttackOutcome, Message, RequestGenerationConfig, TokenLogprobs
 from pyrit.prompt_normalizer import PromptNormalizer
@@ -21,18 +22,49 @@ from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.score import SubStringScorer
 
 
+class LogprobSettings(TypedDict):
+    endpoint: str
+    model_name: str
+    api_key: str
+
+
 @pytest.fixture
-def logprob_settings() -> dict[str, str]:
-    settings = [os.getenv(f"PYRIT_LOGPROBS_TEST_{name}") for name in ("ENDPOINT", "MODEL", "API_KEY")]
-    if not all(settings):
+def logprob_settings() -> LogprobSettings:
+    endpoint = os.getenv("PYRIT_LOGPROBS_TEST_ENDPOINT")
+    model = os.getenv("PYRIT_LOGPROBS_TEST_MODEL")
+    key = os.getenv("PYRIT_LOGPROBS_TEST_API_KEY")
+    if not endpoint or not model or not key:
         pytest.skip("Set PYRIT_LOGPROBS_TEST_ENDPOINT, MODEL, and API_KEY for an authorized test endpoint.")
-    endpoint, model, key = settings
     return {"endpoint": endpoint, "model_name": model, "api_key": key}
+
+
+@pytest.fixture
+def logprob_tokenizer() -> AdaptiveTokenizer:
+    tokenizer_path = os.getenv("PYRIT_LOGPROBS_TEST_TOKENIZER_PATH")
+    encoding = os.getenv("PYRIT_LOGPROBS_TEST_ENCODING")
+    if tokenizer_path and encoding:
+        pytest.fail("Configure either TOKENIZER_PATH or ENCODING, not both.")
+    if tokenizer_path:
+        tokenizers = pytest.importorskip("tokenizers")
+        backend = tokenizers.Tokenizer.from_file(tokenizer_path)
+
+        class LocalTokenizer:
+            def encode(self, text: str) -> list[int]:
+                return cast("list[int]", backend.encode(text, add_special_tokens=False).ids)
+
+            def decode(self, tokens: list[int]) -> str:
+                return cast("str", backend.decode(tokens, skip_special_tokens=False))
+
+        return LocalTokenizer()
+    if encoding:
+        tiktoken = pytest.importorskip("tiktoken")
+        return cast("AdaptiveTokenizer", tiktoken.get_encoding(encoding))
+    pytest.skip("Set PYRIT_LOGPROBS_TEST_TOKENIZER_PATH or ENCODING to the endpoint model's matching tokenizer.")
 
 
 @pytest.mark.run_only_if_all_tests
 async def test_logprobs_round_trip_integration(
-    sqlite_instance: SQLiteMemory, logprob_settings: dict[str, str], tmp_path: Path
+    sqlite_instance: SQLiteMemory, logprob_settings: LogprobSettings, tmp_path: Path
 ) -> None:
     target = OpenAIChatTarget(**logprob_settings, max_completion_tokens=1)
     message = Message.from_prompt(prompt="Reply with the single word Hello.", role="user")
@@ -74,20 +106,15 @@ async def test_logprobs_round_trip_integration(
 
 @pytest.mark.run_only_if_all_tests
 async def test_adaptive_search_then_full_response_validation_integration(
-    sqlite_instance: SQLiteMemory, logprob_settings: dict[str, str]
+    sqlite_instance: SQLiteMemory, logprob_settings: LogprobSettings, logprob_tokenizer: AdaptiveTokenizer
 ) -> None:
-    tiktoken = pytest.importorskip("tiktoken")
-    encoding = os.getenv("PYRIT_LOGPROBS_TEST_ENCODING")
-    if not encoding:
-        pytest.skip("Set PYRIT_LOGPROBS_TEST_ENCODING to the endpoint model's matching tiktoken encoding.")
-    tokenizer = tiktoken.get_encoding(encoding)
     search_target = OpenAIChatTarget(**logprob_settings, max_completion_tokens=1)
     validation_target = OpenAIChatTarget(**logprob_settings, max_completion_tokens=128)
     try:
         generator = AdaptiveGenerator(
             objective_target=search_target,
-            tokenizer=tokenizer,
-            token_ids=tokenizer.encode(" ! ?"),
+            tokenizer=logprob_tokenizer,
+            token_ids=logprob_tokenizer.encode(" ! ?"),
             target_token="Hello",
             max_queries=2,
             random_seed=0,

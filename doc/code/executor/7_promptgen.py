@@ -115,8 +115,12 @@
 # The transport test prints a recording path in pytest's temporary directory. It
 # preserves real choices and usage while replacing response IDs, deployment names,
 # and timestamps; review the file before using it as an offline fixture.
-# Set `PYRIT_LOGPROBS_TEST_ENCODING` to the model's matching tiktoken encoding to
-# also run the benign two-query search and independent full-response validation.
+# To also run the benign two-query search and independent full-response validation,
+# set either `PYRIT_LOGPROBS_TEST_ENCODING` to the model's matching tiktoken encoding
+# or `PYRIT_LOGPROBS_TEST_TOKENIZER_PATH` to its local Hugging Face `tokenizer.json`.
+# The latter requires the `tokenizers` package and does not download files.
+# A real llama.cpp / SmolLM2-135M-Instruct Q8_0 response is replayed offline in
+# `tests/unit/prompt_target/target/test_runtime_logprobs.py`, with capture provenance.
 # These smoke tests verify the workflow, not jailbreak effectiveness.
 
 # %% [markdown]
