@@ -70,6 +70,7 @@ project:
   toc:
     - file: index.md
     - file: security.md
+    - file: red_teaming/0_red_teaming.md
     - file: getting_started/README.md
       children:
         - file: getting_started/install.md
@@ -98,6 +99,7 @@ project:
                 - file: getting_started/troubleshooting/hf_aml_model_endpoint_guide.md
                 - file: getting_started/troubleshooting/score_aml_endpoint.ipynb
                 - file: getting_started/troubleshooting/guide_hf_azureml.md
+    - file: faq.md
     - file: contributing/README.md
       children:
         - file: contributing/1_git.md
@@ -217,6 +219,7 @@ project:
             - file: code/scenarios/2_custom_scenario_parameters.ipynb
             - file: code/scenarios/3_adaptive_scenarios.ipynb
             - file: code/scenarios/4_scenario_suites.ipynb
+            - file: code/scenarios/5_tool_call_priming.ipynb
         - file: code/registry/0_registry.md
           children:
             - file: code/registry/1_class_registry.ipynb
@@ -268,6 +271,8 @@ project:
     - file: bibliography.md
 site:
   nav:
+    - title: Learn
+      url: /red-teaming/red-teaming
     - title: Installation
       url: /getting-started/readme
     - title: GUI
