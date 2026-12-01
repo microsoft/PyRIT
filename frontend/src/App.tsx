@@ -1269,9 +1269,9 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
 }
 
 function App() {
-  const { instance, accounts = [] } = useMsal()
+  const { instance, accounts } = useMsal()
   const authConfig = useAuthConfig()
-  const account = instance.getActiveAccount?.() ?? accounts[0]
+  const account = instance.getActiveAccount?.() ?? accounts?.[0]
   const accountKey = account?.homeAccountId
     ? `${account.tenantId}:${account.homeAccountId}`
     : authConfig.clientId ? null : 'local'
