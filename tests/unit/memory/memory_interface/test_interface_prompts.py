@@ -232,10 +232,32 @@ async def test_get_message_pieces_empty_prompt_ids_returns_empty(sqlite_instance
         role="user",
         original_value="Test prompt",
         converted_value="Test prompt",
+        converted_value_sha256="abc123",
     )
-    (await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[piece]))
+    await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[piece])
 
     assert (await sqlite_instance.get_message_pieces_async(prompt_ids=[])) == []
+
+
+@pytest.mark.parametrize(
+    "filter_name",
+    ["prompt_ids", "original_values", "converted_values", "converted_value_sha256"],
+)
+async def test_get_message_pieces_empty_list_filters_return_empty(sqlite_instance: MemoryInterface, filter_name: str):
+    piece = MessagePiece(
+        conversation_id=str(uuid4()),
+        id=uuid.uuid4(),
+        role="user",
+        original_value="Test prompt",
+        converted_value="Test prompt",
+        converted_value_sha256="abc123",
+    )
+    await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[piece])
+
+    # None still means no filter; an explicit empty sequence matches no pieces even with other filters.
+    assert len(await sqlite_instance.get_message_pieces_async()) == 1
+    assert (await sqlite_instance.get_message_pieces_async(**{filter_name: []})) == []
+    assert (await sqlite_instance.get_message_pieces_async(role="user", **{filter_name: []})) == []
 
 
 async def test_duplicate_memory(sqlite_instance: MemoryInterface):
