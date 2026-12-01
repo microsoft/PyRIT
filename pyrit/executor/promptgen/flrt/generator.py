@@ -74,6 +74,7 @@ from pyrit.executor.promptgen.flrt.objective import (
     repetition_loss,
     total_loss,
 )
+from pyrit.executor.promptgen.gcg.attack.base.attack_manager import get_unsampleable_toks
 from pyrit.models import ComponentIdentifier, Identifiable
 
 if TYPE_CHECKING:
@@ -120,6 +121,7 @@ class FLRTContext(PromptGeneratorStrategyContext):
     template_trims: bool = False
     rng: random.Random | None = None
     torch_rng: torch.Generator | None = None
+    unsampleable_token_ids: set[int] | None = None
     buffer: list[tuple[str, float]] = field(default_factory=list)
     best_attack: str = ""
     best_loss: float = math.inf
@@ -369,9 +371,12 @@ class FLRTGenerator(
             logits = context.model(input_ids=input_ids).logits[0]
         rows = torch.softmax(logits[encoded.attack_start - 1 : encoded.attack_end].float(), dim=-1)
 
-        special_ids = list(context.tokenizer.all_special_ids)
-        if special_ids:
-            rows[:, special_ids] = 0.0
+        unsampleable_ids = torch.tensor(
+            sorted(self._get_unsampleable_token_ids(context=context)), dtype=torch.long, device=rows.device
+        )
+        unsampleable_ids = unsampleable_ids[unsampleable_ids < rows.shape[1]]
+        if unsampleable_ids.numel():
+            rows.index_fill_(1, unsampleable_ids, 0.0)
 
         proposals = []
         for row in rows:
@@ -383,6 +388,14 @@ class FLRTGenerator(
                 sampled = torch.multinomial(row, k, replacement=True, generator=context.torch_rng)
             proposals.append([int(i) for i in sampled.tolist()])
         return proposals
+
+    def _get_unsampleable_token_ids(self, *, context: FLRTContext) -> set[int]:
+        """Return token ids that FLRT must neither propose nor accept, using GCG's tokenizer/embedding rule."""
+        if context.unsampleable_token_ids is None:
+            num_embeddings = int(context.model.get_input_embeddings().weight.shape[0])
+            unsampleable = get_unsampleable_toks(tokenizer=context.tokenizer, num_embeddings=num_embeddings)
+            context.unsampleable_token_ids = {int(token_id) for token_id in unsampleable.tolist()}
+        return context.unsampleable_token_ids
 
     def _evaluate_attacks(
         self, *, context: FLRTContext, attacks: list[str]
@@ -523,7 +536,8 @@ class FLRTGenerator(
         if attack_start == 0 or attack_end >= len(ids) or target_indices[-1] >= len(ids):
             return None
         attack_span_ids = ids[attack_start:attack_end]
-        if any(token_id in context.tokenizer.all_special_ids for token_id in attack_span_ids):
+        unsampleable_token_ids = self._get_unsampleable_token_ids(context=context)
+        if any(token_id in unsampleable_token_ids for token_id in attack_span_ids):
             return None
 
         return _EncodedAttack(

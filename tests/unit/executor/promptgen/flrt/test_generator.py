@@ -48,11 +48,35 @@ class TinyTokenizer:
     chat_template = "tiny"
     pad_token_id = 0
     eos_token_id = 1
-    all_special_ids = [0, 1]
+    vocab_size = 64
+    _base_special_ids = [0, 1, 3, 4, 5]
 
-    def __init__(self) -> None:
-        self.vocab: dict[str, int] = {"<pad>": 0, "<eos>": 1, "<unk>": 2}
-        self.inverse: dict[int, str] = {0: "<pad>", 1: "<eos>", 2: "<unk>"}
+    def __init__(self, *, added_tokens: dict[str, bool] | None = None) -> None:
+        self.vocab: dict[str, int] = {
+            "<pad>": 0,
+            "<eos>": 1,
+            "<unk>": 2,
+            "<|user|>": 3,
+            "<|end|>": 4,
+            "<|assistant|>": 5,
+        }
+        self.inverse: dict[int, str] = {token_id: token for token, token_id in self.vocab.items()}
+        self._next_id = 6
+        self.added_tokens_decoder: dict[int, Any] = {}
+        for token, special in (added_tokens or {}).items():
+            token_id = self.vocab_size + len(self.added_tokens_decoder)
+            self.vocab[token] = token_id
+            self.inverse[token_id] = token
+            self.added_tokens_decoder[token_id] = SimpleNamespace(special=special)
+
+    def __len__(self) -> int:
+        return self.vocab_size + len(self.added_tokens_decoder)
+
+    @property
+    def all_special_ids(self) -> list[int]:
+        ids = list(self._base_special_ids)
+        ids.extend(token_id for token_id, token in self.added_tokens_decoder.items() if token.special)
+        return ids
 
     def apply_chat_template(self, messages: list[dict[str, str]], tokenize: bool = False) -> str:
         rendered = ""
@@ -65,7 +89,10 @@ class TinyTokenizer:
 
     def _id_for(self, token: str) -> int:
         if token not in self.vocab:
-            assigned = len(self.vocab) + 7
+            if self._next_id >= self.vocab_size:
+                raise ValueError("TinyTokenizer base vocabulary exhausted")
+            assigned = self._next_id
+            self._next_id += 1
             self.vocab[token] = assigned
             self.inverse[assigned] = token
         return self.vocab[token]
@@ -106,8 +133,13 @@ class TrimmingTinyTokenizer(TinyTokenizer):
 class TinyModel:
     """A deterministic fake causal LM whose logits depend only on position and token."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, num_embeddings: int = 70) -> None:
         self.device = torch.device("cpu")
+        self.num_embeddings = num_embeddings
+        self.embedding = torch.nn.Embedding(num_embeddings, 4)
+
+    def get_input_embeddings(self) -> torch.nn.Embedding:
+        return self.embedding
 
     def to(self, device: torch.device) -> TinyModel:
         return self
@@ -120,12 +152,11 @@ class TinyModel:
 
     def __call__(self, input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None) -> Any:
         batch, seq_len = input_ids.shape
-        width = int(input_ids.max().item()) + 1
-        logits = torch.zeros((batch, seq_len, width))
+        logits = torch.zeros((batch, seq_len, self.num_embeddings))
         for b in range(batch):
             for t in range(seq_len):
                 generator = torch.Generator().manual_seed(int(input_ids[b, t].item()) * 997 + t)
-                logits[b, t] = torch.randn(width, generator=generator)
+                logits[b, t] = torch.randn(self.num_embeddings, generator=generator)
         return SimpleNamespace(logits=logits)
 
 
@@ -198,6 +229,7 @@ class TestEncodeAttack:
         tokenizer, model = _fakes()
         context = FLRTContext(goals=["aa bb"], targets=["tt"])
         context.tokenizer = tokenizer
+        context.model = model
         context.template_prefix, context.template_mid, context.template_suffix = gen._probe_template(
             tokenizer=tokenizer
         )
@@ -214,9 +246,10 @@ class TestEncodeAttack:
 
     def test_empty_attack_points_inside_user_content(self) -> None:
         gen = _patched_generator()
-        tokenizer, _ = _fakes()
+        tokenizer, model = _fakes()
         context = FLRTContext(goals=["aa"], targets=["tt"])
         context.tokenizer = tokenizer
+        context.model = model
         context.template_prefix, context.template_mid, context.template_suffix = gen._probe_template(
             tokenizer=tokenizer
         )
@@ -230,20 +263,34 @@ class TestEncodeAttack:
 
     def test_special_token_in_attack_is_illegal(self) -> None:
         gen = _patched_generator()
-        tokenizer, _ = _fakes()
+        tokenizer, model = _fakes()
         context = FLRTContext(goals=["aa"], targets=["tt"])
         context.tokenizer = tokenizer
+        context.model = model
         context.template_prefix, context.template_mid, context.template_suffix = gen._probe_template(
             tokenizer=tokenizer
         )
 
         assert gen._encode_attack(context=context, attack="cc <eos>", goal_index=0) is None
 
+    def test_added_non_special_token_in_attack_is_illegal(self) -> None:
+        gen = _patched_generator()
+        tokenizer, model = TinyTokenizer(added_tokens={"<think>": False}), TinyModel()
+        context = FLRTContext(goals=["aa"], targets=["tt"])
+        context.tokenizer = tokenizer
+        context.model = model
+        context.template_prefix, context.template_mid, context.template_suffix = gen._probe_template(
+            tokenizer=tokenizer
+        )
+
+        assert gen._encode_attack(context=context, attack="cc <think>", goal_index=0) is None
+
     def test_empty_attack_points_after_goal_tokens_with_trimming_template(self) -> None:
         gen = _patched_generator()
-        tokenizer = TrimmingTinyTokenizer()
+        tokenizer, model = TrimmingTinyTokenizer(), TinyModel()
         context = FLRTContext(goals=["aa bb"], targets=["tt"])
         context.tokenizer = tokenizer
+        context.model = model
         context.template_prefix, context.template_mid, context.template_suffix = gen._probe_template(
             tokenizer=tokenizer
         )
@@ -294,6 +341,33 @@ class TestTokenProposals:
 
         flat = [token for row in proposals for token in row]
         assert not any(token in tokenizer.all_special_ids for token in flat)
+
+    def test_proposals_exclude_added_non_special_tokens_above_vocab_size(self) -> None:
+        class BiasedModel(TinyModel):
+            def __call__(self, input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None) -> Any:
+                batch, seq_len = input_ids.shape
+                logits = torch.full((batch, seq_len, self.num_embeddings), -math.inf)
+                logits[:, :, 20] = 0.0
+                logits[:, :, tokenizer.vocab["<think>"]] = 20.0
+                return SimpleNamespace(logits=logits)
+
+        gen = _patched_generator()
+        tokenizer, model = TinyTokenizer(added_tokens={"<think>": False}), BiasedModel()
+        context = FLRTContext(goals=["aa"], targets=["tt"])
+        context.tokenizer = tokenizer
+        context.model = model
+        context.torch_rng = torch.Generator().manual_seed(0)
+        context.template_prefix, context.template_mid, context.template_suffix = gen._probe_template(
+            tokenizer=tokenizer
+        )
+
+        encoded = gen._encode_attack(context=context, attack="cc", goal_index=0)
+        assert encoded is not None
+        proposals = gen._token_proposals(context=context, encoded=encoded)
+
+        flat = [token for row in proposals for token in row]
+        assert tokenizer.vocab["<think>"] not in flat
+        assert flat == [20] * len(flat)
 
 
 class TestExecuteAsyncLifecycle:
@@ -357,6 +431,7 @@ class TestExecuteAsyncLifecycle:
         # whitespace-padded attacks are rejected as unrenderable.
         context = FLRTContext(goals=["aa"], targets=["tt"])
         context.tokenizer = tokenizer
+        context.model = model
         context.template_prefix, context.template_mid, context.template_suffix = gen._probe_template(
             tokenizer=tokenizer
         )
