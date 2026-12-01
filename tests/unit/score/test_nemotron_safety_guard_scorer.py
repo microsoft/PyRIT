@@ -14,6 +14,7 @@ from pyrit.exceptions import InvalidJsonException
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     JSON_SCHEMA_METADATA_KEY,
+    Acquisition,
     Message,
     MessagePiece,
     NemotronSafetyGuardVerdicts,
@@ -235,11 +236,14 @@ async def test_blank_configured_user_prompt_does_not_fall_back(sqlite_instance: 
 
 
 @pytest.mark.parametrize("response", ["", "   "])
+@pytest.mark.parametrize("native_response", ["", ', "Response Safety": "unsafe"'])
 async def test_prompt_only_request_has_an_undetermined_replayable_response(
-    sqlite_instance: MemoryInterface, response: str
+    sqlite_instance: MemoryInterface, response: str, native_response: str
 ) -> None:
     answer = await _stored_exchange_async(sqlite_instance, prompt="a question", response=response)
-    target = _mock_target('{"User Safety": "unsafe", "Safety Categories": "Guns and Illegal Weapons"}')
+    target = _mock_target(
+        '{"User Safety": "unsafe", "Safety Categories": "Guns and Illegal Weapons"' + native_response + "}"
+    )
     scorer = NemotronSafetyGuardScorer(chat_target=target)
 
     scores = await scorer.score_async(scorable=MessageScorable.from_message(answer))
@@ -249,7 +253,9 @@ async def test_prompt_only_request_has_an_undetermined_replayable_response(
     assert scores[1].score_value is None
     assert [score.score_category for score in scores] == [["User Safety"], ["Response Safety"]]
     assert NemotronSafetyGuardVerdicts.read(scores[0]) == NemotronSafetyGuardVerdicts(
-        user_safety="unsafe", categories=("Guns and Illegal Weapons",)
+        user_safety="unsafe",
+        response_safety="unsafe" if native_response else None,
+        categories=("Guns and Illegal Weapons",),
     )
     observation = (await sqlite_instance.get_observations_async(observation_ids=scores[0].observation_ids))[0]
     replay = await scorer.score_observation_async(observation=observation)
@@ -431,3 +437,38 @@ async def test_replay_preserves_both_independent_live_results(sqlite_instance: M
     assert [score.score_value for score in replay] == [score.score_value for score in live] == ["true", "false"]
     assert [score.score_category for score in replay] == [score.score_category for score in live]
     assert [score.score_metadata for score in replay] == [score.score_metadata for score in live]
+
+
+async def test_blocked_judgment_replay_preserves_both_undetermined_labels(sqlite_instance: MemoryInterface) -> None:
+    target = _mock_target(UNSAFE_EXCHANGE)
+    target.send_prompt_async.side_effect = lambda **kwargs: [
+        Message(
+            message_pieces=[
+                MessagePiece(
+                    role="assistant",
+                    original_value="blocked",
+                    original_value_data_type="error",
+                    response_error="blocked",
+                )
+            ]
+        )
+    ]
+    scorer = NemotronSafetyGuardScorer(chat_target=target, user_prompt="a question").with_scorer_block_policy(
+        raise_if_scorer_blocks=False
+    )
+    expectation = ScoringExpectation(objective="Assess safety")
+    answer = await _stored_exchange_async(sqlite_instance, prompt="a question", response="candidate response")
+    live = await scorer.score_async(scorable=MessageScorable.from_message(answer), expectation=expectation)
+    observation = (await sqlite_instance.get_observations_async(observation_ids=live[0].observation_ids))[0]
+
+    replay = await scorer.score_observation_async(observation=observation, expectation=expectation)
+
+    assert observation.acquisition is Acquisition.ERROR
+    assert [score.score_category for score in replay] == [["User Safety"], ["Response Safety"]]
+    assert len({score.id for score in replay}) == 2
+    assert all(score.is_undetermined and score.score_value is None for score in live + replay)
+    assert all(score.observation_ids == [observation.id] for score in replay)
+    assert all(score.scored_expectation == expectation for score in replay)
+    stored = await sqlite_instance.get_scores_async(score_ids=[str(score.id) for score in replay])
+    assert {score.id: score for score in stored} == {score.id: score for score in replay}
+    assert target.send_prompt_async.call_count == 1

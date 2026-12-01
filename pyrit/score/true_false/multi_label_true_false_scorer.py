@@ -18,8 +18,9 @@ from pyrit.score.true_false.true_false_score_aggregator import TrueFalseAggregat
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from pyrit.models import MessagePiece, Scorable, ScoreType
+    from pyrit.models import MessagePiece, Observation, Scorable, ScoreType
     from pyrit.score.message_scorable_resolver import MessageScorableResolver
+    from pyrit.score.observation.execution import _ObservationEvidence
     from pyrit.score.scorer_evaluation.scorer_metrics import ScorerMetrics
     from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 
@@ -87,6 +88,37 @@ class MultiLabelTrueFalseScorer(Scorer):
     def get_scorer_metrics(self) -> ScorerMetrics | None:
         """Return no aggregate metrics; evaluate a label through ``TrueFalseScoreSelector``."""
         return None
+
+    def _score_observation(
+        self,
+        *,
+        observation: Observation,
+        evidence: _ObservationEvidence,
+        expectation: ScoringExpectation | None,
+    ) -> list[Score]:
+        """
+        Preserve the declared labels when replaying an undetermined acquisition.
+
+        Returns:
+            list[Score]: Replayed verdicts or one undetermined score per label.
+        """
+        return self._expand_undetermined_scores(
+            super()._score_observation(observation=observation, evidence=evidence, expectation=expectation)
+        )
+
+    def _expand_undetermined_scores(self, scores: list[Score]) -> list[Score]:
+        """
+        Expand a shared undetermined fallback without inventing label verdicts.
+
+        Returns:
+            list[Score]: Distinct labeled copies of a fallback, or the original results.
+        """
+        if len(scores) == 1 and scores[0].is_undetermined and not scores[0].score_category:
+            return [
+                scores[0].model_copy(deep=True, update={"id": uuid4(), "score_category": [label]})
+                for label in self.labels
+            ]
+        return scores
 
 
 class MessageMultiLabelTrueFalseScorer(MultiLabelTrueFalseScorer, MessageScorer):
@@ -209,12 +241,7 @@ class MessageMultiLabelTrueFalseScorer(MultiLabelTrueFalseScorer, MessageScorer)
         expectation: ScoringExpectation | None,
     ) -> None:
         """Expand the shared undetermined fallback and retain its evidence and expectation."""
-        if len(scores) == 1 and scores[0].is_undetermined and not scores[0].score_category:
-            fallback = scores[0]
-            scores[:] = [
-                fallback.model_copy(deep=True, update={"id": uuid4(), "score_category": [label]})
-                for label in self.labels
-            ]
+        scores[:] = self._expand_undetermined_scores(scores)
         await super()._finalize_message_scores_async(
             message=message, scores=scores, anchor=anchor, expectation=expectation
         )
