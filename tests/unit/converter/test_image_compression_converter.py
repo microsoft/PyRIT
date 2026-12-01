@@ -455,7 +455,17 @@ async def test_image_compression_converter_integer_tiff_to_png(
 @pytest.mark.usefixtures("sqlite_instance")
 @pytest.mark.parametrize(
     ("pixel_value", "expected_value"),
-    [(-3.6, 0), (0.5, 0), (1024.7, 1024), (65535.0, 65535), (70000.2, 65535)],
+    [
+        (-3.6, 0),
+        (0.5, 0),
+        (1024.7, 1024),
+        (65535.0, 65535),
+        (70000.2, 65535),
+        (2.5e9, 65535),
+        (float("inf"), 65535),
+        (float("-inf"), 0),
+        (float("nan"), 0),
+    ],
 )
 async def test_image_compression_converter_float_tiff_to_png_async(
     *, tmp_path: Path, pixel_value: float, expected_value: int
