@@ -13,9 +13,7 @@ if TYPE_CHECKING:
     from pyrit.analytics.attack_result_analytics import AttackResultAnalytics
     from pyrit.analytics.calibration import (
         CalibratedOutcomeStatistics,
-        CalibrationCountsSource,
         CalibrationWarningCode,
-        JudgeCalibrationProfile,
         calibrate_outcome_statistics,
     )
     from pyrit.analytics.conversation_analytics import ConversationAnalytics
@@ -56,11 +54,9 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AttackStats": "pyrit.analytics.result_analysis",
     "calibrate_outcome_statistics": "pyrit.analytics.calibration",
     "CalibratedOutcomeStatistics": "pyrit.analytics.calibration",
-    "CalibrationCountsSource": "pyrit.analytics.calibration",
     "CalibrationWarningCode": "pyrit.analytics.calibration",
     "combine_outcome_statistics": "pyrit.analytics.outcome_statistics",
     "compute_assert_policy_metrics_async": "pyrit.analytics.assert_policy_metrics",
-    "JudgeCalibrationProfile": "pyrit.analytics.calibration",
     "NotAssertPolicyRunError": "pyrit.analytics.assert_policy_metrics",
     "compute_outcome_repeatability": "pyrit.analytics.outcome_repeatability",
     "compute_outcome_statistics": "pyrit.analytics.outcome_statistics",

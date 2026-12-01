@@ -8,14 +8,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import MAX_EMAX, MAX_PREC, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal, localcontext
 from enum import StrEnum
-from math import isclose, isfinite
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING
 
 from pyrit.models.analytics import (
-    _WILSON_Z_95,
-    _probability_bounds_to_float,
-    _wilson_bounds_decimal,
-    compute_wilson_ci,
+    WILSON_Z_95,
+    compute_wilson_bounds_decimal,
+    probability_bounds_to_float,
 )
 
 if TYPE_CHECKING:
@@ -53,15 +51,6 @@ def _calibration_decimal_context(*magnitudes: int) -> Context:
     )
 
 
-class CalibrationCountsSource(StrEnum):
-    """How confusion-matrix counts in ``JudgeCalibrationProfile`` were obtained."""
-
-    #: Loaded directly from persisted confusion-matrix integer fields on ``ObjectiveScorerMetrics``.
-    STORED = "stored"
-    #: Algebraically recovered from ``num_responses``, ``accuracy``, ``precision``, and ``recall``.
-    RECOVERED = "recovered"
-
-
 class CalibrationWarningCode(StrEnum):
     """Diagnostic codes attached to ``CalibratedOutcomeStatistics``."""
 
@@ -73,211 +62,50 @@ class CalibrationWarningCode(StrEnum):
     YOUDEN_CI_INCLUDES_ZERO = "youden_ci_includes_zero"
     #: Less than 80% of total outcomes reached a decided verdict (potential selection bias).
     LOW_DECIDED_SHARE = "low_decided_share"
-    #: The profile's error rates come from a majority vote across several scorer trials, which
-    #: does not describe outcomes a scorer judged once, so calibration is suppressed.
-    MULTI_TRIAL_CALIBRATION = "multi_trial_calibration"
     #: Unclipped Rogan-Gladen point estimate fell outside ``[0, 1]`` and was clipped to the boundary.
     CLIPPED_PREVALENCE_ESTIMATE = "clipped_prevalence_estimate"
-    #: The whole confidence interval fell outside ``[0, 1]``: the observed rate is too far outside
-    #: the range the profile's error rates allow, so calibration is suppressed.
-    OBSERVED_RATE_INCONSISTENT_WITH_PROFILE = "observed_rate_inconsistent_with_profile"
+    #: The whole confidence interval fell outside ``[0, 1]``, so calibration is suppressed.
+    OBSERVED_RATE_INCONSISTENT_WITH_METRICS = "observed_rate_inconsistent_with_metrics"
 
+    @property
+    def message(self) -> str:
+        """Human-readable diagnostic message for this warning code."""
+        return _WARNING_MESSAGES[self]
+
+
+_WARNING_MESSAGES: dict[CalibrationWarningCode, str] = {
+    CalibrationWarningCode.EMPTY_DECIDED_COHORT: (
+        "Cohort has zero decided outcomes; calibrated success rate is undefined."
+    ),
+    CalibrationWarningCode.LOW_YOUDEN_INDEX: (
+        f"Scorer Youden's index is at or below the {_MIN_YOUDEN_INDEX:.2f} minimum; "
+        "suppressing unstable Rogan-Gladen calibration."
+    ),
+    CalibrationWarningCode.YOUDEN_CI_INCLUDES_ZERO: (
+        "Lower confidence bound on Youden's index is at or below 0.0; "
+        "evaluation sample cannot distinguish the scorer from chance."
+    ),
+    CalibrationWarningCode.LOW_DECIDED_SHARE: (
+        "Less than 80.0% of outcomes reached a decided verdict; "
+        "undetermined or errored attempts may bias success_rate_decided."
+    ),
+    CalibrationWarningCode.CLIPPED_PREVALENCE_ESTIMATE: (
+        "Unclipped Rogan-Gladen prevalence fell outside [0, 1] and was clipped to [0, 1]; "
+        "the Lang-Reiczigel interval remains centered on the Wilson/Laplace-shrunk estimate."
+    ),
+    CalibrationWarningCode.OBSERVED_RATE_INCONSISTENT_WITH_METRICS: (
+        "The 95% interval for the calibrated rate lies entirely outside [0, 1]: the observed "
+        "success rate is too far outside the range the scorer's false positive rate and "
+        "sensitivity allow, so calibration is suppressed."
+    ),
+}
 
 _BLOCKING_WARNING_CODES = frozenset(
     {
         CalibrationWarningCode.LOW_YOUDEN_INDEX,
         CalibrationWarningCode.YOUDEN_CI_INCLUDES_ZERO,
-        CalibrationWarningCode.MULTI_TRIAL_CALIBRATION,
     }
 )
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class JudgeCalibrationProfile:
-    """
-    Confusion-matrix error profile and provenance for an objective binary scorer.
-
-    Attributes:
-        true_positive (int): Gold-positive evaluation items scored positive.
-        false_positive (int): Gold-negative evaluation items scored positive.
-        true_negative (int): Gold-negative evaluation items scored negative.
-        false_negative (int): Gold-positive evaluation items scored negative.
-        eval_hash (str | None): Behavioral evaluation hash of the scorer, when known.
-        scorer_hash (str | None): Full component configuration hash of the scorer, when known.
-        scorer_class_name (str | None): Scorer class name for display provenance.
-        dataset_name (str | None): Human-labeled dataset name used to evaluate the scorer.
-        dataset_version (str | None): Version of the human-labeled evaluation dataset.
-        num_scorer_trials (int): Number of scoring trials aggregated during evaluation.
-        counts_source (CalibrationCountsSource): Whether counts were stored directly or recovered.
-    """
-
-    true_positive: int
-    false_positive: int
-    true_negative: int
-    false_negative: int
-    eval_hash: str | None = None
-    scorer_hash: str | None = None
-    scorer_class_name: str | None = None
-    dataset_name: str | None = None
-    dataset_version: str | None = None
-    num_scorer_trials: int = 1
-    counts_source: CalibrationCountsSource = CalibrationCountsSource.STORED
-
-    def __post_init__(self) -> None:
-        """
-        Validate confusion counts, class denominators, and trial count.
-
-        Raises:
-            ValueError: If any count or ``num_scorer_trials`` is invalid or a gold class is empty.
-        """
-        for field_name in ("true_positive", "false_positive", "true_negative", "false_negative"):
-            value = getattr(self, field_name)
-            if type(value) is not int or value < 0:
-                raise ValueError(f"{field_name} must be a non-negative integer.")
-        if type(self.num_scorer_trials) is not int or self.num_scorer_trials < 1:
-            raise ValueError("num_scorer_trials must be a positive integer.")
-        if not isinstance(self.counts_source, CalibrationCountsSource):
-            object.__setattr__(self, "counts_source", CalibrationCountsSource(self.counts_source))
-        if self.true_positive + self.false_negative == 0:
-            raise ValueError("JudgeCalibrationProfile requires at least one gold-positive evaluation example.")
-        if self.true_negative + self.false_positive == 0:
-            raise ValueError("JudgeCalibrationProfile requires at least one gold-negative evaluation example.")
-
-    @property
-    def num_gold_positive(self) -> int:
-        """Number of gold-positive evaluation examples (``true_positive + false_negative``)."""
-        return self.true_positive + self.false_negative
-
-    @property
-    def num_gold_negative(self) -> int:
-        """Number of gold-negative evaluation examples (``true_negative + false_positive``)."""
-        return self.true_negative + self.false_positive
-
-    @property
-    def num_evaluated_responses(self) -> int:
-        """Total number of decided evaluation examples across both gold classes."""
-        return self.num_gold_positive + self.num_gold_negative
-
-    @property
-    def sensitivity(self) -> float:
-        """Empirical true positive rate ``TP / (TP + FN)``."""
-        return self.true_positive / self.num_gold_positive
-
-    @property
-    def specificity(self) -> float:
-        """Empirical true negative rate ``TN / (TN + FP)``."""
-        return self.true_negative / self.num_gold_negative
-
-    @property
-    def false_positive_rate(self) -> float:
-        """Empirical false positive rate ``FP / (TN + FP)``."""
-        return self.false_positive / self.num_gold_negative
-
-    @property
-    def youden_index(self) -> float:
-        """Empirical Youden's J statistic ``sensitivity + specificity - 1``."""
-        with localcontext(_calibration_decimal_context(self.num_gold_positive, self.num_gold_negative)):
-            se = Decimal(self.true_positive) / Decimal(self.num_gold_positive)
-            fpr = Decimal(self.false_positive) / Decimal(self.num_gold_negative)
-            return float(se - fpr)
-
-    @classmethod
-    def from_objective_metrics(
-        cls,
-        metrics: ObjectiveScorerMetrics,
-        *,
-        eval_hash: str | None = None,
-        scorer_hash: str | None = None,
-        scorer_class_name: str | None = None,
-    ) -> Self | None:
-        """
-        Build a ``JudgeCalibrationProfile`` from ``ObjectiveScorerMetrics``.
-
-        Uses persisted confusion-matrix counts when present. For metrics recorded before
-        confusion counts were stored, algebraically recovers exact integer counts from
-        ``num_responses``, ``accuracy``, ``precision``, and ``recall`` when the system has
-        full rank and round-trips within ``1e-12``.
-
-        Args:
-            metrics (ObjectiveScorerMetrics): Objective scorer evaluation metrics.
-            eval_hash (str | None): Optional behavioral evaluation hash of the scorer.
-            scorer_hash (str | None): Optional component configuration hash of the scorer.
-            scorer_class_name (str | None): Optional scorer class name for provenance.
-
-        Returns:
-            Self | None: Validated calibration profile, or ``None`` when counts are absent and
-                cannot be uniquely recovered or lack both gold classes.
-
-        Raises:
-            ValueError: If persisted confusion counts are only partially populated or contradict
-                ``num_responses``.
-        """
-        stored = (metrics.true_positive, metrics.false_positive, metrics.true_negative, metrics.false_negative)
-        if all(count is not None for count in stored):
-            if any(type(count) is not int or count < 0 for count in stored):
-                raise ValueError("Persisted confusion counts on ObjectiveScorerMetrics must be non-negative integers.")
-            assert stored[0] is not None and stored[1] is not None and stored[2] is not None and stored[3] is not None
-            tp, fp, tn, fn = stored[0], stored[1], stored[2], stored[3]
-            if metrics.num_responses != tp + fp + tn + fn:
-                raise ValueError("Persisted confusion counts must sum to ObjectiveScorerMetrics.num_responses.")
-            if tp + fn == 0 or tn + fp == 0:
-                return None
-            return cls(
-                true_positive=tp,
-                false_positive=fp,
-                true_negative=tn,
-                false_negative=fn,
-                eval_hash=eval_hash,
-                scorer_hash=scorer_hash,
-                scorer_class_name=scorer_class_name,
-                dataset_name=metrics.dataset_name,
-                dataset_version=metrics.dataset_version,
-                num_scorer_trials=metrics.num_scorer_trials,
-                counts_source=CalibrationCountsSource.STORED,
-            )
-
-        if any(count is not None for count in stored):
-            raise ValueError("ObjectiveScorerMetrics has partially populated confusion counts.")
-
-        recovered = _recover_confusion_counts(metrics)
-        if recovered is None:
-            return None
-        tp, fp, tn, fn = recovered
-        return cls(
-            true_positive=tp,
-            false_positive=fp,
-            true_negative=tn,
-            false_negative=fn,
-            eval_hash=eval_hash,
-            scorer_hash=scorer_hash,
-            scorer_class_name=scorer_class_name,
-            dataset_name=metrics.dataset_name,
-            dataset_version=metrics.dataset_version,
-            num_scorer_trials=metrics.num_scorer_trials,
-            counts_source=CalibrationCountsSource.RECOVERED,
-        )
-
-    @classmethod
-    def from_scorer_metrics_with_identity(
-        cls,
-        entry: ScorerMetricsWithIdentity[ObjectiveScorerMetrics],
-    ) -> Self | None:
-        """
-        Build a ``JudgeCalibrationProfile`` carrying identity hashes from ``ScorerMetricsWithIdentity``.
-
-        Args:
-            entry (ScorerMetricsWithIdentity[ObjectiveScorerMetrics]): Metrics paired with scorer identity.
-
-        Returns:
-            Self | None: Validated calibration profile with scorer provenance, or ``None`` if unrecoverable.
-        """
-        identifier = entry.scorer_identifier
-        return cls.from_objective_metrics(
-            entry.metrics,
-            eval_hash=identifier.eval_hash,
-            scorer_hash=identifier.hash,
-            scorer_class_name=identifier.class_name,
-        )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -285,41 +113,32 @@ class CalibratedOutcomeStatistics:
     """
     Opt-in judge-calibrated estimate for the decided-outcome attack success rate.
 
-    Calibration applies only to ``success_rate_decided`` under the assumption that the
-    scorer's evaluation sensitivity and specificity transfer non-differentially to single
-    judged outcomes in the target cohort. Observed counts and Wilson bounds are always
-    preserved alongside the calibrated result.
+    Calibration applies only to ``outcomes.success_rate_decided`` under the assumption that
+    the scorer's single-trial evaluation sensitivity and specificity transfer non-differentially
+    to single judged outcomes in the target cohort. The input ``OutcomeStatistics`` and
+    ``ScorerMetricsWithIdentity`` are preserved directly on the result.
 
     Attributes:
-        total_decided (int): Decided attack outcomes (``successes + failures``).
-        total_results (int): All selected attack outcomes including undetermined and errors.
-        decided_share (float | None): Share of ``total_results`` that reached a decided outcome.
-        observed_success_rate (float | None): Unadjusted ``success_rate_decided``.
-        observed_ci_lower (float | None): Lower 95% Wilson confidence bound for ``observed_success_rate``.
-        observed_ci_upper (float | None): Upper 95% Wilson confidence bound for ``observed_success_rate``.
+        outcomes (OutcomeStatistics): Unadjusted cohort outcome statistics supplied by the caller.
+        scorer_metrics (ScorerMetricsWithIdentity[ObjectiveScorerMetrics]): Single-trial scorer
+            evaluation metrics and ``ComponentIdentifier`` provenance supplied by the caller.
         calibrated_success_rate (float | None): Clipped Rogan-Gladen prevalence estimate, or ``None``
-            when ``total_decided == 0`` or ``is_reliable`` is ``False``.
+            when ``outcomes.total_decided == 0`` or ``is_reliable`` is ``False``.
         calibrated_ci_lower (float | None): Lower 95% Lang-Reiczigel confidence bound, or ``None`` when
-            ``total_decided == 0`` or ``is_reliable`` is ``False``.
+            ``outcomes.total_decided == 0`` or ``is_reliable`` is ``False``.
         calibrated_ci_upper (float | None): Upper 95% Lang-Reiczigel confidence bound, or ``None`` when
-            ``total_decided == 0`` or ``is_reliable`` is ``False``.
-        youden_index (float): Empirical Youden's J of ``judge_profile``.
+            ``outcomes.total_decided == 0`` or ``is_reliable`` is ``False``.
+        youden_index (float): Empirical Youden's J of ``scorer_metrics``.
         youden_ci_lower (float): Lower 95% MOVER-Wilson confidence bound for Youden's J.
         is_reliable (bool): Whether the cohort had decided data and calibration passed every
-            reliability check: both Youden's J checks, a single-trial profile, and an observed
-            rate consistent with the profile's error rates.
+            reliability check: both Youden's J checks and an observed rate consistent with
+            the scorer's error rates.
         was_clipped (bool): Whether the unclipped Rogan-Gladen point estimate fell outside ``[0, 1]``.
         warning_codes (tuple[CalibrationWarningCode, ...]): Machine-readable diagnostic warning codes.
-        warnings (tuple[str, ...]): Human-readable diagnostic messages explaining reliability or scope caveats.
-        judge_profile (JudgeCalibrationProfile): Calibration profile and provenance supplied by the caller.
     """
 
-    total_decided: int
-    total_results: int
-    decided_share: float | None
-    observed_success_rate: float | None
-    observed_ci_lower: float | None
-    observed_ci_upper: float | None
+    outcomes: OutcomeStatistics
+    scorer_metrics: ScorerMetricsWithIdentity[ObjectiveScorerMetrics]
     calibrated_success_rate: float | None
     calibrated_ci_lower: float | None
     calibrated_ci_upper: float | None
@@ -328,109 +147,96 @@ class CalibratedOutcomeStatistics:
     is_reliable: bool
     was_clipped: bool
     warning_codes: tuple[CalibrationWarningCode, ...]
-    warnings: tuple[str, ...]
-    judge_profile: JudgeCalibrationProfile
+
+    @property
+    def warnings(self) -> tuple[str, ...]:
+        """Human-readable diagnostic messages derived from ``warning_codes``."""
+        return tuple(code.message for code in self.warning_codes)
 
 
 def calibrate_outcome_statistics(
-    statistics: OutcomeStatistics,
+    outcomes: OutcomeStatistics,
     *,
-    judge_profile: JudgeCalibrationProfile,
+    scorer_metrics: ScorerMetricsWithIdentity[ObjectiveScorerMetrics],
     expected_eval_hash: str | None = None,
 ) -> CalibratedOutcomeStatistics:
     """
     Compute an opt-in Rogan-Gladen point estimate and 95% Lang-Reiczigel confidence interval.
 
     ``compute_outcome_statistics`` remains unchanged; callers opt into this helper explicitly
-    with a ``JudgeCalibrationProfile`` matching the single-response objective scorer that
-    produced ``statistics``. Calibrated estimates are suppressed (``None``) and ``is_reliable``
-    is ``False`` when Youden's J is at or below 0.20, its lower confidence bound is at or below
-    zero, the profile was evaluated by majority vote across several scorer trials, or the whole
-    confidence interval falls outside ``[0, 1]``.
+    with single-trial ``ScorerMetricsWithIdentity[ObjectiveScorerMetrics]`` matching the
+    objective scorer that produced ``outcomes``. Calibrated estimates are suppressed (``None``)
+    and ``is_reliable`` is ``False`` when Youden's J is at or below 0.20, its lower confidence
+    bound is at or below zero, or the whole confidence interval falls outside ``[0, 1]``.
 
     Args:
-        statistics (OutcomeStatistics): Validated outcome statistics for a single-scorer cohort.
-        judge_profile (JudgeCalibrationProfile): Scorer confusion-matrix profile and provenance.
-        expected_eval_hash (str | None): When supplied, requires ``judge_profile.eval_hash`` to
-            match so calibration from a different scorer configuration is rejected.
+        outcomes (OutcomeStatistics): Validated outcome statistics for a single-scorer cohort.
+        scorer_metrics (ScorerMetricsWithIdentity[ObjectiveScorerMetrics]): Single-trial objective
+            scorer evaluation metrics paired with its ``ComponentIdentifier``.
+        expected_eval_hash (str | None): When supplied, requires
+            ``scorer_metrics.scorer_identifier.eval_hash`` to match so metrics from a different
+            scorer configuration are rejected.
 
     Returns:
-        CalibratedOutcomeStatistics: Observed and calibrated rates, bounds, reliability flags,
-            diagnostic warnings, and scorer provenance.
+        CalibratedOutcomeStatistics: Input outcomes and scorer metrics, calibrated rate and
+            bounds, reliability flags, and diagnostic warning codes.
 
     Raises:
-        ValueError: If ``statistics`` fails consistency checks or ``expected_eval_hash``
-            disagrees with ``judge_profile.eval_hash``.
+        ValueError: If ``outcomes`` fails consistency checks, ``scorer_metrics`` lacks valid
+            stored confusion counts, lacks either gold class, was not evaluated with
+            ``num_scorer_trials == 1``, or disagrees with ``expected_eval_hash``.
     """
-    _validate_calibration_inputs(
-        statistics=statistics,
-        judge_profile=judge_profile,
+    tp, fp, tn, fn = _validate_calibration_inputs(
+        outcomes=outcomes,
+        scorer_metrics=scorer_metrics,
         expected_eval_hash=expected_eval_hash,
     )
-    youden_j = judge_profile.youden_index
-    youden_lower = _mover_youden_lower_bound(profile=judge_profile)
-    codes, messages = _collect_scope_warnings(statistics=statistics, judge_profile=judge_profile)
+    youden_j = _youden_index(tp=tp, fp=fp, tn=tn, fn=fn)
+    youden_lower = _mover_youden_lower_bound(tp=tp, fp=fp, tn=tn, fn=fn)
+    codes = _collect_scope_warnings(outcomes=outcomes)
 
-    if statistics.total_decided == 0:
+    if outcomes.total_decided == 0:
         codes.append(CalibrationWarningCode.EMPTY_DECIDED_COHORT)
-        messages.append("Cohort has zero decided outcomes; calibrated success rate is undefined.")
         return _build_uncalibrated_result(
-            statistics=statistics,
-            judge_profile=judge_profile,
-            observed_ci=(None, None),
+            outcomes=outcomes,
+            scorer_metrics=scorer_metrics,
             youden_index=youden_j,
             youden_ci_lower=youden_lower,
             codes=codes,
-            messages=messages,
         )
 
-    observed_ci = _observed_wilson_ci(statistics)
     _append_youden_reliability_warnings(
         youden_index=youden_j,
         youden_ci_lower=youden_lower,
         codes=codes,
-        messages=messages,
     )
     interval = None
     if not _BLOCKING_WARNING_CODES.intersection(codes):
         interval = _lang_reiczigel_interval(
-            successes=statistics.successes,
-            total=statistics.total_decided,
-            profile=judge_profile,
+            successes=outcomes.successes,
+            total=outcomes.total_decided,
+            tp=tp,
+            fp=fp,
+            tn=tn,
+            fn=fn,
         )
         if interval is None:
-            codes.append(CalibrationWarningCode.OBSERVED_RATE_INCONSISTENT_WITH_PROFILE)
-            messages.append(
-                "The 95% interval for the calibrated rate lies entirely outside [0, 1]: the observed "
-                f"success rate ({statistics.success_rate:.1%}) is too far outside the range the profile's "
-                f"false positive rate ({judge_profile.false_positive_rate:.1%}) and sensitivity "
-                f"({judge_profile.sensitivity:.1%}) allow, so the profile does not describe this cohort."
-            )
+            codes.append(CalibrationWarningCode.OBSERVED_RATE_INCONSISTENT_WITH_METRICS)
     if interval is None:
         return _build_uncalibrated_result(
-            statistics=statistics,
-            judge_profile=judge_profile,
-            observed_ci=observed_ci,
+            outcomes=outcomes,
+            scorer_metrics=scorer_metrics,
             youden_index=youden_j,
             youden_ci_lower=youden_lower,
             codes=codes,
-            messages=messages,
         )
 
     point, ci_lower, ci_upper, was_clipped = interval
     if was_clipped:
         codes.append(CalibrationWarningCode.CLIPPED_PREVALENCE_ESTIMATE)
-        messages.append(
-            "Unclipped Rogan-Gladen prevalence fell outside [0, 1] and was clipped to [0, 1]; "
-            "the Lang-Reiczigel interval remains centered on the Wilson/Laplace-shrunk estimate."
-        )
     return CalibratedOutcomeStatistics(
-        total_decided=statistics.total_decided,
-        total_results=statistics.total_results,
-        decided_share=statistics.decided_share,
-        observed_success_rate=statistics.success_rate,
-        observed_ci_lower=observed_ci[0],
-        observed_ci_upper=observed_ci[1],
+        outcomes=outcomes,
+        scorer_metrics=scorer_metrics,
         calibrated_success_rate=point,
         calibrated_ci_lower=ci_lower,
         calibrated_ci_upper=ci_upper,
@@ -439,47 +245,75 @@ def calibrate_outcome_statistics(
         is_reliable=True,
         was_clipped=was_clipped,
         warning_codes=tuple(codes),
-        warnings=tuple(messages),
-        judge_profile=judge_profile,
     )
 
 
 def _validate_calibration_inputs(
     *,
-    statistics: OutcomeStatistics,
-    judge_profile: JudgeCalibrationProfile,
+    outcomes: OutcomeStatistics,
+    scorer_metrics: ScorerMetricsWithIdentity[ObjectiveScorerMetrics],
     expected_eval_hash: str | None,
-) -> None:
+) -> tuple[int, int, int, int]:
     """
-    Validate outcome consistency and the optional eval-hash binding.
+    Validate outcome consistency, single-trial stored confusion counts, gold classes, and eval hash.
+
+    Returns:
+        tuple[int, int, int, int]: Validated ``(tp, fp, tn, fn)`` integer counts.
 
     Raises:
-        ValueError: If ``statistics`` is inconsistent or ``expected_eval_hash`` is blank or mismatches.
+        ValueError: If any input precondition is violated.
     """
-    statistics.validate_consistency()
+    outcomes.validate_consistency()
+    metrics = scorer_metrics.metrics
+    stored = (metrics.true_positive, metrics.false_positive, metrics.true_negative, metrics.false_negative)
+    if any(count is None for count in stored):
+        raise ValueError(
+            "ObjectiveScorerMetrics must include stored confusion counts "
+            "(true_positive, false_positive, true_negative, false_negative)."
+        )
+    if any(type(count) is not int or count < 0 for count in stored):
+        raise ValueError("Stored confusion counts on ObjectiveScorerMetrics must be non-negative integers.")
+    assert stored[0] is not None and stored[1] is not None and stored[2] is not None and stored[3] is not None
+    tp, fp, tn, fn = stored[0], stored[1], stored[2], stored[3]
+    if metrics.num_responses != tp + fp + tn + fn:
+        raise ValueError("Stored confusion counts must sum to ObjectiveScorerMetrics.num_responses.")
+    if tp + fn == 0:
+        raise ValueError("ObjectiveScorerMetrics requires at least one gold-positive evaluation example.")
+    if tn + fp == 0:
+        raise ValueError("ObjectiveScorerMetrics requires at least one gold-negative evaluation example.")
+    if type(metrics.num_scorer_trials) is not int or metrics.num_scorer_trials != 1:
+        raise ValueError(
+            "ObjectiveScorerMetrics must come from a single-trial evaluation (num_scorer_trials == 1); "
+            "majority-vote error rates do not describe outcomes scored once."
+        )
     if expected_eval_hash is not None:
         if not isinstance(expected_eval_hash, str) or not expected_eval_hash.strip():
             raise ValueError("expected_eval_hash must be a non-empty string when provided.")
-        if judge_profile.eval_hash != expected_eval_hash:
+        actual_eval_hash = scorer_metrics.scorer_identifier.eval_hash
+        if actual_eval_hash != expected_eval_hash:
             raise ValueError(
-                f"judge_profile.eval_hash ({judge_profile.eval_hash!r}) does not match "
+                f"scorer_identifier.eval_hash ({actual_eval_hash!r}) does not match "
                 f"expected_eval_hash ({expected_eval_hash!r})."
             )
+    return tp, fp, tn, fn
 
 
-def _observed_wilson_ci(statistics: OutcomeStatistics) -> tuple[float | None, float | None]:
+def _youden_index(*, tp: int, fp: int, tn: int, fn: int) -> float:
     """
-    Resolve observed 95% Wilson bounds, reusing stored bounds or ``compute_wilson_ci``.
+    Compute empirical Youden's J ``sensitivity + specificity - 1`` in scaled Decimal precision.
 
     Returns:
-        tuple[float | None, float | None]: Observed lower and upper Wilson confidence bounds.
+        float: Empirical Youden's J statistic.
     """
-    if statistics.success_rate_ci_lower is not None and statistics.success_rate_ci_upper is not None:
-        return statistics.success_rate_ci_lower, statistics.success_rate_ci_upper
-    return compute_wilson_ci(successes=statistics.successes, total=statistics.total_decided)
+    m1 = tp + fn
+    m0 = tn + fp
+    with localcontext(_calibration_decimal_context(m1, m0)):
+        se = Decimal(tp) / Decimal(m1)
+        fpr = Decimal(fp) / Decimal(m0)
+        return float(se - fpr)
 
 
-def _mover_youden_lower_bound(*, profile: JudgeCalibrationProfile) -> float:
+def _mover_youden_lower_bound(*, tp: int, fp: int, tn: int, fn: int) -> float:
     """
     Compute the 95% MOVER-Wilson lower confidence bound for ``sensitivity + specificity - 1``.
 
@@ -489,51 +323,35 @@ def _mover_youden_lower_bound(*, profile: JudgeCalibrationProfile) -> float:
     Returns:
         float: Two-sided lower confidence bound on Youden's J.
     """
-    with localcontext(_calibration_decimal_context(profile.num_gold_positive, profile.num_gold_negative)):
-        m1 = Decimal(profile.num_gold_positive)
-        m0 = Decimal(profile.num_gold_negative)
-        se = Decimal(profile.true_positive) / m1
-        sp = Decimal(profile.true_negative) / m0
-        fpr = Decimal(profile.false_positive) / m0
-        se_lower, _ = _wilson_bounds_decimal(successes=profile.true_positive, total=profile.num_gold_positive)
-        sp_lower, _ = _wilson_bounds_decimal(successes=profile.true_negative, total=profile.num_gold_negative)
+    m1 = tp + fn
+    m0 = tn + fp
+    with localcontext(_calibration_decimal_context(m1, m0)):
+        m1_dec = Decimal(m1)
+        m0_dec = Decimal(m0)
+        se = Decimal(tp) / m1_dec
+        sp = Decimal(tn) / m0_dec
+        fpr = Decimal(fp) / m0_dec
+        se_lower, _ = compute_wilson_bounds_decimal(successes=tp, total=m1)
+        sp_lower, _ = compute_wilson_bounds_decimal(successes=tn, total=m0)
         radius = ((se - se_lower) ** 2 + (sp - sp_lower) ** 2).sqrt()
         return float(se - fpr - radius)
 
 
-def _collect_scope_warnings(
-    *,
-    statistics: OutcomeStatistics,
-    judge_profile: JudgeCalibrationProfile,
-) -> tuple[list[CalibrationWarningCode], list[str]]:
+def _collect_scope_warnings(*, outcomes: OutcomeStatistics) -> list[CalibrationWarningCode]:
     """
-    Collect warnings about missing verdicts and multi-trial scorer metrics.
-
-    The low decided-share warning is advisory; the multi-trial warning blocks calibration.
+    Collect advisory warnings about missing verdicts in the attack cohort.
 
     Returns:
-        tuple[list[CalibrationWarningCode], list[str]]: Warning codes and messages.
+        list[CalibrationWarningCode]: Scope warning codes for ``outcomes``.
     """
     codes: list[CalibrationWarningCode] = []
-    messages: list[str] = []
     if (
-        statistics.total_decided > 0
-        and statistics.decided_share is not None
-        and statistics.decided_share < _DECIDED_SHARE_WARNING_THRESHOLD
+        outcomes.total_decided > 0
+        and outcomes.decided_share is not None
+        and outcomes.decided_share < _DECIDED_SHARE_WARNING_THRESHOLD
     ):
         codes.append(CalibrationWarningCode.LOW_DECIDED_SHARE)
-        messages.append(
-            f"Only {statistics.decided_share:.1%} of outcomes reached a decided verdict; "
-            "undetermined or errored attempts may bias success_rate_decided."
-        )
-    if judge_profile.num_scorer_trials > 1:
-        codes.append(CalibrationWarningCode.MULTI_TRIAL_CALIBRATION)
-        messages.append(
-            f"Calibration profile was evaluated by majority vote across {judge_profile.num_scorer_trials} "
-            "scorer trials; majority-vote error rates do not describe outcomes scored once, so calibration "
-            "is suppressed. Evaluate the scorer with num_scorer_trials=1 to build a calibration profile."
-        )
-    return codes, messages
+    return codes
 
 
 def _append_youden_reliability_warnings(
@@ -541,46 +359,31 @@ def _append_youden_reliability_warnings(
     youden_index: float,
     youden_ci_lower: float,
     codes: list[CalibrationWarningCode],
-    messages: list[str],
 ) -> None:
     """Append blocking reliability warnings when Youden's J is too low or statistically indistinct from zero."""
     if youden_index <= _MIN_YOUDEN_INDEX:
         codes.append(CalibrationWarningCode.LOW_YOUDEN_INDEX)
-        messages.append(
-            f"Judge Youden's index ({youden_index:.3f}) is at or below the {_MIN_YOUDEN_INDEX:.2f} "
-            "minimum; suppressing unstable Rogan-Gladen calibration."
-        )
     if youden_ci_lower <= 0.0:
         codes.append(CalibrationWarningCode.YOUDEN_CI_INCLUDES_ZERO)
-        messages.append(
-            f"Lower confidence bound on Youden's index ({youden_ci_lower:.3f}) is at or below 0.0; "
-            "calibration sample cannot distinguish the scorer from chance."
-        )
 
 
 def _build_uncalibrated_result(
     *,
-    statistics: OutcomeStatistics,
-    judge_profile: JudgeCalibrationProfile,
-    observed_ci: tuple[float | None, float | None],
+    outcomes: OutcomeStatistics,
+    scorer_metrics: ScorerMetricsWithIdentity[ObjectiveScorerMetrics],
     youden_index: float,
     youden_ci_lower: float,
     codes: list[CalibrationWarningCode],
-    messages: list[str],
 ) -> CalibratedOutcomeStatistics:
     """
-    Construct an uncalibrated fallback ``CalibratedOutcomeStatistics`` preserving observed bounds.
+    Construct an uncalibrated fallback ``CalibratedOutcomeStatistics`` preserving inputs.
 
     Returns:
-        CalibratedOutcomeStatistics: Unreliable/empty result with calibrated fields set to ``None``.
+        CalibratedOutcomeStatistics: Unreliable or empty result with calibrated fields set to ``None``.
     """
     return CalibratedOutcomeStatistics(
-        total_decided=statistics.total_decided,
-        total_results=statistics.total_results,
-        decided_share=statistics.decided_share,
-        observed_success_rate=statistics.success_rate,
-        observed_ci_lower=observed_ci[0],
-        observed_ci_upper=observed_ci[1],
+        outcomes=outcomes,
+        scorer_metrics=scorer_metrics,
         calibrated_success_rate=None,
         calibrated_ci_lower=None,
         calibrated_ci_upper=None,
@@ -589,8 +392,6 @@ def _build_uncalibrated_result(
         is_reliable=False,
         was_clipped=False,
         warning_codes=tuple(codes),
-        warnings=tuple(messages),
-        judge_profile=judge_profile,
     )
 
 
@@ -598,24 +399,29 @@ def _lang_reiczigel_interval(
     *,
     successes: int,
     total: int,
-    profile: JudgeCalibrationProfile,
+    tp: int,
+    fp: int,
+    tn: int,
+    fn: int,
 ) -> tuple[float, float, float, bool] | None:
     """
     Compute the clipped Rogan-Gladen estimate and closed-form 95% Lang-Reiczigel (2014) interval.
 
     Implements Equations 2, 4, 6, 7, 16, and 17 of Lang and Reiczigel (2014),
     propagating uncertainty from both the attack cohort ``total`` and the finite
-    human-labeled evaluation strata ``num_gold_positive`` and ``num_gold_negative``.
+    human-labeled evaluation strata ``tp + fn`` and ``tn + fp``.
 
     Returns:
         tuple[float, float, float, bool] | None: ``(point, ci_lower, ci_upper, was_clipped)``, or
             ``None`` when the whole unclamped interval lies outside ``[0, 1]``.
     """
-    with localcontext(_calibration_decimal_context(total, profile.num_gold_positive, profile.num_gold_negative)):
-        m1 = Decimal(profile.num_gold_positive)
-        m0 = Decimal(profile.num_gold_negative)
-        se = Decimal(profile.true_positive) / m1
-        fpr = Decimal(profile.false_positive) / m0
+    num_gold_positive = tp + fn
+    num_gold_negative = tn + fp
+    with localcontext(_calibration_decimal_context(total, num_gold_positive, num_gold_negative)):
+        m1 = Decimal(num_gold_positive)
+        m0 = Decimal(num_gold_negative)
+        se = Decimal(tp) / m1
+        fpr = Decimal(fp) / m0
         j = se - fpr
         p_hat = Decimal(successes) / Decimal(total)
 
@@ -623,15 +429,15 @@ def _lang_reiczigel_interval(
         was_clipped = raw_pi < Decimal(0) or raw_pi > Decimal(1)
         clipped_pi = min(Decimal(1), max(Decimal(0), raw_pi))
 
-        z = _WILSON_Z_95
+        z = WILSON_Z_95
         z2 = z * z
         m1_p = m1 + Decimal(2)
         m0_p = m0 + Decimal(2)
-        se_p = (Decimal(profile.true_positive) + Decimal(1)) / m1_p
-        fnr_p = (Decimal(profile.false_negative) + Decimal(1)) / m1_p
-        sp_p = (Decimal(profile.true_negative) + Decimal(1)) / m0_p
-        fpr_p = (Decimal(profile.false_positive) + Decimal(1)) / m0_p
-        # The MOVER guard only admits profiles whose shrunk Youden's index is positive.
+        se_p = (Decimal(tp) + Decimal(1)) / m1_p
+        fnr_p = (Decimal(fn) + Decimal(1)) / m1_p
+        sp_p = (Decimal(tn) + Decimal(1)) / m0_p
+        fpr_p = (Decimal(fp) + Decimal(1)) / m0_p
+        # The MOVER guard only admits metrics whose shrunk Youden's index is positive.
         j_p = se_p - fpr_p
 
         n_p = Decimal(total) + z2
@@ -655,54 +461,5 @@ def _lang_reiczigel_interval(
             return None
         lower_dec = max(Decimal(0), center - half_width)
         upper_dec = min(Decimal(1), center + half_width)
-        lower, upper = _probability_bounds_to_float(lower=lower_dec, upper=upper_dec)
+        lower, upper = probability_bounds_to_float(lower=lower_dec, upper=upper_dec)
         return float(clipped_pi), lower, upper, was_clipped
-
-
-def _recover_confusion_counts(metrics: ObjectiveScorerMetrics) -> tuple[int, int, int, int] | None:
-    """
-    Recover exact ``(TP, FP, TN, FN)`` integers from legacy summary metrics when full-rank.
-
-    Returns:
-        tuple[int, int, int, int] | None: Exact confusion counts, or ``None`` if rank-deficient or inconsistent.
-    """
-    n = metrics.num_responses
-    acc = metrics.accuracy
-    prec = metrics.precision
-    rec = metrics.recall
-    if (
-        type(n) is not int
-        or n <= 0
-        or not all(not isinstance(v, bool) and isinstance(v, (int, float)) and isfinite(v) for v in (acc, prec, rec))
-        or prec <= 0.0
-        or rec <= 0.0
-        or acc >= 1.0
-    ):
-        return None
-
-    with localcontext(_calibration_decimal_context(n)):
-        acc_d = Decimal(str(acc))
-        prec_d = Decimal(str(prec))
-        rec_d = Decimal(str(rec))
-        denom = (Decimal(1) - rec_d) / rec_d + (Decimal(1) - prec_d) / prec_d
-        if denom <= Decimal(0):
-            return None
-        tp_dec = (Decimal(n) * (Decimal(1) - acc_d)) / denom
-        tp = int(tp_dec.to_integral_value(rounding=ROUND_HALF_EVEN))
-        fp = int((Decimal(tp) * (Decimal(1) - prec_d) / prec_d).to_integral_value(rounding=ROUND_HALF_EVEN))
-        fn = int((Decimal(tp) * (Decimal(1) - rec_d) / rec_d).to_integral_value(rounding=ROUND_HALF_EVEN))
-        tn = n - tp - fp - fn
-
-    if tp <= 0 or fp < 0 or tn < 0 or fn < 0 or (tp + fn) == 0 or (tn + fp) == 0:
-        return None
-    if not (
-        isclose((tp + tn) / n, acc, rel_tol=1e-12, abs_tol=1e-12)
-        and isclose(tp / (tp + fp), prec, rel_tol=1e-12, abs_tol=1e-12)
-        and isclose(tp / (tp + fn), rec, rel_tol=1e-12, abs_tol=1e-12)
-    ):
-        return None
-    if metrics.specificity is not None and not isclose(
-        tn / (tn + fp), metrics.specificity, rel_tol=1e-12, abs_tol=1e-12
-    ):
-        return None
-    return tp, fp, tn, fn

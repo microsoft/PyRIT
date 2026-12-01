@@ -31,7 +31,7 @@ _WILSON_DECIMAL_CONTEXT = Context(
     flags=[],
     traps=[],
 )
-_WILSON_Z_95 = Decimal("1.959963984540054")
+WILSON_Z_95 = Decimal("1.959963984540054")
 
 
 def compute_wilson_ci(*, successes: int, total: int) -> tuple[float | None, float | None]:
@@ -49,11 +49,11 @@ def compute_wilson_ci(*, successes: int, total: int) -> tuple[float | None, floa
     if not total:
         return None, None
     with localcontext(_WILSON_DECIMAL_CONTEXT):
-        lower_decimal, upper_decimal = _wilson_bounds_decimal(successes=successes, total=total)
-        return _probability_bounds_to_float(lower=lower_decimal, upper=upper_decimal)
+        lower_decimal, upper_decimal = compute_wilson_bounds_decimal(successes=successes, total=total)
+        return probability_bounds_to_float(lower=lower_decimal, upper=upper_decimal)
 
 
-def _probability_bounds_to_float(*, lower: Decimal, upper: Decimal) -> tuple[float, float]:
+def probability_bounds_to_float(*, lower: Decimal, upper: Decimal) -> tuple[float, float]:
     """
     Convert ``Decimal`` probability bounds to ``float``, keeping a positive upper bound above zero.
 
@@ -73,7 +73,7 @@ def _probability_bounds_to_float(*, lower: Decimal, upper: Decimal) -> tuple[flo
     return float(lower), upper_float
 
 
-def _wilson_bounds_decimal(*, successes: int, total: int) -> tuple[Decimal, Decimal]:
+def compute_wilson_bounds_decimal(*, successes: int, total: int) -> tuple[Decimal, Decimal]:
     """
     Compute 95% Wilson score bounds as ``Decimal`` values in the active Decimal context.
 
@@ -89,10 +89,10 @@ def _wilson_bounds_decimal(*, successes: int, total: int) -> tuple[Decimal, Deci
     n = Decimal(total)
     p = Decimal(successes) / n
     q = Decimal(total - successes) / n
-    z2_inv_n = (_WILSON_Z_95 * _WILSON_Z_95) / n
+    z2_inv_n = (WILSON_Z_95 * WILSON_Z_95) / n
     denom = Decimal(1) + z2_inv_n
     center = (p + Decimal("0.5") * z2_inv_n) / denom
-    half_width = (_WILSON_Z_95 * ((p * q + Decimal("0.25") * z2_inv_n) / n).sqrt()) / denom
+    half_width = (WILSON_Z_95 * ((p * q + Decimal("0.25") * z2_inv_n) / n).sqrt()) / denom
     lower = Decimal(0) if successes == 0 else max(Decimal(0), center - half_width)
     upper = Decimal(1) if successes == total else min(Decimal(1), center + half_width)
     return lower, upper
