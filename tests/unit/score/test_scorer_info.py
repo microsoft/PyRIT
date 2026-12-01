@@ -4,6 +4,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from unit.mocks import MockPromptTarget
 
 import pyrit.score as score_package
 from pyrit.models import ScorerCapabilityName
@@ -12,6 +13,7 @@ from pyrit.score import (
     FloatScaleFallbackScorer,
     FloatScaleThresholdScorer,
     MessageToolCallScorer,
+    NemotronSafetyGuardScorer,
     PlagiarismScorer,
     Scorer,
     SelfAskRefusalScorer,
@@ -89,6 +91,17 @@ def test_get_scorer_info_classifies_self_ask_as_true_false_llm():
 
     assert info.score_type == "true_false"
     assert info.uses_llm is True
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_get_scorer_info_describes_multi_label_without_a_single_verdict_guarantee():
+    scorer = NemotronSafetyGuardScorer(chat_target=MockPromptTarget())
+
+    info = _info(type(scorer).__name__)
+
+    assert info.score_type == scorer.scorer_type == "true_false"
+    assert info.uses_llm is True
+    assert not scorer.capabilities.includes(capability=ScorerCapabilityName.TRUE_FALSE)
 
 
 def test_get_scorer_info_classifies_azure_content_filter_as_float_scale_non_llm():

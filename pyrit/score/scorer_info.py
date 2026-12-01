@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from pyrit.models import ScorerCapabilityName
 from pyrit.score.scorer import Scorer
+from pyrit.score.true_false.multi_label_true_false_scorer import MultiLabelTrueFalseScorer
 
 #: True/false scorers that override ``_preserves_float_scale_value``, and when they keep the value.
 #: A test requires this to name exactly the classes that override the hook.
@@ -39,7 +40,8 @@ class _ScorerInfo:
     Attributes:
         name (str): The scorer class name (e.g. ``SelfAskRefusalScorer``).
         score_type (str): The score the scorer returns, either ``"true_false"`` or
-            ``"float_scale"``, from the result family in ``CAPABILITIES``.
+            ``"float_scale"``, from the scorer's result family. Multi-label scorers return
+            true/false values without promising a single verdict.
         uses_llm (bool | None): True when the scorer reasons about responses with a generative
             chat target (a "self-ask" scorer that accepts a ``chat_target`` argument). None when
             the scorer wraps other scorers and has no target of its own, so the answer is theirs.
@@ -111,9 +113,11 @@ def _score_type(scorer_class: type[Scorer]) -> str:
         str: ``"true_false"`` or ``"float_scale"``.
 
     Raises:
-        ValueError: If the class declares no result family in ``CAPABILITIES``.
+        ValueError: If the class has no supported result family.
     """
-    if ScorerCapabilityName.TRUE_FALSE in scorer_class.CAPABILITIES:
+    if ScorerCapabilityName.TRUE_FALSE in scorer_class.CAPABILITIES or issubclass(
+        scorer_class, MultiLabelTrueFalseScorer
+    ):
         return "true_false"
     if ScorerCapabilityName.FLOAT_SCALE in scorer_class.CAPABILITIES:
         return "float_scale"
