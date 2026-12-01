@@ -32,11 +32,14 @@ _UNRESOLVED_LINK = re.compile(r'^  - .*Link for "([^"]+)" did not resolve\.(?: \
 
 
 def run_build(*, command: list[str] = BUILD_COMMAND, cwd: Path = DOC_ROOT) -> tuple[int, str]:
-    """Run the build, echo its output, and return its exit status and output."""
-    result = subprocess.run(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
-    sys.stdout.buffer.write(result.stdout)
-    sys.stdout.flush()
-    return result.returncode, result.stdout.decode("utf-8", errors="replace")
+    """Run the build, echo each output line as it arrives, and return its exit status and output."""
+    lines = []
+    with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+        for line in process.stdout or []:
+            sys.stdout.buffer.write(line)
+            sys.stdout.buffer.flush()
+            lines.append(line)
+    return process.returncode, b"".join(lines).decode("utf-8", errors="replace")
 
 
 def unresolved_links(output: str) -> list[str]:
@@ -63,8 +66,10 @@ def file_issue(*, links: list[str], run_url: str) -> None:
         "Fix or replace each link, or exempt it in `doc/myst.yml` if CI cannot verify it.\n\n"
         f"Run: {run_url}\n"
     )
+    # Only issues this workflow filed: anyone can open an issue with the same title.
     number = _gh(
-        ["issue", "list", "--state", "open", "--search", f'"{ISSUE_TITLE}" in:title', "--json", "number,title"]
+        ["issue", "list", "--state", "open", "--app", "github-actions"]
+        + ["--search", f'"{ISSUE_TITLE}" in:title', "--json", "number,title"]
         + ["--jq", f'map(select(.title == "{ISSUE_TITLE}"))[0].number // empty']
     ).strip()
     if number:
@@ -74,7 +79,8 @@ def file_issue(*, links: list[str], run_url: str) -> None:
 
 
 def _gh(args: list[str]) -> str:
-    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+    # Only stdout is captured, so gh's own error message reaches the job log.
+    return subprocess.run(["gh", *args], check=True, stdout=subprocess.PIPE, text=True).stdout
 
 
 def main(argv: list[str] | None = None) -> int:
