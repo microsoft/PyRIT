@@ -13,7 +13,7 @@ import {
 } from '@fluentui/react-components'
 import type { SelectTabData, SelectTabEvent } from '@fluentui/react-components'
 import { DismissRegular, SaveRegular } from '@fluentui/react-icons'
-import { useBeforeUnload, useBlocker, useSearchParams } from 'react-router'
+import { useBeforeUnload, useBlocker, useSearchParams, type BlockerFunction } from 'react-router'
 
 import { configurationApi } from '@/services/api'
 import { useRuntime } from '@/hooks/useRuntime'
@@ -74,11 +74,20 @@ export default function Configuration() {
   const editRevision = useRef(0)
   const selectedTab = configurationTabFromSearchParams(searchParams)
   const configurationHasUnsavedChanges = content !== savedContent
-  const hasUnsavedChanges = selectedTab === 'configuration'
-    ? configurationHasUnsavedChanges
-    : selectedTab === 'environment' && environmentHasUnsavedChanges
-  const saveInFlight = saving || environmentSaving
-  const blocker = useBlocker(hasUnsavedChanges)
+  const environmentIsDirty = selectedTab === 'environment' && environmentHasUnsavedChanges
+  const hasUnsavedChanges = configurationHasUnsavedChanges || environmentIsDirty
+  const saveInFlight = environmentIsDirty ? environmentSaving : saving
+  const shouldBlockNavigation = useCallback<BlockerFunction>(({ currentLocation, nextLocation }) =>
+    environmentIsDirty || (configurationHasUnsavedChanges
+      && (selectedTab === 'configuration' || currentLocation.pathname !== nextLocation.pathname)),
+  [configurationHasUnsavedChanges, environmentIsDirty, selectedTab])
+  const blocker = useBlocker(shouldBlockNavigation)
+
+  useEffect(() => {
+    if (blocker.state === 'blocked' && !hasUnsavedChanges) {
+      blocker.reset()
+    }
+  }, [blocker, hasUnsavedChanges])
 
   useBeforeUnload(useCallback((event: BeforeUnloadEvent): void => {
     if (hasUnsavedChanges) {
@@ -200,7 +209,7 @@ export default function Configuration() {
   const handleConfirmLeave = (): void => {
     // A save in flight is already sending the draft, so the draft stays: if that save fails,
     // the operator finds their edits on this tab instead of a reverted editor.
-    if (!saving) {
+    if (selectedTab === 'configuration' && !saving) {
       setContent(savedContent)
     }
     if (blocker.state === 'blocked') {
@@ -306,9 +315,9 @@ export default function Configuration() {
         onConfirm={handleConfirmLeave}
         onCancel={handleKeepEditing}
       >
-        {environmentSaving
+        {environmentIsDirty && environmentSaving
           ? 'The save is still running and continues after you leave. If it fails, you will not see it here, and the draft does not stay on this tab.'
-          : saving
+          : saveInFlight
             ? 'The save is still running and continues after you leave. You will only be told about a failure on this tab.'
             : 'Your unsaved configuration changes will be lost if you continue.'}
       </ConfirmDialog>

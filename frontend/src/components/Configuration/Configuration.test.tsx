@@ -105,6 +105,16 @@ async function rejectConfigurationSave(status = 409): Promise<{
   return { user, editor }
 }
 
+async function leavePendingConfigurationSave(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  const editor = await screen.findByLabelText('Configuration YAML')
+  await user.clear(editor)
+  await user.type(editor, '# retained draft')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await user.click(screen.getByRole('tab', { name: 'Environment & Secrets' }))
+  await user.click(await screen.findByRole('button', { name: 'Leave' }))
+  await screen.findByLabelText('Environment file contents')
+}
+
 describe('Configuration', () => {
   let restoreRequest: () => void
   beforeAll(() => {
@@ -583,6 +593,92 @@ describe('Configuration', () => {
     const event = new Event('beforeunload', { cancelable: true })
     window.dispatchEvent(event)
     expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('should protect a retained configuration draft while another tab is selected', async () => {
+    const user = userEvent.setup()
+    const saving = deferred<Awaited<ReturnType<typeof configurationApi.updateContent>>>()
+    mockedConfigurationApi.updateContent.mockReturnValueOnce(saving.promise)
+    renderPage()
+    await leavePendingConfigurationSave(user)
+    await act(async () => { saving.reject(new Error('Configuration save failed.')) })
+
+    const event = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    await user.click(screen.getByRole('button', { name: 'Go to scanner' }))
+    expect(await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Keep editing' }))
+
+    await user.click(await screen.findByRole('tab', { name: 'PyRIT Configuration' }))
+    expect(await screen.findByLabelText('Configuration YAML')).toHaveValue('# retained draft')
+    expect(screen.getByText('Configuration save failed.')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('should keep a retained configuration draft when discarding a different editor', async () => {
+    const user = userEvent.setup()
+    const saving = deferred<Awaited<ReturnType<typeof configurationApi.updateContent>>>()
+    mockedConfigurationApi.updateContent.mockReturnValueOnce(saving.promise)
+    renderPage()
+    await leavePendingConfigurationSave(user)
+    await act(async () => { saving.reject(new Error('Configuration save failed.')) })
+    await user.type(screen.getByLabelText('Environment file contents'), '# environment draft')
+
+    await user.click(screen.getByRole('tab', { name: 'PyRIT Configuration' }))
+    await user.click(await screen.findByRole('button', { name: 'Discard changes' }))
+    expect(await screen.findByLabelText('Configuration YAML')).toHaveValue('# retained draft')
+    expect(screen.getByText('Configuration save failed.')).toBeInTheDocument()
+  })
+
+  it.each(['tab', 'application'] as const)(
+    'should warn about an unsent environment draft during a background save on %s navigation',
+    async (destination: 'tab' | 'application') => {
+      const user = userEvent.setup()
+      const saving = deferred<Awaited<ReturnType<typeof configurationApi.updateContent>>>()
+      mockedConfigurationApi.updateContent.mockReturnValueOnce(saving.promise)
+      renderPage()
+      await leavePendingConfigurationSave(user)
+      await user.type(screen.getByLabelText('Environment file contents'), '# environment draft')
+
+      await user.click(destination === 'tab'
+        ? screen.getByRole('tab', { name: 'PyRIT Configuration' })
+        : screen.getByRole('button', { name: 'Go to scanner' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })
+      expect(dialog).toHaveTextContent('will be lost')
+      expect(dialog).not.toHaveTextContent('The save is still running')
+      expect(mockedConfigurationApi.updateEnvironmentFile).not.toHaveBeenCalled()
+      await user.click(screen.getByRole('button', { name: 'Keep editing' }))
+      expect(await screen.findByLabelText('Environment file contents')).toHaveValue('API_KEY=value\n# environment draft')
+      await act(async () => {
+        saving.resolve({
+          content: '# retained draft', source: 'C:/Users/test/.pyrit/config.yaml',
+          version: 'config-v2', live_reinitialization_enabled: false,
+        })
+      })
+    },
+  )
+
+  it('should describe a background save on page exit and dismiss its warning when it finishes', async () => {
+    const user = userEvent.setup()
+    const saving = deferred<Awaited<ReturnType<typeof configurationApi.updateContent>>>()
+    mockedConfigurationApi.updateContent.mockReturnValueOnce(saving.promise)
+    renderPage()
+    await leavePendingConfigurationSave(user)
+
+    await user.click(screen.getByRole('button', { name: 'Go to scanner' }))
+    expect(await screen.findByRole('dialog', { name: 'Leave while saving?' })).toBeInTheDocument()
+    await act(async () => {
+      saving.resolve({
+        content: '# retained draft', source: 'C:/Users/test/.pyrit/config.yaml',
+        version: 'config-v2', live_reinitialization_enabled: false,
+      })
+    })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(screen.getByLabelText('Current URL')).toHaveTextContent(/^\/config\?tab=environment$/)
+    const event = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
   })
 
   it('should describe an environment file save in progress instead of offering to discard it', async () => {
