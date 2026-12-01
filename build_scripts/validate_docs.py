@@ -130,11 +130,12 @@ def find_broken_repo_links(repo_root: Path) -> list[str]:
     These links are resolved against the working tree instead of over HTTP
     (``doc/myst.yml`` exempts them from the network link check), so a change
     that moves or deletes a file fails before it merges rather than after.
-    Notebooks are covered through their paired ``.py`` files, and ``pyrit``
-    docstrings because they are rendered into the API reference.
+    Notebooks are read as raw text, which covers their cells and saved outputs:
+    the site is built from the ``.ipynb``, which can differ from its paired
+    ``.py``. ``pyrit`` docstrings are rendered into the API reference.
     """
     skip_dirs = {"_build", "_api", "api", ".ipynb_checkpoints", "__pycache__"}
-    sources = [p for p in (repo_root / "doc").rglob("*") if p.suffix in (".md", ".py")]
+    sources = [p for p in (repo_root / "doc").rglob("*") if p.suffix in (".md", ".py", ".ipynb")]
     sources += (repo_root / "pyrit").rglob("*.py")
 
     errors = []

@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import json
 from pathlib import Path
 
 import pytest
@@ -173,6 +174,28 @@ def test_find_broken_repo_links_reports_missing_path_in_docs_and_docstrings(tmp_
     (repo / source).write_text(f"[moved]({MAIN}/pyrit/score/moved.py)")
 
     assert find_broken_repo_links(repo) == [f"{source} links to 'pyrit/score/moved.py' on main, which does not exist"]
+
+
+@pytest.mark.parametrize(
+    "cell",
+    [
+        {"cell_type": "markdown", "source": [f"[moved]({MAIN}/pyrit/score/moved.py)\n", "More text"]},
+        {
+            "cell_type": "code",
+            "source": ["display(Markdown(text))"],
+            "outputs": [{"data": {"text/markdown": [f"[moved]({MAIN}/pyrit/score/moved.py)"]}}],
+        },
+    ],
+    ids=["markdown-cell", "saved-output"],
+)
+def test_find_broken_repo_links_reports_notebook_links_missing_from_the_paired_py(tmp_path: Path, cell: dict) -> None:
+    repo = _repo(tmp_path)
+    (repo / "doc" / "notebook.py").write_text("# %% [markdown]\n# No link here")
+    (repo / "doc" / "notebook.ipynb").write_text(json.dumps({"cells": [cell]}))
+
+    assert find_broken_repo_links(repo) == [
+        "doc/notebook.ipynb links to 'pyrit/score/moved.py' on main, which does not exist"
+    ]
 
 
 def test_find_broken_repo_links_skips_generated_pages(tmp_path: Path) -> None:
