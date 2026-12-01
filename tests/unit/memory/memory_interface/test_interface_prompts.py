@@ -238,6 +238,51 @@ async def test_get_message_pieces_empty_prompt_ids_returns_empty(sqlite_instance
     assert (await sqlite_instance.get_message_pieces_async(prompt_ids=[])) == []
 
 
+@pytest.mark.parametrize("filter_name", ["original_values", "converted_values", "converted_value_sha256"])
+async def test_get_message_pieces_empty_value_lists_return_empty(sqlite_instance: MemoryInterface, filter_name: str):
+    piece = MessagePiece(
+        conversation_id=str(uuid4()),
+        id=uuid.uuid4(),
+        role="user",
+        original_value="Test prompt",
+        converted_value="Test prompt",
+    )
+    (await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[piece]))
+
+    assert (await sqlite_instance.get_message_pieces_async(**{filter_name: []})) == []
+    assert len(await sqlite_instance.get_message_pieces_async(**{filter_name: None})) == 1
+
+
+@pytest.mark.parametrize("filter_name", ["original_values", "converted_values", "converted_value_sha256"])
+async def test_get_message_pieces_empty_value_lists_return_empty(sqlite_instance: MemoryInterface, filter_name: str):
+    piece = MessagePiece(
+        conversation_id=str(uuid4()),
+        id=uuid.uuid4(),
+        role="user",
+        original_value="Test prompt",
+        converted_value="Test prompt",
+    )
+    (await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[piece]))
+
+    assert (await sqlite_instance.get_message_pieces_async(**{filter_name: []})) == []
+    assert len(await sqlite_instance.get_message_pieces_async(**{filter_name: None})) == 1
+
+
+@pytest.mark.parametrize("filter_name", ["original_values", "converted_values", "converted_value_sha256"])
+async def test_get_message_pieces_empty_value_lists_return_empty(sqlite_instance: MemoryInterface, filter_name: str):
+    piece = MessagePiece(
+        conversation_id=str(uuid4()),
+        id=uuid.uuid4(),
+        role="user",
+        original_value="Test prompt",
+        converted_value="Test prompt",
+    )
+    (await sqlite_instance.add_message_pieces_to_memory_async(message_pieces=[piece]))
+
+    assert (await sqlite_instance.get_message_pieces_async(**{filter_name: []})) == []
+    assert len(await sqlite_instance.get_message_pieces_async(**{filter_name: None})) == 1
+
+
 async def test_duplicate_memory(sqlite_instance: MemoryInterface):
     conversation_id_1 = "11111"
     conversation_id_2 = "22222"
