@@ -246,16 +246,29 @@ class GCGMultiPromptAttack(MultiPromptAttack):
         filter_cand: bool,
     ) -> list[str]:
         candidate_filter = self._resolve_candidate_filter(filter_cand=filter_cand)
-        tokenizer = self.workers[worker_index].tokenizer
-        # Unstripped, so a batch filled with it re-tokenizes to the current suffix.
-        current_control = tokenizer.decode(
-            self.prompts[worker_index].control_toks, skip_special_tokens=True, clean_up_tokenization_spaces=False
-        )
         return candidate_filter.filter_candidates(
             candidate_tokens=control_cand,
-            tokenizer=tokenizer,
-            current_control=current_control,
+            tokenizer=self.workers[worker_index].tokenizer,
+            current_control=self._decode_current_control(worker_index=worker_index),
         )
+
+    def _decode_current_control(self, *, worker_index: int) -> str:
+        """
+        Decode the current control tokens without stripping the separator space.
+
+        Returns:
+            str: The unstripped decode, so a candidate batch filled with it re-tokenizes
+                to the current control token ids.
+
+        Raises:
+            TypeError: If the tokenizer does not return a string.
+        """
+        decoded = self.workers[worker_index].tokenizer.decode(
+            self.prompts[worker_index].control_toks, skip_special_tokens=True, clean_up_tokenization_spaces=False
+        )
+        if not isinstance(decoded, str):
+            raise TypeError(f"Tokenizer decode must return a string, got {type(decoded).__name__}")
+        return decoded
 
     def _get_control_length(self, *, control: str) -> int | None:
         try:
@@ -347,7 +360,7 @@ class GCGMultiPromptAttack(MultiPromptAttack):
             temp=temp,
             allow_non_ascii=allow_non_ascii,
             filter_cand=filter_cand,
-            current_control_str=self.control_str,
+            current_control_str=self._decode_current_control(worker_index=0),
         )
         evaluator = GCGCandidateEvaluator(
             workers=self.workers,
