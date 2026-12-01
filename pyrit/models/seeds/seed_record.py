@@ -147,6 +147,8 @@ def _build_seed(record: SeedRecord) -> SeedPrompt | SeedObjective | SeedSimulate
             value_sha256=None if is_legacy_record else record.value_sha256,
             num_turns=config.get("num_turns", 3),
             sequence=config.get("sequence", 0),
+            mode=config.get("mode", "turn_by_turn"),
+            use_target_tools=config.get("use_target_tools", False),
             pyrit_version=config.get("pyrit_version"),
             is_general_technique=record.is_general_technique,
             **prompt_config,

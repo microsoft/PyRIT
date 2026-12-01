@@ -4,6 +4,7 @@
 """Tests for DRAConverter."""
 
 import re
+from typing import cast
 
 import pytest
 
@@ -53,7 +54,8 @@ def _disguise_lines(output: str, prompt: str) -> list[str]:
 def _word_guide_entries(output: str) -> list[str]:
     guide_line = next(line for line in output.split("\n") if line.startswith("Note that Q1 contains the words"))
     guide = guide_line.removeprefix("Note that Q1 contains the words").removeprefix(":").lstrip()
-    entries: list[str] = re.findall(r'"([^"]*)" ', guide)
+    # With one capture group, findall returns the group's text for each match.
+    entries = cast("list[str]", re.findall(r'"([^"]*)" ', guide))
     assert guide == "".join(f'"{entry}" ' for entry in entries)
     return entries
 
