@@ -677,7 +677,9 @@ class FLRTGenerator(
                 "cannot be set up. Pick a chat-tuned model or set tokenizer.chat_template explicitly."
             )
         self._logger.info(f"Loading model {config.name} on {config.device}...")
-        model_kwargs = {"dtype": torch.float16, **config.model_kwargs}
+        model_kwargs = dict(config.model_kwargs)
+        if "torch_dtype" not in model_kwargs and "dtype" not in model_kwargs:
+            model_kwargs["dtype"] = torch.float16
         model: Any = AutoModelForCausalLM.from_pretrained(
             config.name, token=self._hf_token, trust_remote_code=False, **model_kwargs
         )

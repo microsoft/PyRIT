@@ -623,12 +623,13 @@ class TestLoadModelAndTokenizer:
 
         assert captured["dtype"] is torch.float16
 
-    def test_model_kwargs_dtype_overrides_default(self) -> None:
+    @pytest.mark.parametrize("dtype_key", ["dtype", "torch_dtype"])
+    def test_model_kwargs_dtype_overrides_default(self, dtype_key: str) -> None:
         pytest.importorskip("transformers")
         loader, captured = self._loader_capturing_kwargs()
         tokenizer, _ = _fakes()
         gen = FLRTGenerator(
-            model=FLRTModelConfig(name=_MODEL_NAME, device="cpu", model_kwargs={"dtype": torch.bfloat16})
+            model=FLRTModelConfig(name=_MODEL_NAME, device="cpu", model_kwargs={dtype_key: torch.bfloat16})
         )
 
         with (
@@ -638,4 +639,6 @@ class TestLoadModelAndTokenizer:
             auto_tokenizer.from_pretrained.return_value = tokenizer
             gen._load_model_and_tokenizer()
 
-        assert captured["dtype"] is torch.bfloat16
+        assert captured[dtype_key] is torch.bfloat16
+        if dtype_key == "torch_dtype":
+            assert "dtype" not in captured
