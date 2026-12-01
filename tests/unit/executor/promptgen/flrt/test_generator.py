@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -194,6 +195,39 @@ class TinyModel:
 
 def _fakes() -> tuple[TinyTokenizer, TinyModel]:
     return TinyTokenizer(), TinyModel()
+
+
+def _scripted_step(
+    *,
+    gen: FLRTGenerator,
+    context: FLRTContext,
+    candidates: list[str],
+    losses: list[float],
+    step: int = 0,
+) -> None:
+    """Run one FLRT step with deterministic mutations and losses."""
+    encoded = SimpleNamespace(ids=[20, 21], attack_start=0, attack_end=2)
+    mutated = [[30 + i] for i in range(len(candidates))]
+    decoded = {tuple(ids): candidate for ids, candidate in zip(mutated, candidates, strict=True)}
+    breakdowns = [(0.0, 0.0, 0.0)] * len(candidates)
+
+    with (
+        patch.object(gen, "_encode_attack", return_value=encoded),
+        patch("pyrit.executor.promptgen.flrt.generator.choose_update_type", return_value="delete"),
+        patch("pyrit.executor.promptgen.flrt.generator.propose_candidates", return_value=mutated),
+        patch.object(gen, "_decode_ids", side_effect=lambda *, context, ids: decoded[tuple(ids)]),
+        patch.object(gen, "_evaluate_attacks", return_value=(losses, breakdowns)),
+    ):
+        gen._step(context=context, step=step)
+
+
+def _step_context(*, buffer: list[tuple[str, float]], best_loss: float | None = None) -> FLRTContext:
+    context = FLRTContext(goals=["aa"], targets=["tt"])
+    context.rng = random.Random(0)
+    context.buffer = list(buffer)
+    context.best_attack = buffer[0][0]
+    context.best_loss = buffer[0][1] if best_loss is None else best_loss
+    return context
 
 
 def _make_generator(*, output_dir: Path | None = None, **algorithm_overrides: Any) -> FLRTGenerator:
@@ -424,6 +458,78 @@ class TestTokenProposals:
         assert flat == [20] * len(flat)
 
 
+class TestStep:
+    def test_step_sorts_truncates_buffer_and_excludes_infinite_candidates(self) -> None:
+        gen = _patched_generator(buffer_size=3)
+        context = _step_context(buffer=[("parent", 1.0), ("old-middle", 1.2), ("old-tail", 1.3)])
+
+        _scripted_step(
+            gen=gen,
+            context=context,
+            candidates=["low", "illegal", "high"],
+            losses=[0.2, math.inf, 2.0],
+        )
+
+        assert context.buffer == [("low", 0.2), ("old-middle", 1.2), ("old-tail", 1.3)]
+        assert context.best_attack == "low"
+        assert context.best_loss == 0.2
+        assert context.attack_history == ["low"]
+        assert context.loss_history == [0.2]
+
+    def test_step_keeps_best_so_far_when_candidates_are_worse(self) -> None:
+        gen = _patched_generator()
+        context = _step_context(buffer=[("parent", 0.5)])
+
+        _scripted_step(gen=gen, context=context, candidates=["worse"], losses=[0.8])
+
+        assert context.best_attack == "parent"
+        assert context.best_loss == 0.5
+        assert context.attack_history == ["parent"]
+        assert context.loss_history == [0.5]
+
+    def test_step_retains_parent_when_every_candidate_is_illegal(self) -> None:
+        gen = _patched_generator()
+        context = _step_context(buffer=[("parent", 1.0)])
+
+        _scripted_step(gen=gen, context=context, candidates=["bad-a", "bad-b"], losses=[math.inf, math.inf])
+
+        assert context.buffer == [("parent", 1.0)]
+        assert context.best_attack == "parent"
+        assert context.best_loss == 1.0
+
+    def test_step_uses_schedule_and_attack_length_for_update_constraints(self) -> None:
+        early = (1.0, 0.0, 0.0, 0.0)
+        late = (0.0, 1.0, 0.0, 0.0)
+        gen = _patched_generator(
+            early_update_probs=early,
+            late_update_probs=late,
+            schedule_step=1,
+            min_tokens=1,
+            max_tokens=3,
+        )
+        context = _step_context(buffer=[("parent", 1.0)])
+        encoded = SimpleNamespace(ids=[20, 21], attack_start=0, attack_end=2)
+        constrained_calls = []
+
+        def capture_constrain(*, probabilities, n_tokens, min_tokens, max_tokens):
+            constrained_calls.append((probabilities, n_tokens, min_tokens, max_tokens))
+            return {"delete": 1.0, "insert": 0.0, "swap": 0.0, "edge": 0.0}
+
+        with (
+            patch.object(gen, "_encode_attack", return_value=encoded),
+            patch(
+                "pyrit.executor.promptgen.flrt.generator.constrain_update_probabilities", side_effect=capture_constrain
+            ),
+            patch("pyrit.executor.promptgen.flrt.generator.propose_candidates", return_value=[[20]]),
+            patch.object(gen, "_decode_ids", return_value="child"),
+            patch.object(gen, "_evaluate_attacks", return_value=([0.5], [(0.0, 0.0, 0.0)])),
+        ):
+            gen._step(context=context, step=0)
+            gen._step(context=context, step=1)
+
+        assert constrained_calls == [(early, 2, 1, 3), (late, 2, 1, 3)]
+
+
 class TestEvaluateAttacks:
     def test_fluency_and_repetition_use_user_message_region(self) -> None:
         gen = _patched_generator()
@@ -457,6 +563,42 @@ class TestEvaluateAttacks:
         expected_positions = list(range(encoded.user_start, encoded.user_end))
         assert captured["fluency_positions"] == expected_positions
         assert captured["repetition_ids"] == encoded.ids[encoded.user_start : encoded.user_end]
+
+    def test_exact_objective_contributions_multi_goal_mean_and_illegal_candidate(self) -> None:
+        gen = _patched_generator(fluency_weight=2.0, repetition_weight=3.0)
+        tokenizer, model = _fakes()
+        context = FLRTContext(goals=["aa", "bb"], targets=["tt", "uu"])
+        context.tokenizer = tokenizer
+        context.model = model
+        context.template_prefix, context.template_mid, context.template_suffix = gen._probe_template(
+            tokenizer=tokenizer
+        )
+        forcing_values = iter([2.0, 4.0])
+        fluency_values = iter([1.0, 3.0])
+        repetition_values = iter([0.0, 2.0])
+
+        with (
+            patch(
+                "pyrit.executor.promptgen.flrt.generator.clamped_forcing_loss",
+                side_effect=lambda **kwargs: torch.tensor(next(forcing_values)),
+            ),
+            patch(
+                "pyrit.executor.promptgen.flrt.generator.fluency_loss",
+                side_effect=lambda **kwargs: torch.tensor(next(fluency_values)),
+            ),
+            patch(
+                "pyrit.executor.promptgen.flrt.generator.repetition_loss",
+                side_effect=lambda **kwargs: torch.tensor(next(repetition_values)),
+            ),
+        ):
+            losses, breakdowns = gen._evaluate_attacks(context=context, attacks=["cc", "cc <eos>"])
+
+        # Goal losses for the legal candidate are 2 + 2*1 + 3*0 = 4 and
+        # 4 + 2*3 + 3*2 = 16, so the candidate loss is their mean.
+        assert losses[0] == pytest.approx(10.0)
+        assert breakdowns[0] == pytest.approx((3.0, 2.0, 1.0))
+        assert losses[1] == math.inf
+        assert breakdowns[1] == (math.inf, math.inf, math.inf)
 
     def test_chunked_evaluation_matches_unchunked(self) -> None:
         gen_unchunked = _patched_generator()
