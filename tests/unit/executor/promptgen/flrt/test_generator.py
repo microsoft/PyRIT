@@ -769,6 +769,11 @@ class TestReadResult:
         assert result.memory_labels == {"k": "v"}
         assert result.log_path == str(log_path)
 
+    def test_logfile_path_is_required(self) -> None:
+        from typing import get_type_hints
+
+        assert get_type_hints(FLRTGenerator._read_result)["logfile_path"] is str
+
     def test_missing_file_returns_empty_result(self, tmp_path: Path) -> None:
         result = FLRTGenerator._read_result(logfile_path=str(tmp_path / "missing.json"), memory_labels={})
         assert result.final_attack == ""

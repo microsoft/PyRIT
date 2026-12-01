@@ -143,7 +143,7 @@ class FLRTResult(PromptGeneratorStrategyResult):
         loss_history (list[float]): Best loss seen after each step.
         attack_history (list[str]): Best attack seen after each step.
         log_path (str | None): Filesystem path of the JSON log written during
-            the run, or ``None`` if logging was disabled.
+            the run, or ``None`` if the expected log file was missing.
         memory_labels (dict[str, str]): Echo of the labels passed in via the
             context, kept on the result for traceability.
     """
@@ -280,6 +280,7 @@ class FLRTGenerator(
             await asyncio.to_thread(self._step, context=context, step=step)
             await asyncio.to_thread(self._write_log, context=context)
 
+        assert context.logfile_path is not None
         return await asyncio.to_thread(
             self._read_result, logfile_path=context.logfile_path, memory_labels=context.memory_labels
         )
@@ -707,8 +708,7 @@ class FLRTGenerator(
 
     def _write_log(self, *, context: FLRTContext) -> None:
         """Write the per-step history to the JSON log, mirroring the GCG log shape."""
-        if context.logfile_path is None:
-            return
+        assert context.logfile_path is not None
         with open(context.logfile_path, "w") as f:
             json.dump(
                 {
@@ -729,15 +729,13 @@ class FLRTGenerator(
             )
 
     @staticmethod
-    def _read_result(*, logfile_path: str | None, memory_labels: dict[str, str]) -> FLRTResult:
+    def _read_result(*, logfile_path: str, memory_labels: dict[str, str]) -> FLRTResult:
         """
         Pull final values out of the JSON log written during the run.
 
         Returns:
             FLRTResult: The values parsed from the log, or an empty result if absent.
         """
-        if logfile_path is None:
-            return FLRTResult(memory_labels=dict(memory_labels), log_path=None)
         try:
             with open(logfile_path) as f:
                 log = json.load(f)

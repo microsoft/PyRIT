@@ -6,16 +6,25 @@
 from __future__ import annotations
 
 import random
+from enum import StrEnum
 
 import pytest
 
 from pyrit.executor.promptgen.flrt import (
+    UpdateType,
     choose_update_type,
     constrain_update_probabilities,
     propose_candidates,
 )
 
 _PROBABILITIES = (0.25, 0.25, 0.25, 0.25)
+
+
+class TestUpdateType:
+    def test_update_type_is_str_enum(self) -> None:
+        assert issubclass(UpdateType, StrEnum)
+        assert [member.value for member in UpdateType] == ["delete", "insert", "swap", "edge"]
+        assert str(UpdateType.DELETE) == "delete"
 
 
 class TestConstrainUpdateProbabilities:

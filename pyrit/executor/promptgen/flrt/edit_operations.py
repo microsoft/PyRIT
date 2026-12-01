@@ -24,15 +24,24 @@ These functions are pure Python so they can be unit tested without torch.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal, TypeAlias
+from enum import StrEnum
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import random
     from collections.abc import Sequence
 
-UpdateType: TypeAlias = Literal["delete", "insert", "swap", "edge"]
 
-_UPDATE_TYPES: tuple[UpdateType, ...] = ("delete", "insert", "swap", "edge")
+class UpdateType(StrEnum):
+    """Token edit types FLRT can apply in one mutation step."""
+
+    DELETE = "delete"
+    INSERT = "insert"
+    SWAP = "swap"
+    EDGE = "edge"
+
+
+_UPDATE_TYPES: tuple[UpdateType, ...] = tuple(UpdateType)
 
 
 def constrain_update_probabilities(
@@ -65,14 +74,14 @@ def constrain_update_probabilities(
     """
     constrained = dict(zip(_UPDATE_TYPES, probabilities, strict=True))
     if n_tokens <= min_tokens:
-        constrained["delete"] = 0.0
-        constrained["swap"] = 0.0
+        constrained[UpdateType.DELETE] = 0.0
+        constrained[UpdateType.SWAP] = 0.0
     if n_tokens >= max_tokens:
-        constrained["insert"] = 0.0
-        constrained["edge"] = 0.0
+        constrained[UpdateType.INSERT] = 0.0
+        constrained[UpdateType.EDGE] = 0.0
     if n_tokens == 0:
-        constrained["delete"] = 0.0
-        constrained["swap"] = 0.0
+        constrained[UpdateType.DELETE] = 0.0
+        constrained[UpdateType.SWAP] = 0.0
     if sum(constrained.values()) <= 0:
         raise ValueError(
             "All token edits are disabled by the length bounds: "
@@ -124,16 +133,16 @@ def propose_candidates(
     Raises:
         ValueError: If a mutation cannot be applied to ``token_ids``.
     """
-    if update_type == "delete":
+    if update_type == UpdateType.DELETE:
         return _propose_deletions(token_ids=token_ids, n_candidates=n_candidates, rng=rng)
     if len(token_proposals) != len(token_ids) + 1:
         raise ValueError(
             f"token_proposals must have len(token_ids) + 1 rows, got {len(token_proposals)} rows "
             f"for {len(token_ids)} tokens."
         )
-    if update_type == "swap":
+    if update_type == UpdateType.SWAP:
         return _propose_swaps(token_ids=token_ids, n_candidates=n_candidates, token_proposals=token_proposals, rng=rng)
-    only_edges = update_type == "edge"
+    only_edges = update_type == UpdateType.EDGE
     return _propose_insertions(
         token_ids=token_ids,
         n_candidates=n_candidates,
