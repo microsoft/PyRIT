@@ -246,10 +246,15 @@ class GCGMultiPromptAttack(MultiPromptAttack):
         filter_cand: bool,
     ) -> list[str]:
         candidate_filter = self._resolve_candidate_filter(filter_cand=filter_cand)
+        tokenizer = self.workers[worker_index].tokenizer
+        # Unstripped, so a batch filled with it re-tokenizes to the current suffix.
+        current_control = tokenizer.decode(
+            self.prompts[worker_index].control_toks, skip_special_tokens=True, clean_up_tokenization_spaces=False
+        )
         return candidate_filter.filter_candidates(
             candidate_tokens=control_cand,
-            tokenizer=self.workers[worker_index].tokenizer,
-            current_control=self.control_str,
+            tokenizer=tokenizer,
+            current_control=current_control,
         )
 
     def _get_control_length(self, *, control: str) -> int | None:

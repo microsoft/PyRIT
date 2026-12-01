@@ -2107,7 +2107,8 @@ class TestGCGMultiPromptAttackStepWiring:
         assert sampling.calls[0]["batch_size"] == 2
         assert sampling.calls[0]["top_k"] == 4
         assert sampling.calls[0]["allow_non_ascii"] is False
-        assert candidate_filter.calls[0]["current_control"] == "current control"
+        # The filter gets the unstripped decode of the current control tokens, not control_str.
+        assert candidate_filter.calls[0]["current_control"] == tokenizer.decode(control_tokens)
 
     def test_gcg_multi_prompt_attack_init_with_custom_protocols(self) -> None:
         """Test GCGMultiPromptAttack.__init__ stores custom sampling/loss/filter."""
