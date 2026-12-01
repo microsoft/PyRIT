@@ -114,8 +114,10 @@ def _fake_run_with_localized_output(cmd, **kwargs):
 
 
 _LOCALIZED_POWERSHELL_OUTPUT = b"\xbc\xe7\n"
+# Header and state column are both localized (undecodable OEM bytes), as on a
+# non-English Windows whose language pack translates the netstat state names.
 _LOCALIZED_NETSTAT_OUTPUT = (
-    b"\xbc\xe7\xbf\xf9\nTCP    0.0.0.0:8000        0.0.0.0:0              LISTENING       4321\n"
+    b"\xbc\xe7\xbf\xf9\nTCP    0.0.0.0:8000        0.0.0.0:0              \xbc\xf6\xc1\xf7       4321\n"
 )
 
 
@@ -141,6 +143,17 @@ def test_windows_pid_lookup_returns_none_for_free_port_with_undecodable_output()
 
 def test_parse_netstat_listener_pids_tolerates_replacement_characters():
     output = "\ufffd\ufffd localized header\nTCP    0.0.0.0:8000        0.0.0.0:0              LISTENING       4321"
+
+    assert _server_launcher._parse_netstat_listener_pids(output=output, port=8000) == {4321}
+
+
+def test_parse_netstat_listener_pids_handles_localized_state_column():
+    """Listeners are matched by their zero remote endpoint, not the localized state word."""
+    output = (
+        "TCP    0.0.0.0:8000        0.0.0.0:0              ABH\u00d6REN        4321\n"
+        "TCP    127.0.0.1:8000      127.0.0.1:55321        HERGESTELLT     9999\n"
+        "TCP    [::]:8000           [::]:0                 ABH\u00d6REN        4321"
+    )
 
     assert _server_launcher._parse_netstat_listener_pids(output=output, port=8000) == {4321}
 
