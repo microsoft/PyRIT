@@ -26,6 +26,7 @@ from pyrit.models import (
     RequestGenerationInfo,
     flatten_to_message_pieces,
 )
+from pyrit.models.target.request_generation_config import LogprobParameterResolution
 from pyrit.prompt_target import (
     AzureBlobStorageTarget,
     AzureMLChatTarget,
@@ -437,6 +438,7 @@ async def test_send_prompt_with_system_calls_chat_complete(
     # Mock SDK response
     mock_response = MagicMock()
     mock_choice = MagicMock()
+    mock_choice.logprobs = None
     mock_choice.finish_reason = "stop"
     mock_message = MagicMock()
     mock_message.content = "hi"
@@ -476,6 +478,7 @@ async def test_send_prompt_async_with_delay(
     # Mock SDK response
     mock_response = MagicMock()
     mock_choice = MagicMock()
+    mock_choice.logprobs = None
     mock_choice.finish_reason = "stop"
     mock_message = MagicMock()
     mock_message.content = "hi"
@@ -528,6 +531,7 @@ def _make_lineage_message(*, role: ChatMessageRole, content: str) -> Message:
 def _make_mock_chat_completion(content: str = "response") -> MagicMock:
     mock = MagicMock(spec=ChatCompletion)
     mock.choices = [MagicMock()]
+    mock.choices[0].logprobs = None
     mock.choices[0].finish_reason = "stop"
     mock.choices[0].message.content = content
     mock.choices[0].message.audio = None
@@ -626,6 +630,8 @@ async def test_response_preserves_metadata_after_history_squash():
     # Lineage metadata survives alongside the metadata captured from the API response.
     info = RequestGenerationInfo(
         temperature=ParameterResolution(requested=None, resolved=None, source="provider_default"),
+        logprobs=LogprobParameterResolution(requested=None, resolved=None, source="provider_default"),
+        top_logprobs=LogprobParameterResolution(requested=None, resolved=None, source="provider_default"),
         request_piece_ids=(str(user_msg.get_piece().id),),
     )
     assert response_piece.prompt_metadata == {

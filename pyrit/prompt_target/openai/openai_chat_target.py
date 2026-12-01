@@ -19,7 +19,11 @@ from pyrit.models import (
     Message,
     MessagePiece,
     PromptDataType,
+    RequestGenerationConfig,
+    RequestGenerationInfo,
+    TokenLogprobs,
 )
+from pyrit.models.target.request_generation_config import LogprobParameterResolution
 from pyrit.prompt_target.common.chat_completions_message_builder import (
     build_multimodal_chat_messages_async,
     build_response_format,
@@ -92,12 +96,15 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
     """
 
     _SUPPORTS_TOOL_CALL_HISTORY = True
-    _SUPPORTED_GENERATION_CAPABILITIES: ClassVar[frozenset[CapabilityName]] = frozenset({CapabilityName.TEMPERATURE})
+    _SUPPORTED_GENERATION_CAPABILITIES: ClassVar[frozenset[CapabilityName]] = frozenset(
+        {CapabilityName.TEMPERATURE, CapabilityName.LOGPROBS}
+    )
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
             supports_multi_turn=True,
             supports_editable_history=True,
             supports_prefill=True,
+            supports_logprobs=True,
             supports_json_output=True,
             supports_multi_message_pieces=True,
             supports_system_prompt=True,
@@ -229,8 +236,18 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
         capabilities = super()._generation_capabilities_for_mode(capabilities)
         parameters = self._effective_generation_parameters()
         if self._audio_response_config is not None or "audio" in (parameters.get("modalities") or []):
-            return capabilities.model_copy(update={"supports_temperature": False})
+            return capabilities.model_copy(update={"supports_temperature": False, "supports_logprobs": False})
+        if parameters.get("stream", False):
+            return capabilities.model_copy(update={"supports_logprobs": False})
         return capabilities
+
+    def _validate_request_generation_config(self, config: RequestGenerationConfig) -> None:
+        super()._validate_request_generation_config(config)
+        if (
+            CapabilityName.LOGPROBS in config.required_capabilities
+            and not self._generation_capabilities_for_mode(self.capabilities).supports_logprobs
+        ):
+            raise ValueError("Runtime logprobs are not supported for this model configuration.")
 
     def validate_tool_history(self, messages: Sequence[Message]) -> None:
         """Check stored tool history and Chat Completions tool-message constraints."""
@@ -297,6 +314,44 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
             api_call=lambda: self._client.chat.completions.create(**body),
             request=request,
         )
+
+    def _prepare_request_generation(self, *, body: dict[str, Any], request: Message) -> None:
+        # Response probabilities are provider evidence, never inherited request metadata.
+        # Clear before dispatch so content-filter and SDK error paths cannot copy stale values.
+        for piece in request.message_pieces:
+            piece.prompt_metadata.pop(TokenLogprobs.METADATA_KEY, None)
+        super()._prepare_request_generation(body=body, request=request)
+        metadata = request.get_piece().prompt_metadata
+        info = RequestGenerationInfo.from_metadata(metadata=metadata)
+        assert info is not None
+        config = RequestGenerationConfig.from_message(request)
+        updates: dict[str, LogprobParameterResolution] = {}
+        nested = body.get("extra_body") or {}
+        for name in ("logprobs", "top_logprobs"):
+            resolution = getattr(info, name)
+            requested = getattr(config, name)
+            if resolution is None:
+                resolved = requested if requested is not None else nested.get(name, body.get(name))
+                if name == "top_logprobs" and config.logprobs is False:
+                    resolved = None
+                resolution = LogprobParameterResolution(
+                    requested=requested,
+                    resolved=resolved,
+                    source="request"
+                    if requested is not None
+                    else "target_default"
+                    if resolved is not None
+                    else "provider_default",
+                )
+            if resolution.resolved is None:
+                body.pop(name, None)
+                nested.pop(name, None)
+            else:
+                body[name] = resolution.resolved
+                if name in nested:
+                    nested[name] = resolution.resolved
+            updates[name] = resolution
+        metadata.update(info.model_copy(update=updates).to_metadata())
 
     def _detect_response_content(self, message: Any) -> tuple[bool, bool, bool]:
         """
@@ -394,6 +449,8 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
             # genuinely empty (non-truncated) responses.
             if truncated:
                 empty_message = build_empty_truncated_response(request=request)
+                for piece in empty_message.message_pieces:
+                    piece.prompt_metadata.pop(TokenLogprobs.METADATA_KEY, None)
                 self._capture_response_metadata(response=response, pieces=empty_message.message_pieces)
                 empty_message.message_pieces[0].mark_as_truncated()
                 return empty_message
@@ -401,6 +458,11 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
 
         # Capture token usage and the stop reason from the API response into the first piece.
         self._capture_response_metadata(response=response, pieces=pieces)
+        for piece in pieces:
+            piece.prompt_metadata.pop(TokenLogprobs.METADATA_KEY, None)
+        logprobs = response.choices[0].logprobs
+        if logprobs is not None:
+            pieces[0].prompt_metadata.update(TokenLogprobs.model_validate(logprobs.model_dump()).to_metadata())
         if truncated:
             pieces[0].mark_as_truncated()
 
