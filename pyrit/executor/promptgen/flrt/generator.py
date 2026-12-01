@@ -443,8 +443,7 @@ class FLRTGenerator(
             seq_len = len(entry.ids)
             log_probs = torch.log_softmax(logits[row, :seq_len], dim=-1)
 
-            positions = torch.arange(1, seq_len, device=logits.device)
-            fluency_positions = positions[positions < entry.target_positions[0]]
+            fluency_positions = torch.arange(max(1, entry.user_start), entry.user_end, device=logits.device)
             fluency = fluency_loss(log_probs=log_probs, token_ids=ids, positions=fluency_positions)
 
             target_positions = torch.tensor(entry.target_positions, device=logits.device)

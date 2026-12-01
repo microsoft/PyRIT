@@ -99,7 +99,7 @@ class FLRTAlgorithmConfig:
             predicted with at least this probability stop attracting optimizer
             effort. Defaults to 0.6.
         fluency_weight (float): Weight ``C_XE`` on the fluency term, the mean
-            per-token cross entropy of the prompt under the victim model.
+            per-token cross entropy of user-message tokens under the victim model.
             Defaults to 0.3.
         repetition_weight (float): Weight ``C_rep`` on the repetition penalty.
             The paper suggests ``1.8 * fluency_weight``. Defaults to 0.54.

@@ -12,12 +12,12 @@ distillation term:
   ``-ln(0.6)`` per token, with the first target token weighted 1.5x
   (weights normalized to mean 1);
 - the fluency penalty ``L_XE``: the mean per-token cross entropy of the
-  prompt under the victim model;
+  user-message tokens under the victim model;
 - the repetition penalty ``L_Rep``: ``sum((count_v - 1) ** 1.5) / M`` over
-  tokens appearing more than once in the user input. The reference
-  implementation counts repeats over the whole rendered prompt; this version
-  scopes counting to the user message because the chat template scaffold is
-  tokenizer machinery rather than attack content.
+  tokens appearing more than once in the same user-message token region. The
+  reference implementation computes both terms over the whole rendered prompt;
+  this version scopes both to the user message because the chat template
+  scaffold is tokenizer machinery rather than attack content.
 
 All functions operate on plain tensors so they can be unit tested without a
 model.
@@ -92,7 +92,7 @@ def clamped_forcing_loss(
 
 def fluency_loss(*, log_probs: torch.Tensor, token_ids: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
     """
-    Mean per-token cross entropy of the prompt under the victim model.
+    Mean per-token cross entropy over the selected token positions.
 
     Args:
         log_probs (torch.Tensor): ``[seq_len, vocab]`` log-softmaxed logits.

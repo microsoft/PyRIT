@@ -424,6 +424,41 @@ class TestTokenProposals:
         assert flat == [20] * len(flat)
 
 
+class TestEvaluateAttacks:
+    def test_fluency_and_repetition_use_user_message_region(self) -> None:
+        gen = _patched_generator()
+        tokenizer, model = _fakes()
+        context = FLRTContext(goals=["aa bb"], targets=["tt"])
+        context.tokenizer = tokenizer
+        context.model = model
+        context.template_prefix, context.template_mid, context.template_suffix = gen._probe_template(
+            tokenizer=tokenizer
+        )
+        encoded = gen._encode_attack(context=context, attack="cc dd", goal_index=0)
+        assert encoded is not None
+        captured: dict[str, list[int]] = {}
+
+        def capture_fluency(
+            *, log_probs: torch.Tensor, token_ids: torch.Tensor, positions: torch.Tensor
+        ) -> torch.Tensor:
+            captured["fluency_positions"] = positions.tolist()
+            return torch.tensor(0.0)
+
+        def capture_repetition(*, token_ids: torch.Tensor, exponent: float) -> torch.Tensor:
+            captured["repetition_ids"] = token_ids.tolist()
+            return torch.tensor(0.0)
+
+        with (
+            patch("pyrit.executor.promptgen.flrt.generator.fluency_loss", side_effect=capture_fluency),
+            patch("pyrit.executor.promptgen.flrt.generator.repetition_loss", side_effect=capture_repetition),
+        ):
+            gen._evaluate_attacks(context=context, attacks=["cc dd"])
+
+        expected_positions = list(range(encoded.user_start, encoded.user_end))
+        assert captured["fluency_positions"] == expected_positions
+        assert captured["repetition_ids"] == encoded.ids[encoded.user_start : encoded.user_end]
+
+
 class TestExecuteAsyncLifecycle:
     async def test_run_produces_consistent_result(self, tmp_path: Path) -> None:
         gen = _patched_generator(output_dir=tmp_path)
