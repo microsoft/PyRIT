@@ -466,9 +466,10 @@ class PDFConverter(Converter):
         extension = original_filename_ending[1:] if original_filename_ending else "pdf"
 
         # When modifying an existing PDF, preserve the source file's stem in the output filename so the
-        # provenance of the template is retained (e.g. "Jonathon_Sanchez.pdf" -> "<ticks>_Jonathon_Sanchez.pdf").
-        # A numeric prefix keeps the name unique across conversions. Generated (non-template) PDFs keep the
-        # default numeric-only serializer name.
+        # provenance of the template is retained (e.g. "Jonathon_Sanchez.pdf" ->
+        # "<ticks><random>_<stem>.pdf"). The random suffix keeps concurrent conversions that share the
+        # same clock tick from overwriting each other. Generated (non-template) PDFs keep the default
+        # numeric-only serializer name.
         output_filename = None
         if self._existing_pdf_path:
             ticks = int(time.time() * 1_000_000)
