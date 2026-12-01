@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 from build_scripts import check_docs_links
 
@@ -70,7 +71,7 @@ def test_run_build_echoes_each_line_before_the_build_exits(tmp_path: Path, monke
     script = (
         "import pathlib, sys, time\n"
         "print('first', flush=True)\n"
-        "deadline = time.monotonic() + 30\n"
+        "deadline = time.monotonic() + float(sys.argv[2])\n"
         "while not pathlib.Path(sys.argv[1]).exists() and time.monotonic() < deadline:\n"
         "    time.sleep(0.01)\n"
         "print('released' if pathlib.Path(sys.argv[1]).exists() else 'timed out')\n"
@@ -86,7 +87,9 @@ def test_run_build_echoes_each_line_before_the_build_exits(tmp_path: Path, monke
 
     monkeypatch.setattr(check_docs_links.sys, "stdout", SimpleNamespace(buffer=_Echo()))
 
-    status, output = check_docs_links.run_build(command=[sys.executable, "-c", script, str(released)], cwd=tmp_path)
+    # The child's deadline only guards against a hang; the handshake above is what proves streaming.
+    command = [sys.executable, "-c", script, str(released), str(TEST_WATCHDOG_SECONDS)]
+    status, output = check_docs_links.run_build(command=command, cwd=tmp_path)
 
     assert status == 0
     assert output.split() == ["first", "released"]
