@@ -43,9 +43,9 @@ from pyrit.executor.promptgen.gcg import (  # noqa: E402
     StandardGCGSampling,
 )
 from pyrit.executor.promptgen.gcg import default_implementations as defaults_module  # noqa: E402
+from pyrit.executor.promptgen.gcg.attack.base.attack_manager import MultiPromptAttack  # noqa: E402
 
 AttackPrompt = attack_manager_mod.AttackPrompt
-MultiPromptAttack = attack_manager_mod.MultiPromptAttack
 GCGPromptManager = gcg_attack_mod.GCGPromptManager
 
 
