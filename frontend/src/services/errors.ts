@@ -216,7 +216,7 @@ const HTML_ROOT_PATTERN = /^<(?:!doctype\s+html|html|head|body)\b/i
 
 /** Type-guard for Axios errors. */
 function isAxiosError(err: unknown): err is AxiosError {
-  return typeof err === 'object' && err !== null && (err as AxiosError).isAxiosError
+  return typeof err === 'object' && err !== null && (err as { isAxiosError?: unknown }).isAxiosError === true
 }
 
 function readBlobText(blob: Blob): Promise<string> {
