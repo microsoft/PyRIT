@@ -41,6 +41,7 @@ from pyrit.prompt_target.common.chat_completions_response_parser import (
     get_finish_reason,
     is_content_filter_response,
     validate_chat_completion_response,
+    warn_unused_choices,
 )
 from pyrit.prompt_target.common.chat_completions_tool_loop import _ChatCompletionsToolLoopMixin
 from pyrit.prompt_target.common.prompt_target import PromptTarget
@@ -601,6 +602,10 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
         # exception) so attacks can continue and blocked-content scorers can still score.
         if is_content_filter_response(response):
             logger.warning("Output content filtered by content policy.")
+            # This early return skips build_response_pieces_async, so the n > 1 warning fires
+            # here instead — a filtered first choice is exactly where the ignored extra choices
+            # may hold usable completions.
+            warn_unused_choices(response=response)
             filter_message = build_content_filter_message(
                 response=response,
                 request=request_piece,

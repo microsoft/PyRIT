@@ -32,6 +32,7 @@ from pyrit.prompt_target.common.chat_completions_response_parser import (
     build_response_pieces_async,
     detect_response_content,
     save_audio_response_async,
+    warn_unused_choices,
 )
 from pyrit.prompt_target.common.chat_completions_tool_loop import _ChatCompletionsToolLoopMixin
 from pyrit.prompt_target.common.target_capabilities import (
@@ -362,6 +363,27 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
         if message_piece.is_blocked_error():
             return "text"
         return message_piece.converted_value_data_type
+
+    def _handle_content_filter_response(  # pyrit-keyword-only-exempt baselined OpenAITarget positional contract
+        self, response: Any, request: MessagePiece
+    ) -> Message:
+        """
+        Surface a content-filtered response as an error Message.
+
+        This path returns before ``build_response_pieces_async`` runs, so the ``n`` > 1 warning
+        fires here instead — a filtered first choice is exactly where the ignored extra choices
+        may hold usable completions.
+
+        Args:
+            response: The ChatCompletion response whose first choice was content-filtered. May be
+                a synthetic stand-in without ``choices``.
+            request: The original request message piece.
+
+        Returns:
+            Message: Error message indicating content was filtered.
+        """
+        warn_unused_choices(response=response)
+        return super()._handle_content_filter_response(response, request)
 
     async def _construct_message_from_response_async(self, response: ChatCompletion, request: MessagePiece) -> Message:
         """

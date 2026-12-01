@@ -1324,6 +1324,23 @@ async def test_content_filter_captures_token_usage_finish_reason_and_cost(target
     assert float(metadata["token_usage_cost"]) == pytest.approx(0.00042)
 
 
+async def test_content_filter_with_extra_choices_still_warns(target, litellm_stub, caplog):
+    """The content-filter early return skips build_response_pieces_async, so it warns itself."""
+    response = _mock_response(content="partial answer", finish_reason="content_filter")
+    extra = MagicMock()
+    extra.finish_reason = "stop"
+    response.choices.append(extra)
+    litellm_stub.acompletion = AsyncMock(return_value=response)
+
+    with caplog.at_level("WARNING"):
+        result = await target.send_prompt_async(message=_user_message("bad prompt"))
+
+    assert result[0].message_pieces[0].converted_value_data_type == "error"
+    warnings = [r.getMessage() for r in caplog.records if "extra choice was ignored" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "['stop']" in warnings[0]
+
+
 async def test_content_policy_exception_returns_error_message(target, litellm_stub):
     exc = litellm_stub.exceptions.ContentPolicyViolationError("content_filter triggered")
     litellm_stub.acompletion = AsyncMock(side_effect=exc)

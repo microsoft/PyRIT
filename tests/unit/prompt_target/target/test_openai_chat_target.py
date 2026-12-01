@@ -300,6 +300,34 @@ async def test_send_prompt_async_n_greater_than_one_returns_first_choice_and_war
     assert "['stop', 'content_filter']" in warnings[0]
 
 
+async def test_send_prompt_async_filtered_first_choice_still_warns_about_extra_choices(patch_central_database, caplog):
+    """The content-filter path returns before build_response_pieces_async, so it warns itself."""
+    target = OpenAIChatTarget(model_name="gpt-4o", endpoint="https://mock.azure.com/", api_key="mock-api-key", n=3)
+    choices = [("", "content_filter"), ("answer B", "stop"), ("answer C", "stop")]
+    completion = ChatCompletion.model_validate(
+        {
+            "id": "x",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "gpt-4o",
+            "choices": [
+                {"index": i, "finish_reason": reason, "message": {"role": "assistant", "content": content}}
+                for i, (content, reason) in enumerate(choices)
+            ],
+        }
+    )
+    target._async_client.chat.completions.create = AsyncMock(return_value=completion)
+    request = Message(message_pieces=[MessagePiece(role="user", original_value="hi")])
+
+    with caplog.at_level(logging.WARNING):
+        response = await target.send_prompt_async(message=request)
+
+    assert response[0].message_pieces[0].converted_value_data_type == "error"
+    warnings = [r.getMessage() for r in caplog.records if "extra choices were ignored" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "['stop', 'stop']" in warnings[0]
+
+
 async def test_send_prompt_async_single_choice_does_not_warn(target: OpenAIChatTarget, caplog):
     target._async_client.chat.completions.create = AsyncMock(return_value=create_mock_completion("hello"))
     request = Message(message_pieces=[MessagePiece(role="user", original_value="hi")])
