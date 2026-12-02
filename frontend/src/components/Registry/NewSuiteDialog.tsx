@@ -87,7 +87,7 @@ export default function NewSuiteDialog({ scenarios, existingNames, onCreate, onC
                 required
                 hint="Lowercase letters, digits, and underscores, starting with a letter."
                 validationState={nameError ? 'error' : 'none'}
-                validationMessage={nameError ?? undefined}
+                validationMessage={nameError ?? null}
               >
                 <Input
                   className={styles.control}

@@ -47,7 +47,7 @@ export function scenarioRunBackLink(state: ScenarioRunNavigationState | null): S
     return {
       path: `${LAUNCH_PATH}/${encodeURIComponent(state.scenarioName)}`,
       label: 'Back to scenario',
-      state: { launchSearch: state.launchSearch },
+      state: state.launchSearch === undefined ? {} : { launchSearch: state.launchSearch },
     }
   }
   return { path: LAUNCH_PATH, label: BACK_TO_LAUNCH_LABEL }

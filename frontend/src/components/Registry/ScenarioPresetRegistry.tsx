@@ -24,6 +24,7 @@ import {
 import { useScenarioSuiteLibrary } from '@/hooks/useScenarioSuiteLibrary'
 import { type SuiteMutationOutcome, useScenarioSuiteMutations } from '@/hooks/useScenarioSuiteMutations'
 import type { ScenarioSuiteResponse } from '@/types'
+import { fluentRef } from '@/utils/fluentRef'
 
 import AddSuiteScenarioDialog from './AddSuiteScenarioDialog'
 import EditSuiteDialog from './EditSuiteDialog'
@@ -100,7 +101,7 @@ export default function ScenarioPresetRegistry() {
 
   const closeNewPreset = (): void => {
     setNewOpen(false)
-    if (creating) navigate(PRESETS_ROUTE, { replace: true })
+    if (creating) void navigate(PRESETS_ROUTE, { replace: true })
   }
 
   const reportOutcome = (outcome: SuiteMutationOutcome): void => {
@@ -110,7 +111,7 @@ export default function ScenarioPresetRegistry() {
   const handleEditMember = (item: ScenarioSuiteResponse, member: SuiteMember): void => {
     const otherSuites = otherSuitesUsing(member.presetName, item.suite.name, library.suites)
     if (otherSuites.length === 0) {
-      navigate(presetEditorRoutePath(member.presetName))
+      void navigate(presetEditorRoutePath(member.presetName))
       return
     }
     setSharedEdit({ scenarioName: memberScenarioName(member), presetName: member.presetName, otherSuites })
@@ -141,7 +142,7 @@ export default function ScenarioPresetRegistry() {
         </Text>
         {!empty && (
           <Button
-            ref={newPresetButton}
+            ref={fluentRef(newPresetButton)}
             {...restoreFocusTarget}
             className={styles.touchTarget}
             appearance="primary"
@@ -195,7 +196,7 @@ export default function ScenarioPresetRegistry() {
           <Text as="h2" size={400} weight="semibold">No presets yet</Text>
           <Text size={300}>Create a preset, then add the scenarios it should run.</Text>
           <Button
-            ref={newPresetButton}
+            ref={fluentRef(newPresetButton)}
             {...restoreFocusTarget}
             className={styles.touchTarget}
             appearance="primary"
@@ -282,7 +283,7 @@ export default function ScenarioPresetRegistry() {
         open={sharedEdit !== null}
         title={`${sharedEdit?.scenarioName ?? ''} is shared`}
         confirmLabel="Edit for all presets"
-        onConfirm={() => { if (sharedEdit) navigate(presetEditorRoutePath(sharedEdit.presetName)) }}
+        onConfirm={() => { if (sharedEdit) void navigate(presetEditorRoutePath(sharedEdit.presetName)) }}
         onCancel={() => setSharedEdit(null)}
       >
         This scenario is also used in {sharedEdit?.otherSuites.join(', ')}. Your changes will apply to every

@@ -1,13 +1,14 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import base64
+import asyncio
 import logging
 from abc import ABC, abstractmethod
 from io import BytesIO
 from typing import Literal
 from urllib.parse import urlparse
 
+import numpy as np
 from PIL import Image
 
 from pyrit.converter._image_url_downloader import _download_image_from_url_async
@@ -16,6 +17,25 @@ from pyrit.memory import data_serializer_factory
 from pyrit.models import PromptDataType
 
 logger = logging.getLogger(__name__)
+
+
+def _convert_float_image_to_i16(image: Image.Image) -> Image.Image:
+    """
+    Convert a float-mode (``F``) image to ``I;16`` for PNG, which has no float mode.
+
+    Pixels are truncated toward zero and clipped to PNG's 16-bit range. Pillow's own
+    ``F`` -> ``I`` conversion overflows above 2**31 and maps NaN to the integer minimum,
+    so the clip happens on the float values: infinities saturate to the range bounds
+    and NaN becomes 0.
+
+    Args:
+        image (PIL.Image.Image): The float-mode image.
+
+    Returns:
+        PIL.Image.Image: The image in ``I;16`` mode.
+    """
+    pixels = np.nan_to_num(np.asarray(image, dtype=np.float64), nan=0.0, posinf=65535.0, neginf=0.0)
+    return Image.fromarray(np.clip(pixels, 0.0, 65535.0).astype(np.uint16))
 
 
 class BaseImageToImageConverter(Converter, ABC):
@@ -30,7 +50,8 @@ class BaseImageToImageConverter(Converter, ABC):
     When converting images with transparency (alpha channel) to JPEG format, the converter
     automatically composites the transparent areas onto a white background.
     CMYK images converted to PNG use RGB pixels without the incompatible source ICC profile.
-    Integer-mode images saved as PNG are clipped to the format's 16-bit range.
+    Integer-mode and float-mode images saved as PNG are clipped to the format's 16-bit range
+    (float pixels are truncated toward zero, and NaN becomes 0).
 
     Supported input types:
     File paths to any image that PIL can open (or URLs pointing to such images):
@@ -125,6 +146,20 @@ class BaseImageToImageConverter(Converter, ABC):
             return image
         return image.convert("RGBA" if image.has_transparency_data else "RGB")
 
+    def _decode_and_transform(self, image_bytes: bytes) -> tuple[bytes, str]:
+        """
+        Decode the source image and apply the transformation.
+
+        Args:
+            image_bytes (bytes): The encoded source image.
+
+        Returns:
+            tuple[bytes, str]: The transformed image bytes and the output format.
+        """
+        original_img = Image.open(BytesIO(image_bytes))
+        transformed, output_format = self._transform_image(original_img, original_img.format or "JPEG")
+        return transformed.getvalue(), output_format
+
     def _transform_image(self, image: Image.Image, original_format: str) -> tuple[BytesIO, str]:
         """
         Resolve format, prepare the image, apply the transform, and save to a buffer.
@@ -145,6 +180,8 @@ class BaseImageToImageConverter(Converter, ABC):
             image.info.pop("icc_profile", None)
 
         transformed = self._apply_transform(image)
+        if output_format == "PNG" and transformed.mode == "F":
+            transformed = _convert_float_image_to_i16(transformed)
         if output_format == "PNG" and transformed.mode == "I":
             transformed = transformed.convert("I;16")
         buffer = BytesIO()
@@ -192,13 +229,10 @@ class BaseImageToImageConverter(Converter, ABC):
             if input_type == "url"
             else await img_serializer.read_data_async()
         )
-        original_img = Image.open(BytesIO(original_img_bytes))
-        original_format = original_img.format or "JPEG"
-
-        transformed_bytes, output_format = self._transform_image(original_img, original_format)
+        # Decoding, transforming and re-encoding an image is CPU-bound, so keep it off the event loop.
+        transformed_bytes, output_format = await asyncio.to_thread(self._decode_and_transform, original_img_bytes)
         img_serializer.file_extension = output_format.lower()
 
-        image_str = base64.b64encode(transformed_bytes.getvalue())
-        await img_serializer.save_b64_image_async(data=image_str.decode())
+        await img_serializer.save_data_async(data=transformed_bytes)
 
         return ConverterResult(output_text=str(img_serializer.value), output_type="image_path")
