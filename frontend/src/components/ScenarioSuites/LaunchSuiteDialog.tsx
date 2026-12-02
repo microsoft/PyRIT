@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useMemo, useState } from 'react'
+import { type FormEvent, useEffect, useEffectEvent, useMemo, useState } from 'react'
 
 import {
   Badge,
@@ -22,6 +22,7 @@ import HelpField from '@/components/HelpField'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import { useRuntime } from '@/hooks/useRuntime'
+import { type SuiteReadiness, useSuiteReadiness } from '@/hooks/useSuiteReadiness'
 import SingleStepSpinButton from '@/components/Parameters/SingleStepSpinButton'
 import {
   DEFAULT_MAX_CONCURRENCY,
@@ -38,7 +39,6 @@ import type {
   LaunchScenarioSuiteRequest,
   RegisteredComponentReference,
   ScenarioConfigurationIssue,
-  ScenarioReadiness,
   ScenarioSuiteEntryStatus,
   ScenarioSuiteReadinessRequest,
   ScenarioSuiteResponse,
@@ -66,18 +66,13 @@ interface LaunchSuiteDialogProps {
   onSuiteChanged: () => void
 }
 
-type EntryReadiness =
-  | { state: 'loading' }
-  | { state: 'error'; detail: string }
-  | { state: 'ready'; readiness: ScenarioReadiness }
-
 /**
  * Present the library's resolution of one entry's objective scorer as name, source and status. The
  * server owns precedence and binding; reasons and remediation appear once, in the issue bar.
  */
 function entryScorerLabel(
   entry: ScenarioSuiteEntryStatus,
-  readiness: EntryReadiness,
+  readiness: SuiteReadiness,
   override: RegisteredComponentReference | null,
 ): string {
   if (readiness.state === 'loading') return 'Resolving...'
@@ -202,17 +197,16 @@ export default function LaunchSuiteDialog({
     ...(adversarialTargetName === '' ? {} : { adversarial_target_name: adversarialTargetName }),
     ...(scorerOverride ? { objective_scorer: scorerOverride } : {}),
   }), [suite, targetName, adversarialTargetName, scorerOverride])
-  const [readinessResult, setReadinessResult] = useState<{
-    request: ScenarioSuiteReadinessRequest
-    result: EntryReadiness
-  } | null>(null)
-  // A result for an earlier selection is stale; show it as resolving until the current one arrives.
-  const readiness: EntryReadiness = readinessResult?.request === readinessRequest
-    ? readinessResult.result
-    : { state: 'loading' }
+  const readiness = useSuiteReadiness(suite.suite.name, readinessRequest, !staleSelection && runtime.ready)
+  // A 409 means the reviewed suite or a preset changed; the catalog refreshes instead of reporting an error.
+  const suiteChanged = readiness.state === 'error' && readiness.status === 409
   // The library reports these for the current selection; launching would refuse them.
   const blockingIssues = readiness.state === 'ready' ? readiness.readiness.issues : []
-  const issueMessages = suiteIssueMessages(blockingIssues, suite.entry_statuses)
+  // The empty Target field already asks for a target; the library's hint stays only when none exists to select.
+  const shownIssues = targetName === '' && targets.length > 0
+    ? blockingIssues.filter((issue) => issue.role !== 'objective_target')
+    : blockingIssues
+  const issueMessages = suiteIssueMessages(shownIssues, suite.entry_statuses)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // Launching requires a successful, issue-free readiness check for the current selection.
@@ -223,19 +217,10 @@ export default function LaunchSuiteDialog({
     if (staleSelection) onDismiss()
   }, [staleSelection, onDismiss])
 
+  const reportSuiteChanged = useEffectEvent(onSuiteChanged)
   useEffect(() => {
-    if (staleSelection || !runtime.ready) return
-    const controller = new AbortController()
-    scenarioSuitesApi.getReadiness(suite.suite.name, readinessRequest, controller.signal)
-      .then((result: ScenarioReadiness) => {
-        setReadinessResult({ request: readinessRequest, result: { state: 'ready', readiness: result } })
-      })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted) return
-        setReadinessResult({ request: readinessRequest, result: { state: 'error', detail: toApiError(err).detail } })
-      })
-    return () => controller.abort()
-  }, [staleSelection, runtime.ready, suite.suite.name, readinessRequest])
+    if (suiteChanged) reportSuiteChanged()
+  }, [suiteChanged])
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
@@ -308,7 +293,7 @@ export default function LaunchSuiteDialog({
                   ))}
                 </ol>
               </div>
-              {blockingIssues.length > 0 && (
+              {shownIssues.length > 0 && (
                 <MessageBar intent="warning" aria-label="Suite configuration issues" className={styles.issueBar}>
                   <MessageBarBody>
                     <ul className={styles.issueList}>
@@ -319,7 +304,7 @@ export default function LaunchSuiteDialog({
                   </MessageBarBody>
                 </MessageBar>
               )}
-              {readiness.state === 'error' && (
+              {readiness.state === 'error' && !suiteChanged && (
                 <MessageBar intent="error" aria-label="Suite readiness error" className={styles.issueBar}>
                   <MessageBarBody>Could not check whether this suite can launch: {readiness.detail}</MessageBarBody>
                 </MessageBar>

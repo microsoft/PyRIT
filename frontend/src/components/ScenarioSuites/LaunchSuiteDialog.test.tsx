@@ -367,27 +367,41 @@ describe('LaunchSuiteDialog', () => {
     expect(screen.getByTestId('confirm-launch-suite')).toBeDisabled()
   })
 
+  // The suite service prefixes each entry's issue with its position and preset.
+  const targetIssue = (entryId: string) => ({
+    role: 'objective_target',
+    component: entryId === FIRST_ENTRY_ID ? 'Entry 1 (first_preset): Execute' : 'Entry 2 (second_preset): Execute',
+    reason: 'objective_target is required; no target selected.',
+    remediation: 'Create and select the target to scan.',
+    entry_id: entryId,
+  })
+
   it('lists a launch-level issue once and colours only scorer issues on entries', async () => {
-    // The suite service prefixes each entry's issue with its position and preset.
-    const targetIssue = (entryId: string) => ({
-      role: 'objective_target',
-      component: entryId === FIRST_ENTRY_ID ? 'Entry 1 (first_preset): Execute' : 'Entry 2 (second_preset): Execute',
-      reason: 'objective_target is required; no target selected.',
-      remediation: 'Create and select the target to scan.',
-      entry_id: entryId,
+    mockGetReadiness.mockResolvedValue({
+      bindings: [scorerBinding(FIRST_ENTRY_ID, 'preset'), scorerBinding(SECOND_ENTRY_ID, 'preset')],
+      issues: [targetIssue(FIRST_ENTRY_ID), targetIssue(SECOND_ENTRY_ID)],
     })
+    renderDialog({ suite: suiteWithPresetScorer(), defaultObjectiveTarget: null, targets: [] })
+
+    const issues = await screen.findByLabelText('Suite configuration issues')
+    expect(within(issues).getAllByRole('listitem')).toHaveLength(1)
+    expect(issues).toHaveTextContent('Execute: objective_target is required; no target selected.')
+    expect(issues).toHaveTextContent('Create and select the target to scan.')
+    expect(issues).not.toHaveTextContent('Entry 1')
+    expect(scorerLabel(FIRST_ENTRY_ID)).not.toHaveStyle({ color: tokens.colorStatusDangerForeground1 })
+    expect(scorerLabel(SECOND_ENTRY_ID)).not.toHaveStyle({ color: tokens.colorStatusDangerForeground1 })
+  })
+
+  it('does not warn about the missing target while the operator can still select one', async () => {
     mockGetReadiness.mockResolvedValue({
       bindings: [scorerBinding(FIRST_ENTRY_ID, 'preset'), scorerBinding(SECOND_ENTRY_ID, 'preset')],
       issues: [targetIssue(FIRST_ENTRY_ID), targetIssue(SECOND_ENTRY_ID)],
     })
     renderDialog({ suite: suiteWithPresetScorer(), defaultObjectiveTarget: null })
 
-    const issues = await screen.findByLabelText('Suite configuration issues')
-    expect(within(issues).getAllByRole('listitem')).toHaveLength(1)
-    expect(issues).toHaveTextContent('Execute: objective_target is required; no target selected.')
-    expect(issues).not.toHaveTextContent('Entry 1')
-    expect(scorerLabel(FIRST_ENTRY_ID)).not.toHaveStyle({ color: tokens.colorStatusDangerForeground1 })
-    expect(scorerLabel(SECOND_ENTRY_ID)).not.toHaveStyle({ color: tokens.colorStatusDangerForeground1 })
+    await waitFor(() => expect(scorerLabel(FIRST_ENTRY_ID)).toHaveTextContent('(from preset)'))
+    expect(screen.queryByLabelText('Suite configuration issues')).not.toBeInTheDocument()
+    expect(screen.getByTestId('confirm-launch-suite')).toBeDisabled()
   })
 
   it('refuses to launch until readiness succeeds, and reports a failed check once', async () => {
@@ -553,14 +567,23 @@ describe('LaunchSuiteDialog', () => {
     expect(screen.getByTestId('confirm-launch-suite')).toBeDisabled()
   })
 
-  it('refreshes the library when the reviewed suite or preset changed', async () => {
-    const user = userEvent.setup()
-    mockLaunch.mockRejectedValue({
-      isAxiosError: true,
-      response: { status: 409, data: { detail: 'Suite changed.' } },
-    })
+  const SUITE_CHANGED = { isAxiosError: true, response: { status: 409, data: { detail: 'Suite changed.' } } }
+
+  it('refreshes the library when readiness finds the reviewed suite or preset changed', async () => {
+    mockGetReadiness.mockRejectedValue(SUITE_CHANGED)
     renderDialog()
 
+    await waitFor(() => expect(onSuiteChanged).toHaveBeenCalledTimes(1))
+    expect(screen.queryByLabelText('Suite readiness error')).not.toBeInTheDocument()
+    expect(mockLaunch).not.toHaveBeenCalled()
+  })
+
+  it('refreshes the library when the suite changes between readiness and launch', async () => {
+    const user = userEvent.setup()
+    mockLaunch.mockRejectedValue(SUITE_CHANGED)
+    renderDialog()
+
+    await waitFor(() => expect(screen.getByTestId('confirm-launch-suite')).toBeEnabled())
     await user.click(screen.getByTestId('confirm-launch-suite'))
 
     await waitFor(() => expect(onSuiteChanged).toHaveBeenCalled())
