@@ -39,6 +39,17 @@ describe('useAutoRefresh', () => {
     expect(refresh).toHaveBeenCalledTimes(5)
   })
 
+  it('should restart the backoff for a new failure after recovering between checks', async () => {
+    const refresh = jest.fn()
+    const rendered = render(<RefreshView refresh={refresh} failing />)
+    await advanceIntervals(3)
+    expect(refresh).toHaveBeenCalledTimes(2)
+    rendered.rerender(<RefreshView refresh={refresh} />)
+    rendered.rerender(<RefreshView refresh={refresh} failing />)
+    await advanceIntervals(1)
+    expect(refresh).toHaveBeenCalledTimes(3)
+  })
+
   it('should cap the failure backoff at sixteen intervals', async () => {
     const refresh = jest.fn()
     render(<RefreshView refresh={refresh} failing />)

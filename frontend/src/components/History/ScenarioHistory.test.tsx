@@ -758,6 +758,26 @@ describe('ScenarioHistory', () => {
     await waitFor(() => expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(3))
   })
 
+  it('does not grow the backoff while a slow retry is still pending', async () => {
+    mockedScenariosApi.listRuns.mockRejectedValueOnce(new Error('history unavailable'))
+    renderHistory()
+    expect(await screen.findByText('history unavailable')).toBeInTheDocument()
+    const slowRetry = deferred<ScenarioRunListResponse>()
+    mockedScenariosApi.listRuns.mockReturnValueOnce(slowRetry.promise)
+    mockedScenariosApi.listRuns.mockRejectedValue(new Error('history unavailable'))
+
+    await advanceAutoRefresh()
+    await waitFor(() => expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(2))
+    for (let interval = 0; interval < 3; interval += 1) await advanceAutoRefresh()
+    await act(async () => { slowRetry.reject(new Error('history unavailable')) })
+
+    // One retry has run, so the next one is due two intervals after the slow read settles.
+    await advanceAutoRefresh()
+    expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(2)
+    await advanceAutoRefresh()
+    await waitFor(() => expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(3))
+  })
+
   it('leaves the next read to the backoff when the queue changes after a failed read', async () => {
     mockedScenariosApi.listRuns.mockRejectedValue(new Error('history unavailable'))
     const history = renderHistory()

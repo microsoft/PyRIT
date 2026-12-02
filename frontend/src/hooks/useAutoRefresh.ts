@@ -19,6 +19,11 @@ export function useAutoRefresh(
   const running = useRef(false)
   const failedRetries = useRef(0)
 
+  // A recovery ends the outage, so a later failure starts its backoff from one interval again.
+  useEffect(() => {
+    if (!failing) failedRetries.current = 0
+  }, [failing])
+
   useEffect(() => {
     if (!enabled) return
     let lastCheck = performance.now()

@@ -327,15 +327,18 @@ export default function ScenarioHistory({
     || filters.otherLabels.length > 0
   // A background reload must not reveal stale rows while a new page or filter
   // visit is still loading.
-  const displayLoading = validReference && !pageRequest.quiet && settledRequestId !== pageRequest.requestId
+  const requestSettled = settledRequestId === pageRequest.requestId
+  const displayLoading = validReference && !pageRequest.quiet && !requestSettled
   const page = pageRequest.page
   const displayedRuns = validReference ? runs : []
+  // Pause scheduling while any read, including a quiet background one, is unsettled, so the
+  // failure backoff only counts reads that actually ran.
   useAutoRefresh(() => {
     if (!pending.current) {
       if (!optionsPending.current) setOptionsRevision((revision: number) => revision + 1)
       reloadCurrentPage()
     }
-  }, validReference && !displayLoading, error !== null)
+  }, validReference && requestSettled, error !== null)
 
   return (
     <div className={styles.root}>
