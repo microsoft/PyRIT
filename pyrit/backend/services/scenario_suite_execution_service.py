@@ -13,10 +13,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
-from pyrit.backend.services.scenario_configuration_resolver import (
-    REQUEST_FIELD_ROLES,
-    ScenarioConfigurationResolver,
-)
+from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.backend.services.scenario_run_service import ScenarioRunService, get_scenario_run_service
 from pyrit.models import (
     LaunchScenarioSuiteRequest,
@@ -27,7 +24,7 @@ from pyrit.models import (
     ScenarioSuiteExecutionSummary,
     ScenarioSuiteSubmissionState,
 )
-from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness
+from pyrit.models.scenario_readiness import ScenarioReadiness
 from pyrit.registry import (
     ResolvedScenarioSuiteEntry,
     ScenarioPresetRegistry,
@@ -60,29 +57,23 @@ class ScenarioSuiteExecutionCapacityError(RuntimeError):
     """Active suite executions fill the transient coordinator capacity."""
 
 
-_OBJECTIVE_SCORER_ROLE = REQUEST_FIELD_ROLES["objective_scorer"]
-
-
 def _entry_role_attribution(
     *, entry: ResolvedScenarioSuiteEntry, role: str, remediation: str | None = None
 ) -> dict[str, Any]:
     """
     Attribute a readiness role to its suite entry and, for the objective scorer, to its source.
 
-    A broken scorer the preset supplied is repaired by editing that preset or overriding it at
-    launch, so the remediation names both instead of the generic one.
+    An objective scorer issue takes the entry's remediation when the resolver gives one.
 
     Returns:
         dict[str, Any]: Field updates for a readiness issue or binding.
     """
     update: dict[str, Any] = {"entry_id": entry.entry_id}
-    if role != _OBJECTIVE_SCORER_ROLE:
+    if role != "objective_scorer":
         return update
     update["source"] = entry.objective_scorer_source
-    if remediation is not None and entry.objective_scorer_source == "preset":
-        update["remediation"] = (
-            f"Update the objective scorer in scenario preset '{entry.preset_name}', or override it for this launch."
-        )
+    if remediation is not None and entry.objective_scorer_remediation is not None:
+        update["remediation"] = entry.objective_scorer_remediation
     return update
 
 
@@ -260,18 +251,12 @@ class ScenarioSuiteExecutionService:
                 request=entry.request,
             )
             prefix = f"Entry {entry.entry_position} ({entry.preset_name})"
-            # A preset scorer this deployment could not bind replaces what readiness found for its role.
-            unbound_roles = {_OBJECTIVE_SCORER_ROLE} if entry.objective_scorer_error is not None else set()
-            if entry.objective_scorer_error is not None:
+            # The resolver's issue for an unbound preset scorer replaces what readiness found for that role.
+            scorer_unbound = entry.objective_scorer_issue is not None
+            if entry.objective_scorer_issue is not None:
                 result.issues.append(
-                    ScenarioConfigurationIssue.model_validate(
-                        {
-                            "role": _OBJECTIVE_SCORER_ROLE,
-                            "component": f"{prefix}: {entry.request.scenario_name}",
-                            "reason": entry.objective_scorer_error,
-                            "remediation": "",
-                            **_entry_role_attribution(entry=entry, role=_OBJECTIVE_SCORER_ROLE, remediation=""),
-                        }
+                    entry.objective_scorer_issue.model_copy(
+                        update={"component": f"{prefix}: {entry.objective_scorer_issue.component}"}
                     )
                 )
             result.issues.extend(
@@ -282,9 +267,11 @@ class ScenarioSuiteExecutionService:
                     }
                 )
                 for issue in readiness.issues
-                if issue.role not in unbound_roles
+                if not (scorer_unbound and issue.role == "objective_scorer")
             )
-            bindings = [binding for binding in readiness.bindings if binding.role not in unbound_roles]
+            bindings = [
+                binding for binding in readiness.bindings if not (scorer_unbound and binding.role == "objective_scorer")
+            ]
             result.bindings.extend(
                 binding.model_copy(
                     update={

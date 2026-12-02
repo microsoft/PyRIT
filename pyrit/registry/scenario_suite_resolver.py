@@ -223,9 +223,24 @@ def _build_run_request(
     )
 
 
+def _preset_scorer_remediation(*, preset_name: str) -> str:
+    """
+    Say how to fix an objective scorer a suite entry's preset supplied.
+
+    Returns:
+        str: The remediation naming the preset and the launch override.
+    """
+    return f"Update the objective scorer in scenario preset '{preset_name}', or override it for this launch."
+
+
 @dataclass(frozen=True)
 class ResolvedScenarioSuiteEntry:
-    """One preflighted suite entry ready for ordinary scenario submission."""
+    """
+    One preflighted suite entry and its ordinary scenario run request.
+
+    When ``objective_scorer_issue`` is set, this deployment could not bind the preset's scorer:
+    the request leaves the scorer unset, and the entry must not be submitted.
+    """
 
     entry_id: UUID
     entry_position: int
@@ -234,7 +249,14 @@ class ResolvedScenarioSuiteEntry:
     preset_version: str | None
     request: RunScenarioRequest
     objective_scorer_source: LaunchValueSource = "scenario_default"
-    objective_scorer_error: str | None = None
+    objective_scorer_issue: ScenarioConfigurationIssue | None = None
+
+    @property
+    def objective_scorer_remediation(self) -> str | None:
+        """How to fix this entry's objective scorer when its preset supplied it, else None."""
+        if self.objective_scorer_source != "preset":
+            return None
+        return _preset_scorer_remediation(preset_name=self.preset_name)
 
     def metadata(self, *, suite_execution_id: UUID, suite: ScenarioSuiteRegistryEntry) -> dict[str, Any]:
         """
@@ -290,6 +312,9 @@ class ScenarioSuiteLaunchResolver:
     ) -> ResolvedScenarioSuiteLaunch:
         """
         Resolve and validate the complete suite before any child is submitted.
+
+        A preset scorer this deployment does not register is reported on its entry, not raised,
+        so readiness can list it with the other entries' issues.
 
         Returns:
             ResolvedScenarioSuiteLaunch: The exact suite and ordered child requests.
@@ -353,6 +378,19 @@ class ScenarioSuiteLaunchResolver:
                     scenario_name=preset.preset.scenario_name, scenario_registry=self._scenario_registry
                 ),
             )
+            # A launch's initializers may still register an unbound preset scorer, so it is an entry issue here.
+            scorer_issue = (
+                None
+                if objective_scorer.error is None
+                else ScenarioConfigurationIssue(
+                    role="objective_scorer",
+                    component=preset.preset.scenario_name,
+                    reason=objective_scorer.error,
+                    remediation=_preset_scorer_remediation(preset_name=suite_entry.preset_name),
+                    entry_id=suite_entry.entry_id,
+                    source=objective_scorer.source,
+                )
+            )
             resolved.append(
                 ResolvedScenarioSuiteEntry(
                     entry_id=suite_entry.entry_id,
@@ -364,7 +402,7 @@ class ScenarioSuiteLaunchResolver:
                         preset=preset.preset, launch=request, objective_scorer=objective_scorer.value
                     ),
                     objective_scorer_source=objective_scorer.source,
-                    objective_scorer_error=objective_scorer.error,
+                    objective_scorer_issue=scorer_issue,
                 )
             )
 

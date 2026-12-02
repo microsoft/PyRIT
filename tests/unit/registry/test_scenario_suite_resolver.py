@@ -366,16 +366,22 @@ def test_suite_entry_without_a_preset_scorer_keeps_the_scenario_default(
 def test_unregistered_preset_scorer_is_reported_on_its_entry_without_blocking_others(
     registries: tuple[ScenarioSuiteRegistry, ScenarioPresetRegistry],
 ) -> None:
-    """Test that a scorer name this deployment lacks becomes an entry error rather than a resolve failure."""
+    """Test that a scorer name this deployment lacks becomes an entry issue rather than a resolve failure."""
     missing, allow = _resolve_two_scored_entries(
         registries, objective_scorer=None, first_scorer="not_here", second_scorer="refusal"
     )
 
     assert missing.request.objective_scorer is None
     assert missing.objective_scorer_source == "preset"
-    assert "'not_here' is not registered" in (missing.objective_scorer_error or "")
+    issue = missing.objective_scorer_issue
+    assert issue is not None
+    assert (issue.role, issue.entry_id, issue.source) == ("objective_scorer", ENTRY_ID, "preset")
+    assert "'not_here' is not registered" in issue.reason
+    assert issue.remediation == (
+        "Update the objective scorer in scenario preset 'refuse', or override it for this launch."
+    )
     assert allow.request.objective_scorer == ALLOW_SCORER
-    assert allow.objective_scorer_error is None
+    assert allow.objective_scorer_issue is None
 
 
 def test_launch_scorer_overrides_every_entry(
@@ -389,7 +395,7 @@ def test_launch_scorer_overrides_every_entry(
 
     assert [entry.request.objective_scorer for entry in entries] == [OVERRIDE_SCORER, OVERRIDE_SCORER]
     assert [entry.objective_scorer_source for entry in entries] == ["launch", "launch"]
-    assert [entry.objective_scorer_error for entry in entries] == [None, None]
+    assert [entry.objective_scorer_issue for entry in entries] == [None, None]
     scorer_registry.instances.get.assert_not_called()
 
 

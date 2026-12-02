@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness
@@ -16,8 +15,6 @@ from pyrit.scenario.core.scenario_target_defaults import validate_default_advers
 from pyrit.score import TrueFalseScorer
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from pyrit.converter import Converter
     from pyrit.models import ScenarioDatasetRequest, ScenarioRunSizeEstimateRequest
     from pyrit.models.catalog import RunScenarioRequest
@@ -25,19 +22,6 @@ if TYPE_CHECKING:
     from pyrit.models.technique_edit import TechniqueOverride
     from pyrit.prompt_target import PromptTarget
     from pyrit.scenario import Scenario
-
-_TARGET_FIELD_ROLES: Mapping[str, str] = MappingProxyType(
-    {
-        "target_name": "objective_target",
-        "scoring_target_name": "scoring_target",
-        "adversarial_target_name": "adversarial_target",
-    }
-)
-
-REQUEST_FIELD_ROLES: Mapping[str, str] = MappingProxyType(
-    {**_TARGET_FIELD_ROLES, "objective_scorer": "objective_scorer"}
-)
-"""Run-request fields that explicitly select a readiness role, keyed by field name."""
 
 
 class ScenarioConfigurationResolver:
@@ -94,7 +78,7 @@ class ScenarioConfigurationResolver:
                 if isinstance(exc, ObjectiveScorerRequirementError) and selected is not None:
                     # The selected scorer, not the scenario configuration, is what the operator must change.
                     issue = ScenarioConfigurationIssue(
-                        role=REQUEST_FIELD_ROLES["objective_scorer"],
+                        role="objective_scorer",
                         component=selected.registry_name,
                         reason=str(exc),
                         remediation="Select a scorer that serves the required evaluations, or use the scenario "
@@ -126,7 +110,11 @@ class ScenarioConfigurationResolver:
         issues: list[ScenarioConfigurationIssue] = []
         updates: dict[str, Any] = {}
         target = None
-        for field, role in _TARGET_FIELD_ROLES.items():
+        for field, role in (
+            ("target_name", "objective_target"),
+            ("scoring_target_name", "scoring_target"),
+            ("adversarial_target_name", "adversarial_target"),
+        ):
             name = getattr(request, field)
             if name is None:
                 continue
@@ -158,7 +146,7 @@ class ScenarioConfigurationResolver:
             except ValueError as exc:
                 issues.append(
                     ScenarioConfigurationIssue(
-                        role=REQUEST_FIELD_ROLES["objective_scorer"],
+                        role="objective_scorer",
                         component=request.objective_scorer.registry_name,
                         reason=str(exc),
                         remediation=remediation,
