@@ -78,7 +78,7 @@ class RawAnalyticsGroup:
 
 
 class RawAnalyticsProfile(TypedDict):
-    """One pre-counted, bounded metadata tuple for the optional SQLite fast path."""
+    """One pre-counted, bounded metadata tuple for the optional compact-profile fast path."""
 
     source0: str | None
     outcome: str
@@ -169,7 +169,7 @@ class AttackAnalyticsReader:
             query (AttackAnalyticsQuery): Validated cohort, dimensions, and output limits.
             control (QueryControl): Shared deadline/cancellation signal for the whole operation.
             use_compact_profiles (bool): Allow the SDK to finish aggregation from bounded
-                SQLite profiles. False keeps chart aggregation entirely in SQL.
+                profiles where the compiler supports them. False keeps chart aggregation entirely in SQL.
 
         Returns:
             RawAnalyticsReport: Raw counts and bounded projections, or profiles that

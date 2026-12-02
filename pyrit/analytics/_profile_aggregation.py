@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Finish bounded SQLite metadata profiles using the complete SQL path's membership rules."""
+"""Finish bounded metadata profiles using the complete SQL path's membership rules."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ class _Profile:
 
 class ProfileAggregation:
     """
-    Expand only the reader-approved SQLite profiles, never an unbounded result set.
+    Expand only the reader-approved profiles, never an unbounded result set.
 
     Memory caps profile count and text size and falls back to complete SQL grouping
     on overflow. Converter sources already contain canonical names, including
