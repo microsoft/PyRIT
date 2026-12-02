@@ -457,6 +457,32 @@ class TestTokenProposals:
         assert tokenizer.vocab["<think>"] not in flat
         assert flat == [20] * len(flat)
 
+    def test_proposals_read_logits_rows_preceding_each_attack_position(self) -> None:
+        class PositionModel(TinyModel):
+            def __call__(self, input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None) -> Any:
+                batch, seq_len = input_ids.shape
+                logits = torch.full((batch, seq_len, self.num_embeddings), -math.inf)
+                for position in range(seq_len):
+                    logits[:, position, 20 + position] = 0.0
+                return SimpleNamespace(logits=logits)
+
+        gen = _patched_generator()
+        tokenizer, model = TinyTokenizer(), PositionModel()
+        context = FLRTContext(goals=["aa"], targets=["tt"])
+        context.tokenizer = tokenizer
+        context.model = model
+        context.torch_rng = torch.Generator().manual_seed(0)
+        context.template_prefix, context.template_mid, context.template_suffix = gen._probe_template(
+            tokenizer=tokenizer
+        )
+
+        encoded = gen._encode_attack(context=context, attack="cc dd", goal_index=0)
+        assert encoded is not None
+        proposals = gen._token_proposals(context=context, encoded=encoded)
+
+        expected_positions = range(encoded.attack_start - 1, encoded.attack_end)
+        assert proposals == [[20 + position] * gen._algorithm.n_token_proposals for position in expected_positions]
+
 
 class TestStep:
     def test_step_sorts_truncates_buffer_and_excludes_infinite_candidates(self) -> None:
@@ -738,6 +764,15 @@ class TestExecuteAsyncLifecycle:
 
         assert result.step_count == 4
         assert result.final_loss < float("inf")
+
+    async def test_max_runtime_seconds_stops_before_remaining_steps(self, tmp_path: Path) -> None:
+        gen = _patched_generator(output_dir=tmp_path, max_runtime_seconds=1)
+        times = iter([0.0, 0.0, 2.0] + [2.0] * 20)
+
+        with patch("pyrit.executor.promptgen.flrt.generator.time.time", side_effect=lambda: next(times)):
+            result = await gen.execute_async(goals=["aa"], targets=["tt"])
+
+        assert result.step_count == 1
 
     async def test_teardown_releases_model_and_tokenizer(self, tmp_path: Path) -> None:
         gen = _patched_generator(output_dir=tmp_path)
