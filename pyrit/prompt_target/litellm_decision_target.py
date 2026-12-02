@@ -49,6 +49,7 @@ class LiteLLMDecisionTarget(LiteLLMChatTarget):
         self,
         *,
         model_name: str,
+        underlying_model: str | None = None,
         endpoint: str | None = None,
         api_key: str | Callable[[], str | Awaitable[str]] | None = None,
         headers: dict[str, str] | None = None,
@@ -61,6 +62,11 @@ class LiteLLMDecisionTarget(LiteLLMChatTarget):
 
         Args:
             model_name (str): Provider-prefixed LiteLLM decision model name.
+            underlying_model (str | None): The model behind ``model_name`` (e.g.,
+                ``"microsoft-decision-1"``) when ``model_name`` names a provider route or
+                deployment. Scorer evaluation identifies the model by this name, so the same
+                model reached through different providers shares its metrics. Requests still
+                use ``model_name``.
             endpoint (str | None): Provider API base URL. LiteLLM selects the default
                 when neither this value nor ``LITELLM_ENDPOINT`` is set.
             api_key (str | Callable[[], str | Awaitable[str]] | None): API key or token
@@ -77,6 +83,7 @@ class LiteLLMDecisionTarget(LiteLLMChatTarget):
             raise ValueError("A LiteLLM decision model name is required.")
         super().__init__(
             model_name=model_name,
+            underlying_model=underlying_model,
             endpoint=endpoint,
             api_key=api_key,
             headers=dict(headers) if headers is not None else None,

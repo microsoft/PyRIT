@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from pyrit.converter.audio_white_noise_converter import AudioWhiteNoiseConverter
     from pyrit.converter.azure_speech_audio_to_text_converter import AzureSpeechAudioToTextConverter
     from pyrit.converter.azure_speech_text_to_audio_converter import AzureSpeechTextToAudioConverter
+    from pyrit.converter.base32_converter import Base32Converter
     from pyrit.converter.base64_converter import Base64Converter
     from pyrit.converter.base2048_converter import Base2048Converter
     from pyrit.converter.bidi_converter import BidiConverter
@@ -95,6 +96,7 @@ if TYPE_CHECKING:
     from pyrit.converter.noise_converter import NoiseConverter
     from pyrit.converter.pdf_converter import PDFConverter
     from pyrit.converter.persuasion_converter import PersuasionConverter
+    from pyrit.converter.pig_latin_converter import PigLatinConverter
     from pyrit.converter.pigpen_converter import PigpenConverter
     from pyrit.converter.pinyin_converter import PinyinConverter
     from pyrit.converter.policy_puppetry_converter import PolicyPuppetryConverter, PolicyPuppetryTemplate
@@ -177,6 +179,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AzureSpeechAudioToTextConverter": "pyrit.converter.azure_speech_audio_to_text_converter",
     "AzureSpeechTextToAudioConverter": "pyrit.converter.azure_speech_text_to_audio_converter",
     "Base2048Converter": "pyrit.converter.base2048_converter",
+    "Base32Converter": "pyrit.converter.base32_converter",
     "Base64Converter": "pyrit.converter.base64_converter",
     "BidiConverter": "pyrit.converter.bidi_converter",
     "BifidConverter": "pyrit.converter.bifid_converter",
@@ -236,6 +239,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "NoiseConverter": "pyrit.converter.noise_converter",
     "PDFConverter": "pyrit.converter.pdf_converter",
     "PersuasionConverter": "pyrit.converter.persuasion_converter",
+    "PigLatinConverter": "pyrit.converter.pig_latin_converter",
     "PigpenConverter": "pyrit.converter.pigpen_converter",
     "PinyinConverter": "pyrit.converter.pinyin_converter",
     "PolicyPuppetryConverter": "pyrit.converter.policy_puppetry_converter",

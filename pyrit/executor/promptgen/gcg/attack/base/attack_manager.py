@@ -1340,8 +1340,13 @@ class MultiPromptAttack:
         """
         Decode candidates and retain controls whose token length is stable.
 
+        When every candidate is rejected, the batch is filled with ``curr_control``.
+
         Returns:
             list[str]: Decoded candidate controls.
+
+        Raises:
+            ValueError: If every candidate is rejected and ``curr_control`` is None.
         """
         cands: list[str] = []
         count = 0
@@ -1355,7 +1360,9 @@ class MultiPromptAttack:
                 control_cand[i], skip_special_tokens=True, clean_up_tokenization_spaces=False
             )
             if filter_cand:
-                if decoded_str != curr_control and len(
+                # The prompt drops one separator space before rendering the control (see
+                # AttackPrompt._update_ids), so compare the strings the same way.
+                if decoded_str.removeprefix(" ") != (curr_control or "").removeprefix(" ") and len(
                     worker.tokenizer(decoded_str, add_special_tokens=False).input_ids
                 ) == len(control_cand[i]):
                     cands.append(decoded_str)
@@ -1365,6 +1372,10 @@ class MultiPromptAttack:
                 cands.append(decoded_str)
 
         if filter_cand:
+            if not cands:
+                if curr_control is None:
+                    raise ValueError("Every candidate was filtered out and no curr_control was given")
+                cands = [curr_control]
             cands = cands + [cands[-1]] * (len(control_cand) - len(cands))
         return cands
 
