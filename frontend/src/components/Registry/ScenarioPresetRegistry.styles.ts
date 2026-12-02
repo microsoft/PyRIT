@@ -15,6 +15,8 @@ export const useScenarioPresetRegistryStyles = makeStyles({
     overflowX: 'hidden',
     overflowY: 'auto',
     backgroundColor: WORKSPACE_CANVAS_BACKGROUND,
+    // The page scrolls instead; a shrunken banner would hide its action under the cards.
+    '& > *': { flexShrink: 0 },
     [NARROW_VIEWPORT_QUERY]: {
       padding: `${tokens.spacingVerticalL} ${tokens.spacingHorizontalM}`,
     },
