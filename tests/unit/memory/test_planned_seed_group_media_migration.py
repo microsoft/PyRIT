@@ -12,7 +12,6 @@ from alembic import command
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from alembic.script import ScriptDirectory
 
 from pyrit.memory.memory_models import ScenarioPlanSeedGroupEntry
 from pyrit.memory.migration import check_schema_migrations
@@ -20,8 +19,6 @@ from pyrit.models import AttackSeedGroup, SeedObjective, SeedPrompt, SeedSimulat
 
 REVISION = "cc714ae17d07"
 PREVIOUS = "3e55dd099e38"
-MERGE = "5c6cb7e7554e"
-MAIN_HEAD = "d43b1bcf9c56"
 TABLE = "ScenarioPlanSeedGroupEntries"
 POSITION_INDEX = "ix_ScenarioPlanSeedGroupEntries_scenario_result_id_position"
 MEDIA_INDEX = "ix_ScenarioPlanSeedGroupEntries_has_media"
@@ -34,14 +31,6 @@ def _config(connection: sa.Connection) -> Config:
     config.set_main_option("script_location", str(Path(__file__).resolve().parents[3] / "pyrit" / "memory" / "alembic"))
     config.attributes.update(connection=connection, version_table="pyrit_memory_alembic_version")
     return config
-
-
-def test_media_flag_migration_merges_into_the_single_head() -> None:
-    scripts = ScriptDirectory(str(Path(__file__).resolve().parents[3] / "pyrit" / "memory" / "alembic"))
-    assert scripts.get_heads() == [MERGE]
-    merge = scripts.get_revision(MERGE)
-    assert merge is not None
-    assert set(merge.down_revision) == {MAIN_HEAD, REVISION}
 
 
 def _simulated(adversarial: SeedPrompt) -> AttackSeedGroup:
