@@ -5,9 +5,10 @@
 External sites such as github.com answer link checks with 503 in bursts. MyST
 caches links that resolved, so a retry re-checks only the failures.
 
-With ``--tolerate-busy`` the check passes when every remaining error is a link
-that answered 429 or 5xx: the server was busy, the link is not known to be
-broken. A 404, a link with no response, or a broken local reference still fails.
+With ``--tolerate-unverified`` the check passes when every remaining error is a
+link that answered 403, 429 or 5xx: the server refused the checker or was busy,
+so the link is unverified, not known to be broken. A 404, a link with no
+response, or a broken local reference still fails.
 
 With ``--file-issue`` the links that are still unresolved are reported in one
 GitHub issue, which is created or commented on through the ``gh`` CLI.
@@ -50,11 +51,15 @@ def unresolved_links(output: str) -> list[str]:
     return sorted(links)
 
 
-def count_busy_links(output: str) -> int:
-    """Count the unresolved links that answered 429 or 5xx, or 0 if the build had any other error."""
+def count_unverified_links(output: str) -> int:
+    """Count the unresolved links that answered 403, 429 or 5xx, or 0 if the build had any other error."""
     errors = _ERROR_COUNT.search(output)
-    busy = [status for _, status, _ in _UNRESOLVED_LINK.findall(output) if status == "429" or status.startswith("5")]
-    return len(busy) if errors and int(errors.group(1)) == len(busy) else 0
+    unverified = [
+        status
+        for _, status, _ in _UNRESOLVED_LINK.findall(output)
+        if status in ("403", "429") or status.startswith("5")
+    ]
+    return len(unverified) if errors and int(errors.group(1)) == len(unverified) else 0
 
 
 def file_issue(*, links: list[str], run_url: str) -> None:
@@ -87,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--attempts", type=int, default=2, help="How many times to run the check.")
     parser.add_argument("--delay", type=float, default=30, help="Seconds to wait between attempts.")
-    parser.add_argument("--tolerate-busy", action="store_true", help="Pass if only 429 or 5xx links remain.")
+    parser.add_argument("--tolerate-unverified", action="store_true", help="Pass if only 403, 429 or 5xx links remain.")
     parser.add_argument("--file-issue", action="store_true", help="Report unresolved links in a GitHub issue.")
     args = parser.parse_args(argv)
     if args.attempts < 1:
@@ -101,9 +106,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"::warning::Link check failed; retrying in {args.delay:g} seconds.", flush=True)
             time.sleep(args.delay)
 
-    busy = count_busy_links(output)
-    if args.tolerate_busy and busy:
-        print(f"::warning::Link check passed although {busy} link(s) answered 429 or 5xx and were not verified.")
+    unverified = count_unverified_links(output)
+    if args.tolerate_unverified and unverified:
+        print(
+            f"::warning::Link check passed although {unverified} link(s) answered 403, 429 or 5xx "
+            "and were not verified."
+        )
         return 0
     links = unresolved_links(output)
     if args.file_issue and links:

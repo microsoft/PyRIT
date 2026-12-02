@@ -14,6 +14,8 @@ from build_scripts import check_docs_links
 
 BUSY = '  - ⛔ Link for "https://github.com/example/busy/blob/main/a.py" did not resolve. (503, Service Unavailable)\n'
 LIMITED = '  - ⛔ Link for "https://example.com/limited" did not resolve. (429, Too Many Requests)\n'
+FORBIDDEN = '  - ⛔ Link for "https://example.com/forbidden" did not resolve. (403, Forbidden)\n'
+UNAUTHORIZED = '  - ⛔ Link for "https://example.com/private" did not resolve. (401, Unauthorized)\n'
 DEAD = '  - ⛔ Link for "https://github.com/example/dead/blob/main/b.py" did not resolve. (404, Not Found)\n'
 SILENT = '  - ⛔ Link for "http://127.0.0.1:1/x" did not resolve.\n'
 LOCAL = '  - ⛔ Link for "./missing.py" did not resolve.\n'
@@ -32,18 +34,31 @@ def _output(*lines: str, errors: int) -> str:
     ("output", "expected"),
     [
         (_output(BUSY, errors=1), 1),
-        (_output(BUSY, LIMITED, WARNING, errors=2), 2),
+        (_output(FORBIDDEN, errors=1), 1),
+        (_output(BUSY, LIMITED, FORBIDDEN, WARNING, errors=3), 3),
         (_output(BUSY, DEAD, errors=2), 0),
+        (_output(FORBIDDEN, UNAUTHORIZED, errors=2), 0),
         (_output(BUSY, SILENT, errors=2), 0),
         (_output(BUSY, LOCAL, errors=2), 0),
         (_output(BUSY, errors=2), 0),
         (BUSY, 0),
         ("Traceback (most recent call last):\n", 0),
     ],
-    ids=["busy", "busy-and-limited", "dead", "no-response", "local", "other-error", "no-summary", "crash"],
+    ids=[
+        "busy",
+        "forbidden",
+        "busy-limited-forbidden",
+        "dead",
+        "unauthorized",
+        "no-response",
+        "local",
+        "other-error",
+        "no-summary",
+        "crash",
+    ],
 )
-def test_count_busy_links_is_zero_unless_every_error_is_a_busy_link(output: str, expected: int) -> None:
-    assert check_docs_links.count_busy_links(output) == expected
+def test_count_unverified_links_is_zero_unless_every_error_answered_403_429_or_5xx(output: str, expected: int) -> None:
+    assert check_docs_links.count_unverified_links(output) == expected
 
 
 def test_unresolved_links_lists_each_link_once_with_its_status() -> None:
@@ -101,14 +116,24 @@ def test_run_build_echoes_each_line_before_the_build_exits(tmp_path: Path, monke
         ([], [(0, "")], 0, 1, []),
         ([], [(7, _output(DEAD, errors=1)), (0, "")], 0, 2, [30]),
         ([], [(7, ""), (9, _output(BUSY, errors=1))], 9, 2, [30]),
-        (["--tolerate-busy"], [(7, ""), (9, _output(BUSY, errors=1))], 0, 2, [30]),
-        (["--tolerate-busy"], [(7, ""), (9, _output(BUSY, DEAD, errors=2))], 9, 2, [30]),
+        (["--tolerate-unverified"], [(7, ""), (9, _output(BUSY, errors=1))], 0, 2, [30]),
+        (["--tolerate-unverified"], [(7, ""), (9, _output(FORBIDDEN, errors=1))], 0, 2, [30]),
+        (["--tolerate-unverified"], [(7, ""), (9, _output(BUSY, DEAD, errors=2))], 9, 2, [30]),
         (["--attempts", "4", "--delay", "900"], [(7, "")] * 3 + [(0, "")], 0, 4, [900, 900, 900]),
         (["--attempts", "1"], [(7, "")], 7, 1, []),
     ],
-    ids=["passes", "retry-passes", "busy-fails", "busy-tolerated", "dead-not-tolerated", "patient", "single"],
+    ids=[
+        "passes",
+        "retry-passes",
+        "busy-fails",
+        "busy-tolerated",
+        "forbidden-tolerated",
+        "dead-not-tolerated",
+        "patient",
+        "single",
+    ],
 )
-def test_main_retries_then_fails_unless_busy_links_are_tolerated(
+def test_main_retries_then_fails_unless_unverified_links_are_tolerated(
     *,
     argv: list[str],
     builds: list[tuple[int, str]],

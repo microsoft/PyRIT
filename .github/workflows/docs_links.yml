@@ -2,10 +2,11 @@ name: docs-links
 
 # Nightly check that every external documentation link still resolves.
 #
-# The build-book check on pull requests tolerates links that answer 429 or 5xx,
-# because a busy server says nothing about the change under test. This run has
-# no such tolerance: it waits out busy spells and files an issue for whatever is
-# still unresolved, so a dead link cannot hide behind that tolerance.
+# The build-book check on pull requests tolerates links that answer 403, 429 or
+# 5xx, because a server that refuses the checker or is busy says nothing about
+# the change under test. This run has no such tolerance: it waits out busy
+# spells and files an issue for whatever is still unresolved, so a dead or
+# permanently forbidden link cannot hide behind that tolerance.
 
 on:
   schedule:

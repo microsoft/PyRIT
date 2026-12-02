@@ -299,14 +299,14 @@ def test_workflow_checks_current_docs_links_before_rendering() -> None:
     steps = _workflow()["jobs"]["build"]["steps"]
     check = _step(job="build", name="Check documentation links")
     assert check["if"] == "steps.cache.outputs.cache-hit != 'true' && matrix.slug == 'latest'"
-    assert check["run"] == "uv run --frozen --no-sync python -m build_scripts.check_docs_links --tolerate-busy"
+    assert check["run"] == "uv run --frozen --no-sync python -m build_scripts.check_docs_links --tolerate-unverified"
     assert check_docs_links.BUILD_COMMAND == ["jupyter-book", "build", "--site", "--strict", "--check-links"]
     assert check_docs_links.DOC_ROOT == REPO_ROOT / "doc"
     assert steps.index(_step(job="build", name="Generate API reference (pydoc2json + gen_api_md)")) < steps.index(check)
     assert steps.index(check) < steps.index(_step(job="build", name="Build the static HTML site"))
 
 
-def test_nightly_link_check_has_no_busy_link_tolerance_and_alone_can_file_issues() -> None:
+def test_nightly_link_check_tolerates_no_unverified_links_and_alone_can_file_issues() -> None:
     nightly = yaml.load(
         (REPO_ROOT / ".github" / "workflows" / "docs_links.yml").read_text(encoding="utf-8"),
         Loader=yaml.BaseLoader,

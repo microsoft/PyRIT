@@ -122,9 +122,9 @@ The docs workflow runs the check through `build_scripts.check_docs_links` and is
 narrower than the native build in two ways:
 
 - After one retry it passes with a warning when every remaining error is an
-  external link that answered 429 or 5xx. Such an answer says the server was
-  busy, not that the link is dead. A 404, a link with no response, an invalid
-  URL, or a local-reference error still fails.
+  external link that answered 403, 429 or 5xx. Such an answer says the server
+  refused the checker or was busy, not that the link is dead. A 404, a link with
+  no response, an invalid URL, or a local-reference error still fails.
 - Links to this repository's `main` branch are exempt from the network check in
   `doc/myst.yml`. `build_scripts.validate_docs` checks them against the checkout
   instead, so a change that moves or deletes a linked file fails before it merges.

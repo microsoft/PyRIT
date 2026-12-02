@@ -217,10 +217,10 @@ jobs:
         # docs retain their historical build tolerance.
         if: steps.cache.outputs.cache-hit != 'true' && matrix.slug == 'latest'
         # Retries once, then passes with a warning only when every remaining
-        # error is a link that answered 429 or 5xx: the server was busy, the link
-        # is not known to be broken. docs_links.yml reports links that stay
-        # unresolved.
-        run: uv run --frozen --no-sync python -m build_scripts.check_docs_links --tolerate-busy
+        # error is a link that answered 403, 429 or 5xx: the server refused the
+        # checker or was busy, so the link is not known to be broken.
+        # docs_links.yml reports links that stay unresolved.
+        run: uv run --frozen --no-sync python -m build_scripts.check_docs_links --tolerate-unverified
 
       - name: Build the static HTML site
         if: steps.cache.outputs.cache-hit != 'true'
