@@ -93,6 +93,15 @@ def test_math_obfuscation_keycap_digit_uses_explicit_multiplication():
     assert result.output_text == f"{keycap} = 4*{keycap} - 3*{keycap}"
 
 
+@pytest.mark.parametrize("character", ["\u06005", "\u0605\u0665"])
+def test_math_obfuscation_prefixed_numeric_clusters_use_explicit_multiplication(character: str) -> None:
+    converter = MathObfuscationConverter(min_n=2, max_n=2, hint="", suffix="")
+
+    result = asyncio.run(converter.convert_async(prompt=character))
+
+    assert result.output_text == f"{character} = 2*{character} - 1*{character}"
+
+
 def test_math_obfuscation_spaces_and_newlines():
     """Spaces -> blank lines, newlines -> blank lines."""
     rng = random.Random(1)

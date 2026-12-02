@@ -157,8 +157,8 @@ class MathObfuscationConverter(Converter):
                 continue
 
             n = rng.randint(self._min_n, self._max_n)
-            # Check the base character, since a cluster such as the keycap "1️⃣" starts with a digit.
-            multiply = "*" if ch[0].isnumeric() else ""
+            # A numeric code point can follow a prepend mark within the same cluster.
+            multiply = "*" if any(codepoint.isnumeric() for codepoint in ch) else ""
             line = f"{ch} = {n}{multiply}{ch} - {n - 1}{multiply}{ch}"
 
             # Add hint inline after the first equation
