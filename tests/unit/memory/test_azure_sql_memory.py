@@ -1535,7 +1535,11 @@ async def test_async_engine_gets_pool_settings_and_one_sql_thread_per_connection
     uninitialized_memory_interface._async_auth = {}
     uninitialized_memory_interface._async_executors = {}
     uninitialized_memory_interface._engine_pool_settings = AzureSQLMemory._pool_settings()
-    with patch("pyrit.memory.azure_sql_memory.create_async_engine") as create_async_engine:
+    # Stub the driver so the test does not need a native ODBC library.
+    with (
+        patch.dict("sys.modules", {"aioodbc": MagicMock(), "pyodbc": None}),
+        patch("pyrit.memory.azure_sql_memory.create_async_engine") as create_async_engine,
+    ):
         engine = uninitialized_memory_interface._create_async_engine()
 
     executor = uninitialized_memory_interface._async_executors.pop(asyncio.get_running_loop())
