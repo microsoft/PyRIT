@@ -1027,7 +1027,7 @@ export const scenarioSuitesApi = {
     const response = await apiClient.post(
       `/scenario-suites/${encodeURIComponent(name)}/readiness`,
       request,
-      { signal },
+      withConfig({ signal }),
     )
     return response.data
   },

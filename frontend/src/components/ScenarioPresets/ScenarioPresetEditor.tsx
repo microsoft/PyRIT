@@ -75,8 +75,8 @@ interface DatasetProjectionResult {
 
 interface ScorerOptions {
   scorers: ScorerInstance[]
-  scorersLoading?: boolean
-  scorersError?: string | null
+  scorersLoading?: boolean | undefined
+  scorersError?: string | null | undefined
 }
 
 interface ScenarioPresetEditorProps extends Partial<ScorerOptions> {

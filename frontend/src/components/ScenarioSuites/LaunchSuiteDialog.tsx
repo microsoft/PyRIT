@@ -59,9 +59,9 @@ interface LaunchSuiteDialogProps {
   operationId: string | null
   /** False while server defaults or the global Operation selection are unresolved. */
   defaultsReady: boolean
-  scorers?: ScorerInstance[]
-  scorersLoading?: boolean
-  scorersError?: string | null
+  scorers?: ScorerInstance[] | undefined
+  scorersLoading?: boolean | undefined
+  scorersError?: string | null | undefined
   onDismiss: () => void
   onSuiteChanged: () => void
 }
