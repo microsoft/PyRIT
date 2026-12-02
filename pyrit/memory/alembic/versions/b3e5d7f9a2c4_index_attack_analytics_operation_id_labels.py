@@ -8,7 +8,7 @@ Label facets and label axes filtered by a saved Operation ID read ``labels`` for
 every matching result. Covering them avoids one wide table-row lookup per result.
 
 Revision ID: b3e5d7f9a2c4
-Revises: d43b1bcf9c56
+Revises: 5c6cb7e7554e
 Create Date: 2026-11-19 12:00:00.000000
 """
 
@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "b3e5d7f9a2c4"
-down_revision: str | Sequence[str] | None = "d43b1bcf9c56"
+down_revision: str | Sequence[str] | None = "5c6cb7e7554e"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
