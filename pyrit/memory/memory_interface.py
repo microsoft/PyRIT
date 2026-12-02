@@ -54,10 +54,13 @@ from sqlalchemy.orm.session import Session
 from sqlalchemy.sql import visitors
 from sqlalchemy.sql.elements import BindParameter, ClauseElement
 from sqlalchemy.sql.operators import asc_op, desc_op
+from sqlalchemy.util.concurrency import await_only
 
-from pyrit.analytics import compute_outcome_statistics
-from pyrit.analytics.outcome_statistics import success_percentage
-from pyrit.analytics.scenario_statistics import ScenarioPlanLookup, combine_execution_counts, parse_scenario_run_plan
+from pyrit.analytics.scenario_statistics import (
+    ScenarioAttempt,
+    ScenarioPlanLookup,
+    resolve_execution_unit,
+)
 from pyrit.common import print_deprecation_message
 from pyrit.common.async_compatibility import legacy_sync_override, run_legacy_sync_async
 from pyrit.common.pagination import DecodedKeysetCursor
@@ -72,7 +75,7 @@ from pyrit.memory._finding_decomposition import (
     validate_move_async,
     validate_path_steps_async,
 )
-from pyrit.memory._scenario_history_aggregation import ScenarioHistoryAttempt, aggregate_scenario_history_attempts
+from pyrit.memory._scenario_history_aggregation import ScenarioHistoryCounts, count_scenario_history
 from pyrit.memory._seed_decomposition import (
     DecompositionIdentity,
     DecompositionUnit,
@@ -87,7 +90,6 @@ from pyrit.memory.analytics_sql import (
     JsonArrayJoin,
     JsonArrayValue,
     JsonContainer,
-    JsonScalar,
     UuidHex,
     text_match,
     validate_text_search,
@@ -145,6 +147,7 @@ from pyrit.models import (
     AttackIdentifier,
     AttackOutcome,
     AttackResult,
+    AttackResultMetadata,
     AttackResultSelection,
     AttackSeedGroup,
     AttackTechniqueIdentifier,
@@ -176,8 +179,6 @@ from pyrit.models import (
     RetryEvent,
     ScenarioAttackResultDelta,
     ScenarioIdentifier,
-    ScenarioProducerCategoryCounts,
-    ScenarioProducerCounts,
     ScenarioProgressCounts,
     ScenarioProgressScore,
     ScenarioResult,
@@ -198,7 +199,6 @@ from pyrit.models import (
     SeedType,
     SeedUnion,
     TargetIdentifier,
-    config_hash,
     group_conversation_message_pieces_by_sequence,
     sort_message_pieces,
 )
@@ -576,6 +576,45 @@ class ScenarioAttemptSeedSummary:
     attribution_data: dict[str, Any]
     has_retries: bool = False
     child_attack_result_ids: tuple[str, ...] = ()
+
+    def to_scenario_attempt(self, *, plan_lookup: ScenarioPlanLookup) -> ScenarioAttempt:
+        """
+        Resolve this attempt to its execution unit against a run plan.
+
+        Args:
+            plan_lookup (ScenarioPlanLookup): The run's plan, or an empty lookup for legacy runs.
+
+        Returns:
+            ScenarioAttempt: The attempt with its execution unit.
+        """
+        atomic_attack_name = str(self.attribution_data.get("parent_collection") or "")
+        eval_hash = self.attribution_data.get("parent_eval_hash")
+        seed_group_id = self.attribution_data.get("seed_group_id")
+        typed_identifier = (
+            AtomicAttackIdentifier.from_component_identifier(self.atomic_attack_identifier)
+            if isinstance(self.atomic_attack_identifier, ComponentIdentifier)
+            else None
+        )
+        result_metadata = AttackResultMetadata.from_metadata(metadata=self.attribution_data)
+        return ScenarioAttempt(
+            unit=resolve_execution_unit(
+                atomic_attack_name=atomic_attack_name,
+                technique_eval_hash=str(eval_hash) if eval_hash is not None else None,
+                attributed_seed_group_id=str(seed_group_id) if seed_group_id else None,
+                atomic_attack_identifier=typed_identifier,
+                objective=self.objective,
+                objective_sha256=self.objective_sha256,
+                plan_lookup=plan_lookup,
+            ),
+            atomic_attack_name=atomic_attack_name,
+            outcome=self.outcome,
+            timestamp=self.timestamp,
+            attempt_id=self.attack_result_id,
+            total_retries=self.total_retries,
+            result_role=result_metadata.result_role,
+            attempt_index=result_metadata.attempt_index,
+            child_attack_result_ids=self.child_attack_result_ids,
+        )
 
 
 class MessagePieceKeysetCursor(NamedTuple):
@@ -8782,12 +8821,12 @@ class MemoryInterface(abc.ABC):
 
         Persisted attempts are grouped into logical work units before being counted, so
         retries and errored re-runs of the same objective collapse into a single unit.
-        For every scenario listed in ``plan_scenario_ids`` the persisted run plan resolves
-        those units: attempts are matched to their planned atomic group and seed group
-        (remapping objective-hash attribution onto the planned seed group ID), and attempts
-        that resolve to no planned unit are excluded from the counters. Scenarios outside
-        ``plan_scenario_ids`` keep the persisted attribution as the unit identity and count
-        every unit, which is the legacy behavior for runs without a usable plan.
+        For every scenario listed in ``plan_scenario_ids`` the saved run plan's atomic groups
+        and seed objective hashes resolve those units, and attempts that resolve to no planned
+        unit add only producer counts. Scenarios outside ``plan_scenario_ids``, or whose plan
+        fields cannot identify units, are counted without a plan, as legacy runs are.
+        Counting uses ``pyrit.analytics.scenario_statistics`` and runs in a worker thread on
+        async backends.
 
         Args:
             scenario_result_ids (Sequence[str]): Scenario run IDs to aggregate.
@@ -8810,25 +8849,25 @@ class MemoryInterface(abc.ABC):
             for scenario_result_id in plan_scenario_ids
             if scenario_result_id in aggregates
         ]
+        _, plan_atomic_groups, plan_seed_id_map = self._get_scenario_history_plan_expressions()
         with closing(self._get_session()) as session:
-            attempts = [
-                ScenarioHistoryAttempt.from_row(row)
-                for row in session.execute(self._build_scenario_history_attempt_statement(entry_ids=entry_ids))
+            attempt_rows = (
+                session.execute(
+                    select(
+                        AttackResultEntry.attribution_parent_id, *self._get_scenario_attempt_summary_columns()
+                    ).where(AttackResultEntry.attribution_parent_id.in_(entry_ids))
+                )
                 .mappings()
                 .all()
-            ]
-            plan_metadata: dict[uuid.UUID, Any] = (
-                dict(
-                    session.execute(
-                        select(ScenarioResultEntry.id, ScenarioResultEntry.scenario_metadata).where(
-                            ScenarioResultEntry.id.in_(plan_entry_ids)
-                        )
+            )
+            plan_rows = (
+                session.execute(
+                    select(ScenarioResultEntry.id, plan_atomic_groups, plan_seed_id_map).where(
+                        ScenarioResultEntry.id.in_(plan_entry_ids)
                     )
-                    .tuples()
-                    .all()
-                )
+                ).all()
                 if plan_entry_ids
-                else {}
+                else []
             )
             name_rows = session.execute(
                 select(AttackResultEntry.attribution_parent_id, self._get_scenario_attempt_unit_expressions()[0])
@@ -8848,174 +8887,88 @@ class MemoryInterface(abc.ABC):
                     .distinct()
                 ).all()
             }
+            is_async = session.get_bind().dialect.is_async
 
-        plan_lookups = {
-            str(entry_id): ScenarioPlanLookup.from_plan(
-                plan=parse_scenario_run_plan(metadata=plan_metadata.get(entry_id), scenario_result_id=str(entry_id))
+        def count_history() -> dict[str, ScenarioHistoryCounts]:
+            summaries_by_run: dict[str, list[ScenarioAttemptSeedSummary]] = {}
+            for row in attempt_rows:
+                summaries_by_run.setdefault(str(row["attribution_parent_id"]), []).append(
+                    self._row_to_scenario_attempt_seed_summary(row)
+                )
+            return count_scenario_history(
+                summaries_by_run=summaries_by_run,
+                plans_by_run={str(entry_id): (groups, seeds) for entry_id, groups, seeds in plan_rows},
             )
-            for entry_id in plan_entry_ids
-        }
-        run_counters, group_counters = aggregate_scenario_history_attempts(attempts=attempts, plan_lookups=plan_lookups)
 
-        groups_by_run: dict[str, dict[str, ScenarioProgressCounts]] = {}
-        for (run_id, raw_gid), group in group_counters.items():
-            if not raw_gid:
-                continue
-            canonical_gid = raw_gid
-            if "\x1f" in raw_gid:
-                name, _, eval_hash = raw_gid.partition("\x1f")
-                canonical_gid = config_hash({"atomic_attack_name": name, "technique_eval_hash": eval_hash})
-            g_outcomes = compute_outcome_statistics(
-                {
-                    AttackOutcome.SUCCESS: group.outcome_successes,
-                    AttackOutcome.FAILURE: group.outcome_failures,
-                    AttackOutcome.ERROR: group.outcome_errors,
-                    AttackOutcome.UNDETERMINED: group.outcome_undetermined,
-                }
-            )
-            g_producer_counts = ScenarioProducerCounts(
-                target_facing=ScenarioProducerCategoryCounts(
-                    attempts=group.target_facing_attempts,
-                    errors=group.target_facing_error_attempts,
-                    retries=group.target_facing_retries,
-                ),
-                orchestration=ScenarioProducerCategoryCounts(
-                    attempts=group.orchestration_attempts,
-                    errors=group.orchestration_error_attempts,
-                    retries=group.orchestration_retries,
-                ),
-                unknown=ScenarioProducerCategoryCounts(
-                    attempts=group.unknown_role_attempts,
-                    errors=group.unknown_role_error_attempts,
-                    retries=group.unknown_role_retries,
-                ),
-            )
-            counts = ScenarioProgressCounts(
-                completed=group.completed_units,
-                planned=None,
-                succeeded=group.successful_units,
-                success_percentage=success_percentage(
-                    succeeded=group.successful_units, completed=group.completed_units
-                ),
-                errors=group.error_attempts,
-                retries=group.total_retries,
-                producer_counts=g_producer_counts,
-                outcomes=g_outcomes,
-            )
-            run_groups = groups_by_run.setdefault(run_id, {})
-            if canonical_gid in run_groups:
-                run_groups[canonical_gid] = combine_execution_counts([run_groups[canonical_gid], counts])
-            else:
-                run_groups[canonical_gid] = counts
-            if canonical_gid != raw_gid:
-                run_groups[raw_gid] = counts
+        # Keep the CPU-bound counting off the event loop that drives the async session.
+        history = await_only(asyncio.to_thread(count_history)) if is_async else count_history()
 
         names_by_run: dict[str, list[str]] = {}
         for scenario_result_id, atomic_attack_name in name_rows:
             if scenario_result_id is None or not atomic_attack_name:
                 continue
             names_by_run.setdefault(str(scenario_result_id), []).append(atomic_attack_name)
-        for run_id, run in run_counters.items():
+        for run_id, run in history.items():
+            overall = run.counts.overall
+            producers = overall.producer_counts
+            outcomes = overall.outcomes
             aggregates[run_id] = ScenarioHistoryAggregate(
                 scenario_result_id=run_id,
-                unit_count=run.unit_count,
-                completed_units=run.completed_units,
-                successful_units=run.successful_units,
-                error_attempts=run.error_attempts,
-                total_retries=run.total_retries,
+                unit_count=run.counts.attempted_units,
+                completed_units=overall.completed,
+                successful_units=overall.succeeded,
+                error_attempts=overall.errors,
+                total_retries=overall.retries,
                 latest_attempt_timestamp=run.latest_attempt_timestamp,
                 atomic_attack_names=tuple(sorted(names_by_run.get(run_id, ()))),
                 needs_sdk_statistics=run_id in sdk_run_ids,
-                target_facing_attempts=run.target_facing_attempts,
-                target_facing_error_attempts=run.target_facing_error_attempts,
-                target_facing_retries=run.target_facing_retries,
-                orchestration_attempts=run.orchestration_attempts,
-                orchestration_error_attempts=run.orchestration_error_attempts,
-                orchestration_retries=run.orchestration_retries,
-                unknown_role_attempts=run.unknown_role_attempts,
-                unknown_role_error_attempts=run.unknown_role_error_attempts,
-                unknown_role_retries=run.unknown_role_retries,
-                outcome_successes=run.outcome_successes,
-                outcome_failures=run.outcome_failures,
-                outcome_errors=run.outcome_errors,
-                outcome_undetermined=run.outcome_undetermined,
+                target_facing_attempts=producers.target_facing.attempts,
+                target_facing_error_attempts=producers.target_facing.errors,
+                target_facing_retries=producers.target_facing.retries,
+                orchestration_attempts=producers.orchestration.attempts,
+                orchestration_error_attempts=producers.orchestration.errors,
+                orchestration_retries=producers.orchestration.retries,
+                unknown_role_attempts=producers.unknown.attempts,
+                unknown_role_error_attempts=producers.unknown.errors,
+                unknown_role_retries=producers.unknown.retries,
+                outcome_successes=outcomes.successes if outcomes else 0,
+                outcome_failures=outcomes.failures if outcomes else 0,
+                outcome_errors=outcomes.errors if outcomes else 0,
+                outcome_undetermined=outcomes.undetermined if outcomes else 0,
                 raw_total_errors=run.raw_total_errors,
                 raw_total_retries=run.raw_total_retries,
                 raw_retrying_attacks_count=run.raw_retrying_attacks_count,
-                group_counts=groups_by_run.get(run_id, {}),
+                group_counts=run.counts.atomic_groups,
             )
         return aggregates
 
-    def _build_scenario_history_attempt_statement(self, *, entry_ids: Sequence[uuid.UUID]) -> Any:
+    @staticmethod
+    def _get_scenario_attempt_summary_columns() -> tuple[Any, ...]:
         """
-        Build the statement that reads the attempt columns scenario-history counters need.
+        Return the attempt columns ``_row_to_scenario_attempt_seed_summary`` reads, without the atomic identifier.
 
         Returns:
-            Any: A statement selecting one row per attempt linked to the requested runs.
+            tuple[Any, ...]: The selectable attempt summary columns.
         """
-        atomic_name, technique_hash, attributed_seed_group_id, identifier_seed_key = (
-            self._get_scenario_attempt_unit_expressions()
-        )
-        parents = AttackResultEntry.__table__.alias("history_parents")
-        children = AttackResultEntry.__table__.alias("history_children")
-        links = JsonArrayItems(parents.c.attack_metadata, literal("$.child_attack_result_ids")).table_valued(
-            "key", "value", "type"
-        )
-        child_links = (
-            select(
-                parents.c.id.label("parent_id"),
-                func.max(case((children.c.outcome == AttackOutcome.ERROR.value, 1), else_=0)).label(
-                    "duplicates_child_error"
-                ),
-            )
-            .select_from(JsonArrayJoin(parents, links, literal(True)))
-            .outerjoin(
-                children,
-                func.replace(sql_cast(children.c.id, String(36)), "-", "") == func.replace(links.c.value, "-", ""),
-            )
-            .where(parents.c.attribution_parent_id.in_(entry_ids), links.c.value.is_not(None))
-            .group_by(parents.c.id)
-            .subquery("history_child_links")
-        )
         return (
-            select(
-                AttackResultEntry.id.label("attempt_id"),
-                AttackResultEntry.attribution_parent_id.label("scenario_result_id"),
-                atomic_name.label("atomic_attack_name"),
-                technique_hash.label("technique_eval_hash"),
-                attributed_seed_group_id.label("attributed_seed_group_id"),
-                func.coalesce(
-                    attributed_seed_group_id, identifier_seed_key, AttackResultEntry.objective_sha256, ""
-                ).label("seed_group_id"),
-                AttackResultEntry.objective_sha256.label("objective_sha256"),
-                AttackResultEntry.outcome.label("outcome"),
-                AttackResultEntry.timestamp.label("timestamp"),
-                case(
-                    (
+            AttackResultEntry.id,
+            AttackResultEntry.objective,
+            AttackResultEntry.objective_sha256,
+            AttackResultEntry.outcome,
+            AttackResultEntry.timestamp,
+            AttackResultEntry.total_retries,
+            AttackResultEntry.attribution_data,
+            AttackResultEntry.attack_metadata,
+            case(
+                (
+                    or_(
                         func.coalesce(AttackResultEntry.total_retries, 0) > 0,
-                        func.coalesce(AttackResultEntry.total_retries, 0),
+                        AttackResultEntry.retry_events_json.is_not(None),
                     ),
-                    else_=0,
-                ).label("total_retries"),
-                case(
-                    (
-                        or_(
-                            func.coalesce(AttackResultEntry.total_retries, 0) > 0,
-                            AttackResultEntry.retry_events_json.is_not(None),
-                        ),
-                        1,
-                    ),
-                    else_=0,
-                ).label("has_retries"),
-                JsonScalar(AttackResultEntry.attribution_data, literal("$.result_role")).label("result_role"),
-                JsonScalar(AttackResultEntry.attribution_data, literal("$.attempt_index")).label("attempt_index"),
-                case((child_links.c.parent_id.is_not(None), 1), else_=0).label("has_child_links"),
-                func.coalesce(child_links.c.duplicates_child_error, 0).label("duplicates_child_error"),
-            )
-            .select_from(
-                AttackResultEntry.__table__.outerjoin(child_links, AttackResultEntry.id == child_links.c.parent_id)
-            )
-            .where(AttackResultEntry.attribution_parent_id.in_(entry_ids))
+                    1,
+                ),
+                else_=0,
+            ).label("has_retries"),
         )
 
     @staticmethod
@@ -9276,7 +9229,7 @@ class MemoryInterface(abc.ABC):
     def _row_to_scenario_attempt_seed_summary(row: Mapping[str, Any]) -> ScenarioAttemptSeedSummary:
         atomic_identifier = (
             AtomicAttackIdentifier.model_validate(row["atomic_attack_identifier"])
-            if row["atomic_attack_identifier"]
+            if row.get("atomic_attack_identifier")
             else None
         )
         metadata = row.get("attack_metadata")
@@ -9351,27 +9304,7 @@ class MemoryInterface(abc.ABC):
             )
 
         statement = (
-            select(
-                AttackResultEntry.id,
-                AttackResultEntry.objective,
-                AttackResultEntry.objective_sha256,
-                AttackResultEntry.atomic_attack_identifier,
-                AttackResultEntry.outcome,
-                AttackResultEntry.timestamp,
-                AttackResultEntry.total_retries,
-                AttackResultEntry.attribution_data,
-                AttackResultEntry.attack_metadata,
-                case(
-                    (
-                        or_(
-                            func.coalesce(AttackResultEntry.total_retries, 0) > 0,
-                            AttackResultEntry.retry_events_json.is_not(None),
-                        ),
-                        1,
-                    ),
-                    else_=0,
-                ).label("has_retries"),
-            )
+            select(*self._get_scenario_attempt_summary_columns(), AttackResultEntry.atomic_attack_identifier)
             .where(and_(*conditions))
             .order_by(AttackResultEntry.timestamp.asc(), attempt_id_order.asc())
             .limit(limit + 1)

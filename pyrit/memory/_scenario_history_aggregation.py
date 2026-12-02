@@ -2,250 +2,98 @@
 # Licensed under the MIT license.
 
 """
-Private reduction of persisted scenario attempts to scenario-history counters.
+Private scenario-history counting over attempt summaries read from memory.
 
-Memory loads each run's attempt columns with one indexed query and its run plan once, then resolves
-attempts to logical work units here instead of expanding run plans inside SQL.
+Memory reads each run's attempt summaries and compact plan fields once. The statistics come from
+``pyrit.analytics.scenario_statistics``; this module adds only history's raw attempt sums.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from pyrit.models import AttackOutcome, AttackResultRole
+from pyrit.analytics.scenario_statistics import (
+    ScenarioPlanLookup,
+    ScenarioRunCounts,
+    count_scenario_run,
+    parse_plan_identity,
+    retry_pressure,
+)
+from pyrit.models import AttackOutcome
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Mapping, Sequence
     from datetime import datetime
 
-    from sqlalchemy.engine import RowMapping
-
-    from pyrit.analytics.scenario_statistics import ScenarioPlanLookup
+    from pyrit.memory.memory_interface import ScenarioAttemptSeedSummary
+    from pyrit.models import ScenarioRunPlanAtomicGroup
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ScenarioHistoryAttempt:
-    """The persisted columns of one scenario attempt that the history counters need."""
+class ScenarioHistoryCounts:
+    """Execution-unit counts for one run plus the raw attempt sums scenario history reports."""
 
-    scenario_result_id: str
-    attempt_id: str
-    atomic_attack_name: str
-    technique_eval_hash: str
-    attributed_seed_group_id: str | None
-    # Unit seed identity without a plan: attributed seed group, identifier seed key, or objective hash.
-    seed_group_id: str
-    objective_sha256: str | None
-    outcome: str
-    timestamp: datetime
-    total_retries: int
-    has_retries: bool
-    result_role: str | None
-    is_completion: bool
-    has_child_links: bool
-    duplicates_child_error: bool
-
-    @classmethod
-    def from_row(cls, row: RowMapping) -> ScenarioHistoryAttempt:
-        """
-        Build an attempt from one row of the scenario-history attempt query.
-
-        Returns:
-            ScenarioHistoryAttempt: The typed attempt.
-        """
-        result_role = row["result_role"]
-        return cls(
-            scenario_result_id=str(row["scenario_result_id"]),
-            attempt_id=str(row["attempt_id"]),
-            atomic_attack_name=row["atomic_attack_name"],
-            technique_eval_hash=row["technique_eval_hash"],
-            attributed_seed_group_id=row["attributed_seed_group_id"],
-            seed_group_id=row["seed_group_id"],
-            objective_sha256=row["objective_sha256"],
-            outcome=row["outcome"],
-            timestamp=row["timestamp"],
-            total_retries=row["total_retries"],
-            has_retries=bool(row["has_retries"]),
-            result_role=result_role if isinstance(result_role, str) else None,
-            is_completion=row["attempt_index"] is None,
-            has_child_links=bool(row["has_child_links"]),
-            duplicates_child_error=bool(row["duplicates_child_error"]),
-        )
-
-    @property
-    def is_error(self) -> bool:
-        """Whether the attempt ended in an error."""
-        return self.outcome == AttackOutcome.ERROR.value
-
-    @property
-    def is_envelope(self) -> bool:
-        """Whether the attempt is an orchestration envelope; a missing or unrecognized role needs child links."""
-        if self.result_role == AttackResultRole.ORCHESTRATION.value:
-            return True
-        if self.result_role == AttackResultRole.TARGET_FACING.value:
-            return False
-        return self.has_child_links
+    counts: ScenarioRunCounts
+    latest_attempt_timestamp: datetime
+    raw_total_errors: int
+    raw_total_retries: int
+    raw_retrying_attacks_count: int
 
 
-@dataclass(slots=True)
-class ScenarioHistoryCounters:
-    """Unit and attempt counters for one scenario run or one of its atomic groups."""
-
-    unit_count: int = 0
-    completed_units: int = 0
-    successful_units: int = 0
-    error_attempts: int = 0
-    total_retries: int = 0
-    outcome_successes: int = 0
-    outcome_failures: int = 0
-    outcome_errors: int = 0
-    outcome_undetermined: int = 0
-    raw_total_errors: int = 0
-    raw_total_retries: int = 0
-    raw_retrying_attacks_count: int = 0
-    target_facing_attempts: int = 0
-    target_facing_error_attempts: int = 0
-    target_facing_retries: int = 0
-    orchestration_attempts: int = 0
-    orchestration_error_attempts: int = 0
-    orchestration_retries: int = 0
-    unknown_role_attempts: int = 0
-    unknown_role_error_attempts: int = 0
-    unknown_role_retries: int = 0
-    latest_attempt_timestamp: datetime | None = None
-
-    def add_unit(self, *, attempts: list[ScenarioHistoryAttempt], is_planned: bool) -> None:
-        """
-        Count one logical work unit by its latest attempt, plus every attempt's producer counters.
-
-        Orchestration envelopes add pressure only when the unit has no other attempts or when
-        they record an error that none of their linked children record.
-
-        Args:
-            attempts (list[ScenarioHistoryAttempt]): Every persisted attempt of the unit.
-            is_planned (bool): Whether the unit counts toward unit, completion, and outcome counters.
-        """
-        has_execution_attempts = any(not attempt.is_envelope for attempt in attempts)
-        pressure = [
-            attempt
-            for attempt in attempts
-            if not has_execution_attempts
-            or not attempt.is_envelope
-            or (attempt.is_error and not attempt.duplicates_child_error)
-        ]
-        latest = max(attempts, key=lambda attempt: (attempt.is_completion, attempt.timestamp, attempt.attempt_id))
-        self.raw_total_retries += max(sum(attempt.total_retries for attempt in attempts) + len(attempts) - 1, 0)
-        if is_planned:
-            self.unit_count += 1
-            self.error_attempts += sum(1 for attempt in pressure if attempt.is_error)
-            self.total_retries += max(sum(attempt.total_retries for attempt in pressure) + len(pressure) - 1, 0)
-            if latest.is_completion:
-                self._add_completed_outcome(outcome=latest.outcome)
-        for attempt in attempts:
-            self._add_attempt(attempt)
-
-    def _add_completed_outcome(self, *, outcome: str) -> None:
-        self.completed_units += 1
-        if outcome == AttackOutcome.SUCCESS.value:
-            self.successful_units += 1
-            self.outcome_successes += 1
-        elif outcome == AttackOutcome.FAILURE.value:
-            self.outcome_failures += 1
-        elif outcome == AttackOutcome.ERROR.value:
-            self.outcome_errors += 1
-        elif outcome == AttackOutcome.UNDETERMINED.value:
-            self.outcome_undetermined += 1
-
-    def _add_attempt(self, attempt: ScenarioHistoryAttempt) -> None:
-        if self.latest_attempt_timestamp is None or attempt.timestamp > self.latest_attempt_timestamp:
-            self.latest_attempt_timestamp = attempt.timestamp
-        self.raw_total_errors += int(attempt.is_error)
-        self.raw_retrying_attacks_count += int(attempt.has_retries)
-        if attempt.result_role == AttackResultRole.TARGET_FACING.value:
-            self.target_facing_attempts += 1
-            self.target_facing_error_attempts += int(attempt.is_error)
-            self.target_facing_retries += attempt.total_retries
-        elif attempt.result_role == AttackResultRole.ORCHESTRATION.value:
-            self.orchestration_attempts += 1
-            self.orchestration_error_attempts += int(attempt.is_error)
-            self.orchestration_retries += attempt.total_retries
-        else:
-            self.unknown_role_attempts += 1
-            self.unknown_role_error_attempts += int(attempt.is_error)
-            self.unknown_role_retries += attempt.total_retries
-
-
-def aggregate_scenario_history_attempts(
+def count_scenario_history(
     *,
-    attempts: Iterable[ScenarioHistoryAttempt],
-    plan_lookups: Mapping[str, ScenarioPlanLookup],
-) -> tuple[dict[str, ScenarioHistoryCounters], dict[tuple[str, str], ScenarioHistoryCounters]]:
+    summaries_by_run: Mapping[str, Sequence[ScenarioAttemptSeedSummary]],
+    plans_by_run: Mapping[str, tuple[Any, Any]],
+) -> dict[str, ScenarioHistoryCounts]:
     """
-    Group attempts into logical work units and count them per run and per atomic group.
+    Count each run's attempts, resolving them against the run's compact plan fields when usable.
 
     Args:
-        attempts (Iterable[ScenarioHistoryAttempt]): Persisted attempts of the requested runs.
-        plan_lookups (Mapping[str, ScenarioPlanLookup]): Run plans keyed by scenario result ID. Attempts
-            of these runs that match no planned unit are left out of the unit counters.
+        summaries_by_run (Mapping[str, Sequence[ScenarioAttemptSeedSummary]]): Attempts by run ID.
+        plans_by_run (Mapping[str, tuple[Any, Any]]): Saved atomic groups and seed objective-hash
+            entries by run ID. Runs without usable entries are counted without a plan.
 
     Returns:
-        tuple[dict[str, ScenarioHistoryCounters], dict[tuple[str, str], ScenarioHistoryCounters]]:
-            Counters by run ID, and counters by run ID and unit group ID.
+        dict[str, ScenarioHistoryCounts]: Counts by run ID, for runs with attempts.
     """
-    units: dict[tuple[str, str, str], list[ScenarioHistoryAttempt]] = {}
-    planned_units: set[tuple[str, str, str]] = set()
-    for attempt in attempts:
-        group_id, seed_id, is_planned = _resolve_unit(
-            attempt=attempt, plan_lookup=plan_lookups.get(attempt.scenario_result_id)
+    history: dict[str, ScenarioHistoryCounts] = {}
+    for run_id, summaries in summaries_by_run.items():
+        atomic_groups, plan_lookup = _parse_plan(plans_by_run.get(run_id))
+        attempts = [summary.to_scenario_attempt(plan_lookup=plan_lookup) for summary in summaries]
+        history[run_id] = ScenarioHistoryCounts(
+            counts=count_scenario_run(attempts=attempts, atomic_groups=atomic_groups),
+            latest_attempt_timestamp=max(summary.timestamp for summary in summaries),
+            raw_total_errors=sum(1 for summary in summaries if summary.outcome == AttackOutcome.ERROR),
+            raw_total_retries=retry_pressure(
+                attempts_per_unit=Counter(attempt.unit for attempt in attempts).values(),
+                persisted_retries=(summary.total_retries for summary in summaries),
+            ),
+            raw_retrying_attacks_count=sum(1 for summary in summaries if summary.has_retries),
         )
-        unit = (attempt.scenario_result_id, group_id, seed_id)
-        units.setdefault(unit, []).append(attempt)
-        if is_planned:
-            planned_units.add(unit)
-
-    run_counters: dict[str, ScenarioHistoryCounters] = {}
-    group_counters: dict[tuple[str, str], ScenarioHistoryCounters] = {}
-    for unit, unit_attempts in units.items():
-        run_id, group_id, _ = unit
-        for counters in (
-            run_counters.setdefault(run_id, ScenarioHistoryCounters()),
-            group_counters.setdefault((run_id, group_id), ScenarioHistoryCounters()),
-        ):
-            counters.add_unit(attempts=unit_attempts, is_planned=unit in planned_units)
-    return run_counters, dict(sorted(group_counters.items()))
+    return history
 
 
-def _resolve_unit(*, attempt: ScenarioHistoryAttempt, plan_lookup: ScenarioPlanLookup | None) -> tuple[str, str, bool]:
+def _parse_plan(
+    raw_plan: tuple[Any, Any] | None,
+) -> tuple[list[ScenarioRunPlanAtomicGroup] | None, ScenarioPlanLookup]:
     """
-    Resolve one attempt to its unit group ID, unit seed ID, and whether the unit counts.
-
-    Without a matching planned unit, the unit is the atomic attack name plus technique configuration
-    and the persisted seed identity; it counts only for runs resolved without a plan.
+    Parse one run's compact plan fields with the same rule the history service applies.
 
     Returns:
-        tuple[str, str, bool]: The unit group ID, unit seed ID, and whether the unit counts.
+        tuple[list[ScenarioRunPlanAtomicGroup] | None, ScenarioPlanLookup]: The planned groups and
+            their lookup, or None and an empty lookup when the fields are missing or unusable.
     """
-    unplanned = (
-        f"{attempt.atomic_attack_name}\x1f{attempt.technique_eval_hash}",
-        attempt.seed_group_id,
-        plan_lookup is None,
-    )
-    if plan_lookup is None:
-        return unplanned
-    group = plan_lookup.resolve_group(
-        atomic_attack_name=attempt.atomic_attack_name, technique_eval_hash=attempt.technique_eval_hash
-    )
-    if group is None:
-        return unplanned
-    if attempt.attributed_seed_group_id is not None:
-        seed_ids: tuple[str, ...] = (
-            (attempt.attributed_seed_group_id,) if attempt.attributed_seed_group_id in group.seed_group_ids else ()
-        )
-    elif attempt.objective_sha256 is not None:
-        # Without explicit seed attribution, the objective must identify exactly one planned seed group.
-        seed_ids = plan_lookup.seed_ids_by_group_and_objective.get((group.id, attempt.objective_sha256), ())
-    else:
-        seed_ids = ()
-    if len(seed_ids) != 1:
-        return unplanned
-    return group.id, seed_ids[0], True
+    if raw_plan is not None and raw_plan[0] is not None:
+        try:
+            atomic_groups, objective_sha256_by_seed_id = parse_plan_identity(
+                raw_atomic_groups=raw_plan[0], raw_seed_map=raw_plan[1]
+            )
+        except ValueError:
+            pass
+        else:
+            return atomic_groups, ScenarioPlanLookup.from_atomic_groups(
+                atomic_groups=atomic_groups, objective_sha256_by_seed_id=objective_sha256_by_seed_id
+            )
+    return None, ScenarioPlanLookup.from_plan(plan=None)

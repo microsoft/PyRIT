@@ -325,6 +325,29 @@ _HISTORIES = {
             ),
         ],
     ),
+    # A nested envelope (orchestration role, no children of its own) errors under an erroring outer envelope:
+    # only the nested envelope's error is independent, so the unit has one error and no retry.
+    "nested_envelope_errors_under_erroring_envelope": _History(
+        plan=_plan(_group(name="attack", eval_hash="eval", seed_ids=["a"]), seeds=[_seed("a", "A")]),
+        attempts=[
+            _Attempt(
+                "attack",
+                "A",
+                AttackOutcome.ERROR,
+                seed_group_id="a",
+                result_role=AttackResultRole.ORCHESTRATION,
+                attempt_index=1,
+            ),
+            _Attempt(
+                "attack",
+                "A",
+                AttackOutcome.ERROR,
+                seed_group_id="a",
+                result_role=AttackResultRole.ORCHESTRATION,
+                child_indices=(0,),
+            ),
+        ],
+    ),
     # Rows saved before roles were recorded: child links identify the envelope.
     "compound_legacy_failure": _History(
         plan=_plan(_group(name="attack", eval_hash="eval", seed_ids=["a"]), seeds=[_seed("a", "A")]),
@@ -369,6 +392,7 @@ _HISTORIES = {
 _EXPECTED_OVERALL = {
     "compound_failure": 0,
     "compound_late_error": 0,
+    "nested_envelope_errors_under_erroring_envelope": 0,
     "compound_legacy_failure": 0,
     "compound_legacy_late_error": 0,
     "target_facing_parent_with_child_links": 100,
@@ -397,6 +421,7 @@ _EXPECTED_OVERALL = {
 _EXPECTED_ACCOUNTING = {
     "compound_failure": (3, 2, 0),
     "compound_late_error": (2, 1, 1),
+    "nested_envelope_errors_under_erroring_envelope": (1, 0, 1),
     "compound_legacy_failure": (3, 2, 0),
     "compound_legacy_late_error": (2, 1, 1),
     "target_facing_parent_with_child_links": (2, 1, 0),
@@ -580,6 +605,54 @@ async def test_child_without_envelope_cannot_complete_unit_on_any_surface_async(
         assert progress.summary.atomic_groups[0].status == "INCOMPLETE"
     finally:
         await service.close_async()
+
+
+async def test_history_counts_plan_that_only_fails_full_validation_async(sqlite_instance) -> None:
+    # A seed without its objective text still identifies its planned unit, so history must count the run
+    # with its plan, as the list view does, instead of excluding every attempt.
+    plan = _plan(
+        _group(name="attack", eval_hash="eval", seed_ids=["a", "b"]), seeds=[_seed("a", "A"), _seed("b", "B")]
+    ).model_dump(mode="json")
+    del plan["seed_groups"][0]["objective"]
+    scenario_result_id = uuid.uuid4()
+    await sqlite_instance.add_scenario_results_to_memory_async(
+        scenario_results=[
+            make_scenario_result(
+                id=scenario_result_id,
+                scenario_name="ParityScenario",
+                objective_target_identifier=ComponentIdentifier(class_name="MockTarget", class_module="tests"),
+                scenario_run_state=ScenarioRunState.COMPLETED,
+                attack_results={},
+                creation_time=_T0,
+                metadata={SCENARIO_RUN_PLAN_METADATA_KEY: plan},
+            )
+        ]
+    )
+    await sqlite_instance.add_attack_results_to_memory_async(
+        attack_results=[
+            AttackResult(
+                attack_result_id=str(uuid.uuid4()),
+                conversation_id=f"conversation-{seed_id}",
+                objective=objective,
+                outcome=outcome,
+                timestamp=_T0,
+                attribution_parent_id=str(scenario_result_id),
+                attribution_data={"parent_collection": "attack", "parent_eval_hash": "eval", "seed_group_id": seed_id},
+            )
+            for seed_id, objective, outcome in (("a", "A", AttackOutcome.SUCCESS), ("b", "B", AttackOutcome.FAILURE))
+        ]
+    )
+
+    _, aggregates, _ = await sqlite_instance.get_scenario_run_history_page_async(limit=25)
+    runs = await ScenarioRunService().list_runs_async()
+    [list_item] = [item for item in runs.items if item.scenario_result_id == str(scenario_result_id)]
+
+    assert aggregates[str(scenario_result_id)].completed_units == 2
+    assert aggregates[str(scenario_result_id)].successful_units == 1
+    assert list_item.total_attacks == 2
+    assert list_item.completed_attacks == 2
+    assert list_item.successful_attacks == 1
+    assert list_item.objective_achieved_rate == 50
 
 
 async def test_historical_attempt_counts_stay_separate_from_units(sqlite_instance) -> None:

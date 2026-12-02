@@ -819,18 +819,6 @@ def test_scenario_history_seed_projection_defaults_to_empty_json(memory_interfac
     assert "INCLUDE_NULL_VALUES" in str(seed_projection)
 
 
-def test_scenario_history_attempt_statement_never_reads_run_plans(
-    uninitialized_memory_interface: AzureSQLMemory,
-) -> None:
-    """Attempt rows are read from AttackResultEntries alone; run plans are resolved in Python."""
-    statement = uninitialized_memory_interface._build_scenario_history_attempt_statement(entry_ids=[uuid.uuid4()])
-    sql = str(statement.compile(dialect=mssql.dialect()))
-
-    assert "json_value([AttackResultEntries].attribution_data" in sql
-    assert "ScenarioResultEntries" not in sql
-    assert "run_plan" not in sql
-
-
 def test_scenario_progress_cursor_and_order_use_canonical_uuid_order(
     uninitialized_memory_interface: AzureSQLMemory,
 ) -> None:
