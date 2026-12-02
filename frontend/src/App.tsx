@@ -1046,7 +1046,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                   if (tab === 'chat') handleNavigate('chat')
                   else if (tab === 'launch') handleNavigate('scenarios')
                   else if (tab === 'presets') void navigate(SCANNER_PRESETS_ROUTE)
-                  else void navigate(currentView === 'chat'                    ? HISTORY_ATTACKS_PATH + lastHistorySearch.current
+                  else void navigate(currentView === 'chat'
+                    ? HISTORY_ATTACKS_PATH + lastHistorySearch.current
                     : HISTORY_SCANNER_PATH + lastScenarioHistorySearch.current)
                 }}
                 onNewAttack={handleNewAttack}
