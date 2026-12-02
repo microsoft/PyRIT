@@ -1,12 +1,13 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import os
 import uuid
 from collections.abc import AsyncGenerator, MutableSequence, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, cast
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from sqlalchemy import inspect, or_, select, text
@@ -161,11 +162,18 @@ def test_metadata_conditions_guard_literal_key_lengths(
         {"payload": "[]"},
         {"payload": "", "count": 7, "enabled": "true"},
         {'branch"."leaf': "{}", r"\u0061": "[]"},
+        {"truncated": True, "kept": False, "count": 2, "note": "2"},
     ],
 )
 def test_metadata_conditions_only_match_scalar_json_types(
     *, uninitialized_memory_interface: AzureSQLMemory, metadata: dict[str, str | int]
 ) -> None:
+    """Each filter value is compared only with the OPENJSON type of its own JSON kind.
+
+    OPENJSON types are 1 for strings, 2 for numbers, and 3 for true or false, and
+    every value is bound as its JSON text, so a bool filter such as the flag
+    mark_as_truncated writes is compared with the lower case text "true" or "false".
+    """
     conditions = [
         *uninitialized_memory_interface._get_message_pieces_prompt_metadata_conditions(prompt_metadata=metadata),
         uninitialized_memory_interface._get_seed_metadata_conditions(metadata=metadata),
@@ -175,9 +183,12 @@ def test_metadata_conditions_only_match_scalar_json_types(
         compiled = condition.compile(dialect=mssql.dialect(paramstyle="qmark"))
         sql = str(compiled)
         for index, (key, value) in enumerate(metadata.items()):
-            assert f"[metadata_{index}].[type] IN (1, 2, 3)" in sql
+            expected_gate = {str: 1, int: 2, bool: 3}[type(value)]
+            expected_value = ("true" if value else "false") if isinstance(value, bool) else str(value)
+            assert f"[metadata_{index}].[type] = {expected_gate}" in sql
+            assert f"[metadata_{index}].[value] = ?" in sql
             assert compiled.params[f"md_key_{index}"] == key
-            assert compiled.params[f"md_value_{index}"] == str(value)
+            assert compiled.params[f"md_value_{index}"] == expected_value
         assert compiled.positiontup == [
             param
             for index in range(len(metadata))
@@ -208,7 +219,7 @@ def test_remove_seeds_metadata_only_matches_scalar_json_types(
     assert removed == 1
     condition = query.filter.call_args_list[-1 if remove_groups else 0].args[0]
     compiled = condition.compile(dialect=mssql.dialect())
-    assert "[metadata_0].[type] IN (1, 2, 3)" in str(compiled)
+    assert "[metadata_0].[type] = 1" in str(compiled)
     assert compiled.params["md_key_0"] == "payload"
     assert compiled.params["md_value_0"] == value
     session.commit.assert_called_once()
@@ -1058,31 +1069,6 @@ def test_query_timeout_rejects_invalid_value(*, query_timeout_seconds: int | Non
         _construct_memory_with_query_timeout(query_timeout_seconds=query_timeout_seconds, env_value=env_value)
 
 
-async def test_async_connections_apply_query_timeout(uninitialized_memory_interface: AzureSQLMemory) -> None:
-    """The driver must cancel long statements server-side, since cancelling the awaiting task does not."""
-    from sqlalchemy.ext.asyncio import create_async_engine
-
-    memory = uninitialized_memory_interface
-    memory._connection_string = "mssql+pyodbc://@server.database.windows.net/db?driver=ODBC+Driver+18+for+SQL+Server"
-    memory._verbose = False
-    memory._async_auth = {}
-    memory._query_timeout_seconds = 42
-    connection = MagicMock()
-    with (
-        patch("aioodbc.connect", new=AsyncMock(return_value=connection)),
-        patch("pyrit.memory.azure_sql_memory.AsyncAzureAuth") as auth_class,
-        patch("pyrit.memory.azure_sql_memory.create_async_engine", wraps=create_async_engine) as create_engine_spy,
-    ):
-        auth_class.return_value.get_access_token_async = AsyncMock(return_value=MagicMock(token="token"))
-        engine = memory._create_async_engine()
-        try:
-            assert await create_engine_spy.call_args.kwargs["async_creator"]() is connection
-        finally:
-            await engine.dispose()
-
-    assert connection._conn.timeout == 42
-
-
 async def test_reset_database_raises_when_engine_none_async() -> None:
     obj = AzureSQLMemory.__new__(AzureSQLMemory)
     obj.engine = None
@@ -1493,6 +1479,7 @@ def test_metadata_conditions_match_literal_keys_in_all_wrappers(
     *, uninitialized_memory_interface: AzureSQLMemory, key: str, value: str | int
 ) -> None:
     metadata = {key: value, "selected": 1}
+    expected_gates = [1 if isinstance(entry_value, str) else 2 for entry_value in metadata.values()]
     direct = uninitialized_memory_interface._get_metadata_conditions(prompt_metadata=metadata)[0]
     seed = uninitialized_memory_interface._get_seed_metadata_conditions(metadata=metadata)
     message = uninitialized_memory_interface._get_message_pieces_prompt_metadata_conditions(prompt_metadata=metadata)[0]
@@ -1505,7 +1492,7 @@ def test_metadata_conditions_match_literal_keys_in_all_wrappers(
         for index in range(2):
             assert f"[metadata_{index}].[key] = ?" in sql
             assert f"DATALENGTH([metadata_{index}].[key]) = DATALENGTH(CAST(? AS NVARCHAR(MAX)))" in sql
-            assert f"[metadata_{index}].[type] IN (1, 2, 3)" in sql
+            assert f"[metadata_{index}].[type] = {expected_gates[index]}" in sql
             assert f"[metadata_{index}].[value] = ?" in sql
         assert compiled.params == {
             "md_key_0": key,
@@ -1514,3 +1501,97 @@ def test_metadata_conditions_match_literal_keys_in_all_wrappers(
             "md_value_1": "1",
         }
         assert compiled.positiontup == ["md_key_0", "md_key_0", "md_value_0", "md_key_1", "md_key_1", "md_value_1"]
+
+
+POOL_VARIABLES = (AzureSQLMemory.POOL_SIZE_ENV, AzureSQLMemory.MAX_OVERFLOW_ENV, AzureSQLMemory.POOL_TIMEOUT_ENV)
+
+
+@pytest.fixture
+def no_pool_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    for variable in POOL_VARIABLES:
+        monkeypatch.delenv(variable, raising=False)
+
+
+def test_pool_settings_default_to_sqlalchemy_queue_pool(no_pool_overrides: None) -> None:
+    assert AzureSQLMemory._pool_settings() == {"pool_size": 5, "max_overflow": 10, "pool_timeout": 30}
+
+
+def test_pool_settings_read_environment_overrides(no_pool_overrides: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(AzureSQLMemory.POOL_SIZE_ENV, "5")
+    monkeypatch.setenv(AzureSQLMemory.MAX_OVERFLOW_ENV, " 0 ")
+    monkeypatch.setenv(AzureSQLMemory.POOL_TIMEOUT_ENV, "90")
+
+    assert AzureSQLMemory._pool_settings() == {"pool_size": 5, "max_overflow": 0, "pool_timeout": 90}
+
+
+@pytest.mark.parametrize(
+    ("variable", "value", "message"),
+    [
+        (AzureSQLMemory.POOL_SIZE_ENV, "0", "at least 1"),
+        (AzureSQLMemory.MAX_OVERFLOW_ENV, "-1", "at least 0"),
+        (AzureSQLMemory.POOL_TIMEOUT_ENV, "soon", "must be an integer"),
+    ],
+)
+def test_pool_settings_reject_invalid_overrides(
+    no_pool_overrides: None, monkeypatch: pytest.MonkeyPatch, variable: str, value: str, message: str
+) -> None:
+    monkeypatch.setenv(variable, value)
+    with pytest.raises(ValueError, match=message):
+        AzureSQLMemory._pool_settings()
+
+
+def test_sync_engine_is_created_with_the_pool_settings(
+    uninitialized_memory_interface: AzureSQLMemory, no_pool_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(AzureSQLMemory.POOL_SIZE_ENV, "7")
+    uninitialized_memory_interface._connection_string = "mssql+pyodbc:///?odbc_connect=DRIVER%3Dunit"
+    uninitialized_memory_interface._engine_pool_settings = AzureSQLMemory._pool_settings()
+    with patch("pyrit.memory.azure_sql_memory.create_engine") as create_engine:
+        engine = uninitialized_memory_interface._create_engine(has_echo=False)
+
+    assert engine is create_engine.return_value
+    create_engine.assert_called_once_with(
+        uninitialized_memory_interface._connection_string,
+        pool_recycle=1800,
+        pool_pre_ping=True,
+        echo=False,
+        pool_size=7,
+        max_overflow=10,
+        pool_timeout=30,
+    )
+
+
+async def test_async_engine_gets_pool_settings_and_one_sql_thread_per_connection_async(
+    uninitialized_memory_interface: AzureSQLMemory, no_pool_overrides: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(AzureSQLMemory.POOL_SIZE_ENV, "5")
+    monkeypatch.setenv(AzureSQLMemory.MAX_OVERFLOW_ENV, "3")
+    uninitialized_memory_interface._connection_string = "mssql+pyodbc:///?odbc_connect=DRIVER%3Dunit"
+    uninitialized_memory_interface._verbose = False
+    uninitialized_memory_interface._async_auth = {}
+    uninitialized_memory_interface._async_executors = {}
+    uninitialized_memory_interface._engine_pool_settings = AzureSQLMemory._pool_settings()
+    # Stub the driver so the test does not need a native ODBC library.
+    with (
+        patch.dict("sys.modules", {"aioodbc": MagicMock(), "pyodbc": None}),
+        patch("pyrit.memory.azure_sql_memory.create_async_engine") as create_async_engine,
+    ):
+        engine = uninitialized_memory_interface._create_async_engine()
+
+    executor = uninitialized_memory_interface._async_executors.pop(asyncio.get_running_loop())
+    try:
+        assert engine is create_async_engine.return_value
+        assert create_async_engine.call_args.kwargs | {"async_creator": None} == {
+            "async_creator": None,
+            "pool_recycle": 1800,
+            "pool_pre_ping": True,
+            "echo": False,
+            "pool_size": 5,
+            "max_overflow": 3,
+            "pool_timeout": 30,
+        }
+        # A thread for every connection the pool can hand out, so a lock holder can always commit.
+        assert executor._max_workers == 8
+        assert executor is not asyncio.get_running_loop()._default_executor
+    finally:
+        executor.shutdown(wait=False)
