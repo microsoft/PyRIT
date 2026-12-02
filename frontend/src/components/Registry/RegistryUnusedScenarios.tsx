@@ -131,9 +131,10 @@ function UnusedScenarioRow({ item, scenario, targets, busy, refusal, onEdit, onA
   const addHint = item.issues.length > 0 ? issueHint : targets.length === 0 ? NO_TARGET_HINT : null
   const addLabel = `Add ${name} to a preset`
   // The reason shows under the Delete button that keeps focus; scrolling, not focus, reveals it.
+  // Only while the row holds focus: a refresh that brings the row back must not move the page.
   // A fixed multiline layout keeps the bar from growing after this measures it.
   const revealRefusal = useCallback((element: HTMLDivElement | null): void => {
-    element?.scrollIntoView({ block: 'nearest' })
+    if (element?.closest('li')?.contains(document.activeElement)) element.scrollIntoView({ block: 'nearest' })
   }, [])
 
   return (

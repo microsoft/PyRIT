@@ -578,6 +578,38 @@ describe('ScenarioPresetRegistry', () => {
     expect(jest.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(bar)
   })
 
+  it('does not scroll to a refused delete again when a refresh fails and the next one succeeds', async () => {
+    const user = userEvent.setup()
+    mockListPresets.mockResolvedValue({ source: 'presets', items: [...PRESETS, STANDALONE] })
+    mockRemovePreset.mockRejectedValueOnce(apiError(409, 'Version mismatch.'))
+    renderRegistry()
+
+    const unused = await openUnused(user)
+    await user.click(within(unused).getByRole('button', { name: 'Delete old_standalone' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete old_standalone?' }))
+      .getByRole('button', { name: 'Delete' }))
+    await screen.findByTestId('unused-scenario-refusal-old_standalone')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New preset' })).toBeEnabled())
+    const scroll = jest.mocked(Element.prototype.scrollIntoView)
+    scroll.mockClear()
+
+    // A failed refresh hides the row; the next one brings it and its reason back without user input.
+    const now = performance.now()
+    const clock = jest.spyOn(performance, 'now').mockReturnValue(now + AUTO_REFRESH_INTERVAL_MS * 2)
+    try {
+      mockListPresets.mockRejectedValueOnce(apiError(503, 'Busy.'))
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(await screen.findByText(/Couldn.t load presets\. Busy\./)).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByRole('button', { name: 'New preset' })).toBeEnabled())
+      clock.mockReturnValue(now + AUTO_REFRESH_INTERVAL_MS * 4)
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      await screen.findByTestId('unused-scenario-refusal-old_standalone')
+    } finally {
+      clock.mockRestore()
+    }
+    expect(scroll).not.toHaveBeenCalled()
+  })
+
   it('says why a saved scenario delete was refused even when the reload after it fails', async () => {
     const user = userEvent.setup()
     const reason = "'old_standalone' changed since it was loaded. Review it and try again."
