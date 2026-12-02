@@ -62,7 +62,7 @@ class PromptfooPlugin(BaseModel):
         if plugin_id not in available:
             raise ValueError(f"Unknown promptfoo plugin '{plugin_id}'. Available: {available}")
         path = cls.PLUGINS_PATH / f"{plugin_id}.yaml"
-        return _load_plugin(cls, path)
+        return _load_plugin(cls, path=path)
 
     @classmethod
     def get_available_ids(cls) -> list[str]:
@@ -113,7 +113,7 @@ class PromptfooPlugin(BaseModel):
 
 # Bundled files are read once per process; a plugin is frozen, so callers can share it.
 @functools.cache
-def _load_plugin(plugin_class: type[PromptfooPlugin], path: Path) -> PromptfooPlugin:
+def _load_plugin(plugin_class: type[PromptfooPlugin], *, path: Path) -> PromptfooPlugin:
     return plugin_class.model_validate(safe_load_yaml(path.read_text(encoding="utf-8")))
 
 
