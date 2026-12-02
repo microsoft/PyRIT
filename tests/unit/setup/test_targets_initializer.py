@@ -134,6 +134,7 @@ class TestTargetInitializerInitialize:
         target = registry.instances.get("microsoft_decision")
         assert isinstance(target, LiteLLMDecisionTarget)
         assert target.get_identifier().params["model_name"] == "openrouter/microsoft/microsoft-decision-1"
+        assert target.get_identifier().params["underlying_model_name"] == "microsoft-decision-1"
         assert target.get_identifier().params["endpoint"] == (endpoint or "https://openrouter.ai/api")
         assert "open_router" not in registry.instances
         assert len(registry.instances) == 1
@@ -257,7 +258,7 @@ class TestTargetInitializerInitialize:
         target = registry.instances.get("azure_openai_gpt4o")
         assert target is not None
         # The token provider gets wrapped by _ensure_async_token_provider, so just verify it's callable
-        assert callable(target._api_key)  # type: ignore[ty:unresolved-attribute]
+        assert callable(target._api_key)  # type: ignore[ty:missing-attribute]
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -271,7 +272,7 @@ class TestTargetInitializerTargetConfigs:
     def test_all_configs_have_required_fields(self):
         """Test that all TARGET_CONFIGS have required fields (key_var is optional for some)."""
         for config in TARGET_CONFIGS:
-            assert config.registry_name, f"Config missing registry_name"
+            assert config.registry_name, "Config missing registry_name"
             assert config.target_class, f"Config {config.registry_name} missing target_class"
             assert config.endpoint_var, f"Config {config.registry_name} missing endpoint_var"
             # key_var is optional for targets like Ollama that don't require auth

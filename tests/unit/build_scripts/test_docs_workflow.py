@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 import yaml
 
-from build_scripts import compose_docs_dist, inject_version_picker, resolve_docs_matrix
+from build_scripts import check_docs_links, compose_docs_dist, inject_version_picker, resolve_docs_matrix
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CONFIG = REPO_ROOT / ".github" / "docs-versions.yml"
@@ -299,10 +299,34 @@ def test_workflow_checks_current_docs_links_before_rendering() -> None:
     steps = _workflow()["jobs"]["build"]["steps"]
     check = _step(job="build", name="Check documentation links")
     assert check["if"] == "steps.cache.outputs.cache-hit != 'true' && matrix.slug == 'latest'"
-    assert check["working-directory"] == "doc"
-    assert check["run"] == "uv run --frozen --no-sync jupyter-book build --site --strict --check-links"
+    assert check["run"] == "uv run --frozen --no-sync python -m build_scripts.check_docs_links --tolerate-busy"
+    assert check_docs_links.BUILD_COMMAND == ["jupyter-book", "build", "--site", "--strict", "--check-links"]
+    assert check_docs_links.DOC_ROOT == REPO_ROOT / "doc"
     assert steps.index(_step(job="build", name="Generate API reference (pydoc2json + gen_api_md)")) < steps.index(check)
     assert steps.index(check) < steps.index(_step(job="build", name="Build the static HTML site"))
+
+
+def test_nightly_link_check_has_no_busy_link_tolerance_and_alone_can_file_issues() -> None:
+    nightly = yaml.load(
+        (REPO_ROOT / ".github" / "workflows" / "docs_links.yml").read_text(encoding="utf-8"),
+        Loader=yaml.BaseLoader,
+    )
+    assert set(nightly["on"]) == {"schedule", "workflow_dispatch"}
+    assert nightly["permissions"] == {"contents": "read"}
+    job = nightly["jobs"]["check"]
+    assert job["if"] == "github.repository == 'microsoft/PyRIT'"
+    assert job["permissions"] == {"contents": "read", "issues": "write"}
+    check = next(step for step in job["steps"] if step.get("name") == "Check documentation links")
+    assert check["run"] == (
+        "uv run --frozen --no-sync python -m build_scripts.check_docs_links --attempts 4 --delay 900 --file-issue"
+    )
+    assert check["env"] == {"GH_TOKEN": "${{ github.token }}", "GH_REPO": "${{ github.repository }}"}
+    assert all("GH_TOKEN" not in step.get("env", {}) for step in job["steps"] if step is not check)
+    pin = next(step for step in job["steps"] if step.get("name") == "Pin MyST theme")
+    assert pin["run"] == (
+        "uv run --frozen --no-sync python -m build_scripts.pin_docs_theme --config doc/myst.yml --slug latest"
+    )
+    assert job["steps"].index(pin) < job["steps"].index(check)
 
 
 def test_docs_and_dependency_inputs_trigger_pr_validation_and_main_publication() -> None:

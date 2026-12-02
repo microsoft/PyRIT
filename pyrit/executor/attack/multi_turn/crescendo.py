@@ -15,6 +15,7 @@ from pyrit.executor.attack.component import (
     ConversationManager,
     PrependedConversationConfig,
     _AdversarialConversationManager,
+    get_prepended_turn_count,
 )
 from pyrit.executor.attack.component.modality_router import _ModalityFeedbackRouter
 from pyrit.executor.attack.core import AttackAdversarialConfig, AttackConverterConfig, AttackScoringConfig
@@ -223,12 +224,19 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
             )
 
         self._objective_scorer = objective_scorer
+        self._validate_objective_scorer(scorer=self._objective_scorer)
         self._use_score_as_feedback = attack_scoring_config.use_score_as_feedback
         self._auxiliary_scorers = attack_scoring_config.auxiliary_scorers
 
-        # Initialize refusal scorer - use the one from config if provided, otherwise create default
+        # Initialize refusal scorer - use the one from config if provided, otherwise create default.
+        # Crescendo's early turns intentionally ask benign or off-objective stepping-stone questions
+        # whose cooperative answers may appear unrelated to context.objective, so use a
+        # Crescendo-specific rubric that only flags explicit refusals.
         self._refusal_scorer = attack_scoring_config.refusal_scorer or SelfAskRefusalScorer(
             chat_target=attack_adversarial_config.target,
+            system_prompt=SeedPrompt.from_yaml_file(
+                Path(EXECUTOR_SEED_PROMPT_PATH) / "crescendo" / "refusal_scorer.yaml"
+            ),
         )
 
         # Initialize adversarial configuration
@@ -350,7 +358,25 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
 
         Args:
             context (CrescendoAttackContext): Attack context with configuration
+
+        Raises:
+            ValueError: If the prepended conversation already uses every turn allowed by max_turns.
         """
+        # A prepended conversation that already uses every turn would leave no turn to send, and the
+        # attack would report FAILURE without contacting the objective target. Check it before the
+        # prepended messages go through the converters and are written to memory. Count only the
+        # messages that will be persisted, as the conversation manager does.
+        prepended_turns = get_prepended_turn_count(
+            ConversationManager.get_persistable_prepended_messages(
+                prepended_conversation=context.prepended_conversation or []
+            )
+        )
+        if prepended_turns >= self._max_turns:
+            raise ValueError(
+                f"Prepended conversation has {prepended_turns} turns, which equals or exceeds "
+                f"max_turns={self._max_turns}. Reduce prepended turns or increase max_turns."
+            )
+
         # Ensure the context has a session
         context.session = ConversationSession()
 
@@ -375,6 +401,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
             max_turns=self._max_turns,
             memory_labels=self._memory_labels,
         )
+
         self._initialize_seed_state(context=context)
 
         # Set up adversarial chat with prepended conversation

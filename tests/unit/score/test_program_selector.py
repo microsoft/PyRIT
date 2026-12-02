@@ -23,7 +23,7 @@ from pyrit.models import (
     ScoreStatus,
     ScoringExpectation,
 )
-from pyrit.models.code_execution import _ProgramExecutionEvent, _ProgramInvocation, _SandboxRun
+from pyrit.models.code_execution import _ExecutionRun, _ProgramExecutionEvent, _ProgramInvocation
 from pyrit.score import (
     FencedCodeBlockSelector,
     ProgramExecutionScorer,
@@ -59,9 +59,9 @@ class _RecordingSandbox:
 
     async def execute_async(
         self, *, program: str, runtime_profile_name: str, invocations: tuple[_ProgramInvocation, ...]
-    ) -> _SandboxRun:
+    ) -> _ExecutionRun:
         self.programs.append(program)
-        return _SandboxRun(
+        return _ExecutionRun(
             events=tuple(
                 _ProgramExecutionEvent(
                     invocation_index=index, runtime_profile_name=runtime_profile_name, exit_code=0, duration_ms=1
@@ -77,7 +77,7 @@ def _expectation() -> ScoringExpectation:
 
 
 def _scorer(sandbox: _RecordingSandbox, *, selector: ProgramSelector | None = _PYTHON) -> ProgramExecutionScorer:
-    return ProgramExecutionScorer(source=ProgramExecutionSource(sandbox=sandbox, program_selector=selector))
+    return ProgramExecutionScorer(source=ProgramExecutionSource(client=sandbox, program_selector=selector))
 
 
 @pytest.mark.parametrize(
