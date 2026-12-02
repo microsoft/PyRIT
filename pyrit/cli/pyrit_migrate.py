@@ -73,7 +73,7 @@ async def _migrate_async(
             return
         if not check_only:
             await asyncio.to_thread(run_schema_migrations, engine=engine, silent=False)
-        await asyncio.to_thread(check_schema_migrations, engine=engine, silent=True, classify_upgrade=check_only)
+        await asyncio.to_thread(check_schema_migrations, engine=engine, silent=True)
     finally:
         await memory.dispose_engine_async()
 
@@ -102,39 +102,22 @@ def main(*, args: list[str] | None = None) -> int:
         action="store_true",
         help="Check that migrating can move the database to this release's head, without applying migrations.",
     )
-    mode.add_argument(
-        "--check-upgrade-required",
-        action="store_true",
-        help="Read-only predicate: succeed only when a supported schema upgrade is required.",
-    )
     parsed = parser.parse_args(args)
-    from pyrit.memory.migration import SchemaUpgradeRequiredError
-
-    read_only = parsed.check_only or parsed.check_upgrade_required
     try:
         asyncio.run(
             _migrate_async(
                 config_file=parsed.config_file,
                 expected_server=parsed.expected_server,
                 expected_database=parsed.expected_database,
-                check_only=read_only,
+                check_only=parsed.check_only,
                 check_upgradable=parsed.check_upgradable,
             )
         )
-    except SchemaUpgradeRequiredError:
-        if parsed.check_upgrade_required:
-            print("Database schema requires a supported upgrade.")
-            return 0
-        logger.warning("Database schema is not current.")
-        return 1
     except Exception:
         if parsed.check_upgradable:
             logger.exception("Database revision check failed.")
         else:
-            logger.exception("Database schema check failed." if read_only else "Database migration failed.")
-        return 1
-    if parsed.check_upgrade_required:
-        print("Database schema is current; no upgrade is required.")
+            logger.exception("Database schema check failed." if parsed.check_only else "Database migration failed.")
         return 1
     print("Database revision can be upgraded." if parsed.check_upgradable else "Database schema is current.")
     return 0

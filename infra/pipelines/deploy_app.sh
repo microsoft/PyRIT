@@ -166,6 +166,28 @@ start_unchanged_revision() {
   fi
 }
 
+require_database_job_idle() {
+  # A canceled deployment does not stop the job execution it started, so a migration can still be running.
+  local outcome="$1" job_name="$PYRIT_APP_NAME-migrate" job_count executions active
+  if ! job_count=$(az containerapp job list --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" \
+    --query "length([?name=='$job_name'])" -o tsv) || [[ ! "$job_count" =~ ^[01]$ ]]; then
+    deployment_error "Could not confirm whether database job $job_name exists; $outcome"
+  fi
+  [[ "$job_count" == 1 ]] || return 0
+  if ! executions=$(az containerapp job execution list \
+    --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$job_name" -o json) ||
+    ! active=$(jq -r '
+      if type == "array" and all(.[]; (.name | type) == "string" and (.properties.status | type) == "string")
+      then [.[] | select(.properties.status | IN("Succeeded", "Failed", "Stopped", "Degraded") | not) | .name]
+        | join(" ")
+      else error("Incomplete database job execution state") end' <<< "$executions"); then
+    deployment_error "Could not confirm that database job $job_name has no running execution; $outcome"
+  fi
+  if [[ -n "$active" ]]; then
+    deployment_error "Database job execution $active is still running, possibly from a canceled deployment; wait for it to finish before retrying (it was not stopped); $outcome"
+  fi
+}
+
 prepare_database_migration() {
   local deployment_name="$deployment_name-migrate"
   local migration_template="$PYRIT_SOURCE_DIRECTORY/infra/migration.bicep"
@@ -182,50 +204,43 @@ prepare_database_migration() {
     "tags=$deployment_tags"
   )
   preview_deployment job "$migration_template" "${migration_parameters[@]}"
-  assert_migration_job_idle --allow-missing
+  require_database_job_idle "the app was not stopped or deployed"
   az deployment group create \
     --name "$deployment_name" --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" \
     --template-file "$migration_template" --mode Incremental --parameters "${migration_parameters[@]}" -o none
 }
 
-assert_migration_job_idle() {
-  local helper="${BASH_SOURCE[0]%/*}/validate_migration_job.py"
-  local jobs presence executions
-  if ! jobs=$(az containerapp job list --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" -o json); then
-    deployment_error "Could not establish whether the migration job exists"
-  fi
-  if ! presence=$(python3 "$helper" job-presence --job-id "$expected_job_id" "$@" <<< "$jobs"); then
-    deployment_error "Could not establish migration job provisioning state"
-  fi
-  [[ "$presence" != missing ]] || return 0
-  if ! executions=$(az containerapp job execution list \
-    --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$PYRIT_APP_NAME-migrate" -o json); then
-    deployment_error "Could not read migration job executions"
-  fi
-  if ! python3 "$helper" idle-executions <<< "$executions"; then
-    deployment_error "Migration job is not confirmed idle; wait for its execution or investigate it without canceling it"
-  fi
-}
-
 start_database_job_execution() (
   set -euo pipefail
-  local mode="$1" job_name="$PYRIT_APP_NAME-migrate" template_file
-  local helper="${BASH_SOURCE[0]%/*}/validate_migration_job.py"
-  local job_args=(--resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$job_name")
+  local mode="$1" job_name="$PYRIT_APP_NAME-migrate" template_file check_argument
+  local outcome="the app was not stopped or deployed"
   case "$mode" in
-    check | upgradable | upgrade-required | migrate) ;;
+    check) check_argument=--check-only ;;
+    upgradable) check_argument=--check-upgradable ;;
+    migrate) check_argument="" outcome="the app is stopped and was not deployed" ;;
     *) deployment_error "Unknown database job mode $mode" >&2 ;;
   esac
-  template_file=$(mktemp "$PYRIT_AGENT_TEMP_DIRECTORY/pyrit-migration.XXXXXX") \
+  require_database_job_idle "$outcome" >&2
+  template_file=$(mktemp "$PYRIT_AGENT_TEMP_DIRECTORY/pyrit-database-job.XXXXXX") \
     || deployment_error "Could not create database job template" >&2
   trap 'rm -f -- "$template_file"' EXIT
-  if ! az containerapp job show "${job_args[@]}" --query properties.template -o json |
-    python3 "$helper" prepare-template --image "$immutable_image" --mode "$mode" \
-      --expected-server "$PYRIT_SQL_SERVER_FQDN" --expected-database "$PYRIT_SQL_DATABASE_NAME" > "$template_file"; then
-    deployment_error "Could not prepare database job template" >&2
+  # Pin the execution to this deployment's image, even if another deployment has since updated the job.
+  if ! az containerapp job show \
+    --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$job_name" \
+    --query properties.template -o json | jq -e \
+    --arg check_argument "$check_argument" --arg immutable_image "$immutable_image" '
+      if ([.containers[] | select(.name == "pyrit-migrate")] | length) != 1
+        or ([.containers[] | select(.name == "pyrit-migrate" and .image == $immutable_image)] | length) != 1
+      then error("Expected one pyrit-migrate container with this deployment image")
+      else .containers |= map(
+        if .name != "pyrit-migrate" then .
+        elif $check_argument == "" then del(.args)
+        else .args = [$check_argument] end)
+      end' > "$template_file"; then
+    deployment_error "Could not prepare the database job template with this deployment's image; $outcome" >&2
   fi
-  assert_migration_job_idle >&2
-  az containerapp job start "${job_args[@]}" --yaml "$template_file" --query name -o tsv
+  az containerapp job start \
+    --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$job_name" --yaml "$template_file" --query name -o tsv
 )
 
 run_database_job() {
@@ -233,33 +248,25 @@ run_database_job() {
   case "$mode" in
     check) action="schema check" poll_attempts=${PYRIT_SCHEMA_CHECK_POLL_ATTEMPTS:-30} ;;
     upgradable) action="revision check" poll_attempts=${PYRIT_SCHEMA_CHECK_POLL_ATTEMPTS:-30} ;;
-    upgrade-required) action="upgrade-required check" poll_attempts=${PYRIT_SCHEMA_CHECK_POLL_ATTEMPTS:-30} ;;
     migrate) action="migration" poll_attempts=${PYRIT_MIGRATION_POLL_ATTEMPTS:-375} ;;
     *) deployment_error "Unknown database job mode $mode" ;;
   esac
   local job_name="$PYRIT_APP_NAME-migrate"
-  local execution metadata result attempt
+  local execution status="" attempt
   if ! execution=$(start_database_job_execution "$mode"); then
     deployment_error "Database $action job did not start"
   fi
-  [[ "$execution" =~ ^[a-zA-Z0-9._()-]+$ ]] || deployment_error "Database $action job returned an invalid execution name"
-  local execution_id="$expected_job_id/executions/$execution"
-  local helper="${BASH_SOURCE[0]%/*}/validate_migration_job.py"
+  [[ -n "$execution" ]] || deployment_error "Database $action job did not start"
   for ((attempt = 1; attempt <= poll_attempts; attempt++)); do
-    if ! metadata=$(az containerapp job execution show \
+    if ! status=$(az containerapp job execution show \
       --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$job_name" \
-      --job-execution-name "$execution" -o json); then
+      --job-execution-name "$execution" --query properties.status -o tsv); then
       deployment_error "Could not read database $action execution $execution"
     fi
-    if ! result=$(python3 "$helper" execution-result --execution-id "$execution_id" \
-      --image "$immutable_image" --mode "$mode" \
-      --expected-server "$PYRIT_SQL_SERVER_FQDN" --expected-database "$PYRIT_SQL_DATABASE_NAME" <<< "$metadata"); then
-      deployment_error "Database $action execution did not prove a safe result; deployment was not continued"
-    fi
-    echo "Database $action $execution: $result"
-    case "$result" in
-      succeeded) return 0 ;;
-      failed)
+    echo "Database $action $execution: $status"
+    case "$status" in
+      Succeeded) return 0 ;;
+      Failed)
         case "$mode" in
           check)
             echo "Schema check failed; checking that this image can upgrade the database"
@@ -268,12 +275,12 @@ run_database_job() {
           upgradable)
             deployment_error "Database revision check $execution failed; migrating with this image cannot fix the schema (see the job logs). The app was not stopped or deployed"
             ;;
-          upgrade-required) return 1 ;;
         esac
-        deployment_error "Database migration $execution failed; the app is stopped and was not deployed"
+        deployment_error "Database migration $execution ended with status $status; the app is stopped and was not deployed"
         ;;
-      pending) ;;
-      *) deployment_error "Unknown database $action result; deployment was not continued" ;;
+      Stopped | Degraded)
+        deployment_error "Database $action $execution ended with status $status; deployment was not continued"
+        ;;
     esac
     sleep "${PYRIT_MIGRATION_POLL_SECONDS:-20}"
   done
@@ -285,6 +292,18 @@ run_database_job() {
     deployment_error "Database $action $execution did not finish in time and could not be stopped; its state is unknown and it may still be running. Confirm it has stopped before retrying; $outcome"
   fi
   deployment_error "Database $action $execution did not finish in time and was stopped; $outcome"
+}
+
+schema_is_current() {
+  run_database_job check
+}
+
+ensure_schema_upgradable() {
+  run_database_job upgradable
+}
+
+run_database_migration() {
+  run_database_job migrate
 }
 
 warn_if_sql_public() {
@@ -308,15 +327,14 @@ main() {
   reset_configuration_from_seed
   prepare_database_migration
   app_stopped=false
-  if run_database_job check; then
+  if schema_is_current; then
     echo "Schema is current; deploying without stopping the app"
   else
-    run_database_job upgradable
-    run_database_job upgrade-required || deployment_error "A supported schema upgrade was not confirmed; the app was not stopped"
+    ensure_schema_upgradable
     echo "This image can upgrade the database; migrating with the app stopped"
     app_stopped=true
     stop_app
-    run_database_job migrate
+    run_database_migration
   fi
   az deployment group create \
     --name "$deployment_name" --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" \
