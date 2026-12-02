@@ -87,6 +87,8 @@ class RawAnalyticsProfile(TypedDict):
     source1: NotRequired[str | None]
     display0: NotRequired[str | None]
     display1: NotRequired[str | None]
+    key0: NotRequired[str | None]
+    key1: NotRequired[str | None]
 
 
 @dataclass
@@ -339,6 +341,14 @@ class AttackAnalyticsReader:
         text_length = sum(len(value) for record in records for value in record.values() if isinstance(value, str))
         if text_length > self.MAX_COMPACT_TOTAL_LENGTH:
             return None
+        # LOWER over serialized JSON cannot fold \u-escaped members; let SQL fold their decoded values.
+        if any(
+            "\\u" in value
+            for record in records
+            for name, value in record.items()
+            if name.startswith("key") and isinstance(value, str)
+        ):
+            return None
         return [self._raw_profile(record) for record in records]
 
     @classmethod
@@ -367,6 +377,10 @@ class AttackAnalyticsReader:
             profile["display0"] = cls._raw_profile_text(record["display0"])
         if "display1" in record:
             profile["display1"] = cls._raw_profile_text(record["display1"])
+        if "key0" in record:
+            profile["key0"] = cls._raw_profile_text(record["key0"])
+        if "key1" in record:
+            profile["key1"] = cls._raw_profile_text(record["key1"])
         return profile
 
     @staticmethod

@@ -1450,6 +1450,8 @@ def test_mssql_compact_profiles_avoid_membership_expansion() -> None:
     )
     assert "OUTER APPLY OPENJSON" not in sql
     assert "THEN 1 ELSE 0 END AS oversized" in sql
+    assert "LOWER(analytics_profiles.source0) AS key0" in sql
+    assert "LOWER(analytics_profiles.source1) AS key1" in sql
 
 
 @pytest.mark.parametrize("compare_by", ["converter_type", "objective_target"])

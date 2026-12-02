@@ -218,8 +218,10 @@ class AttackAnalyticsQueryCompiler:
         canonicalizes arrays first, including converter identifier objects. SQL
         Server returns raw harm arrays and excludes converters, whose legacy
         objects only SQLite canonicalizes; this also avoids compiling the full
-        matrix statement, which can exceed the report budget on SQL Server. The
-        reader asks for one extra profile to detect overflow, checks per-value
+        matrix statement, which can exceed the report budget on SQL Server. SQL
+        Server also returns ``key{index}``, its own ``LOWER`` of each source, so
+        chart keys match SQL grouping and drilldown rather than Python lowercasing.
+        The reader asks for one extra profile to detect overflow, checks per-value
         and combined text limits, and falls back to SQL grouping if any limit is
         exceeded. Oversized strings are replaced with NULL only in this rejected
         probe; they must never be interpreted as missing metadata.
@@ -240,8 +242,13 @@ class AttackAnalyticsQueryCompiler:
         if self.dialect == "mssql":
             if any(dimension.name is AttackAnalyticsDimensionName.CONVERTER_TYPE for dimension in dimensions):
                 return None
+            profiles = compiler._compact_profile_inputs(dimensions)
+            keyed = select(
+                *profiles.c,
+                *[UnicodeLower(profiles.c[f"source{index}"]).label(f"key{index}") for index in range(len(dimensions))],
+            ).cte("keyed_analytics_profiles")
             return self._bounded_profiles(
-                profiles=compiler._compact_profile_inputs(dimensions),
+                profiles=keyed,
                 dimensions=len(dimensions),
                 limit=limit,
                 max_value_length=max_value_length,
@@ -308,7 +315,7 @@ class AttackAnalyticsQueryCompiler:
             *[
                 (
                     case((func.length(value) > max_value_length, None), else_=value).label(key)
-                    if key.startswith(("source", "display"))
+                    if key.startswith(("source", "display", "key"))
                     else value
                 )
                 for key, value in profiles.c.items()

@@ -93,25 +93,39 @@ class ProfileAggregation:
         if record["oversized"]:
             raise AnalyticsDataException("Oversized metadata profiles require complete SQL aggregation.")
         sources = [record["source0"]]
+        database_keys = [record.get("key0")]
         if len(dimensions) == 2:
             if "source1" not in record:
                 raise AnalyticsDataException("A comparison profile is missing its second dimension.")
             sources.append(record["source1"])
+            database_keys.append(record.get("key1"))
+        has_database_keys = "key0" in record
         values = []
-        for raw, dimension, options in zip(sources, dimensions, cache, strict=True):
+        for raw, database_key, dimension, options in zip(sources, database_keys, dimensions, cache, strict=True):
             if raw not in options:
-                options[raw] = cls._values(raw=raw, dimension=dimension)
+                options[raw] = cls._values(
+                    raw=raw, dimension=dimension, database_key=database_key, has_database_key=has_database_keys
+                )
             values.append(options[raw])
         return _Profile(values=values, outcome=record["outcome"], weight=record["weight"])
 
     @classmethod
-    def _values(cls, *, raw: str | None, dimension: AttackAnalyticsDimension) -> dict[ValueKey, RawAnalyticsOption]:
+    def _values(
+        cls,
+        *,
+        raw: str | None,
+        dimension: AttackAnalyticsDimension,
+        database_key: str | None = None,
+        has_database_key: bool = False,
+    ) -> dict[ValueKey, RawAnalyticsOption]:
         """
         Decode scalar attack names or canonical category/converter name arrays.
 
         JSON null and null members mean missing metadata. Empty harm arrays are
         missing; empty converter arrays mean a known pipeline with no converters.
         Scalar attack names and real blank strings are not JSON absence markers.
+        A database-lowered key (SQL Server ``LOWER`` of ``raw``) replaces Python
+        lowercasing so keys match that backend's SQL grouping and drilldown.
 
         Returns:
             dict[ValueKey, RawAnalyticsOption]: One representative option per typed key.
@@ -120,7 +134,7 @@ class ProfileAggregation:
             AnalyticsDataException: If an unsupported dimension or malformed array reaches this path.
         """
         if dimension.name is AttackAnalyticsDimensionName.ATTACK_TYPE:
-            return cls._options([raw])
+            return cls._options([raw], keys=[database_key] if has_database_key else None)
         if dimension.name not in {
             AttackAnalyticsDimensionName.TARGETED_HARM_CATEGORY,
             AttackAnalyticsDimensionName.CONVERTER_TYPE,
@@ -130,10 +144,17 @@ class ProfileAggregation:
             return cls._options([None])
         try:
             values = json.loads(raw)
+            keys = json.loads(database_key) if has_database_key and database_key is not None else None
         except json.JSONDecodeError as error:
             raise AnalyticsDataException("Stored category/converter metadata is invalid JSON.") from error
         if not isinstance(values, list):
             raise AnalyticsDataException("Stored category/converter metadata is not an array.")
+        if has_database_key and (
+            not isinstance(keys, list)
+            or len(keys) != len(values)
+            or not all(key is None or isinstance(key, str) for key in keys)
+        ):
+            raise AnalyticsDataException("Database-lowered category keys do not match their stored array.")
         if not values:
             kind = (
                 AttackAnalyticsValueKind.NO_CONVERTERS
@@ -141,15 +162,18 @@ class ProfileAggregation:
                 else AttackAnalyticsValueKind.MISSING
             )
             return {(kind.value, ""): RawAnalyticsOption(key=AttackAnalyticsValue(kind=kind), label=None)}
-        return cls._options(values)
+        return cls._options(values, keys=keys)
 
     @classmethod
-    def _options(cls, values: list[object]) -> dict[ValueKey, RawAnalyticsOption]:
+    def _options(
+        cls, values: list[object], *, keys: list[str | None] | None = None
+    ) -> dict[ValueKey, RawAnalyticsOption]:
         """
         Match SQLite's registered UnicodeLower function, which uses Python str.lower.
 
         Do not use ASCII translation or casefold. Keys fold Unicode but display
         labels retain the binary-smallest original spelling, matching SQL MIN.
+        ``keys`` supplies already-lowered keys from another backend, by position.
 
         Returns:
             dict[ValueKey, RawAnalyticsOption]: Deduplicated memberships.
@@ -158,14 +182,16 @@ class ProfileAggregation:
             AnalyticsDataException: If a member is not text/NULL or its folded key exceeds the contract.
         """
         options: dict[ValueKey, RawAnalyticsOption] = {}
-        for label in values:
+        if keys is None:
+            keys = [label.lower() if isinstance(label, str) else None for label in values]
+        for label, folded in zip(values, keys, strict=True):
             if label is not None and not isinstance(label, str):
                 raise AnalyticsDataException("Stored category/converter metadata contains a non-string value.")
             try:
                 key = (
                     AttackAnalyticsValue(kind=AttackAnalyticsValueKind.MISSING)
                     if label is None
-                    else AttackAnalyticsValue(value=label.lower())
+                    else AttackAnalyticsValue(value=folded)
                 )
             except ValidationError as error:
                 raise AnalyticsDataException(
