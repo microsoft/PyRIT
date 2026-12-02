@@ -41,7 +41,8 @@ again with a smaller `limit` or fewer `response_fields`.
 1. Find the target with `list_targets` and `response_fields: ["items.target_registry_name",
    "pagination"]`. Use the exact registry name.
 2. Choose techniques with `list_techniques` and `response_fields: ["items.name",
-   "items.description", "items.tags", "items.uses_default_adversarial_target", "pagination"]`.
+   "items.description", "items.tags", "items.attack_type",
+   "items.uses_default_adversarial_target", "pagination"]`.
    Pick up to three that fit the objective and say why. A technique with
    `uses_default_adversarial_target: true` needs an attacker model: ask the user which
    registered target to use as `adversarial_target_name`. Other techniques either need none or
@@ -53,9 +54,11 @@ again with a smaller `limit` or fewer `response_fields`.
    objective, such as one named `task_achieved...`, not one that only judges refusal, such as a
    `TrueFalseInverterScorer(SelfAskRefusalScorer)`. Without one, `technique.execute` uses the
    server's default objective scorer, which may judge something other than the objective, such
-   as harm categories or only whether the target refused. `tap` ranks its branches by the
-   scorer's float value, so with `tap` in the plan, pick a scorer that keeps one on each verdict,
-   such as a `FloatScaleThresholdScorer`. Say which scorer you chose and why.
+   as harm categories or only whether the target refused. Techniques whose `attack_type` is
+   `TreeOfAttacksWithPruningAttack` or `PAIRAttack`, such as `tap` and `pair`, rank their
+   attempts by the scorer's float value: with any of them in the plan, pick a scorer whose
+   `display_type` starts with `FloatScaleThresholdScorer`, not a composite that only contains
+   one. Say which scorer you chose and why.
 4. Show the plan: target, objective, techniques, scorer, and attacker model.
 
 ## Run

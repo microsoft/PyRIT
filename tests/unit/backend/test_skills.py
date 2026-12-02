@@ -27,7 +27,8 @@ def _read_skill(name: str) -> tuple[dict, str]:
 
 
 def _tool_sections(body: str) -> list[tuple[str, str]]:
-    # Each tool the instructions name owns the text up to the next tool they name.
+    # Each tool the instructions name owns the text up to the next tool they name, so a field list or example
+    # must follow its tool's name.
     matches = list(TOOL_NAME.finditer(body))
     ends = [match.start() for match in matches[1:]] + [len(body)]
     return [(match.group(1), body[match.end() : end]) for match, end in zip(matches, ends, strict=True)]
