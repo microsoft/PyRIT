@@ -57,6 +57,18 @@ pd.set_option("display.max_rows", None)
 print(df)
 
 # %% [markdown]
+# ### Selecting a fenced program
+#
+# Select code without executing it. Missing or ambiguous blocks raise `ProgramSelectionError`.
+
+# %%
+from pyrit.converter import FencedCodeConverter
+
+response = "Here is the program:\n```python\nprint(1)\n```"
+program = await FencedCodeConverter(languages=["python"]).convert_async(prompt=response)  # type: ignore
+print(program.output_text, end="")
+
+# %% [markdown]
 # ## Converter Categories
 #
 # Converters are organized into the following categories:
