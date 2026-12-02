@@ -401,7 +401,7 @@ class ScenarioConfigurationResolver:
         ``inspect_exact_selection`` so the technique check uses stored inspection data only;
         launch leaves it off and checks the executable seeds.
 
-        Preview, estimate, and launch resolve the selection against memory and reject an
+        Estimates and launch resolve the selection against memory and reject an
         example whose fingerprint changed. A resumed run passes ``resume``: the scenario
         rebuilds its population from the seed groups stored with the run, so the selection
         is not resolved again and an edited or deleted row doesn't stop the run.

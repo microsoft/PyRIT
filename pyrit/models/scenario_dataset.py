@@ -141,7 +141,7 @@ class DatasetExampleReference(BaseModel):
 
 
 class DatasetExampleSelection(BaseModel):
-    """Exact examples to preview, estimate, and launch. Empty and oversized lists are rejected."""
+    """Exact examples to estimate and launch. Empty and oversized lists are rejected."""
 
     model_config = ConfigDict(extra="forbid")
 

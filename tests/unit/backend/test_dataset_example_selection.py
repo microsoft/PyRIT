@@ -24,6 +24,7 @@ from pyrit.backend.services.scenario_run_service import (
     _LAUNCH_REQUEST_FIELDS,
     _LAUNCH_REQUEST_METADATA_KEY,
     _OPTIONAL_LAUNCH_FIELDS,
+    ScenarioRunConflictError,
 )
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack
@@ -38,6 +39,7 @@ from pyrit.models import (
     DatasetSourceInput,
     DecompositionPath,
     ScenarioDatasetRequest,
+    ScenarioResult,
     ScenarioRunSizeEstimateRequest,
     Seed,
     SeedGroupRequirements,
@@ -79,6 +81,8 @@ OTHER = "exact-other"
 NAMED = f"dataset:named:{DATASET}"
 OTHER_KEY = f"dataset:named:{OTHER}"
 UNNAMED = "dataset:unnamed"
+
+pytestmark = pytest.mark.usefixtures("block_dataset_provider_lookup")
 
 
 class _Technique(ScenarioTechnique):
@@ -685,13 +689,18 @@ async def test_omitted_selection_keeps_named_dataset_defaults() -> None:
     )
     assert resolved["dataset_overrides"] is datasets
     assert "dataset_config" not in resolved
-    assert DatasetAttackConfiguration(dataset_names=["harmbench"]).max_per_dataset == 5
-    dumped = RunScenarioRequest(scenario_name="s", target_name="t", dataset_names=["harmbench"]).model_dump(
-        mode="json", include=set(_LAUNCH_REQUEST_FIELDS)
-    )
-    dumped.pop("example_selection", None)
-    assert "example_selection" not in dumped
-    assert dumped["dataset_names"] == ["harmbench"]
+    registry = MagicMock(spec=ScenarioRegistry)
+    registry.get_class.return_value = _ExactScenario
+    registry.create_and_initialize_async = AsyncMock(return_value=MagicMock(spec=Scenario))
+    service = ScenarioRunService()
+    with (
+        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+        patch.object(service, "_run_initializers_async", new_callable=AsyncMock),
+        patch.object(type(service._configuration_resolver), "resolve_target", return_value=MockPromptTarget()),
+    ):
+        await service._prepare_run_async(request=RunScenarioRequest(scenario_name="test.exact", target_name="target"))
+    saved = registry.create_and_initialize_async.call_args.kwargs["initial_metadata"][_LAUNCH_REQUEST_METADATA_KEY]
+    assert "example_selection" not in saved
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -753,15 +762,25 @@ async def test_launch_request_round_trip_keeps_selection_and_a_new_launch_goes_s
         init_kwargs = registry.create_and_initialize_async.call_args.kwargs
         assert isinstance(init_kwargs["dataset_config"], ExactExampleDatasetConfiguration)
         assert init_kwargs["scoring_target"] is not None
-        stored = MagicMock()
+        stored = MagicMock(spec=ScenarioResult)
         stored.id = uuid4()
         stored.metadata = {_LAUNCH_REQUEST_METADATA_KEY: saved}
-        stored.scenario_identifier = MagicMock(techniques=["direct"], datasets=[], params={})
+        # An exact run has no named datasets, so its identity alone can't restore them.
+        stored.scenario_identifier = MagicMock(techniques=["direct"], datasets=None, params={})
         stored.labels = {}
         stored.operation_id = None
         restored = service._restore_launch_request(stored=stored)
     assert restored.example_selection == selection
     assert restored.scoring_target_name == "rubric-target"
+    with (
+        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+        patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)),
+        patch.object(service, "_validate_rerun_references"),
+    ):
+        launch_configuration = await service.get_launch_configuration_async(str(stored.id))
+    assert launch_configuration is not None
+    assert launch_configuration.example_selection == selection
+    assert launch_configuration.dataset_request is None
     await _mutate(sqlite_instance, seed.id, value="SECRET_REPLACEMENT_2757")
     with pytest.raises(DatasetExampleSelectionError, match="stale") as caught:
         await ScenarioConfigurationResolver.resolve_configuration_async(
@@ -876,7 +895,7 @@ async def test_resume_keeps_the_saved_selection_and_rejects_a_different_one(
         max_concurrency=1,
         max_retries=0,
     ).model_dump(mode="json", include=set(_LAUNCH_REQUEST_FIELDS))
-    stored = MagicMock()
+    stored = MagicMock(spec=ScenarioResult)
     stored.id = result_id
     stored.metadata = {_LAUNCH_REQUEST_METADATA_KEY: saved}
     stored.scenario_identifier = MagicMock(techniques=["direct"], datasets=[], params={})
@@ -1124,7 +1143,7 @@ async def test_resume_without_a_saved_launch_keeps_the_caller_selection(
     seed = _objective("goal")
     await _store(sqlite_instance, seed)
     selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[seed.id], dataset_name=DATASET)
-    stored = MagicMock()
+    stored = MagicMock(spec=ScenarioResult)
     stored.metadata = {}
     service = ScenarioRunService()
     with patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)):
@@ -1137,6 +1156,27 @@ async def test_resume_without_a_saved_launch_keeps_the_caller_selection(
             )
         )
     assert resumed == selection
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_continuation_reads_only_the_saved_selection() -> None:
+    stored = MagicMock(spec=ScenarioResult)
+    # A launch body saved by an older schema; resume through the GUI would reject it, but the run API
+    # continuation only needs the selection.
+    stored.metadata = {_LAUNCH_REQUEST_METADATA_KEY: {"scenario_name": "test.exact"}}
+    service = ScenarioRunService()
+    request = RunScenarioRequest(scenario_name="test.exact", target_name="target", scenario_result_id=str(uuid4()))
+    with patch.object(service._memory, "get_scenario_result_header_async", new=AsyncMock(return_value=stored)):
+        assert await service._example_selection_for_run_async(request=request) is None
+        with pytest.raises(DatasetExampleSelectionError, match="conflicting_mode"):
+            await service._example_selection_for_run_async(
+                request=request.model_copy(
+                    update={"example_selection": DatasetExampleSelection(examples=[_reference()])}
+                )
+            )
+        stored.metadata = {_LAUNCH_REQUEST_METADATA_KEY: {"example_selection": {"examples": "not-a-list"}}}
+        with pytest.raises(ScenarioRunConflictError, match="saved exact example selection is invalid"):
+            await service._example_selection_for_run_async(request=request)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -1308,3 +1348,28 @@ async def test_group_construction_preserves_order_off_the_event_loop(sqlite_inst
         groups = await config.get_attack_seed_groups_async()
     assert seen["thread"] != loop_thread
     assert [group.objective.value for group in groups] == ["second", "first"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_exact_groups_stay_keyed_by_their_source_dataset(sqlite_instance: MemoryInterface) -> None:
+    hate, violence = _objective("hate"), _objective("violence", dataset_name=OTHER)
+    unnamed = SeedObjective(value="unnamed", dataset_name=None, added_by="test")
+    await _store(sqlite_instance, hate, violence, unnamed)
+    other = await _selection(sqlite_instance, selection_key=OTHER_KEY, example_ids=[violence.id], dataset_name=OTHER)
+    named = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[hate.id], dataset_name=DATASET)
+    no_name = await _selection(sqlite_instance, selection_key=UNNAMED, example_ids=[unnamed.id], dataset_name=None)
+    resolved = await ScenarioConfigurationResolver.resolve_configuration_async(
+        scenario_name="test.exact",
+        scenario_class=_ExactScenario,
+        example_selection=DatasetExampleSelection(examples=other.examples + named.examples + no_name.examples),
+        memory=sqlite_instance,
+    )
+
+    grouped = await resolved["dataset_config"].get_attack_groups_by_dataset_async()
+
+    assert {name: [group.objective.value for group in groups] for name, groups in grouped.items()} == {
+        OTHER: ["violence"],
+        DATASET: ["hate"],
+        "inline": ["unnamed"],
+    }
+    assert list(grouped) == [OTHER, DATASET, "inline"]

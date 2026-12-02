@@ -218,15 +218,14 @@ limits, and fetch overrides cannot be combined with them. Estimates inspect stor
 records without loading legacy prompt templates. Launch preserves objective
 conditions and decomposition relationships, prompt fields, and technique flags.
 Unsupported scenarios, group shapes, or techniques that would drop selected content
-return 400. `foundry.assert_policy` currently rejects REST exact selections because
-its tester and baseline policies can skip selected groups; use named datasets instead.
-Changed content or membership returns 409 from preview, estimate, and launch;
+return 400. Changed content or membership returns 409 from estimate and launch;
 oversized lists return 422. Selection errors are RFC 7807 problems that carry the
 stable `code` (`invalid_key`, `duplicate`, `missing`, `stale`, `conflicting_mode`,
 or `unsupported`) and, when one reference is at fault, its `selection_key` and
-`example_id` as fields, so clients branch on `code` instead of parsing `detail`. Resume keeps the saved selection and rejects a different
-one, then runs the seed groups stored with the run without reading the selected
-examples again, so editing or deleting a selected row after launch doesn't stop it.
+`example_id` as fields, so clients branch on `code` instead of parsing `detail`.
+Resume keeps the saved selection and rejects a different one, then runs the seed
+groups stored with the run without reading the selected examples again, so editing
+or deleting a selected row after launch doesn't stop it.
 Omit `example_selection` to retain named-dataset behavior.
 
 ### Converters and scorers

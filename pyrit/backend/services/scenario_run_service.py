@@ -1094,29 +1094,42 @@ class ScenarioRunService:
         Use the caller's selection for a new run and the saved selection on resume.
 
         Older runs have no saved launch body. The run API still accepts the caller's
-        original configuration for those. A saved body wins, including when the caller
-        omits the field, and a different supplied selection is rejected. On resume the
-        selection only keeps the run in exact mode: the scenario runs the seed groups stored
-        with the run and the examples are not resolved against memory again.
+        original configuration for those. Only the saved selection is read, so the rest of
+        an older saved body does not block a run API continuation. The saved selection wins,
+        including when the caller omits the field, and a different supplied selection is
+        rejected. On resume the selection only keeps the run in exact mode: the scenario runs
+        the seed groups stored with the run and the examples are not resolved against memory again.
 
         Returns:
             DatasetExampleSelection | None: The selection for this run.
 
         Raises:
             DatasetExampleSelectionError: If a resume request supplies a different selection.
+            ScenarioRunConflictError: If the saved selection is invalid.
         """
         if request.scenario_result_id is None:
             return request.example_selection
         stored = await self._memory.get_scenario_result_header_async(scenario_result_id=request.scenario_result_id)
-        if stored is None or _LAUNCH_REQUEST_METADATA_KEY not in stored.metadata:
+        raw_request = None if stored is None else stored.metadata.get(_LAUNCH_REQUEST_METADATA_KEY)
+        if not isinstance(raw_request, dict):
             return request.example_selection
-        saved = await asyncio.to_thread(self._restore_launch_request, stored=stored)
-        if "example_selection" in request.model_fields_set and request.example_selection != saved.example_selection:
+        raw_selection = raw_request.get("example_selection")
+        try:
+            saved = (
+                None
+                if raw_selection is None
+                else DatasetExampleSelection.model_validate_json(json.dumps(raw_selection), strict=True)
+            )
+        except ValidationError as exc:
+            raise ScenarioRunConflictError(
+                "The saved exact example selection is invalid; the run was not started."
+            ) from exc
+        if "example_selection" in request.model_fields_set and request.example_selection != saved:
             raise DatasetExampleSelectionError(
                 code="conflicting_mode",
                 detail="Resume must keep the saved exact example selection.",
             )
-        return saved.example_selection
+        return saved
 
     @staticmethod
     def _validate_initial_metadata(*, initial_metadata: Mapping[str, Any] | None) -> dict[str, Any]:

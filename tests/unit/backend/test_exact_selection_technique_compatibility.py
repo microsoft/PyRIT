@@ -54,6 +54,8 @@ from unit.mocks import MockPromptTarget
 DATASET = "exact-technique"
 NAMED = f"dataset:named:{DATASET}"
 
+pytestmark = pytest.mark.usefixtures("block_dataset_provider_lookup")
+
 
 @pytest.fixture(autouse=True)
 def rapid_response_catalog() -> Iterator[None]:

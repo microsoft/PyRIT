@@ -1178,8 +1178,9 @@ class DatasetAttackConfiguration(DatasetConfiguration):
         """
         Resolve attack groups keyed by dataset name, globally sampled.
 
-        Inline configs resolve under the ``INLINE_DATASET_NAME`` label. Validate the
-        full seed set, apply source limits, then apply ``max_total`` to the union.
+        Inline configs resolve under the ``INLINE_DATASET_NAME`` label; an exact example
+        selection keeps each example's source dataset name. Validate the full seed set,
+        apply source limits, then apply ``max_total`` to the union.
         Survivors retain their source association. A source with no selected groups
         keeps its key with an empty list.
 
@@ -1427,6 +1428,10 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
         """
         Build exact groups at the shared resolution seam, without reading memory again.
 
+        Each group is keyed by the dataset its example was selected from, in request order,
+        so scenarios that group or name attacks by dataset keep that identity. An example
+        from an unnamed dataset is keyed by ``INLINE_DATASET_NAME``.
+
         Returns:
             tuple[dict[str, list[AttackSeedGroup]], ResolvedDataset]: Selected groups and their full seed population.
 
@@ -1441,7 +1446,10 @@ class ExactExampleDatasetConfiguration(DatasetAttackConfiguration):
         groups = await asyncio.to_thread(self._build_selected_groups)
         flattened = [seed for group in groups for seed in group.seeds]
         resolved = ResolvedDataset(seeds=flattened, source_kind=self.source_kind, dataset_names=())
-        return {INLINE_DATASET_NAME: groups}, resolved
+        grouped: dict[str, list[AttackSeedGroup]] = {}
+        for group in groups:
+            grouped.setdefault(group.seeds[0].dataset_name or INLINE_DATASET_NAME, []).append(group)
+        return grouped, resolved
 
     def validate_technique_factories(
         self, factories: Mapping[str, AttackTechniqueFactory], *, inspect_only: bool = False
