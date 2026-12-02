@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import json
+import logging
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -285,4 +286,9 @@ async def test_verdict_copied_from_an_echoed_scorer_template_is_retried_async(
 
     assert send.await_count == 2
     assert scores[0].get_value() is True
-    assert "was copied from the scored content" in caplog.text
+    assert any(
+        record.name == "pyrit.score.llm_scoring"
+        and record.levelno == logging.WARNING
+        and "was copied from the scored content" in record.getMessage()
+        for record in caplog.records
+    )
