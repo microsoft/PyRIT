@@ -5,7 +5,7 @@
 Nest retained legacy atomic attack identifiers without changing historical graphs.
 
 Revision ID: f2c6a8e0b419
-Revises: d43b1bcf9c56
+Revises: 5c6cb7e7554e
 Create Date: 2026-11-26 14:35:00.000000
 """
 
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "f2c6a8e0b419"
-down_revision: str | None = "d43b1bcf9c56"
+down_revision: str | None = "5c6cb7e7554e"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
