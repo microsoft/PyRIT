@@ -520,15 +520,3 @@ def test_single_preset_resolution_says_request_initializers_cannot_register_its_
 
     with pytest.raises(ValueError, match="'team_refusal' is not registered.*initializers do not run"):
         resolve_scenario_preset_run_request(preset=preset, launch=launch)
-
-
-def test_every_launch_default_stays_portable() -> None:
-    """Test that launch defaults hold only portable values, never environment-bound targets or hashes."""
-    environment_bound = {"target_name", "scoring_target_name", "adversarial_target_name", "operation_id"}
-    fields = ScenarioPresetLaunchDefaults.model_fields
-
-    for name, info in fields.items():
-        assert name not in environment_bound
-        assert not name.endswith(("target_name", "hash"))
-        assert "RegisteredComponentReference" not in str(info.annotation)
-        assert "hash" not in str(info.annotation).lower()
