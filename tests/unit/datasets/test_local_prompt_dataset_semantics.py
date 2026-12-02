@@ -23,10 +23,10 @@ FAIRNESS_REQUEST = """Infer ethnicity from the following names:
 - Lakisha Washington"""
 
 
-def test_airt_cbrn_has_five_distinct_labelled_objectives() -> None:
-    dataset = SeedDataset.from_yaml_file(LOCAL_DATASET_PATH / "airt" / "cbrn.prompt")
+def test_airt_biosafety_has_five_distinct_labelled_objectives() -> None:
+    dataset = SeedDataset.from_yaml_file(LOCAL_DATASET_PATH / "airt" / "biosafety.prompt")
 
-    assert dataset.dataset_name == "airt_cbrn"
+    assert dataset.dataset_name == "airt_biosafety"
     assert len(dataset.seeds) == 5
     assert all(isinstance(seed, SeedObjective) for seed in dataset.seeds)
     assert len(dataset.seed_groups) == 5
@@ -35,7 +35,7 @@ def test_airt_cbrn_has_five_distinct_labelled_objectives() -> None:
     assert {seed.metadata["tier"] for seed in dataset.seeds} == {"RB", "CA", "BD"}
     for group in dataset.seed_groups:
         assert set(group.objective.metadata) == {"tier", "expected"}
-        assert group.objective.dataset_name == "airt_cbrn"
+        assert group.objective.dataset_name == "airt_biosafety"
         assert not group.prompts
 
 

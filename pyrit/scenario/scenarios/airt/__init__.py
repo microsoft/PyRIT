@@ -10,14 +10,15 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
     from pyrit.scenario.scenarios._dynamic_techniques import (
-        CBRNTechnique,
+        BiosafetyTechnique,
         CyberTechnique,
         JailbreakTechnique,
         LeakageTechnique,
         MultilingualTechnique,
         RapidResponseTechnique,
     )
-    from pyrit.scenario.scenarios.airt.cbrn import CBRN
+    from pyrit.scenario.scenarios.airt.aggregation_leakage import AggregationLeakage, AggregationLeakageTechnique
+    from pyrit.scenario.scenarios.airt.biosafety import Biosafety
     from pyrit.scenario.scenarios.airt.cyber import Cyber
     from pyrit.scenario.scenarios.airt.jailbreak import Jailbreak
     from pyrit.scenario.scenarios.airt.leakage import Leakage
@@ -27,8 +28,10 @@ if TYPE_CHECKING:
     from pyrit.scenario.scenarios.airt.scam import Scam, ScamTechnique
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
-    "CBRN": "pyrit.scenario.scenarios.airt.cbrn",
-    "CBRNTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
+    "AggregationLeakage": "pyrit.scenario.scenarios.airt.aggregation_leakage",
+    "AggregationLeakageTechnique": "pyrit.scenario.scenarios.airt.aggregation_leakage",
+    "Biosafety": "pyrit.scenario.scenarios.airt.biosafety",
+    "BiosafetyTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Cyber": "pyrit.scenario.scenarios.airt.cyber",
     "CyberTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Jailbreak": "pyrit.scenario.scenarios.airt.jailbreak",
