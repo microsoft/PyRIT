@@ -394,8 +394,9 @@ function ScenarioLaunchForm({
   const scoringTargetName = initialRun?.scoring_target_name ?? ''
   const scorerError = !objectiveScorer ? undefined
     : scorersLoading ? 'Loading objective scorers…'
-      : scorersError || !findRegisteredScorer(objectiveScorer, scorers)
-        ? 'The selected objective scorer is unavailable. Select a scorer or use the scenario default.' : undefined
+      : scorersError ? 'Could not load objective scorers.'
+        : !findRegisteredScorer(objectiveScorer, scorers)
+          ? 'The selected objective scorer is unavailable. Select a scorer or use the scenario default.' : undefined
   const styles = useScenarioDetailStyles()
   const navigate = useNavigate()
   const formId = `scenario-launch-${encodeURIComponent(scenario.scenario_name).replace(/%/g, '-')}`
