@@ -356,9 +356,7 @@ class RealtimeTarget(OpenAITarget):
         )
 
         # Pattern for Platform OpenAI
-        platform_pattern = re.compile(
-            r"^(wss|https)://api\.openai\.com/(v1(/realtime)?|realtime)$", re.IGNORECASE
-        )
+        platform_pattern = re.compile(r"^(wss|https)://api\.openai\.com/(v1(/realtime)?|realtime)$", re.IGNORECASE)
 
         if not azure_pattern.match(endpoint) and not platform_pattern.match(endpoint):
             logger.warning(
