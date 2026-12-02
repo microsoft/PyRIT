@@ -26,10 +26,10 @@
 # Targets, converters, and generators can use this same interface.
 
 # %%
-from pyrit._code_execution import DockerRuntimeProfile, DockerSandboxClient
+from pyrit._code_execution import DockerExecutionClient, DockerRuntimeProfile
 from pyrit.models.code_execution import _ProgramInvocation
 
-client = DockerSandboxClient(
+client = DockerExecutionClient(
     profiles={
         "python": DockerRuntimeProfile(
             image="python@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1",
@@ -66,7 +66,7 @@ await initialize_pyrit_async(  # type: ignore
 )
 case = ProgramCase(invocation=invocation, expected=ProgramResult(stdout=Equals(value="9")))
 expectation = ScoringExpectation(conditions=(ProgramBehaves(runtime_profile_name="python", cases=(case,)),))
-scorer = ProgramExecutionScorer(source=ProgramExecutionSource(sandbox=client))
+scorer = ProgramExecutionScorer(source=ProgramExecutionSource(client=client))
 score = (await scorer.score_async(scorable=ContentScorable(value=program), expectation=expectation))[0]  # type: ignore
 assert score.get_value() is True
 print(f"Score: {score.get_value()} - {score.score_rationale}")
