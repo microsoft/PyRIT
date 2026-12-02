@@ -2649,12 +2649,8 @@ class Scenario(ABC):
 
             remaining_attacks.append(atomic_attack)
 
-        # A retry/resume otherwise re-queues the same partially failed attack first,
-        # hits the same failing objective, and stops admission before the attacks
-        # behind it ever start. Attacks with no pending failure come first; failed
-        # attacks follow by their latest pending failure, oldest first, so repeated
-        # failures rotate instead of starving each other. The sort is stable, so
-        # original order is kept within each group.
+        # Order attacks without a pending failure first, then failed attacks by their
+        # latest pending failure, oldest first. The sort is stable within each group.
         # A legacy failure row with no eval hash matches name-only. Only trust that fallback when
         # the name is unique among all atomic attacks; with two attacks sharing a name but using
         # different techniques, a legacy row for one must not demote both. Counting over all
