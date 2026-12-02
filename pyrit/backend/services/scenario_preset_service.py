@@ -150,11 +150,28 @@ class ScenarioPresetService:
         Raises:
             ScenarioPresetConflictError: If the stored version no longer matches the version
                 the caller supplied.
-            ValueError: If the preset names a launch default, such as an objective scorer, that
-                this deployment does not register and the launch does not override.
+            ValueError: If the launch does not override a preset scorer that the scenario
+                cannot use or this deployment does not register.
         """
-        stored = await asyncio.to_thread(
-            ScenarioPresetRegistry.get_registry_singleton().resolve_preset,
+        return await asyncio.to_thread(ScenarioPresetService._read_and_resolve, name=name, launch=launch)
+
+    @staticmethod
+    def _read_and_resolve(*, name: str, launch: ResolveScenarioPresetRequest) -> RunScenarioRequest | None:
+        """
+        Read one preset and resolve its run request in one worker-thread hop.
+
+        Resolution reads the scenario and scorer registries, which take locks and can
+        rebuild their catalogs, so it runs off the event loop together with the read.
+
+        Args:
+            name (str): The preset name.
+            launch (ResolveScenarioPresetRequest): The target and execution fields for this launch.
+
+        Returns:
+            RunScenarioRequest | None: The resolved run request, or None if nothing usable
+            is stored under *name*.
+        """
+        stored = ScenarioPresetRegistry.get_registry_singleton().resolve_preset(
             name=name,
             expected_version=launch.expected_version,
         )
