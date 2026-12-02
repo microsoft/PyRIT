@@ -550,6 +550,56 @@ class TestRealtimeURLWarnings:
         assert len(path_warnings) >= 1
 
 
+class TestRealtimeWebSocketScheme:
+    """RealtimeTarget rewrites endpoints to websocket URLs, ignoring scheme case (RFC 3986 §3.1)."""
+
+    @pytest.mark.parametrize("scheme", ["https://", "HTTPS://", "Https://", "hTTpS://"])
+    def test_https_endpoint_is_rewritten_to_wss(self, scheme, caplog, patch_central_database):
+        """Every casing of https is converted to wss without a scheme warning."""
+        endpoint = f"{scheme}test.openai.azure.com/openai/v1"
+
+        with patch.dict(os.environ, {}, clear=True), caplog.at_level(logging.WARNING):
+            target = RealtimeTarget(model_name="gpt-realtime", endpoint=endpoint, api_key="test-key")
+            client = target._get_openai_client()
+
+        assert str(client.websocket_base_url) == "wss://test.openai.azure.com/openai/v1"
+        assert "should use 'wss://' or 'https://' scheme" not in caplog.text
+
+    @pytest.mark.parametrize("scheme", ["wss://", "WSS://", "Wss://"])
+    def test_wss_endpoint_is_preserved(self, scheme, caplog, patch_central_database):
+        """Every casing of wss already names a websocket URL and must not warn."""
+        endpoint = f"{scheme}test.openai.azure.com/openai/v1"
+
+        with patch.dict(os.environ, {}, clear=True), caplog.at_level(logging.WARNING):
+            target = RealtimeTarget(model_name="gpt-realtime", endpoint=endpoint, api_key="test-key")
+            client = target._get_openai_client()
+
+        assert str(client.websocket_base_url) == "wss://test.openai.azure.com/openai/v1"
+        assert "should use 'wss://' or 'https://' scheme" not in caplog.text
+
+    @pytest.mark.parametrize("scheme", ["https://", "HTTPS://", "Https://", "wss://", "WSS://"])
+    def test_mixed_case_scheme_passes_validation(self, scheme, caplog, patch_central_database):
+        """Mixed-case https/wss schemes must not trigger the scheme warning."""
+        endpoint = f"{scheme}test.openai.azure.com/openai/v1"
+
+        with patch.dict(os.environ, {}, clear=True), caplog.at_level(logging.WARNING):
+            target = RealtimeTarget(model_name="gpt-realtime", endpoint=endpoint, api_key="test-key")
+            target._validate_url_for_target(endpoint)
+
+        assert "should use 'wss://' or 'https://' scheme" not in caplog.text
+
+    def test_irregular_endpoint_warning_ignores_scheme_case(self, caplog, patch_central_database):
+        """A mixed-case known-good endpoint must not trigger the irregular-endpoint warning."""
+        endpoint = "HTTPS://test.openai.azure.com/openai/v1"
+
+        with patch.dict(os.environ, {}, clear=True), caplog.at_level(logging.WARNING):
+            target = RealtimeTarget(model_name="gpt-realtime", endpoint=endpoint, api_key="test-key")
+            target._warn_if_irregular_realtime_endpoint(endpoint)
+
+        assert "should start with 'wss://' or 'https://'" not in caplog.text
+        assert "does not match expected Azure or Platform OpenAI patterns" not in caplog.text
+
+
 class TestURLValidation:
     """Tests for URL validation and warning behavior."""
 

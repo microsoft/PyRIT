@@ -277,6 +277,26 @@ class RealtimeTarget(OpenAITarget):
             },
         )
 
+    @staticmethod
+    def _to_websocket_url(endpoint: str) -> str:
+        """
+        Rewrite an endpoint's scheme for a websocket connection.
+
+        URL schemes are case-insensitive (RFC 3986 §3.1), so ``HTTPS://...`` must be
+        treated the same as ``https://...``. An ``https`` or ``wss`` scheme is
+        normalised to lowercase ``wss``; any other scheme is returned unchanged.
+
+        Args:
+            endpoint: The endpoint URL to rewrite.
+
+        Returns:
+            str: The endpoint with a ``wss`` scheme, or the endpoint unchanged.
+        """
+        scheme, separator, remainder = endpoint.partition("://")
+        if separator and scheme.lower() in ("https", "wss"):
+            return f"wss://{remainder}"
+        return endpoint
+
     def _validate_url_for_target(self, endpoint_url: str) -> None:
         """
         Validate URL for Realtime API with websocket-specific checks.
@@ -284,11 +304,12 @@ class RealtimeTarget(OpenAITarget):
         Args:
             endpoint_url: The endpoint URL to validate.
         """
-        # Convert https to wss for validation (this is expected for websockets)
-        check_url = endpoint_url.replace("https://", "wss://") if endpoint_url.startswith("https://") else endpoint_url
+        # Convert https to wss for validation (this is expected for websockets).
+        # URL schemes are case-insensitive, so this also handles HTTPS://.
+        check_url = self._to_websocket_url(endpoint_url)
 
         # Check for proper scheme
-        if not check_url.startswith("wss://"):
+        if not check_url.lower().startswith("wss://"):
             logger.warning(
                 f"Realtime endpoint should use 'wss://' or 'https://' scheme, got: {endpoint_url}. "
                 "The endpoint may not work correctly."
@@ -311,8 +332,10 @@ class RealtimeTarget(OpenAITarget):
         # Platform OpenAI: wss://api.openai.com/v1
         # Also accept https:// versions that will be converted to wss://
 
-        # Check for proper scheme (wss:// or https://)
-        if not endpoint.startswith(("wss://", "https://")):
+        # Check for proper scheme (wss:// or https://). Compare against the
+        # normalised websocket URL so mixed-case schemes such as HTTPS:// pass.
+        check_endpoint = self._to_websocket_url(endpoint)
+        if not check_endpoint.lower().startswith("wss://"):
             logger.warning(
                 f"Realtime endpoint should start with 'wss://' or 'https://', got: {endpoint}. "
                 "This may cause connection issues."
@@ -328,7 +351,7 @@ class RealtimeTarget(OpenAITarget):
         # Pattern for Platform OpenAI
         platform_pattern = re.compile(r"^(wss|https)://api\.openai\.com/(v1(/realtime)?|realtime)$")
 
-        if not azure_pattern.match(endpoint) and not platform_pattern.match(endpoint):
+        if not azure_pattern.match(check_endpoint) and not platform_pattern.match(check_endpoint):
             logger.warning(
                 f"Realtime endpoint URL does not match expected Azure or Platform OpenAI patterns: {endpoint}. "
                 "Expected formats: 'wss://resource.openai.azure.com/openai/v1' or 'wss://api.openai.com/v1'"
@@ -343,12 +366,9 @@ class RealtimeTarget(OpenAITarget):
             AsyncOpenAI: Configured AsyncOpenAI client for Realtime API.
         """
         if self._realtime_client is None:
-            # Convert https:// to wss:// for websocket connections if needed
-            websocket_base_url = (
-                self._endpoint.replace("https://", "wss://")
-                if self._endpoint.startswith("https://")
-                else self._endpoint
-            )
+            # Convert https:// to wss:// for websocket connections if needed.
+            # URL schemes are case-insensitive, so this also handles HTTPS://.
+            websocket_base_url = self._to_websocket_url(self._endpoint)
 
             logger.info(f"Creating realtime client with websocket_base_url: {websocket_base_url}")
 
