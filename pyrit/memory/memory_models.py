@@ -42,6 +42,7 @@ from pyrit.common.utils import to_sha256
 from pyrit.memory.analytics_identity_v1 import ObjectiveTargetAnalyticsIdentityV1
 from pyrit.memory.analytics_sql import ResolvedAttackIdentifierHash
 from pyrit.models import (
+    MEDIA_PATH_DATA_TYPES,
     SEED_RESPONSE_JSON_SCHEMA_METADATA_KEY,
     AtomicAttackEvaluationIdentifier,
     AtomicAttackIdentifier,
@@ -361,8 +362,8 @@ class PromptGenerationEntry(Base):
         self.id = generation.id
         self.created_at = generation.created_at
         self.pyrit_version = pyrit.__version__
-        for column, value in self.column_values(generation).items():
-            setattr(self, column, value)
+        for column_name, value in self.column_values(generation).items():
+            setattr(self, column_name, value)
 
     @staticmethod
     def column_values(generation: PromptGenerationRecord) -> dict[str, Any]:
@@ -1918,10 +1919,13 @@ class SeedEntry(Base):
         self.data_type = entry.data_type
         self.name = entry.name
         self.dataset_name = entry.dataset_name
-        self.harm_categories = list(entry.harm_categories) if entry.harm_categories else None
+        # The list valued facets keep their shape: an empty list is stored as
+        # an empty list, so a seed read back matches what was written instead
+        # of silently becoming None.
+        self.harm_categories = list(entry.harm_categories) if entry.harm_categories is not None else None
         self.description = entry.description
-        self.authors = list(entry.authors) if entry.authors else None
-        self.groups = list(entry.groups) if entry.groups else None
+        self.authors = list(entry.authors) if entry.authors is not None else None
+        self.groups = list(entry.groups) if entry.groups is not None else None
         self.source = entry.source
         self.date_added = entry.date_added
         self.added_by = entry.added_by
@@ -1944,9 +1948,16 @@ class SeedEntry(Base):
 
         # SeedPrompt-specific fields
         if isinstance(entry, SeedPrompt):
-            self.parameters = list(entry.parameters) if entry.parameters else None
+            self.parameters = list(entry.parameters) if entry.parameters is not None else None
             self.sequence = entry.sequence
             self.role = entry.role
+        elif isinstance(entry, SeedSimulatedConversation):
+            # The simulated conversation occupies its own sequence slot in the
+            # group, and the seed example ordering reads the column, so the
+            # declared sequence persists instead of silently becoming NULL.
+            self.parameters = None
+            self.sequence = entry.sequence
+            self.role = None
         else:
             self.parameters = None
             self.sequence = None
@@ -2151,6 +2162,8 @@ class SeedEntry(Base):
                     prompt_group_id=self.prompt_group_id,
                     num_turns=config.get("num_turns", 3),
                     sequence=config.get("sequence", 0),
+                    mode=config.get("mode", "turn_by_turn"),
+                    use_target_tools=config.get("use_target_tools", False),
                     pyrit_version=config.get("pyrit_version"),
                     is_general_technique=self.is_general_technique,
                     **prompt_config,
@@ -2832,6 +2845,36 @@ class ScenarioResultEntry(Base):
         return f"ScenarioResultEntry: {self.scenario_name} (version {self.scenario_version})"
 
 
+SIMULATED_CONVERSATION_PROMPT_FIELDS = (
+    "adversarial_chat_system_prompt",
+    "simulated_target_system_prompt",
+    "next_message_system_prompt",
+)
+
+
+def planned_media_values(seed_group: dict[str, Any]) -> list[str]:
+    """
+    Return the media paths a stored planned seed group references.
+
+    Args:
+        seed_group (dict[str, Any]): A ``ScenarioPlanSeedGroupEntry.seed_group`` value.
+
+    Returns:
+        list[str]: The media paths, in seed order.
+    """
+    values: list[str] = []
+    for seed in seed_group.get("seeds", []):
+        prompts = [seed]
+        if seed.get("seed_type") == "simulated_conversation":
+            prompts = [seed.get(field) for field in SIMULATED_CONVERSATION_PROMPT_FIELDS]
+        values.extend(
+            prompt["value"]
+            for prompt in prompts
+            if isinstance(prompt, dict) and prompt.get("data_type") in MEDIA_PATH_DATA_TYPES
+        )
+    return values
+
+
 class ScenarioPlanSeedGroupEntry(Base):
     """
     One seed group a scenario run planned, stored when the run is created.
@@ -2844,6 +2887,7 @@ class ScenarioPlanSeedGroupEntry(Base):
     __tablename__ = "ScenarioPlanSeedGroupEntries"
     __table_args__ = (
         Index("ix_ScenarioPlanSeedGroupEntries_scenario_result_id_position", "scenario_result_id", "position"),
+        Index("ix_ScenarioPlanSeedGroupEntries_has_media", "has_media"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
@@ -2856,6 +2900,8 @@ class ScenarioPlanSeedGroupEntry(Base):
     position: Mapped[int] = mapped_column(INTEGER, nullable=False)
     #: The ``AttackSeedGroup`` as JSON.
     seed_group: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    #: Whether ``seed_group`` references media files, so media cleanup reads only these rows.
+    has_media: Mapped[bool] = mapped_column(Boolean, nullable=False)
 
     def __init__(
         self, *, scenario_result_id: uuid.UUID, dataset_name: str, position: int, seed_group: AttackSeedGroup
@@ -2874,6 +2920,7 @@ class ScenarioPlanSeedGroupEntry(Base):
         self.dataset_name = dataset_name
         self.position = position
         self.seed_group = seed_group.model_dump(mode="json")
+        self.has_media = bool(planned_media_values(self.seed_group))
 
     def get_seed_group(self) -> AttackSeedGroup:
         """

@@ -1,10 +1,13 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
+import type { ReactElement } from 'react'
 import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from 'react-router'
 
 import { attacksApi, operationsApi, scenariosApi } from '@/services/api'
 import { useRuntime } from '@/hooks/useRuntime'
+import { ThemeProvider } from '@/hooks/useTheme'
+import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { deferred } from '@/test-utils/deferred'
 import { findRemovalConfirmation, pick } from '@/test-utils/findingDialog'
 import { CONTOSO_FINDING_FIELDS, DEFAULT_FINDING_FIELDS_FIXTURE } from '@/test-utils/findingFieldsFixtures'
@@ -48,19 +51,23 @@ const EMPTY = { items: [], has_more: false, next_offset: null }
 const NOT_FOUND = { isAxiosError: true, response: { status: 404, data: { detail: 'missing' } } }
 const conflict = (detail: object) => ({ isAxiosError: true, response: { status: 409, data: { detail } } })
 
+function operationRoutes(route: string, onOperationChanged?: () => void): ReactElement {
+  return (
+    <MemoryRouter initialEntries={[route]}>
+      <Routes>
+        <Route path="/operations" element={<h1>Operations list</h1>} />
+        <Route path="/operations/:operationId"
+          element={<OperationDetailPage onOperationChanged={onOperationChanged} />} />
+      </Routes>
+    </MemoryRouter>
+  )
+}
+
 /** Renders the page and returns a function that renders it again, as a context change would. */
 function renderPage(route = '/operations/op-1', onOperationChanged?: () => void): () => void {
   // A new element each time, so React renders the page again instead of keeping the previous output.
   const page = () => (
-    <FluentProvider theme={webLightTheme}>
-      <MemoryRouter initialEntries={[route]}>
-        <Routes>
-          <Route path="/operations" element={<h1>Operations list</h1>} />
-          <Route path="/operations/:operationId"
-            element={<OperationDetailPage onOperationChanged={onOperationChanged} />} />
-        </Routes>
-      </MemoryRouter>
-    </FluentProvider>
+    <FluentProvider theme={webLightTheme}>{operationRoutes(route, onOperationChanged)}</FluentProvider>
   )
   const { rerender } = render(page())
   return () => { rerender(page()) }
@@ -137,7 +144,12 @@ it('deletes an empty operation after confirmation and returns to the operations 
   const user = userEvent.setup()
   const onOperationChanged = jest.fn()
   jest.mocked(operationsApi.delete).mockResolvedValue(undefined)
-  renderPage(undefined, onOperationChanged)
+  // The app root keeps Tabster alive, so it can restore the page the dialog hid after navigation.
+  render(
+    <UserPreferencesProvider accountKey="local">
+      <ThemeProvider>{operationRoutes('/operations/op-1', onOperationChanged)}</ThemeProvider>
+    </UserPreferencesProvider>,
+  )
   const remove = await screen.findByRole('button', { name: 'Delete' })
   expect(remove).toHaveAccessibleDescription('Delete this empty operation.')
   await user.click(remove)
@@ -152,8 +164,7 @@ it('deletes an empty operation after confirmation and returns to the operations 
   await user.click(remove)
   dialog = screen.getByRole('dialog', { name: 'Delete operation?' })
   await user.click(within(dialog).getByRole('button', { name: 'Delete operation' }))
-  // JSDOM can leave Tabster's modal aria-hidden after navigation; the seeded browser test checks the accessible page.
-  expect(await screen.findByText('Operations list')).toBeInTheDocument()
+  expect(await screen.findByRole('heading', { level: 1, name: 'Operations list' })).toBeInTheDocument()
   expect(operationsApi.delete).toHaveBeenCalledWith('op-1')
   expect(onOperationChanged).toHaveBeenCalledTimes(1)
 })

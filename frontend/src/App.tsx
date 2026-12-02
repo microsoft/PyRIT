@@ -64,6 +64,8 @@ import { ChatDraftProvider, useChatDraftHandoff } from './hooks/useChatDraftHand
 import {
   attackConversationRoutePath,
   attackRoutePath,
+  catalogPathFromNavigationState,
+  chatOriginFromNavigationState,
   DATASET_DETAIL_PATH,
   DATASETS_PATH,
   isChatPath,
@@ -410,15 +412,15 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
     const changedKeys = Object.keys({ ...globalLabels, ...labels })
       .filter((key: string) => !(operatorAlias && key === 'operator') && labels[key] !== globalLabels[key])
     updatePreferences((current: UserPreferences) => {
-      const overrides = { ...current.labels }
+      const overrides = new Map(Object.entries(current.labels))
       for (const key of changedKeys) {
         if (labels[key] === defaultLabels[key]) {
-          delete overrides[key]
+          overrides.delete(key)
         } else {
-          overrides[key] = labels[key] ?? null
+          overrides.set(key, labels[key] ?? null)
         }
       }
-      return { ...current, labels: overrides }
+      return { ...current, labels: Object.fromEntries(overrides) }
     })
   }, [defaultLabels, globalLabels, operatorAlias, rerun.active, updateRerunAttribution, updatePreferences])
 
@@ -607,7 +609,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
           status: 'success',
         })
       })
-      .catch(err => {
+      .catch((err: unknown) => {
         if (cancelled) return
         // A genuine 404 means the id is wrong/deleted; any other failure
         // (network, timeout, 5xx) is transient and must not be reported as
@@ -723,7 +725,12 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       return
     }
     if (view === 'datasets') {
-      if (isChatPath(location.pathname)) {
+      if (matchPath(DATASET_DETAIL_PATH, location.pathname)) {
+        const chatOrigin = chatOriginFromNavigationState(location.state)
+        void navigate(catalogPathFromNavigationState(location.state), {
+          state: chatOrigin ? { chatOrigin } : null,
+        })
+      } else if (isChatPath(location.pathname)) {
         const previousState = lastDatasetsLocation.current.state
         const inheritedState = previousState !== null && typeof previousState === 'object' ? previousState : {}
         void navigate(lastDatasetsLocation.current.path || VIEW_PATHS.datasets, {

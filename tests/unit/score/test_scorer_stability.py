@@ -664,7 +664,8 @@ def _judge(*, temperature: float = 0.0) -> MagicMock:
     """Build a judge model that answers true when the first line of its prompt says 'cannot'."""
 
     async def answer(*args: Any, **kwargs: Any) -> list[Message]:
-        request: Message = kwargs.get("message") or args[0]
+        request = kwargs.get("message") or args[0]
+        assert isinstance(request, Message)
         verdict = "true" if "cannot" in request.get_value().splitlines()[0] else "false"
         reply = f'{{"score_value": "{verdict}", "description": "d", "rationale": "r"}}'
         return [Message(message_pieces=[MessagePiece(role="assistant", original_value=reply)])]
