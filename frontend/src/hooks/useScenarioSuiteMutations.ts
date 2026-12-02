@@ -43,8 +43,8 @@ export interface ScenarioSuiteMutations {
   /** Deletes the preset. The scenarios it referenced stay stored. */
   readonly deleteSuite: (item: ScenarioSuiteResponse) => Promise<SuiteMutationOutcome>
   /**
-   * Deletes a stored scenario no preset uses. The server does not check presets, so this
-   * reads them first and refuses when one now uses the scenario.
+   * Deletes a stored scenario no preset uses. It reads the presets first and refuses
+   * when one now uses the scenario; the server refuses too, with a 409.
    */
   readonly deleteScenario: (item: ScenarioPresetResponse) => Promise<SuiteMutationOutcome>
 }
@@ -201,18 +201,31 @@ export function useScenarioSuiteMutations(
 
   const deleteScenario = useCallback((item: ScenarioPresetResponse): Promise<SuiteMutationOutcome> => run(async () => {
     const { name } = item.preset
-    try {
+    const usedBy = async (): Promise<string[]> => {
       const { items } = await scenarioSuitesApi.list()
-      const usedBy = items
+      return items
         .filter((suite) => suite.suite.entries.some((entry) => entry.preset_name === name))
         .map((suite) => suite.suite.name)
-      if (usedBy.length > 0) {
-        return { status: 'failed', error: `'${name}' was not deleted because ${usedBy.join(', ')} now uses it.` }
+    }
+    const inUse = (users: string[]): SuiteMutationOutcome => (
+      { status: 'failed', error: `'${name}' was not deleted because ${users.join(', ')} now uses it.` }
+    )
+    try {
+      const users = await usedBy()
+      if (users.length > 0) {
+        return inUse(users)
       }
       await scenarioPresetsApi.remove(name, item.version ?? undefined)
       return { status: 'done' }
     } catch (err: unknown) {
-      return failure(err, item.preset.name)
+      // The server also answers 409 when a preset started using the scenario after the check above.
+      if (toApiError(err).status === 409) {
+        const users = await usedBy().catch(() => [])
+        if (users.length > 0) {
+          return inUse(users)
+        }
+      }
+      return failure(err, name)
     }
   }), [run])
 

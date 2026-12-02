@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import pytest
 
@@ -15,6 +16,7 @@ from pyrit.backend.services import (
     get_scenario_preset_service,
 )
 from pyrit.backend.services import scenario_preset_service as preset_service_module
+from pyrit.backend.services.scenario_preset_service import ScenarioPresetInUseError
 from pyrit.models import (
     DatasetSourceInput,
     Parameter,
@@ -24,12 +26,14 @@ from pyrit.models import (
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
 )
-from pyrit.models.catalog import RegisteredScenario
+from pyrit.models.catalog import RegisteredScenario, ScenarioSuite, ScenarioSuiteEntry
 from pyrit.registry import (
     ScenarioPresetConflictError,
     ScenarioPresetNameRegisteredError,
     ScenarioPresetRegistry,
     ScenarioPresetStorage,
+    ScenarioSuiteRegistry,
+    ScenarioSuiteStorage,
 )
 
 SCENARIO_NAME = "foundry.red_team_agent"
@@ -87,8 +91,16 @@ def preset_registry(tmp_path: Path) -> Iterator[ScenarioPresetRegistry]:
 
 
 @pytest.fixture
-def service(preset_registry: ScenarioPresetRegistry) -> ScenarioPresetService:
-    """Create a service reading through the isolated preset registry."""
+def suite_registry(tmp_path: Path) -> Iterator[ScenarioSuiteRegistry]:
+    """Install a suite registry backed by an isolated directory as the process singleton."""
+    instance = ScenarioSuiteRegistry(storage=ScenarioSuiteStorage(source=str(tmp_path / "suites")))
+    with patch.object(ScenarioSuiteRegistry, "get_registry_singleton", return_value=instance):
+        yield instance
+
+
+@pytest.fixture
+def service(preset_registry: ScenarioPresetRegistry, suite_registry: ScenarioSuiteRegistry) -> ScenarioPresetService:
+    """Create a service reading through the isolated preset and suite registries."""
     return ScenarioPresetService()
 
 
@@ -218,6 +230,45 @@ class TestPresetCrud:
             await service.delete_preset_async(name="quick_scan", expected_version=created.version)
 
         assert await service.delete_preset_async(name="quick_scan", expected_version=updated.version) is True
+
+    async def test_delete_of_a_preset_a_suite_uses_is_refused(
+        self,
+        service: ScenarioPresetService,
+        suite_registry: ScenarioSuiteRegistry,
+        registered_scenario: RegisteredScenario,
+    ) -> None:
+        created = await service.save_preset_async(preset=_preset(), expected_version=None)
+        for suite_name in ("nightly", "weekly"):
+            suite_registry.save_suite(
+                suite=ScenarioSuite(
+                    name=suite_name, entries=[ScenarioSuiteEntry(entry_id=uuid4(), preset_name="quick_scan")]
+                ),
+                expected_version=None,
+            )
+
+        with pytest.raises(ScenarioPresetInUseError) as raised:
+            await service.delete_preset_async(name="quick_scan", expected_version=created.version)
+
+        assert raised.value.suite_names == ["nightly", "weekly"]
+        assert await service.get_preset_async(name="quick_scan") is not None
+
+    async def test_delete_of_a_stored_preset_a_registration_backs_is_allowed(
+        self,
+        service: ScenarioPresetService,
+        preset_registry: ScenarioPresetRegistry,
+        suite_registry: ScenarioSuiteRegistry,
+        registered_scenario: RegisteredScenario,
+    ) -> None:
+        preset_registry.register_preset(preset=_preset())
+        preset_registry._get_storage().save_preset(preset=_preset(description="local copy"), expected_version=None)
+        suite_registry.save_suite(
+            suite=ScenarioSuite(
+                name="nightly", entries=[ScenarioSuiteEntry(entry_id=uuid4(), preset_name="quick_scan")]
+            ),
+            expected_version=None,
+        )
+
+        assert await service.delete_preset_async(name="quick_scan") is True
 
 
 class TestRegisteredPresets:

@@ -79,7 +79,8 @@ export default function ScenarioPresetRegistry() {
   // Dialogs return focus to the button that opened them.
   const restoreFocusTarget = useRestoreFocusTarget()
   // Set after a delete; the reload can swap the header button for the empty state's.
-  const focusNewPresetAfterLoad = useRef(false)
+  // 'ifLost' moves focus only when the reload removed the focused control.
+  const focusNewPresetAfterLoad = useRef<'always' | 'ifLost' | null>(null)
   const addScenarioButtons = useRef(new Map<string, HTMLButtonElement>())
   const [openNames, setOpenNames] = useState<ReadonlySet<string>>(new Set())
   const [newOpen, setNewOpen] = useState(false)
@@ -88,7 +89,8 @@ export default function ScenarioPresetRegistry() {
   const [addingName, setAddingName] = useState<string | null>(null)
   const [editingName, setEditingName] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<ScenarioSuiteResponse | null>(null)
-  const [deletingScenarioName, setDeletingScenarioName] = useState<string | null>(null)
+  // The scenario as it was when Delete was clicked, so Delete sends the version the user confirmed.
+  const [deletingScenarioClicked, setDeletingScenarioClicked] = useState<ScenarioPresetResponse | null>(null)
   const [unusedOpen, setUnusedOpen] = useState(false)
   const [sharedEdit, setSharedEdit] = useState<SharedEdit | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -109,8 +111,14 @@ export default function ScenarioPresetRegistry() {
   )
   const adding = currentSuite(addingName)
   const editing = currentSuite(editingName)
-  // A reload while Delete is open can show that a preset now uses the scenario.
-  const deletingScenario = unused.find((item) => item.preset.name === deletingScenarioName)
+  // A reload while Delete is open can show that the scenario changed or that a preset now uses it.
+  const deletingScenarioName = deletingScenarioClicked?.preset.name ?? null
+  const deletingScenarioLatest = unused.find((item) => item.preset.name === deletingScenarioName)
+  const deletingScenarioChanged = deletingScenarioLatest !== undefined
+    && deletingScenarioLatest.version !== deletingScenarioClicked?.version
+  const deletingScenario = deletingScenarioLatest !== undefined && !deletingScenarioChanged
+    ? deletingScenarioClicked ?? undefined
+    : undefined
   const deletingScenarioUsers = deletingScenarioName === null
     ? []
     : library.suites
@@ -149,15 +157,16 @@ export default function ScenarioPresetRegistry() {
     setDeleting(null)
     const outcome = await mutations.deleteSuite(item)
     reportOutcome(outcome)
-    if (outcome.status === 'done') focusNewPresetAfterLoad.current = true
+    if (outcome.status === 'done') focusNewPresetAfterLoad.current = 'always'
   }
 
   const handleDeleteScenario = async (item: ScenarioPresetResponse): Promise<void> => {
-    setDeletingScenarioName(null)
+    setDeletingScenarioClicked(null)
     const outcome = await mutations.deleteScenario(item)
     reportOutcome(outcome)
-    // The deleted row takes the focused button with it.
-    if (outcome.status === 'done') focusNewPresetAfterLoad.current = true
+    // The deleted row takes the focused button with it. A refused delete can also remove
+    // the row, when the reload shows a preset now uses the scenario.
+    focusNewPresetAfterLoad.current = outcome.status === 'done' ? 'always' : 'ifLost'
   }
 
   const handleAddUnused = async (item: ScenarioPresetResponse, target: ScenarioSuiteResponse): Promise<void> => {
@@ -174,9 +183,11 @@ export default function ScenarioPresetRegistry() {
 
   // After a delete removes the focused card, focus the New preset button the reload rendered.
   useEffect(() => {
-    if (!focusNewPresetAfterLoad.current || library.loading) return
-    focusNewPresetAfterLoad.current = false
-    newPresetButton.current?.focus()
+    const mode = focusNewPresetAfterLoad.current
+    if (mode === null || library.loading) return
+    focusNewPresetAfterLoad.current = null
+    const focusLost = document.activeElement === null || document.activeElement === document.body
+    if (mode === 'always' || focusLost) newPresetButton.current?.focus()
   }, [library.loading, library.suites, library.presets])
 
   return (
@@ -293,7 +304,7 @@ export default function ScenarioPresetRegistry() {
           onOpenChange={setUnusedOpen}
           onEdit={(item) => void navigate(presetEditorRoutePath(item.preset.name))}
           onAddTo={(item, target) => void handleAddUnused(item, target)}
-          onDelete={(item) => setDeletingScenarioName(item.preset.name)}
+          onDelete={setDeletingScenarioClicked}
         />
       )}
 
@@ -344,14 +355,18 @@ export default function ScenarioPresetRegistry() {
         confirmLabel="Delete"
         confirmDisabled={deletingScenario === undefined}
         onConfirm={() => { if (deletingScenario) void handleDeleteScenario(deletingScenario) }}
-        onCancel={() => setDeletingScenarioName(null)}
+        onCancel={() => setDeletingScenarioClicked(null)}
+        // The row that opened it is gone when a preset now uses the scenario or it was deleted.
+        onOpenerGone={() => newPresetButton.current?.focus()}
       >
         {deletingScenario
           ? 'This deletes the saved scenario. No preset uses it.'
-          : deletingScenarioUsers.length > 0
-            ? `${deletingScenarioUsers.join(', ')} now uses this scenario, so it can't be deleted here. `
-              + 'Remove it from that preset first.'
-            : 'This scenario was already deleted.'}
+          : deletingScenarioChanged
+            ? 'This scenario changed after you opened this. Cancel, review it, then delete it again.'
+            : deletingScenarioUsers.length > 0
+              ? `${deletingScenarioUsers.join(', ')} now uses this scenario, so it can't be deleted here. `
+                + 'Remove it from that preset first.'
+              : 'This scenario was already deleted.'}
       </ConfirmDialog>
       <ConfirmDialog
         open={sharedEdit !== null}

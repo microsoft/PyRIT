@@ -17,6 +17,8 @@ interface ConfirmDialogProps {
   cancelLabel?: string
   /** Disables Confirm while the action no longer applies, such as after a reload. */
   confirmDisabled?: boolean
+  /** Moves focus somewhere sensible when the control that opened the dialog left the page. */
+  onOpenerGone?: () => void
   onConfirm: () => void
   onCancel: () => void
   children: React.ReactNode
@@ -28,6 +30,7 @@ export default function ConfirmDialog({
   confirmLabel = 'Confirm',
   cancelLabel = 'Cancel',
   confirmDisabled = false,
+  onOpenerGone,
   onConfirm,
   onCancel,
   children,
@@ -45,7 +48,11 @@ export default function ConfirmDialog({
     returnFocusTo.current = null
     if (opener?.isConnected) {
       opener.focus()
+    } else if (opener) {
+      onOpenerGone?.()
     }
+    // Runs on open changes only; the callback is read when the dialog closes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
   return (

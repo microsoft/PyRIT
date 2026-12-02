@@ -26,6 +26,7 @@ import { useRegistryUnusedScenariosStyles } from './RegistryUnusedScenarios.styl
 
 const NO_TARGET_HINT = 'Create a preset with New preset first, then add this scenario to it.'
 const ISSUE_HINT = 'Fix this scenario with Edit, or delete it, before adding it to a preset.'
+const UNAVAILABLE_HINT = "This scenario isn't available in this deployment, so it can't be edited or added to a preset."
 
 interface RegistryUnusedScenariosProps {
   /** Stored scenarios that no preset references. */
@@ -109,7 +110,10 @@ function UnusedScenarioRow({ item, scenario, targets, busy, onEdit, onAddTo, onD
   const description = memberDescription({ preset: item, scenario })
   const techniques = memberTechniqueNames({ preset: item, scenario })
   // A scenario with issues would make its preset need attention, which hides it from the Scanner.
-  const addHint = item.issues.length > 0 ? ISSUE_HINT : targets.length === 0 ? NO_TARGET_HINT : null
+  // The editor cannot fix a scenario this deployment doesn't register, so that one can only be deleted.
+  const unavailable = item.issues.some((issue) => issue.field === 'scenario_name')
+  const issueHint = unavailable ? UNAVAILABLE_HINT : ISSUE_HINT
+  const addHint = item.issues.length > 0 ? issueHint : targets.length === 0 ? NO_TARGET_HINT : null
   const addLabel = `Add ${name} to a preset`
 
   return (

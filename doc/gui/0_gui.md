@@ -235,7 +235,8 @@ Saved scenarios that no preset uses, such as scenario presets saved by PyRIT
 They are listed under **Not in any preset** at the end of this page, with **Edit**,
 **Add to preset**, and **Delete**. Add one to a preset to launch it from the Scanner;
 create a preset with **New preset** first if none exists, and fix a scenario with
-issues before adding it. **Delete** refuses a scenario that a preset now uses.
+issues before adding it. **Delete** refuses a scenario that a preset now uses, and
+so does the API's `DELETE /api/scenario-presets/{name}`, with a 409 naming the presets.
 Presets are stored separately from live component instances.
 Preset launch dialogs apply arriving target defaults only to untouched selections.
 An explicit target choice, including clearing an optional adversarial target to

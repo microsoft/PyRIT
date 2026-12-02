@@ -18,6 +18,7 @@ from pyrit.backend.models import (
     ScenarioPresetResponse,
 )
 from pyrit.backend.services import ScenarioPresetService
+from pyrit.backend.services.scenario_preset_service import ScenarioPresetInUseError
 from pyrit.models import ScenarioPreset, ScenarioRunSizeComponent, ScenarioRunSizeEstimate
 from pyrit.registry import (
     ScenarioPresetConflictError,
@@ -524,6 +525,16 @@ class TestDeletePreset:
         assert response.json()["detail"] == (
             f"Scenario preset '{PRESET_NAME}' changed since it was read; re-read it and retry"
         )
+
+    def test_delete_of_a_preset_a_suite_uses_is_a_conflict(self, client: TestClient, service: MagicMock) -> None:
+        service.delete_preset_async = AsyncMock(
+            side_effect=ScenarioPresetInUseError(name=PRESET_NAME, suite_names=["nightly"])
+        )
+
+        response = client.delete(f"/api/scenario-presets/{PRESET_NAME}", params={"expected_version": "v1"})
+
+        assert response.status_code == 409
+        assert "nightly" in response.json()["detail"]
 
     def test_delete_reports_a_missing_preset(self, client: TestClient, service: MagicMock) -> None:
         service.delete_preset_async = AsyncMock(return_value=False)
