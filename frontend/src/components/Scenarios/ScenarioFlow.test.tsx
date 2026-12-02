@@ -270,7 +270,8 @@ describe('Scenario catalog-to-run integration', () => {
       const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
       renderFlow()
 
-      await user.click(await screen.findByRole('link', { name: SCENARIO_NAME }))
+      await user.click(await screen.findByRole('button', { name: /^Other scenarios/ }))
+      await user.click(screen.getByRole('link', { name: SCENARIO_NAME }))
       const estimate = await screen.findByRole('region', { name: 'Run estimate' })
       await waitFor(() => expect(within(estimate).getAllByRole('definition')[0]).toHaveTextContent(/^2$/))
       await user.click(screen.getByTestId('launch-scenario-btn'))
