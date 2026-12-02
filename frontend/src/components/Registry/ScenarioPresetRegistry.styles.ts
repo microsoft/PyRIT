@@ -15,6 +15,10 @@ export const useScenarioPresetRegistryStyles = makeStyles({
     overflowX: 'hidden',
     overflowY: 'auto',
     backgroundColor: WORKSPACE_CANVAS_BACKGROUND,
+    // The page scrolls, so its message bars and cards keep their height instead of being clipped.
+    '& > *': {
+      flexShrink: 0,
+    },
     [NARROW_VIEWPORT_QUERY]: {
       padding: `${tokens.spacingVerticalL} ${tokens.spacingHorizontalM}`,
     },

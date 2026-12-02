@@ -91,6 +91,33 @@ class ScenarioSuiteStorage(FileDocumentStorage):
                 suites[suite.name] = StoredScenarioSuite(suite=suite, version=self._compute_version(content))
         return suites
 
+    def list_suites_with_unreadable(self) -> tuple[dict[str, StoredScenarioSuite], list[str]]:
+        """
+        Read every stored suite and name the stored suites that can't be used.
+
+        Unlike ``list_suites``, which leaves them out, this reports each suite that can't be read
+        or parsed, so a caller that must not overlook a suite can refuse to act on a partial view.
+        A file whose name breaks the naming rule is not reported, because no suite can be read or
+        launched from it.
+
+        Returns:
+            tuple[dict[str, StoredScenarioSuite], list[str]]: Readable suites keyed by name, and the
+            sorted names of stored suites that can't be read or parsed.
+
+        Raises:
+            DocumentStorageUnavailableError: If the folder or container can't be listed.
+        """
+        listing = self._list_documents_with_issues()
+        unreadable = [issue.name for issue in listing.unreadable]
+        suites: dict[str, StoredScenarioSuite] = {}
+        for name, content in listing.documents.items():
+            suite = self._parse_suite(name=name, content=content)
+            if suite is None:
+                unreadable.append(name)
+            else:
+                suites[suite.name] = StoredScenarioSuite(suite=suite, version=self._compute_version(content))
+        return suites, sorted(unreadable)
+
     def load_suite(self, name: str) -> StoredScenarioSuite | None:
         """
         Read one stored suite.

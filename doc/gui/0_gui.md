@@ -237,6 +237,7 @@ They are listed under **Not in any preset** at the end of this page, with **Edit
 create a preset with **New preset** first if none exists, and fix a scenario with
 issues before adding it. **Delete** refuses a scenario that a preset now uses, and
 so does the API's `DELETE /api/scenario-presets/{name}`, with a 409 naming the presets.
+It also refuses while a saved preset can't be read, since that preset may use it.
 Presets are stored separately from live component instances.
 Preset launch dialogs apply arriving target defaults only to untouched selections.
 An explicit target choice, including clearing an optional adversarial target to

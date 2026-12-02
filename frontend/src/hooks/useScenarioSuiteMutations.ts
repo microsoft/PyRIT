@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react'
 
 import { scenarioPresetsApi, scenarioSuitesApi } from '@/services/api'
-import { toApiError } from '@/services/errors'
+import { scenarioPresetInUse, toApiError } from '@/services/errors'
 import type { ScenarioPresetResponse, ScenarioSuite, ScenarioSuiteResponse } from '@/types'
 import { generateClientId } from '@/utils/clientId'
 import { suggestRegistryName } from '@/utils/registryName'
@@ -43,8 +43,8 @@ export interface ScenarioSuiteMutations {
   /** Deletes the preset. The scenarios it referenced stay stored. */
   readonly deleteSuite: (item: ScenarioSuiteResponse) => Promise<SuiteMutationOutcome>
   /**
-   * Deletes a stored scenario. The server refuses with a 409 while a preset uses it;
-   * the presets are then re-read to name the ones that do.
+   * Deletes a stored scenario. The server refuses with a typed 409 naming the presets that
+   * use it, or that can't be read to check; any other 409 means the scenario changed.
    */
   readonly deleteScenario: (item: ScenarioPresetResponse) => Promise<SuiteMutationOutcome>
 }
@@ -205,15 +205,19 @@ export function useScenarioSuiteMutations(
       await scenarioPresetsApi.remove(name, item.version ?? undefined)
       return { status: 'done' }
     } catch (err: unknown) {
-      // A 409 means a preset uses the scenario or it changed; re-read the presets to say which.
-      if (toApiError(err).status === 409) {
-        const users = await scenarioSuitesApi.list()
-          .then(({ items }) => items
-            .filter((suite) => suite.suite.entries.some((entry) => entry.preset_name === name))
-            .map((suite) => suite.suite.name))
-          .catch((): string[] => [])
-        if (users.length > 0) {
-          return { status: 'failed', error: `'${name}' was not deleted because ${users.join(', ')} now uses it.` }
+      const apiError = toApiError(err)
+      // The server's in-use refusal names the presets, so they are not re-read to guess which.
+      const inUse = scenarioPresetInUse(apiError)
+      if (inUse !== null) {
+        const reasons = [
+          ...(inUse.suiteNames.length > 0 ? [`${inUse.suiteNames.join(', ')} now uses it`] : []),
+          ...(inUse.unreadableSuiteNames.length > 0
+            ? [`saved preset(s) ${inUse.unreadableSuiteNames.join(', ')} can't be read to check`]
+            : []),
+        ]
+        return {
+          status: 'failed',
+          error: reasons.length > 0 ? `'${name}' was not deleted because ${reasons.join(' and ')}.` : apiError.detail,
         }
       }
       return failure(err, name)

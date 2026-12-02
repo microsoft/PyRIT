@@ -58,6 +58,17 @@ function apiError(status: number, detail: string): unknown {
   return { isAxiosError: true, response: { status, data: { detail } } }
 }
 
+/** The server's refusal to delete a scenario that presets use, naming them. */
+function inUseError(suiteNames: string[]): unknown {
+  return {
+    isAxiosError: true,
+    response: {
+      status: 409,
+      data: { type: '/errors/scenario-preset-in-use', detail: 'In use.', suite_names: suiteNames, unreadable_suite_names: [] },
+    },
+  }
+}
+
 function LocationProbe() {
   return <output aria-label="Current route">{useLocation().pathname}</output>
 }
@@ -534,6 +545,29 @@ describe('ScenarioPresetRegistry', () => {
       .toBeInTheDocument()
   })
 
+  it('keeps focus on the row of a saved scenario whose delete was refused', async () => {
+    const user = userEvent.setup()
+    mockListPresets.mockResolvedValue({ source: 'presets', items: [...PRESETS, STANDALONE] })
+    mockRemovePreset.mockRejectedValueOnce(apiError(409, 'Version mismatch.'))
+    renderRegistry()
+
+    const unused = await openUnused(user)
+    const remove = within(unused).getByRole('button', { name: 'Delete old_standalone' })
+    await user.click(remove)
+    const listsBefore = mockListPresets.mock.calls.length
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete old_standalone?' }))
+      .getByRole('button', { name: 'Delete' }))
+
+    expect(await screen.findByText("'old_standalone' changed since it was loaded. Review it and try again."))
+      .toBeInTheDocument()
+    // After the reload the row is still listed, so focus stays on it rather than jumping to New preset.
+    await waitFor(() => expect(mockListPresets.mock.calls.length).toBeGreaterThan(listsBefore))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New preset' })).toBeEnabled())
+    expect(within(screen.getByTestId('registry-unused-scenarios'))
+      .getByRole('button', { name: 'Delete old_standalone' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'New preset' })).not.toHaveFocus()
+  })
+
   it('does not offer to add a saved scenario with issues to a preset', async () => {
     const user = userEvent.setup()
     const broken = makePresetResponse(
@@ -563,18 +597,14 @@ describe('ScenarioPresetRegistry', () => {
     const dialog = screen.getByRole('dialog', { name: 'Delete old_standalone?' })
     expect(dialog).toHaveTextContent('No preset uses it.')
 
-    // Another administrator adds it to release_gate; the server refuses, and the presets are re-read to say why.
+    // Another administrator adds it to release_gate; the server refuses and names the presets that use it.
     mockListSuites.mockResolvedValue({ source: 'suites', items: [nowUsing, QUARTERLY, BUILTIN] })
-    mockRemovePreset.mockRejectedValueOnce(apiError(409, 'Used by a scenario suite.'))
-    const listsBefore = mockListSuites.mock.calls.length
+    mockRemovePreset.mockRejectedValueOnce(inUseError(['release_gate']))
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
     expect(await screen.findByText("'old_standalone' was not deleted because release_gate now uses it."))
       .toBeInTheDocument()
     expect(mockRemovePreset).toHaveBeenCalledWith('old_standalone', 'v1')
-    // The re-read follows the refusal rather than preceding the delete.
-    expect(mockRemovePreset.mock.invocationCallOrder[0])
-      .toBeLessThan(mockListSuites.mock.invocationCallOrder[listsBefore])
     // The reload moves the row out of the section, so focus goes to New preset rather than the page.
     await waitFor(() => expect(screen.getByRole('button', { name: 'New preset' })).toHaveFocus())
   })

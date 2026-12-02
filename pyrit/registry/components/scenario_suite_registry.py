@@ -148,6 +148,32 @@ class ScenarioSuiteRegistry(Registry["ScenarioSuite", ScenarioSuiteMetadata]):
             )
         return [entries[name] for name in sorted(entries)]
 
+    def find_suites_using_preset(self, *, preset_name: str) -> tuple[list[str], list[str]]:
+        """
+        Name the suites whose entries reference a preset, and the stored suites that can't be checked.
+
+        A stored suite that can't be read or parsed might reference the preset, so it is reported
+        rather than left out, and a caller deciding whether the preset is still needed can refuse.
+
+        Args:
+            preset_name (str): The preset name entries are matched against.
+
+        Returns:
+            tuple[list[str], list[str]]: The sorted names of suites, stored or registered, with an
+            entry naming *preset_name*, and the sorted names of stored suites that can't be read.
+
+        Raises:
+            DocumentStorageUnavailableError: If the suite folder or container can't be listed.
+        """
+        stored, unreadable = self._get_storage().list_suites_with_unreadable()
+        suites = {name: entry.suite for name, entry in stored.items()}
+        for entry in self.instances.get_all_instances():
+            suites.setdefault(entry.name, entry.instance)
+        users = [
+            name for name, suite in suites.items() if any(item.preset_name == preset_name for item in suite.entries)
+        ]
+        return sorted(users), unreadable
+
     def get_suite(self, *, name: str) -> ScenarioSuiteRegistryEntry | None:
         """
         Read one suite together with its origin and optional document version.

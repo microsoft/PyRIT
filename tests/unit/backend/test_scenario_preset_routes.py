@@ -528,13 +528,19 @@ class TestDeletePreset:
 
     def test_delete_of_a_preset_a_suite_uses_is_a_conflict(self, client: TestClient, service: MagicMock) -> None:
         service.delete_preset_async = AsyncMock(
-            side_effect=ScenarioPresetInUseError(name=PRESET_NAME, suite_names=["nightly"])
+            side_effect=ScenarioPresetInUseError(
+                name=PRESET_NAME, suite_names=["nightly"], unreadable_suite_names=["broken"]
+            )
         )
 
         response = client.delete(f"/api/scenario-presets/{PRESET_NAME}", params={"expected_version": "v1"})
 
         assert response.status_code == 409
-        assert "nightly" in response.json()["detail"]
+        body = response.json()
+        assert body["type"] == "/errors/scenario-preset-in-use"
+        assert body["suite_names"] == ["nightly"]
+        assert body["unreadable_suite_names"] == ["broken"]
+        assert "nightly" in body["detail"]
 
     def test_delete_reports_a_missing_preset(self, client: TestClient, service: MagicMock) -> None:
         service.delete_preset_async = AsyncMock(return_value=False)

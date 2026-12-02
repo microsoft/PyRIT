@@ -278,6 +278,41 @@ class TestDeleteInUse:
 
         assert registry.delete_preset(name="quick_scan") is False
 
+    def test_delete_is_refused_while_a_stored_suite_cannot_be_read(
+        self, registry: ScenarioPresetRegistry, suite_registry: ScenarioSuiteRegistry, tmp_path: Path
+    ) -> None:
+        created = registry.save_preset(preset=_preset(), expected_version=None)
+        _save_suite(suite_registry, "weekly", "quick_scan")
+        suites = tmp_path / "suites"
+        (suites / "newer.json").write_text(json.dumps({"schema_version": 99, "entries": []}), encoding="utf-8")
+        (suites / "truncated.json").write_text('{"entries": [', encoding="utf-8")
+        (suites / "folder.json").mkdir()
+
+        with pytest.raises(ScenarioPresetInUseError) as raised:
+            registry.delete_preset(name="quick_scan", expected_version=created.version)
+
+        assert raised.value.suite_names == ["weekly"]
+        assert raised.value.unreadable_suite_names == ["folder", "newer", "truncated"]
+        assert "folder, newer, truncated can't be read" in str(raised.value)
+        assert registry.get_preset(name="quick_scan") is not None
+
+    def test_an_unreadable_suite_alone_refuses_the_delete(
+        self, registry: ScenarioPresetRegistry, suite_registry: ScenarioSuiteRegistry, tmp_path: Path
+    ) -> None:
+        registry.save_preset(preset=_preset(), expected_version=None)
+        (tmp_path / "suites").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "suites" / "truncated.json").write_text('{"entries": [', encoding="utf-8")
+
+        with pytest.raises(ScenarioPresetInUseError) as raised:
+            registry.delete_preset(name="quick_scan")
+
+        assert raised.value.suite_names == []
+        assert str(raised.value) == (
+            "Scenario preset 'quick_scan' was not deleted because scenario suite(s) truncated can't be read "
+            "and may use it; fix or delete them first"
+        )
+        assert registry.get_preset(name="quick_scan") is not None
+
 
 class TestEnsurePreset:
     """Code contributes a preset without overwriting what the operator has since done to it."""

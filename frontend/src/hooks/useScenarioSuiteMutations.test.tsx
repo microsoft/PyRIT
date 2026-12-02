@@ -7,11 +7,13 @@ import type { ScenarioPresetResponse, ScenarioSuite } from '@/types'
 import { type SuiteMutationOutcome, useScenarioSuiteMutations } from './useScenarioSuiteMutations'
 
 jest.mock('@/services/api', () => ({
-  scenarioPresetsApi: { create: jest.fn() },
-  scenarioSuitesApi: { get: jest.fn(), create: jest.fn(), update: jest.fn(), remove: jest.fn() },
+  scenarioPresetsApi: { create: jest.fn(), remove: jest.fn() },
+  scenarioSuitesApi: { get: jest.fn(), list: jest.fn(), create: jest.fn(), update: jest.fn(), remove: jest.fn() },
 }))
 
 const mockCreatePreset = scenarioPresetsApi.create as jest.Mock
+const mockRemovePreset = scenarioPresetsApi.remove as jest.Mock
+const mockListSuites = scenarioSuitesApi.list as jest.Mock
 const mockCreateSuite = scenarioSuitesApi.create as jest.Mock
 const mockGetSuite = scenarioSuitesApi.get as jest.Mock
 const mockUpdateSuite = scenarioSuitesApi.update as jest.Mock
@@ -23,6 +25,21 @@ const SUITE = makeSuite('release_gate', ['smoke'], { description: 'Before every 
 
 function apiError(status: number, detail: string): unknown {
   return { isAxiosError: true, response: { status, data: { detail } } }
+}
+
+function inUseError(suiteNames: string[], unreadableSuiteNames: string[] = []): unknown {
+  return {
+    isAxiosError: true,
+    response: {
+      status: 409,
+      data: {
+        type: '/errors/scenario-preset-in-use',
+        detail: 'Scenario preset in use.',
+        suite_names: suiteNames,
+        unreadable_suite_names: unreadableSuiteNames,
+      },
+    },
+  }
 }
 
 function renderMutations() {
@@ -181,6 +198,45 @@ describe('useScenarioSuiteMutations', () => {
       error: "'release_gate' changed since it was loaded. Review it and try again.",
     })
     expect(await run(() => result.current.deleteSuite(SUITE))).toEqual({ status: 'done' })
+  })
+
+  it('names the presets the server says use a scenario it refused to delete, without re-reading them', async () => {
+    const { result } = renderMutations()
+    mockListSuites.mockRejectedValue(apiError(503, 'Busy.'))
+    mockRemovePreset.mockRejectedValueOnce(inUseError(['nightly', 'release_gate']))
+
+    const outcome = await run(() => result.current.deleteScenario(EXISTING))
+
+    expect(mockRemovePreset).toHaveBeenCalledWith('release_gate_airt_jailbreak', 'v1')
+    expect(mockListSuites).not.toHaveBeenCalled()
+    expect(outcome).toEqual({
+      status: 'failed',
+      error: "'release_gate_airt_jailbreak' was not deleted because nightly, release_gate now uses it.",
+    })
+  })
+
+  it('says which saved presets could not be read when the server refuses a delete for them', async () => {
+    const { result } = renderMutations()
+    mockRemovePreset.mockRejectedValueOnce(inUseError([], ['broken']))
+
+    const outcome = await run(() => result.current.deleteScenario(EXISTING))
+
+    expect(outcome).toEqual({
+      status: 'failed',
+      error: "'release_gate_airt_jailbreak' was not deleted because saved preset(s) broken can't be read to check.",
+    })
+  })
+
+  it('reports a scenario delete with a stale version as changed', async () => {
+    const { result } = renderMutations()
+    mockRemovePreset.mockRejectedValueOnce(apiError(409, 'Version mismatch.'))
+
+    const outcome = await run(() => result.current.deleteScenario(EXISTING))
+
+    expect(outcome).toEqual({
+      status: 'failed',
+      error: "'release_gate_airt_jailbreak' changed since it was loaded. Review it and try again.",
+    })
   })
 
   it('is busy while a write is in flight', async () => {
