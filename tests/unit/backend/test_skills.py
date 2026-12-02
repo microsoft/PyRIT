@@ -66,7 +66,7 @@ def _undeclared_keys(value: Any, schema: dict[str, Any], definitions: dict[str, 
     options = _object_schemas(schema, definitions)
     if not isinstance(value, dict) or not options or any("properties" not in option for option in options):
         return []
-    undeclared = []
+    undeclared: list[str] = []
     for key, item in value.items():
         owner = next((option["properties"] for option in options if key in option["properties"]), None)
         if owner is None:
@@ -133,7 +133,7 @@ def test_skill_arguments_are_declared_tool_inputs(name: str) -> None:
     operations = {operation.name: operation for operation in RestToolset(app=backend_app).operations}
 
     # Request bodies ignore keys they don't declare, so a misspelled key would silently fall back to a default.
-    undeclared = []
+    undeclared: list[str] = []
     for tool, text in _tool_sections(body):
         schema = operations[tool].input_schema
         for example in re.findall(r"```json\n(.*?)\n```", text, flags=re.DOTALL):
