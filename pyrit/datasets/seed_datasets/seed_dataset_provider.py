@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from pydantic import TypeAdapter, ValidationError
 from tqdm import tqdm
 
+from pyrit.common.task_utils import gather_with_cleanup_async
 from pyrit.datasets.seed_datasets.seed_metadata import (
     SeedDatasetDescriptor,
     SeedDatasetFilter,
@@ -288,7 +289,7 @@ class SeedDatasetProvider(ABC):
         return sorted(dataset_names)
 
     @classmethod
-    def _match_filter_to_metadata(cls, metadata: SeedDatasetMetadata, dataset_filter: SeedDatasetFilter) -> bool:
+    def _match_filter_to_metadata(cls, *, metadata: SeedDatasetMetadata, dataset_filter: SeedDatasetFilter) -> bool:
         """
         Match a dataset's metadata against filter criteria.
 
@@ -418,7 +419,7 @@ class SeedDatasetProvider(ABC):
                 raise ValueError(f"Dataset(s) not found: {invalid_names}. Available datasets: {available_names}")
 
         async def fetch_single_dataset_async(
-            provider_name: str, provider_class: type["SeedDatasetProvider"]
+            *, provider_name: str, provider_class: type["SeedDatasetProvider"]
         ) -> tuple[str, SeedDataset] | None:
             """
             Fetch a single dataset with error handling.
@@ -448,7 +449,7 @@ class SeedDatasetProvider(ABC):
         pbar = tqdm(total=total_count, desc="Loading datasets - this can take a few minutes", unit="dataset")
 
         async def fetch_with_semaphore_async(
-            provider_name: str, provider_class: type["SeedDatasetProvider"]
+            *, provider_name: str, provider_class: type["SeedDatasetProvider"]
         ) -> tuple[str, SeedDataset] | None:
             """
             Enforce concurrency limit and update progress during dataset fetch.
@@ -457,18 +458,23 @@ class SeedDatasetProvider(ABC):
                 tuple[str, SeedDataset] | None: Tuple of provider name and dataset, or None if filtered.
             """
             async with semaphore:
-                result = await fetch_single_dataset_async(provider_name, provider_class)
+                result = await fetch_single_dataset_async(provider_name=provider_name, provider_class=provider_class)
                 pbar.update(1)
                 return result
 
         # Fetch all datasets with controlled concurrency and progress bar
-        tasks = [
-            fetch_with_semaphore_async(provider_name, provider_class)
+        fetches = [
+            fetch_with_semaphore_async(provider_name=provider_name, provider_class=provider_class)
             for provider_name, provider_class in cls._registry.items()
         ]
 
-        results = await asyncio.gather(*tasks)
-        pbar.close()
+        # A failed fetch cancels the others instead of leaving them running after this method raises.
+        # The raise waits for the cancelled fetches to drain, and a download already running in a
+        # thread cannot be interrupted, so a failure surfaces only after in-flight downloads finish.
+        try:
+            results = await gather_with_cleanup_async(fetches)
+        finally:
+            pbar.close()
 
         # Merge datasets with the same name
         datasets: dict[str, SeedDataset] = {}

@@ -41,6 +41,7 @@ def _execution(*, status: str | None = "Succeeded", mode: str = "check") -> dict
                         "image": IMAGE,
                         "args": {
                             "check": ["--check-only"],
+                            "upgradable": ["--check-upgradable"],
                             "upgrade-required": ["--check-upgrade-required"],
                             "migrate": [],
                         }[mode],
@@ -194,6 +195,7 @@ def test_app_stops_only_for_successful_upgrade_predicate(
     result = _run_shell(
         environment={
             "TEST_EXECUTION": json.dumps(_execution(status=status)),
+            "TEST_UPGRADABLE": json.dumps(_execution(mode="upgradable")),
             "TEST_CONFIRMATION": json.dumps(_execution(status=confirmation, mode="upgrade-required")),
             "TEST_MIGRATION": json.dumps(_execution(mode="migrate")),
         },
@@ -213,6 +215,7 @@ az() {
       if [[ "$4" == list ]]; then echo '[]'; return; fi
       case "$mode" in
         check) printf '%s' "$TEST_EXECUTION";;
+        upgradable) printf '%s' "$TEST_UPGRADABLE";;
         upgrade-required) printf '%s' "$TEST_CONFIRMATION";;
         migrate) printf '%s' "$TEST_MIGRATION";;
       esac ;;
@@ -229,6 +232,7 @@ main
     assert ("START:migrate" in result.stderr) is stopped
     assert ("DEPLOY" in result.stdout.splitlines()) is (stopped or status == "Succeeded")
     assert result.returncode == (0 if stopped or status == "Succeeded" else 1)
+    assert ("START:upgradable" in result.stderr) is (status == "Failed")
     assert ("START:upgrade-required" in result.stderr) is (status == "Failed")
 
 

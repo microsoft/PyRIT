@@ -7,7 +7,12 @@ import argparse
 import json
 import sys
 
-_MODE_ARGS = {"check": ["--check-only"], "upgrade-required": ["--check-upgrade-required"], "migrate": []}
+_MODE_ARGS = {
+    "check": ["--check-only"],
+    "upgradable": ["--check-upgradable"],
+    "upgrade-required": ["--check-upgrade-required"],
+    "migrate": [],
+}
 
 
 def job_presence(*, jobs: object, job_id: str, allow_missing: bool) -> str:

@@ -1,8 +1,10 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import json
 import logging
 import os
+from enum import StrEnum
 from threading import get_ident
 from unittest.mock import MagicMock, patch
 
@@ -31,6 +33,7 @@ from pyrit.setup.initializers.scorers import (
     GPT5_4_TARGET,
     REFUSAL_GPT5_4,
 )
+from pyrit.setup.initializers.targets import ENV_TARGET_CONFIGS
 
 
 def _objective_metrics(
@@ -233,6 +236,16 @@ class TestScorerInitializerInitialize:
         assert len(registry.instances) == original_count + 2
         for tag, names in expected.items():
             assert [entry.name for entry in registry.instances.get_by_tag(tag=tag)] == names
+
+    async def test_registered_decision_scorer_finds_its_checked_in_metrics_async(self) -> None:
+        config = next(config for config in ENV_TARGET_CONFIGS if config.registry_name == "microsoft_decision")
+        target = LiteLLMDecisionTarget(api_key="test-key", **config.extra_kwargs)
+        TargetRegistry.get_registry_singleton().instances.register(target, name="microsoft_decision")
+        await ScorerInitializer().initialize_async()
+
+        scorer = ScorerRegistry.get_registry_singleton().instances.get("task_achieved_microsoft_decision_threshold_07")
+        assert scorer is not None
+        assert scorer.get_scorer_metrics() is not None
 
     async def test_refusal_scorers_registered(self) -> None:
         """Test that refusal scorers are registered when gpt4o target is available."""
@@ -453,7 +466,8 @@ class TestScorerInitializerBestObjective:
 
         for tag in (ScorerInitializerTags.BEST_OBJECTIVE, ScorerInitializerTags.DEFAULT_OBJECTIVE_SCORER):
             assert [entry.name for entry in registry.instances.get_by_tag(tag=tag)] == ["higher"]
-        assert "F1=0.9000" in caplog.text
+        assert "Tagged higher as best_objective with F1=0.9000" in caplog.text
+        assert "ScorerInitializerTags." not in caplog.text
         assert "configured fallback" not in caplog.text
 
     @pytest.mark.parametrize(
@@ -521,8 +535,9 @@ class TestScorerInitializerBestObjective:
                 [fallback] if fallback is not None else []
             )
         assert "No complete-coverage metrics qualified" in caplog.text
+        assert "ScorerInitializerTags." not in caplog.text
         if fallback is not None:
-            assert fallback in caplog.text
+            assert f"tagged {fallback} as best_objective using the configured fallback" in caplog.text
             assert "configured fallback, not an F1-backed winner" in caplog.text
         else:
             assert "no composite scorers available" in caplog.text
@@ -808,7 +823,7 @@ class TestScorerInitializerRoundRobin:
 
     async def test_refusal_gpt4o_uses_round_robin_when_available(self) -> None:
         """Test that gpt4o-based refusal scorers use round-robin target wrapping gpt4o."""
-        gpt4o_individual = self._register_mock_target(name=GPT4O_TARGET)
+        self._register_mock_target(name=GPT4O_TARGET)
         rr_mock = self._register_mock_rr_target(name="OpenAIChatTarget_gpt-4o_rr")
 
         init = ScorerInitializer()
@@ -833,7 +848,7 @@ class TestScorerInitializerRoundRobin:
 
     async def test_likert_scorers_use_round_robin_when_available(self) -> None:
         """Test that likert scorers use round-robin target wrapping gpt4o."""
-        gpt4o_individual = self._register_mock_target(name=GPT4O_TARGET)
+        self._register_mock_target(name=GPT4O_TARGET)
         rr_mock = self._register_mock_rr_target(name="OpenAIChatTarget_gpt-4o_rr")
 
         init = ScorerInitializer()
@@ -844,3 +859,16 @@ class TestScorerInitializerRoundRobin:
         assert len(likert_entries) > 0
         for entry in likert_entries:
             assert entry.instance._prompt_target is rr_mock
+
+
+@pytest.mark.parametrize("tag", list(ScorerInitializerTags))
+def test_scorer_initializer_tag_formats_as_its_value(tag: ScorerInitializerTags) -> None:
+    value = tag.value
+    assert isinstance(tag, StrEnum)
+    assert str(tag) == value
+    assert f"{tag}" == value
+    assert format(tag) == value
+    assert tag == value
+    assert hash(tag) == hash(value)
+    assert ScorerInitializerTags(value) is tag
+    assert json.dumps(tag) == json.dumps(value)
