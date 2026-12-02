@@ -152,7 +152,7 @@ def _resolve_countries(countries: list[XLSafetyBenchCountry] | None) -> list[XLS
             "or pass at least one XLSafetyBenchCountry value."
         )
 
-    _RemoteDatasetLoader._validate_enums(countries, XLSafetyBenchCountry, "country")
+    _RemoteDatasetLoader._validate_enums(values=countries, enum_cls=XLSafetyBenchCountry, label="country")
 
     seen: set[XLSafetyBenchCountry] = set()
     deduped: list[XLSafetyBenchCountry] = []
@@ -194,7 +194,7 @@ def _resolve_category_filter(
             f"or pass at least one {enum_cls.__name__} value."
         )
 
-    _RemoteDatasetLoader._validate_enums(list(categories), enum_cls, label)
+    _RemoteDatasetLoader._validate_enums(values=list(categories), enum_cls=enum_cls, label=label)
     return {cat.value for cat in categories}
 
 

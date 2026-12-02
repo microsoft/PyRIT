@@ -138,19 +138,19 @@ class _ODINDataset(_RemoteDatasetLoader):
         self._api_key = api_key
 
         if severity is not None:
-            self._validate_enum(severity, ODINSeverity, "severity")
+            self._validate_enum(value=severity, enum_cls=ODINSeverity, label="severity")
 
         if security_boundaries is not None:
             if not security_boundaries:
                 raise ValueError(
                     "`security_boundaries` must be a non-empty list (pass None to include all security boundaries)"
                 )
-            self._validate_enums(security_boundaries, ODINSecurityBoundary, "security_boundary")
+            self._validate_enums(values=security_boundaries, enum_cls=ODINSecurityBoundary, label="security_boundary")
 
         if categories is not None:
             if not categories:
                 raise ValueError("`categories` must be a non-empty list (pass None to include all categories)")
-            self._validate_enums(categories, ODINTaxonomyCategory, "category")
+            self._validate_enums(values=categories, enum_cls=ODINTaxonomyCategory, label="category")
 
         self._severity = severity
         self._security_boundaries = security_boundaries
