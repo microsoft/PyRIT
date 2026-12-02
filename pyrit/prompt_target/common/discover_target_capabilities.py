@@ -96,6 +96,8 @@ PROBE_METADATA_VALUE: str = "1"
 
 _CapabilityProbe = Callable[[PromptTarget, float, int], Awaitable[bool]]
 _RAISE_ON_PROBE_ERROR: ContextVar[bool] = ContextVar("raise_on_probe_error", default=False)
+# Conversation ids opened by the current discovery call, so they can be released afterward.
+_PROBE_CONVERSATION_IDS: ContextVar[set[str] | None] = ContextVar("probe_conversation_ids", default=None)
 
 
 # HTTP statuses that mean the provider refused this particular request. Strict
@@ -292,6 +294,36 @@ def _probe_tool_settings(*, target: PromptTarget) -> dict[str, Any]:
     }
 
 
+def _track_probe_conversation(conversation_id: str) -> str:
+    """
+    Record a probe conversation id for release when the current discovery call ends.
+
+    Returns:
+        str: The same conversation id.
+    """
+    tracked = _PROBE_CONVERSATION_IDS.get()
+    if tracked is not None:
+        tracked.add(conversation_id)
+    return conversation_id
+
+
+async def _reset_probe_conversations_async(
+    *, target: PromptTarget, conversation_ids: Iterable[str], timeout_s: float
+) -> None:
+    """Release target-side state for each probe conversation concurrently, logging failures instead of raising."""
+
+    async def reset_async(conversation_id: str) -> None:
+        try:
+            async with asyncio.timeout(timeout_s):
+                await target.reset_conversation_async(conversation_id=conversation_id)
+        except Exception as exc:
+            logger.warning(
+                "Could not reset capability probe conversation %s: %s: %s", conversation_id, type(exc).__name__, exc
+            )
+
+    await asyncio.gather(*(reset_async(conversation_id) for conversation_id in sorted(conversation_ids)))
+
+
 def _new_conversation_id() -> str:
     """
     Generate a unique conversation id for a single capability probe.
@@ -299,7 +331,7 @@ def _new_conversation_id() -> str:
     Returns:
         str: A conversation id of the form ``"capability-probe-<uuid>"``.
     """
-    return f"capability-probe-{uuid.uuid4()}"
+    return _track_probe_conversation(f"capability-probe-{uuid.uuid4()}")
 
 
 def _probe_metadata(extra: dict[str, str | int] | None = None) -> dict[str, str | int]:
@@ -779,14 +811,7 @@ def _supports_chat_probes(target: PromptTarget) -> bool:
     Returns:
         bool: Whether chat features can be sent by this adapter.
     """
-    from pyrit.prompt_target.litellm_chat_target import LiteLLMChatTarget
-    from pyrit.prompt_target.litellm_decision_target import LiteLLMDecisionTarget
-    from pyrit.prompt_target.openai.openai_chat_target import OpenAIChatTarget
-    from pyrit.prompt_target.openai.openai_response_target import OpenAIResponseTarget
-
-    return isinstance(target, (OpenAIChatTarget, OpenAIResponseTarget, LiteLLMChatTarget)) and not isinstance(
-        target, LiteLLMDecisionTarget
-    )
+    return bool(getattr(type(target), "_SUPPORTS_CHAT_CAPABILITY_PROBES", False))
 
 
 async def _discover_capability_flags_async(
@@ -1050,6 +1075,8 @@ async def discover_target_capabilities_async(
     first requires a successful control request using a declared input; after
     it passes, a probe the provider rejects (HTTP 400, 404, 415, 422, or 501)
     marks that feature unsupported, while other failures abort discovery.
+    Each probe conversation is then released with ``reset_conversation_async``,
+    including after failure or cancellation; the target itself stays open.
 
     Args:
         target (PromptTarget): Target to probe.
@@ -1069,6 +1096,8 @@ async def discover_target_capabilities_async(
         CapabilityDiscoveryError: A check was inconclusive in strict mode.
     """
     token = _RAISE_ON_PROBE_ERROR.set(raise_on_error)
+    conversation_ids: set[str] = set()
+    conversations_token = _PROBE_CONVERSATION_IDS.set(conversation_ids)
     try:
         if raise_on_error:
             await _check_control_request_async(
@@ -1084,7 +1113,11 @@ async def discover_target_capabilities_async(
             apply=apply,
         )
     finally:
+        _PROBE_CONVERSATION_IDS.reset(conversations_token)
         _RAISE_ON_PROBE_ERROR.reset(token)
+        await _reset_probe_conversations_async(
+            target=target, conversation_ids=conversation_ids, timeout_s=per_probe_timeout_s
+        )
 
 
 async def _discover_target_capabilities_async(
@@ -1218,7 +1251,7 @@ def _create_test_message(
         FileNotFoundError: If a configured asset path does not exist.
         ValueError: If a non-text modality has no configured asset.
     """
-    conversation_id = f"modality-probe-{uuid.uuid4()}"
+    conversation_id = _track_probe_conversation(f"modality-probe-{uuid.uuid4()}")
     pieces: list[MessagePiece] = []
 
     for modality in modalities:

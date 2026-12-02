@@ -146,6 +146,9 @@ class PromptTarget(Identifiable):
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(capabilities=TargetCapabilities())
     _DEFAULT_TRACE_ENABLED: ClassVar[bool] = False
     _SUPPORTS_TOOL_CALL_HISTORY: ClassVar[bool] = False
+    # Whether capability discovery's chat probes (system prompt, multi-turn, JSON, tool history)
+    # reach the provider as chat features. Targets that send a structured request instead keep False.
+    _SUPPORTS_CHAT_CAPABILITY_PROBES: ClassVar[bool] = False
     #: Whether this target runs its configured tools' calls itself and returns their results, so it can
     #: stand in for a tool-using target in a simulated conversation.
     RUNS_TOOLS_LOCALLY: ClassVar[bool] = False
