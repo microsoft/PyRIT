@@ -43,8 +43,8 @@ export interface ScenarioSuiteMutations {
   /** Deletes the preset. The scenarios it referenced stay stored. */
   readonly deleteSuite: (item: ScenarioSuiteResponse) => Promise<SuiteMutationOutcome>
   /**
-   * Deletes a stored scenario no preset uses. It reads the presets first and refuses
-   * when one now uses the scenario; the server refuses too, with a 409.
+   * Deletes a stored scenario. The server refuses with a 409 while a preset uses it;
+   * the presets are then re-read to name the ones that do.
    */
   readonly deleteScenario: (item: ScenarioPresetResponse) => Promise<SuiteMutationOutcome>
 }
@@ -201,28 +201,19 @@ export function useScenarioSuiteMutations(
 
   const deleteScenario = useCallback((item: ScenarioPresetResponse): Promise<SuiteMutationOutcome> => run(async () => {
     const { name } = item.preset
-    const usedBy = async (): Promise<string[]> => {
-      const { items } = await scenarioSuitesApi.list()
-      return items
-        .filter((suite) => suite.suite.entries.some((entry) => entry.preset_name === name))
-        .map((suite) => suite.suite.name)
-    }
-    const inUse = (users: string[]): SuiteMutationOutcome => (
-      { status: 'failed', error: `'${name}' was not deleted because ${users.join(', ')} now uses it.` }
-    )
     try {
-      const users = await usedBy()
-      if (users.length > 0) {
-        return inUse(users)
-      }
       await scenarioPresetsApi.remove(name, item.version ?? undefined)
       return { status: 'done' }
     } catch (err: unknown) {
-      // The server also answers 409 when a preset started using the scenario after the check above.
+      // A 409 means a preset uses the scenario or it changed; re-read the presets to say which.
       if (toApiError(err).status === 409) {
-        const users = await usedBy().catch(() => [])
+        const users = await scenarioSuitesApi.list()
+          .then(({ items }) => items
+            .filter((suite) => suite.suite.entries.some((entry) => entry.preset_name === name))
+            .map((suite) => suite.suite.name))
+          .catch((): string[] => [])
         if (users.length > 0) {
-          return inUse(users)
+          return { status: 'failed', error: `'${name}' was not deleted because ${users.join(', ')} now uses it.` }
         }
       }
       return failure(err, name)

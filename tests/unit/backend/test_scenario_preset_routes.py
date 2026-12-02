@@ -18,10 +18,10 @@ from pyrit.backend.models import (
     ScenarioPresetResponse,
 )
 from pyrit.backend.services import ScenarioPresetService
-from pyrit.backend.services.scenario_preset_service import ScenarioPresetInUseError
 from pyrit.models import ScenarioPreset, ScenarioRunSizeComponent, ScenarioRunSizeEstimate
 from pyrit.registry import (
     ScenarioPresetConflictError,
+    ScenarioPresetInUseError,
     ScenarioPresetNameRegisteredError,
     resolve_scenario_preset_run_request,
 )

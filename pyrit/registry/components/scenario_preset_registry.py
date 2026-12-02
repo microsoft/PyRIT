@@ -39,6 +39,25 @@ class ScenarioPresetNameRegisteredError(ValueError):
         )
 
 
+class ScenarioPresetInUseError(Exception):
+    """A stored preset cannot be deleted while a scenario suite still references it."""
+
+    def __init__(self, *, name: str, suite_names: list[str]) -> None:
+        """
+        Initialize the error with the suites that reference the preset.
+
+        Args:
+            name (str): The preset that was not deleted.
+            suite_names (list[str]): The suites whose entries reference it, sorted by name.
+        """
+        self.name = name
+        self.suite_names = suite_names
+        super().__init__(
+            f"Scenario preset '{name}' is used by scenario suite(s) {', '.join(suite_names)}; "
+            f"remove it from them before deleting it"
+        )
+
+
 @dataclass(frozen=True)
 class ScenarioPresetMetadata(RegistryMetadata):
     """
@@ -286,6 +305,11 @@ class ScenarioPresetRegistry(Registry["ScenarioPreset", ScenarioPresetMetadata])
         itself rather than a preceding existence check, so when two callers race to
         remove the same preset exactly one is told it did.
 
+        A suite entry that names a deleted preset leaves the suite unable to launch, so the
+        delete is refused while a suite references the stored preset, unless code registers
+        a preset of the same name that the entry falls back to. Suites and presets are
+        separate documents, so a suite saved between this check and the delete is not caught.
+
         Args:
             name (str): The preset name.
             expected_version (str | None): The version the caller read, or ``None`` to
@@ -296,14 +320,40 @@ class ScenarioPresetRegistry(Registry["ScenarioPreset", ScenarioPresetMetadata])
             preset registered by code is not a document and is never deleted here.
 
         Raises:
+            ScenarioPresetInUseError: If a suite references the stored preset.
             ScenarioPresetConflictError: If the stored version does not match *expected_version*.
             ValueError: If *name* is not a legal preset name.
             TimeoutError: If a local delete could not acquire the document lock.
         """
+        suite_names = self._suites_depending_on(name=name)
+        if suite_names and self.get_preset_version(name=name) is not None:
+            raise ScenarioPresetInUseError(name=name, suite_names=suite_names)
         deleted = self._get_storage().delete_preset(name, expected_version=expected_version)
         if deleted:
             logger.info(f"Deleted scenario preset '{name}'.")
         return deleted
+
+    def _suites_depending_on(self, *, name: str) -> list[str]:
+        """
+        Name the suites that would lose a preset if the stored document under *name* went away.
+
+        Args:
+            name (str): The preset name.
+
+        Returns:
+            list[str]: Suites whose entries reference *name*, sorted by name. Empty when code
+            registers a preset of that name, because suite entries fall back to it.
+        """
+        if self.instances.get(name) is not None:
+            return []
+
+        from pyrit.registry.components.scenario_suite_registry import ScenarioSuiteRegistry
+
+        return [
+            entry.suite.name
+            for entry in ScenarioSuiteRegistry.get_registry_singleton().list_suites()
+            if any(item.preset_name == name for item in entry.suite.entries)
+        ]
 
     def resolve_preset(self, *, name: str, expected_version: str | None) -> PresetEntry | None:
         """

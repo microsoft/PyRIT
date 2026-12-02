@@ -30,10 +30,9 @@ from pyrit.backend.models import (
 )
 from pyrit.backend.models.common import IdentifierStr
 from pyrit.backend.services import get_scenario_preset_service
-from pyrit.backend.services.scenario_preset_service import ScenarioPresetInUseError
 from pyrit.models import ResolveScenarioPresetRequest, ScenarioPreset
 from pyrit.models.catalog import RunScenarioRequest
-from pyrit.registry import ScenarioPresetConflictError, ScenarioPresetNameRegisteredError
+from pyrit.registry import ScenarioPresetConflictError, ScenarioPresetInUseError, ScenarioPresetNameRegisteredError
 
 router = APIRouter(prefix="/scenario-presets", tags=["scenario-presets"])
 

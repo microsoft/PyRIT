@@ -8,18 +8,23 @@ import logging
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
 import pytest
 
 from pyrit.models import DatasetSourceInput, Parameter, ScenarioDatasetRequest, ScenarioPreset
+from pyrit.models.catalog import ScenarioSuite, ScenarioSuiteEntry
 from pyrit.registry import (
     ConverterRegistry,
     ScenarioMetadata,
     ScenarioPresetConflictError,
+    ScenarioPresetInUseError,
     ScenarioPresetNameRegisteredError,
     ScenarioPresetRegistry,
     ScenarioPresetStorage,
     ScenarioRegistry,
+    ScenarioSuiteRegistry,
+    ScenarioSuiteStorage,
 )
 from unit.mocks import make_technique_class
 
@@ -63,6 +68,25 @@ def _preset(name: str = "quick_scan", **overrides: object) -> ScenarioPreset:
 def registry(tmp_path: Path) -> ScenarioPresetRegistry:
     """Create a registry backed by an isolated preset directory."""
     return ScenarioPresetRegistry(storage=ScenarioPresetStorage(source=str(tmp_path)))
+
+
+@pytest.fixture(autouse=True)
+def suite_registry(tmp_path: Path) -> Iterator[ScenarioSuiteRegistry]:
+    """Install a suite registry backed by an isolated directory, since deletes read suites."""
+    instance = ScenarioSuiteRegistry(storage=ScenarioSuiteStorage(source=str(tmp_path / "suites")))
+    with patch.object(ScenarioSuiteRegistry, "get_registry_singleton", return_value=instance):
+        yield instance
+
+
+def _save_suite(suite_registry: ScenarioSuiteRegistry, name: str, *preset_names: str) -> None:
+    """Store a suite whose entries reference *preset_names*."""
+    suite_registry.save_suite(
+        suite=ScenarioSuite(
+            name=name,
+            entries=[ScenarioSuiteEntry(entry_id=uuid4(), preset_name=preset_name) for preset_name in preset_names],
+        ),
+        expected_version=None,
+    )
 
 
 @pytest.fixture
@@ -203,6 +227,50 @@ class TestPresetCrud:
     def test_an_illegal_name_is_refused_rather_than_escaping_the_source(self, registry: ScenarioPresetRegistry) -> None:
         with pytest.raises(ValueError):
             registry.get_preset(name="../escape")
+
+
+class TestDeleteInUse:
+    """A stored preset a scenario suite still references is not deleted."""
+
+    def test_delete_of_a_preset_a_suite_uses_is_refused(
+        self, registry: ScenarioPresetRegistry, suite_registry: ScenarioSuiteRegistry
+    ) -> None:
+        created = registry.save_preset(preset=_preset(), expected_version=None)
+        _save_suite(suite_registry, "weekly", "quick_scan")
+        _save_suite(suite_registry, "nightly", "other", "quick_scan")
+
+        with pytest.raises(ScenarioPresetInUseError) as raised:
+            registry.delete_preset(name="quick_scan", expected_version=created.version)
+
+        assert raised.value.name == "quick_scan"
+        assert raised.value.suite_names == ["nightly", "weekly"]
+        assert "nightly, weekly" in str(raised.value)
+        assert registry.get_preset(name="quick_scan") is not None
+
+    def test_delete_of_a_preset_no_suite_uses_still_succeeds(
+        self, registry: ScenarioPresetRegistry, suite_registry: ScenarioSuiteRegistry
+    ) -> None:
+        registry.save_preset(preset=_preset(), expected_version=None)
+        _save_suite(suite_registry, "nightly", "other")
+
+        assert registry.delete_preset(name="quick_scan") is True
+
+    def test_delete_of_a_stored_preset_a_registration_backs_is_allowed(
+        self, registry: ScenarioPresetRegistry, suite_registry: ScenarioSuiteRegistry
+    ) -> None:
+        registry.register_preset(preset=_preset())
+        registry._get_storage().save_preset(preset=_preset(description="local copy"), expected_version=None)
+        _save_suite(suite_registry, "nightly", "quick_scan")
+
+        assert registry.delete_preset(name="quick_scan") is True
+        assert registry.get_preset(name="quick_scan") is not None
+
+    def test_delete_of_a_missing_preset_a_suite_names_reports_it_missing(
+        self, registry: ScenarioPresetRegistry, suite_registry: ScenarioSuiteRegistry
+    ) -> None:
+        _save_suite(suite_registry, "nightly", "quick_scan")
+
+        assert registry.delete_preset(name="quick_scan") is False
 
 
 class TestEnsurePreset:

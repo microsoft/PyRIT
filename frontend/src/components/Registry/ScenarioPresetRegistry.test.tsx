@@ -563,36 +563,20 @@ describe('ScenarioPresetRegistry', () => {
     const dialog = screen.getByRole('dialog', { name: 'Delete old_standalone?' })
     expect(dialog).toHaveTextContent('No preset uses it.')
 
-    // Another administrator adds it to release_gate; Delete reads the presets again first.
+    // Another administrator adds it to release_gate; the server refuses, and the presets are re-read to say why.
     mockListSuites.mockResolvedValue({ source: 'suites', items: [nowUsing, QUARTERLY, BUILTIN] })
+    mockRemovePreset.mockRejectedValueOnce(apiError(409, 'Used by a scenario suite.'))
+    const listsBefore = mockListSuites.mock.calls.length
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
     expect(await screen.findByText("'old_standalone' was not deleted because release_gate now uses it."))
       .toBeInTheDocument()
-    expect(mockRemovePreset).not.toHaveBeenCalled()
+    expect(mockRemovePreset).toHaveBeenCalledWith('old_standalone', 'v1')
+    // The re-read follows the refusal rather than preceding the delete.
+    expect(mockRemovePreset.mock.invocationCallOrder[0])
+      .toBeLessThan(mockListSuites.mock.invocationCallOrder[listsBefore])
     // The reload moves the row out of the section, so focus goes to New preset rather than the page.
     await waitFor(() => expect(screen.getByRole('button', { name: 'New preset' })).toHaveFocus())
-  })
-
-  it('explains a preset that started using the scenario when the server refuses the delete', async () => {
-    const user = userEvent.setup()
-    const nowUsing = makeSuite('release_gate', ['weekly_smoke', 'leak_check', 'old_standalone'], { author: 'ateam' })
-    mockListPresets.mockResolvedValue({ source: 'presets', items: [...PRESETS, STANDALONE] })
-    renderRegistry()
-
-    const unused = await openUnused(user)
-    await user.click(within(unused).getByRole('button', { name: 'Delete old_standalone' }))
-    // The preset is added between the check before Delete and the delete itself.
-    mockListSuites.mockResolvedValueOnce({ source: 'suites', items: [RELEASE, QUARTERLY, BUILTIN] })
-    mockListSuites.mockResolvedValue({ source: 'suites', items: [nowUsing, QUARTERLY, BUILTIN] })
-    mockRemovePreset.mockRejectedValueOnce(apiError(409, 'Used by a scenario suite.'))
-    await user.click(within(screen.getByRole('dialog', { name: 'Delete old_standalone?' })).getByRole('button', {
-      name: 'Delete',
-    }))
-
-    expect(await screen.findByText("'old_standalone' was not deleted because release_gate now uses it."))
-      .toBeInTheDocument()
-    expect(mockRemovePreset).toHaveBeenCalledWith('old_standalone', 'v1')
   })
 
   it('deletes the version the user confirmed, not one a reload brought in', async () => {
@@ -670,8 +654,9 @@ describe('ScenarioPresetRegistry', () => {
     const add = within(unused).getByRole('button', { name: 'Add old_standalone to a preset' })
     expect(add).toHaveAttribute('aria-disabled', 'true')
     expect(add).toHaveAccessibleDescription(
-      "This scenario isn't available in this deployment, so it can't be edited or added to a preset.",
+      "This scenario isn't available in this deployment, so it can't be added to a preset. Edit shows why, or delete it.",
     )
+    expect(within(unused).getByRole('button', { name: 'Edit old_standalone' })).toBeEnabled()
   })
 
   it('reports a failed load with Retry', async () => {

@@ -26,7 +26,7 @@ import { useRegistryUnusedScenariosStyles } from './RegistryUnusedScenarios.styl
 
 const NO_TARGET_HINT = 'Create a preset with New preset first, then add this scenario to it.'
 const ISSUE_HINT = 'Fix this scenario with Edit, or delete it, before adding it to a preset.'
-const UNAVAILABLE_HINT = "This scenario isn't available in this deployment, so it can't be edited or added to a preset."
+const UNAVAILABLE_HINT = "This scenario isn't available in this deployment, so it can't be added to a preset. Edit shows why, or delete it."
 
 interface RegistryUnusedScenariosProps {
   /** Stored scenarios that no preset references. */

@@ -39,6 +39,11 @@ export default function ConfirmDialog({
   // element to send focus back to. Remember the focused control when the dialog
   // opens and focus it again on close, while it is still on the page.
   const returnFocusTo = useRef<HTMLElement | null>(null)
+  // Read on close, so the latest callback is kept without re-running the effect below.
+  const openerGone = useRef(onOpenerGone)
+  useLayoutEffect(() => {
+    openerGone.current = onOpenerGone
+  })
   useLayoutEffect(() => {
     if (open) {
       returnFocusTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -49,10 +54,8 @@ export default function ConfirmDialog({
     if (opener?.isConnected) {
       opener.focus()
     } else if (opener) {
-      onOpenerGone?.()
+      openerGone.current?.()
     }
-    // Runs on open changes only; the callback is read when the dialog closes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
   return (

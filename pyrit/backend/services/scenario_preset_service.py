@@ -24,28 +24,9 @@ from pyrit.models import (
 from pyrit.models.catalog import (
     RunScenarioRequest,
 )
-from pyrit.registry import ScenarioPresetRegistry, ScenarioSuiteRegistry, resolve_scenario_preset_run_request
+from pyrit.registry import ScenarioPresetRegistry, resolve_scenario_preset_run_request
 
 logger = logging.getLogger(__name__)
-
-
-class ScenarioPresetInUseError(Exception):
-    """A stored preset cannot be deleted while a scenario suite still references it."""
-
-    def __init__(self, *, name: str, suite_names: list[str]) -> None:
-        """
-        Initialize the error with the suites that reference the preset.
-
-        Args:
-            name (str): The preset that was not deleted.
-            suite_names (list[str]): The suites whose entries reference it, sorted by name.
-        """
-        self.name = name
-        self.suite_names = suite_names
-        super().__init__(
-            f"Scenario preset '{name}' is used by scenario suite(s) {', '.join(suite_names)}; "
-            f"remove it from them before deleting it"
-        )
 
 
 class ScenarioPresetService:
@@ -127,12 +108,7 @@ class ScenarioPresetService:
 
     async def delete_preset_async(self, *, name: str, expected_version: str | None = None) -> bool:
         """
-        Delete one stored preset that no scenario suite references.
-
-        A suite entry that names a deleted preset leaves the suite unable to launch, so the
-        delete is refused while a suite references it, unless code registers a preset of
-        the same name that the entry falls back to. Suites and presets are separate
-        documents, so a suite saved between this check and the delete is not caught.
+        Delete one stored preset.
 
         Args:
             name (str): The preset name.
@@ -144,9 +120,13 @@ class ScenarioPresetService:
 
         Raises:
             ScenarioPresetConflictError: If the stored version does not match *expected_version*.
-            ScenarioPresetInUseError: If a suite references the stored preset.
+            ScenarioPresetInUseError: If a scenario suite references the stored preset.
         """
-        return await asyncio.to_thread(self._delete_unreferenced, name=name, expected_version=expected_version)
+        return await asyncio.to_thread(
+            ScenarioPresetRegistry.get_registry_singleton().delete_preset,
+            name=name,
+            expected_version=expected_version,
+        )
 
     async def resolve_run_request_async(
         self, *, name: str, launch: ResolveScenarioPresetRequest
@@ -176,31 +156,6 @@ class ScenarioPresetService:
             expected_version=launch.expected_version,
         )
         return None if stored is None else resolve_scenario_preset_run_request(preset=stored.preset, launch=launch)
-
-    @staticmethod
-    def _delete_unreferenced(*, name: str, expected_version: str | None) -> bool:
-        """
-        Refuse to delete a stored preset a suite references, then delete it.
-
-        Args:
-            name (str): The preset name.
-            expected_version (str | None): The version the caller read, or ``None``.
-
-        Returns:
-            bool: True if a preset was stored under *name*, False if nothing was.
-
-        Raises:
-            ScenarioPresetInUseError: If a suite references the stored preset.
-        """
-        registry = ScenarioPresetRegistry.get_registry_singleton()
-        suite_names = [
-            entry.suite.name
-            for entry in ScenarioSuiteRegistry.get_registry_singleton().list_suites()
-            if any(item.preset_name == name for item in entry.suite.entries)
-        ]
-        if suite_names and registry.get_preset_version(name=name) is not None and registry.instances.get(name) is None:
-            raise ScenarioPresetInUseError(name=name, suite_names=suite_names)
-        return registry.delete_preset(name=name, expected_version=expected_version)
 
     @staticmethod
     def _read_responses(registry: ScenarioPresetRegistry) -> list[ScenarioPresetResponse]:
