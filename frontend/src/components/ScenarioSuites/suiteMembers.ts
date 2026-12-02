@@ -48,12 +48,15 @@ export function memberScenarioName(member: SuiteMember): string {
   return member.preset?.preset.scenario_name ?? member.presetName
 }
 
-export function memberDescription(member: SuiteMember): string | null {
+/** A stored scenario with the scenario it runs, inside a preset or not. */
+type SavedScenario = Pick<SuiteMember, 'preset' | 'scenario'>
+
+export function memberDescription(member: SavedScenario): string | null {
   return member.preset?.preset.description || member.scenario?.description || null
 }
 
 /** The concrete techniques a member runs, expanding any technique set it pins. */
-export function memberTechniqueNames(member: SuiteMember): string[] {
+export function memberTechniqueNames(member: SavedScenario): string[] {
   const { preset, scenario } = member
   const selections = preset?.preset.techniques
   if (!selections || selections.length === 0) {

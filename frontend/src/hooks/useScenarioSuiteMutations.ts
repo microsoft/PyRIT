@@ -38,6 +38,8 @@ export interface ScenarioSuiteMutations {
   readonly updateDescription: (item: ScenarioSuiteResponse, description: string) => Promise<SuiteMutationOutcome>
   /** Deletes the preset. The scenarios it referenced stay stored. */
   readonly deleteSuite: (item: ScenarioSuiteResponse) => Promise<SuiteMutationOutcome>
+  /** Deletes a stored scenario, such as one no preset uses. */
+  readonly deleteScenario: (item: ScenarioPresetResponse) => Promise<SuiteMutationOutcome>
 }
 
 /** A 409 on a write that sent an expected version means someone else changed the preset first. */
@@ -190,5 +192,14 @@ export function useScenarioSuiteMutations(
     }
   }), [run])
 
-  return { busy, createSuite, addScenario, removeEntry, updateDescription, deleteSuite }
+  const deleteScenario = useCallback((item: ScenarioPresetResponse): Promise<SuiteMutationOutcome> => run(async () => {
+    try {
+      await scenarioPresetsApi.remove(item.preset.name, item.version ?? undefined)
+      return { status: 'done' }
+    } catch (err: unknown) {
+      return failure(err, item.preset.name)
+    }
+  }), [run])
+
+  return { busy, createSuite, addScenario, removeEntry, updateDescription, deleteSuite, deleteScenario }
 }

@@ -23,13 +23,14 @@ import {
 } from '@/components/ScenarioSuites/suiteMembers'
 import { useScenarioSuiteLibrary } from '@/hooks/useScenarioSuiteLibrary'
 import { type SuiteMutationOutcome, useScenarioSuiteMutations } from '@/hooks/useScenarioSuiteMutations'
-import type { ScenarioSuiteResponse } from '@/types'
+import type { ScenarioPresetResponse, ScenarioSuiteResponse } from '@/types'
 import { fluentRef } from '@/utils/fluentRef'
 
 import AddSuiteScenarioDialog from './AddSuiteScenarioDialog'
 import EditSuiteDialog from './EditSuiteDialog'
 import NewSuiteDialog from './NewSuiteDialog'
 import RegistrySuiteCard from './RegistrySuiteCard'
+import RegistryUnusedScenarios from './RegistryUnusedScenarios'
 import { useScenarioPresetRegistryStyles } from './ScenarioPresetRegistry.styles'
 
 interface SharedEdit {
@@ -49,6 +50,17 @@ function attentionMessage(count: number): string {
   return count === 1
     ? "1 preset needs attention and won't show in the Scanner until fixed."
     : `${count} presets need attention and won't show in the Scanner until fixed.`
+}
+
+/** Stored scenarios that no preset references, such as scenario presets saved by PyRIT 1.2. */
+function unusedScenarios(
+  presets: ReadonlyMap<string, ScenarioPresetResponse>,
+  suites: ScenarioSuiteResponse[],
+): ScenarioPresetResponse[] {
+  const referenced = new Set(suites.flatMap((item) => item.suite.entries.map((entry) => entry.preset_name)))
+  return [...presets.values()]
+    .filter((item) => item.origin === 'stored' && !referenced.has(item.preset.name))
+    .sort((left, right) => left.preset.name.localeCompare(right.preset.name))
 }
 
 /**
@@ -76,11 +88,20 @@ export default function ScenarioPresetRegistry() {
   const [addingName, setAddingName] = useState<string | null>(null)
   const [editingName, setEditingName] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<ScenarioSuiteResponse | null>(null)
+  const [deletingScenario, setDeletingScenario] = useState<ScenarioPresetResponse | null>(null)
+  const [unusedOpen, setUnusedOpen] = useState(false)
   const [sharedEdit, setSharedEdit] = useState<SharedEdit | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
   // Sorted once per load, so a card does not jump while the user works in it.
   const suites = useMemo(() => [...library.suites].sort(compareForReview), [library.suites])
+  const unused = useMemo(() => unusedScenarios(library.presets, library.suites), [library.presets, library.suites])
+  const editableSuites = useMemo(
+    () => library.suites
+      .filter((item) => item.origin === 'stored')
+      .sort((left, right) => left.suite.name.localeCompare(right.suite.name)),
+    [library.suites],
+  )
   const scenarioOptions = useMemo(() => [...library.scenarios.values()], [library.scenarios])
   const attentionNames = suites.filter(suiteNeedsAttention).map((item) => item.suite.name)
   const currentSuite = (name: string | null): ScenarioSuiteResponse | undefined => (
@@ -124,6 +145,24 @@ export default function ScenarioPresetRegistry() {
     if (outcome.status === 'done') focusNewPresetAfterLoad.current = true
   }
 
+  const handleDeleteScenario = async (item: ScenarioPresetResponse): Promise<void> => {
+    setDeletingScenario(null)
+    const outcome = await mutations.deleteScenario(item)
+    reportOutcome(outcome)
+    // The deleted row takes the focused button with it.
+    if (outcome.status === 'done') focusNewPresetAfterLoad.current = true
+  }
+
+  const handleAddUnused = async (item: ScenarioPresetResponse, target: ScenarioSuiteResponse): Promise<void> => {
+    // The saved name adds this scenario itself rather than a new copy of it.
+    const outcome = await mutations.addScenario(target, item.preset.scenario_name, item.preset.name)
+    reportOutcome(outcome)
+    if (outcome.status === 'done') {
+      setCardOpen(target.suite.name, true)
+      addScenarioButtons.current.get(target.suite.name)?.focus()
+    }
+  }
+
   const empty = !library.loading && !library.error && suites.length === 0
 
   // After a delete removes the focused card, focus the New preset button the reload rendered.
@@ -131,7 +170,7 @@ export default function ScenarioPresetRegistry() {
     if (!focusNewPresetAfterLoad.current || library.loading) return
     focusNewPresetAfterLoad.current = false
     newPresetButton.current?.focus()
-  }, [library.loading, library.suites])
+  }, [library.loading, library.suites, library.presets])
 
   return (
     <div className={styles.root} data-testid="scenario-preset-registry">
@@ -237,6 +276,19 @@ export default function ScenarioPresetRegistry() {
           ))}
         </div>
       )}
+      {!library.loading && !library.error && unused.length > 0 && (
+        <RegistryUnusedScenarios
+          items={unused}
+          scenarios={library.scenarios}
+          targets={editableSuites}
+          open={unusedOpen}
+          busy={mutations.busy}
+          onOpenChange={setUnusedOpen}
+          onEdit={(item) => void navigate(presetEditorRoutePath(item.preset.name))}
+          onAddTo={(item, target) => void handleAddUnused(item, target)}
+          onDelete={setDeletingScenario}
+        />
+      )}
 
       {showNewPreset && (
         <NewSuiteDialog
@@ -278,6 +330,15 @@ export default function ScenarioPresetRegistry() {
         onCancel={() => setDeleting(null)}
       >
         This removes the preset. Its scenarios stay saved, and runs already started from it are unaffected.
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={deletingScenario !== null}
+        title={`Delete ${deletingScenario?.preset.name ?? ''}?`}
+        confirmLabel="Delete"
+        onConfirm={() => { if (deletingScenario) void handleDeleteScenario(deletingScenario) }}
+        onCancel={() => setDeletingScenario(null)}
+      >
+        This deletes the saved scenario. No preset uses it.
       </ConfirmDialog>
       <ConfirmDialog
         open={sharedEdit !== null}

@@ -230,6 +230,10 @@ a scenario changes it for every preset that uses it, and warns first when other
 presets share it. **Remove** takes a scenario out of one preset without deleting it.
 A preset that needs attention, such as one that references a missing scenario,
 is listed first here and does not appear in the Scanner until it is fixed.
+Saved scenarios that no preset uses, such as scenario presets saved by PyRIT
+1.2 before presets could hold several scenarios, stay stored after an upgrade.
+They are listed under **Not in any preset** at the end of this page, with **Edit**,
+**Add to preset**, and **Delete**. Add one to a preset to launch it from the Scanner.
 Presets are stored separately from live component instances.
 Preset launch dialogs apply arriving target defaults only to untouched selections.
 An explicit target choice, including clearing an optional adversarial target to
