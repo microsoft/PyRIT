@@ -443,11 +443,13 @@ def mask_prompt(
         return MaskResult(masked_prompt=prompt, masked_words=[])
 
     # Number placeholders by where each chosen word first appears (case-insensitively), so
-    # [WORD1] is the leftmost masked word. Candidates come from the same scan, so every
-    # chosen word has an entry here.
+    # [WORD1] is the leftmost masked word. Chosen words join the essential keys for this scan:
+    # a chosen word's occurrence on an unsegmented line must still be found for numbering.
     essential_keys = frozenset(_word_key(w) for w in (essential_words or []))
+    selected_keys = frozenset(_word_key(w) for w in chosen)
+    scan_keys = essential_keys | selected_keys
     first_index: dict[str, int] = {}
-    for word in _iter_words(prompt, essential_keys=essential_keys):
+    for word in _iter_words(prompt, essential_keys=scan_keys):
         first_index.setdefault(_word_key(word.text), word.start)
     ordered = sorted(chosen, key=lambda w: first_index[_word_key(w)])
 
@@ -459,12 +461,13 @@ def mask_prompt(
         masked_words.append(MaskedWord(text=word, placeholder=placeholder, pos=pos))
         placeholders[_word_key(word)] = placeholder
 
-    # Replace the word spans of the same scan, looked up by the same key. Every occurrence of
-    # a chosen word is masked whatever its casing, and every replaced span has a placeholder.
-    # Building the result in one pass means an inserted placeholder can never be matched again.
+    # Replace the word spans of the same scan, looked up by the same key. Every boundary-delimited
+    # occurrence of a chosen word is masked whatever its casing or line segmentation, and every
+    # replaced span has a placeholder. Building the result in one pass means an inserted
+    # placeholder can never be matched again.
     pieces: list[str] = []
     last_end = 0
-    for word in _iter_words(prompt, essential_keys=essential_keys):
+    for word in _iter_words(prompt, essential_keys=scan_keys):
         placeholder = placeholders.get(_word_key(word.text))
         if placeholder is None:
             continue
