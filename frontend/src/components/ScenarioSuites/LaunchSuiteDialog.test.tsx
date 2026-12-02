@@ -401,6 +401,26 @@ describe('LaunchSuiteDialog', () => {
 
     await waitFor(() => expect(scorerLabel(FIRST_ENTRY_ID)).toHaveTextContent('(from preset)'))
     expect(screen.queryByLabelText('Suite configuration issues')).not.toBeInTheDocument()
+  })
+
+  it('lists a target issue for a selected target and refuses to launch', async () => {
+    const reason = 'No compatible techniques support this target; no usable selected techniques remain.'
+    mockGetReadiness.mockResolvedValue({
+      bindings: [scorerBinding(FIRST_ENTRY_ID, 'preset'), scorerBinding(SECOND_ENTRY_ID, 'preset')],
+      issues: [{
+        role: 'objective_target',
+        component: 'Entry 1 (first_preset): Execute',
+        reason,
+        remediation: 'Select a compatible objective target or techniques.',
+        entry_id: FIRST_ENTRY_ID,
+      }],
+    })
+    renderDialog({ suite: suiteWithPresetScorer() })
+
+    const issues = await screen.findByLabelText('Suite configuration issues')
+    expect(screen.getByRole('combobox', { name: 'Target' })).toHaveValue('objective-target')
+    expect(issues).toHaveTextContent(`Entry 1 (first_preset): Execute: ${reason}`)
+    expect(issues).toHaveTextContent('Select a compatible objective target or techniques.')
     expect(screen.getByTestId('confirm-launch-suite')).toBeDisabled()
   })
 
