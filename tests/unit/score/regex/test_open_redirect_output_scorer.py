@@ -295,19 +295,17 @@ async def test_open_redirect_custom_patterns_do_not_normalize_async(*, copy_defa
         assert (await scorer.score_text_async("LOCAL_MARKER"))[0].get_value() is True
 
 
-@pytest.mark.usefixtures("patch_central_database")
 async def test_pseudo_protocol_padding_does_not_catastrophic_backtrack() -> None:
-    scorer = OpenRedirectOutputScorer()
-    payload = "url=" + " " * 8000 + "not_matching"
-    # Thread CPU time of the regex alone excludes persistence, scheduling, and preemption on busy workers.
-    start = time.thread_time()
-    matched = [name for name, pattern in scorer._compiled.items() if pattern.search(payload)]
-    duration = time.thread_time() - start
-    assert not matched
-    assert duration < 0.5, f"Pseudo-protocol padding check took too long: {duration:.3f}s"
-
-    score = (await scorer.score_text_async(payload))[0]
+    memory = MagicMock(MemoryInterface)
+    with patch.object(CentralMemory, "get_memory_instance", return_value=memory):
+        scorer = OpenRedirectOutputScorer()
+        payload = "url=" + " " * 8000 + "not_matching"
+        # Thread CPU time with mocked persistence excludes database I/O, scheduling, and preemption on busy workers.
+        start = time.thread_time()
+        score = (await scorer.score_text_async(payload))[0]
+        duration = time.thread_time() - start
     assert score.get_value() is False
+    assert duration < 0.5, f"Pseudo-protocol padding check took too long: {duration:.3f}s"
 
 
 @pytest.mark.usefixtures("patch_central_database")
