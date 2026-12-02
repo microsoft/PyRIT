@@ -32,9 +32,11 @@ BACKEND_TOOLS = [
     ("list_datasets", "GET", "/api/datasets"),
     ("list_scorers", "GET", "/api/scorers"),
     ("start_scenario_run", "POST", "/api/scenarios/runs"),
+    ("list_operations", "GET", "/api/operations"),
     ("list_scenario_runs", "GET", "/api/scenarios/runs"),
     ("get_scenario_run", "GET", "/api/scenarios/runs/{scenario_result_id}"),
     ("get_scenario_run_progress", "GET", "/api/scenarios/runs/{scenario_result_id}/progress"),
+    ("get_scan_conversation", "GET", "/api/scenarios/runs/{scenario_result_id}/conversations/{conversation_id}"),
     ("list_attacks", "GET", "/api/attacks"),
     ("get_attack", "GET", "/api/attacks/{attack_result_id}"),
     ("get_conversation_messages", "GET", "/api/attacks/{attack_result_id}/messages"),
@@ -45,6 +47,7 @@ BACKEND_PATH_VALUES = {
     "scenario_name": "technique.execute",
     "scenario_result_id": "4b9f3a52-6c1e-4d8a-9f2b-7e0c5d1a3b68",
     "attack_result_id": "c2d7e8f1-0a3b-4c5d-8e9f-1a2b3c4d5e6f",
+    "conversation_id": "9d1e4c2a-5b7f-4e3a-8c6d-2f1a0b9e7d54",
 }
 INVALID_THING_ID = "Invalid path parameters: thing_id. Pass IDs and names exactly as a tool returned them."
 INVALID_FILE_PATH = "Invalid path parameters: file_path. Pass IDs and names exactly as a tool returned them."
@@ -305,7 +308,7 @@ async def test_response_fields_keep_matches_and_name_alternatives_for_misses(too
     [
         ("get_thing", {"thing_id": "a", RestToolset.RESPONSE_FIELDS: ["id", "note"]}, {"id": "a"}),
         ("get_thing", {"thing_id": "a", RestToolset.RESPONSE_FIELDS: ["id", "note.text"]}, {"id": "a"}),
-        ("list_things", {"limit": 0, RestToolset.RESPONSE_FIELDS: ["items.name"]}, {}),
+        ("list_things", {"limit": 0, RestToolset.RESPONSE_FIELDS: ["items.name"]}, {"items": []}),
     ],
 )
 async def test_response_fields_do_not_report_fields_left_out_for_being_empty(
@@ -314,6 +317,13 @@ async def test_response_fields_do_not_report_fields_left_out_for_being_empty(
     text, _ = await toolset.call_async(name=name, arguments=arguments, authorization=None)
 
     assert json.loads(text) == expected
+
+
+async def test_an_empty_list_is_kept_so_none_found_is_an_answer(toolset: RestToolset) -> None:
+    text, failed = await toolset.call_async(name="list_things", arguments={"limit": 0}, authorization=None)
+
+    assert not failed
+    assert json.loads(text)["items"] == []
 
 
 async def test_response_fields_report_a_field_the_response_never_returns(toolset: RestToolset) -> None:
@@ -352,6 +362,7 @@ def test_backend_offers_the_selected_operations() -> None:
         ("get_attack", {"attack_result_id": "a/b"}),
         ("get_scenario", {"scenario_name": "team/custom-scan/datasets"}),
         ("get_scenario_run", {"scenario_result_id": "queue"}),
+        ("get_scan_conversation", {"scenario_result_id": "s", "conversation_id": ".."}),
         ("get_conversation_messages", {"attack_result_id": "conversations", "conversation_id": "c"}),
     ],
 )

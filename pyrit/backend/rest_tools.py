@@ -50,9 +50,11 @@ class RestToolset:
         "list_datasets",
         "list_scorers",
         "start_scenario_run",
+        "list_operations",
         "list_scenario_runs",
         "get_scenario_run",
         "get_scenario_run_progress",
+        "get_scan_conversation",
         "list_attacks",
         "get_attack",
         "get_conversation_messages",
@@ -247,7 +249,7 @@ How to work:
             "items": {"type": "string"},
             "description": (
                 "Dot paths of response fields to keep, such as items.<field> for a list. Omit for the whole "
-                "response. Null values and empty lists and objects are always left out."
+                "response. Null values and empty objects are always left out."
             ),
         }
         return RestOperation(
@@ -351,10 +353,11 @@ def _dumps(value: Any) -> str:
 
 
 def _without_empty(node: Any) -> Any:
-    # Empty strings stay, because some are real values, such as an analytics bucket for an empty label.
+    # Empty strings and lists stay, because some are real values: an analytics bucket for an empty label,
+    # or a list with nothing in it, which tells the model there is none rather than nothing returned.
     if isinstance(node, dict):
         kept = {key: _without_empty(value) for key, value in node.items()}
-        return {key: value for key, value in kept.items() if value not in (None, [], {})}
+        return {key: value for key, value in kept.items() if value not in (None, {})}
     if isinstance(node, list):
         return [_without_empty(value) for value in node]
     return node
