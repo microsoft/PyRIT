@@ -848,7 +848,17 @@ test.describe("Mobile touch targets", () => {
     await page.route(/\/api\/scenario-presets(?:\?.*)?$/, async (route) => {
       await route.fulfill(jsonResponse({
         source: "touch-target-test",
-        items: [{ preset: { name: "mobile_smoke", scenario_name: "airt.jailbreak" }, origin: "stored", version: "v1", issues: [] }],
+        items: [{
+          preset: {
+            name: "mobile_smoke",
+            scenario_name: "airt.jailbreak",
+            // Enough techniques that the row clips them and offers its details toggle.
+            techniques: Array.from({ length: 12 }, (_, index) => `mobile_touch_target_technique_${index + 1}`),
+          },
+          origin: "stored",
+          version: "v1",
+          issues: [],
+        }],
       }));
     });
     await page.route(/\/api\/scenarios\/catalog\/[^/]+\/estimate$/, async (route) => {
@@ -869,6 +879,8 @@ test.describe("Mobile touch targets", () => {
     await expectMinimumTouchTarget(page.getByRole("button", { name: "Manage in Registry", exact: true }));
     // Fluent sizes the Input wrapper, which is the area a finger hits.
     await expectMinimumTouchTarget(page.getByRole("textbox", { name: "Search presets" }).locator(".."));
+    await page.getByRole("button", { name: /^mobile_release_gate 1 scenario/ }).click();
+    await expectMinimumTouchTarget(page.getByRole("button", { name: "Expand row details for airt.jailbreak" }));
     await expectNoDocumentOverflow(page);
 
     await page.goto("/registry/scenario-presets");
@@ -881,6 +893,7 @@ test.describe("Mobile touch targets", () => {
     await toggle.click();
     await expectMinimumTouchTarget(page.getByRole("button", { name: "Edit mobile_smoke", exact: true }));
     await expectMinimumTouchTarget(page.getByRole("button", { name: "Remove mobile_smoke from mobile_release_gate", exact: true }));
+    await expectMinimumTouchTarget(page.getByRole("button", { name: "Expand row details for airt.jailbreak" }));
     await expectNoDocumentOverflow(page);
   });
 

@@ -468,7 +468,7 @@ for (const view of VIEWPORTS) {
       await create.getByRole('button', { name: 'Create', exact: true }).click()
       await expect(create).toHaveCount(0)
       await expect(card.getByRole('heading', { level: 2 })).toHaveText(`${name} 1 scenario`)
-      await expect(card.getByText(`Saved as ${firstScenario}`)).toBeVisible()
+      await expect(card.getByText(`Configuration: ${firstScenario}`)).toBeVisible()
 
       // Closing a dialog returns focus to the button that opened it.
       const editPreset = page.getByRole('button', { name: `Edit ${name}`, exact: true })
@@ -485,7 +485,7 @@ for (const view of VIEWPORTS) {
       await chooseScenario(add)
       await add.getByRole('button', { name: 'Add', exact: true }).click()
       await expect(add).toHaveCount(0)
-      await expect(card.getByText(`Saved as ${secondScenario}`)).toBeVisible()
+      await expect(card.getByText(`Configuration: ${secondScenario}`)).toBeVisible()
       const added = await (await readSuite(name)).json()
       expect(added.suite.entries.map((entry: { preset_name: string }) => entry.preset_name))
         .toEqual([firstScenario, secondScenario])
@@ -512,6 +512,17 @@ for (const view of VIEWPORTS) {
       const removed = await (await readSuite(name)).json()
       expect(removed.suite.entries.map((entry: { preset_name: string }) => entry.preset_name)).toEqual([firstScenario])
       expect((await readPreset(page, secondScenario)).preset.scenario_name).toBe(SCENARIO)
+
+      // Removing a scenario only removes it from the preset, so its saved configuration can be added back.
+      await addScenario.click()
+      await add.getByRole('radio', { name: 'A saved scenario configuration' }).click()
+      await add.getByRole('combobox', { name: /^Scenario configuration/ }).click()
+      await page.getByRole('option', { name: `${secondScenario} (${SCENARIO})`, exact: true }).click()
+      await add.getByRole('button', { name: 'Add', exact: true }).click()
+      await expect(add).toHaveCount(0)
+      const readded = await (await readSuite(name)).json()
+      expect(readded.suite.entries.map((entry: { preset_name: string }) => entry.preset_name))
+        .toEqual([firstScenario, secondScenario])
 
       const deletePreset = page.getByRole('button', { name: `Delete ${name}`, exact: true })
       await deletePreset.click()

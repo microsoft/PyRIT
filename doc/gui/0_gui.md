@@ -222,12 +222,14 @@ red X to remove a converter from the live registry; confirmation is required.
 **Scenario presets** are saved sets of scenarios that the Scanner launches
 together, each scenario with its own techniques, datasets, and limits. The API
 and storage call a preset a scenario suite and each scenario in it a scenario
-preset. **New preset** asks for a name, a description, and the first scenario;
-**Add scenario** adds another, starting from that scenario's defaults. **Edit** on
-a scenario changes it for every preset that uses it, and warns first when other
-presets share it. **Remove** takes a scenario out of one preset without deleting it.
-A preset that needs attention, such as one that references a missing scenario,
-is listed first here and does not appear in the Scanner until it is fixed.
+preset; the GUI calls each scenario's saved settings its configuration. **New preset**
+asks for a name, a description, and the first scenario; **Add scenario** adds another.
+Either starts a new configuration from a scenario's defaults or reuses a saved
+configuration as is. **Edit** on a scenario changes it for every preset that uses it,
+and warns first when other presets share it. **Remove** takes a scenario out of one
+preset without deleting its configuration, so it can be added back. A preset that needs
+attention, such as one that references a missing scenario, is listed first here and
+does not appear in the Scanner until it is fixed; the Scanner says how many are hidden.
 Presets are stored separately from live component instances.
 Preset launch dialogs apply arriving target defaults only to untouched selections.
 An explicit target choice, including clearing an optional adversarial target to

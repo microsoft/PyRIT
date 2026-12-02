@@ -53,7 +53,7 @@ function LocationProbe() {
   return <output aria-label="Current route">{useLocation().pathname}</output>
 }
 
-function renderPage(defaultsReady = true) {
+function renderPage(defaultsReady = true, operationBlockedReason: string | null = null) {
   render(
     <FluentProvider theme={webLightTheme}>
       <MemoryRouter initialEntries={['/scanner/presets']}>
@@ -64,6 +64,7 @@ function renderPage(defaultsReady = true) {
           labels={{}}
           operationId="operation-1"
           defaultsReady={defaultsReady}
+          operationBlockedReason={operationBlockedReason}
         />
         <LocationProbe />
       </MemoryRouter>
@@ -131,6 +132,25 @@ describe('ScannerPresetsPage', () => {
     expect(screen.getByRole('button', { name: 'Launch release_gate' })).toHaveAccessibleDescription(
       'Launch is available once default labels and the Operation finish loading.',
     )
+  })
+
+  it('gives the real reason Launch is unavailable when the Operation is not registered', async () => {
+    renderPage(false, 'Choose a saved Operation, register, or clear this one to start new attacks and scans.')
+
+    expect(await screen.findByRole('button', { name: 'Launch release_gate' })).toHaveAccessibleDescription(
+      'Choose a saved Operation, register, or clear this one to start new attacks and scans.',
+    )
+  })
+
+  it('says how many presets are hidden because they need attention, with a way to fix them', async () => {
+    const user = userEvent.setup()
+    renderPage()
+
+    const notice = await screen.findByTestId('presets-hidden-notice')
+    expect(notice).toHaveTextContent('1 preset needs attention and is hidden here.')
+    await user.click(within(notice).getByRole('button', { name: 'Fix in Registry' }))
+
+    expect(screen.getByRole('status', { name: 'Current route' })).toHaveTextContent('/registry/scenario-presets')
   })
 
   it('opens the launch dialog for a preset and reloads with a notice when it changed meanwhile', async () => {

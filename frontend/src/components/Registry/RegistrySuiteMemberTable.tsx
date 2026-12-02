@@ -1,28 +1,13 @@
-import {
-  Button,
-  mergeClasses,
-  Spinner,
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
-  Text,
-  useRestoreFocusTarget,
-} from '@fluentui/react-components'
+import { Button, Text, useRestoreFocusTarget } from '@fluentui/react-components'
 import { EditRegular, SubtractCircleRegular } from '@fluentui/react-icons'
 
-import { ScenarioRunEstimateSummary } from '@/components/Scenarios/ScenarioRunEstimate'
-import { mapScenarioRunEstimate } from '@/components/Scenarios/scenarioRunEstimateAdapter'
-import {
-  memberDescription,
-  memberScenarioName,
-  memberTechniqueNames,
-  type SuiteMember,
-} from '@/components/ScenarioSuites/suiteMembers'
+import ScenarioCatalogTable, { type ScannerColumnLabels } from '@/components/Scenarios/ScenarioCatalogTable'
+import SuiteMemberRow from '@/components/ScenarioSuites/SuiteMemberRow'
+import { MEMBER_COLUMNS, type SuiteMember } from '@/components/ScenarioSuites/suiteMembers'
 
 import { useRegistrySuiteMemberTableStyles } from './RegistrySuiteMemberTable.styles'
+
+const EDITABLE_COLUMNS: ScannerColumnLabels = { ...MEMBER_COLUMNS, actions: 'Actions' }
 
 interface RegistrySuiteMemberTableProps {
   suiteName: string
@@ -77,100 +62,63 @@ export default function RegistrySuiteMemberTable({
     return <Text size={200}>This preset has no scenarios yet. Add one to launch it from the Scanner.</Text>
   }
 
+  const columns = editable ? EDITABLE_COLUMNS : MEMBER_COLUMNS
   return (
-    <div className={styles.container}>
-      <Table className={styles.table} size="small" aria-label={`Scenarios in ${suiteName}`}>
-        <TableHeader className={styles.header}>
-          <TableRow>
-            <TableHeaderCell className={styles.scenarioColumn}>Scenario</TableHeaderCell>
-            <TableHeaderCell>Techniques</TableHeaderCell>
-            <TableHeaderCell>Run size</TableHeaderCell>
-            {editable && <TableHeaderCell className={styles.actionsColumn}>Actions</TableHeaderCell>}
-          </TableRow>
-        </TableHeader>
-        <TableBody className={styles.body}>
-          {members.map((member) => {
-            const issues = member.status.issues
-            const description = memberDescription(member)
-            const others = sharedWith(member.presetName)
-            const techniques = memberTechniqueNames(member)
-            const runSize = member.preset?.run_size ?? null
-            const hint = fixHint(member)
-            return (
-              <TableRow
-                key={member.entryId}
-                className={mergeClasses(styles.row, issues.length > 0 && styles.brokenRow)}
-                data-testid={`suite-member-${member.entryId}`}
-              >
-                <TableCell className={styles.cell}>
-                  <div className={styles.stack}>
-                    <Text weight="semibold">{memberScenarioName(member)}</Text>
-                    <Text size={200} className={styles.secondary}>Saved as {member.presetName}</Text>
-                    {description && <Text size={200}>{description}</Text>}
-                    {others.length > 0 && (
-                      <Text size={200} className={styles.secondary}>
-                        Also in {others.length} other preset{others.length === 1 ? '' : 's'}
-                      </Text>
-                    )}
-                    {issues.map((issue) => (
-                      <Text key={`${issue.field}:${issue.message}`} size={200} className={styles.issue}>
-                        {issue.message}
-                      </Text>
-                    ))}
-                    {hint && <Text size={200} className={styles.issue}>{hint}</Text>}
-                  </div>
-                </TableCell>
-                <TableCell className={styles.cell}>
-                  <div className={styles.stack}>
-                    <Text>{techniques.length} technique{techniques.length === 1 ? '' : 's'}</Text>
-                    {techniques.length > 0 && (
-                      <Text size={200} className={styles.secondary}>{techniques.join(' · ')}</Text>
-                    )}
-                  </div>
-                </TableCell>
-                <TableCell className={styles.cell}>
-                  {estimatesLoading ? (
-                    <Spinner size="tiny" label="Calculating..." labelPosition="after" />
-                  ) : runSize ? (
-                    <ScenarioRunEstimateSummary state={mapScenarioRunEstimate(runSize, 'request')} compact />
-                  ) : (
-                    <Text size={200} className={styles.secondary}>—</Text>
-                  )}
-                </TableCell>
-                {editable && (
-                  <TableCell className={styles.cell}>
-                    <div className={styles.actions}>
-                      {canEdit(member) && (
-                        <Button
-                          className={styles.touchTarget}
-                          appearance="subtle"
-                          icon={<EditRegular />}
-                          {...restoreFocusTarget}
-                          disabledFocusable={busy}
-                          aria-label={`Edit ${member.presetName}`}
-                          onClick={() => onEdit(member)}
-                        >
-                          Edit
-                        </Button>
-                      )}
-                      <Button
-                        className={styles.touchTarget}
-                        appearance="subtle"
-                        icon={<SubtractCircleRegular />}
-                        disabledFocusable={busy}
-                        aria-label={`Remove ${member.presetName} from ${suiteName}`}
-                        onClick={() => onRemove(member)}
-                      >
-                        Remove
-                      </Button>
-                    </div>
-                  </TableCell>
+    <ScenarioCatalogTable label={`Scenarios in ${suiteName}`} columns={columns}>
+      {members.map((member) => {
+        const others = sharedWith(member.presetName)
+        const hint = fixHint(member)
+        return (
+          <SuiteMemberRow
+            key={member.entryId}
+            member={member}
+            estimatesLoading={estimatesLoading}
+            columns={columns}
+            details={(
+              <>
+                {others.length > 0 && (
+                  <Text size={200} className={styles.secondary}>
+                    Also in {others.length} other preset{others.length === 1 ? '' : 's'}
+                  </Text>
                 )}
-              </TableRow>
-            )
-          })}
-        </TableBody>
-      </Table>
-    </div>
+                {member.status.issues.map((issue) => (
+                  <Text key={`${issue.field}:${issue.message}`} size={200} className={styles.issue}>
+                    {issue.message}
+                  </Text>
+                ))}
+                {hint && <Text size={200} className={styles.issue}>{hint}</Text>}
+              </>
+            )}
+            actions={editable && (
+              <>
+                {canEdit(member) && (
+                  <Button
+                    className={styles.touchTarget}
+                    appearance="subtle"
+                    icon={<EditRegular />}
+                    {...restoreFocusTarget}
+                    disabledFocusable={busy}
+                    aria-label={`Edit ${member.presetName}`}
+                    onClick={() => onEdit(member)}
+                  >
+                    Edit
+                  </Button>
+                )}
+                <Button
+                  className={styles.touchTarget}
+                  appearance="subtle"
+                  icon={<SubtractCircleRegular />}
+                  disabledFocusable={busy}
+                  aria-label={`Remove ${member.presetName} from ${suiteName}`}
+                  onClick={() => onRemove(member)}
+                >
+                  Remove
+                </Button>
+              </>
+            )}
+          />
+        )
+      })}
+    </ScenarioCatalogTable>
   )
 }

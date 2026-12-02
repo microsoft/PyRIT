@@ -1765,7 +1765,7 @@ export interface ScenarioPreset {
   /** Who created the preset. Descriptive only; never used to authorize a read or a write. */
   author?: string | null
   /**
-   * Whether the Scanner lists this preset as an entry of its own. Absent means listed.
+   * Legacy listing hint the GUI no longer reads. Absent means listed.
    * A hidden preset still runs through the suites that reference it.
    */
   show_in_scanner?: boolean

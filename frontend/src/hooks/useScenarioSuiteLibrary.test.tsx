@@ -85,6 +85,17 @@ describe('useScenarioSuiteLibrary', () => {
     expect(result.current.presets.get('smoke')?.run_size).toBeNull()
   })
 
+  it('clears an estimate failure once no preset uses a scenario to estimate', async () => {
+    mockEstimateRun.mockRejectedValue(new Error('Estimator offline.'))
+    const { result } = renderHook(() => useScenarioSuiteLibrary())
+    await waitFor(() => expect(result.current.estimateError).toBe('smoke: Estimator offline.'))
+
+    mockListSuites.mockResolvedValue({ source: 'suites', items: [makeSuite('release_gate', [])] })
+    act(() => result.current.reload())
+
+    await waitFor(() => expect(result.current.estimateError).toBeNull())
+  })
+
   it('keeps shown estimates while an automatic refresh re-estimates', async () => {
     const next = deferred<ScenarioRunSizeEstimateResponse>()
     const { result } = renderHook(() => useScenarioSuiteLibrary())

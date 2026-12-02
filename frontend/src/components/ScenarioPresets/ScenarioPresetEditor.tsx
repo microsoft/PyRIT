@@ -348,7 +348,7 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
           Edit {loaded.preset.scenario_name}
         </Text>
         <Text size={300} className={styles.subtitle}>
-          Saved as {loaded.preset.name}. The target, concurrency, and retries are chosen at launch.
+          Scenario configuration: {loaded.preset.name}. The target, concurrency, and retries are chosen at launch.
         </Text>
       </div>
 

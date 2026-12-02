@@ -4,7 +4,11 @@ import { scenarioPresetsApi, scenarioSuitesApi } from '@/services/api'
 import { makePresetResponse, makeSuite } from '@/test-utils/scenarioSuiteFixtures'
 import type { ScenarioPresetResponse, ScenarioSuite } from '@/types'
 
-import { type SuiteMutationOutcome, useScenarioSuiteMutations } from './useScenarioSuiteMutations'
+import {
+  type SuiteAttempt,
+  type SuiteMutationOutcome,
+  useScenarioSuiteMutations,
+} from './useScenarioSuiteMutations'
 
 jest.mock('@/services/api', () => ({
   scenarioPresetsApi: { create: jest.fn() },
@@ -20,6 +24,8 @@ const mockRemoveSuite = scenarioSuitesApi.remove as jest.Mock
 const EXISTING = makePresetResponse({ name: 'release_gate_airt_jailbreak', scenario_name: 'airt.jailbreak' })
 const PRESETS: ReadonlyMap<string, ScenarioPresetResponse> = new Map([[EXISTING.preset.name, EXISTING]])
 const SUITE = makeSuite('release_gate', ['smoke'], { description: 'Before every release.' })
+
+const NEW_JAILBREAK = { kind: 'new', scenarioName: 'airt.jailbreak' } as const
 
 function apiError(status: number, detail: string): unknown {
   return { isAxiosError: true, response: { status, data: { detail } } }
@@ -41,6 +47,11 @@ function savedSuite(mock: jest.Mock, call = 0, argument = 0): ScenarioSuite {
   return mock.mock.calls[call][argument] as ScenarioSuite
 }
 
+function retryOf(outcome: SuiteMutationOutcome): SuiteAttempt {
+  if (outcome.status === 'done' || outcome.retry === undefined) throw new Error('No retry offered.')
+  return outcome.retry
+}
+
 describe('useScenarioSuiteMutations', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -54,7 +65,7 @@ describe('useScenarioSuiteMutations', () => {
     const { result, onChanged } = renderMutations()
 
     const outcome = await run(() => result.current.createSuite({
-      name: 'nightly', description: '  Every night.  ', scenarioName: 'garak.encoding',
+      name: 'nightly', description: '  Every night.  ', scenario: { kind: 'new', scenarioName: 'garak.encoding' },
     }))
 
     expect(outcome).toEqual({ status: 'done' })
@@ -69,17 +80,19 @@ describe('useScenarioSuiteMutations', () => {
   it('reports a saved scenario that the new preset could not hold, and retries without saving it twice', async () => {
     const { result } = renderMutations()
     mockCreateSuite.mockRejectedValueOnce(apiError(409, "Suite 'nightly' already exists."))
-    const input = { name: 'nightly', description: '', scenarioName: 'garak.encoding' }
+    mockGetSuite.mockRejectedValueOnce(apiError(404, 'Not found.'))
+    const input = { name: 'nightly', description: '', scenario: { kind: 'new', scenarioName: 'garak.encoding' } } as const
 
     const outcome = await run(() => result.current.createSuite(input))
 
     expect(outcome).toEqual({
       status: 'partial',
       error: "A preset named 'nightly' was just created by someone else. Choose another name.",
-      savedPresetName: 'nightly_garak_encoding',
+      retry: { entryId: expect.any(String), presetName: 'nightly_garak_encoding' },
     })
-    const retried = await run(() => result.current.createSuite({ ...input, name: 'nightly_two' }, 'nightly_garak_encoding'))
+    const retried = await run(() => result.current.createSuite({ ...input, name: 'nightly_two' }, retryOf(outcome)))
     expect(retried).toEqual({ status: 'done' })
+    expect(mockGetSuite).toHaveBeenCalledWith('nightly_two')
     expect(mockCreatePreset).toHaveBeenCalledTimes(1)
     expect(savedSuite(mockCreateSuite, 1).entries[0]?.preset_name).toBe('nightly_garak_encoding')
   })
@@ -88,7 +101,9 @@ describe('useScenarioSuiteMutations', () => {
     const { result } = renderMutations()
     mockCreatePreset.mockRejectedValueOnce(apiError(403, 'Admin permission required.'))
 
-    const outcome = await run(() => result.current.createSuite({ name: 'nightly', description: '', scenarioName: 'x.y' }))
+    const outcome = await run(() => result.current.createSuite({
+      name: 'nightly', description: '', scenario: { kind: 'new', scenarioName: 'x.y' },
+    }))
 
     expect(outcome).toEqual({ status: 'failed', error: 'Admin permission required.' })
     expect(mockCreateSuite).not.toHaveBeenCalled()
@@ -97,7 +112,7 @@ describe('useScenarioSuiteMutations', () => {
   it('adds a scenario under a unique internal name with the version it read', async () => {
     const { result } = renderMutations()
 
-    const outcome = await run(() => result.current.addScenario(SUITE, 'airt.jailbreak'))
+    const outcome = await run(() => result.current.addScenario(SUITE, NEW_JAILBREAK))
 
     expect(outcome).toEqual({ status: 'done' })
     expect(mockCreatePreset).toHaveBeenCalledWith({ name: 'release_gate_airt_jailbreak_2', scenario_name: 'airt.jailbreak' })
@@ -110,12 +125,12 @@ describe('useScenarioSuiteMutations', () => {
     const { result, onChanged } = renderMutations()
     mockUpdateSuite.mockRejectedValueOnce(apiError(409, 'Version mismatch.'))
 
-    const outcome = await run(() => result.current.addScenario(SUITE, 'airt.jailbreak'))
+    const outcome = await run(() => result.current.addScenario(SUITE, NEW_JAILBREAK))
 
     expect(outcome).toEqual({
       status: 'partial',
       error: "'release_gate' changed since it was loaded. Review it and try again.",
-      savedPresetName: 'release_gate_airt_jailbreak_2',
+      retry: { entryId: expect.any(String), presetName: 'release_gate_airt_jailbreak_2' },
     })
     expect(onChanged).toHaveBeenCalledTimes(1)
   })
@@ -126,7 +141,8 @@ describe('useScenarioSuiteMutations', () => {
     mockGetSuite.mockResolvedValueOnce(reloaded)
 
     // The stale snapshot the dialog opened with is what a retry is handed.
-    const outcome = await run(() => result.current.addScenario(SUITE, 'airt.jailbreak', 'release_gate_airt_jailbreak_2'))
+    const retry = { entryId: 'added-entry', presetName: 'release_gate_airt_jailbreak_2' }
+    const outcome = await run(() => result.current.addScenario(SUITE, NEW_JAILBREAK, retry))
 
     expect(outcome).toEqual({ status: 'done' })
     expect(mockCreatePreset).not.toHaveBeenCalled()
@@ -136,11 +152,71 @@ describe('useScenarioSuiteMutations', () => {
       .toEqual(['smoke', 'added_elsewhere', 'release_gate_airt_jailbreak_2'])
   })
 
+  it('finishes a retry without adding twice when the lost write had already landed', async () => {
+    const { result } = renderMutations()
+    mockUpdateSuite.mockRejectedValueOnce(apiError(502, 'Bad gateway.'))
+
+    const outcome = await run(() => result.current.addScenario(SUITE, NEW_JAILBREAK))
+    const retry = retryOf(outcome)
+    const landed = makeSuite('release_gate', ['smoke'])
+    landed.suite.entries.push({ entry_id: retry.entryId, preset_name: retry.presetName })
+    mockGetSuite.mockResolvedValueOnce({ ...landed, version: 'release_gate-v2' })
+
+    expect(await run(() => result.current.addScenario(SUITE, NEW_JAILBREAK, retry))).toEqual({ status: 'done' })
+    expect(mockCreatePreset).toHaveBeenCalledTimes(1)
+    expect(mockUpdateSuite).toHaveBeenCalledTimes(1)
+  })
+
+  it('finishes a create retry without a second preset when the lost create had already landed', async () => {
+    const { result } = renderMutations()
+    mockCreateSuite.mockRejectedValueOnce(apiError(502, 'Bad gateway.'))
+    const input = { name: 'nightly', description: '', scenario: { kind: 'new', scenarioName: 'garak.encoding' } } as const
+
+    const outcome = await run(() => result.current.createSuite(input))
+    const retry = retryOf(outcome)
+    const landed = makeSuite('nightly', [])
+    landed.suite.entries.push({ entry_id: retry.entryId, preset_name: retry.presetName })
+    mockGetSuite.mockResolvedValueOnce(landed)
+
+    expect(await run(() => result.current.createSuite(input, retry))).toEqual({ status: 'done' })
+    expect(mockCreatePreset).toHaveBeenCalledTimes(1)
+    expect(mockCreateSuite).toHaveBeenCalledTimes(1)
+  })
+
+  it('adds a saved scenario as is, without saving a copy', async () => {
+    const { result } = renderMutations()
+
+    const added = await run(() => result.current.addScenario(SUITE, { kind: 'saved', presetName: 'shared_smoke' }))
+    const created = await run(() => result.current.createSuite({
+      name: 'nightly', description: '', scenario: { kind: 'saved', presetName: 'shared_smoke' },
+    }))
+
+    expect(added).toEqual({ status: 'done' })
+    expect(created).toEqual({ status: 'done' })
+    expect(mockCreatePreset).not.toHaveBeenCalled()
+    expect(savedSuite(mockUpdateSuite, 0, 1).entries.map((entry) => entry.preset_name)).toEqual(['smoke', 'shared_smoke'])
+    expect(savedSuite(mockCreateSuite).entries.map((entry) => entry.preset_name)).toEqual(['shared_smoke'])
+  })
+
+  it('reports a taken scenario name as a name conflict, not a changed preset', async () => {
+    const { result } = renderMutations()
+    mockCreatePreset.mockRejectedValueOnce(apiError(409, "Preset 'release_gate_airt_jailbreak_2' already exists."))
+
+    const outcome = await run(() => result.current.addScenario(SUITE, NEW_JAILBREAK))
+
+    expect(outcome).toEqual({
+      status: 'failed',
+      error: "Couldn't save the scenario because the name 'release_gate_airt_jailbreak_2' is already taken. "
+        + 'Try again to save it under another name.',
+    })
+    expect(mockUpdateSuite).not.toHaveBeenCalled()
+  })
+
   it('refuses to change a preset defined in code', async () => {
     const { result } = renderMutations()
     const registered = makeSuite('builtin', ['smoke'], { origin: 'registered' })
 
-    const outcome = await run(() => result.current.addScenario(registered, 'airt.jailbreak'))
+    const outcome = await run(() => result.current.addScenario(registered, NEW_JAILBREAK))
 
     expect(outcome).toEqual({ status: 'failed', error: "'builtin' is defined in code and cannot be changed here." })
     expect(mockCreatePreset).not.toHaveBeenCalled()

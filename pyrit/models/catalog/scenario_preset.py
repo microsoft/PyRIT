@@ -35,8 +35,8 @@ PRESET_SCHEMA_VERSION = 1
 
 # Excluded from the behavioral identity: ``name`` is the registry key rather than
 # configuration, ``schema_version`` describes the document shape, ``description`` and
-# ``author`` are descriptive, and ``show_in_scanner`` only decides where the preset is
-# offered. Naming the exclusions rather than the inclusions means a configuration field
+# ``author`` are descriptive, and ``show_in_scanner`` is a listing hint that the GUI no
+# longer reads. Naming the exclusions rather than the inclusions means a configuration field
 # added later counts as behavioral without touching this.
 _NON_BEHAVIORAL_FIELDS = frozenset({"name", "schema_version", "description", "author", "show_in_scanner"})
 
@@ -81,8 +81,8 @@ class ScenarioPreset(BaseModel, Identifiable):
     show_in_scanner: bool = Field(
         True,
         description=(
-            "Whether the Scanner lists this preset as an entry of its own. Hide a preset that exists only "
-            "to run inside a scenario suite; a hidden preset still runs through its suites."
+            "Legacy listing hint that the GUI no longer reads; the Scanner launches scenario suites, not "
+            "individual presets. It is kept so stored documents round-trip, and never affects what runs."
         ),
     )
     techniques: _RequestTechniques | None = Field(None, description="Technique names; None uses the scenario default")

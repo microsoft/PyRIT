@@ -1,6 +1,11 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
-import { MINIMUM_TOUCH_TARGET_SIZE, NARROW_VIEWPORT_QUERY, TOUCH_INPUT_QUERY } from '@/styles/touchTargets'
+import {
+  MINIMUM_TOUCH_TARGET_SIZE,
+  mobileTouchTarget,
+  NARROW_VIEWPORT_QUERY,
+  TOUCH_INPUT_QUERY,
+} from '@/styles/touchTargets'
 
 /** Unhashed class on every Scanner table cell so tests can assert the shared cell spacing. */
 export const SCANNER_CELL_PADDING_CLASS = 'scenario-catalog-cell-padding'
@@ -59,6 +64,14 @@ export const useScenarioCatalogTableStyles = makeStyles({
   scenarioColumn: {
     width: '40%',
   },
+  // With an actions column the scenario column takes whatever width is left.
+  scenarioColumnWithActions: {
+    width: 'auto',
+  },
+  // Wide enough for Edit and Remove side by side, as the actions read as one group.
+  actionsColumn: {
+    width: '14rem',
+  },
   sizeColumn: {
     width: '20%',
   },
@@ -83,6 +96,20 @@ export const useScenarioCatalogTableStyles = makeStyles({
       border: `1px solid ${tokens.colorNeutralStroke2}`,
       borderRadius: tokens.borderRadiusLarge,
       backgroundColor: tokens.colorNeutralBackground1,
+    },
+  },
+  rowWithActions: {
+    [NARROW_VIEWPORT_QUERY]: {
+      gridTemplateRows: 'repeat(5, max-content)',
+    },
+  },
+  attentionRow: {
+    backgroundColor: tokens.colorStatusWarningBackground1,
+    ':hover': {
+      backgroundColor: tokens.colorStatusWarningBackground1,
+    },
+    [NARROW_VIEWPORT_QUERY]: {
+      backgroundColor: tokens.colorStatusWarningBackground1,
     },
   },
   tableCell: {
@@ -153,6 +180,12 @@ export const useScenarioCatalogTableStyles = makeStyles({
     width: '2rem',
     height: '2rem',
     padding: 0,
+    ...mobileTouchTarget,
+  },
+  actions: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: tokens.spacingHorizontalXS,
   },
   compactStack: {
     display: 'flex',

@@ -6,6 +6,7 @@ import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { MemoryRouter, useLocation } from 'react-router'
 
 import { scenarioPresetsApi, scenarioSuitesApi, scenariosApi } from '@/services/api'
+import { advanceAutoRefresh, installAutoRefreshTimers } from '@/test-utils/autoRefresh'
 import { makeScenario } from '@/test-utils/scenarioFixtures'
 import { makePresetResponse, makeRunSize, makeSuite } from '@/test-utils/scenarioSuiteFixtures'
 import type { ScenarioSuite } from '@/types'
@@ -149,12 +150,15 @@ describe('ScenarioPresetRegistry', () => {
     const release = await openCard(user, 'release_gate')
     const row = within(release).getByTestId('suite-member-release_gate-entry-1')
     expect(within(row).getByText('airt.jailbreak')).toBeInTheDocument()
-    expect(within(row).getByText('Saved as weekly_smoke')).toBeInTheDocument()
+    expect(within(row).getByText('Configuration: weekly_smoke')).toBeInTheDocument()
     expect(within(row).getByText('Jailbreak templates.')).toBeInTheDocument()
     expect(within(row).getByText('Also in 1 other preset')).toBeInTheDocument()
     expect(within(row).getByRole('button', { name: 'Edit weekly_smoke' })).toBeInTheDocument()
     expect(within(row).getByRole('button', { name: 'Remove weekly_smoke from release_gate' })).toBeInTheDocument()
     expect(await within(row).findByText('90 attacks')).toBeInTheDocument()
+    expect(within(release).getAllByRole('columnheader').map((header) => header.textContent)).toEqual([
+      'Scenario / purpose', 'Datasets', 'Techniques', 'Run size', 'Actions',
+    ])
   })
 
   it('shows a preset defined in code without actions', async () => {
@@ -293,6 +297,44 @@ describe('ScenarioPresetRegistry', () => {
     ])
   })
 
+  it('adds a saved scenario configuration as it is, so a removed scenario can be added back', async () => {
+    const user = userEvent.setup()
+    renderRegistry()
+
+    await user.click(await screen.findByRole('button', { name: 'Add scenario to release_gate' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add a scenario to release_gate' })
+    await user.click(within(dialog).getByRole('radio', { name: 'A saved scenario configuration' }))
+    await user.click(within(dialog).getByRole('combobox', { name: /Scenario configuration/ }))
+    await user.click(await screen.findByRole('option', { name: 'code_scenario (airt.jailbreak)' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Add' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(mockCreatePreset).not.toHaveBeenCalled()
+    expect(updatedSuite().entries.map((entry) => entry.preset_name)).toEqual([
+      'weekly_smoke', 'leak_check', 'code_scenario',
+    ])
+  })
+
+  it("reports a taken scenario name as a name conflict, not as the preset changing", async () => {
+    const user = userEvent.setup()
+    mockCreatePreset.mockRejectedValueOnce(
+      apiError(409, "Scenario preset 'release_gate_garak_system_prompt_extraction' already exists"),
+    )
+    renderRegistry()
+
+    await user.click(await screen.findByRole('button', { name: 'Add scenario to release_gate' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add a scenario to release_gate' })
+    await chooseScenario(user, dialog, 'garak.system_prompt_extraction')
+    await user.click(within(dialog).getByRole('button', { name: 'Add' }))
+
+    expect(await within(dialog).findByText(
+      "Couldn't save the scenario because the name 'release_gate_garak_system_prompt_extraction' is already taken. "
+      + 'Try again to save it under another name.',
+    )).toBeInTheDocument()
+    expect(dialog).not.toHaveTextContent('changed since it was loaded')
+    expect(mockUpdateSuite).not.toHaveBeenCalled()
+  })
+
   it('keeps Add scenario open with Retry when the second write fails', async () => {
     const user = userEvent.setup()
     mockUpdateSuite.mockRejectedValueOnce(apiError(409, 'Version mismatch.'))
@@ -341,6 +383,33 @@ describe('ScenarioPresetRegistry', () => {
     expect(mockUpdateSuite).toHaveBeenLastCalledWith('release_gate', expect.anything(), 'release_gate-v2')
   })
 
+  describe('while the page refreshes itself', () => {
+    installAutoRefreshTimers()
+
+    it('saves a description against the version it opened with, not a newer one', async () => {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+      const concurrent = {
+        ...makeSuite('release_gate', ['weekly_smoke'], { description: 'Another operator changed this.' }),
+        version: 'release_gate-v2',
+      }
+      mockListSuites
+        .mockResolvedValueOnce({ source: 'suites', items: [RELEASE] })
+        .mockResolvedValue({ source: 'suites', items: [concurrent] })
+      renderRegistry()
+
+      await user.click(await screen.findByRole('button', { name: 'Edit release_gate' }))
+      const dialog = screen.getByRole('dialog', { name: 'Edit release_gate' })
+      await user.type(within(dialog).getByRole('textbox', { name: 'Description' }), 'My draft based on v1.')
+      await advanceAutoRefresh()
+      await waitFor(() => expect(mockListSuites).toHaveBeenCalledTimes(2))
+      await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+      await waitFor(() => expect(mockUpdateSuite).toHaveBeenCalledWith(
+        'release_gate', expect.objectContaining({ description: 'My draft based on v1.' }), 'release_gate-v1',
+      ))
+    })
+  })
+
   it.each([
     ['techniques', 'Edit it to fix this, or remove it from this preset.'],
     ['scenario_name', 'Remove it from this preset.'],
@@ -378,7 +447,7 @@ describe('ScenarioPresetRegistry', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Delete release_gate' }))
     const dialog = screen.getByRole('dialog', { name: 'Delete release_gate?' })
-    expect(dialog).toHaveTextContent('Its scenarios stay saved')
+    expect(dialog).toHaveTextContent('Its scenario configurations stay saved, so you can add them to another preset')
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
     expect(mockRemoveSuite).toHaveBeenCalledWith('release_gate', 'release_gate-v1')

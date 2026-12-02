@@ -9,32 +9,51 @@ import { suggestRegistryName } from '@/utils/registryName'
 const SUITE_SCHEMA_VERSION = 1
 
 /**
- * How a change ended. `partial` means the scenario was saved but is not in the preset
- * yet; retry with `savedPresetName` so the same scenario is added instead of a copy.
+ * Where an added scenario comes from: a new scenario saved with its scenario's defaults, or
+ * a scenario already saved (stored or defined in code), which is added without a copy.
+ */
+export type SuiteScenarioSource =
+  | { readonly kind: 'new'; readonly scenarioName: string }
+  | { readonly kind: 'saved'; readonly presetName: string }
+
+/**
+ * Identifies one add so a retry finishes it instead of adding it twice. A write whose
+ * response was lost may still have landed, so a retry first checks for `entryId`.
+ */
+export interface SuiteAttempt {
+  readonly entryId: string
+  /** The scenario the add references, so a retry does not save another copy. */
+  readonly presetName: string
+}
+
+/**
+ * How a change ended. `partial` means a new scenario was saved but is not in the preset
+ * yet. Any outcome with `retry` may have reached the preset; pass it back to retry.
  */
 export type SuiteMutationOutcome =
   | { readonly status: 'done' }
-  | { readonly status: 'failed'; readonly error: string }
-  | { readonly status: 'partial'; readonly error: string; readonly savedPresetName: string }
+  | { readonly status: 'failed'; readonly error: string; readonly retry?: SuiteAttempt }
+  | { readonly status: 'partial'; readonly error: string; readonly retry: SuiteAttempt }
 
 export interface NewSuiteInput {
   readonly name: string
   readonly description: string
-  readonly scenarioName: string
+  readonly scenario: SuiteScenarioSource
 }
 
 export interface ScenarioSuiteMutations {
   readonly busy: boolean
-  /** Saves the first scenario with its scenario's defaults, then the preset that holds it. */
-  readonly createSuite: (input: NewSuiteInput, savedPresetName?: string) => Promise<SuiteMutationOutcome>
-  /** Saves a scenario with its scenario's defaults, then appends it to the preset. */
+  /** Saves the first scenario if it is new, then the preset that holds it. */
+  readonly createSuite: (input: NewSuiteInput, retry?: SuiteAttempt) => Promise<SuiteMutationOutcome>
+  /** Saves the scenario if it is new, then appends it to the preset. */
   readonly addScenario: (
     item: ScenarioSuiteResponse,
-    scenarioName: string,
-    savedPresetName?: string,
+    scenario: SuiteScenarioSource,
+    retry?: SuiteAttempt,
   ) => Promise<SuiteMutationOutcome>
   /** Takes a scenario out of the preset. The stored scenario itself is kept. */
   readonly removeEntry: (item: ScenarioSuiteResponse, entryId: string) => Promise<SuiteMutationOutcome>
+  /** Sends the version of `item`, the preset as the operator saw it when they started editing. */
   readonly updateDescription: (item: ScenarioSuiteResponse, description: string) => Promise<SuiteMutationOutcome>
   /** Deletes the preset. The scenarios it referenced stay stored. */
   readonly deleteSuite: (item: ScenarioSuiteResponse) => Promise<SuiteMutationOutcome>
@@ -52,6 +71,15 @@ function failure(err: unknown, name: string): SuiteMutationOutcome {
   return { status: 'failed', error: errorMessage(err, name) }
 }
 
+function takenMessage(name: string): string {
+  return `A preset named '${name}' was just created by someone else. Choose another name.`
+}
+
+/** A preset write failed after the attempt had a scenario, so the dialog offers Retry. */
+function retryable(scenario: SuiteScenarioSource, error: string, retry: SuiteAttempt): SuiteMutationOutcome {
+  return scenario.kind === 'new' ? { status: 'partial', error, retry } : { status: 'failed', error, retry }
+}
+
 function withDescription(suite: ScenarioSuite, description: string): ScenarioSuite {
   const next: ScenarioSuite = { ...suite }
   const trimmed = description.trim()
@@ -63,13 +91,26 @@ function withDescription(suite: ScenarioSuite, description: string): ScenarioSui
   return next
 }
 
-function appendEntry(suite: ScenarioSuite, presetName: string): ScenarioSuite {
-  return { ...suite, entries: [...suite.entries, { entry_id: generateClientId(), preset_name: presetName }] }
+function appendEntry(suite: ScenarioSuite, attempt: SuiteAttempt): ScenarioSuite {
+  return { ...suite, entries: [...suite.entries, { entry_id: attempt.entryId, preset_name: attempt.presetName }] }
+}
+
+function hasEntry(suite: ScenarioSuite, attempt: SuiteAttempt): boolean {
+  return suite.entries.some((entry) => entry.entry_id === attempt.entryId)
+}
+
+async function findSuite(name: string): Promise<ScenarioSuiteResponse | null> {
+  try {
+    return await scenarioSuitesApi.get(name)
+  } catch (err: unknown) {
+    if (toApiError(err).status === 404) return null
+    throw err
+  }
 }
 
 /**
  * Creates and changes presets (backend scenario suites) through the existing suite and
- * preset endpoints. Adding a scenario takes two writes, so a failure between them is
+ * preset endpoints. Adding a new scenario takes two writes, so a failure between them is
  * reported as `partial` rather than hidden. `onChanged` reloads the library after any
  * write, including a failed one, so the next attempt sees current versions.
  */
@@ -91,70 +132,83 @@ export function useScenarioSuiteMutations(
     }
   }, [onChanged])
 
-  const saveScenario = useCallback(async (suiteName: string, scenarioName: string): Promise<string> => {
-    const name = suggestRegistryName(suiteName, new Set(presets.keys()), scenarioName)
-    const saved = await scenarioPresetsApi.create({ name, scenario_name: scenarioName })
-    return saved.preset.name
+  /** Returns the attempt to write, or the reason the scenario could not be saved. */
+  const startAttempt = useCallback(async (
+    suiteName: string,
+    scenario: SuiteScenarioSource,
+    retry: SuiteAttempt | undefined,
+  ): Promise<SuiteAttempt | { readonly error: string }> => {
+    if (retry) return retry
+    if (scenario.kind === 'saved') return { entryId: generateClientId(), presetName: scenario.presetName }
+    const name = suggestRegistryName(suiteName, new Set(presets.keys()), scenario.scenarioName)
+    try {
+      const saved = await scenarioPresetsApi.create({ name, scenario_name: scenario.scenarioName })
+      return { entryId: generateClientId(), presetName: saved.preset.name }
+    } catch (err: unknown) {
+      const apiError = toApiError(err)
+      // The reload after this failure brings in the taken name, so the next try picks another.
+      return {
+        error: apiError.status === 409
+          ? `Couldn't save the scenario because the name '${name}' is already taken. Try again to save it under another name.`
+          : apiError.detail,
+      }
+    }
   }, [presets])
 
   const createSuite = useCallback((
     input: NewSuiteInput,
-    savedPresetName?: string,
+    retry?: SuiteAttempt,
   ): Promise<SuiteMutationOutcome> => run(async () => {
-    let presetName = savedPresetName
-    if (presetName === undefined) {
-      try {
-        presetName = await saveScenario(input.name, input.scenarioName)
-      } catch (err: unknown) {
-        return failure(err, input.name)
-      }
-    }
+    const attempt = await startAttempt(input.name, input.scenario, retry)
+    if ('error' in attempt) return { status: 'failed', error: attempt.error }
     const suite = withDescription(
       { name: input.name, schema_version: SUITE_SCHEMA_VERSION, entries: [] },
       input.description,
     )
     try {
-      await scenarioSuitesApi.create(appendEntry(suite, presetName))
+      if (retry) {
+        const existing = await findSuite(input.name)
+        if (existing) {
+          return hasEntry(existing.suite, attempt)
+            ? { status: 'done' }
+            : retryable(input.scenario, takenMessage(input.name), attempt)
+        }
+      }
+      await scenarioSuitesApi.create(appendEntry(suite, attempt))
       return { status: 'done' }
     } catch (err: unknown) {
       const apiError = toApiError(err)
       // The dialog rejects known names first, so a 409 here means another user just took it.
-      const error = apiError.status === 409
-        ? `A preset named '${input.name}' was just created by someone else. Choose another name.`
-        : apiError.detail
-      return { status: 'partial', error, savedPresetName: presetName }
+      const error = apiError.status === 409 ? takenMessage(input.name) : apiError.detail
+      return retryable(input.scenario, error, attempt)
     }
-  }), [run, saveScenario])
+  }), [run, startAttempt])
 
   const addScenario = useCallback((
     item: ScenarioSuiteResponse,
-    scenarioName: string,
-    savedPresetName?: string,
+    scenario: SuiteScenarioSource,
+    retry?: SuiteAttempt,
   ): Promise<SuiteMutationOutcome> => run(async () => {
     const { name } = item.suite
     if (item.version === null) {
       return { status: 'failed', error: `'${name}' is defined in code and cannot be changed here.` }
     }
-    let presetName = savedPresetName
-    if (presetName === undefined) {
-      try {
-        presetName = await saveScenario(name, scenarioName)
-      } catch (err: unknown) {
-        return failure(err, name)
-      }
-    }
+    const attempt = await startAttempt(name, scenario, retry)
+    if ('error' in attempt) return { status: 'failed', error: attempt.error }
     try {
-      // A retry follows a failed write, often a 409, so it appends to the preset as it is now.
-      const current = savedPresetName === undefined ? item : await scenarioSuitesApi.get(name)
+      // A retry follows a failed write, often a 409, so it appends to the preset as it is now,
+      // unless the earlier try already added the scenario.
+      const current = retry ? await scenarioSuitesApi.get(name) : item
+      if (retry && hasEntry(current.suite, attempt)) return { status: 'done' }
       if (current.version === null) {
         return { status: 'failed', error: `'${name}' is defined in code and cannot be changed here.` }
       }
-      await scenarioSuitesApi.update(name, appendEntry(current.suite, presetName), current.version)
+      await scenarioSuitesApi.update(name, appendEntry(current.suite, attempt), current.version)
       return { status: 'done' }
     } catch (err: unknown) {
-      return { status: 'partial', error: errorMessage(err, name), savedPresetName: presetName }
+      return retryable(scenario, errorMessage(err, name), attempt)
     }
-  }), [run, saveScenario])
+  }), [run, startAttempt])
 
   const update = useCallback((
     item: ScenarioSuiteResponse,

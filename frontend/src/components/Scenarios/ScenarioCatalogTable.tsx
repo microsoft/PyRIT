@@ -26,6 +26,8 @@ export interface ScannerColumnLabels {
   readonly datasets: string
   readonly techniques: string
   readonly runSize: string
+  /** Adds an actions column with this heading; each row then passes its `actions`. */
+  readonly actions?: string
 }
 
 
@@ -130,6 +132,10 @@ interface ScannerRowProps {
   datasets: ReactNode
   techniques: string[]
   runSize: ReactNode
+  /** Row actions, shown when `columns` has an actions heading. */
+  actions?: ReactNode
+  /** Marks a row with problems the operator should fix. */
+  attention?: boolean
 }
 
 /** One scenario: its purpose, datasets, techniques, and run size, with long text collapsed. */
@@ -144,6 +150,8 @@ export function ScannerRow({
   datasets,
   techniques,
   runSize,
+  actions,
+  attention = false,
 }: ScannerRowProps) {
   const styles = useScenarioCatalogTableStyles()
   const descriptionId = useId()
@@ -172,7 +180,14 @@ export function ScannerRow({
   )
 
   return (
-    <TableRow className={styles.summaryRow} data-testid={testId}>
+    <TableRow
+      className={mergeClasses(
+        styles.summaryRow,
+        columns.actions !== undefined && styles.rowWithActions,
+        attention && styles.attentionRow,
+      )}
+      data-testid={testId}
+    >
       <TableCell className={cellClassName}>
         <Text className={styles.mobileLabel} size={200} weight="semibold">
           {columns.scenario}
@@ -246,6 +261,14 @@ export function ScannerRow({
         </Text>
         {runSize}
       </TableCell>
+      {columns.actions !== undefined && (
+        <TableCell className={cellClassName}>
+          <Text className={styles.mobileLabel} size={200} weight="semibold">
+            {columns.actions}
+          </Text>
+          <div className={styles.actions}>{actions}</div>
+        </TableCell>
+      )}
     </TableRow>
   )
 }
@@ -271,7 +294,11 @@ export default function ScenarioCatalogTable({ label, columns, children }: Scena
       <Table className={styles.table} size="small" aria-label={label}>
         <TableHeader className={styles.tableHeader}>
           <TableRow>
-            <TableHeaderCell className={headerCellClassName(styles.scenarioColumn)}>
+            <TableHeaderCell
+              className={headerCellClassName(
+                columns.actions === undefined ? styles.scenarioColumn : styles.scenarioColumnWithActions,
+              )}
+            >
               {columns.scenario}
             </TableHeaderCell>
             <TableHeaderCell className={headerCellClassName(styles.datasetColumn)}>
@@ -283,6 +310,11 @@ export default function ScenarioCatalogTable({ label, columns, children }: Scena
             <TableHeaderCell className={headerCellClassName(styles.sizeColumn)}>
               {columns.runSize}
             </TableHeaderCell>
+            {columns.actions !== undefined && (
+              <TableHeaderCell className={headerCellClassName(styles.actionsColumn)}>
+                {columns.actions}
+              </TableHeaderCell>
+            )}
           </TableRow>
         </TableHeader>
         <TableBody className={styles.tableBody}>

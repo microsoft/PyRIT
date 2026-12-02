@@ -1,11 +1,21 @@
+import type { ScannerColumnLabels } from '@/components/Scenarios/ScenarioCatalogTable'
 import { techniqueSetMembers } from '@/components/Scenarios/scenarioTechniqueSets'
 import type {
   PresetIssue,
   RegisteredScenario,
   ScenarioPresetResponse,
   ScenarioSuiteEntryStatus,
+  ScenarioSuiteLaunchEntrySnapshot,
   ScenarioSuiteResponse,
 } from '@/types'
+
+/** Each scenario in a preset runs with its own pinned settings, so the columns drop "Default". */
+export const MEMBER_COLUMNS: ScannerColumnLabels = {
+  scenario: 'Scenario / purpose',
+  datasets: 'Datasets',
+  techniques: 'Techniques',
+  runSize: 'Run size',
+}
 
 /**
  * One scenario inside a preset, as the GUI shows it. The backend stores a preset as a
@@ -60,7 +70,8 @@ export function memberTechniqueNames(member: SuiteMember): string[] {
     return uniqueNames(scenario?.default_techniques ?? [])
   }
   return uniqueNames(selections.flatMap((name) => {
-    const members = scenario ? techniqueSetMembers(scenario, name) : []
+    // A set selector may carry a modifier, such as 'all:<converter>'; its base names the set.
+    const members = scenario ? techniqueSetMembers(scenario, name.split(':')[0] ?? name) : []
     return members.length > 0 ? members : [name]
   }))
 }
@@ -82,22 +93,17 @@ export function suiteNeedsAttention(item: ScenarioSuiteResponse): boolean {
 }
 
 /**
- * The preset's total attack count, or null unless every scenario has an exact estimate.
- * An approximate or missing estimate would make the sum look more certain than it is.
+ * The launch entry for a member as the operator saw it. The scenario's origin and version
+ * come from the preset the card shows, so if it changed after the preset was read the
+ * server's version check rejects the launch instead of running content nobody saw.
  */
-export function suiteTotalAttacks(members: SuiteMember[]): number | null {
-  if (members.length === 0) {
-    return null
+export function memberLaunchEntry(member: SuiteMember): ScenarioSuiteLaunchEntrySnapshot {
+  return {
+    entry_id: member.entryId,
+    preset_name: member.presetName,
+    origin: member.preset?.origin ?? member.status.origin,
+    preset_version: member.preset ? member.preset.version : member.status.preset_version,
   }
-  let total = 0
-  for (const member of members) {
-    const runSize = member.preset?.run_size
-    if (!runSize || runSize.status !== 'exact' || runSize.estimated_attack_count === null) {
-      return null
-    }
-    total += runSize.estimated_attack_count
-  }
-  return total
 }
 
 /** Other presets that run the same stored scenario, so an edit there changes them too. */
@@ -114,8 +120,4 @@ export function otherSuitesUsing(
 
 export function formatScenarioCount(count: number): string {
   return `${count} scenario${count === 1 ? '' : 's'}`
-}
-
-export function formatAttackCount(count: number): string {
-  return `${count.toLocaleString()} attack${count === 1 ? '' : 's'}`
 }

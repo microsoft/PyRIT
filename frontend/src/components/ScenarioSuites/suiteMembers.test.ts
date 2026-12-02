@@ -1,9 +1,8 @@
 import { makeScenario } from '@/test-utils/scenarioFixtures'
-import { makePresetResponse, makeRunSize, makeSuite } from '@/test-utils/scenarioSuiteFixtures'
+import { makePresetResponse, makeSuite } from '@/test-utils/scenarioSuiteFixtures'
 import type { ScenarioPresetResponse } from '@/types'
 
 import {
-  formatAttackCount,
   formatScenarioCount,
   memberDatasetNames,
   memberDescription,
@@ -12,7 +11,6 @@ import {
   otherSuitesUsing,
   suiteMembers,
   suiteNeedsAttention,
-  suiteTotalAttacks,
   type SuiteMember,
 } from './suiteMembers'
 
@@ -86,6 +84,15 @@ describe('suiteMembers', () => {
     expect(memberTechniqueNames(defaults)).toEqual(['prompt_sending'])
   })
 
+  it('expands a technique set that carries a modifier', () => {
+    const [modified] = pair(membersFor([
+      makePresetResponse({ name: 'modified', scenario_name: 'airt.jailbreak', techniques: ['all:converter.base64'] }),
+      makePresetResponse({ name: 'other', scenario_name: 'airt.jailbreak' }),
+    ]))
+
+    expect(memberTechniqueNames(modified)).toEqual(['prompt_sending', 'skeleton_key'])
+  })
+
   it('names pinned datasets, else the scenario defaults', () => {
     const [pinned, defaults] = pair(membersFor([
       makePresetResponse({
@@ -98,34 +105,6 @@ describe('suiteMembers', () => {
 
     expect(memberDatasetNames(pinned)).toEqual(['harmbench'])
     expect(memberDatasetNames(defaults)).toEqual(['airt_harms'])
-  })
-})
-
-describe('suiteTotalAttacks', () => {
-  it('adds exact estimates', () => {
-    const members = membersFor([
-      makePresetResponse({ name: 'a', scenario_name: 'airt.jailbreak' }, { run_size: makeRunSize(90) }),
-      makePresetResponse({ name: 'b', scenario_name: 'airt.jailbreak' }, { run_size: makeRunSize(1_200) }),
-    ])
-
-    expect(suiteTotalAttacks(members)).toBe(1_290)
-  })
-
-  it.each([
-    ['missing', undefined],
-    ['approximate', makeRunSize(10, 'approximate')],
-    ['conditional', { ...makeRunSize(10, 'conditional'), estimated_attack_count: null }],
-  ])('shows no total when one estimate is %s', (_label, runSize) => {
-    const members = membersFor([
-      makePresetResponse({ name: 'a', scenario_name: 'airt.jailbreak' }, { run_size: makeRunSize(90) }),
-      makePresetResponse({ name: 'b', scenario_name: 'airt.jailbreak' }, { run_size: runSize }),
-    ])
-
-    expect(suiteTotalAttacks(members)).toBeNull()
-  })
-
-  it('shows no total for a preset without scenarios', () => {
-    expect(suiteTotalAttacks([])).toBeNull()
   })
 })
 
@@ -151,7 +130,5 @@ describe('suite helpers', () => {
   it('formats counts with singular and plural forms', () => {
     expect(formatScenarioCount(1)).toBe('1 scenario')
     expect(formatScenarioCount(3)).toBe('3 scenarios')
-    expect(formatAttackCount(1)).toBe('1 attack')
-    expect(formatAttackCount(1_250)).toBe('1,250 attacks')
   })
 })

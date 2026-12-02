@@ -58,25 +58,12 @@ describe('SuiteCard', () => {
     jest.clearAllMocks()
   })
 
-  it('heads the card with the preset, its scenario count, and its exact total', () => {
+  it('heads the card with the preset and its scenario count, leaving run sizes to each scenario', () => {
     renderCard()
 
-    expect(screen.getByRole('heading', { level: 3, name: 'release_gate 2 scenarios · 490 attacks' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 3, name: 'release_gate 2 scenarios' })).toBeInTheDocument()
     expect(screen.getByText('Everything we run before a model ships.')).toBeInTheDocument()
   })
-
-  it('omits the total while any scenario estimate is missing or not exact', () => {
-    renderCard({}, presets(
-      makePresetResponse({ name: 'weekly_smoke', scenario_name: 'airt.jailbreak' }, { run_size: makeRunSize(90) }),
-      makePresetResponse(
-        { name: 'copilot_gate', scenario_name: 'foundry.red_team_agent' },
-        { run_size: makeRunSize(400, 'approximate') },
-      ),
-    ))
-
-    expect(screen.getByRole('heading', { level: 3, name: 'release_gate 2 scenarios' })).toBeInTheDocument()
-  })
-
   it('lists each scenario led by what it runs, with its stored name and own settings', async () => {
     const user = userEvent.setup()
     renderCard()
@@ -90,7 +77,7 @@ describe('SuiteCard', () => {
     const first = screen.getByTestId('suite-member-release_gate-entry-1')
     expect(within(first).getByText('airt.jailbreak')).toBeInTheDocument()
     expect(within(first).queryByRole('link')).not.toBeInTheDocument()
-    expect(within(first).getByText('Saved as weekly_smoke')).toBeInTheDocument()
+    expect(within(first).getByText('Configuration: weekly_smoke')).toBeInTheDocument()
     expect(within(first).getByText('Two templates, 30 objectives.')).toBeInTheDocument()
     expect(within(first).getByText('airt_harms')).toBeInTheDocument()
     expect(within(first).getByText('90 attacks')).toBeInTheDocument()
