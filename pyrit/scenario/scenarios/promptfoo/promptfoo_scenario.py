@@ -120,9 +120,13 @@ class PromptfooScenario(Scenario):
             default_dataset_config=DatasetAttackConfiguration(max_per_dataset="all"),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
-            uses_default_adversarial_target=True,
             adversarial_target=adversarial_chat,
         )
+
+    @property
+    def uses_default_adversarial_target(self) -> bool:
+        """Whether the scenario can use the shared adversarial target: it generates its tests on it."""
+        return True
 
     @classmethod
     @abstractmethod
@@ -215,6 +219,30 @@ class PromptfooScenario(Scenario):
             return super()._get_run_size_budget()
         limits = [config.source_limit(source.name) for source in config.sources]
         return BoundedDatasetSize(value=sum(num_tests if limit == "all" else min(num_tests, limit) for limit in limits))
+
+    def _requires_default_adversarial_target(self) -> bool:
+        """
+        Require the adversarial target when a selected technique uses it or a selected dataset is generated here.
+
+        A run over stored datasets only, with techniques that need no adversarial target, needs none.
+
+        Returns:
+            bool: Whether readiness must resolve the adversarial target.
+        """
+        return super()._requires_default_adversarial_target() or bool(self._get_selected_generated_datasets())
+
+    def _get_selected_generated_datasets(self) -> set[str]:
+        """
+        Name the selected datasets that this scenario generates.
+
+        Returns:
+            set[str]: The names of the selected sources that ``_prepare_datasets_async`` attaches a generator to.
+        """
+        config = self._dataset_config
+        if isinstance(config, CompoundDatasetAttackConfiguration) or config.source_kind is not DatasetSourceKind.MEMORY:
+            return set()
+        generated = self._get_generated_datasets()
+        return {source.name for source in config.sources if source.name in generated}
 
     def _resolve_default_dataset_config(self) -> DatasetAttackConfiguration:
         """

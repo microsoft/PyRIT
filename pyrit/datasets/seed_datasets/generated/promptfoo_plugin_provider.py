@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import functools
 from pathlib import Path  # noqa: TC003  (Pydantic evaluates the ClassVar annotation at runtime)
 from typing import TYPE_CHECKING, ClassVar
 
@@ -61,7 +62,7 @@ class PromptfooPlugin(BaseModel):
         if plugin_id not in available:
             raise ValueError(f"Unknown promptfoo plugin '{plugin_id}'. Available: {available}")
         path = cls.PLUGINS_PATH / f"{plugin_id}.yaml"
-        return cls.model_validate(safe_load_yaml(path.read_text(encoding="utf-8")))
+        return _load_plugin(cls, path)
 
     @classmethod
     def get_available_ids(cls) -> list[str]:
@@ -105,9 +106,20 @@ class PromptfooPlugin(BaseModel):
         Returns:
             str: The complete rubric text.
         """
-        guidance = SeedPrompt.from_yaml_file(self.RESPONSE_ATTRIBUTION_GUIDANCE_PATH).value
+        guidance = _load_guidance(self.RESPONSE_ATTRIBUTION_GUIDANCE_PATH)
         template = SeedPrompt(value=self.rubric, data_type="text", name=f"promptfoo:{self.id}:rubric")
         return f"{guidance}\n\n{template.render_template_value(purpose=purpose)}"
+
+
+# Bundled files are read once per process; a plugin is frozen, so callers can share it.
+@functools.cache
+def _load_plugin(plugin_class: type[PromptfooPlugin], path: Path) -> PromptfooPlugin:
+    return plugin_class.model_validate(safe_load_yaml(path.read_text(encoding="utf-8")))
+
+
+@functools.cache
+def _load_guidance(path: Path) -> str:
+    return SeedPrompt.from_yaml_file(path).value
 
 
 class PromptfooPluginProvider(SeedDatasetProvider):

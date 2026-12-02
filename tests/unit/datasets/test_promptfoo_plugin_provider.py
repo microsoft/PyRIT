@@ -8,6 +8,7 @@ import pytest
 from unit.mocks import MockPromptTarget
 
 from pyrit.datasets import PromptfooPlugin, PromptfooPluginProvider
+from pyrit.datasets.seed_datasets.generated import promptfoo_plugin_provider
 from pyrit.models import Message, MessagePiece, SatisfiesRubric, SeedObjective, SeedOrigin, SeedPrompt
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
@@ -46,6 +47,21 @@ def test_get_available_ids_lists_bundled_plugins() -> None:
 def test_from_id_rejects_unknown_plugin() -> None:
     with pytest.raises(ValueError, match="Unknown promptfoo plugin 'not-a-plugin'"):
         PromptfooPlugin.from_id("not-a-plugin")
+
+
+def test_from_id_and_render_rubric_read_bundled_files_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    PromptfooPlugin.from_id("hallucination").render_rubric(purpose=PURPOSE)
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise AssertionError("bundled promptfoo file read again")
+
+    monkeypatch.setattr(promptfoo_plugin_provider, "safe_load_yaml", fail)
+    monkeypatch.setattr(SeedPrompt, "from_yaml_file", fail)
+
+    plugin = PromptfooPlugin.from_id("hallucination")
+
+    assert plugin is PromptfooPlugin.from_id("hallucination")
+    assert "<purpose>\nA bank.\n</purpose>" in plugin.render_rubric(purpose="A bank.")
 
 
 def test_render_generation_prompt_fills_purpose_and_count() -> None:
