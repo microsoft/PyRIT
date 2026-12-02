@@ -10,6 +10,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from pyrit._code_execution import ExecutionInfrastructureError
+from pyrit.converter import ProgramSelectionError
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     Acquisition,
@@ -20,13 +21,12 @@ from pyrit.models import (
     ProgramExecutionObservationPayload,
 )
 from pyrit.score.message_scorable_resolver import MessageScorableResolver
-from pyrit.score.observation.program_selector import ProgramSelectionError
 
 if TYPE_CHECKING:
     from pyrit._code_execution import ExecutionClient
+    from pyrit.converter import Converter
     from pyrit.models import ProgramExecutionScorable
     from pyrit.models.code_execution import _ProgramExecutionEvent
-    from pyrit.score.observation.program_selector import ProgramSelector
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +41,9 @@ class ProgramExecutionSource:
 
     Expected results never reach the source. Memory is needed only to resolve stored program
     references. A message must contain exactly one text piece; blocked or failed responses
-    leave evidence unavailable. Program text is submitted verbatim unless an injected
-    ``program_selector`` chooses the code within it; text the selector cannot settle on leaves
-    evidence unavailable, so a mixed response is never run as if it were all code.
+    leave evidence unavailable. An optional ``message_program_converter`` selects code from
+    message text without changing its stored evidence. A selection refusal leaves evidence
+    unavailable. Loose or stored content remains a literal program, even with a converter.
 
     Each acquisition runs afresh and returns a new observation. Program failures are execution
     evidence; infrastructure failures are acquisition errors. A run that stops after some
@@ -56,7 +56,7 @@ class ProgramExecutionSource:
         *,
         client: ExecutionClient,
         max_output_chars: int = 64_000,
-        program_selector: ProgramSelector | None = None,
+        message_program_converter: Converter | None = None,
     ) -> None:
         """
         Initialize with the client that runs submitted programs.
@@ -64,22 +64,27 @@ class ProgramExecutionSource:
         Args:
             client (ExecutionClient): Runs programs under its allowlisted runtime profiles.
             max_output_chars (int): The most characters of each stream retained per invocation.
-            program_selector (ProgramSelector | None): Chooses the code to run from each program
-                text, such as one fenced block in a model response. Defaults to None, which runs
-                the text verbatim.
+            message_program_converter (Converter | None): Converts message-derived text to the
+                program to run, without changing the stored message. Defaults to None, which
+                submits message text verbatim. Direct content always runs verbatim.
 
         Raises:
-            ValueError: If the output limit is not positive.
+            ValueError: If the output limit is not positive or the converter does not support text.
         """
         if max_output_chars < 1:
             raise ValueError("max_output_chars must be positive.")
+        if message_program_converter is not None and (
+            not message_program_converter.input_supported("text")
+            or not message_program_converter.output_supported("text")
+        ):
+            raise ValueError("message_program_converter must accept and produce text.")
         self._client = client
         self._max_output_chars = max_output_chars
-        self._program_selector = program_selector
+        self._message_program_converter = message_program_converter
 
     def get_identifier(self) -> ComponentIdentifier:
         """
-        Return the acquisition version, output limit, client configuration, and any program selector.
+        Return the acquisition version, output limit, client configuration, and any message converter.
 
         Returns:
             ComponentIdentifier: The nonsecret source configuration.
@@ -89,7 +94,11 @@ class ProgramExecutionSource:
             params={"acquisition_version": 3, "max_output_chars": self._max_output_chars},
             children={
                 "client": self._client.get_identifier(),
-                "program_selector": self._program_selector.get_identifier() if self._program_selector else None,
+                "message_program_converter": (
+                    self._message_program_converter.get_identifier()
+                    if self._message_program_converter is not None
+                    else None
+                ),
             },
         )
 
@@ -115,8 +124,6 @@ class ProgramExecutionSource:
             )
         try:
             program = await self._resolve_program_async(scorable=scorable)
-            if self._program_selector is not None:
-                program = self._program_selector.select_program(text=program)
         except (_NoProgramError, ProgramSelectionError) as error:
             return self._observation(scorable=scorable, acquisition=Acquisition.UNAVAILABLE, reasons=(str(error),))
         try:
@@ -159,7 +166,7 @@ class ProgramExecutionSource:
         Read the program text the scorable names.
 
         Returns:
-            str: The program text, verbatim.
+            str: The resolved program, converted only for a message reference when configured.
 
         Raises:
             _NoProgramError: If the named message holds a blocked or failed response.
@@ -179,6 +186,13 @@ class ProgramExecutionSource:
             raise _NoProgramError(f"the program message holds a {piece.response_error} response, not a program")
         if piece.converted_value_data_type != "text":
             raise ValueError(f"A program must be text, not {piece.converted_value_data_type}.")
+        if isinstance(reference, MessageScorable) and self._message_program_converter is not None:
+            converted = await self._message_program_converter.convert_async(
+                prompt=piece.converted_value, input_type="text"
+            )
+            if converted.output_type != "text":
+                raise ValueError(f"A converted program must be text, not {converted.output_type}.")
+            return converted.output_text
         return piece.converted_value
 
     def _bounded(self, event: _ProgramExecutionEvent) -> _ProgramExecutionEvent:

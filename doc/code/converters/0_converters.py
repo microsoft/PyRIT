@@ -23,6 +23,12 @@
 # ## Converter Modality Reference Table
 #
 # The following table shows all available converters organized by their input and output modalities:
+#
+# `FencedCodeConverter(languages=["python", "py"])` is a text-to-text converter that selects
+# exactly one accepted fenced code block. It raises `ProgramSelectionError` for missing,
+# ambiguous, empty or unclosed blocks; in a response-converter stack this fails the conversion.
+# For scorer-local selection that retains the original message, see
+# [Program execution scoring](../scoring/7_program_execution_scorer.ipynb).
 # %%
 import pandas as pd
 

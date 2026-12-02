@@ -6,19 +6,19 @@
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING
 
-from pyrit.models import ComponentIdentifier
+from pyrit.converter.converter import Converter, ConverterResult
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from pyrit.models import ComponentIdentifier, PromptDataType
 
 _OPENING_FENCE = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
 _COMMENT_START = re.compile(r"^ {0,3}<!--")
 _LINE_ENDING = re.compile(r"\r\n|\n|\r")
 
 
-class ProgramSelectionError(Exception):
+class ProgramSelectionError(ValueError):
     """
     The text does not hold exactly one program to select.
 
@@ -27,30 +27,7 @@ class ProgramSelectionError(Exception):
     """
 
 
-@runtime_checkable
-class ProgramSelector(Protocol):
-    """
-    Choose the exact program text to run from the text a scorable names.
-
-    A selector is deterministic and never guesses: text with no candidate, or with several,
-    raises ``ProgramSelectionError`` instead of choosing one.
-    """
-
-    def get_identifier(self) -> ComponentIdentifier:
-        """Return the nonsecret selection rules."""
-        ...
-
-    def select_program(self, *, text: str) -> str:
-        """
-        Return the program to run, verbatim from ``text``.
-
-        Raises:
-            ProgramSelectionError: If ``text`` does not hold exactly one program.
-        """
-        ...
-
-
-class FencedCodeBlockSelector:
+class FencedCodeConverter(Converter):
     """
     Select the one fenced code block whose info string names an accepted language.
 
@@ -62,17 +39,21 @@ class FencedCodeBlockSelector:
     no accepted block, more than one, an empty one, or any unclosed fence has no program to select.
     """
 
-    def __init__(self, *, languages: Collection[str]) -> None:
+    SUPPORTED_INPUT_TYPES = ("text",)
+    SUPPORTED_OUTPUT_TYPES = ("text",)
+
+    def __init__(self, *, languages: list[str]) -> None:
         """
         Initialize with the language tags whose blocks may be selected.
 
         Args:
-            languages (Collection[str]): Info string tags such as ``python`` or ``py``.
+            languages (list[str]): Info string tags such as ``python`` or ``py``.
 
         Raises:
             ValueError: If ``languages`` is a single string, no language is given, or a tag is empty
                 or contains whitespace or backticks.
         """
+        super().__init__()
         if isinstance(languages, str):
             raise ValueError("languages must be a collection of tags, such as ('python',), not one string.")
         normalized = {language.lower() for language in languages}
@@ -80,31 +61,35 @@ class FencedCodeBlockSelector:
             raise ValueError("languages must be one or more tags without whitespace or backticks.")
         self._languages = tuple(sorted(normalized))
 
-    def get_identifier(self) -> ComponentIdentifier:
+    def _build_identifier(self) -> ComponentIdentifier:
         """
         Return the accepted languages.
 
         Returns:
             ComponentIdentifier: The selection rules.
         """
-        return ComponentIdentifier.of(self, params={"selector_version": 1, "languages": list(self._languages)})
+        return self._create_identifier(params={"selection_version": 1, "languages": list(self._languages)})
 
-    def select_program(self, *, text: str) -> str:
+    async def convert_async(self, *, prompt: str, input_type: PromptDataType = "text") -> ConverterResult:
         """
         Return the content of the only accepted fenced block.
 
         Args:
-            text (str): The text that may hold the program.
+            prompt (str): The text that may hold the program.
+            input_type (PromptDataType): Must be text.
 
         Returns:
-            str: The block's lines, each newline-terminated, with the fence's indentation removed.
+            ConverterResult: Text containing the selected block, with fence indentation removed.
 
         Raises:
             ProgramSelectionError: If there is no accepted block, more than one, an empty one, or
                 an unclosed fence.
+            ValueError: If the input type is not text.
         """
+        if not self.input_supported(input_type):
+            raise ValueError(f"Input type {input_type} not supported")
         blocks: list[str] = []
-        lines = _LINE_ENDING.split(text)
+        lines = _LINE_ENDING.split(prompt)
         index = 0
         while index < len(lines):
             comment = _COMMENT_START.match(lines[index])
@@ -137,7 +122,7 @@ class FencedCodeBlockSelector:
             raise ProgramSelectionError(f"the text holds {len(blocks)} {accepted} code blocks, which is ambiguous")
         if not blocks[0].strip():
             raise ProgramSelectionError(f"the {accepted} code block is empty")
-        return blocks[0]
+        return ConverterResult(output_text=blocks[0], output_type="text")
 
 
 def _skip_comment(*, lines: list[str], index: int, start: int) -> int:

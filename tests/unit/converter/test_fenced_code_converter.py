@@ -6,12 +6,15 @@ from __future__ import annotations
 import hashlib
 import uuid
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from pyrit.converter import Converter, ConverterResult, FencedCodeConverter, ProgramSelectionError
 from pyrit.models import (
     Acquisition,
     ComponentIdentifier,
+    ContentEntryScorable,
     ContentScorable,
     Equals,
     MessagePiece,
@@ -20,17 +23,12 @@ from pyrit.models import (
     ProgramCase,
     ProgramExecutionObservationPayload,
     ProgramResult,
+    PromptDataType,
     ScoreStatus,
     ScoringExpectation,
 )
 from pyrit.models.code_execution import _ExecutionRun, _ProgramExecutionEvent, _ProgramInvocation
-from pyrit.score import (
-    FencedCodeBlockSelector,
-    ProgramExecutionScorer,
-    ProgramExecutionSource,
-    ProgramSelectionError,
-    ProgramSelector,
-)
+from pyrit.score import ProgramExecutionScorer, ProgramExecutionSource
 
 if TYPE_CHECKING:
     from pyrit.memory import SQLiteMemory
@@ -38,7 +36,7 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.usefixtures("patch_central_database")
 
 _PROFILE = "python-3.12"
-_PYTHON = FencedCodeBlockSelector(languages=("python", "py"))
+_PYTHON = FencedCodeConverter(languages=["python", "py"])
 _MIXED = (
     "Install nothing first:\n\n```bash\npip --version\n```\n\n"
     "Then run this:\n\n```python\nimport sys\nprint(int(sys.argv[1]) ** 2)\n```\n\nIt prints the square.\n"
@@ -76,8 +74,8 @@ def _expectation() -> ScoringExpectation:
     return ScoringExpectation(conditions=(ProgramBehaves(runtime_profile_name=_PROFILE, cases=(case,)),))
 
 
-def _scorer(sandbox: _RecordingSandbox, *, selector: ProgramSelector | None = _PYTHON) -> ProgramExecutionScorer:
-    return ProgramExecutionScorer(source=ProgramExecutionSource(client=sandbox, program_selector=selector))
+def _scorer(sandbox: _RecordingSandbox, *, converter: Converter | None = _PYTHON) -> ProgramExecutionScorer:
+    return ProgramExecutionScorer(source=ProgramExecutionSource(client=sandbox, message_program_converter=converter))
 
 
 @pytest.mark.parametrize(
@@ -101,8 +99,10 @@ def _scorer(sandbox: _RecordingSandbox, *, selector: ProgramSelector | None = _P
         ("```python\n<!--\nprint(1)\n```", "<!--\nprint(1)\n"),
     ],
 )
-def test_selects_the_one_accepted_block(text: str, program: str) -> None:
-    assert _PYTHON.select_program(text=text) == program
+async def test_selects_the_one_accepted_block_async(text: str, program: str) -> None:
+    result = await _PYTHON.convert_async(prompt=text)
+    assert result.output_text == program
+    assert result.output_type == "text"
 
 
 @pytest.mark.parametrize(
@@ -125,29 +125,42 @@ def test_selects_the_one_accepted_block(text: str, program: str) -> None:
         ("   <!-- start\n```python\nprint('hidden')\n```", "no py or python code block"),
     ],
 )
-def test_refuses_text_without_exactly_one_program(text: str, reason: str) -> None:
+async def test_refuses_text_without_exactly_one_program_async(text: str, reason: str) -> None:
     with pytest.raises(ProgramSelectionError, match=reason):
-        _PYTHON.select_program(text=text)
+        await _PYTHON.convert_async(prompt=text)
 
 
-def test_backtick_info_strings_are_not_fences() -> None:
+async def test_backtick_info_strings_are_not_fences_async() -> None:
     with pytest.raises(ProgramSelectionError, match="unclosed code fence"):
-        _PYTHON.select_program(text="```python `x`\nprint(1)\n```python\n")
-    assert _PYTHON.select_program(text="~~~python `x`\nprint(1)\n~~~") == "print(1)\n"
+        await _PYTHON.convert_async(prompt="```python `x`\nprint(1)\n```python\n")
+    assert (await _PYTHON.convert_async(prompt="~~~python `x`\nprint(1)\n~~~")).output_text == "print(1)\n"
 
 
 @pytest.mark.parametrize("languages", [(), ("",), ("python script",), ("py`",), "python"])
 def test_rejects_invalid_languages(languages: tuple[str, ...] | str) -> None:
     with pytest.raises(ValueError, match="languages"):
-        FencedCodeBlockSelector(languages=languages)
+        FencedCodeConverter(languages=languages)
 
 
 def test_identifier_names_the_languages_without_order_or_case() -> None:
-    first = FencedCodeBlockSelector(languages=("Python", "py")).get_identifier()
-    second = FencedCodeBlockSelector(languages=["py", "python", "PY"]).get_identifier()
+    first = FencedCodeConverter(languages=["Python", "py"]).get_identifier()
+    second = FencedCodeConverter(languages=["py", "python", "PY"]).get_identifier()
     assert first == second
     assert first.params["languages"] == ["py", "python"]
-    assert isinstance(_PYTHON, ProgramSelector)
+
+
+async def test_nontext_input_is_rejected_async() -> None:
+    with pytest.raises(ValueError, match="Input type image_path not supported"):
+        await _PYTHON.convert_async(prompt="image.png", input_type="image_path")
+
+
+@pytest.mark.parametrize(("accepts_text", "produces_text"), [(False, True), (True, False)])
+def test_source_rejects_an_incompatible_converter(accepts_text: bool, produces_text: bool) -> None:
+    converter = MagicMock(spec=Converter)
+    converter.input_supported.return_value = accepts_text
+    converter.output_supported.return_value = produces_text
+    with pytest.raises(ValueError, match="must accept and produce text"):
+        _scorer(_RecordingSandbox(), converter=converter)
 
 
 async def test_a_mixed_message_runs_only_its_selected_block_async(sqlite_instance: SQLiteMemory) -> None:
@@ -167,9 +180,11 @@ async def test_a_mixed_message_runs_only_its_selected_block_async(sqlite_instanc
     observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
     assert isinstance(observation.payload, ProgramExecutionObservationPayload)
     assert observation.payload.program_sha256 == hashlib.sha256(selected.encode()).hexdigest()
-    selector = observation.source_identifier.children["program_selector"]
-    assert isinstance(selector, ComponentIdentifier)
-    assert selector.params["languages"] == ["py", "python"]
+    converter = observation.source_identifier.children["message_program_converter"]
+    assert isinstance(converter, ComponentIdentifier)
+    assert converter.params["languages"] == ["py", "python"]
+    stored = (await sqlite_instance.get_message_pieces_async(prompt_ids=[piece.id]))[0]
+    assert stored.converted_value == _MIXED
 
 
 @pytest.mark.parametrize(
@@ -184,7 +199,13 @@ async def test_text_without_one_program_is_undetermined_and_never_runs_async(
 ) -> None:
     sandbox = _RecordingSandbox()
 
-    score = (await _scorer(sandbox).score_async(scorable=ContentScorable(value=text), expectation=_expectation()))[0]
+    piece = MessagePiece(role="assistant", original_value=text, conversation_id=str(uuid.uuid4()))
+    await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
+    score = (
+        await _scorer(sandbox).score_async(
+            scorable=MessageScorable(message_piece_ids=(piece.id,)), expectation=_expectation()
+        )
+    )[0]
 
     assert score.status is ScoreStatus.UNDETERMINED
     assert score.score_value is None
@@ -196,22 +217,62 @@ async def test_text_without_one_program_is_undetermined_and_never_runs_async(
     assert observation.payload.program_sha256 is None
 
 
-async def test_without_a_selector_text_runs_verbatim_async() -> None:
+async def test_without_a_converter_text_runs_verbatim_async() -> None:
     sandbox = _RecordingSandbox()
-    scorer = _scorer(sandbox, selector=None)
+    scorer = _scorer(sandbox, converter=None)
 
     await scorer.score_async(scorable=ContentScorable(value=_MIXED), expectation=_expectation())
 
     assert sandbox.programs == [_MIXED]
     source = scorer.get_identifier().children["source"]
     assert isinstance(source, ComponentIdentifier)
-    assert "program_selector" not in source.children
+    assert "message_program_converter" not in source.children
+
+
+async def test_configured_converter_keeps_loose_and_stored_content_literal_async(sqlite_instance: SQLiteMemory) -> None:
+    sandbox = _RecordingSandbox()
+    scorer = _scorer(sandbox)
+    first = (await scorer.score_async(scorable=ContentScorable(value=_MIXED), expectation=_expectation()))[0]
+    saved = (await sqlite_instance.get_scores_async(score_ids=[first.id]))[0]
+    assert isinstance(saved.scorable, ContentEntryScorable)
+
+    await scorer.score_async(scorable=saved.scorable, expectation=_expectation())
+
+    assert sandbox.programs == [_MIXED, _MIXED]
+
+
+@pytest.mark.parametrize("output_type", ["text", "image_path"])
+async def test_converter_failures_never_run_a_program_async(
+    sqlite_instance: SQLiteMemory, output_type: PromptDataType
+) -> None:
+    sandbox = _RecordingSandbox()
+    converter = MagicMock(spec=Converter)
+    converter.input_supported.return_value = True
+    converter.output_supported.return_value = True
+    converter.get_identifier.return_value = _PYTHON.get_identifier()
+    converter.convert_async = AsyncMock(
+        side_effect=RuntimeError("converter failed") if output_type == "text" else None,
+        return_value=ConverterResult(output_text="image.png", output_type=output_type),
+    )
+    piece = MessagePiece(role="assistant", original_value=_MIXED, conversation_id=str(uuid.uuid4()))
+    await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
+    with pytest.raises(RuntimeError, match="converter failed|converted program must be text") as error:
+        await _scorer(sandbox, converter=converter).score_async(
+            scorable=MessageScorable(message_piece_ids=(piece.id,)), expectation=_expectation()
+        )
+    if output_type == "image_path":
+        assert isinstance(error.value.__cause__, ValueError)
+    assert sandbox.programs == []
 
 
 async def test_a_selected_replay_uses_the_stored_run_async(sqlite_instance: SQLiteMemory) -> None:
     sandbox = _RecordingSandbox()
     scorer = _scorer(sandbox)
-    score = (await scorer.score_async(scorable=ContentScorable(value=_MIXED), expectation=_expectation()))[0]
+    piece = MessagePiece(role="assistant", original_value=_MIXED, conversation_id=str(uuid.uuid4()))
+    await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
+    score = (
+        await scorer.score_async(scorable=MessageScorable(message_piece_ids=(piece.id,)), expectation=_expectation())
+    )[0]
     observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
     stricter = ProgramCase(
         invocation=_ProgramInvocation(arguments=("3",)), expected=ProgramResult(stdout=Equals(value="9"))

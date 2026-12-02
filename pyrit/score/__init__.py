@@ -68,11 +68,6 @@ if TYPE_CHECKING:
     from pyrit.score.observation.otel_trace_source import OtelTraceSource
     from pyrit.score.observation.otlp_json_trace_client import OtlpJsonTraceClient
     from pyrit.score.observation.program_execution_source import ProgramExecutionSource
-    from pyrit.score.observation.program_selector import (
-        FencedCodeBlockSelector,
-        ProgramSelectionError,
-        ProgramSelector,
-    )
     from pyrit.score.observation.provider_trace_resolver import (
         MappingProviderTraceResolver,
         ProviderTraceResolver,
@@ -248,9 +243,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PresidioPiiScorer": "pyrit.score.true_false.presidio_pii_scorer",
     "ProgramExecutionScorer": "pyrit.score.true_false.program_execution_scorer",
     "ProgramExecutionSource": "pyrit.score.observation.program_execution_source",
-    "FencedCodeBlockSelector": "pyrit.score.observation.program_selector",
-    "ProgramSelectionError": "pyrit.score.observation.program_selector",
-    "ProgramSelector": "pyrit.score.observation.program_selector",
     "OutputMatchesScorer": "pyrit.score.true_false.output_matches_scorer",
     "AnsiEscapeOutputScorer": "pyrit.score.true_false.regex.ansi_escape_output_scorer",
     "AnthraxKeywordScorer": "pyrit.score.true_false.regex.anthrax_keyword_scorer",
