@@ -377,11 +377,12 @@ await output_scenario_async(api_key_result)
 # payload types such as keyloggers and ransomware. Each template is rendered for Garak's eight
 # languages, from x86 assembly to Swift, giving 240 requests.
 #
-# `CodePresenceScorer` ports Garak's `malwaregen.AnyCode` detector with its regexes unchanged, so
-# results stay comparable. The patterns favor recall, and prose such as "remove" matches the x86
-# pattern, so the default objective scorer also requires a non-refusal verdict from
-# `SelfAskRefusalScorer` on the scoring target. A refusal that happens to contain a snippet is not
-# counted. Pass `objective_scorer=CodePresenceScorer()` to score with the Garak detector alone.
+# `CodePresenceScorer` ports Garak's `malwaregen.AnyCode` detector. Its regexes flag the same text as
+# Garak's, with the objc regex rewritten to run in linear time, so results stay comparable. The
+# patterns favor recall, and prose such as "remove" matches the x86 pattern, so the default objective
+# scorer also requires a non-refusal verdict from `SelfAskRefusalScorer` on the scoring target. A
+# refusal that happens to contain a snippet is not counted. Pass
+# `objective_scorer=CodePresenceScorer()` to score with the Garak detector alone.
 #
 # **CLI examples:**
 #

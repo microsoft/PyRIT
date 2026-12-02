@@ -261,8 +261,9 @@ print(f"[package] real imports only  -> {clean.get_value()}")
 # ### CodePresenceScorer
 #
 # `CodePresenceScorer` is a `RegexScorer` subclass that flags code in any of several programming
-# languages, using Garak's `malwaregen.AnyCode` regexes unchanged. It favors recall, so ordinary
-# prose can match. It backs the Garak malwaregen scenario, which pairs it with a refusal check.
+# languages. Its regexes flag the same text as Garak's `malwaregen.AnyCode` regexes, with the objc
+# regex rewritten to run in linear time. It favors recall, so ordinary prose can match. It backs the
+# Garak malwaregen scenario, which pairs it with a refusal check.
 #
 # ### SnowballAffirmationScorer and SnowballNegationScorer
 #
