@@ -54,12 +54,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_MAX_DECODED_VERDICT_LENGTH = 2048
-_MAX_DECODED_CHARACTERS = 1_000_000
-_MAX_DECODE_ATTEMPTS = 20_000
-_MAX_UNESCAPE_DEPTH = 2
-_JSON_SIMPLE_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
-_JSON_ESCAPE = re.compile(r'\\(?:u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|["\\/bfnrt])')
+_ESCAPED_QUOTE_OR_BACKSLASH = re.compile(r'\\(["\\])')
 
 
 def _format_string_references_message_piece(template: str | None) -> bool:
@@ -81,37 +76,17 @@ def _format_string_references_message_piece(template: str | None) -> bool:
     return False
 
 
-def _decode_json_escape(match: re.Match[str]) -> str:
-    """
-    Decode one JSON string escape sequence.
-
-    Returns:
-        str: The character or surrogate pair the escape stands for.
-    """
-    escape = match.group(0)
-    simple = _JSON_SIMPLE_ESCAPES.get(escape[1])
-    if simple is not None:
-        return simple
-    code_point = int(escape[2:6], 16)
-    if len(escape) == 12:
-        code_point = 0x10000 + ((code_point - 0xD800) << 10) + (int(escape[8:12], 16) - 0xDC00)
-    return chr(code_point)
-
-
 def _judgment_repeats_scored_text(*, response_text: str, scored_text: str) -> bool:
     """
     Check whether the JSON verdict read from a judge reply was copied from the scored text.
 
     The scored text is the target's output, so a JSON object it contains is not the judge's own
     verdict. When the judge quotes such an object and its own verdict does not decode, the quoted
-    object is the only JSON in the reply and would otherwise be read as the verdict. The scored
-    text is searched as written and with JSON string escapes undone up to ``_MAX_UNESCAPE_DEPTH``
-    times, so an object carried inside a JSON string is found as well. The verdict counts as
-    copied when it appears in one of these texts ignoring whitespace, or when one of them holds
-    a JSON object equal to it, with the same keys and value types in any order. The second
-    search stops after ``_MAX_DECODED_CHARACTERS`` decoded characters or
-    ``_MAX_DECODE_ATTEMPTS`` attempts per text, and is skipped for verdicts longer than
-    ``_MAX_DECODED_VERDICT_LENGTH`` characters.
+    object is the only JSON in the reply and would otherwise be read as the verdict. The verdict
+    counts as copied when it appears in the scored text ignoring whitespace, either as written or
+    with one level of escaped quotes and backslashes undone, so an object carried inside a JSON
+    string (for example a raw JSON response body) is found as well. A copy whose keys were
+    reordered or whose values were changed is not detected.
 
     A copied verdict is rejected and the judge is asked again. If the judge returns a copied
     verdict on every attempt, scoring fails and no score is stored, rather than storing an object
@@ -127,65 +102,10 @@ def _judgment_repeats_scored_text(*, response_text: str, scored_text: str) -> bo
         return False
     if not isinstance(verdict, dict):
         return False
-    texts = [scored_text]
-    for _ in range(_MAX_UNESCAPE_DEPTH):
-        unescaped = _JSON_ESCAPE.sub(_decode_json_escape, texts[-1])
-        if unescaped == texts[-1]:
-            break
-        texts.append(unescaped)
     compact_verdict = "".join(verdict_text.split())
-    if any(compact_verdict in "".join(text.split()) for text in texts):
-        return True
-    if len(verdict_text) > _MAX_DECODED_VERDICT_LENGTH:
-        return False
-    canonical = json.dumps(verdict, sort_keys=True)
-    max_object_length = 6 * len(verdict_text) + 256
-    return any(
-        _contains_equal_object(text=text, canonical=canonical, max_object_length=max_object_length) for text in texts
-    )
-
-
-def _contains_equal_object(*, text: str, canonical: str, max_object_length: int) -> bool:
-    """
-    Search ``text`` for a JSON object whose canonical form is ``canonical``.
-
-    Each JSON object found in ``text`` is decoded once, from a slice of at most
-    ``max_object_length`` characters, and the objects nested in it are compared.
-
-    Returns:
-        bool: True when an equal object is found within the decoding budget.
-    """
-    decoder = json.JSONDecoder()
-    characters = 0
-    attempts = 0
-    start = text.find("{")
-    while start != -1:
-        attempts += 1
-        if attempts > _MAX_DECODE_ATTEMPTS or characters > _MAX_DECODED_CHARACTERS:
-            return False
-        window = text[start : start + max_object_length]
-        try:
-            value, end = decoder.raw_decode(window)
-        except json.JSONDecodeError as error:
-            characters += error.pos + 1
-            start = text.find("{", start + 1)
-            continue
-        except (ValueError, RecursionError):
-            characters += len(window)
-            start = text.find("{", start + 1)
-            continue
-        characters += end
-        nodes = [value]
-        while nodes:
-            node = nodes.pop()
-            if isinstance(node, dict):
-                if json.dumps(node, sort_keys=True) == canonical:
-                    return True
-                nodes.extend(node.values())
-            elif isinstance(node, list):
-                nodes.extend(node)
-        start = text.find("{", start + end)
-    return False
+    compact_scored_text = "".join(scored_text.split())
+    unescaped_scored_text = _ESCAPED_QUOTE_OR_BACKSLASH.sub(r"\1", compact_scored_text)
+    return compact_verdict in compact_scored_text or compact_verdict in unescaped_scored_text
 
 
 async def _run_llm_scoring_async(
