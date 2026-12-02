@@ -55,7 +55,8 @@ class ScenarioPresetResponse(BaseModel):
         description=(
             "The preset's named objective scorer bound to this deployment's current registration, as a launch "
             "would bind it. None when the preset names no scorer, its scenario cannot use one, or the name is "
-            "not registered here; the issues explain the latter two."
+            "not registered here. The issues explain a scenario that cannot use one; an unregistered name "
+            "surfaces at launch readiness or launch."
         ),
     )
     run_size: ScenarioRunSizeEstimate | None = Field(
