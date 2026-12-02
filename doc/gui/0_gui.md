@@ -50,8 +50,8 @@ registered targets that can act as the agent, and a banner explains when this
 server can't run agent conversations. Send a message to get a reply from the agent
 target; while it replies, **Stop** ends only that reply, and the target can't be
 changed until the reply ends. The agent looks up Co-PyRIT data as you, and starts a
-scan only after describing it and getting your confirmation; each
-reply shows what it looked up in a summary you can expand. Above the message box,
+scan only after describing it and getting your confirmation; the scan carries your operator
+label, and each reply shows what it looked up in a summary you can expand. Above the message box,
 a chip names the attack, scan, or page you're viewing, which your next message
 shares with the agent; remove it to leave the page out, or select
 **Share this page** to add it back. A reply's links to an attack, scan, or

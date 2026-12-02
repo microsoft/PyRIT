@@ -328,6 +328,7 @@ class AgentService:
                 tool_access=tool_access,
                 question=question,
                 history=[],
+                operator=operator,
             )
         finally:
             self._starting.discard(conversation.id)
@@ -364,7 +365,9 @@ class AgentService:
             AgentTurnActiveError: If the conversation already has an active turn.
         """
         memory = CentralMemory.get_memory_instance()
-        await self._get_owned_conversation_async(conversation_id=conversation_id, owner_principal=owner_principal)
+        conversation = await self._get_owned_conversation_async(
+            conversation_id=conversation_id, owner_principal=owner_principal
+        )
         target = self._get_agent_target(text=text, target_registry_name=target_registry_name)
         question = self._operator_message(
             conversation_id=conversation_id, text=text, target_name=target_registry_name, page_reference=page_reference
@@ -380,6 +383,7 @@ class AgentService:
                 tool_access=tool_access,
                 question=question,
                 history=history,
+                operator=conversation.operator,
             )
         finally:
             self._starting.discard(conversation_id)
@@ -554,6 +558,7 @@ class AgentService:
         tool_access: AgentToolAccess,
         question: Message,
         history: list[Message],
+        operator: str | None,
     ) -> uuid.UUID:
         turn = ActiveAgentTurn(
             id=uuid.uuid4(),
@@ -563,7 +568,8 @@ class AgentService:
                 provider=MCPToolProvider(
                     server_name=self.TOOL_SERVER_NAME,
                     server_config=MCPStreamableHTTPServerConfig(url=tool_access.url, headers=tool_access.headers),
-                )
+                ),
+                operator=operator,
             ),
         )
         context = AgentSendContext(

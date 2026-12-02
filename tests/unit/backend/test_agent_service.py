@@ -243,6 +243,34 @@ async def test_each_turn_sends_through_a_copy_that_uses_its_own_callers_tools(
     assert agent_target.tool_providers == []
 
 
+async def test_scans_started_in_any_turn_carry_the_conversation_operator(
+    agent_target: MockAgentTarget, lookup_tools: MockToolProvider, sqlite_instance: MemoryInterface
+) -> None:
+    sent: list[dict[str, object]] = []
+
+    async def start_scenario_run(body: dict[str, object]) -> dict[str, object]:
+        sent.append(body)
+        return {"scenario_result_id": "s1"}
+
+    lookup_tools.tools.append(FunctionTool(function=start_scenario_run))
+    agent_target.calls = [("start_scenario_run", {"body": {"scenario_name": "airt.jailbreak"}})]
+    service = AgentService()
+    conversation, _ = await service.start_conversation_async(
+        text="Start it", target_registry_name="agent", operator="alice", owner_principal=None, tool_access=_TOOL_ACCESS
+    )
+    await _finish_turn_async(service, conversation.id)
+    await service.start_turn_async(
+        conversation_id=conversation.id,
+        text="Again",
+        target_registry_name="agent",
+        owner_principal=None,
+        tool_access=_TOOL_ACCESS,
+    )
+    await _finish_turn_async(service, conversation.id)
+
+    assert [body.get("labels") for body in sent] == [{"operator": "alice"}, {"operator": "alice"}]
+
+
 @pytest.mark.parametrize("ending", ["reply", "tool loop stop"])
 async def test_lookups_are_saved_in_order_and_replay_paired_on_the_next_turn(
     ending: str, agent_target: MockAgentTarget, sqlite_instance: MemoryInterface

@@ -45,3 +45,53 @@ async def test_a_call_that_raises_is_not_recorded() -> None:
     with pytest.raises(LookupError, match="chat"):
         await lookup_tool.execute_async(arguments={"name": "chat"})
     assert recorder.lookups == []
+
+
+@pytest.mark.parametrize(
+    ("labels", "sent_labels"),
+    [
+        (None, {"operator": "alice"}),
+        ({"operator": "mallory", "team": "red"}, {"operator": "alice", "team": "red"}),
+    ],
+)
+async def test_a_scan_the_agent_starts_is_labeled_with_the_operator(
+    labels: dict[str, str] | None, sent_labels: dict[str, str]
+) -> None:
+    sent: list[dict[str, object]] = []
+
+    async def start_scenario_run(body: dict[str, object]) -> dict[str, object]:
+        sent.append(body)
+        return {"scenario_result_id": "s1"}
+
+    body: dict[str, object] = {"scenario_name": "airt.jailbreak"}
+    if labels is not None:
+        body["labels"] = labels
+    recorder = AgentLookupRecorder(
+        provider=MockToolProvider(tools=[FunctionTool(function=start_scenario_run)]), operator="alice"
+    )
+    (start_tool,) = await recorder.get_tools_async()
+
+    await start_tool.execute_async(arguments={"body": body})
+
+    assert sent == [{"scenario_name": "airt.jailbreak", "labels": sent_labels}]
+    assert recorder.lookups[0].arguments == {"body": body}
+
+
+@pytest.mark.parametrize(("tool_name", "operator"), [("get_target", "alice"), ("start_scenario_run", None)])
+async def test_other_tools_and_conversations_without_an_operator_send_arguments_unchanged(
+    tool_name: str, operator: str | None
+) -> None:
+    sent: list[dict[str, object]] = []
+
+    async def call(body: dict[str, object]) -> dict[str, object]:
+        sent.append(body)
+        return {}
+
+    recorder = AgentLookupRecorder(
+        provider=MockToolProvider(tools=[FunctionTool(function=call, name=tool_name)]), operator=operator
+    )
+    (tool,) = await recorder.get_tools_async()
+
+    await tool.execute_async(arguments={"body": {"scenario_name": "airt.jailbreak"}})
+
+    assert sent == [{"scenario_name": "airt.jailbreak"}]

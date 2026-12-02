@@ -1009,7 +1009,9 @@ caller's `Authorization` header, so lookups see what the caller can. The model's
 and their results are saved as messages in the conversation, in order, and later turns send
 them back to the model. While a turn runs, `active_turn.lookups` lists the lookups it has
 finished (`name`, `arguments`, and `failed`); a turn that ends without a reply saves only its
-turn end, so its lookups aren't sent again.
+turn end, so its lookups aren't sent again. A scan the agent starts with `start_scenario_run`
+is labeled with the conversation's `operator`, which replaces any `operator` label the model
+passed.
 
 Each conversation runs one turn at a time, inside this backend process. Live runtime
 reinitialization waits for running turns, and shutdown saves them as interrupted. Nothing
