@@ -140,7 +140,6 @@ from pyrit.score import (
 
 if TYPE_CHECKING:
     from pyrit.converter import Converter
-    from pyrit.models import ComponentIdentifier
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
     from pyrit.scenario.core.dataset_configuration import _ResolvedAttackGroups
     from pyrit.scenario.core.technique_requirements import TechniqueRequirements
@@ -713,10 +712,7 @@ class Scenario(ABC):
             TrueFalseScorer: ``scorer`` unchanged when it already matches the policy or
             cannot express it, otherwise an independent scorer carrying the policy.
         """
-        return cast(
-            "TrueFalseScorer",
-            scorer.with_scorer_block_policy(raise_if_scorer_blocks=self.RAISE_IF_DEFAULT_SCORER_BLOCKS),
-        )
+        return scorer.with_scorer_block_policy(raise_if_scorer_blocks=self.RAISE_IF_DEFAULT_SCORER_BLOCKS)
 
     def set_params_from_args(self, *, args: dict[str, Any]) -> None:
         """
