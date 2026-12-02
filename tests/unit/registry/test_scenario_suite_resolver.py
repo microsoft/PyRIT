@@ -35,9 +35,9 @@ from pyrit.registry import (
     ScenarioSuiteRegistry,
     ScenarioSuiteStorage,
     ScorerRegistry,
+    bind_preset_objective_scorer,
     resolve_scenario_preset_run_request,
 )
-from pyrit.registry.scenario_suite_resolver import bind_preset_objective_scorer
 
 ENTRY_ID = UUID("11111111-1111-4111-8111-111111111111")
 EXECUTION_ID = UUID("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
