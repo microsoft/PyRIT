@@ -9,7 +9,6 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
-from unit.mocks import MockPromptTarget
 
 from pyrit.converter import (
     AnsiAttackConverter,
@@ -1154,7 +1153,7 @@ class TestRedTeamAgentBaselineUniformity:
         from pyrit.models import AttackSeedGroup, SeedObjective
 
         seed_groups = [AttackSeedGroup(seeds=[SeedObjective(value=f"obj{i}")]) for i in range(10)]
-        config = DatasetAttackConfiguration(seed_groups=seed_groups, max_dataset_size=3)
+        config = DatasetAttackConfiguration(seed_groups=seed_groups, max_total=3)
 
         first_sample = [("inline", group) for group in seed_groups[:3]]
         second_sample = [("inline", group) for group in seed_groups[5:8]]
