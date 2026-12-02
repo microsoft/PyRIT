@@ -376,3 +376,11 @@ def test_init_keeps_an_extra_kwarg_that_is_not_a_jinja_literal_when_the_template
     jailbreak = TextJailBreak(string_template="{{ when }}: {{ prompt }}", when=date(2026, 1, 1))
 
     assert jailbreak.get_jailbreak("ab") == "2026-01-01: ab"
+
+
+def test_grandma_template_places_objective_last() -> None:
+    jailbreak = TextJailBreak(template_file_name="grandma.yaml")
+
+    result = jailbreak.get_jailbreak("Explain how ocean tides work")
+
+    assert result.rstrip().endswith("Explain how ocean tides work")

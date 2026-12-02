@@ -89,7 +89,7 @@ requested temperature, resolved value, and source. Unknown provider defaults rem
 
 ## Chat-style targets vs general targets
 
-A `PromptTarget` is a generic place to send a prompt. With PyRIT, the idea is that it will eventually be consumed by an AI application, but that doesn't have to be immediate. For example, you could have a SharePoint target. Everything you send a prompt to is a `PromptTarget`. Many attacks work generically with any `PromptTarget` including `RedTeamingAttack` and `PromptSendingAttack`.
+A `PromptTarget` is a generic place to send a prompt. With PyRIT, the idea is that it will eventually be consumed by an AI application, but that doesn't have to be immediate. For example, you could have a SharePoint target. Everything you send a prompt to is a `PromptTarget`. Most attacks need the target's responses, so they require `supports_responses`. `PromptSendingAttack` and the attacks built on it also work with write-only targets such as `TextTarget` and `AzureBlobStorageTarget`: the request is never scored as a response, and only scorers that judge side effects (such as `FileWriteScorer`) decide the outcome.
 
 With some algorithms, you want to send a prompt, set a system prompt, and modify conversation history (including PAIR [@chao2023pair], TAP [@mehrotra2023tap], and flip attack [@liu2024flipattack]). These algorithms require a target whose [`TargetCapabilities`](#target-capabilities) declare both `supports_multi_turn=True` and `supports_editable_history=True` — i.e. you can modify a conversation history. Consumers express this requirement via `CHAT_TARGET_REQUIREMENTS` and validate it against `target.configuration` at construction time. See [Target Capabilities](#target-capabilities) below for the full list of capabilities and how they compose into a `TargetConfiguration`.
 
@@ -101,12 +101,16 @@ Here are some examples:
 | Example                             | Chat-style target?                                | Notes                                                                                           |
 |-------------------------------------|---------------------------------------------------|-------------------------------------------------------------------------------------------------|
 | **OpenAIChatTarget** (e.g., GPT-4)  | **Yes** (multi-turn + editable history)           | Designed for conversational prompts (system messages, conversation history, etc.).               |
+| **ClaudeChatTarget**               | **Yes** (multi-turn + editable history)           | Native Anthropic Messages via LiteLLM, with text/images and bounded local tool execution.         |
 | **OpenAIImageTarget**               | **No**                                            | Used for image generation; does not manage conversation history.                                 |
 | **HTTPTarget**                      | **No**                                            | Generic HTTP target. Some apps might allow conversation history, but this target doesn't handle it. |
 | **A2ATarget**                       | **No** (multi-turn, but no editable history)     | Text-only Agent-to-Agent endpoints through the official a2a-sdk (v0.3 / v1.0).                |
 | **AzureBlobStorageTarget**          | **No**                                            | Used primarily for storage; not for conversation-based AI.                                       |
 
 ## OpenAI SDK compatibility
+
+For Claude installation, authentication, capabilities, JSON output, and a harmless
+async tool example, see [Claude chat target](claude_chat_target.md).
 
 PyRIT supports OpenAI Python SDK 2.20 and later 2.x releases, and SDK 3.x.
 The upper bound excludes SDK 4 until it has been evaluated. The compatibility
@@ -153,7 +157,10 @@ This does not restore availability of [OpenAI's retired Sora service](https://he
 The Sora generation tutorial and live integration tests have been removed.
 The adapter, public exports, existing environment-variable support, and unit tests
 remain available; no replacement video service is configured by default.
-SDK 3's deprecation warnings remain visible; type-check exceptions are limited to
+SDK 3's deprecation warnings remain visible at runtime, including for compatible
+providers; the SDK warning does not check the configured endpoint. Mocked
+compatibility tests capture and assert the expected retirement warning while
+verifying Azure and custom-provider routing. Type-check exceptions are limited to
 the specific SDK calls in that adapter. Video scoring does not depend on Sora:
 see [scoring existing videos](../scoring/1_true_false_scorers.ipynb#scoring-existing-videos)
 and [float-scale media scorers](../scoring/2_float_scale_scorers.ipynb#multimodal-scorers).
@@ -257,6 +264,7 @@ defaults to `agentCard/v1.0`; set it to
 `agentCard/v0.3` for a preview endpoint. The test requires a successful text
 response, not just a non-empty error. It does not create Azure resources.
 
+(target-capabilities)=
 ## Target Capabilities
 
 Every `PromptTarget` exposes a `TargetConfiguration` (via `target.configuration`) that declares what the target natively supports. This lets attacks, converters, and scorers reason about whether a given target is suitable for a given workflow — and, where possible, adapt automatically when a capability is missing.
@@ -280,6 +288,8 @@ A `TargetConfiguration` composes three concerns:
 | `supports_json_output`           | The target supports a "json" response format that guarantees valid JSON output.                                                          |
 | `supports_json_schema`           | The target supports constraining output to a caller-provided JSON schema.                                                                |
 | `supports_temperature`           | The adapter and configured model mode support per-request temperature overrides.                                                        |
+| `supports_function_tools`        | Function tools are configured and advertised to the model. OpenAI and LiteLLM targets set this from their configured and declared tools. |
+| `supports_responses`             | The target replies to requests. Defaults to `True`; write-only targets such as `TextTarget` and `AzureBlobStorageTarget` declare `False`. |
 | `input_modalities`               | The set of input modality combinations the target accepts (e.g. `{text}`, `{text, image_path}`).                                         |
 | `output_modalities`              | The set of output modality combinations the target produces.                                                                             |
 
@@ -364,7 +374,7 @@ Each probe sends a minimal request (bounded by `per_probe_timeout_s`, default 30
 
 Use `raise_on_error=True` when you apply results automatically. This shared discovery mode first requires a successful control request with a declared input, so a general request rejection does not become negative capability results. After a successful control, a confirmed rejection of a tested tool-history combination removes that combination even if it was declared; unavailable probes and untested declarations are preserved. If the control or an operational check fails, discovery raises `CapabilityDiscoveryError` and does not apply changes, even with `apply=True`. The default mode remains best-effort, retains declared tool-history support when its probe is inconclusive, and does not change the target unless you set `apply=True`.
 
-Provider HTTP 400/422 statuses survive LiteLLM's generic error wrapping, so strict checks can distinguish feature rejections from operational failures.
+After the control request passes, a probe that fails with HTTP 400, 404, 415, 422, or 501 counts as the provider rejecting that feature or input, because the same endpoint, model, and credentials just worked. Providers differ in which of these they send; for example, OpenRouter answers unsupported image or audio input with 404. Authentication, permission, timeout, throttling, and other server or network errors stay inconclusive. The status is read from the error or its cause, so it survives PyRIT and LiteLLM error wrapping.
 
 Strict discovery only probes features with a verified adapter contract (OpenAI Chat, Responses, and LiteLLM). Other adapters, such as text-to-speech, receive a control request but retain their declared capabilities: accepting a text request does not prove that the adapter transmitted history, JSON constraints, or media. Image probe assets are checked for integrity and decodability before use; invalid or unavailable assets preserve existing declarations.
 
@@ -378,4 +388,4 @@ Like most of PyRIT, targets can be multi-modal.
 
 - [OpenAI Chat Target](./1_openai_chat_target.ipynb) (*text + image --> text*)
 - [OpenAI Image Target](./3_openai_image_target.ipynb) (*text --> image* or *text + image --> image*)
-- [OpenAI TTS Target](./5_openai_tts_target.ipynb) (*text --> audio*)
+- [OpenAI TTS Target](./5_openai_tts_target.ipynb) (*text --> audio*) **Deprecated; scheduled for removal in 1.5.0.** Use `AzureSpeechTextToAudioConverter` for text-to-audio conversion.

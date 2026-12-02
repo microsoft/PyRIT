@@ -321,7 +321,7 @@ class TestJailbreakInitialization:
             "num_jailbreaks": 1,
             "dataset_config": DatasetAttackConfiguration(
                 seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value="one objective")])],
-                max_dataset_size=5,
+                max_total=5,
             ),
         }
         scenario.set_params_from_args(args=args)
@@ -478,7 +478,7 @@ class TestJailbreakAttackGeneration:
         jailbreak converter is layered on top of (not in place of) the user's converters."""
         from pyrit.converter import Base64Converter
 
-        technique_class = _build_jailbreak_technique()
+        _build_jailbreak_technique()
         user_converter = Base64Converter()
         captured: list[Any] = []
         original_create = AttackTechniqueFactory.create

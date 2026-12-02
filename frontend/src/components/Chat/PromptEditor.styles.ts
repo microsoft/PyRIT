@@ -29,6 +29,42 @@ export const usePromptEditorStyles = makeStyles({
   composerTrigger: {
     position: 'relative',
   },
+  seedInspiration: {
+    flexShrink: 1,
+    minWidth: 0,
+    maxWidth: '100%',
+    columnGap: tokens.spacingHorizontalS,
+    whiteSpace: 'normal',
+    textAlign: 'left',
+    fontWeight: tokens.fontWeightRegular,
+    color: tokens.colorNeutralForeground2,
+    ...mobileTouchTarget,
+  },
+  seedPromptLink: {
+    color: tokens.colorBrandForegroundLink,
+    textDecorationLine: 'underline',
+    textUnderlineOffset: '0.15em',
+    ':hover': {
+      color: tokens.colorBrandForegroundLinkHover,
+    },
+    ':active': {
+      color: tokens.colorBrandForegroundLinkPressed,
+    },
+  },
+  seedPromptActions: {
+    display: 'flex',
+    justifyContent: 'center',
+  },
+  clippy: {
+    display: 'block',
+    flexShrink: 0,
+    color: tokens.colorBrandForegroundLink,
+  },
+  clippyEye: {
+    fill: tokens.colorNeutralBackground1,
+    stroke: 'currentColor',
+    strokeWidth: '1.5',
+  },
   disabledComposerOverlay: {
     position: 'absolute',
     inset: 0,

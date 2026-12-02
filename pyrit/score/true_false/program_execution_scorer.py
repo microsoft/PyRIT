@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Score whether a program behaves as expected, over evidence from an isolated execution."""
+"""Score whether a program behaves as expected, over evidence from its execution."""
 
 from __future__ import annotations
 
