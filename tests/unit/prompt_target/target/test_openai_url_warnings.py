@@ -599,6 +599,39 @@ class TestRealtimeWebSocketScheme:
         assert "should start with 'wss://' or 'https://'" not in caplog.text
         assert "does not match expected Azure or Platform OpenAI patterns" not in caplog.text
 
+    @pytest.mark.parametrize(
+        "endpoint",
+        [
+            "HTTPS://myres.OpenAI.Azure.com/openai/v1",
+            "wss://myres.OpenAI.Azure.com/openai/v1",
+            "HTTPS://API.OpenAI.com/v1",
+            "wss://API.OpenAI.com/v1",
+        ],
+    )
+    def test_mixed_case_host_does_not_warn(self, endpoint, caplog, patch_central_database):
+        """DNS host names are case-insensitive (RFC 3986 §3.1), unlike paths."""
+        with patch.dict(os.environ, {}, clear=True), caplog.at_level(logging.WARNING):
+            target = RealtimeTarget(model_name="gpt-realtime", endpoint=endpoint, api_key="test-key")
+            target._warn_if_irregular_realtime_endpoint(endpoint)
+
+        assert "should start with 'wss://' or 'https://'" not in caplog.text
+        assert "does not match expected Azure or Platform OpenAI patterns" not in caplog.text
+
+    @pytest.mark.parametrize(
+        "endpoint",
+        [
+            "wss://test.openai.azure.com/OPENAI/v1",
+            "wss://api.openai.com/V1",
+        ],
+    )
+    def test_path_case_is_still_significant(self, endpoint, caplog, patch_central_database):
+        """Scoping case-insensitivity to the host must not make paths case-insensitive."""
+        with patch.dict(os.environ, {}, clear=True), caplog.at_level(logging.WARNING):
+            target = RealtimeTarget(model_name="gpt-realtime", endpoint=endpoint, api_key="test-key")
+            target._warn_if_irregular_realtime_endpoint(endpoint)
+
+        assert "does not match expected Azure or Platform OpenAI patterns" in caplog.text
+
 
 class TestURLValidation:
     """Tests for URL validation and warning behavior."""

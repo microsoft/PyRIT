@@ -342,14 +342,16 @@ class RealtimeTarget(OpenAITarget):
             )
             return
 
+        # Host names are case-insensitive (RFC 3986 §3.1) but paths are not, so scope
+        # the flag to the host portion rather than using re.IGNORECASE on the whole pattern.
         # Pattern for Azure endpoints
         azure_pattern = re.compile(
-            r"^(wss|https)://[a-zA-Z0-9\-]+\.openai\.azure\.com/"
+            r"^(wss|https)://[a-zA-Z0-9\-]+\.(?i:openai\.azure\.com)/"
             r"(openai/(deployments/[^/]+/)?realtime(\?api-version=[^/]+)?|openai/v1|v1)$"
         )
 
         # Pattern for Platform OpenAI
-        platform_pattern = re.compile(r"^(wss|https)://api\.openai\.com/(v1(/realtime)?|realtime)$")
+        platform_pattern = re.compile(r"^(wss|https)://(?i:api\.openai\.com)/(v1(/realtime)?|realtime)$")
 
         if not azure_pattern.match(check_endpoint) and not platform_pattern.match(check_endpoint):
             logger.warning(
