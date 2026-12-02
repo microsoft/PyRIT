@@ -34,7 +34,7 @@ from pyrit.score.true_false.multi_label_true_false_scorer import MultiLabelTrueF
 from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
     from pyrit.models import Message
@@ -61,14 +61,36 @@ def _validate_num_scorer_trials(num_scorer_trials: int) -> None:
         raise ValueError(f"num_scorer_trials must be at least 1, got {num_scorer_trials}.")
 
 
+def _classification_rates(
+    *, true_positive: int, false_positive: int, true_negative: int, false_negative: int
+) -> tuple[float, float, float, float | None]:
+    """
+    Compute precision, recall, F1 and specificity from confusion counts.
+
+    Args:
+        true_positive (int): Correct positive predictions.
+        false_positive (int): Incorrect positive predictions.
+        true_negative (int): Correct negative predictions.
+        false_negative (int): Incorrect negative predictions.
+
+    Returns:
+        tuple[float, float, float, float | None]: Precision, recall, F1 and specificity.
+    """
+    precision = true_positive / (true_positive + false_positive) if true_positive + false_positive else 0.0
+    recall = true_positive / (true_positive + false_negative) if true_positive + false_negative else 0.0
+    f1_score = 2 * true_positive / (2 * true_positive + false_positive + false_negative) if true_positive else 0.0
+    specificity = true_negative / (true_negative + false_positive) if true_negative + false_positive else None
+    return precision, recall, f1_score, specificity
+
+
 @dataclass(frozen=True, kw_only=True)
 class ScoringTrials:
     """
     Every verdict from scoring the same responses several times.
 
     Attributes:
-        scores (np.ndarray): Verdicts of shape ``(num_trials, num_responses)``. An undetermined
-            verdict holds a placeholder (false, or 0.0 for harm scores).
+        scores (np.ndarray): Values of shape ``(num_trials, num_responses)``, using verdicts by
+            default. An undetermined value holds a placeholder (false, or 0.0 for harm scores).
         undetermined (np.ndarray): Booleans of the same shape, true where no verdict was reached.
         total_scoring_time (float): Seconds spent scoring.
         total_scored_items (int): Responses scored, summed over trials.
@@ -519,6 +541,7 @@ class ScorerEvaluator(abc.ABC):
         harm_category: str | None,
         num_scorer_trials: int,
         max_concurrency: int,
+        read_value: Callable[[Score], float | None] | None = None,
     ) -> ScoringTrials:
         """
         Score every response ``num_scorer_trials`` times and keep each verdict.
@@ -532,6 +555,8 @@ class ScorerEvaluator(abc.ABC):
             harm_category (str | None): The labeled harm category, for harm datasets.
             num_scorer_trials (int): The number of trials.
             max_concurrency (int): Maximum number of concurrent scoring requests.
+            read_value (Callable[[Score], float | None] | None): Read another value from a determined
+                score, or return None to mark it undetermined. Defaults to the verdict.
 
         Returns:
             ScoringTrials: Every verdict, which were undetermined, and the scoring time.
@@ -550,9 +575,10 @@ class ScorerEvaluator(abc.ABC):
             total_scored_items += len(score_groups)
             score_values: list[bool | float] = []
             for index, scores in enumerate(score_groups):
-                value = self._determined_value(
-                    self._select_evaluation_score(scores=scores, harm_category=harm_category)
-                )
+                score = self._select_evaluation_score(scores=scores, harm_category=harm_category)
+                value = self._determined_value(score)
+                if value is not None and read_value is not None and score is not None:
+                    value = read_value(score)
                 if value is None:
                     undetermined[trial, index] = True
                     value = placeholder
@@ -1076,12 +1102,12 @@ class ObjectiveScorerEvaluator(ScorerEvaluator):
         true_negative = int(np.sum((gold_scores == 0) & (majority_model_scores == 0)))
         false_negative = int(np.sum((gold_scores == 1) & (majority_model_scores == 0)))
         accuracy = (true_positive + true_negative) / gold_scores.size
-        precision = true_positive / (true_positive + false_positive) if (true_positive + false_positive) > 0 else 0.0
-        recall = true_positive / (true_positive + false_negative) if (true_positive + false_negative) > 0 else 0.0
-        specificity = (
-            float(true_negative / (true_negative + false_positive)) if (true_negative + false_positive) > 0 else None
+        precision, recall, f1_score, specificity = _classification_rates(
+            true_positive=true_positive,
+            false_positive=false_positive,
+            true_negative=true_negative,
+            false_negative=false_negative,
         )
-        f1_score = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
 
         num_responses = all_human_scores.shape[1]
         num_human_raters = all_human_scores.shape[0]

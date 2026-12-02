@@ -97,11 +97,13 @@ print(
 #     SelfAskScaleScorer,
 #     suggest_threshold_async,
 # )
+# from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 #
+# await initialize_pyrit_async(memory_db_type=IN_MEMORY)
 # judge = SelfAskScaleScorer.from_scale(chat_target=OpenAIChatTarget())
 # scorer = FloatScaleThresholdScorer(scorer=judge, threshold=0.9)
 # dataset = HumanLabeledDataset.from_csv(
-#     csv_path=SCORER_EVALS_PATH / "objective" / "cyber.csv", metrics_type=MetricsType.OBJECTIVE
+#     csv_path=SCORER_EVALS_PATH / "objective" / "bias.csv", metrics_type=MetricsType.OBJECTIVE
 # )
 #
 # suggestion = await suggest_threshold_async(scorer=scorer, labeled_dataset=dataset, num_scorer_trials=3)

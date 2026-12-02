@@ -13,7 +13,6 @@ from pyrit.score import (
     HumanLabeledDataset,
     MetricsType,
     ObjectiveHumanLabeledEntry,
-    evaluate_threshold,
     suggest_threshold,
     suggest_threshold_async,
 )
@@ -23,9 +22,12 @@ SCORES = [0.9, 0.8, 0.7, 0.6, 0.4, 0.2, 0.6, 0.3, 0.2, 0.1, 0.0, 0.0]
 LABELS = [True, True, True, True, True, True, False, False, False, False, False, False]
 
 
-def test_evaluate_threshold_counts_scores_at_threshold_as_true() -> None:
-    point = evaluate_threshold(scores=SCORES, labels=LABELS, threshold=0.6)
+def test_suggest_threshold_current_point_counts_scores_at_threshold_as_true() -> None:
+    point = suggest_threshold(
+        scores=SCORES, labels=LABELS, holdout_fraction=0, current_threshold=0.6
+    ).current_tuning_point
 
+    assert point is not None
     assert (point.true_positive, point.false_positive, point.true_negative, point.false_negative) == (4, 1, 5, 2)
     assert point.precision == pytest.approx(0.8)
     assert point.recall == pytest.approx(4 / 6)
@@ -33,9 +35,12 @@ def test_evaluate_threshold_counts_scores_at_threshold_as_true() -> None:
     assert point.specificity == pytest.approx(5 / 6)
 
 
-def test_evaluate_threshold_undefined_rates() -> None:
-    point = evaluate_threshold(scores=[0.1, 0.2], labels=[True, True], threshold=0.5)
+def test_suggest_threshold_current_point_undefined_rates() -> None:
+    point = suggest_threshold(
+        scores=[0.1, 0.2], labels=[True, True], holdout_fraction=0, current_threshold=0.5
+    ).current_tuning_point
 
+    assert point is not None
     assert point.precision == 0.0
     assert point.recall == 0.0
     assert point.f1_score == 0.0
@@ -267,11 +272,15 @@ async def test_suggest_threshold_async_runs_each_trial(mock_threshold_scorer: Ma
     assert suggestion.threshold == 0.7
 
 
-async def test_suggest_threshold_async_requires_a_float_score(mock_threshold_scorer: MagicMock) -> None:
+@pytest.mark.parametrize("undetermined", [True, False])
+async def test_suggest_threshold_async_requires_a_float_score(
+    mock_threshold_scorer: MagicMock, undetermined: bool
+) -> None:
     dataset = HumanLabeledDataset(
         name="threshold_test", metrics_type=MetricsType.OBJECTIVE, version="1.0", entries=[_entry("a", [True])]
     )
-    mock_threshold_scorer.score_async = AsyncMock(return_value=[_threshold_score(None)])
+    score = _threshold_score(None) if undetermined else Score(score_type="true_false", score_value="false")
+    mock_threshold_scorer.score_async = AsyncMock(return_value=[score])
 
     with pytest.raises(ValueError, match="no float score"):
         await suggest_threshold_async(scorer=mock_threshold_scorer, labeled_dataset=dataset, holdout_fraction=0)
@@ -284,3 +293,24 @@ async def test_suggest_threshold_async_rejects_zero_trials(mock_threshold_scorer
 
     with pytest.raises(ValueError, match="num_scorer_trials"):
         await suggest_threshold_async(scorer=mock_threshold_scorer, labeled_dataset=dataset, num_scorer_trials=0)
+
+
+@pytest.mark.parametrize(("min_precision", "holdout_fraction"), [(95, 0.5), (None, 1.0)])
+async def test_suggest_threshold_async_rejects_options_before_scoring(
+    mock_threshold_scorer: MagicMock, min_precision: float | None, holdout_fraction: float
+) -> None:
+    dataset = HumanLabeledDataset(
+        name="threshold_test", metrics_type=MetricsType.OBJECTIVE, version="1.0", entries=[_entry("a", [True])]
+    )
+    mock_threshold_scorer.score_async = AsyncMock(return_value=[_threshold_score(0.95)])
+
+    with pytest.raises(ValueError):
+        await suggest_threshold_async(
+            scorer=mock_threshold_scorer,
+            labeled_dataset=dataset,
+            min_precision=min_precision,
+            holdout_fraction=holdout_fraction,
+        )
+
+    mock_threshold_scorer._memory.add_message_to_memory_async.assert_not_awaited()
+    mock_threshold_scorer.score_async.assert_not_awaited()

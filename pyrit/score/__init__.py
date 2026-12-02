@@ -116,7 +116,6 @@ if TYPE_CHECKING:
     from pyrit.score.scorer_evaluation.threshold_suggestion import (
         ThresholdOperatingPoint,
         ThresholdSuggestion,
-        evaluate_threshold,
         suggest_threshold,
         suggest_threshold_async,
     )
@@ -400,7 +399,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "find_objective_metrics_by_eval_hash": "pyrit.score.scorer_evaluation.scorer_metrics_io",
     "ThresholdOperatingPoint": "pyrit.score.scorer_evaluation.threshold_suggestion",
     "ThresholdSuggestion": "pyrit.score.scorer_evaluation.threshold_suggestion",
-    "evaluate_threshold": "pyrit.score.scorer_evaluation.threshold_suggestion",
     "suggest_threshold": "pyrit.score.scorer_evaluation.threshold_suggestion",
     "suggest_threshold_async": "pyrit.score.scorer_evaluation.threshold_suggestion",
     "ScorerPromptValidator": "pyrit.score.scorer_prompt_validator",

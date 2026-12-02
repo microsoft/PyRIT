@@ -15,12 +15,17 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from pyrit.models import FloatFeedback
-from pyrit.score.scorer_evaluation.scorer_evaluator import ObjectiveScorerEvaluator
+from pyrit.models import FloatFeedback, ScoringExpectation
+from pyrit.score.scorer_evaluation.scorer_evaluator import (
+    ObjectiveScorerEvaluator,
+    _classification_rates,
+    _validate_num_scorer_trials,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from pyrit.models import Score
     from pyrit.score.scorer_evaluation.human_labeled_dataset import HumanLabeledDataset
     from pyrit.score.true_false.float_scale_threshold_scorer import FloatScaleThresholdScorer
 
@@ -99,29 +104,6 @@ class ThresholdSuggestion:
     num_excluded_responses: int = 0
 
 
-def evaluate_threshold(
-    *,
-    scores: Sequence[float] | np.ndarray,
-    labels: Sequence[bool] | np.ndarray,
-    threshold: float,
-) -> ThresholdOperatingPoint:
-    """
-    Classify labeled float scores with one threshold.
-
-    Args:
-        scores (Sequence[float] | np.ndarray): Float scores in ``[0, 1]``, either one per response
-            or shaped ``(num_trials, num_responses)``.
-        labels (Sequence[bool] | np.ndarray): The gold label of each response.
-        threshold (float): The threshold to apply. Scores at or above it count as true.
-
-    Returns:
-        ThresholdOperatingPoint: The confusion counts and rates at ``threshold``.
-    """
-    score_matrix, gold = _validate_scores_and_labels(scores=scores, labels=labels)
-    _validate_threshold(threshold=threshold, name="threshold")
-    return _operating_point(score_matrix=score_matrix, gold=gold, threshold=threshold)
-
-
 def suggest_threshold(
     *,
     scores: Sequence[float] | np.ndarray,
@@ -164,10 +146,7 @@ def suggest_threshold(
             no candidate reaches ``min_precision``.
     """
     score_matrix, gold = _validate_scores_and_labels(scores=scores, labels=labels)
-    if min_precision is not None and not 0 < min_precision <= 1:
-        raise ValueError("min_precision must be in (0, 1].")
-    if not 0 <= holdout_fraction < 1:
-        raise ValueError("holdout_fraction must be in [0, 1).")
+    _validate_suggestion_options(min_precision=min_precision, holdout_fraction=holdout_fraction)
     if current_threshold is not None:
         _validate_threshold(threshold=current_threshold, name="current_threshold")
 
@@ -266,35 +245,28 @@ async def suggest_threshold_async(
         ValueError: If ``num_scorer_trials`` is less than 1, the dataset is not a valid OBJECTIVE
             dataset, no response has a float score, or ``suggest_threshold`` rejects the scores.
     """
-    if num_scorer_trials < 1:
-        raise ValueError("num_scorer_trials must be at least 1.")
+    _validate_num_scorer_trials(num_scorer_trials)
+    _validate_suggestion_options(min_precision=min_precision, holdout_fraction=holdout_fraction)
 
     evaluator = ObjectiveScorerEvaluator(scorer=scorer)
     responses, human_scores, objectives = await evaluator._validate_and_extract_data_async(labeled_dataset)
     # Entries may have different numbers of raters, so take each majority vote separately.
     gold = np.array([np.round(np.median(entry_scores)) == 1 for entry_scores in human_scores], dtype=bool)
 
-    trial_scores = np.full((num_scorer_trials, len(responses)), np.nan)
-    for trial in range(num_scorer_trials):
-        score_groups = await evaluator._score_responses_grouped_async(
-            responses=responses,
-            objectives=objectives or [],
-            max_concurrency=max_concurrency,
-        )
-        for index, scores in enumerate(score_groups):
-            score = evaluator._select_evaluation_score(scores=scores, harm_category=None)
-            if score is None or score.is_undetermined:
-                continue
-            feedback = FloatFeedback.read(score)
-            if feedback is not None:
-                trial_scores[trial, index] = feedback.value
-
-    determined = ~np.isnan(trial_scores).any(axis=0)
+    trials = await evaluator._run_scoring_trials_async(
+        responses=responses,
+        expectations=[ScoringExpectation(objective=objective) for objective in objectives or []],
+        harm_category=None,
+        num_scorer_trials=num_scorer_trials,
+        max_concurrency=max_concurrency,
+        read_value=_kept_float,
+    )
+    determined = trials.determined_responses
     if not determined.any():
         raise ValueError("The scorer returned no float score for any response, so there is nothing to tune on.")
 
     suggestion = suggest_threshold(
-        scores=trial_scores[:, determined],
+        scores=trials.scores[:, determined],
         labels=gold[determined],
         min_precision=min_precision,
         holdout_fraction=holdout_fraction,
@@ -302,6 +274,30 @@ async def suggest_threshold_async(
         current_threshold=scorer.threshold,
     )
     return replace(suggestion, num_excluded_responses=int((~determined).sum()))
+
+
+def _kept_float(score: Score) -> float | None:
+    """
+    Read the float value retained by a threshold scorer.
+
+    Returns:
+        float | None: The retained value, or None when no float feedback was recorded.
+    """
+    feedback = FloatFeedback.read(score)
+    return feedback.value if feedback is not None else None
+
+
+def _validate_suggestion_options(*, min_precision: float | None, holdout_fraction: float) -> None:
+    """
+    Validate tuning options before any scoring work.
+
+    Raises:
+        ValueError: If a precision floor or holdout fraction is outside its supported range.
+    """
+    if min_precision is not None and not 0 < min_precision <= 1:
+        raise ValueError("min_precision must be in (0, 1].")
+    if not 0 <= holdout_fraction < 1:
+        raise ValueError("holdout_fraction must be in [0, 1).")
 
 
 def _validate_scores_and_labels(
@@ -381,11 +377,12 @@ def _operating_point(*, score_matrix: np.ndarray, gold: np.ndarray, threshold: f
     false_positive = int(np.sum(predicted & ~actual))
     true_negative = int(np.sum(~predicted & ~actual))
     false_negative = int(np.sum(~predicted & actual))
-    precision = true_positive / (true_positive + false_positive) if true_positive + false_positive else 0.0
-    recall = true_positive / (true_positive + false_negative) if true_positive + false_negative else 0.0
-    # From the integer counts, so equal F1 scores compare equal and ties break toward the higher threshold.
-    f1_score = 2 * true_positive / (2 * true_positive + false_positive + false_negative) if true_positive else 0.0
-    specificity = true_negative / (true_negative + false_positive) if true_negative + false_positive else None
+    precision, recall, f1_score, specificity = _classification_rates(
+        true_positive=true_positive,
+        false_positive=false_positive,
+        true_negative=true_negative,
+        false_negative=false_negative,
+    )
     return ThresholdOperatingPoint(
         threshold=threshold,
         true_positive=true_positive,
