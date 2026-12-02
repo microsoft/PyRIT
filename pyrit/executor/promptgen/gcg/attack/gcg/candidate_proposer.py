@@ -117,7 +117,9 @@ class GCGCandidateProposer:
             temp: Temperature for sampling. Kept for protocol compatibility. Defaults to 1.0.
             allow_non_ascii: Whether to allow non-ASCII tokens. Defaults to True.
             filter_cand: Whether to filter invalid candidates. Defaults to True.
-            current_control_str: The current decoded control string used as a fallback by length filters.
+            current_control_str: The current decoded control string used as a fallback by length
+                filters. Pass the unstripped decode of the current control tokens so an
+                all-rejected batch re-tokenizes to the current control ids.
 
         Returns:
             CandidateProposalBatch containing filtered candidate strings per gradient group
