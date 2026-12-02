@@ -462,9 +462,11 @@ def mask_prompt(
     # Replace the word spans of the same scan, looked up by the same key. Every occurrence of
     # a chosen word is masked whatever its casing, and every replaced span has a placeholder.
     # Building the result in one pass means an inserted placeholder can never be matched again.
+    # The chosen words count as essential here, so a copy of one that stands alone on another
+    # line (a list item or heading in Chinese, Japanese, Thai, ...) is masked too.
     pieces: list[str] = []
     last_end = 0
-    for word in _iter_words(prompt, essential_keys=essential_keys):
+    for word in _iter_words(prompt, essential_keys=essential_keys | placeholders.keys()):
         placeholder = placeholders.get(_word_key(word.text))
         if placeholder is None:
             continue
