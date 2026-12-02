@@ -835,6 +835,29 @@ async def test_unregistered_preset_scorer_name_is_an_entry_issue_that_does_not_h
     run_service.start_run_async.assert_not_awaited()
 
 
+async def test_preset_scorer_a_launch_initializer_registers_binds_after_it_runs_async(execution_context) -> None:
+    service, suite_registry, preset_registry, run_service, calls, _ = execution_context
+    _pin_first_preset_scorer(preset_registry, scorer_name="team_refusal")
+    stored = suite_registry.save_suite(suite=_suite(), expected_version=None)
+    registered: dict[str, MagicMock] = {}
+    scorer_registry = MagicMock()
+    scorer_registry.instances.get.side_effect = registered.get
+    team_scorer = RegisteredComponentReference(registry_name="team_refusal", identifier_hash="d" * 64)
+
+    async def register_team_scorer(**_: object) -> None:
+        registered["team_refusal"] = MagicMock(**{"get_identifier.return_value.hash": team_scorer.identifier_hash})
+
+    run_service._run_initializers_async = AsyncMock(side_effect=register_team_scorer)
+    request = _launch_request(suite_version=stored.version).model_copy(update={"initializers": ["team_scorers"]})
+
+    with patch.object(ScorerRegistry, "get_registry_singleton", return_value=scorer_registry):
+        await service.launch_async(name="weekly", request=request)
+        await _wait_for_submissions(service)
+
+    run_service._run_initializers_async.assert_awaited_once()
+    assert [child.objective_scorer for child, _ in calls] == [team_scorer, None]
+
+
 @pytest.mark.usefixtures("named_scorers")
 async def test_launch_scorer_override_replaces_preset_scorers_async(execution_context) -> None:
     service, suite_registry, preset_registry, _, calls, _ = execution_context
