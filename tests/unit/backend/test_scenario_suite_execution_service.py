@@ -56,6 +56,7 @@ from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.scenarios.airt import RapidResponse
 from pyrit.scenario.scenarios.garak import ApiKey, PromptInject
 from pyrit.score import CompatibleScorers, ScorerCandidate, ScorerRequirements, SubStringScorer
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockPromptTarget
 
 ENTRY_ONE = UUID("11111111-1111-4111-8111-111111111111")
@@ -635,7 +636,7 @@ async def test_cancel_recovers_and_cancels_child_admitted_before_response(
             name="weekly",
             request=_launch_request(suite_version=stored.version),
         )
-        await asyncio.wait_for(admitted.wait(), timeout=5)
+        await asyncio.wait_for(admitted.wait(), timeout=TEST_WATCHDOG_SECONDS)
 
         cancelling = await service.cancel_execution_async(execution_id=accepted.suite_execution_id)
 

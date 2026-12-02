@@ -1,13 +1,13 @@
 import { buildParametersFromForm, getInitialFormValues } from '@/components/Parameters/parameterForm'
 import {
   buildScenarioConfig,
-  dynamicScenarioParameters,
   initialScenarioConfigState,
   uniqueTechniqueOptions,
   type BuildScenarioConfigResult,
   type ScenarioConfigFields,
   type ScenarioConfigFormState,
 } from '@/components/Scenarios/scenarioConfigForm'
+import { scenarioDynamicParameters } from '@/components/Scenarios/scenarioLaunchRequest'
 import { untouchedPresetScenarioParams } from '@/components/Scenarios/scenarioPresetSeed'
 import type {
   RegisteredScenario,
@@ -44,7 +44,7 @@ export function uneditableScenarioParams(
   if (!stored) {
     return {}
   }
-  const editable = new Set(dynamicScenarioParameters(scenario).map((parameter) => parameter.name))
+  const editable = new Set(scenarioDynamicParameters(scenario).map((parameter) => parameter.name))
   return Object.fromEntries(Object.entries(stored).filter(([name]) => !editable.has(name)))
 }
 
@@ -71,7 +71,7 @@ export function presetToConfigState(
       : preset.include_baseline ?? defaults.includeBaseline,
     datasets: preset.datasets ?? defaults.datasets,
     scenarioParamValues: getInitialFormValues(
-      dynamicScenarioParameters(scenario),
+      scenarioDynamicParameters(scenario),
       preset.scenario_params ?? null,
     ),
   }
@@ -83,7 +83,7 @@ export function buildPresetScenarioConfig(
   state: ScenarioConfigFormState,
   previous: ScenarioPreset | null,
 ): BuildScenarioConfigResult {
-  const parameters = dynamicScenarioParameters(scenario)
+  const parameters = scenarioDynamicParameters(scenario)
   const untouched = untouchedPresetScenarioParams(
     previous?.scenario_params,
     parameters,
@@ -134,7 +134,7 @@ interface ScenarioOwnedDefaults {
 
 /** What the scenario would resolve each field to on its own, i.e. what pinning nothing means. */
 function scenarioOwnedDefaults(scenario: RegisteredScenario): ScenarioOwnedDefaults {
-  const parameters = dynamicScenarioParameters(scenario)
+  const parameters = scenarioDynamicParameters(scenario)
   const built = parameters.length > 0
     ? buildParametersFromForm(parameters, getInitialFormValues(parameters))
     : null

@@ -46,6 +46,8 @@ const METRIC_LABELS: Record<string, string> = {
   krippendorff_alpha_combined: 'Combined alpha (humans + trials)',
   krippendorff_alpha_gold_model: 'Gold vs model alpha',
   average_score_time_seconds: 'Average score time',
+  num_responses: 'Responses scored',
+  num_input_responses: 'Responses supplied',
 }
 
 // Shown as percentages. F1 stays on its 0-to-1 scale, like the other scores, and

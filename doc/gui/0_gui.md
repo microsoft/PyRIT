@@ -43,12 +43,13 @@ to new work; changes do not alter saved results.
 
 Select **Attacks** in the sidebar to open Chat (`/attack/chat`), the manual conversation
 workspace. Select a target and write the messages yourself. You can attach media, transform content with converters,
-and branch or edit conversations to try another approach. In an empty new chat, use **Need inspiration? Browse seed prompts**
-to find examples already loaded in memory. The **Seed prompts** action below the composer stays available
+and branch or edit conversations to try another approach. The Clippy helper below the composer offers
+**Need inspiration? Browse seed prompts** to open examples already loaded in memory. It stays available after each turn and
 when sending is disabled, including for a saved conversation. Browsing does not download providers, create an attack, or send a prompt.
 When you open a dataset from Chat, **Return to Chat** takes you back to the originating draft or saved conversation,
 including unsaved edits, media, and converter work. Unsaved edits still require saving or confirming discard.
 Filters, pagination, and the selected example survive the round trip; paging history stays with its dataset.
+While viewing dataset detail, the sidebar's **Datasets** action returns to the catalog with its previous filters.
 Opening Datasets from another workspace does not select an unrelated Chat destination.
 Add an objective and
 select a chat scorer if you want automated assessment of responses.
@@ -131,7 +132,9 @@ datasets already selected, add one `dataset` parameter per name, for example
 `/scanner/launch/foundry.red_team_agent?dataset=harmbench&dataset=my_dataset`. The
 names replace the default or preset datasets; other dataset settings, such as
 limits and filters, stay. A scenario that can't take the linked datasets won't
-launch with them and offers a link to open it without them.
+launch with them and offers a link to open it without them. A scenario that lists
+only compatible datasets, such as `foundry.assert_policy`, leaves out linked names
+it can't use and says so in the Datasets section.
 
 Use the chevron on the right of a technique to inspect its identity JSON.
 This does not change the checkbox selection on the left.

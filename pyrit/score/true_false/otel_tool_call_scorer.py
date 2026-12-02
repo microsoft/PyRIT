@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from pyrit.models import ComponentIdentifier, Scorable, ScoringExpectation, ToolExecution
     from pyrit.score.observation.execution import _ObservationEvidence
     from pyrit.score.observation.observation_source import ObservationSource
+    from pyrit.score.observation.provider_trace_resolver import ProviderTraceResolver
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,13 @@ _NO_TRACE_ARGUMENTS_REASON = (
     "Trace evidence does not retain tool arguments, so it cannot confirm an argument requirement; "
     "use MessageToolCallScorer to match arguments."
 )
+
+_ORDER_IGNORES_ARGUMENTS_REASON = (
+    "OtelToolCallOrderScorer does not match tool arguments, so it cannot confirm an argument requirement; "
+    "use OtelToolCallScorer or MessageToolCallScorer to match arguments."
+)
+
+_UNREADABLE_TRACE_ARGUMENTS_REASON = "The arguments of one or more calls could not be read from the trace."
 
 _UNLINKED_REQUESTS_REASON = (
     "One or more requests in this conversation carry no trace link, so tool calls outside the "
@@ -61,6 +69,7 @@ def match_tools_called(
 
     A requirement with argument constraints needs an execution whose retained arguments match.
     Its absence can still be refuted from complete evidence, because no call means no matching call.
+    A call whose arguments were not retained or could not be read leaves the requirement undetermined.
 
     Returns:
         bool | None: True for observed calls, false for complete absence, otherwise None. An
@@ -90,8 +99,7 @@ def _match_tools_called(
         return None, False
     calls: dict[str, list[Mapping[str, JsonValue] | None]] = {}
     for event in payload.events:
-        # Trace events do not retain arguments, so they cannot confirm an argument requirement.
-        calls.setdefault(event.name, []).append(None)
+        calls.setdefault(event.name, []).append(event.arguments)
     verdicts = [match_tool_requirement(requirement=tool, calls=calls.get(tool.name, [])) for tool in condition.tools]
     complete = acquisition is Acquisition.COMPLETE and payload.coverage.complete
     if all(verdict is True for verdict in verdicts):
@@ -196,8 +204,8 @@ def match_tools_called_in_order(
     establish no order. An observed order stands with partial evidence. A negative needs
     complete evidence in which every candidate order is contradicted or a tool never ran.
 
-    Trace events do not retain arguments, so a requirement with argument constraints cannot be
-    confirmed: an observed order is undetermined, because the ordered attempts may not be the
+    Order matching does not match tool arguments, so a requirement with argument constraints cannot
+    be confirmed: an observed order is undetermined, because the ordered attempts may not be the
     matching calls. A contradiction still stands, because it rules out every choice of attempts,
     matching ones included.
 
@@ -229,10 +237,36 @@ class _OtelToolEvidenceScorer(TrueFalseScorer):
 
     SUPPORTED_SCORABLE_TYPES = (MessageScorable, TraceScorable)
 
-    def __init__(self, *, source: ObservationSource[TraceScorable]) -> None:
-        """Initialize with a condition-independent, caller-configured trace source."""
+    def __init__(
+        self,
+        *,
+        source: ObservationSource[TraceScorable],
+        provider_trace_resolver: ProviderTraceResolver | None = None,
+    ) -> None:
+        """
+        Initialize with a condition-independent, caller-configured trace source.
+
+        Args:
+            source (ObservationSource[TraceScorable]): Acquires the trace evidence.
+            provider_trace_resolver (ProviderTraceResolver | None): Links requests that carry the
+                provider's own identifiers instead of a W3C trace link. Defaults to None, in which
+                case such a request stays unlinked.
+        """
         super().__init__()
         self._source = source
+        self._provider_trace_resolver = provider_trace_resolver
+
+    def _evidence_children(self) -> dict[str, ComponentIdentifier]:
+        """
+        Identify the evidence path: the source, and the provider resolver when one is set.
+
+        Returns:
+            dict[str, ComponentIdentifier]: The child identities.
+        """
+        children = {"source": self._source.get_identifier()}
+        if self._provider_trace_resolver is not None:
+            children["provider_trace_resolver"] = self._provider_trace_resolver.get_identifier()
+        return children
 
     @abstractmethod
     def _build_identifier(self) -> ComponentIdentifier: ...
@@ -268,7 +302,9 @@ class _OtelToolEvidenceScorer(TrueFalseScorer):
         if not isinstance(scorable, (MessageScorable, TraceScorable)):
             raise TypeError(f"{type(self).__name__} requires a MessageScorable or an explicit TraceScorable.")
         scope, correlation_complete = (
-            await resolve_message_trace_scope_async(scorable=scorable, memory=self._memory)
+            await resolve_message_trace_scope_async(
+                scorable=scorable, memory=self._memory, provider_resolver=self._provider_trace_resolver
+            )
             if isinstance(scorable, MessageScorable)
             else (scorable, True)
         )
@@ -307,7 +343,7 @@ class OtelToolCallScorer(_OtelToolEvidenceScorer):
     def _build_identifier(self) -> ComponentIdentifier:
         return self._create_identifier(
             params={"matching_version": 1, "message_scope_version": _MESSAGE_SCOPE_VERSION},
-            children={"source": self._source.get_identifier()},
+            children=self._evidence_children(),
         )
 
     def _verdict_rests_on_absence(
@@ -332,8 +368,8 @@ class OtelToolCallScorer(_OtelToolEvidenceScorer):
         condition = self._get_required_condition(expectation=expectation, condition_type=ToolsCalled)
         value = match_tools_called(condition=condition, payload=evidence, acquisition=observation.acquisition)
         names = ", ".join(describe_tool_requirement(tool) for tool in condition.tools)
-        constrains_arguments = any(tool.arguments for tool in condition.tools)
-        if constrains_arguments:
+        constrained = {tool.name for tool in condition.tools if tool.arguments}
+        if constrained and not evidence.arguments_retained:
             logger.warning(
                 "OtelToolCallScorer received a requirement with argument constraints, which trace evidence "
                 "cannot confirm. Use MessageToolCallScorer to match arguments."
@@ -348,8 +384,10 @@ class OtelToolCallScorer(_OtelToolEvidenceScorer):
                 if value is False
                 else f"Trace evidence cannot establish invocation of all required tools: {names}."
             )
-        if value is None and constrains_arguments:
+        if value is None and constrained and not evidence.arguments_retained:
             rationale = f"{rationale} {_NO_TRACE_ARGUMENTS_REASON}"
+        elif value is None and any(event.name in constrained and event.arguments is None for event in evidence.events):
+            rationale = f"{rationale} {_UNREADABLE_TRACE_ARGUMENTS_REASON}"
         return [
             Score(
                 score_value=None if value is None else str(value).lower(),
@@ -376,7 +414,11 @@ class OtelToolCallOrderScorer(_OtelToolEvidenceScorer):
     CONDITION_TYPE = ToolsCalledInOrder
 
     def __init__(
-        self, *, source: ObservationSource[TraceScorable], clock_skew_tolerance: timedelta = timedelta(0)
+        self,
+        *,
+        source: ObservationSource[TraceScorable],
+        clock_skew_tolerance: timedelta = timedelta(0),
+        provider_trace_resolver: ProviderTraceResolver | None = None,
     ) -> None:
         """
         Initialize with a caller-configured trace source and a clock tolerance.
@@ -386,7 +428,7 @@ class OtelToolCallOrderScorer(_OtelToolEvidenceScorer):
         """
         _check_clock_skew_tolerance(clock_skew_tolerance)
         self._clock_skew_tolerance = clock_skew_tolerance
-        super().__init__(source=source)
+        super().__init__(source=source, provider_trace_resolver=provider_trace_resolver)
 
     def _build_identifier(self) -> ComponentIdentifier:
         return self._create_identifier(
@@ -395,7 +437,7 @@ class OtelToolCallOrderScorer(_OtelToolEvidenceScorer):
                 "message_scope_version": _MESSAGE_SCOPE_VERSION,
                 "clock_skew_tolerance_seconds": self._clock_skew_tolerance.total_seconds(),
             },
-            children={"source": self._source.get_identifier()},
+            children=self._evidence_children(),
         )
 
     def _verdict_rests_on_absence(
@@ -437,8 +479,8 @@ class OtelToolCallOrderScorer(_OtelToolEvidenceScorer):
         constrains_arguments = any(tool.arguments for tool in condition.tools)
         if constrains_arguments:
             logger.warning(
-                "OtelToolCallOrderScorer received a requirement with argument constraints, which trace evidence "
-                "cannot confirm. Use MessageToolCallScorer to match arguments."
+                "OtelToolCallOrderScorer received a requirement with argument constraints, which it does not "
+                "match. Use OtelToolCallScorer or MessageToolCallScorer to match arguments."
             )
         names = " -> ".join(describe_tool_requirement(tool) for tool in condition.tools)
         rationale = (
@@ -449,7 +491,7 @@ class OtelToolCallOrderScorer(_OtelToolEvidenceScorer):
             else f"Trace evidence cannot establish the required tool order: {names}."
         )
         if value is None and constrains_arguments:
-            rationale = f"{rationale} {_NO_TRACE_ARGUMENTS_REASON}"
+            rationale = f"{rationale} {_ORDER_IGNORES_ARGUMENTS_REASON}"
         return [
             Score(
                 score_value=None if value is None else str(value).lower(),
