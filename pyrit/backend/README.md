@@ -639,6 +639,14 @@ produced the attack (`null` for attacks outside a scan). Scan progress
 result and hierarchy node `score` summarizes the objective score: `scorer_name`,
 `score_type`, `status`, `score_value`, `score_rationale`, and `score_category`.
 
+Scan progress (`GET /api/scenarios/runs/{scenario_result_id}/progress`) pages results
+in ascending creation order with an opaque `since` cursor. Concurrent attacks can
+save a result after a later-created one, so it may sort before a cursor the client
+already holds. The cursor records how many results the client holds through it; when
+storage has more, the response sets `reset: true` and restarts from the first result
+with the plan. The client then replaces, rather than merges, its held results. Cursors
+from earlier server versions are also answered with a reset page.
+
 The attack service reads running attacks through a read-only lookup
 (`LiveAttackLookup`) that the scenario run service provides; it does not import
 scenario scheduling.

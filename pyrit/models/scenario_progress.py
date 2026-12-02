@@ -485,6 +485,9 @@ class ScenarioRunProgress(BaseModel):
     next_cursor: str | None = None
     has_more: bool = False
     plan_complete: bool
+    # True when the request cursor was stale: this page restarts from the first result and
+    # the client must replace, not merge, the results it already holds.
+    reset: bool = False
     active_conversations: list[ScenarioActiveConversation] = Field(default_factory=list)
     recorded_conversations: list[ScenarioActiveConversation] = Field(default_factory=list)
 

@@ -4,7 +4,7 @@
 """Tests for lightweight scenario progress memory queries."""
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from unit.mocks import get_mock_target_identifier, make_scenario_result
 
@@ -181,3 +181,46 @@ async def test_scenario_result_header_does_not_hydrate_attack_results(
 
     assert header is not None
     assert header.attack_results == {}
+
+
+async def test_get_scenario_attack_result_count_counts_run_rows_through_cursor(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    scenario = make_scenario_result(attack_results={}, objective_target_identifier=get_mock_target_identifier())
+    unrelated = make_scenario_result(attack_results={}, objective_target_identifier=get_mock_target_identifier())
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario, unrelated])
+    timestamp = datetime(2026, 8, 6, tzinfo=UTC)
+    rows = [
+        _make_delta_result(
+            scenario_result_id=str(scenario.id),
+            attack_result_id=uuid.UUID(int=index),
+            timestamp=timestamp + timedelta(seconds=seconds),
+            objective=f"objective-{index}",
+        )
+        for index, seconds in ((1, 0), (2, 0), (3, 1))
+    ]
+    rows.append(
+        _make_delta_result(
+            scenario_result_id=str(unrelated.id),
+            attack_result_id=uuid.UUID(int=4),
+            timestamp=timestamp,
+            objective="unrelated",
+        )
+    )
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=rows)
+
+    def through(index: int) -> AttackResultKeysetCursor:
+        return AttackResultKeysetCursor(timestamp=rows[index].timestamp, attack_result_id=rows[index].attack_result_id)
+
+    async def count_async(cursor: AttackResultKeysetCursor | None) -> int:
+        return await sqlite_instance.get_scenario_attack_result_count_async(
+            scenario_result_id=str(scenario.id), through=cursor
+        )
+
+    # Rows sharing a timestamp are ordered by ID, matching the delta keyset.
+    assert [await count_async(through(index)) for index in range(3)] == [1, 2, 3]
+    assert await count_async(None) == 3
+    before_first = AttackResultKeysetCursor(
+        timestamp=timestamp - timedelta(seconds=1), attack_result_id=str(uuid.UUID(int=9))
+    )
+    assert await count_async(before_first) == 0

@@ -131,6 +131,7 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_MAX_CONCURRENT_RUNS = 1
 _MAX_OVERLOAD_EVENTS = 500
+_PROGRESS_CURSOR_VERSION = 2
 _MAX_OVERLOAD_ROLES = 16
 _MAX_TERMINAL_ERRORS = 100
 _SCHEDULER_RETRY_INITIAL_SECONDS = 0.05
@@ -266,6 +267,15 @@ class _ActiveRunSnapshot:
     executions: tuple[ActiveAttackExecution, ...] = ()
     queue_position: int | None = None
     active_scenario_result_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _ProgressCursor:
+    """A decoded client progress bookmark and the number of results the client holds through it."""
+
+    keyset: AttackResultKeysetCursor
+    # None for version 1 cursors, which predate the count and are always treated as stale.
+    seen: int | None
 
 
 class ScenarioRunService:
@@ -3035,7 +3045,7 @@ class ScenarioRunService:
         scenario_result_id: str,
         since: str | None,
         limit: int,
-        cursor: AttackResultKeysetCursor | None,
+        cursor: _ProgressCursor | None,
         terminal: bool,
         queue_position: int | None,
         active_scenario_result_id: str | None,
@@ -3046,24 +3056,24 @@ class ScenarioRunService:
 
         for delta in progress_snapshot.deltas:
             overload_events.extend(delta.retry_events)
-        # Use binary search to locate the bookmark in results sorted by timestamp and ID.
-        start = (
-            bisect_right(
-                progress_snapshot.deltas,
-                (cursor.timestamp, uuid.UUID(cursor.attack_result_id)),
-                key=lambda delta: (delta.timestamp, uuid.UUID(delta.attack_result_id)),
-            )
-            if cursor is not None
-            else 0
-        )
+        start = self._progress_page_start(progress_snapshot=progress_snapshot, cursor=cursor)
+        # A result that committed late can sort before the client's bookmark. The client then
+        # holds fewer results through that bookmark than storage does, so it must start over.
+        # An edited result moves past the bookmark instead and is re-sent on this page.
+        reset = cursor is not None and (cursor.seen is None or start > cursor.seen)
+        if reset:
+            start = 0
         end = start + limit
         deltas = progress_snapshot.deltas[start:end]
         results = list(progress_snapshot.results[start:end])
         has_more = end < len(progress_snapshot.deltas)
-        response_plan = progress_snapshot.plan if since is None else None
-        next_cursor = (
-            self._encode_progress_cursor(scenario_result_id=scenario_result_id, delta=deltas[-1]) if deltas else since
-        )
+        response_plan = progress_snapshot.plan if since is None or reset else None
+        if deltas:
+            next_cursor: str | None = self._encode_progress_cursor(
+                scenario_result_id=scenario_result_id, delta=deltas[-1], seen=start + len(deltas)
+            )
+        else:
+            next_cursor = None if reset else since
         scenario_identifier = header_result.scenario_identifier
         target, datasets_used, scenario_parameters = self._safe_run_metadata(scenario_identifier=scenario_identifier)
         if plan is not None:
@@ -3105,15 +3115,34 @@ class ScenarioRunService:
             next_cursor=next_cursor,
             has_more=has_more,
             plan_complete=plan is not None,
+            reset=reset,
         )
 
     @staticmethod
-    def _encode_progress_cursor(*, scenario_result_id: str, delta: ScenarioAttackResultDelta) -> str:
+    def _progress_page_start(*, progress_snapshot: ScenarioProgressSnapshot, cursor: _ProgressCursor | None) -> int:
+        """
+        Locate the first snapshot delta after the client's bookmark.
+
+        Returns:
+            int: The number of snapshot deltas ordered at or before the bookmark.
+        """
+        if cursor is None:
+            return 0
+        # Use binary search to locate the bookmark in results sorted by timestamp and ID.
+        return bisect_right(
+            progress_snapshot.deltas,
+            (cursor.keyset.timestamp, uuid.UUID(cursor.keyset.attack_result_id)),
+            key=lambda delta: (delta.timestamp, uuid.UUID(delta.attack_result_id)),
+        )
+
+    @staticmethod
+    def _encode_progress_cursor(*, scenario_result_id: str, delta: ScenarioAttackResultDelta, seen: int) -> str:
         payload = {
-            "v": 1,
+            "v": _PROGRESS_CURSOR_VERSION,
             "run": scenario_result_id,
             "timestamp": delta.timestamp.isoformat(),
             "attack_result_id": delta.attack_result_id,
+            "seen": seen,
         }
         return base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
 
@@ -3122,7 +3151,7 @@ class ScenarioRunService:
         *,
         since: str | None,
         scenario_result_id: str,
-    ) -> AttackResultKeysetCursor | None:
+    ) -> _ProgressCursor | None:
         if since is None:
             return None
         try:
@@ -3132,7 +3161,8 @@ class ScenarioRunService:
             raise ValueError("Malformed scenario progress cursor.") from exc
         if not isinstance(payload, dict):
             raise ValueError("Malformed scenario progress cursor.")
-        if payload.get("v") != 1 or payload.get("run") != scenario_result_id:
+        version = payload.get("v")
+        if version not in (1, _PROGRESS_CURSOR_VERSION) or payload.get("run") != scenario_result_id:
             raise ValueError("Cursor does not belong to this scenario run.")
         try:
             timestamp = datetime.fromisoformat(payload["timestamp"])
@@ -3141,7 +3171,13 @@ class ScenarioRunService:
             raise ValueError("Malformed scenario progress cursor.") from exc
         if timestamp.tzinfo is None:
             raise ValueError("Cursor timestamp must include a timezone.")
-        return AttackResultKeysetCursor(timestamp=timestamp, attack_result_id=attack_result_id)
+        # Version 1 cursors carry no result count, so they are always treated as stale.
+        seen = payload.get("seen") if version == _PROGRESS_CURSOR_VERSION else None
+        if version == _PROGRESS_CURSOR_VERSION and (type(seen) is not int or seen < 0):
+            raise ValueError("Malformed scenario progress cursor.")
+        return _ProgressCursor(
+            keyset=AttackResultKeysetCursor(timestamp=timestamp, attack_result_id=attack_result_id), seen=seen
+        )
 
     async def _get_hierarchy_aggregate_async(
         self, *, scenario_result_id: str, plan: ScenarioRunPlan | None

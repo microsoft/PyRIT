@@ -9667,19 +9667,7 @@ class MemoryInterface(abc.ABC):
         conditions: list[Any] = [AttackResultEntry.attribution_parent_id == scenario_uuid]
         attempt_id_order = self._get_scenario_attempt_id_order_expression(attempt_id=AttackResultEntry.id)
         if cursor is not None:
-            cursor_uuid = uuid.UUID(cursor.attack_result_id)
-            cursor_id_order = self._get_scenario_attempt_id_order_expression(
-                attempt_id=literal(cursor_uuid, type_=AttackResultEntry.id.type)
-            )
-            conditions.append(
-                or_(
-                    AttackResultEntry.timestamp > cursor.timestamp,
-                    and_(
-                        AttackResultEntry.timestamp == cursor.timestamp,
-                        attempt_id_order > cursor_id_order,
-                    ),
-                )
-            )
+            conditions.append(self._scenario_attack_result_after_cursor_condition(cursor=cursor))
 
         statement = (
             self._scenario_attack_result_delta_statement()
@@ -9695,6 +9683,44 @@ class MemoryInterface(abc.ABC):
             self._row_to_scenario_attack_result_delta(row) for row in rows[:limit]
         ]
         return deltas, has_more
+
+    def _scenario_attack_result_after_cursor_condition(self, *, cursor: AttackResultKeysetCursor) -> Any:
+        """
+        Build the condition selecting scenario result rows strictly after ``cursor``.
+
+        Both the delta page and the count use this condition so they agree on
+        ``(timestamp, attempt id)`` order for every backend.
+
+        Returns:
+            Any: The SQLAlchemy condition.
+        """
+        attempt_id_order = self._get_scenario_attempt_id_order_expression(attempt_id=AttackResultEntry.id)
+        cursor_id_order = self._get_scenario_attempt_id_order_expression(
+            attempt_id=literal(uuid.UUID(cursor.attack_result_id), type_=AttackResultEntry.id.type)
+        )
+        return or_(
+            AttackResultEntry.timestamp > cursor.timestamp,
+            and_(AttackResultEntry.timestamp == cursor.timestamp, attempt_id_order > cursor_id_order),
+        )
+
+    def _execute_get_scenario_attack_result_count(
+        self, *, scenario_result_id: str, through: AttackResultKeysetCursor | None = None
+    ) -> int:
+        """
+        Count scenario-linked results at or before ``through`` in delta keyset order.
+
+        Returns:
+            int: The number of matching results; all linked results when ``through`` is None.
+
+        Raises:
+            ValueError: If the scenario or cursor identifiers are invalid.
+        """
+        conditions: list[Any] = [AttackResultEntry.attribution_parent_id == uuid.UUID(scenario_result_id)]
+        if through is not None:
+            conditions.append(not_(self._scenario_attack_result_after_cursor_condition(cursor=through)))
+        statement = select(func.count()).select_from(AttackResultEntry).where(and_(*conditions))
+        with closing(self._get_session()) as session:
+            return int(session.execute(statement).scalar_one())
 
     @staticmethod
     def _row_to_scenario_attempt_seed_summary(row: Mapping[str, Any]) -> ScenarioAttemptSeedSummary:
@@ -13848,6 +13874,33 @@ class MemoryInterface(abc.ABC):
             scenario_result_id=scenario_result_id,
             cursor=cursor,
             limit=limit,
+        )
+
+    async def get_scenario_attack_result_count_async(
+        self, *, scenario_result_id: str, through: AttackResultKeysetCursor | None = None
+    ) -> int:
+        """
+        Count scenario-linked results at or before ``through`` in delta keyset order.
+
+        Result timestamps record creation, so a concurrent attack can commit a row
+        behind a cursor that already passed it. Comparing this count with the rows a
+        reader has seen through its cursor detects such late commits.
+
+        Args:
+            scenario_result_id (str): The scenario run identifier.
+            through (AttackResultKeysetCursor | None): The inclusive keyset bound. Defaults to None,
+                which counts every linked result.
+
+        Returns:
+            int: The number of matching results.
+
+        Raises:
+            ValueError: If the scenario or cursor identifiers are invalid.
+        """
+        return await self._run_database_operation_async(
+            self._execute_get_scenario_attack_result_count,
+            scenario_result_id=scenario_result_id,
+            through=through,
         )
 
     async def get_scenario_root_deltas_async(

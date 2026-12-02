@@ -261,6 +261,64 @@ describe('useScenarioRunProgress', () => {
     unmount()
   })
 
+  it('replaces held results with a terminal reset page before stopping', async () => {
+    jest.useFakeTimers()
+    mockGetRunProgress
+      .mockResolvedValueOnce(makePage({
+        results: [makeResult('attempt-1'), makeResult('attempt-3')],
+        next_cursor: 'cursor-1',
+      }))
+      .mockResolvedValueOnce(makePage({
+        run: { ...makePage().run, status: 'COMPLETED', completed_at: '2026-01-01T00:01:00Z' },
+        results: [makeResult('attempt-1'), makeResult('attempt-2'), makeResult('attempt-3')],
+        next_cursor: 'cursor-reset',
+        reset: true,
+      }))
+
+    const { result, unmount } = renderHook(() => useScenarioRunProgress('run-1'))
+    await act(async () => Promise.resolve())
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(SCENARIO_RUN_POLL_INTERVAL_MS * 3)
+    })
+
+    expect(result.current.state.results.map((item) => item.attack_result_id)).toEqual([
+      'attempt-1',
+      'attempt-2',
+      'attempt-3',
+    ])
+    expect(mockGetRunProgress).toHaveBeenNthCalledWith(
+      2,
+      'run-1',
+      { since: 'cursor-1', limit: 500 },
+      expect.any(AbortSignal),
+    )
+    expect(mockGetRunProgress).toHaveBeenCalledTimes(2)
+    unmount()
+  })
+
+  it('drops the stale cursor when a reset page has no results', async () => {
+    jest.useFakeTimers()
+    mockGetRunProgress
+      .mockResolvedValueOnce(makePage({ results: [makeResult('attempt-1')], next_cursor: 'cursor-1' }))
+      .mockResolvedValueOnce(makePage({ next_cursor: null, reset: true }))
+      .mockResolvedValueOnce(makePage({ next_cursor: null }))
+
+    const { result, unmount } = renderHook(() => useScenarioRunProgress('run-1'))
+    await act(async () => Promise.resolve())
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(SCENARIO_RUN_POLL_INTERVAL_MS * 2)
+    })
+
+    expect(result.current.state.results).toEqual([])
+    expect(mockGetRunProgress).toHaveBeenNthCalledWith(
+      3,
+      'run-1',
+      { limit: 500 },
+      expect.any(AbortSignal),
+    )
+    unmount()
+  })
+
   it('aborts a stale request when the route ID changes', async () => {
     const signals: AbortSignal[] = []
     mockGetRunProgress.mockImplementation(

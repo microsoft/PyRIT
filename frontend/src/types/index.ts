@@ -2589,6 +2589,8 @@ export interface ScenarioRunProgress {
   next_cursor?: string | null
   has_more: boolean
   plan_complete: boolean
+  /** The request cursor was stale; this page restarts from the first result and replaces held results. */
+  reset?: boolean
   active_conversations?: ScenarioActiveConversation[]
   recorded_conversations?: ScenarioActiveConversation[]
 }

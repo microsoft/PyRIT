@@ -75,10 +75,12 @@ export function useScenarioRunProgress(scenarioResultId: string): UseScenarioRun
           return
         }
 
-        const appliedCursor = page.next_cursor ?? since
+        const reset = since === null || page.reset === true
+        // A reset page restarts from the first result, so a stale cursor must not be kept.
+        const appliedCursor = page.next_cursor ?? (reset ? null : since)
         cursorRef.current = appliedCursor
         retriedRef.current = false
-        dispatch({ type: 'apply-page', page, fresh: since === null })
+        dispatch({ type: 'apply-page', page, fresh: reset })
 
         if (page.has_more) {
           const nextCursor = page.next_cursor
