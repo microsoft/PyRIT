@@ -556,6 +556,22 @@ describe('ScenarioHistory', () => {
       .toHaveTextContent(/^SubStringScorerNot registered · gone-hash-01$/)
   })
 
+  it('keeps the recorded scorer identity, not "Not registered", when the scorer lookup failed', async () => {
+    mockedScenariosApi.listRuns.mockResolvedValue({
+      items: [{
+        ...RUN,
+        scorer: { scorer_type: 'SubStringScorer', display_type: 'SubStringScorer', identifier_hash: 'kept-hash-0123456789' },
+      }],
+      pagination: { limit: 25, has_more: false },
+    })
+    // What App passes after the scorer catalog request is rejected: an empty list, loading finished, and the error.
+    const lookupFailed = { ...defaultProps, scorers: [], scorersLoading: false, scorersError: 'Service unavailable' }
+    renderHistory(lookupFailed)
+
+    expect(await screen.findByTestId('scenario-history-scorer-run-1')).toHaveTextContent(/^SubStringScorerkept-hash-01$/)
+    expect(screen.getByText(/^Could not load scorer registrations: Service unavailable/)).toBeInTheDocument()
+  })
+
   it('reports an unreadable scorer record separately from a run that recorded none', async () => {
     const user = userEvent.setup()
     mockedScenariosApi.listRuns.mockResolvedValue({

@@ -73,6 +73,7 @@ interface ScenarioHistoryProps {
   showTitle?: boolean
   scorers?: ScorerInstance[]
   scorersLoading?: boolean
+  scorersError?: string | null
 }
 
 interface MultiFilterProps {
@@ -118,6 +119,7 @@ export default function ScenarioHistory({
   showTitle = true,
   scorers,
   scorersLoading = false,
+  scorersError = null,
 }: ScenarioHistoryProps) {
   const styles = useScenarioHistoryStyles()
   const [idDraft, setIdDraft] = useState({
@@ -443,6 +445,11 @@ export default function ScenarioHistory({
       </header>
 
       {error && <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
+      {scorersError && (
+        <MessageBar intent="warning">
+          <MessageBarBody>Could not load scorer registrations: {scorersError}</MessageBarBody>
+        </MessageBar>
+      )}
       <div className={styles.content}>
         {displayLoading ? (
           <div className={styles.emptyState}><Spinner label="Loading scanner history..." /></div>
@@ -467,6 +474,7 @@ export default function ScenarioHistory({
             now={now}
             scorers={scorers}
             scorersLoading={scorersLoading}
+            scorersError={scorersError}
           />
         )}
       </div>
@@ -509,10 +517,11 @@ interface ScenarioHistoryTableProps {
   now: number
   scorers: ScorerInstance[] | undefined
   scorersLoading: boolean
+  scorersError: string | null
 }
 
 function ScenarioHistoryTable({
-  runs, queueSnapshot, onOpenRun, onResume, resumingRunId, now, scorers, scorersLoading,
+  runs, queueSnapshot, onOpenRun, onResume, resumingRunId, now, scorers, scorersLoading, scorersError,
 }: ScenarioHistoryTableProps) {
   const styles = useScenarioHistoryStyles()
   return (
@@ -590,7 +599,7 @@ function ScenarioHistoryTable({
               ) : 'Unavailable'}
             </TableCell>
             <TableCell data-testid={`scenario-history-scorer-${run.scenario_result_id}`}>
-              <ScorerCell run={run} scorers={scorers} scorersLoading={scorersLoading} />
+              <ScorerCell run={run} scorers={scorers} scorersLoading={scorersLoading} scorersError={scorersError} />
             </TableCell>
             <TableCell>
               <div className={mergeClasses(styles.stackedCell, styles.nowrap)}>
@@ -640,14 +649,17 @@ interface ScorerCellProps {
   run: ScenarioRunListItem
   scorers: ScorerInstance[] | undefined
   scorersLoading: boolean
+  scorersError: string | null
 }
 
 /**
  * Name a run's scorer by the registration whose identity hash matches the
  * recorded one. Registrations sharing a class are told apart by hash, never by
  * class name, and a vanished registration falls back to the recorded identity.
+ * Only a completed lookup can say a registration is gone; a loading or failed
+ * one keeps the recorded identity without that claim.
  */
-function ScorerCell({ run, scorers, scorersLoading }: ScorerCellProps) {
+function ScorerCell({ run, scorers, scorersLoading, scorersError }: ScorerCellProps) {
   const styles = useScenarioHistoryStyles()
   if (run.scorer_error) {
     return (
@@ -661,7 +673,7 @@ function ScorerCell({ run, scorers, scorersLoading }: ScorerCellProps) {
   const names = [...new Set((scorers ?? [])
     .filter((candidate) => candidate.identifier.hash === scorer.identifier_hash)
     .map((candidate) => candidate.scorer_registry_name))]
-  const registrationKnown = scorers !== undefined && !scorersLoading
+  const registrationKnown = scorers !== undefined && !scorersLoading && !scorersError
   const shortHash = scorer.identifier_hash.slice(0, 12)
   const primary = names.length > 0 ? names.join(', ') : scorer.display_type
   const secondary = names.length > 0

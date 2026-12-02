@@ -1247,6 +1247,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                       showTitle={false}
                       scorers={scorerRegistry.scorers}
                       scorersLoading={scorerRegistry.loading}
+                      scorersError={scorerRegistry.error}
                     />
                 }
               />
