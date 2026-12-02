@@ -3370,6 +3370,31 @@ class TestScenarioRunServiceListRuns:
         assert summary.scorer.identifier_hash == scorer.hash
         assert "judge" not in summary.model_dump_json()
 
+    async def test_history_prefers_the_scorer_in_the_scenario_identifier(self, mock_memory) -> None:
+        judge = ComponentIdentifier(
+            class_name="OpenAIChatTarget",
+            class_module="tests",
+            endpoint="https://judge.example.test/v1?api-key=judge-secret",
+        )
+        identified = ComponentIdentifier(
+            class_name="SelfAskRefusalScorer", class_module="tests", children={"prompt_target": judge}
+        )
+        legacy = ComponentIdentifier(class_name="SubStringScorer", class_module="tests")
+        scenario_result = make_scenario_result(objective_scorer_identifier=identified, attack_results={})
+        record = replace(
+            _make_history_record(result_id="sr-identified-scorer", run_state=ScenarioRunState.COMPLETED),
+            scenario_identifier=scenario_result.scenario_identifier.model_dump(mode="json"),
+            objective_scorer_identifier=legacy.model_dump(mode="json"),
+        )
+        mock_memory.get_scenario_run_history_page_async = AsyncMock(return_value=([record], {}, False))
+
+        summary = (await ScenarioRunService().list_runs_async()).items[0]
+
+        assert summary.scorer is not None
+        assert summary.scorer.scorer_type == "SelfAskRefusalScorer"
+        assert summary.scorer.identifier_hash == identified.hash
+        assert "judge" not in summary.model_dump_json()
+
     async def test_history_scorer_is_none_when_run_recorded_none(self, mock_memory) -> None:
         record = _make_history_record(result_id="sr-no-scorer", run_state=ScenarioRunState.COMPLETED)
         mock_memory.get_scenario_run_history_page_async = AsyncMock(return_value=([record], {}, False))
