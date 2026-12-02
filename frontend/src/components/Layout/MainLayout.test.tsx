@@ -210,11 +210,9 @@ describe("MainLayout", () => {
       </MainLayout>
     );
 
-    await waitFor(() => {
-      expect(mockedVersionApi.getVersion).toHaveBeenCalled();
-    });
-    expect(screen.getByText("Co-PyRIT")).toBeInTheDocument();
+    expect(await screen.findByText("Co-PyRIT")).toBeInTheDocument();
     expect(document.title).toBe("Co-PyRIT");
+    expect(mockedVersionApi.getVersion).toHaveBeenCalled();
   });
 
   it("renders a 'Take a tour' button in the top bar when onStartTour is provided", async () => {
