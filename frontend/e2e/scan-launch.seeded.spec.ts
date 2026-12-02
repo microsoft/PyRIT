@@ -121,6 +121,25 @@ for (const width of [1280, 390]) {
     await expect(techniqueModule).toHaveAttribute('aria-expanded', 'true')
   })
 
+  test(`expands a long description without opening the scenario at ${width}px @seeded`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto('/scanner/launch')
+    await waitForAppReady(page)
+    await page.getByRole('button', { name: /^Other scenarios/ }).click()
+    const listUrl = page.url()
+    const row = page.getByTestId('scenario-card-browser_offline')
+    const description = row.getByTestId('scenario-description-browser_offline').locator('xpath=..')
+    const hiddenHeight = () => description.evaluate(element => element.scrollHeight - element.clientHeight)
+    await expect.poll(hiddenHeight).toBeGreaterThan(2)
+
+    // The row's link covers the row, so the toggle must sit above it to take the click.
+    await row.getByRole('button', { name: 'Expand row details for browser_offline', exact: true }).click()
+    await expect(page).toHaveURL(listUrl)
+    await expect(row.getByRole('button', { name: 'Collapse row details for browser_offline', exact: true }))
+      .toHaveAttribute('aria-expanded', 'true')
+    await expect.poll(hiddenHeight).toBeLessThanOrEqual(2)
+  })
+
   test(`reports a missing generation target only when launching at ${width}px @seeded`, async ({ page, request }) => {
     await page.setViewportSize({ width, height: 900 })
     const initialTargets = await targetSnapshot(request)
