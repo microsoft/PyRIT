@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { useCallback, useId } from 'react'
 
 import {
   Button,
@@ -130,6 +130,11 @@ function UnusedScenarioRow({ item, scenario, targets, busy, refusal, onEdit, onA
   const issueHint = unavailable ? UNAVAILABLE_HINT : ISSUE_HINT
   const addHint = item.issues.length > 0 ? issueHint : targets.length === 0 ? NO_TARGET_HINT : null
   const addLabel = `Add ${name} to a preset`
+  // The reason shows under the Delete button that keeps focus; scrolling, not focus, reveals it.
+  // A fixed multiline layout keeps the bar from growing after this measures it.
+  const revealRefusal = useCallback((element: HTMLDivElement | null): void => {
+    element?.scrollIntoView({ block: 'nearest' })
+  }, [])
 
   return (
     <li
@@ -211,15 +216,22 @@ function UnusedScenarioRow({ item, scenario, targets, busy, refusal, onEdit, onA
             Delete
           </Button>
         </div>
+        {refusal !== null && (
+          <MessageBar
+            key={refusal.key}
+            ref={revealRefusal}
+            intent="error"
+            layout="multiline"
+            className={styles.refusal}
+            data-testid={`unused-scenario-refusal-${name}`}
+          >
+            <MessageBarBody className={styles.refusalBody}>{refusal.error}</MessageBarBody>
+          </MessageBar>
+        )}
         {addHint !== null && (
           <Text id={hintId} size={200} className={styles.secondary}>{addHint}</Text>
         )}
       </div>
-      {refusal !== null && (
-        <MessageBar key={refusal.key} intent="error" className={styles.refusal} data-testid={`unused-scenario-refusal-${name}`}>
-          <MessageBarBody className={styles.refusalBody}>{refusal.error}</MessageBarBody>
-        </MessageBar>
-      )}
     </li>
   )
 }

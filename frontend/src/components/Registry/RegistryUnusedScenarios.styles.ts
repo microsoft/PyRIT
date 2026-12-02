@@ -63,7 +63,6 @@ export const useRegistryUnusedScenariosStyles = makeStyles({
     color: tokens.colorStatusWarningForeground1,
   },
   refusal: {
-    flexBasis: '100%',
     minWidth: 0,
   },
   refusalBody: {

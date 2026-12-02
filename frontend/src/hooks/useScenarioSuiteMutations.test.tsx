@@ -224,8 +224,9 @@ describe('useScenarioSuiteMutations', () => {
     expect(outcome).toEqual({
       status: 'failed',
       error: "'release_gate_airt_jailbreak' was not deleted because saved preset(s) broken, newer can't be read "
-        + 'to check. Fix or remove broken.json, newer.json in the scenario suite store, then delete again. '
-        + 'A preset saved by a newer PyRIT version needs that version to open it.',
+        + "to check. If a newer PyRIT version saved one, delete 'release_gate_airt_jailbreak' with that version "
+        + 'instead. Otherwise fix or remove broken.json, newer.json in the scenario suite store '
+        + '(~/.pyrit/scenario_suites unless scenario_suites_source sets another), then delete again.',
     })
   })
 

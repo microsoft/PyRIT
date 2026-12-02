@@ -570,6 +570,32 @@ describe('ScenarioPresetRegistry', () => {
     const row = within(screen.getByTestId('registry-unused-scenarios')).getByTestId('unused-scenario-old_standalone')
     expect(within(row).getByTestId('unused-scenario-refusal-old_standalone')).toHaveTextContent(reason)
     expect(screen.getAllByText(reason)).toHaveLength(1)
+    // It sits right under the row's buttons and scrolls into view, so a row near the bottom shows it.
+    const bar = within(row).getByTestId('unused-scenario-refusal-old_standalone')
+    const deleteButton = within(row).getByRole('button', { name: 'Delete old_standalone' })
+    expect(bar.previousElementSibling).toContainElement(deleteButton)
+    expect(bar.parentElement).not.toBe(row)
+    expect(jest.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(bar)
+  })
+
+  it('says why a saved scenario delete was refused even when the reload after it fails', async () => {
+    const user = userEvent.setup()
+    const reason = "'old_standalone' changed since it was loaded. Review it and try again."
+    mockListPresets.mockResolvedValue({ source: 'presets', items: [...PRESETS, STANDALONE] })
+    mockRemovePreset.mockRejectedValueOnce(apiError(409, 'Version mismatch.'))
+    renderRegistry()
+
+    const unused = await openUnused(user)
+    await user.click(within(unused).getByRole('button', { name: 'Delete old_standalone' }))
+    mockListPresets.mockRejectedValue(apiError(503, 'Busy.'))
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete old_standalone?' }))
+      .getByRole('button', { name: 'Delete' }))
+
+    // A failed load hides the section, so the reason shows at the top with the load error, by New preset.
+    expect(await screen.findByText(/Couldn.t load presets\. Busy\./)).toBeInTheDocument()
+    expect(await screen.findByText(reason)).toBeInTheDocument()
+    expect(screen.queryByTestId('registry-unused-scenarios')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New preset' })).toHaveFocus())
   })
 
   it('does not offer to add a saved scenario with issues to a preset', async () => {

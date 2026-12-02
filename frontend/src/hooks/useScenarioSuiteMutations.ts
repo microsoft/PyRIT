@@ -215,9 +215,12 @@ export function useScenarioSuiteMutations(
           ...(unreadable.length > 0 ? [`saved preset(s) ${unreadable.join(', ')} can't be read to check`] : []),
         ]
         // An unreadable preset isn't listed on any page, so the message says where to fix it.
+        // A preset a newer PyRIT saved is valid there, so that safe branch comes first.
         const remedy = unreadable.length > 0
-          ? ` Fix or remove ${unreadable.map((suiteName) => `${suiteName}.json`).join(', ')} in the scenario `
-            + 'suite store, then delete again. A preset saved by a newer PyRIT version needs that version to open it.'
+          ? ` If a newer PyRIT version saved ${unreadable.length === 1 ? 'it' : 'one'}, delete '${name}' with that `
+            + `version instead. Otherwise fix or remove ${unreadable.map((suiteName) => `${suiteName}.json`).join(', ')} `
+            + 'in the scenario suite store (~/.pyrit/scenario_suites unless scenario_suites_source sets another), '
+            + 'then delete again.'
           : ''
         return {
           status: 'failed',

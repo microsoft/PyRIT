@@ -130,9 +130,11 @@ export default function ScenarioPresetRegistry() {
     : library.suites
       .filter((item) => item.suite.entries.some((entry) => entry.preset_name === deletingScenarioName))
       .map((item) => item.suite.name)
+  // A failed load hides the unused rows, so the refusal then shows at the top.
+  const unusedShown = !library.loading && !library.error && unused.length > 0
   // When the reload removed the refused row, its reason has nowhere else to show.
   const refusal = refusedScenario?.settled === true ? refusedScenario : null
-  const refusedRowShown = refusal !== null && unused.some((item) => item.preset.name === refusal.name)
+  const refusedRowShown = refusal !== null && unusedShown && unused.some((item) => item.preset.name === refusal.name)
   const pageError = actionError ?? (refusal !== null && !refusedRowShown ? refusal.error : null)
   const showNewPreset = newOpen || creating
 
@@ -199,6 +201,7 @@ export default function ScenarioPresetRegistry() {
   const empty = !library.loading && !library.error && suites.length === 0
 
   // After a delete removes the focused card, focus the New preset button the reload rendered.
+  // Every finished load counts, a failed one too, so a refusal never waits for a later load.
   useEffect(() => {
     const mode = focusNewPresetAfterLoad.current
     if (mode === null || library.loading) return
@@ -206,7 +209,7 @@ export default function ScenarioPresetRegistry() {
     setRefusedScenario((current) => (current === null || current.settled ? current : { ...current, settled: true }))
     const focusLost = document.activeElement === null || document.activeElement === document.body
     if (mode === 'always' || focusLost) newPresetButton.current?.focus()
-  }, [library.loading, library.suites, library.presets])
+  }, [library.loading, library.loads])
 
   return (
     <div className={styles.root} data-testid="scenario-preset-registry">
@@ -312,7 +315,7 @@ export default function ScenarioPresetRegistry() {
           ))}
         </div>
       )}
-      {!library.loading && !library.error && unused.length > 0 && (
+      {unusedShown && (
         <RegistryUnusedScenarios
           items={unused}
           scenarios={library.scenarios}

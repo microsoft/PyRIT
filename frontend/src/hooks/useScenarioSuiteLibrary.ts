@@ -23,6 +23,8 @@ export interface ScenarioSuiteLibrary {
   readonly error: string | null
   /** One `name: detail` message per scenario whose run size could not be estimated. */
   readonly estimateError: string | null
+  /** Counts finished loads, failed ones included, so a caller can wait for the next one. */
+  readonly loads: number
   readonly reload: () => void
 }
 
@@ -48,6 +50,7 @@ export function useScenarioSuiteLibrary(): ScenarioSuiteLibrary {
   const [error, setError] = useState<string | null>(null)
   const [estimateError, setEstimateError] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
+  const [loads, setLoads] = useState(0)
   const pending = useRef(false)
 
   useEffect(() => {
@@ -73,6 +76,7 @@ export function useScenarioSuiteLibrary(): ScenarioSuiteLibrary {
         setError(toApiError(err).detail)
         setLoading(false)
         setEstimatesLoading(false)
+        setLoads((current) => current + 1)
         return
       }
       if (cancelled) return
@@ -83,6 +87,7 @@ export function useScenarioSuiteLibrary(): ScenarioSuiteLibrary {
       setScenarios(nextScenarios)
       setError(null)
       setLoading(false)
+      setLoads((current) => current + 1)
 
       const toEstimate = referencedPresets(nextSuites, nextPresets)
       if (toEstimate.length === 0) {
@@ -128,6 +133,7 @@ export function useScenarioSuiteLibrary(): ScenarioSuiteLibrary {
     estimatesLoading,
     error,
     estimateError,
+    loads,
     reload,
   }
 }
