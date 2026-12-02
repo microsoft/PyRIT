@@ -17,6 +17,7 @@ import type {
 import DatasetLimitControl from './DatasetLimitControl'
 import { canEditDatasetLoading, datasetChoices, datasetFacts, datasetNameWithOrigin, datasetPolicies, datasetSize, datasetTotalLimit, parseCaseLimit } from './datasetPresentation'
 import { useScenarioDatasetTableStyles } from './ScenarioDatasetTable.styles'
+import { fluentRef } from '@/utils/fluentRef'
 
 interface ScenarioDatasetTableProps {
   request: ScenarioDatasetRequest
@@ -85,12 +86,11 @@ export default function ScenarioDatasetTable({
     return !metadata?.loaded && !metadata?.provider_available && !settingsFor(source.name)?.configured_provider
   })
   const updateDraft = (key: string, text: string | null): void => {
-    setDrafts((previous) => {
-      const next = { ...previous }
-      if (text === null) delete next[key]
-      else next[key] = text
-      return next
-    })
+    setDrafts((previous) => (
+      text === null
+        ? Object.fromEntries(Object.entries(previous).filter(([entryKey]) => entryKey !== key))
+        : { ...previous, [key]: text }
+    ))
   }
   const clearSourceDrafts = (name?: string): void => {
     setDrafts((previous) => Object.fromEntries(Object.entries(previous).filter(([key]) =>
@@ -111,11 +111,11 @@ export default function ScenarioDatasetTable({
       return
     }
     setEmptySelections((previous) => previous.filter((item) => item !== key))
-    const edits = { ...request.filters }
     const allSelected = (availableMetadata[key] ?? []).every((item) => next.includes(item))
       && next.every((item) => (availableMetadata[key] ?? []).includes(item))
-    if (allSelected && !(defaults.filters[key]?.length)) delete edits[key]
-    else edits[key] = allSelected ? [] : next
+    const edits = (allSelected && !(defaults.filters[key]?.length))
+      ? Object.fromEntries(Object.entries(request.filters ?? {}).filter(([filterKey]) => filterKey !== key))
+      : { ...request.filters, [key]: allSelected ? [] : next }
     const result = { ...request }
     if (Object.keys(edits).length > 0) result.filters = edits
     else delete result.filters
@@ -153,7 +153,7 @@ export default function ScenarioDatasetTable({
     : policies[0] === 'always' ? 'Refresh datasets for each new scan'
     : policies[0] === 'never' ? 'Only use datasets already in memory'
     : 'Load missing datasets'
-  const picker = <Combobox ref={pickerRef} aria-label={replaceSingleSource ? 'Choose dataset' : 'Add dataset'}
+  const picker = <Combobox ref={fluentRef(pickerRef)} aria-label={replaceSingleSource ? 'Choose dataset' : 'Add dataset'}
     placeholder={replaceSingleSource ? 'Choose dataset' : 'Add dataset'} value={search} selectedOptions={[]}
     disabled={busy || (compatibleOnly && Boolean(metadataError))}
     onOpenChange={(_, data) => { if (data.open && !compatibleOnly) onReload() }}
@@ -291,7 +291,7 @@ export default function ScenarioDatasetTable({
           <Text id={`${loadingId}-label`} className={styles.loadingLabel}>Dataset loading</Text>
           <div className={styles.loadingControl}>
             <RadioGroup aria-labelledby={`${loadingId}-label`} aria-describedby={`${loadingId}-hint`}
-              value={mixedPolicies ? '' : policies[0]} layout="horizontal"
+              value={mixedPolicies ? '' : (policies[0] ?? '')} layout="horizontal"
               className={styles.policyTrack}
               disabled={busy || !canSetLoading} onChange={(_, data) => {
                 if (data.value === 'never' || data.value === 'if_missing' || data.value === 'always') changeLoading(data.value)

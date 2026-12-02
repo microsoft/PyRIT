@@ -2,7 +2,7 @@
 # Licensed under the MIT license.
 
 import asyncio
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -179,7 +179,7 @@ async def test_dispatcher_fires_committed_callback_as_background_task_async() ->
     """The on_user_audio_committed callback must be invoked and awaited via background tasks."""
 
     received: list[CommittedEvent] = []
-    both_entered: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    both_entered = cast("asyncio.Future[None]", asyncio.get_running_loop().create_future())
     release = asyncio.Event()
     finished: list[CommittedEvent] = []
 

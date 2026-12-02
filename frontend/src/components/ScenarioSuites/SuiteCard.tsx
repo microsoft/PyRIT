@@ -108,7 +108,7 @@ export default function SuiteCard({ item, members, estimatesLoading, launchBlock
     <CollapsibleCard
       title={suite.name}
       meta={meta}
-      description={suite.description}
+      description={suite.description ?? null}
       testId={`suite-card-${suite.name}`}
       actions={launchBlockedReason === null ? launchButton : (
         <Tooltip relationship="description" content={launchBlockedReason}>

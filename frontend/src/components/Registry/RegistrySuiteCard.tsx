@@ -6,6 +6,7 @@ import { AddRegular, DeleteRegular, EditRegular, WarningRegular } from '@fluentu
 import CollapsibleCard from '@/components/CollapsibleCard'
 import { formatScenarioCount, suiteNeedsAttention, type SuiteMember } from '@/components/ScenarioSuites/suiteMembers'
 import type { ScenarioSuiteResponse } from '@/types'
+import { fluentRef } from '@/utils/fluentRef'
 
 import RegistrySuiteMemberTable from './RegistrySuiteMemberTable'
 import { useRegistrySuiteCardStyles } from './RegistrySuiteCard.styles'
@@ -55,7 +56,7 @@ export default function RegistrySuiteCard({
     <CollapsibleCard
       title={suite.name}
       meta={meta}
-      description={suite.description}
+      description={suite.description ?? null}
       attention={attention}
       open={open}
       onOpenChange={onOpenChange}
@@ -72,7 +73,7 @@ export default function RegistrySuiteCard({
       actions={editable && (
         <>
           <Button
-            ref={addScenarioRef}
+            ref={fluentRef(addScenarioRef)}
             {...restoreFocusTarget}
             className={styles.touchTarget}
             appearance="subtle"

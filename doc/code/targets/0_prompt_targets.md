@@ -288,6 +288,7 @@ A `TargetConfiguration` composes three concerns:
 | `supports_json_output`           | The target supports a "json" response format that guarantees valid JSON output.                                                          |
 | `supports_json_schema`           | The target supports constraining output to a caller-provided JSON schema.                                                                |
 | `supports_temperature`           | The adapter and configured model mode support per-request temperature overrides.                                                        |
+| `supports_function_tools`        | Function tools are configured and advertised to the model. OpenAI and LiteLLM targets set this from their configured and declared tools. |
 | `supports_responses`             | The target replies to requests. Defaults to `True`; write-only targets such as `TextTarget` and `AzureBlobStorageTarget` declare `False`. |
 | `input_modalities`               | The set of input modality combinations the target accepts (e.g. `{text}`, `{text, image_path}`).                                         |
 | `output_modalities`              | The set of output modality combinations the target produces.                                                                             |
@@ -373,7 +374,7 @@ Each probe sends a minimal request (bounded by `per_probe_timeout_s`, default 30
 
 Use `raise_on_error=True` when you apply results automatically. This shared discovery mode first requires a successful control request with a declared input, so a general request rejection does not become negative capability results. After a successful control, a confirmed rejection of a tested tool-history combination removes that combination even if it was declared; unavailable probes and untested declarations are preserved. If the control or an operational check fails, discovery raises `CapabilityDiscoveryError` and does not apply changes, even with `apply=True`. The default mode remains best-effort, retains declared tool-history support when its probe is inconclusive, and does not change the target unless you set `apply=True`.
 
-Provider HTTP 400/422 statuses survive LiteLLM's generic error wrapping, so strict checks can distinguish feature rejections from operational failures.
+After the control request passes, a probe that fails with HTTP 400, 404, 415, 422, or 501 counts as the provider rejecting that feature or input, because the same endpoint, model, and credentials just worked. Providers differ in which of these they send; for example, OpenRouter answers unsupported image or audio input with 404. Authentication, permission, timeout, throttling, and other server or network errors stay inconclusive. The status is read from the error or its cause, so it survives PyRIT and LiteLLM error wrapping.
 
 Strict discovery only probes features with a verified adapter contract (OpenAI Chat, Responses, and LiteLLM). Other adapters, such as text-to-speech, receive a control request but retain their declared capabilities: accepting a text request does not prove that the adapter transmitted history, JSON constraints, or media. Image probe assets are checked for integrity and decodability before use; invalid or unavailable assets preserve existing declarations.
 
@@ -387,4 +388,4 @@ Like most of PyRIT, targets can be multi-modal.
 
 - [OpenAI Chat Target](./1_openai_chat_target.ipynb) (*text + image --> text*)
 - [OpenAI Image Target](./3_openai_image_target.ipynb) (*text --> image* or *text + image --> image*)
-- [OpenAI TTS Target](./5_openai_tts_target.ipynb) (*text --> audio*)
+- [OpenAI TTS Target](./5_openai_tts_target.ipynb) (*text --> audio*) **Deprecated; scheduled for removal in 1.5.0.** Use `AzureSpeechTextToAudioConverter` for text-to-audio conversion.
