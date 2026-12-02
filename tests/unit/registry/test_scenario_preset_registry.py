@@ -12,8 +12,14 @@ from uuid import uuid4
 
 import pytest
 
-from pyrit.models import DatasetSourceInput, Parameter, ScenarioDatasetRequest, ScenarioPreset
-from pyrit.models.catalog import ScenarioSuite, ScenarioSuiteEntry
+from pyrit.models import (
+    DatasetSourceInput,
+    Parameter,
+    ScenarioDatasetRequest,
+    ScenarioPreset,
+    ScenarioSuite,
+    ScenarioSuiteEntry,
+)
 from pyrit.registry import (
     ConverterRegistry,
     ScenarioMetadata,
