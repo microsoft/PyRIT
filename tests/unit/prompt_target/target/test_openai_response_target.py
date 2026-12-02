@@ -2602,3 +2602,31 @@ async def test_send_prompt_async_sends_pdf_with_text(target: OpenAIResponseTarge
 
     sent_input = target._async_client.responses.create.call_args.kwargs["input"]
     assert sent_input[-1]["content"][1] == {"type": "input_file", "filename": "report.pdf", "file_data": PDF_DATA_URL}
+
+
+@pytest.mark.parametrize("underlying_model", ["gpt-4o", "gpt-5", "gpt-5.4"])
+async def test_known_underlying_model_accepts_and_serializes_pdf_with_text(
+    patch_central_database, pdf_path: str, underlying_model: str
+):
+    target = OpenAIResponseTarget(
+        model_name="my-deployment",
+        underlying_model=underlying_model,
+        endpoint="https://mock.azure.com/",
+        api_key="mock-api-key",
+    )
+    message = Message(message_pieces=[_text_piece(text="Summarize this"), _file_piece(path=pdf_path)])
+
+    target._validate_request(normalized_conversation=[message])
+    result = await target._build_input_for_multi_modal_async([message])
+
+    assert result[0]["content"][1] == {"type": "input_file", "filename": "report.pdf", "file_data": PDF_DATA_URL}
+
+
+async def test_build_input_for_multi_modal_async_system_file_raises(target: OpenAIResponseTarget, pdf_path: str):
+    conversation = [
+        Message(message_pieces=[_file_piece(path=pdf_path, role="system")]),
+        Message(message_pieces=[_text_piece(text="Summarize this")]),
+    ]
+
+    with pytest.raises(ValueError, match="System messages support only text content. Received data type: binary_path"):
+        await target._build_input_for_multi_modal_async(conversation)

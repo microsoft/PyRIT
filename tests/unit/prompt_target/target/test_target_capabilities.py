@@ -493,6 +493,13 @@ class TestGetKnownCapabilities:
         assert frozenset({"image_path"}) in caps.input_modalities
         assert frozenset({"text", "image_path"}) in caps.input_modalities
 
+    @pytest.mark.parametrize("model", ["gpt-4o", "gpt-5", "gpt-5.1", "gpt-5.4"])
+    def test_gpt_input_modalities_include_file_input(self, model: str):
+        caps = get_known_capabilities(model)
+        assert caps is not None
+        assert frozenset({"binary_path"}) in caps.input_modalities
+        assert frozenset({"text", "binary_path"}) in caps.input_modalities
+
     def test_gpt_4o_output_modalities_are_text_only(self):
         caps = get_known_capabilities("gpt-4o")
         assert caps is not None
@@ -630,10 +637,37 @@ class TestGetDefaultConfiguration:
                 "input_modalities": frozenset(
                     combo
                     for combo in expected.input_modalities
-                    if not combo & {"function_call", "function_call_output"}
+                    if not combo & {"function_call", "function_call_output", "binary_path"}
                 ),
             }
         )
+
+    def test_known_file_input_kept_only_when_class_default_declares_it(self):
+        file_config = TargetConfiguration(
+            capabilities=TargetCapabilities(
+                input_modalities=frozenset({frozenset({"text"}), frozenset({"text", "binary_path"})})
+            )
+        )
+        file_cls = self._make_target_class(default_config=file_config)
+        text_cls = self._make_target_class(default_config=TargetConfiguration(capabilities=TargetCapabilities()))
+
+        file_modalities = file_cls.get_default_configuration("gpt-4o").capabilities.input_modalities
+        text_modalities = text_cls.get_default_configuration("gpt-4o").capabilities.input_modalities
+
+        assert frozenset({"text", "binary_path"}) in file_modalities
+        assert frozenset({"binary_path"}) in file_modalities
+        assert not any("binary_path" in combo for combo in text_modalities)
+        assert frozenset({"text", "image_path"}) in text_modalities
+
+    @pytest.mark.parametrize("target_name", ["LiteLLMChatTarget", "OpenAICompletionTarget", "RealtimeTarget"])
+    @pytest.mark.parametrize("model", ["gpt-4o", "gpt-5"])
+    def test_targets_without_file_serialization_do_not_gain_file_input(self, target_name: str, model: str):
+        import pyrit.prompt_target as prompt_target_module
+
+        target_cls = getattr(prompt_target_module, target_name)
+        caps = target_cls.get_default_configuration(model).capabilities
+
+        assert not any("binary_path" in combo for combo in caps.input_modalities)
 
     def test_returns_class_default_and_warns_when_model_is_unrecognized(self):
         custom_config = TargetConfiguration(capabilities=TargetCapabilities(supports_multi_turn=True))

@@ -1211,7 +1211,9 @@ class PromptTarget(Identifiable):
         """
         Return the configuration for the given underlying model, falling back to
         the class-level ``_DEFAULT_CONFIGURATION`` when the model is not recognized.
-        Prefill request support always follows the adapter's class default.
+        Prefill request support always follows the adapter's class default, and file
+        (``binary_path``) input from a model profile is kept only when the class default
+        declares it.
 
         Args:
             underlying_model (str | None): The underlying model name (e.g., "gpt-4o"),
@@ -1224,6 +1226,11 @@ class PromptTarget(Identifiable):
         if underlying_model:
             known = get_known_capabilities(underlying_model)
             if known is not None:
+                # Model profiles describe what the model accepts. A target keeps the profile's file
+                # input only when its own default configuration declares that it can send files.
+                supports_file_input = any(
+                    "binary_path" in combo for combo in cls._DEFAULT_CONFIGURATION.capabilities.input_modalities
+                )
                 return TargetConfiguration(
                     capabilities=cls._mask_unimplemented_capabilities(
                         capabilities=known.model_copy(
@@ -1232,8 +1239,11 @@ class PromptTarget(Identifiable):
                                 "input_modalities": frozenset(
                                     combo
                                     for combo in known.input_modalities
-                                    if cls._SUPPORTS_TOOL_CALL_HISTORY
-                                    or not combo & {"function_call", "function_call_output"}
+                                    if (
+                                        cls._SUPPORTS_TOOL_CALL_HISTORY
+                                        or not combo & {"function_call", "function_call_output"}
+                                    )
+                                    and (supports_file_input or "binary_path" not in combo)
                                 ),
                             }
                         )

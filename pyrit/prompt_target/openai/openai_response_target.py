@@ -495,6 +495,11 @@ class OpenAIResponseTarget(OpenAITarget):
         return dict(file_item)
 
     def _serialize_system_message(self, pieces: list[MessagePiece]) -> dict[str, Any]:
+        for piece in pieces:
+            if piece.converted_value_data_type != "text":
+                raise ValueError(
+                    f"System messages support only text content. Received data type: {piece.converted_value_data_type}."
+                )
         content = [{"type": "input_text", "text": piece.converted_value} for piece in pieces]
         return {"role": "developer", "content": content}
 
@@ -594,7 +599,8 @@ class OpenAIResponseTarget(OpenAITarget):
             A list of input items ready for the Responses API.
 
         Raises:
-            ValueError: If the conversation is empty or a message has no pieces.
+            ValueError: If the conversation is empty, a message has no pieces, or a system
+                message has non-text content.
         """
         if not conversation:
             raise ValueError("Conversation cannot be empty")

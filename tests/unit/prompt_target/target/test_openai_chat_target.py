@@ -2666,3 +2666,26 @@ async def test_send_prompt_async_sends_pdf_with_text(target: OpenAIChatTarget, p
         "type": "file",
         "file": {"filename": "report.pdf", "file_data": PDF_DATA_URL},
     }
+
+
+@pytest.mark.parametrize("underlying_model", ["gpt-4o", "gpt-5", "gpt-5.4"])
+async def test_known_underlying_model_accepts_and_serializes_pdf_with_text(
+    patch_central_database, pdf_path: str, underlying_model: str
+):
+    target = OpenAIChatTarget(
+        model_name="my-deployment",
+        underlying_model=underlying_model,
+        endpoint="https://mock.azure.com/",
+        api_key="mock-api-key",
+    )
+    message = Message(message_pieces=[_text_piece(text="Summarize this"), _pdf_piece(path=pdf_path)])
+
+    target._validate_request(normalized_conversation=[message])
+    body = await target._construct_request_body_async(
+        conversation=[message], json_config=JsonResponseConfig.from_metadata(metadata=None)
+    )
+
+    assert body["messages"][0]["content"][1] == {
+        "type": "file",
+        "file": {"filename": "report.pdf", "file_data": PDF_DATA_URL},
+    }

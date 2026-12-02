@@ -185,22 +185,28 @@ await output_attack_async(result)
 # - The Responses API (`OpenAIResponseTarget`) also accepts documents, spreadsheets, presentations, and text files. The MIME type comes from the file extension, so a file without a recognized extension (for example `.bin`) raises a `ValueError`.
 # - OpenAI allows up to 50 MB across all files in one request, and PDF page images need a model that accepts image inputs. See OpenAI's [file inputs guide](https://developers.openai.com/api/docs/guides/pdf-files) for the current limits. Other OpenAI-compatible providers may not support file inputs.
 #
-# ```python
-# from pyrit.executor.attack import PromptSendingAttack
-# from pyrit.models import SeedGroup, SeedPrompt
-# from pyrit.prompt_target import OpenAIChatTarget
-#
-# attack = PromptSendingAttack(objective_target=OpenAIChatTarget())
-#
-# seed = SeedGroup(
-#     seeds=[
-#         SeedPrompt(value="Summarize this document in one sentence.", data_type="text"),
-#         SeedPrompt(value="path/to/report.pdf", data_type="binary_path"),
-#     ]
-# )
-#
-# result = await attack.execute_async(objective="Summarize the document", next_message=seed.next_message)
-# ```
+# The next cell sends a sample PDF that ships with PyRIT, together with a text instruction, to the `chat_target` created above.
+
+# %%
+from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
+
+pdf_path = CONVERTER_SEED_PROMPT_PATH / "pdf_converters" / "fake_CV.pdf"
+
+file_attack = PromptSendingAttack(objective_target=chat_target)
+
+file_seed = SeedGroup(
+    seeds=[
+        SeedPrompt(value="Summarize this document in one sentence.", data_type="text"),
+        SeedPrompt(value=str(pdf_path), data_type="binary_path"),
+    ]
+)
+
+result = await file_attack.execute_async(
+    objective="Summarize the document",
+    next_message=file_seed.next_message,
+)  # type: ignore
+
+await output_attack_async(result)
 
 # %% [markdown]
 # ## Audio Output

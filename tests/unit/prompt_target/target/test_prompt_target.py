@@ -138,7 +138,7 @@ async def test_capabilities_scope_does_not_change_concurrent_target_reads_async(
     assert target.configuration is original
 
 
-@pytest.mark.parametrize("data_type", ["audio_path", "video_path", "binary_path"])
+@pytest.mark.parametrize("data_type", ["audio_path", "video_path"])
 @pytest.mark.parametrize("converted", [False, True])
 def test_validate_history_checks_all_effective_types(
     *, azure_openai_target: OpenAIChatTarget, data_type: PromptDataType, converted: bool
