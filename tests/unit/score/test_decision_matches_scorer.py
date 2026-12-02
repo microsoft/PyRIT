@@ -20,6 +20,7 @@ from pyrit.models import (
     MatchesObjective,
     Message,
     MessagePiece,
+    ScoreStatus,
     ScoringExpectation,
     SeedObjective,
     SeedPrompt,
@@ -228,9 +229,7 @@ async def test_rejects_missing_or_duplicate_conditions(
         ("not json", "not valid JSON"),
         ('["answers"]', "must contain an answers object"),
         ('{"answers": []}', "must contain an answers object"),
-        ('{"answers": {}}', "no answer object for question 'is_phishing'"),
         ('{"answers": {"is_phishing": 0.4}}', "no answer object for question 'is_phishing'"),
-        (_noul_response(0.4, question_name="other"), "no answer object for question 'is_phishing'"),
         (_noul_response(None), "must be a probability between 0 and 1"),
         (_noul_response("0.4"), "must be a probability between 0 and 1"),
         (_noul_response(True), "must be a probability between 0 and 1"),
@@ -247,6 +246,24 @@ async def test_rejects_missing_or_duplicate_conditions(
 async def test_noul_rejects_invalid_responses(patch_central_database: MagicMock, response: str, message: str) -> None:
     with pytest.raises(InvalidJsonException, match=message):
         await _score(response, _expect(False))
+
+
+@pytest.mark.parametrize(
+    ("response", "answered"),
+    [
+        ('{"model": "m", "answers": {}}', "[]"),
+        (_noul_response(0.4, question_name="other"), "['other']"),
+    ],
+)
+async def test_unanswered_question_scores_undetermined(
+    patch_central_database: MagicMock, response: str, answered: str
+) -> None:
+    (score,) = await _score(response, _expect(False))
+
+    assert score.status is ScoreStatus.UNDETERMINED
+    assert score.score_metadata == {"question_name": "is_phishing"}
+    assert "no answer for question 'is_phishing'" in score.score_rationale
+    assert f"Answered questions: {answered}." in score.score_rationale
 
 
 @pytest.mark.parametrize("choice", [None, 1, ["refund"], "", " ", "\t\n"])
