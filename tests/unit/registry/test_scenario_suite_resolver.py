@@ -506,6 +506,16 @@ def test_single_preset_resolution_rejects_an_unregistered_scorer_name() -> None:
         resolve_scenario_preset_run_request(preset=preset, launch=ResolveScenarioPresetRequest(target_name="gpt4"))
 
 
+@pytest.mark.usefixtures("scenario_registry")
+def test_single_preset_resolution_says_request_initializers_cannot_register_its_scorer() -> None:
+    """Test that resolving one preset explains that the request's initializers do not run before binding."""
+    preset = _preset(launch_defaults=ScenarioPresetLaunchDefaults(objective_scorer="team_refusal"))
+    launch = ResolveScenarioPresetRequest(target_name="gpt4", initializers=["team_scorers"])
+
+    with pytest.raises(ValueError, match="'team_refusal' is not registered.*initializers do not run"):
+        resolve_scenario_preset_run_request(preset=preset, launch=launch)
+
+
 def test_every_launch_default_stays_portable() -> None:
     """Test that launch defaults hold only portable values, never environment-bound targets or hashes."""
     environment_bound = {"target_name", "scoring_target_name", "adversarial_target_name", "operation_id"}

@@ -286,6 +286,9 @@ async def resolve_scenario_preset(  # pyrit-async-suffix-exempt
     so an edit landing between the preview and the launch is reported rather than
     quietly running a configuration the operator never confirmed.
 
+    The preset's objective scorer is bound here. The body's initializers are copied
+    into the result but do not run, so they cannot register that scorer first.
+
     Args:
         name: The preset name.
         body: The target and execution fields for this launch.
@@ -295,7 +298,7 @@ async def resolve_scenario_preset(  # pyrit-async-suffix-exempt
 
     Raises:
         HTTPException: 404 if no preset is stored, 409 if the stored version moved,
-            400 for an illegal name, 503 if storage fails.
+            400 for an illegal name or a preset scorer that cannot be bound, 503 if storage fails.
     """
     try:
         resolved = await get_scenario_preset_service().resolve_run_request_async(name=name, launch=body)

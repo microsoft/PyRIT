@@ -16,6 +16,7 @@ from pyrit.models import (
 )
 from pyrit.models.catalog import RunScenarioRequest
 from pyrit.models.component_spec import RegisteredComponentReference
+from pyrit.models.scenario_readiness import ScenarioConfigurationIssue
 from pyrit.registry.components.scenario_preset_registry import (
     ScenarioPresetRegistry,
     unsupported_objective_scorer_message,
@@ -163,12 +164,15 @@ def resolve_scenario_preset_run_request(*, preset: ScenarioPreset, launch: _Laun
 
     The objective scorer is the launch's, then the preset's, then the scenario default.
 
+    The preset's scorer is bound now. The launch's initializers are copied into the request but
+    do not run here, so they cannot register that scorer first.
+
     Returns:
         RunScenarioRequest: An ordinary scenario run request.
 
     Raises:
         ValueError: If the launch does not override a preset scorer that the scenario cannot
-            accept or this deployment cannot bind.
+            accept or this deployment does not register.
     """
     if (
         launch.objective_scorer is None
@@ -178,6 +182,11 @@ def resolve_scenario_preset_run_request(*, preset: ScenarioPreset, launch: _Laun
         raise ValueError(unsupported_objective_scorer_message(scenario_name=preset.scenario_name))
     objective_scorer = _resolve_objective_scorer(preset=preset, launch=launch)
     if objective_scorer.error is not None:
+        if launch.initializers:
+            raise ValueError(
+                f"{objective_scorer.error} The request's initializers do not run when a preset is resolved, "
+                "so they cannot register it. Register the scorer first, or override the objective scorer."
+            )
         raise ValueError(objective_scorer.error)
     return _build_run_request(preset=preset, launch=launch, objective_scorer=objective_scorer.value)
 

@@ -151,7 +151,8 @@ class ScenarioPresetService:
             ScenarioPresetConflictError: If the stored version no longer matches the version
                 the caller supplied.
             ValueError: If the launch does not override a preset scorer that the scenario
-                cannot use or this deployment does not register.
+                cannot use or this deployment does not register. The launch's initializers
+                do not run here, so a scorer only they would register is rejected.
         """
         return await asyncio.to_thread(ScenarioPresetService._read_and_resolve, name=name, launch=launch)
 
