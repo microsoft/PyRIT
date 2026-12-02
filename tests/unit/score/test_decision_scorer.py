@@ -81,6 +81,7 @@ def _scorer(
     cast("AsyncMock", LiteLLMDecisionTarget._import_litellm().adecisions).side_effect = handle_async
     target = LiteLLMDecisionTarget(
         model_name=MODEL,
+        underlying_model="microsoft-decision-1",
         endpoint="https://openrouter.ai/api",
         api_key="test-api-key",
     )
@@ -254,6 +255,29 @@ class TestDecisionScorer:
 
         assert original.get_identifier().hash == same_content.get_identifier().hash
         assert original.get_identifier().eval_hash == same_content.get_identifier().eval_hash
+
+    def test_providers_of_the_same_declared_model_share_evaluation_metrics(self) -> None:
+        def threshold_eval_hash(*, model_name: str, endpoint: str, underlying_model: str | None) -> str | None:
+            target = LiteLLMDecisionTarget(
+                model_name=model_name, underlying_model=underlying_model, endpoint=endpoint, api_key="test-api-key"
+            )
+            scorer = FloatScaleThresholdScorer(scorer=DecisionScorer(chat_target=target), threshold=0.7)
+            return scorer.get_identifier().eval_hash
+
+        routes = [
+            (MODEL, "https://openrouter.ai/api"),
+            ("azure_ai/Decision-1", "https://example.services.ai.azure.com/models"),
+        ]
+        declared = {
+            threshold_eval_hash(model_name=name, endpoint=endpoint, underlying_model="microsoft-decision-1")
+            for name, endpoint in routes
+        }
+        undeclared = {
+            threshold_eval_hash(model_name=name, endpoint=endpoint, underlying_model=None) for name, endpoint in routes
+        }
+
+        assert len(declared) == 1
+        assert len(undeclared) == 2
 
     @pytest.mark.parametrize(
         "updates",

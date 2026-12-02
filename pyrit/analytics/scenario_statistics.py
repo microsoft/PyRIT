@@ -23,7 +23,7 @@ import logging
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar
+from typing import TYPE_CHECKING, Protocol, Self, TypeVar
 
 from pydantic import ValidationError
 
@@ -97,7 +97,7 @@ class ScenarioPlanLookup:
     seed_ids_by_group_and_objective: dict[tuple[str, str], tuple[str, ...]]
 
     @classmethod
-    def from_plan(cls, *, plan: ScenarioRunPlan | None) -> ScenarioPlanLookup:
+    def from_plan(cls, *, plan: ScenarioRunPlan | None) -> Self:
         """
         Build constant-time lookup tables for one run plan.
 
@@ -193,28 +193,14 @@ def load_scenario_run_plan(scenario_result: ScenarioResult) -> ScenarioRunPlan |
     Returns:
         ScenarioRunPlan | None: The saved plan, or None for results persisted without one.
     """
-    return parse_scenario_run_plan(metadata=scenario_result.metadata, scenario_result_id=str(scenario_result.id))
-
-
-def parse_scenario_run_plan(*, metadata: Mapping[str, Any] | None, scenario_result_id: str) -> ScenarioRunPlan | None:
-    """
-    Parse the run plan saved in scenario result metadata.
-
-    Args:
-        metadata (Mapping[str, Any] | None): The persisted scenario result metadata.
-        scenario_result_id (str): The scenario result ID, used to report an invalid plan.
-
-    Returns:
-        ScenarioRunPlan | None: The saved plan, or None when it is missing or invalid.
-    """
-    raw_plan = (metadata or {}).get(SCENARIO_RUN_PLAN_METADATA_KEY)
+    raw_plan = (scenario_result.metadata or {}).get(SCENARIO_RUN_PLAN_METADATA_KEY)
     if raw_plan is None:
         return None
     try:
         return ScenarioRunPlan.model_validate(raw_plan)
     except (ValidationError, ValueError):
         logger.warning(
-            "Scenario result %s has an invalid saved run plan; counting it as a legacy run.", scenario_result_id
+            "Scenario result %s has an invalid saved run plan; counting it as a legacy run.", scenario_result.id
         )
         return None
 
@@ -235,7 +221,7 @@ def resolve_execution_unit(
     The atomic group is the planned group matching the atomic attack name and technique configuration,
     or a hash of both for attempts the plan does not describe. The seed group comes from, in order: the
     persisted attribution, an objective match in the planned group, the atomic identifier's seeds, and
-    finally a hash of the objective (legacy rows). Scenario-history aggregation follows the same order.
+    finally a hash of the objective (legacy rows). The SQL history query follows the same order.
 
     Returns:
         ScenarioExecutionUnit: The resolved execution unit.
@@ -393,6 +379,53 @@ def select_execution_attack_result_ids(
         for unit_attempts in attempts_by_unit.values()
         for attempt in select_execution_attempts(unit_attempts)
     }
+
+
+def select_effective_attack_results(
+    scenario_result: ScenarioResult,
+    *,
+    plan: ScenarioRunPlan | None,
+) -> dict[ScenarioExecutionUnit, tuple[ScenarioAttempt, AttackResult]]:
+    """
+    Select the latest top-level attempt for each counted execution unit.
+
+    Counted units are the planned units of ``plan``, or every resolved unit when ``plan`` is None,
+    matching ``compute_scenario_statistics``. Attempts are ordered by timestamp, then attempt ID.
+    A unit without a top-level completion has no entry.
+
+    Args:
+        scenario_result (ScenarioResult): The scenario result with its hydrated attack results.
+        plan (ScenarioRunPlan | None): The run plan to resolve units against, or None for a legacy run.
+
+    Returns:
+        dict[ScenarioExecutionUnit, tuple[ScenarioAttempt, AttackResult]]: The selected attempt and
+        its attack result for each unit that has one.
+    """
+    lookup = ScenarioPlanLookup.from_plan(plan=plan)
+    planned = (
+        {
+            ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id=seed)
+            for group in plan.atomic_groups
+            for seed in group.seed_group_ids
+        }
+        if plan is not None
+        else None
+    )
+    attempts: dict[ScenarioExecutionUnit, list[tuple[ScenarioAttempt, AttackResult]]] = {}
+    for name, results in scenario_result.attack_results.items():
+        for result in results:
+            attempt = resolve_attack_result_attempt(atomic_attack_name=name, attack_result=result, plan_lookup=lookup)
+            if planned is None or attempt.unit in planned:
+                attempts.setdefault(attempt.unit, []).append((attempt, result))
+    effective: dict[ScenarioExecutionUnit, tuple[ScenarioAttempt, AttackResult]] = {}
+    for unit, entries in attempts.items():
+        completions = sorted(
+            (entry for entry in entries if entry[0].attempt_index is None),
+            key=lambda entry: (entry[0].timestamp, entry[0].attempt_id),
+        )
+        if completions:
+            effective[unit] = completions[-1]
+    return effective
 
 
 def retry_pressure(*, attempts_per_unit: Iterable[int], persisted_retries: Iterable[int]) -> int:
