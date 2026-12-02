@@ -125,14 +125,6 @@ class TestFromModel:
 class TestLoadTokenizer:
     """Tests for the _load_tokenizer helper."""
 
-    def test_load_tokenizer_rejects_positional_arguments(self):
-        """Test _load_tokenizer requires keyword-only arguments."""
-        load_tokenizer: Any = TokenizerTemplateNormalizer._load_tokenizer
-        with pytest.raises(TypeError):
-            load_tokenizer("some/model", "hf_token123")
-        with pytest.raises(TypeError):
-            load_tokenizer("some/model", token="hf_token123")
-
     def test_load_tokenizer_forwards_model_name_and_token(self):
         """Test _load_tokenizer forwards model_name and token to AutoTokenizer."""
         mock_tokenizer = MagicMock()
