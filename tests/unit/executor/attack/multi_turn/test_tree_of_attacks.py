@@ -2507,39 +2507,6 @@ class TestTreeOfAttacksErrorHandling:
         assert result.error_message == "Execution error: simulated crash"
         assert result.error_type == "Execution error"
 
-    async def test_all_branches_off_topic_returns_failure_with_off_topic_reason(
-        self, *, attack_builder: AttackBuilder, helpers: TestHelpers, node_factory: MockNodeFactory
-    ) -> None:
-        """Every branch pruned as off-topic is a measured FAILURE whose reason says nothing was scored."""
-        attack = (
-            attack_builder.with_default_mocks().with_tree_params(tree_width=2, tree_depth=1).with_threshold(0.8).build()
-        )
-
-        context = helpers.create_basic_context()
-
-        off_topic_nodes = iter(
-            node_factory.create_node(
-                NodeMockConfig(
-                    node_id=f"off_topic_node_{i}",
-                    completed=False,
-                    off_topic=True,
-                    objective_score_value=None,
-                    objective_target_conversation_id=f"conv_{i}",
-                )
-            )
-            for i in range(2)
-        )
-
-        with patch.object(attack, "_create_attack_node", side_effect=lambda **kwargs: next(off_topic_nodes)):
-            with patch.object(attack._memory, "get_message_pieces_async", return_value=[]):
-                result = await attack._perform_async(context=context)
-
-        assert result.outcome == AttackOutcome.FAILURE
-        assert result.outcome_reason == (
-            "Every branch was pruned as off-topic, so nothing reached the objective target"
-        )
-        assert "Best score" not in result.outcome_reason
-
     async def test_attack_continues_after_node_errors(self, attack_builder, node_factory, helpers):
         """Test that attack continues when some nodes have errors."""
         attack = (
@@ -3191,16 +3158,16 @@ _SCENARIOS = [
         id="all_fail_all_depths",
     ),
     pytest.param(
-        # Scenario: every branch is off-topic, no branch crashed → still a failure
+        # Scenario: every branch is off-topic, nothing reached the target → undetermined
         2,
         4,
         2,
         0.7,
         {1: [_B(off_topic=True), _B(off_topic=True)]},
-        AttackOutcome.FAILURE,
+        AttackOutcome.UNDETERMINED,
         0.0,
         1,
-        id="all_off_topic_is_failure",
+        id="all_off_topic_is_undetermined",
     ),
     pytest.param(
         # Scenario: depth 1 is scored, every depth 2 branch crashes → failure keeps the depth 1 score

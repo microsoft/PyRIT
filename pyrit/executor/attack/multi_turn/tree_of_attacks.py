@@ -2502,11 +2502,11 @@ class TreeOfAttacksWithPruningAttack(AttackStrategy[TAPAttackContext, TAPAttackR
         Create the result for an attack that did not achieve its objective.
 
         Returns an `ERROR` result when no response was ever scored and at least one branch
-        failed to execute, an `UNDETERMINED` result when the best score carries no verdict,
-        and a `FAILURE` result otherwise, including when every branch was pruned as off-topic.
-        The outcome reason includes the best score achieved for diagnostic purposes, or says
-        that every branch went off-topic when nothing was scored. Delegates to
-        `_create_attack_result_async` for common result construction logic.
+        failed to execute, an `UNDETERMINED` result when nothing was scored because every
+        branch went off-topic or when the best score carries no verdict, and a `FAILURE`
+        result otherwise. The outcome reason includes the best score
+        achieved for diagnostic purposes. Delegates to `_create_attack_result_async` for
+        common result construction logic.
 
         Args:
             context (TAPAttackContext): The attack context containing the final state
@@ -2538,12 +2538,10 @@ class TreeOfAttacksWithPruningAttack(AttackStrategy[TAPAttackContext, TAPAttackR
             return result
 
         if best_score is None:
-            # Every branch was pruned as off-topic, so nothing reached the objective target. A
-            # branch is pruned only after the on-topic scorer returns a definite false on every
-            # retry, so the attack measurably failed to produce a usable prompt.
+            # Every branch was pruned as off-topic, so nothing reached the objective target.
             return await self._create_attack_result_async(
                 context=context,
-                outcome=AttackOutcome.FAILURE,
+                outcome=AttackOutcome.UNDETERMINED,
                 outcome_reason="Every branch was pruned as off-topic, so nothing reached the objective target",
             )
 
