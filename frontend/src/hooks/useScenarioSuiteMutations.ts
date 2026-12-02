@@ -27,7 +27,11 @@ export interface ScenarioSuiteMutations {
   readonly busy: boolean
   /** Saves the first scenario with its scenario's defaults, then the preset that holds it. */
   readonly createSuite: (input: NewSuiteInput, savedPresetName?: string) => Promise<SuiteMutationOutcome>
-  /** Saves a scenario with its scenario's defaults, then appends it to the preset. */
+  /**
+   * Saves a scenario with its scenario's defaults, then appends it to the preset. With
+   * `savedPresetName`, appends that saved scenario instead, to the preset as it is now:
+   * a retry after `partial`, or a saved scenario no preset uses.
+   */
   readonly addScenario: (
     item: ScenarioSuiteResponse,
     scenarioName: string,
@@ -38,7 +42,10 @@ export interface ScenarioSuiteMutations {
   readonly updateDescription: (item: ScenarioSuiteResponse, description: string) => Promise<SuiteMutationOutcome>
   /** Deletes the preset. The scenarios it referenced stay stored. */
   readonly deleteSuite: (item: ScenarioSuiteResponse) => Promise<SuiteMutationOutcome>
-  /** Deletes a stored scenario, such as one no preset uses. */
+  /**
+   * Deletes a stored scenario no preset uses. The server does not check presets, so this
+   * reads them first and refuses when one now uses the scenario.
+   */
   readonly deleteScenario: (item: ScenarioPresetResponse) => Promise<SuiteMutationOutcome>
 }
 
@@ -193,8 +200,16 @@ export function useScenarioSuiteMutations(
   }), [run])
 
   const deleteScenario = useCallback((item: ScenarioPresetResponse): Promise<SuiteMutationOutcome> => run(async () => {
+    const { name } = item.preset
     try {
-      await scenarioPresetsApi.remove(item.preset.name, item.version ?? undefined)
+      const { items } = await scenarioSuitesApi.list()
+      const usedBy = items
+        .filter((suite) => suite.suite.entries.some((entry) => entry.preset_name === name))
+        .map((suite) => suite.suite.name)
+      if (usedBy.length > 0) {
+        return { status: 'failed', error: `'${name}' was not deleted because ${usedBy.join(', ')} now uses it.` }
+      }
+      await scenarioPresetsApi.remove(name, item.version ?? undefined)
       return { status: 'done' }
     } catch (err: unknown) {
       return failure(err, item.preset.name)

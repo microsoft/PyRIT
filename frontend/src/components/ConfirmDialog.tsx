@@ -15,6 +15,8 @@ interface ConfirmDialogProps {
   title: string
   confirmLabel?: string
   cancelLabel?: string
+  /** Disables Confirm while the action no longer applies, such as after a reload. */
+  confirmDisabled?: boolean
   onConfirm: () => void
   onCancel: () => void
   children: React.ReactNode
@@ -25,6 +27,7 @@ export default function ConfirmDialog({
   title,
   confirmLabel = 'Confirm',
   cancelLabel = 'Cancel',
+  confirmDisabled = false,
   onConfirm,
   onCancel,
   children,
@@ -53,7 +56,7 @@ export default function ConfirmDialog({
           <DialogContent>{children}</DialogContent>
           <DialogActions>
             <Button appearance="secondary" onClick={onCancel}>{cancelLabel}</Button>
-            <Button appearance="primary" onClick={onConfirm}>{confirmLabel}</Button>
+            <Button appearance="primary" disabled={confirmDisabled} onClick={onConfirm}>{confirmLabel}</Button>
           </DialogActions>
         </DialogBody>
       </DialogSurface>

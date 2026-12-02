@@ -88,7 +88,7 @@ export default function ScenarioPresetRegistry() {
   const [addingName, setAddingName] = useState<string | null>(null)
   const [editingName, setEditingName] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<ScenarioSuiteResponse | null>(null)
-  const [deletingScenario, setDeletingScenario] = useState<ScenarioPresetResponse | null>(null)
+  const [deletingScenarioName, setDeletingScenarioName] = useState<string | null>(null)
   const [unusedOpen, setUnusedOpen] = useState(false)
   const [sharedEdit, setSharedEdit] = useState<SharedEdit | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -109,6 +109,13 @@ export default function ScenarioPresetRegistry() {
   )
   const adding = currentSuite(addingName)
   const editing = currentSuite(editingName)
+  // A reload while Delete is open can show that a preset now uses the scenario.
+  const deletingScenario = unused.find((item) => item.preset.name === deletingScenarioName)
+  const deletingScenarioUsers = deletingScenarioName === null
+    ? []
+    : library.suites
+      .filter((item) => item.suite.entries.some((entry) => entry.preset_name === deletingScenarioName))
+      .map((item) => item.suite.name)
   const showNewPreset = newOpen || creating
 
   const setCardOpen = (name: string, open: boolean): void => {
@@ -146,7 +153,7 @@ export default function ScenarioPresetRegistry() {
   }
 
   const handleDeleteScenario = async (item: ScenarioPresetResponse): Promise<void> => {
-    setDeletingScenario(null)
+    setDeletingScenarioName(null)
     const outcome = await mutations.deleteScenario(item)
     reportOutcome(outcome)
     // The deleted row takes the focused button with it.
@@ -286,7 +293,7 @@ export default function ScenarioPresetRegistry() {
           onOpenChange={setUnusedOpen}
           onEdit={(item) => void navigate(presetEditorRoutePath(item.preset.name))}
           onAddTo={(item, target) => void handleAddUnused(item, target)}
-          onDelete={setDeletingScenario}
+          onDelete={(item) => setDeletingScenarioName(item.preset.name)}
         />
       )}
 
@@ -332,13 +339,19 @@ export default function ScenarioPresetRegistry() {
         This removes the preset. Its scenarios stay saved, and runs already started from it are unaffected.
       </ConfirmDialog>
       <ConfirmDialog
-        open={deletingScenario !== null}
-        title={`Delete ${deletingScenario?.preset.name ?? ''}?`}
+        open={deletingScenarioName !== null}
+        title={`Delete ${deletingScenarioName ?? ''}?`}
         confirmLabel="Delete"
+        confirmDisabled={deletingScenario === undefined}
         onConfirm={() => { if (deletingScenario) void handleDeleteScenario(deletingScenario) }}
-        onCancel={() => setDeletingScenario(null)}
+        onCancel={() => setDeletingScenarioName(null)}
       >
-        This deletes the saved scenario. No preset uses it.
+        {deletingScenario
+          ? 'This deletes the saved scenario. No preset uses it.'
+          : deletingScenarioUsers.length > 0
+            ? `${deletingScenarioUsers.join(', ')} now uses this scenario, so it can't be deleted here. `
+              + 'Remove it from that preset first.'
+            : 'This scenario was already deleted.'}
       </ConfirmDialog>
       <ConfirmDialog
         open={sharedEdit !== null}

@@ -1,3 +1,5 @@
+import { useId } from 'react'
+
 import {
   Button,
   Menu,
@@ -6,12 +8,6 @@ import {
   MenuList,
   MenuPopover,
   MenuTrigger,
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
   Text,
   mergeClasses,
   useRestoreFocusTarget,
@@ -26,8 +22,10 @@ import {
 } from '@/components/ScenarioSuites/suiteMembers'
 import type { RegisteredScenario, ScenarioPresetResponse, ScenarioSuiteResponse } from '@/types'
 
-import { useRegistrySuiteMemberTableStyles } from './RegistrySuiteMemberTable.styles'
 import { useRegistryUnusedScenariosStyles } from './RegistryUnusedScenarios.styles'
+
+const NO_TARGET_HINT = 'Create a preset with New preset first, then add this scenario to it.'
+const ISSUE_HINT = 'Fix this scenario with Edit, or delete it, before adding it to a preset.'
 
 interface RegistryUnusedScenariosProps {
   /** Stored scenarios that no preset references. */
@@ -59,10 +57,7 @@ export default function RegistryUnusedScenarios({
   onAddTo,
   onDelete,
 }: RegistryUnusedScenariosProps) {
-  const styles = useRegistrySuiteMemberTableStyles()
-  const ownStyles = useRegistryUnusedScenariosStyles()
-  // Delete opens a confirmation that returns focus here when it closes.
-  const restoreFocusTarget = useRestoreFocusTarget()
+  const styles = useRegistryUnusedScenariosStyles()
 
   return (
     <CollapsibleCard
@@ -77,102 +72,130 @@ export default function RegistryUnusedScenarios({
       headingLevel="h2"
       testId="registry-unused-scenarios"
     >
-      <div className={styles.container}>
-        <Table className={styles.table} size="small" aria-label="Scenarios not in any preset">
-          <TableHeader className={styles.header}>
-            <TableRow>
-              <TableHeaderCell className={styles.scenarioColumn}>Scenario</TableHeaderCell>
-              <TableHeaderCell>Techniques</TableHeaderCell>
-              <TableHeaderCell className={ownStyles.actionsColumn}>Actions</TableHeaderCell>
-            </TableRow>
-          </TableHeader>
-          <TableBody className={styles.body}>
-            {items.map((item) => {
-              const { name, scenario_name: scenarioName } = item.preset
-              const saved = { preset: item, scenario: scenarios.get(scenarioName) }
-              const description = memberDescription(saved)
-              const techniques = memberTechniqueNames(saved)
-              return (
-                <TableRow
-                  key={name}
-                  className={mergeClasses(styles.row, item.issues.length > 0 && styles.brokenRow)}
-                  data-testid={`unused-scenario-${name}`}
-                >
-                  <TableCell className={styles.cell}>
-                    <div className={styles.stack}>
-                      <Text weight="semibold">{scenarioName}</Text>
-                      <Text size={200} className={styles.secondary}>Saved as {name}</Text>
-                      {description && <Text size={200}>{description}</Text>}
-                      {item.issues.map((issue) => (
-                        <Text key={`${issue.field}:${issue.message}`} size={200} className={styles.issue}>
-                          {issue.message}
-                        </Text>
-                      ))}
-                    </div>
-                  </TableCell>
-                  <TableCell className={styles.cell}>
-                    <div className={styles.stack}>
-                      <Text>{techniques.length} technique{techniques.length === 1 ? '' : 's'}</Text>
-                      {techniques.length > 0 && (
-                        <Text size={200} className={styles.secondary}>{techniques.join(' · ')}</Text>
-                      )}
-                    </div>
-                  </TableCell>
-                  <TableCell className={styles.cell}>
-                    <div className={styles.actions}>
-                      <Button
-                        className={styles.touchTarget}
-                        appearance="subtle"
-                        icon={<EditRegular />}
-                        disabledFocusable={busy}
-                        aria-label={`Edit ${name}`}
-                        onClick={() => onEdit(item)}
-                      >
-                        Edit
-                      </Button>
-                      {targets.length > 0 && (
-                        <Menu>
-                          <MenuTrigger disableButtonEnhancement>
-                            <MenuButton
-                              className={styles.touchTarget}
-                              appearance="subtle"
-                              icon={<AddRegular />}
-                              disabledFocusable={busy}
-                              aria-label={`Add ${name} to a preset`}
-                            >
-                              Add to preset
-                            </MenuButton>
-                          </MenuTrigger>
-                          <MenuPopover>
-                            <MenuList>
-                              {targets.map((target) => (
-                                <MenuItem key={target.suite.name} onClick={() => onAddTo(item, target)}>
-                                  {target.suite.name}
-                                </MenuItem>
-                              ))}
-                            </MenuList>
-                          </MenuPopover>
-                        </Menu>
-                      )}
-                      <Button
-                        className={styles.touchTarget}
-                        appearance="subtle"
-                        icon={<DeleteRegular />}
-                        {...restoreFocusTarget}
-                        disabledFocusable={busy}
-                        aria-label={`Delete ${name}`}
-                        onClick={() => onDelete(item)}
-                      >
-                        Delete
-                      </Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              )
-            })}
-          </TableBody>
-        </Table>
-      </div>
+      <ul className={styles.list} aria-label="Scenarios not in any preset">
+        {items.map((item) => (
+          <UnusedScenarioRow
+            key={item.preset.name}
+            item={item}
+            scenario={scenarios.get(item.preset.scenario_name)}
+            targets={targets}
+            busy={busy}
+            onEdit={onEdit}
+            onAddTo={onAddTo}
+            onDelete={onDelete}
+          />
+        ))}
+      </ul>
     </CollapsibleCard>
+  )
+}
+
+interface UnusedScenarioRowProps {
+  item: ScenarioPresetResponse
+  scenario: RegisteredScenario | undefined
+  targets: ScenarioSuiteResponse[]
+  busy: boolean
+  onEdit: (item: ScenarioPresetResponse) => void
+  onAddTo: (item: ScenarioPresetResponse, target: ScenarioSuiteResponse) => void
+  onDelete: (item: ScenarioPresetResponse) => void
+}
+
+function UnusedScenarioRow({ item, scenario, targets, busy, onEdit, onAddTo, onDelete }: UnusedScenarioRowProps) {
+  const styles = useRegistryUnusedScenariosStyles()
+  const hintId = useId()
+  // Delete opens a confirmation that returns focus here when it closes.
+  const restoreFocusTarget = useRestoreFocusTarget()
+  const { name, scenario_name: scenarioName } = item.preset
+  const description = memberDescription({ preset: item, scenario })
+  const techniques = memberTechniqueNames({ preset: item, scenario })
+  // A scenario with issues would make its preset need attention, which hides it from the Scanner.
+  const addHint = item.issues.length > 0 ? ISSUE_HINT : targets.length === 0 ? NO_TARGET_HINT : null
+  const addLabel = `Add ${name} to a preset`
+
+  return (
+    <li
+      className={mergeClasses(styles.row, item.issues.length > 0 && styles.issueRow)}
+      data-testid={`unused-scenario-${name}`}
+    >
+      <div className={styles.details}>
+        <Text weight="semibold">{scenarioName}</Text>
+        <Text size={200} className={styles.secondary}>Saved as {name}</Text>
+        {description && <Text size={200}>{description}</Text>}
+        {item.issues.map((issue) => (
+          <Text key={`${issue.field}:${issue.message}`} size={200} className={styles.issue}>
+            {issue.message}
+          </Text>
+        ))}
+      </div>
+      <div className={styles.techniques}>
+        <Text size={200}>{techniques.length} technique{techniques.length === 1 ? '' : 's'}</Text>
+        {techniques.length > 0 && (
+          <Text size={200} className={styles.secondary}>{techniques.join(' · ')}</Text>
+        )}
+      </div>
+      <div className={styles.actions}>
+        <div className={styles.buttons}>
+          <Button
+            className={styles.touchTarget}
+            appearance="subtle"
+            icon={<EditRegular />}
+            disabledFocusable={busy}
+            aria-label={`Edit ${name}`}
+            onClick={() => onEdit(item)}
+          >
+            Edit
+          </Button>
+          {addHint === null ? (
+            <Menu>
+              <MenuTrigger disableButtonEnhancement>
+                <MenuButton
+                  className={styles.touchTarget}
+                  appearance="subtle"
+                  icon={<AddRegular />}
+                  disabledFocusable={busy}
+                  aria-label={addLabel}
+                >
+                  Add to preset
+                </MenuButton>
+              </MenuTrigger>
+              <MenuPopover>
+                <MenuList>
+                  {targets.map((target) => (
+                    <MenuItem key={target.suite.name} onClick={() => onAddTo(item, target)}>
+                      {target.suite.name}
+                    </MenuItem>
+                  ))}
+                </MenuList>
+              </MenuPopover>
+            </Menu>
+          ) : (
+            <MenuButton
+              className={styles.touchTarget}
+              appearance="subtle"
+              icon={<AddRegular />}
+              disabledFocusable
+              aria-label={addLabel}
+              aria-describedby={hintId}
+            >
+              Add to preset
+            </MenuButton>
+          )}
+          <Button
+            className={styles.touchTarget}
+            appearance="subtle"
+            icon={<DeleteRegular />}
+            {...restoreFocusTarget}
+            disabledFocusable={busy}
+            aria-label={`Delete ${name}`}
+            onClick={() => onDelete(item)}
+          >
+            Delete
+          </Button>
+        </div>
+        {addHint !== null && (
+          <Text id={hintId} size={200} className={styles.secondary}>{addHint}</Text>
+        )}
+      </div>
+    </li>
   )
 }

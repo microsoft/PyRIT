@@ -233,7 +233,9 @@ is listed first here and does not appear in the Scanner until it is fixed.
 Saved scenarios that no preset uses, such as scenario presets saved by PyRIT
 1.2 before presets could hold several scenarios, stay stored after an upgrade.
 They are listed under **Not in any preset** at the end of this page, with **Edit**,
-**Add to preset**, and **Delete**. Add one to a preset to launch it from the Scanner.
+**Add to preset**, and **Delete**. Add one to a preset to launch it from the Scanner;
+create a preset with **New preset** first if none exists, and fix a scenario with
+issues before adding it. **Delete** refuses a scenario that a preset now uses.
 Presets are stored separately from live component instances.
 Preset launch dialogs apply arriving target defaults only to untouched selections.
 An explicit target choice, including clearing an optional adversarial target to
