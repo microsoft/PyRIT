@@ -9977,6 +9977,21 @@ class MemoryInterface(abc.ABC):
             partial_message_sequences=tuple(sorted(partial_sequences)),
         )
 
+    def _execute_get_latest_message(self, *, conversation_id: str, role: str) -> Message | None:
+        """
+        Read the pieces of the highest sequence that ``role`` has in the conversation.
+
+        Returns:
+            Message | None: The message, or None when the conversation has no message from ``role``.
+        """
+        conditions = [PromptMemoryEntry.conversation_id == conversation_id, PromptMemoryEntry.role == role]
+        latest = select(func.max(PromptMemoryEntry.sequence)).where(*conditions).scalar_subquery()
+        entries = self._query_entries(
+            PromptMemoryEntry, conditions=and_(*conditions, PromptMemoryEntry.sequence == latest)
+        )
+        pieces = sort_message_pieces(message_pieces=[entry.get_message_piece() for entry in entries])
+        return Message(message_pieces=pieces) if pieces else None
+
     def _execute_get_attack_conversation_page(
         self, *, attack_result_id: str, offset: int = 0, limit: int = 50, conversation_id: str | None = None
     ) -> AttackConversationPage | None:
@@ -13961,6 +13976,17 @@ class MemoryInterface(abc.ABC):
             conversation_id=conversation_id,
             cursor=cursor,
             limit=limit,
+        )
+
+    async def get_latest_message_async(self, *, conversation_id: str, role: str) -> Message | None:
+        """
+        Read every piece of a conversation's latest message from ``role`` without loading earlier turns.
+
+        Returns:
+            Message | None: The message, or None when the conversation has no message from ``role``.
+        """
+        return await self._run_database_operation_async(
+            self._execute_get_latest_message, conversation_id=conversation_id, role=role
         )
 
     def get_scenario_results(
