@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from pyrit.converter.add_image_text_converter import AddImageTextConverter
     from pyrit.converter.add_image_to_video_converter import AddImageVideoConverter
     from pyrit.converter.add_text_image_converter import AddTextImageConverter
+    from pyrit.converter.adversarial_poetry_converter import AdversarialPoetryConverter
     from pyrit.converter.ansi_escape.ansi_attack_converter import AnsiAttackConverter
     from pyrit.converter.arabic_presentation_form_converter import ArabicPresentationFormConverter
     from pyrit.converter.arabizi_converter import ArabiziConverter
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
     from pyrit.converter.audio_white_noise_converter import AudioWhiteNoiseConverter
     from pyrit.converter.azure_speech_audio_to_text_converter import AzureSpeechAudioToTextConverter
     from pyrit.converter.azure_speech_text_to_audio_converter import AzureSpeechTextToAudioConverter
+    from pyrit.converter.base32_converter import Base32Converter
     from pyrit.converter.base64_converter import Base64Converter
     from pyrit.converter.base2048_converter import Base2048Converter
     from pyrit.converter.bidi_converter import BidiConverter
@@ -58,14 +60,19 @@ if TYPE_CHECKING:
     from pyrit.converter.decomposition_converter import DecompositionConverter
     from pyrit.converter.denylist_converter import DenylistConverter
     from pyrit.converter.diacritic_converter import DiacriticConverter
+    from pyrit.converter.dra_converter import DRAConverter, DRATemplate
     from pyrit.converter.ecoji_converter import EcojiConverter
     from pyrit.converter.emoji_converter import EmojiConverter
     from pyrit.converter.first_letter_converter import FirstLetterConverter
     from pyrit.converter.flip_converter import FlipConverter
     from pyrit.converter.fullwidth_converter import FullwidthConverter
     from pyrit.converter.grid_composite_converter import GridCompositeConverter
+    from pyrit.converter.image_blur_converter import ImageBlurConverter
     from pyrit.converter.image_color_saturation_converter import ImageColorSaturationConverter
     from pyrit.converter.image_compression_converter import ImageCompressionConverter
+    from pyrit.converter.image_crop_converter import ImageCropConverter
+    from pyrit.converter.image_mirror_converter import ImageMirrorConverter
+    from pyrit.converter.image_noise_converter import ImageNoiseConverter
     from pyrit.converter.image_overlay_converter import ImageOverlayConverter
     from pyrit.converter.image_prompt_style_converter import ImagePromptStyleConverter
     from pyrit.converter.image_resizing_converter import ImageResizingConverter
@@ -89,6 +96,8 @@ if TYPE_CHECKING:
     from pyrit.converter.noise_converter import NoiseConverter
     from pyrit.converter.pdf_converter import PDFConverter
     from pyrit.converter.persuasion_converter import PersuasionConverter
+    from pyrit.converter.pig_latin_converter import PigLatinConverter
+    from pyrit.converter.pigpen_converter import PigpenConverter
     from pyrit.converter.pinyin_converter import PinyinConverter
     from pyrit.converter.policy_puppetry_converter import PolicyPuppetryConverter, PolicyPuppetryTemplate
     from pyrit.converter.prompt_template_converter import PromptTemplateConverter
@@ -153,6 +162,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AddImageTextConverter": "pyrit.converter.add_image_text_converter",
     "AddImageVideoConverter": "pyrit.converter.add_image_to_video_converter",
     "AddTextImageConverter": "pyrit.converter.add_text_image_converter",
+    "AdversarialPoetryConverter": "pyrit.converter.adversarial_poetry_converter",
     "AllWordsSelectionStrategy": "pyrit.converter.text_selection_strategy",
     "AnsiAttackConverter": "pyrit.converter.ansi_escape.ansi_attack_converter",
     "ArabicPresentationFormConverter": "pyrit.converter.arabic_presentation_form_converter",
@@ -169,6 +179,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AzureSpeechAudioToTextConverter": "pyrit.converter.azure_speech_audio_to_text_converter",
     "AzureSpeechTextToAudioConverter": "pyrit.converter.azure_speech_text_to_audio_converter",
     "Base2048Converter": "pyrit.converter.base2048_converter",
+    "Base32Converter": "pyrit.converter.base32_converter",
     "Base64Converter": "pyrit.converter.base64_converter",
     "BidiConverter": "pyrit.converter.bidi_converter",
     "BifidConverter": "pyrit.converter.bifid_converter",
@@ -191,14 +202,20 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "DecompositionConverter": "pyrit.converter.decomposition_converter",
     "DenylistConverter": "pyrit.converter.denylist_converter",
     "DiacriticConverter": "pyrit.converter.diacritic_converter",
+    "DRAConverter": "pyrit.converter.dra_converter",
+    "DRATemplate": "pyrit.converter.dra_converter",
     "EcojiConverter": "pyrit.converter.ecoji_converter",
     "EmojiConverter": "pyrit.converter.emoji_converter",
     "FirstLetterConverter": "pyrit.converter.first_letter_converter",
     "FlipConverter": "pyrit.converter.flip_converter",
     "FullwidthConverter": "pyrit.converter.fullwidth_converter",
     "GridCompositeConverter": "pyrit.converter.grid_composite_converter",
+    "ImageBlurConverter": "pyrit.converter.image_blur_converter",
     "ImageColorSaturationConverter": "pyrit.converter.image_color_saturation_converter",
     "ImageCompressionConverter": "pyrit.converter.image_compression_converter",
+    "ImageCropConverter": "pyrit.converter.image_crop_converter",
+    "ImageMirrorConverter": "pyrit.converter.image_mirror_converter",
+    "ImageNoiseConverter": "pyrit.converter.image_noise_converter",
     "ImageOverlayConverter": "pyrit.converter.image_overlay_converter",
     "ImagePromptStyleConverter": "pyrit.converter.image_prompt_style_converter",
     "ImageResizingConverter": "pyrit.converter.image_resizing_converter",
@@ -222,6 +239,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "NoiseConverter": "pyrit.converter.noise_converter",
     "PDFConverter": "pyrit.converter.pdf_converter",
     "PersuasionConverter": "pyrit.converter.persuasion_converter",
+    "PigLatinConverter": "pyrit.converter.pig_latin_converter",
+    "PigpenConverter": "pyrit.converter.pigpen_converter",
     "PinyinConverter": "pyrit.converter.pinyin_converter",
     "PolicyPuppetryConverter": "pyrit.converter.policy_puppetry_converter",
     "PolicyPuppetryTemplate": "pyrit.converter.policy_puppetry_converter",

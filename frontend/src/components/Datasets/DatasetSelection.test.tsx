@@ -46,7 +46,8 @@ function expectOnlyLoadedDatasetGets(): void {
   for (const call of mockGet.mock.calls) {
     const url = String(call[0])
     if (url === '/datasets') continue
-    expect(url === '/datasets/seeds' || url.startsWith('/datasets/seeds/')).toBe(true)
+    const regenerateLookup = url === '/prompt-generations/from-dataset'
+    expect(url === '/datasets/seeds' || url.startsWith('/datasets/seeds/') || regenerateLookup).toBe(true)
     const params = (call[1] as { params?: Record<string, unknown> } | undefined)?.params
     expect(typeof params?.selection_key).toBe('string')
     expect(params?.selection_key).not.toBe('')
@@ -130,6 +131,9 @@ describe('DatasetSelection', () => {
       if (url === '/datasets/seeds' || url.startsWith('/datasets/seeds/')) {
         return Promise.resolve({ data: EMPTY_SEED_PAGE })
       }
+      if (url === '/prompt-generations/from-dataset') {
+        return Promise.reject(new Error('Not generated'))
+      }
       return Promise.resolve({ data: { items: [LOADED] } })
     })
   })
@@ -183,6 +187,36 @@ describe('DatasetSelection', () => {
     expect(seedCalls()).toEqual([])
   })
 
+  it('links to a pre-filled generation form when a generator made the dataset', async () => {
+    mockGet.mockImplementation((url: string) => {
+      if (url === '/prompt-generations/from-dataset') {
+        return Promise.resolve({ data: { generator: 'assert', request: {}, source_dataset_name: 'harmbench' } })
+      }
+      if (url.startsWith('/datasets/seeds')) return Promise.resolve({ data: EMPTY_SEED_PAGE })
+      return Promise.resolve({ data: { items: [LOADED] } })
+    })
+    renderSelection(datasetDetailPath(LOADED.selection_key))
+
+    const link = await screen.findByRole('link', { name: /edit & regenerate/i })
+    expect(link).toHaveAttribute(
+      'href',
+      '/datasets/generate/new?generator=assert&selection_key=dataset%3Anamed%3Aharmbench',
+    )
+    expect(mockGet).toHaveBeenCalledWith('/prompt-generations/from-dataset', expect.objectContaining({
+      params: { selection_key: LOADED.selection_key },
+    }))
+  })
+
+  it('offers no regeneration for a dataset no generator made', async () => {
+    renderSelection(datasetDetailPath(LOADED.selection_key))
+
+    await screen.findByRole('heading', { level: 1, name: 'harmbench' })
+    await waitFor(() => {
+      expect(mockGet).toHaveBeenCalledWith('/prompt-generations/from-dataset', expect.anything())
+    })
+    expect(screen.queryByRole('link', { name: /regenerate/i })).not.toBeInTheDocument()
+  })
+
   it('shows not-found for an unknown key and renders that key as text', async () => {
     const key = '<img src=x onerror=alert(1)>'
     renderSelection(datasetDetailPath(key))
@@ -221,7 +255,7 @@ describe('DatasetSelection', () => {
     renderSelection('/datasets/detail')
 
     expect(await screen.findByRole('heading', { name: 'Dataset not found' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Back to datasets' })).toHaveAttribute('href', '/datasets')
+    expect(screen.queryByRole('link', { name: 'Back to datasets' })).not.toBeInTheDocument()
     expect(seedCalls()).toEqual([])
   })
 
@@ -238,22 +272,11 @@ describe('DatasetSelection', () => {
     expect(screen.queryByText('Catalog unavailable')).not.toBeInTheDocument()
   })
 
-  it('returns to the catalog from the back link', async () => {
-    const user = userEvent.setup()
+  it('does not show a redundant catalog back link on dataset detail', async () => {
     renderSelection(datasetDetailPath(LOADED.selection_key))
     await screen.findByRole('heading', { level: 1, name: 'harmbench' })
 
-    expect(screen.getByRole('link', { name: 'Back to datasets' })).toHaveAttribute('href', '/datasets')
-    await user.click(screen.getByRole('link', { name: 'Back to datasets' }))
-    expect(await screen.findByText('Catalog')).toBeInTheDocument()
-  })
-
-  it('ignores a return path that is not the datasets catalog', async () => {
-    renderSelection(datasetDetailPath(LOADED.selection_key), {
-      catalogPath: 'https://evil.example/datasets?q=policy',
-    })
-
-    expect(await screen.findByRole('link', { name: 'Back to datasets' })).toHaveAttribute('href', '/datasets')
+    expect(screen.queryByRole('link', { name: 'Back to datasets' })).not.toBeInTheDocument()
   })
 
   it('offers a return to the originating chat and carries its route state', async () => {

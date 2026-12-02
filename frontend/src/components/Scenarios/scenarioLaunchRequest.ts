@@ -4,6 +4,7 @@ import type {
   RegisteredComponentReference,
   RegisteredScenario,
   RunScenarioRequest,
+  ScenarioDatasetOptions,
   ScenarioDatasetRequest,
   ScenarioRunSizeEstimateRequest,
   TechniqueOverride,
@@ -11,13 +12,16 @@ import type {
 
 /**
  * Common/opaque parameters the base scenario declares via
- * `Scenario._common_scenario_parameters` — the launch form exposes a
- * purpose-built control for each of these (target, techniques, datasets,
- * labels, concurrency, retries, baseline). `technique_converters` and the
- * configured `scoring_target` have no control. They're hidden from the dynamic
- * scenario-specific parameter list.
+ * `Scenario._common_scenario_parameters` (plus Execute's `local_technique_factory`),
+ * hidden from the dynamic scenario-specific parameter list. The launch form exposes a
+ * purpose-built control for most (target, techniques, datasets, labels, operation,
+ * concurrency, retries, baseline); `technique_converters` and the configured
+ * `scoring_target` have none.
+ *
+ * `incompatible_technique_policy` is deliberately absent: it has no purpose-built
+ * control, so its dynamic field is the only way to set it.
  */
-export const COMMON_SCENARIO_PARAMETER_NAMES = new Set([
+const COMMON_SCENARIO_PARAMETER_NAMES: ReadonlySet<string> = new Set([
   'objective_target',
   'scoring_target',
   'scenario_techniques',
@@ -26,6 +30,7 @@ export const COMMON_SCENARIO_PARAMETER_NAMES = new Set([
   'dataset_config',
   'dataset_overrides',
   'memory_labels',
+  'operation_id',
   'max_concurrency',
   'max_retries',
   'include_baseline',
@@ -42,6 +47,16 @@ export const OBJECTIVE_PARAMETER_NAMES = new Set(['objective', 'harm_categories'
 
 export function supportsParameter(scenario: RegisteredScenario, name: string): boolean {
   return scenario.supported_parameter_names.includes(name)
+}
+
+/** Whether a newly generated dataset can be selected: the scenario takes datasets and accepts any dataset name. */
+export function acceptsAnyNamedDataset(scenario: RegisteredScenario, options: ScenarioDatasetOptions): boolean {
+  return supportsParameter(scenario, 'dataset_config') && options.supports_overrides && options.mode === 'any'
+}
+
+/** A scenario that checks stored contents offers only the server's compatible choices, without general dataset actions. */
+export function usesCompatibleDatasetPicker(scenario: RegisteredScenario): boolean {
+  return scenario.dataset_options?.compatible_only === true
 }
 
 /** Whether the scenario declares that a launch needs datasets selected, such as one without defaults. */
@@ -74,7 +89,18 @@ export function linkedDatasetProblem(names: readonly string[], takesLinkedDatase
   return null
 }
 
-/** The scenario-specific parameters the launch form renders, without the common ones. */
+/** Why the form left out linked names that a compatible-only scenario's listing omits. */
+export function omittedLinkedDatasetsMessage(names: readonly string[]): string {
+  const labels = names.map(linkedDatasetLabel).join(', ')
+  return names.length === 1
+    ? `The linked dataset ${labels} isn't a stored dataset this scenario can use, so it wasn't selected.`
+    : `The linked datasets ${labels} aren't stored datasets this scenario can use, so they weren't selected.`
+}
+
+/**
+ * The scenario-specific parameters the launch form and the preset editor render, without the
+ * common ones. Both forms share this one filter so a field hidden from one stays hidden from the other.
+ */
 export function scenarioDynamicParameters(scenario: RegisteredScenario): Parameter[] {
   return scenario.supported_parameters.filter(
     (parameter) => supportsParameter(scenario, parameter.name)
@@ -104,12 +130,12 @@ export interface ScenarioLaunchInput {
   /** Why the linked dataset names can't launch; see `linkedDatasetProblem`. */
   linkedDatasetError?: string | null
   includeBaseline: boolean
-  techniqueOverride?: TechniqueOverride
-  techniqueEditError?: string
+  techniqueOverride?: TechniqueOverride | undefined
+  techniqueEditError?: string | undefined
   supportsPrependedConversation?: boolean
   supportsPrompt?: boolean
   objectiveScorer?: RegisteredComponentReference | null
-  scorerError?: string
+  scorerError?: string | undefined
   operationId: string | null
   maxConcurrency: number
   maxRetries: number
