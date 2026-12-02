@@ -6559,7 +6559,7 @@ class MemoryInterface(abc.ABC):
         # If we have filtered seeds, we want to get all seeds in the same group
         # This allows us to filter by one modality (e.g. audio) and get the whole group (e.g. audio + text)
         if seeds:
-            # In match order, so the groups keep that order when they are read back in chunks.
+            # A de-duplicated list, so the ids can be sliced into chunks.
             related_prompt_group_ids = list(
                 dict.fromkeys(seed.prompt_group_id for seed in seeds if seed.prompt_group_id)
             )
