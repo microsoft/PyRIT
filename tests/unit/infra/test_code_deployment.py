@@ -717,7 +717,7 @@ echo done
                 result = self._run_migration(statuses=["Succeeded"], check_only=True, executions=executions)
                 assert result.returncode == 1
                 assert "execution-7 is still running" in result.stdout
-                assert "it was not stopped); the app was not stopped or deployed" in result.stdout
+                assert "it was not stopped); this deployment did not stop or deploy the app" in result.stdout
                 assert "create create" not in result.stdout
                 assert "containerapp job start" not in result.stderr
                 assert "containerapp job stop" not in result.stderr
@@ -735,7 +735,15 @@ echo done
         assert result.stdout.splitlines()[-1] == "done"
 
     def test_unreadable_execution_state_blocks_database_job(self) -> None:
-        for executions in ("not-json", "null", "{}", '[{"name":"e"}]', '[{"properties":{"status":"Succeeded"}}]'):
+        for executions in (
+            "",
+            "not-json",
+            "null",
+            "{}",
+            '[{"name":"e"}]',
+            '[{"properties":{"status":"Succeeded"}}]',
+            '[{"name":"","properties":{"status":"Running"}}]',
+        ):
             with self.subTest(executions=executions):
                 result = self._run_migration(statuses=["Succeeded"], check_only=True, executions=executions)
                 assert result.returncode == 1

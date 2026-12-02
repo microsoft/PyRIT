@@ -176,15 +176,16 @@ require_database_job_idle() {
   [[ "$job_count" == 1 ]] || return 0
   if ! executions=$(az containerapp job execution list \
     --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" --name "$job_name" -o json) ||
-    ! active=$(jq -r '
-      if type == "array" and all(.[]; (.name | type) == "string" and (.properties.status | type) == "string")
+    ! active=$(jq -er '
+      if type == "array" and all(.[]; (.name | type) == "string" and .name != ""
+        and (.properties.status | type) == "string")
       then [.[] | select(.properties.status | IN("Succeeded", "Failed", "Stopped", "Degraded") | not) | .name]
         | join(" ")
       else error("Incomplete database job execution state") end' <<< "$executions"); then
     deployment_error "Could not confirm that database job $job_name has no running execution; $outcome"
   fi
   if [[ -n "$active" ]]; then
-    deployment_error "Database job execution $active is still running, possibly from a canceled deployment; wait for it to finish before retrying (it was not stopped); $outcome"
+    deployment_error "Database job execution $active is still running, possibly from a canceled deployment that may have stopped the app; wait for it to finish before retrying (it was not stopped); $outcome"
   fi
 }
 
@@ -204,7 +205,7 @@ prepare_database_migration() {
     "tags=$deployment_tags"
   )
   preview_deployment job "$migration_template" "${migration_parameters[@]}"
-  require_database_job_idle "the app was not stopped or deployed"
+  require_database_job_idle "this deployment did not stop or deploy the app"
   az deployment group create \
     --name "$deployment_name" --resource-group "$PYRIT_DEPLOYMENT_RESOURCE_GROUP" \
     --template-file "$migration_template" --mode Incremental --parameters "${migration_parameters[@]}" -o none
@@ -213,7 +214,7 @@ prepare_database_migration() {
 start_database_job_execution() (
   set -euo pipefail
   local mode="$1" job_name="$PYRIT_APP_NAME-migrate" template_file check_argument
-  local outcome="the app was not stopped or deployed"
+  local outcome="this deployment did not stop or deploy the app"
   case "$mode" in
     check) check_argument=--check-only ;;
     upgradable) check_argument=--check-upgradable ;;
