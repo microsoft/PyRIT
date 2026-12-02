@@ -3418,7 +3418,6 @@ class ScenarioRunService:
             or anchor.position is None
             or not 0 <= anchor.position < len(child_ids)
             or anchor.identifier != target_delta.attack_result_id
-            or anchor.timestamp != target_delta.timestamp
         ):
             raise ValueError("Invalid or stale hierarchy child cursor.")
         child_offset = anchor.position if anchor is not None and anchor.position is not None else 0
