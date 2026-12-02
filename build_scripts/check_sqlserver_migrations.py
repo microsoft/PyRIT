@@ -48,8 +48,7 @@ def _temporary_database() -> Generator[sa.Engine, None, None]:
 
 def _parent_revisions(scripts: ScriptDirectory, revision: str) -> tuple[str, ...]:
     """Return the revisions a migration revises."""
-    script = scripts.get_revision(revision)
-    parents = script.down_revision if script is not None else None
+    parents = scripts.get_revision(revision).down_revision
     if parents is None:
         return ()
     return (parents,) if isinstance(parents, str) else tuple(parents)
