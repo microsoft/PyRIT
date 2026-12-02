@@ -29,6 +29,7 @@ from pydantic import ValidationError
 
 from pyrit.analytics.outcome_statistics import (
     combine_outcome_statistics,
+    compute_independent_trial_statistics,
     compute_outcome_statistics,
     success_percentage,
 )
@@ -41,6 +42,8 @@ from pyrit.models import (
     AttackResultMetadata,
     AttackResultRole,
     ComponentIdentifier,
+    IndependentTrialSummary,
+    OutcomeStatistics,
     ScenarioExecutionStatistics,
     ScenarioExecutionUnit,
     ScenarioObjectiveScorerAttribution,
@@ -83,6 +86,9 @@ class _CountableAttempt(Protocol):
 
     @property
     def child_attack_result_ids(self) -> Sequence[str]: ...
+
+    @property
+    def trial_outcomes(self) -> OutcomeStatistics | None: ...
 
 
 _AttemptT = TypeVar("_AttemptT", bound=_CountableAttempt)
@@ -167,6 +173,7 @@ class ScenarioAttempt:
     attempt_index: int | None = None
     child_attack_result_ids: tuple[str, ...] = ()
     objective_scorer: ComponentIdentifier | None = None
+    trial_outcomes: OutcomeStatistics | None = None
 
     @property
     def attack_result_id(self) -> str:
@@ -275,6 +282,7 @@ def resolve_attack_result_attempt(
     )
     # Hydrated rows (and test doubles) may carry a non-integer retry count; treat it as zero.
     retries = getattr(attack_result, "total_retries", 0)
+    trial_summary = IndependentTrialSummary.from_metadata(metadata=attack_result.metadata)
     return ScenarioAttempt(
         unit=resolve_execution_unit(
             atomic_attack_name=atomic_attack_name,
@@ -294,6 +302,7 @@ def resolve_attack_result_attempt(
         attempt_index=AttackResultMetadata.from_metadata(metadata=attribution_data).attempt_index,
         child_attack_result_ids=tuple(attack_result.metadata.get("child_attack_result_ids", ())),
         objective_scorer=recorded_objective_scorer_identifier(attack_result),
+        trial_outcomes=compute_independent_trial_statistics(trial_summary) if trial_summary is not None else None,
     )
 
 
@@ -440,16 +449,28 @@ def retry_pressure(*, attempts_per_unit: Iterable[int], persisted_retries: Itera
     return within_attempts + repeated_units
 
 
-def retry_attempt_count(attempts: Sequence[_CountableAttempt]) -> int:
+def retry_attempt_count(
+    *,
+    attempts: Sequence[_CountableAttempt],
+    execution_attempts: Sequence[_CountableAttempt] | None = None,
+) -> int:
     """
-    Count rerunnable executions, not the ordered children within an execution.
+    Count retry pressure without treating independent trial repetitions as retries.
 
     Returns:
-        int: Top-level execution count, or the legacy attempt count without child positions.
+        int: Attempt count after collapsing independent trial boundaries.
     """
-    if any(attempt.attempt_index is not None for attempt in attempts):
-        return sum(attempt.attempt_index is None for attempt in attempts)
-    return len(attempts)
+    counted = attempts if execution_attempts is None else execution_attempts
+    counted_ids = {attempt.attack_result_id for attempt in counted}
+    present_ids = {attempt.attack_result_id for attempt in attempts}
+    discount = 0
+    for attempt in attempts:
+        if attempt.trial_outcomes is None:
+            continue
+        children = sum(child_id in present_ids for child_id in attempt.child_attack_result_ids)
+        if children:
+            discount += children - 1 + int(attempt.attack_result_id in counted_ids)
+    return max(0, len(counted) - discount)
 
 
 def compute_producer_counts(attempts: Iterable[_CountableAttempt]) -> ScenarioProducerCounts:
@@ -541,11 +562,8 @@ def count_execution_units(
             counts[completions[-1].outcome] += 1
         execution_attempts = select_execution_attempts(attempts)
         errors += sum(int(attempt.outcome == AttackOutcome.ERROR) for attempt in execution_attempts)
-        retry_attempts = (
-            attempts if any(attempt.attempt_index is not None for attempt in attempts) else execution_attempts
-        )
         retries += retry_pressure(
-            attempts_per_unit=[retry_attempt_count(retry_attempts)],
+            attempts_per_unit=[retry_attempt_count(attempts=attempts, execution_attempts=execution_attempts)],
             persisted_retries=[attempt.total_retries for attempt in execution_attempts],
         )
         unit_attempts.extend(attempts)

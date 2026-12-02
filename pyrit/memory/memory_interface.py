@@ -56,7 +56,7 @@ from sqlalchemy.sql import visitors
 from sqlalchemy.sql.elements import BindParameter, ClauseElement
 from sqlalchemy.sql.operators import asc_op, desc_op
 
-from pyrit.analytics import compute_outcome_statistics
+from pyrit.analytics import compute_independent_trial_statistics, compute_outcome_statistics
 from pyrit.analytics.outcome_statistics import success_percentage
 from pyrit.analytics.scenario_statistics import combine_execution_counts
 from pyrit.common import print_deprecation_message
@@ -164,12 +164,14 @@ from pyrit.models import (
     FindingEvidence,
     IdentifierFilter,
     IdentifierType,
+    IndependentTrialSummary,
     Message,
     MessagePiece,
     MessageScorable,
     Observation,
     Operation,
     OperationUsage,
+    OutcomeStatistics,
     PromptDataType,
     PromptGenerationRecord,
     PromptGenerationStatus,
@@ -577,6 +579,7 @@ class ScenarioAttemptSeedSummary:
     attribution_data: dict[str, Any]
     has_retries: bool = False
     child_attack_result_ids: tuple[str, ...] = ()
+    trial_outcomes: OutcomeStatistics | None = None
 
 
 class MessagePieceKeysetCursor(NamedTuple):
@@ -8995,6 +8998,20 @@ class MemoryInterface(abc.ABC):
                 func.max(case((children.c.outcome == AttackOutcome.ERROR.value, 1), else_=0)).label(
                     "duplicates_child_error"
                 ),
+                func.sum(
+                    case(
+                        (
+                            and_(
+                                JsonScalar(
+                                    parents.c.attack_metadata, literal("$.independent_trials.num_trials")
+                                ).is_not(None),
+                                children.c.id.is_not(None),
+                            ),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ).label("independent_trial_children"),
             )
             .select_from(JsonArrayJoin(parents, links, literal(True)))
             .outerjoin(
@@ -9039,6 +9056,7 @@ class MemoryInterface(abc.ABC):
                 JsonScalar(AttackResultEntry.attribution_data, literal("$.attempt_index")).label("attempt_index"),
                 case((child_links.c.parent_id.is_not(None), 1), else_=0).label("has_child_links"),
                 func.coalesce(child_links.c.duplicates_child_error, 0).label("duplicates_child_error"),
+                func.coalesce(child_links.c.independent_trial_children, 0).label("independent_trial_children"),
             )
             .select_from(
                 AttackResultEntry.__table__.outerjoin(child_links, AttackResultEntry.id == child_links.c.parent_id)
@@ -9063,18 +9081,15 @@ class MemoryInterface(abc.ABC):
         pressure_attempt = case((or_(units.c.has_execution_attempts == 0, is_execution, independent_error), 1), else_=0)
         is_completion = case((units.c.attempt_index.is_(None), 1), else_=0)
         is_error = units.c.outcome == AttackOutcome.ERROR.value
-        has_indexed_children = func.max(case((units.c.attempt_index.is_not(None), 1), else_=0)).over(
-            partition_by=unit_partition
+        trial_discount = case(
+            (
+                units.c.independent_trial_children > 0,
+                units.c.independent_trial_children - 1 + pressure_attempt,
+            ),
+            else_=0,
         )
-        completion_count = func.sum(is_completion).over(partition_by=unit_partition)
-        retry_attempts = case(
-            (has_indexed_children == 1, completion_count),
-            else_=func.sum(pressure_attempt).over(partition_by=unit_partition),
-        )
-        raw_retry_attempts = case(
-            (has_indexed_children == 1, completion_count),
-            else_=func.count().over(partition_by=unit_partition),
-        )
+        retry_attempts = func.sum(pressure_attempt - trial_discount).over(partition_by=unit_partition)
+        raw_retry_attempts = func.sum(1 - units.c.independent_trial_children).over(partition_by=unit_partition)
         unit_retries = func.sum(pressure_attempt * units.c.total_retries).over(partition_by=unit_partition) + case(
             (retry_attempts > 1, retry_attempts - 1), else_=0
         )
@@ -9326,6 +9341,7 @@ class MemoryInterface(abc.ABC):
                 attempts.c.attempt_index,
                 attempts.c.has_child_links,
                 attempts.c.duplicates_child_error,
+                attempts.c.independent_trial_children,
                 unplanned_group_id.label("unit_group_id"),
                 attempts.c.seed_group_id.label("unit_seed_id"),
                 literal(1).label("is_planned"),
@@ -9410,6 +9426,7 @@ class MemoryInterface(abc.ABC):
                 attempts.c.attempt_index,
                 attempts.c.has_child_links,
                 attempts.c.duplicates_child_error,
+                attempts.c.independent_trial_children,
                 attempts.c.atomic_attack_name,
                 unplanned_group_id.label("unplanned_group_id"),
                 attempts.c.seed_group_id,
@@ -9440,6 +9457,7 @@ class MemoryInterface(abc.ABC):
             matched.c.attempt_index,
             matched.c.has_child_links,
             matched.c.duplicates_child_error,
+            matched.c.independent_trial_children,
             func.coalesce(matched.c.atomic_group_id, matched.c.unplanned_group_id).label("unit_group_id"),
             func.coalesce(matched.c.planned_seed_group_id, matched.c.seed_group_id).label("unit_seed_id"),
             # Runs outside the plan-resolution set keep their raw identity and stay counted.
@@ -9728,6 +9746,7 @@ class MemoryInterface(abc.ABC):
         else:
             child_ids = ()
 
+        trial_summary = IndependentTrialSummary.from_metadata(metadata=metadata)
         return ScenarioAttemptSeedSummary(
             attack_result_id=str(row["id"]),
             objective=row["objective"],
@@ -9739,6 +9758,7 @@ class MemoryInterface(abc.ABC):
             attribution_data=attr_data,
             has_retries=bool(row.get("has_retries", False)),
             child_attack_result_ids=child_ids,
+            trial_outcomes=compute_independent_trial_statistics(trial_summary) if trial_summary is not None else None,
         )
 
     def _execute_get_scenario_recount_summaries(

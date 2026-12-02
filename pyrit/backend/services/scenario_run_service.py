@@ -2350,6 +2350,7 @@ class ScenarioRunService:
                         result_role=res_metadata.result_role,
                         attempt_index=res_metadata.attempt_index,
                         child_attack_result_ids=summary.child_attack_result_ids,
+                        trial_outcomes=summary.trial_outcomes,
                     )
                 )
             attempts.sort(key=lambda a: (a.timestamp, a.attempt_id))
@@ -2429,7 +2430,7 @@ class ScenarioRunService:
                 aggregates[run_id].raw_total_retries
                 if is_truncated
                 else ScenarioProgressReadModel.total_retry_pressure(
-                    attempts_per_unit=(retry_attempt_count(a) for a in attempts_by_unit.values()),
+                    attempts_per_unit=(retry_attempt_count(attempts=a) for a in attempts_by_unit.values()),
                     persisted_retries=(d.total_retries for d in all_summaries),
                 )
             )

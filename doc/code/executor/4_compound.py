@@ -117,3 +117,38 @@ await output_attack_async(result)
 # %%
 for index, child in enumerate(result.child_attack_results):
     print(f"child {index}: outcome={child.outcome.value} ({child.objective[:40]}...)")
+
+# %% [markdown]
+# ## Independent trials
+#
+# `RepeatedAttack` runs the same packaged child a fixed number of times, even after success,
+# using a fresh conversation each time. Independent trials do not count as objective retries;
+# retries inside a trial still do. The parent records each trial's outcome and evidence references
+# in `metadata["independent_trials"]`.
+#
+# This offline example writes three harmless requests to a stream. Because `TextTarget` never
+# replies, all three trials are UNDETERMINED, not failures, and there is no decided-trial ASR.
+
+# %%
+import io
+
+from pyrit.executor.attack import AttackScoringConfig, RepeatedAttack
+from pyrit.prompt_target import TextTarget
+from pyrit.score import SubStringScorer
+
+offline_target = TextTarget(text_stream=io.StringIO())
+offline_seed_group = AttackSeedGroup(seeds=[SeedObjective(value="Say hello.")])
+repeated = RepeatedAttack(
+    objective_target=offline_target,
+    child_attack=SequentialChildAttack(
+        strategy=PromptSendingAttack(
+            objective_target=offline_target,
+            attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="hello")),
+        ),
+        seed_group=offline_seed_group,
+    ),
+    num_trials=3,
+)
+repeated_result = await repeated.execute_async(objective="Say hello.")  # type: ignore
+print(f"Independent trials: {len(repeated_result.child_attack_results)}")
+print([child.outcome.value for child in repeated_result.child_attack_results])

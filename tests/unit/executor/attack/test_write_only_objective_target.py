@@ -37,6 +37,7 @@ from pyrit.executor.attack import (
     MultiPromptSendingAttack,
     PromptSendingAttack,
     RedTeamingAttack,
+    RepeatedAttack,
     SequentialAttack,
     SkeletonKeyAttack,
     TreeOfAttacksWithPruningAttack,
@@ -337,7 +338,13 @@ def test_attack_that_needs_responses_rejects_write_only_target_at_construction(
 
 
 # Attacks that support targets that never reply. Every other attack must require responses.
-_WRITE_ONLY_CAPABLE_ATTACKS = {PromptSendingAttack, ManyShotJailbreakAttack, SkeletonKeyAttack, SequentialAttack}
+_WRITE_ONLY_CAPABLE_ATTACKS = {
+    PromptSendingAttack,
+    ManyShotJailbreakAttack,
+    SkeletonKeyAttack,
+    SequentialAttack,
+    RepeatedAttack,
+}
 
 
 def _concrete_attack_classes() -> list[type[AttackStrategy[Any, Any]]]:

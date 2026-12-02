@@ -30,7 +30,7 @@ export default function ChatScorerPicker({
   const selectedScorer = findRegisteredScorer(value ?? null, scorers, inherited)
   const eligibleScorers = scorers.filter((scorer: ScorerInstance) => usage === 'scenario'
     ? scorer.identifier.scorer_type === 'true_false' : isEligibleChatScorer(scorer))
-  const available = !value || (selectedScorer !== undefined && eligibleScorers.includes(selectedScorer))
+  const available = !value || (selectedScorer !== undefined && (usage === 'chat' || eligibleScorers.includes(selectedScorer)))
   const selected = value === undefined && onUseLastUsed ? 'last-used'
     : selectedScorer && eligibleScorers.includes(selectedScorer)
     ? `registered:${selectedScorer.scorer_registry_name}` : value ? 'unavailable' : ''

@@ -1322,7 +1322,9 @@ class ScenarioProgressReadModel:
             diagnostic_retries = max(
                 snapshot.summary.overall.retries,
                 ScenarioProgressReadModel.total_retry_pressure(
-                    attempts_per_unit=(retry_attempt_count(attempts) for attempts in raw_attempts_by_unit.values()),
+                    attempts_per_unit=(
+                        retry_attempt_count(attempts=attempts) for attempts in raw_attempts_by_unit.values()
+                    ),
                     persisted_retries=(r.total_retries for r in snapshot.results),
                 ),
             )

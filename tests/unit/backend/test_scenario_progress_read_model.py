@@ -1638,7 +1638,7 @@ class TestScenarioResultRoles:
         snapshot_dump = _strip(snapshot.summary.model_dump())
         assert legacy_dump == snapshot_dump
         assert snapshot.summary.overall.planned == 2
-        assert snapshot.summary.overall.retries == 0
+        assert snapshot.summary.overall.retries == 2
         assert legacy.summary.overall.retries == 4
 
 

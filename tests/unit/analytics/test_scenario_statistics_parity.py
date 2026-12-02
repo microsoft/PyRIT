@@ -11,7 +11,7 @@ and the reports (JSON printer).
 
 import json
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -29,6 +29,8 @@ from pyrit.models import (
     AttackResultRole,
     AttackSeedGroup,
     ComponentIdentifier,
+    IndependentTrial,
+    IndependentTrialSummary,
     OutcomeStatistics,
     ScenarioProducerCounts,
     ScenarioRunPlan,
@@ -66,6 +68,7 @@ class _Attempt:
     total_retries: int = 0
     attempt_index: int | None = None
     child_indices: tuple[int, ...] = ()
+    independent_trials: bool = False
 
 
 @dataclass(frozen=True)
@@ -121,6 +124,7 @@ _HISTORIES = {
                 seed_group_id="a",
                 result_role=AttackResultRole.ORCHESTRATION,
                 child_indices=(0, 1),
+                independent_trials=True,
             ),
             _Attempt(
                 "attack",
@@ -138,6 +142,7 @@ _HISTORIES = {
                 seed_group_id="a",
                 result_role=AttackResultRole.ORCHESTRATION,
                 child_indices=(3,),
+                independent_trials=True,
             ),
         ],
     ),
@@ -412,9 +417,17 @@ _HISTORIES = {
     ),
 }
 
+_HISTORIES["legacy_independent_trials_with_real_retries_and_resume"] = _History(
+    attempts=[
+        replace(attempt, seed_group_id=None, seed_context="context")
+        for attempt in _HISTORIES["independent_trials_with_real_retries_and_resume"].attempts
+    ]
+)
+
 # Effective-unit success percentages each history must report everywhere (None: no completed unit).
 _EXPECTED_OVERALL = {
     "independent_trials_with_real_retries_and_resume": 100,
+    "legacy_independent_trials_with_real_retries_and_resume": 100,
     "compound_failure": 0,
     "compound_late_error": 0,
     "compound_legacy_failure": 0,
@@ -444,11 +457,12 @@ _EXPECTED_OVERALL = {
 # Execution attempts, retries, and errors for histories with linked envelopes or children.
 _EXPECTED_ACCOUNTING = {
     "independent_trials_with_real_retries_and_resume": (3, 4, 0),
-    "compound_failure": (3, 0, 0),
-    "compound_late_error": (2, 0, 1),
+    "legacy_independent_trials_with_real_retries_and_resume": (3, 4, 0),
+    "compound_failure": (3, 2, 0),
+    "compound_late_error": (2, 1, 1),
     "compound_legacy_failure": (3, 2, 0),
     "compound_legacy_late_error": (2, 1, 1),
-    "target_facing_parent_with_child_links": (2, 0, 0),
+    "target_facing_parent_with_child_links": (2, 1, 0),
 }
 
 
@@ -495,6 +509,19 @@ async def _persist(memory: MemoryInterface, history: _History) -> str:
                 attack_identifier=ComponentIdentifier(class_name="MockAttack", class_module="tests"),
                 seed_group=_seed_group(attempt.objective, attempt.seed_context),
             )
+        attack_metadata: dict[str, object] = {"child_attack_result_ids": [result_ids[i] for i in attempt.child_indices]}
+        if attempt.independent_trials:
+            attack_metadata[IndependentTrialSummary.METADATA_KEY] = IndependentTrialSummary(
+                num_trials=len(attempt.child_indices),
+                trials=[
+                    IndependentTrial(
+                        trial_index=trial_index,
+                        attack_result_id=result_ids[child_index],
+                        outcome=history.attempts[child_index].outcome,
+                    )
+                    for trial_index, child_index in enumerate(attempt.child_indices, start=1)
+                ],
+            ).model_dump(mode="json")
         attack_results.append(
             AttackResult(
                 attack_result_id=result_ids[index],
@@ -506,7 +533,7 @@ async def _persist(memory: MemoryInterface, history: _History) -> str:
                 attribution_data=attribution_data,
                 atomic_attack_identifier=atomic_attack_identifier,
                 total_retries=attempt.total_retries,
-                metadata={"child_attack_result_ids": [result_ids[i] for i in attempt.child_indices]},
+                metadata=attack_metadata,
             )
         )
     if attack_results:
