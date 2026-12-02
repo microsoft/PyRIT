@@ -976,7 +976,18 @@ test.describe("Mobile touch targets", () => {
   });
 
   test("keeps preset attention banners whole when the preset list scrolls", async ({ page }) => {
+    await page.clock.install();
     await installOverflowingPresetMocks(page);
+    let failSuiteReads = false;
+    await page.route(/\/api\/scenario-suites(?:\?.*)?$/, async (route) => {
+      if (!failSuiteReads) {
+        return route.fallback();
+      }
+      return route.fulfill({
+        ...jsonResponse({ detail: "Scenario suite store is unavailable: reading the preset database timed out after 30 seconds." }),
+        status: 503,
+      });
+    });
 
     await page.goto("/registry/scenario-presets");
     const banner = page.getByTestId("attention-banner");
@@ -989,6 +1000,14 @@ test.describe("Mobile touch targets", () => {
     const notice = page.getByTestId("presets-hidden-notice");
     await expect(notice).toBeVisible();
     await expectBannerUnclipped(notice, notice.getByRole("button", { name: "Fix in Registry" }));
+
+    // A failed auto-refresh keeps the loaded presets, so the error sits above a scrolling list.
+    failSuiteReads = true;
+    await page.clock.runFor(61_000);
+    const reloadError = page.locator(".fui-MessageBar", { hasText: "Couldn't load presets" });
+    await expect(reloadError).toBeVisible();
+    await expect(page.getByText("overflow_preset_9", { exact: true })).toBeVisible();
+    await expectBannerUnclipped(reloadError, reloadError.getByRole("button", { name: "Retry" }));
   });
 
   test("keeps closed dataset filters at least 44px", async ({ page }) => {
