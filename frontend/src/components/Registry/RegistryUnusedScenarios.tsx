@@ -8,6 +8,8 @@ import {
   MenuList,
   MenuPopover,
   MenuTrigger,
+  MessageBar,
+  MessageBarBody,
   Text,
   mergeClasses,
   useRestoreFocusTarget,
@@ -28,6 +30,14 @@ const NO_TARGET_HINT = 'Create a preset with New preset first, then add this sce
 const ISSUE_HINT = 'Fix this scenario with Edit, or delete it, before adding it to a preset.'
 const UNAVAILABLE_HINT = "This scenario isn't available in this deployment, so it can't be added to a preset. Edit shows why, or delete it."
 
+/** Why the last delete of one listed scenario was refused. */
+export interface ScenarioRefusal {
+  name: string
+  error: string
+  /** Changes on every refusal, so a repeated one is announced again. */
+  key: number
+}
+
 interface RegistryUnusedScenariosProps {
   /** Stored scenarios that no preset references. */
   items: ScenarioPresetResponse[]
@@ -36,6 +46,8 @@ interface RegistryUnusedScenariosProps {
   targets: ScenarioSuiteResponse[]
   open: boolean
   busy: boolean
+  /** Shown in the row of the scenario whose delete was refused, where focus stays. */
+  refusal: ScenarioRefusal | null
   onOpenChange: (open: boolean) => void
   onEdit: (item: ScenarioPresetResponse) => void
   onAddTo: (item: ScenarioPresetResponse, target: ScenarioSuiteResponse) => void
@@ -53,6 +65,7 @@ export default function RegistryUnusedScenarios({
   targets,
   open,
   busy,
+  refusal,
   onOpenChange,
   onEdit,
   onAddTo,
@@ -81,6 +94,7 @@ export default function RegistryUnusedScenarios({
             scenario={scenarios.get(item.preset.scenario_name)}
             targets={targets}
             busy={busy}
+            refusal={refusal?.name === item.preset.name ? refusal : null}
             onEdit={onEdit}
             onAddTo={onAddTo}
             onDelete={onDelete}
@@ -96,12 +110,13 @@ interface UnusedScenarioRowProps {
   scenario: RegisteredScenario | undefined
   targets: ScenarioSuiteResponse[]
   busy: boolean
+  refusal: ScenarioRefusal | null
   onEdit: (item: ScenarioPresetResponse) => void
   onAddTo: (item: ScenarioPresetResponse, target: ScenarioSuiteResponse) => void
   onDelete: (item: ScenarioPresetResponse) => void
 }
 
-function UnusedScenarioRow({ item, scenario, targets, busy, onEdit, onAddTo, onDelete }: UnusedScenarioRowProps) {
+function UnusedScenarioRow({ item, scenario, targets, busy, refusal, onEdit, onAddTo, onDelete }: UnusedScenarioRowProps) {
   const styles = useRegistryUnusedScenariosStyles()
   const hintId = useId()
   // Delete opens a confirmation that returns focus here when it closes.
@@ -200,6 +215,11 @@ function UnusedScenarioRow({ item, scenario, targets, busy, onEdit, onAddTo, onD
           <Text id={hintId} size={200} className={styles.secondary}>{addHint}</Text>
         )}
       </div>
+      {refusal !== null && (
+        <MessageBar key={refusal.key} intent="error" className={styles.refusal} data-testid={`unused-scenario-refusal-${name}`}>
+          <MessageBarBody className={styles.refusalBody}>{refusal.error}</MessageBarBody>
+        </MessageBar>
+      )}
     </li>
   )
 }

@@ -17,6 +17,7 @@ from pyrit.registry.scenario_preset_storage import ScenarioPresetConflictError, 
 
 if TYPE_CHECKING:
     from pyrit.registry.components.scenario_registry import ScenarioMetadata
+    from pyrit.registry.components.scenario_suite_registry import ScenarioSuitePresetUsage
     from pyrit.scenario.core.technique_tokens import TechniqueIssueKind
 
 logger = logging.getLogger(__name__)
@@ -338,17 +339,19 @@ class ScenarioPresetRegistry(Registry["ScenarioPreset", ScenarioPresetMetadata])
             ValueError: If *name* is not a legal preset name.
             TimeoutError: If a local delete could not acquire the document lock.
         """
-        suite_names, unreadable_suite_names = self._suites_depending_on(name=name)
-        if (suite_names or unreadable_suite_names) and self.get_preset_version(name=name) is not None:
+        usage = self._suites_depending_on(name=name)
+        if (usage.suite_names or usage.unreadable_suite_names) and self.get_preset_version(name=name) is not None:
             raise ScenarioPresetInUseError(
-                name=name, suite_names=suite_names, unreadable_suite_names=unreadable_suite_names
+                name=name,
+                suite_names=list(usage.suite_names),
+                unreadable_suite_names=list(usage.unreadable_suite_names),
             )
         deleted = self._get_storage().delete_preset(name, expected_version=expected_version)
         if deleted:
             logger.info(f"Deleted scenario preset '{name}'.")
         return deleted
 
-    def _suites_depending_on(self, *, name: str) -> tuple[list[str], list[str]]:
+    def _suites_depending_on(self, *, name: str) -> ScenarioSuitePresetUsage:
         """
         Name the suites that would lose a preset if the stored document under *name* went away.
 
@@ -356,14 +359,17 @@ class ScenarioPresetRegistry(Registry["ScenarioPreset", ScenarioPresetMetadata])
             name (str): The preset name.
 
         Returns:
-            tuple[list[str], list[str]]: Suites whose entries reference *name*, and stored suites
-            that can't be read to check, each sorted by name. Both are empty when code registers
-            a preset of that name, because suite entries fall back to it.
+            ScenarioSuitePresetUsage: Suites whose entries reference *name*, and stored suites
+            that can't be read to check. Both are empty when code registers a preset of that
+            name, because suite entries fall back to it.
         """
-        if self.instances.get(name) is not None:
-            return [], []
+        from pyrit.registry.components.scenario_suite_registry import (
+            ScenarioSuitePresetUsage,
+            ScenarioSuiteRegistry,
+        )
 
-        from pyrit.registry.components.scenario_suite_registry import ScenarioSuiteRegistry
+        if self.instances.get(name) is not None:
+            return ScenarioSuitePresetUsage()
 
         return ScenarioSuiteRegistry.get_registry_singleton().find_suites_using_preset(preset_name=name)
 

@@ -545,8 +545,9 @@ describe('ScenarioPresetRegistry', () => {
       .toBeInTheDocument()
   })
 
-  it('keeps focus on the row of a saved scenario whose delete was refused', async () => {
+  it('keeps focus on the row of a saved scenario whose delete was refused, and says why there', async () => {
     const user = userEvent.setup()
+    const reason = "'old_standalone' changed since it was loaded. Review it and try again."
     mockListPresets.mockResolvedValue({ source: 'presets', items: [...PRESETS, STANDALONE] })
     mockRemovePreset.mockRejectedValueOnce(apiError(409, 'Version mismatch.'))
     renderRegistry()
@@ -558,14 +559,17 @@ describe('ScenarioPresetRegistry', () => {
     await user.click(within(screen.getByRole('dialog', { name: 'Delete old_standalone?' }))
       .getByRole('button', { name: 'Delete' }))
 
-    expect(await screen.findByText("'old_standalone' changed since it was loaded. Review it and try again."))
-      .toBeInTheDocument()
+    expect(await screen.findByText(reason)).toBeInTheDocument()
     // After the reload the row is still listed, so focus stays on it rather than jumping to New preset.
     await waitFor(() => expect(mockListPresets.mock.calls.length).toBeGreaterThan(listsBefore))
     await waitFor(() => expect(screen.getByRole('button', { name: 'New preset' })).toBeEnabled())
     expect(within(screen.getByTestId('registry-unused-scenarios'))
       .getByRole('button', { name: 'Delete old_standalone' })).toHaveFocus()
     expect(screen.getByRole('button', { name: 'New preset' })).not.toHaveFocus()
+    // The reason shows in that row, next to focus, rather than in the bar at the top of the page.
+    const row = within(screen.getByTestId('registry-unused-scenarios')).getByTestId('unused-scenario-old_standalone')
+    expect(within(row).getByTestId('unused-scenario-refusal-old_standalone')).toHaveTextContent(reason)
+    expect(screen.getAllByText(reason)).toHaveLength(1)
   })
 
   it('does not offer to add a saved scenario with issues to a preset', async () => {
@@ -605,8 +609,11 @@ describe('ScenarioPresetRegistry', () => {
     expect(await screen.findByText("'old_standalone' was not deleted because release_gate now uses it."))
       .toBeInTheDocument()
     expect(mockRemovePreset).toHaveBeenCalledWith('old_standalone', 'v1')
-    // The reload moves the row out of the section, so focus goes to New preset rather than the page.
+    // The reload moves the row out of the section, so focus goes to New preset rather than the page,
+    // and the reason shows at the top, near it.
     await waitFor(() => expect(screen.getByRole('button', { name: 'New preset' })).toHaveFocus())
+    expect(screen.queryByTestId('unused-scenario-old_standalone')).not.toBeInTheDocument()
+    expect(screen.getByText("'old_standalone' was not deleted because release_gate now uses it.")).toBeInTheDocument()
   })
 
   it('deletes the version the user confirmed, not one a reload brought in', async () => {

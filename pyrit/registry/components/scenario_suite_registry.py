@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from pyrit.models import (
     ScenarioSuite,
@@ -19,6 +20,9 @@ from pyrit.registry.instance_registry import DefaultInstanceRegistry, InstanceRe
 from pyrit.registry.registry import Registry
 from pyrit.registry.registry_metadata import RegistryMetadata
 from pyrit.registry.scenario_suite_storage import ScenarioSuiteConflictError, ScenarioSuiteStorage
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +47,14 @@ class ScenarioSuiteNameRegisteredError(ValueError):
 @dataclass(frozen=True)
 class ScenarioSuiteMetadata(RegistryMetadata):
     """Metadata for the intentionally empty buildable suite class catalog."""
+
+
+@dataclass(frozen=True)
+class ScenarioSuitePresetUsage:
+    """The suites that use one preset, and the stored suites that can't be read to check."""
+
+    suite_names: tuple[str, ...] = ()
+    unreadable_suite_names: tuple[str, ...] = ()
 
 
 class ScenarioSuiteRegistry(Registry["ScenarioSuite", ScenarioSuiteMetadata]):
@@ -137,18 +149,10 @@ class ScenarioSuiteRegistry(Registry["ScenarioSuite", ScenarioSuiteMetadata]):
             list[ScenarioSuiteRegistryEntry]: Stored and registered suites sorted by
             name, with a stored document shadowing a registration of the same name.
         """
-        entries = {
-            name: ScenarioSuiteRegistryEntry(suite=stored.suite, origin="stored", version=stored.version)
-            for name, stored in self._get_storage().list_suites().items()
-        }
-        for entry in self.instances.get_all_instances():
-            entries.setdefault(
-                entry.name,
-                ScenarioSuiteRegistryEntry(suite=entry.instance, origin="registered"),
-            )
+        entries = self._merge_registered(self._get_storage().list_suites())
         return [entries[name] for name in sorted(entries)]
 
-    def find_suites_using_preset(self, *, preset_name: str) -> tuple[list[str], list[str]]:
+    def find_suites_using_preset(self, *, preset_name: str) -> ScenarioSuitePresetUsage:
         """
         Name the suites whose entries reference a preset, and the stored suites that can't be checked.
 
@@ -159,20 +163,38 @@ class ScenarioSuiteRegistry(Registry["ScenarioSuite", ScenarioSuiteMetadata]):
             preset_name (str): The preset name entries are matched against.
 
         Returns:
-            tuple[list[str], list[str]]: The sorted names of suites, stored or registered, with an
-            entry naming *preset_name*, and the sorted names of stored suites that can't be read.
+            ScenarioSuitePresetUsage: The suites, stored or registered, with an entry naming
+            *preset_name*, and the stored suites that can't be read, each sorted by name.
 
         Raises:
             DocumentStorageUnavailableError: If the suite folder or container can't be listed.
         """
-        stored, unreadable = self._get_storage().list_suites_with_unreadable()
-        suites = {name: entry.suite for name, entry in stored.items()}
-        for entry in self.instances.get_all_instances():
-            suites.setdefault(entry.name, entry.instance)
+        listing = self._get_storage().list_suites_with_issues()
+        entries = self._merge_registered(listing.suites)
         users = [
-            name for name, suite in suites.items() if any(item.preset_name == preset_name for item in suite.entries)
+            name
+            for name, entry in entries.items()
+            if any(item.preset_name == preset_name for item in entry.suite.entries)
         ]
-        return sorted(users), unreadable
+        return ScenarioSuitePresetUsage(suite_names=tuple(sorted(users)), unreadable_suite_names=listing.unreadable)
+
+    def _merge_registered(self, stored: Mapping[str, StoredScenarioSuite]) -> dict[str, ScenarioSuiteRegistryEntry]:
+        """
+        Combine stored suites with registered ones, a stored document shadowing a registration.
+
+        Args:
+            stored (Mapping[str, StoredScenarioSuite]): Stored suites keyed by name.
+
+        Returns:
+            dict[str, ScenarioSuiteRegistryEntry]: Every suite keyed by name.
+        """
+        entries = {
+            name: ScenarioSuiteRegistryEntry(suite=item.suite, origin="stored", version=item.version)
+            for name, item in stored.items()
+        }
+        for entry in self.instances.get_all_instances():
+            entries.setdefault(entry.name, ScenarioSuiteRegistryEntry(suite=entry.instance, origin="registered"))
+        return entries
 
     def get_suite(self, *, name: str) -> ScenarioSuiteRegistryEntry | None:
         """

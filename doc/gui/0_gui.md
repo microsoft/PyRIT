@@ -238,6 +238,12 @@ create a preset with **New preset** first if none exists, and fix a scenario wit
 issues before adding it. **Delete** refuses a scenario that a preset now uses, and
 so does the API's `DELETE /api/scenario-presets/{name}`, with a 409 naming the presets.
 It also refuses while a saved preset can't be read, since that preset may use it.
+A preset that can't be read isn't listed here, so the refusal names its file. To
+recover, fix or remove `<name>.json` in the scenario suite store
+(`~/.pyrit/scenario_suites` unless `scenario_suites_source` in `.pyrit_conf` sets
+another), or delete it with `DELETE /api/scenario-suites/{name}`. A preset saved by a
+newer PyRIT version can't be read by this one; open it with that version instead of
+deleting it.
 Presets are stored separately from live component instances.
 Preset launch dialogs apply arriving target defaults only to untouched selections.
 An explicit target choice, including clearing an optional adversarial target to

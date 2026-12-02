@@ -209,15 +209,21 @@ export function useScenarioSuiteMutations(
       // The server's in-use refusal names the presets, so they are not re-read to guess which.
       const inUse = scenarioPresetInUse(apiError)
       if (inUse !== null) {
+        const unreadable = inUse.unreadableSuiteNames
         const reasons = [
           ...(inUse.suiteNames.length > 0 ? [`${inUse.suiteNames.join(', ')} now uses it`] : []),
-          ...(inUse.unreadableSuiteNames.length > 0
-            ? [`saved preset(s) ${inUse.unreadableSuiteNames.join(', ')} can't be read to check`]
-            : []),
+          ...(unreadable.length > 0 ? [`saved preset(s) ${unreadable.join(', ')} can't be read to check`] : []),
         ]
+        // An unreadable preset isn't listed on any page, so the message says where to fix it.
+        const remedy = unreadable.length > 0
+          ? ` Fix or remove ${unreadable.map((suiteName) => `${suiteName}.json`).join(', ')} in the scenario `
+            + 'suite store, then delete again. A preset saved by a newer PyRIT version needs that version to open it.'
+          : ''
         return {
           status: 'failed',
-          error: reasons.length > 0 ? `'${name}' was not deleted because ${reasons.join(' and ')}.` : apiError.detail,
+          error: reasons.length > 0
+            ? `'${name}' was not deleted because ${reasons.join(' and ')}.${remedy}`
+            : apiError.detail,
         }
       }
       return failure(err, name)

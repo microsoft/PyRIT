@@ -62,6 +62,14 @@ export const useRegistryUnusedScenariosStyles = makeStyles({
   issue: {
     color: tokens.colorStatusWarningForeground1,
   },
+  refusal: {
+    flexBasis: '100%',
+    minWidth: 0,
+  },
+  refusalBody: {
+    minWidth: 0,
+    overflowWrap: 'anywhere',
+  },
   touchTarget: {
     ...mobileTouchTarget,
   },

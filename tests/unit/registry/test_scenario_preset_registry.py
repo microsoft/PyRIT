@@ -253,6 +253,22 @@ class TestDeleteInUse:
         assert "nightly, weekly" in str(raised.value)
         assert registry.get_preset(name="quick_scan") is not None
 
+    def test_delete_of_a_preset_a_registered_suite_uses_is_refused(
+        self, registry: ScenarioPresetRegistry, suite_registry: ScenarioSuiteRegistry
+    ) -> None:
+        registry.save_preset(preset=_preset(), expected_version=None)
+        suite_registry.register_suite(
+            suite=ScenarioSuite(
+                name="built_in", entries=[ScenarioSuiteEntry(entry_id=uuid4(), preset_name="quick_scan")]
+            )
+        )
+
+        with pytest.raises(ScenarioPresetInUseError) as raised:
+            registry.delete_preset(name="quick_scan")
+
+        assert raised.value.suite_names == ["built_in"]
+        assert registry.get_preset(name="quick_scan") is not None
+
     def test_delete_of_a_preset_no_suite_uses_still_succeeds(
         self, registry: ScenarioPresetRegistry, suite_registry: ScenarioSuiteRegistry
     ) -> None:

@@ -30,7 +30,7 @@ import AddSuiteScenarioDialog from './AddSuiteScenarioDialog'
 import EditSuiteDialog from './EditSuiteDialog'
 import NewSuiteDialog from './NewSuiteDialog'
 import RegistrySuiteCard from './RegistrySuiteCard'
-import RegistryUnusedScenarios from './RegistryUnusedScenarios'
+import RegistryUnusedScenarios, { type ScenarioRefusal } from './RegistryUnusedScenarios'
 import { useScenarioPresetRegistryStyles } from './ScenarioPresetRegistry.styles'
 
 interface SharedEdit {
@@ -94,6 +94,12 @@ export default function ScenarioPresetRegistry() {
   const [unusedOpen, setUnusedOpen] = useState(false)
   const [sharedEdit, setSharedEdit] = useState<SharedEdit | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  // A refused scenario delete keeps its row, and focus, far below the page's message bar,
+  // so its reason shows in that row. The key remounts the row's bar so a repeat is announced.
+  // It waits for the reload the delete starts, so it shows once, in the row or, when the reload
+  // removed the row, at the top.
+  const [refusedScenario, setRefusedScenario] = useState<ScenarioRefusal & { settled: boolean } | null>(null)
+  const refusalCount = useRef(0)
 
   // Sorted once per load, so a card does not jump while the user works in it.
   const suites = useMemo(() => [...library.suites].sort(compareForReview), [library.suites])
@@ -124,6 +130,10 @@ export default function ScenarioPresetRegistry() {
     : library.suites
       .filter((item) => item.suite.entries.some((entry) => entry.preset_name === deletingScenarioName))
       .map((item) => item.suite.name)
+  // When the reload removed the refused row, its reason has nowhere else to show.
+  const refusal = refusedScenario?.settled === true ? refusedScenario : null
+  const refusedRowShown = refusal !== null && unused.some((item) => item.preset.name === refusal.name)
+  const pageError = actionError ?? (refusal !== null && !refusedRowShown ? refusal.error : null)
   const showNewPreset = newOpen || creating
 
   const setCardOpen = (name: string, open: boolean): void => {
@@ -141,6 +151,7 @@ export default function ScenarioPresetRegistry() {
   }
 
   const reportOutcome = (outcome: SuiteMutationOutcome): void => {
+    setRefusedScenario(null)
     setActionError(outcome.status === 'done' ? null : outcome.error)
   }
 
@@ -163,7 +174,13 @@ export default function ScenarioPresetRegistry() {
   const handleDeleteScenario = async (item: ScenarioPresetResponse): Promise<void> => {
     setDeletingScenarioClicked(null)
     const outcome = await mutations.deleteScenario(item)
-    reportOutcome(outcome)
+    if (outcome.status === 'done') {
+      reportOutcome(outcome)
+    } else {
+      setActionError(null)
+      refusalCount.current += 1
+      setRefusedScenario({ name: item.preset.name, error: outcome.error, key: refusalCount.current, settled: false })
+    }
     // The deleted row takes the focused button with it. A refused delete can also remove
     // the row, when the reload shows a preset now uses the scenario.
     focusNewPresetAfterLoad.current = outcome.status === 'done' ? 'always' : 'ifLost'
@@ -186,6 +203,7 @@ export default function ScenarioPresetRegistry() {
     const mode = focusNewPresetAfterLoad.current
     if (mode === null || library.loading) return
     focusNewPresetAfterLoad.current = null
+    setRefusedScenario((current) => (current === null || current.settled ? current : { ...current, settled: true }))
     const focusLost = document.activeElement === null || document.activeElement === document.body
     if (mode === 'always' || focusLost) newPresetButton.current?.focus()
   }, [library.loading, library.suites, library.presets])
@@ -212,19 +230,19 @@ export default function ScenarioPresetRegistry() {
         )}
       </div>
 
-      {actionError && (
+      {pageError && (
         <MessageBar intent="error">
-          <MessageBarBody>{actionError}</MessageBarBody>
+          <MessageBarBody className={styles.messageBody}>{pageError}</MessageBarBody>
         </MessageBar>
       )}
       {library.estimateError && (
         <MessageBar intent="warning">
-          <MessageBarBody>{library.estimateError}</MessageBarBody>
+          <MessageBarBody className={styles.messageBody}>{library.estimateError}</MessageBarBody>
         </MessageBar>
       )}
       {attentionNames.length > 0 && (
         <MessageBar intent="warning" data-testid="attention-banner">
-          <MessageBarBody>{attentionMessage(attentionNames.length)}</MessageBarBody>
+          <MessageBarBody className={styles.messageBody}>{attentionMessage(attentionNames.length)}</MessageBarBody>
           <MessageBarActions>
             <Button
               className={styles.touchTarget}
@@ -237,7 +255,7 @@ export default function ScenarioPresetRegistry() {
       )}
       {library.error && (
         <MessageBar intent="error">
-          <MessageBarBody>Couldn&apos;t load presets. {library.error}</MessageBarBody>
+          <MessageBarBody className={styles.messageBody}>Couldn&apos;t load presets. {library.error}</MessageBarBody>
           <MessageBarActions>
             <Button className={styles.touchTarget} onClick={library.reload}>Retry</Button>
           </MessageBarActions>
@@ -301,6 +319,7 @@ export default function ScenarioPresetRegistry() {
           targets={editableSuites}
           open={unusedOpen}
           busy={mutations.busy}
+          refusal={refusedRowShown ? refusal : null}
           onOpenChange={setUnusedOpen}
           onEdit={(item) => void navigate(presetEditorRoutePath(item.preset.name))}
           onAddTo={(item, target) => void handleAddUnused(item, target)}
