@@ -465,6 +465,7 @@ class ScenarioHistoryRunRecord:
     started_at: datetime | None = None
     operation_id: uuid.UUID | None = None
     dataset_preparation: str | dict[str, Any] | None = None
+    dataset_preparation_present: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5184,6 +5185,7 @@ class MemoryInterface(abc.ABC):
                 elements (case-insensitive) rather than substrings within decoded list elements. Defaults to False
                 (substring matching).
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are returned.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -5219,6 +5221,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             list[ColumnElement[bool]]: A list of SQLAlchemy filter conditions.
@@ -5231,13 +5234,14 @@ class MemoryInterface(abc.ABC):
             conditions.append(text_match(column=SeedEntry.value, pattern=value_pattern))
         elif value:
             conditions.append(SeedEntry.value == value if exact else text_match(column=SeedEntry.value, value=value))
-        if value_sha256:
+        # None means "no filter"; an empty list matches no seeds, like ``prompt_ids=[]`` in ``get_message_pieces``.
+        if value_sha256 is not None:
             conditions.append(SeedEntry.value_sha256.in_(value_sha256))
         if dataset_name:
             conditions.append(SeedEntry.dataset_name == dataset_name)
         elif dataset_name_pattern is not None:
             conditions.append(text_match(column=SeedEntry.dataset_name, pattern=dataset_name_pattern))
-        if prompt_group_ids:
+        if prompt_group_ids is not None:
             conditions.append(SeedEntry.prompt_group_id.in_(prompt_group_ids))
         if data_types:
             data_type_conditions = SeedEntry.data_type.in_(data_types)
@@ -5388,6 +5392,7 @@ class MemoryInterface(abc.ABC):
             value_pattern (str | None): Full case-insensitive LIKE pattern.
                 '%' and '_' are wildcards; '/' escapes the next character.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are returned.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -5423,6 +5428,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             Sequence[Seed]: A list of seeds (e.g., SeedPrompt, SeedObjective, SeedSimulatedConversation)
@@ -5513,6 +5519,7 @@ class MemoryInterface(abc.ABC):
                 ``"hate_speech"``. Defaults to True for the remove methods (the safer choice for deletion).
                 Note this differs from get_seeds, which always matches these filters by substring.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are considered.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -5548,6 +5555,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             int: The number of seeds removed.
@@ -5664,6 +5672,7 @@ class MemoryInterface(abc.ABC):
                 ``"hate_speech"``. Defaults to True for the remove methods (the safer choice for deletion).
                 Note this differs from get_seeds, which always matches these filters by substring.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are considered.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -5699,6 +5708,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             int: The number of seeds removed across all affected groups.
@@ -7698,9 +7708,9 @@ class MemoryInterface(abc.ABC):
         Raises:
             AttackStateConflictError: An expected field no longer matches.
         """
-        for field, expected in expected_fields.items():
-            if getattr(entry, field) != expected:
-                raise AttackStateConflictError(f"The attack's {field} changed. Reload before saving.")
+        for field_name, expected in expected_fields.items():
+            if getattr(entry, field_name) != expected:
+                raise AttackStateConflictError(f"The attack's {field_name} changed. Reload before saving.")
 
     def _apply_attack_fields_in_session(
         self, *, session: Session, entry: AttackResultEntry, update_fields: Mapping[str, Any]
@@ -7711,14 +7721,14 @@ class MemoryInterface(abc.ABC):
         Raises:
             ValueError: If an update changes the Operation ID or the name of ID-attributed activity.
         """
-        for field, value in update_fields.items():
-            if field == "operation_id" and value != entry.operation_id:
+        for field_name, value in update_fields.items():
+            if field_name == "operation_id" and value != entry.operation_id:
                 raise ValueError("Operation attribution is immutable")
-            if field == "operation":
+            if field_name == "operation":
                 _check_operation_name_change(existing=entry, incoming=value)
-            if field == "labels" and "operation" in (value or {}):
+            if field_name == "labels" and "operation" in (value or {}):
                 _check_operation_name_change(existing=entry, incoming=value["operation"])
-            if field == "atomic_attack_identifier" and value is not None:
+            if field_name == "atomic_attack_identifier" and value is not None:
                 identifier = AtomicAttackIdentifier.model_validate(value)
                 identifier = AtomicAttackIdentifier.from_component_identifier(
                     identifier.with_eval_hash(AtomicAttackEvaluationIdentifier(identifier).eval_hash)
@@ -7726,9 +7736,9 @@ class MemoryInterface(abc.ABC):
                 self._persist_identifier(session=session, identifier=identifier)
                 entry.atomic_attack_identifier_hash = identifier.hash
                 value = identifier.model_dump()
-            if field == "attack_metadata":
+            if field_name == "attack_metadata":
                 value = {**(entry.attack_metadata or {}), **cast("dict[str, Any]", value)}
-            setattr(entry, field, value)
+            setattr(entry, field_name, value)
 
     def _execute_promote_attack_conversation(self, *, attack_result_id: str, conversation_id: str) -> bool:
         """
@@ -8538,8 +8548,13 @@ class MemoryInterface(abc.ABC):
         """
         entries = [ScenarioResultEntry(entry=scenario_result) for scenario_result in scenario_results]
         plan_entries = self._planned_seed_group_entries(planned_seed_groups or {})
+        from pyrit.memory.dataset_lifecycle import entry_references_dataset_assets, lock_dataset_lifecycle
+
         with closing(self._get_session()) as session:
             try:
+                if any(entry_references_dataset_assets(entry) for entry in plan_entries):
+                    # Cleanup holds this lock while it reads runs, so take it before inserting one.
+                    lock_dataset_lifecycle(session)
                 for scenario_result in scenario_results:
                     self._persist_scenario_identifier(
                         session=session,
@@ -8593,8 +8608,13 @@ class MemoryInterface(abc.ABC):
         """
         entry = ScenarioResultEntry(entry=scenario_result)
         plan_entries = self._planned_seed_group_entries({scenario_result.id: seed_groups_by_dataset})
+        from pyrit.memory.dataset_lifecycle import entry_references_dataset_assets, lock_dataset_lifecycle
+
         with closing(self._get_session()) as session:
             try:
+                if any(entry_references_dataset_assets(entry) for entry in plan_entries):
+                    # Cleanup holds this lock while it reads runs, so take it before changing one.
+                    lock_dataset_lifecycle(session)
                 existing = session.get(ScenarioResultEntry, entry.id)
                 if existing is None:
                     raise LookupError(f"Scenario result {entry.id} not found")
@@ -10471,8 +10491,8 @@ class MemoryInterface(abc.ABC):
         for table_name in metadata.tables:
             table = metadata.tables[table_name]
             print(f"Schema for {table_name}:")
-            for column in table.columns:
-                print(f"  Column {column.name} ({column.type})")
+            for table_column in table.columns:
+                print(f"  Column {table_column.name} ({table_column.type})")
 
     def get_all_embeddings(self) -> Sequence[EmbeddingDataEntry]:
         """
@@ -12102,6 +12122,7 @@ class MemoryInterface(abc.ABC):
             value_pattern (str | None): Full case-insensitive LIKE pattern.
                 '%' and '_' are wildcards; '/' escapes the next character.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are returned.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -12137,6 +12158,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             Sequence[Seed]: A list of seeds (e.g., SeedPrompt, SeedObjective, SeedSimulatedConversation)
@@ -12306,6 +12328,7 @@ class MemoryInterface(abc.ABC):
                 safer choice for deletion). Note this differs from get_seeds, which always matches ``value``
                 by substring.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are considered.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -12341,6 +12364,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             int: The number of seeds removed.
@@ -12503,6 +12527,7 @@ class MemoryInterface(abc.ABC):
                 safer choice for deletion). Note this differs from get_seeds, which always matches ``value``
                 by substring.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are considered.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -12538,6 +12563,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             int: The number of seeds removed across all affected groups.

@@ -704,14 +704,14 @@ function formatAttackProgress(
     return isTerminal(run.status) ? 'Stopped before execution' : null
   }
   if (isTerminal(run.status)) {
-    return run.planned_total_available !== false
+    return run.planned_total_available
       && run.total_attacks !== null
       && run.completed_attacks !== run.total_attacks
       ? `${run.completed_attacks}/${run.total_attacks} attacks complete`
       : null
   }
   const inProgress = isRunInProgress(run, queueSnapshot)
-  if (run.planned_total_available === false || run.total_attacks === null) {
+  if (!run.planned_total_available || run.total_attacks === null) {
     return inProgress
       ? `${run.completed_attacks} complete / total unknown`
       : 'Attack total unknown'
@@ -725,7 +725,7 @@ function formatAttackProgress(
 
 function formatSuccess(run: ScenarioRunListItem): string {
   const successful = run.successful_attacks
-  if (run.planned_total_available === false) {
+  if (!run.planned_total_available) {
     return `${successful}/${run.completed_attacks} known results`
   }
   if (run.completed_attacks === 0) {

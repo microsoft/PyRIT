@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { DEFAULT_USER_PREFERENCES, readUserPreferences, writeUserPreferences } from '@/utils/userPreferences'
-import { createMemoryRouter, Link, MemoryRouter, Route, RouterProvider, Routes } from 'react-router'
+import { createMemoryRouter, type InitialEntry, Link, MemoryRouter, Route, RouterProvider, Routes } from 'react-router'
 
 import {
   attacksApi,
@@ -247,7 +247,7 @@ async function setObjectiveLimit(user: ReturnType<typeof userEvent.setup>, value
 }
 
 function renderDetail(
-  path: string,
+  path: InitialEntry,
   props: Partial<React.ComponentProps<typeof ScenarioDetail>> = {},
   dataRouter = false,
 ) {
@@ -464,12 +464,80 @@ describe('ScenarioDetail', () => {
     expect(within(remoteRow).getByText('Loading...')).toBeInTheDocument()
   })
 
+  it('loads nothing and offers no Retry while a selected dataset must be imported first', async () => {
+    const user = userEvent.setup()
+    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [
+      MISSING_HARMBENCH,
+      { ...MISSING_HARMBENCH, name: 'local_only', selection_key: 'dataset:named:local_only', provider_available: false },
+    ] })
+    jest.mocked(scenariosApi.loadDatasets).mockRejectedValueOnce(new Error('Provider offline.'))
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    const datasets = await screen.findByRole('region', { name: 'Datasets' })
+    const failure = await within(datasets).findByText("Couldn't load harmbench: Provider offline.")
+    expect(within(failure.parentElement as HTMLElement).getByRole('button', { name: 'Retry loading harmbench' }))
+      .toBeInTheDocument()
+
+    // The load request plans the whole selection, which fails while local_only has no source.
+    await user.click(within(datasets).getByRole('combobox', { name: 'Add dataset' }))
+    await user.click(await screen.findByRole('option', { name: 'local_only (Unknown)' }))
+    expect(await within(datasets).findByText('Import local_only into PyRIT first.')).toBeInTheDocument()
+    expect(within(datasets).queryByRole('button', { name: /Retry loading/ })).not.toBeInTheDocument()
+    await flushRenderedPromises()
+    expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(1)
+
+    await user.click(within(datasets).getByRole('button', { name: 'Remove local_only' }))
+    expect(await within(datasets).findByRole('button', { name: 'Retry loading harmbench' })).toBeInTheDocument()
+  })
+
+  it('keeps a failed load Retry when the dataset listing then fails', async () => {
+    const user = userEvent.setup()
+    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValueOnce({ items: [MISSING_HARMBENCH] })
+      .mockRejectedValue(new Error('Listing offline.'))
+    jest.mocked(scenariosApi.loadDatasets).mockRejectedValueOnce(new Error('Provider offline.'))
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    const datasets = await screen.findByRole('region', { name: 'Datasets' })
+    await within(datasets).findByText("Couldn't load harmbench: Provider offline.")
+
+    await user.click(within(datasets).getByRole('combobox', { name: 'Add dataset' }))
+    expect(await within(datasets).findByRole('button', { name: 'Retry checking datasets' })).toBeInTheDocument()
+    expect(within(datasets).getByRole('button', { name: 'Retry loading harmbench' })).toBeInTheDocument()
+    expect(within(datasets).queryByText(/into PyRIT first/)).not.toBeInTheDocument()
+
+    // One click checks the datasets again and loads the failed one.
+    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [MISSING_HARMBENCH] })
+    jest.mocked(scenariosApi.loadDatasets).mockReturnValueOnce(new Promise(() => {}))
+    await user.click(within(datasets).getByRole('button', { name: 'Retry loading harmbench' }))
+    await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(2))
+    expect(within(datasets).queryByRole('button', { name: 'Retry checking datasets' })).not.toBeInTheDocument()
+  })
+
   it('does not load selected datasets that are already stored', async () => {
     renderDetail('/scanner/launch/foundry.red_team_agent')
     await screen.findByRole('table', { name: 'Selected datasets' })
     await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
     await flushRenderedPromises()
     expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
+  })
+
+  it('does not load missing datasets under Regenerate, which fetches them when the scan starts', async () => {
+    const user = userEvent.setup()
+    mockGetScenario.mockResolvedValue(makeScenario({
+      default_datasets: ['harmbench'],
+      dataset_defaults: {
+        sources: [{ name: 'harmbench', max_size: 5, fetch: 'always', configured_provider: false }],
+        max_per_dataset: 5, max_total: 'all', fetch: 'always', filters: {},
+      },
+    }))
+    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [MISSING_HARMBENCH] })
+    jest.mocked(scenariosApi.loadDatasets).mockReturnValue(new Promise(() => {}))
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    expect(await screen.findByRole('radio', { name: 'Regenerate' })).toBeChecked()
+    await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
+    await flushRenderedPromises()
+    expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('radio', { name: 'Cached' }))
+    await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(1))
   })
 
   it('keeps the eager launch for an inline-only scanner without dataset inputs or sources', async () => {
@@ -1146,8 +1214,19 @@ describe('ScenarioDetail', () => {
     renderDetail('/scanner/launch/missing.scenario')
 
     expect(await screen.findByTestId('scenario-not-found')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /back to scanners/i })).toHaveAttribute('href', '/scanner/launch')
+    expect(screen.getByRole('link', { name: 'Back to Launch' })).toHaveAttribute('href', '/scanner/launch')
     expect(screen.queryByTestId('scenario-error')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['the configure page', null],
+    ['a missing scenario', { isAxiosError: true, response: { status: 404, data: { detail: 'not found' } } }],
+  ])('returns from %s to the Launch tab with the modules that were open', async (_page, failure) => {
+    if (failure) mockGetScenario.mockRejectedValueOnce(failure)
+    renderDetail({ pathname: '/scanner/launch/foundry.red_team_agent', state: { launchSearch: '?open=foundry' } })
+
+    expect(await screen.findByRole('link', { name: 'Back to Launch' }))
+      .toHaveAttribute('href', '/scanner/launch?open=foundry')
   })
 
   it('shows a generic error state with retry for a non-404 failure', async () => {
@@ -2961,6 +3040,20 @@ describe('ScenarioDetail', () => {
     )
   })
 
+  it('carries the Launch view it was opened from to the launched scan', async () => {
+    const user = userEvent.setup()
+    mockStartRun.mockResolvedValueOnce({ scenario_result_id: 'sr-1' })
+
+    renderDetail({ pathname: '/scanner/launch/foundry.red_team_agent', state: { launchSearch: '?open=foundry' } })
+    await screen.findByTestId('scenario-target-select')
+
+    await confirmRunPreview(user)
+
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/scanner/history/sr-1', {
+      state: { scenarioName: 'foundry.red_team_agent', launchSearch: '?open=foundry' },
+    }))
+  })
+
   it('shows an API error in a MessageBar and re-enables the button on failure', async () => {
     const user = userEvent.setup()
     mockStartRun.mockRejectedValueOnce({
@@ -3458,7 +3551,7 @@ describe('ScenarioDetail', () => {
       renderDetail(PRESET_PATH)
 
       expect(await screen.findByTestId('preset-not-found')).toHaveTextContent('Preset "spanish_probe" was not found')
-      expect(screen.getByRole('link', { name: /back to scanners/i })).toHaveAttribute('href', '/scanner/launch')
+      expect(screen.getByRole('link', { name: 'Back to Launch' })).toHaveAttribute('href', '/scanner/launch')
       expect(screen.getByRole('link', { name: 'Open foundry.red_team_agent without a preset' }))
         .toHaveAttribute('href', '/scanner/launch/foundry.red_team_agent')
       expect(screen.queryByRole('button', { name: 'Launch scan' })).not.toBeInTheDocument()
@@ -3842,7 +3935,7 @@ describe('ScenarioDetail', () => {
       expect(screen.getByRole('button', { name: 'Remove ds_a' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Remove ds_b' })).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Remove harmbench' })).not.toBeInTheDocument()
-      expect(await screen.findByText('Import the missing datasets into PyRIT first.')).toBeInTheDocument()
+      expect(await screen.findByText('Import missing_set into PyRIT first.')).toBeInTheDocument()
       await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
       await confirmRunPreview(user)
 

@@ -6,7 +6,6 @@ Tests for ScenarioRunService.
 """
 
 import asyncio
-import json
 import logging
 import threading
 import uuid
@@ -1726,7 +1725,6 @@ class TestScenarioRunServiceStartRun:
         service = ScenarioRunService()
         await service.start_run_async(request=_make_request(dataset_names=["custom_a", "custom_b"], max_dataset_size=3))
 
-        init_call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args
         built_config = _apply_mapped_datasets(mock_all_registries)
 
         # Type is preserved (this is the regression assertion)
@@ -1754,7 +1752,6 @@ class TestScenarioRunServiceStartRun:
         service = ScenarioRunService()
         await service.start_run_async(request=_make_request(dataset_names=["only_this"]))
 
-        init_call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args
         built_config = _apply_mapped_datasets(mock_all_registries)
         assert type(built_config) is _MarkerDatasetConfiguration
         assert built_config.dataset_names == ["only_this"]
@@ -1778,7 +1775,6 @@ class TestScenarioRunServiceStartRun:
 
         service = ScenarioRunService()
         await service.start_run_async(request=_make_request(dataset_names=["custom"]))
-        init_call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args
         config = _apply_mapped_datasets(mock_all_registries)
         assert isinstance(config, _RequiresExtraArgConfiguration)
         assert config._required_extra == "seeded"
@@ -1804,7 +1800,6 @@ class TestScenarioRunServiceStartRun:
             )
         )
 
-        init_call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args
         built_config = _apply_mapped_datasets(mock_all_registries)
         assert built_config.dataset_names == ["custom"]
         assert built_config.max_total == 7
@@ -1819,7 +1814,6 @@ class TestScenarioRunServiceStartRun:
         service = ScenarioRunService()
         await service.start_run_async(request=_make_request(dataset_filters={"harm_categories": ["cyber"]}))
 
-        init_call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args
         built_config = _apply_mapped_datasets(mock_all_registries)
         assert built_config is not default_config
         assert default_config.filters == {}
@@ -1841,8 +1835,6 @@ class TestScenarioRunServiceStartRun:
         mock_tr.instances.get_names.return_value = ["my_target"]
 
         mock_ir = MagicMock()
-
-        service = ScenarioRunService()
 
         with (
             patch(f"{_REGISTRY_PATCH_BASE}.ScenarioRegistry.get_registry_singleton", return_value=mock_sr),
@@ -3687,18 +3679,18 @@ async def test_legacy_plan_techniques_agree_across_projections(
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
-    ("stored", "history_error", "history_match"),
-    [
-        ({"pending": "yes"}, ValidationError, "ScenarioDatasetPreparation"),
-        (1, ValidationError, "ScenarioDatasetPreparation"),
-        ("yes", json.JSONDecodeError, "Expecting value"),
-    ],
-    ids=["non-boolean-pending", "non-object", "non-json-text"],
+    "stored",
+    [{"pending": "yes"}, 1, "yes", None],
+    ids=["non-boolean-pending", "non-object", "non-json-text", "json-null"],
 )
-async def test_malformed_dataset_preparation_fails_every_read(
-    *, sqlite_instance: SQLiteMemory, stored: object, history_error: type[ValueError], history_match: str
+async def test_malformed_dataset_preparation_fails_run_reads_and_blocks_resume_in_history(
+    *, sqlite_instance: SQLiteMemory, stored: object, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Detail, progress and History raise on preparation state the model rejects instead of reading it as prepared."""
+    """
+    Detail and progress raise on preparation state the model rejects instead of reading it as prepared.
+
+    History keeps listing every run: only the malformed row is reported as not resumable, with a warning.
+    """
     scenario_result = make_scenario_result(
         scenario_name="test.malformed_preparation",
         techniques=["base64"],
@@ -3707,7 +3699,15 @@ async def test_malformed_dataset_preparation_fails_every_read(
         scenario_run_state=ScenarioRunState.FAILED,
         metadata={ScenarioDatasetPreparation.METADATA_KEY: stored},
     )
-    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario_result])
+    healthy = make_scenario_result(
+        scenario_name="test.prepared",
+        techniques=["base64"],
+        objective_target_identifier=get_mock_target_identifier(),
+        attack_results={},
+        scenario_run_state=ScenarioRunState.FAILED,
+        metadata=ScenarioDatasetPreparation(pending=False).to_metadata(),
+    )
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario_result, healthy])
     run_id = str(scenario_result.id)
     service = ScenarioRunService()
 
@@ -3717,8 +3717,12 @@ async def test_malformed_dataset_preparation_fails_every_read(
         await service.get_run_progress_from_storage_async(
             scenario_result_id=run_id, since=None, limit=25, active_group_ids=[]
         )
-    with pytest.raises(history_error, match=history_match):
-        await service.list_runs_async()
+    with caplog.at_level(logging.WARNING, logger=_svc_mod.__name__):
+        listing = await service.list_runs_async()
+
+    pending = {run.scenario_result_id: run.dataset_preparation_pending for run in listing.items}
+    assert pending == {run_id: True, str(healthy.id): False}
+    assert f"Run {run_id} has malformed dataset-preparation state" in caplog.text
 
 
 class TestScenarioRunServiceCancelRun:
@@ -4273,7 +4277,6 @@ class TestScenarioRunServiceRecovery:
     ) -> None:
         mock_memory = mock_all_registries["memory"]
         run_id = "shutdown-resume-before-initial-cas"
-        token_key = ScenarioRunExecutionToken.METADATA_KEY
         original_token = ScenarioRunExecutionToken(token="a" * 32)
         resumed_token = ScenarioRunExecutionToken(token="b" * 32)
         record = _make_db_scenario_result(result_id=run_id, run_state=ScenarioRunState.IN_PROGRESS)
@@ -4590,7 +4593,6 @@ class TestScenarioRunServiceExecution:
         """Test that a successful execution removes active task and DB reflects COMPLETED."""
         service = ScenarioRunService()
         mock_instance = mock_all_registries["scenario_instance"]
-        mock_memory = mock_all_registries["memory"]
 
         mock_scenario_result = MagicMock()
         mock_scenario_result.id = "sr-uuid-1"

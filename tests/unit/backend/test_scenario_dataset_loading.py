@@ -257,7 +257,8 @@ async def test_launch_opens_while_explicit_load_holds_the_dataset_writer(
 ) -> None:
     """A background launch stores its run while Load fetches, then takes its turn writing the dataset."""
     provider = _provider()
-    dataset: SeedDataset = provider.fetch_dataset_async.return_value
+    dataset = provider.fetch_dataset_async.return_value
+    assert isinstance(dataset, SeedDataset)
     entered, release = asyncio.Event(), asyncio.Event()
     calls = active_fetches = max_active_fetches = 0
 
@@ -489,7 +490,8 @@ async def test_explicit_api_requests_retry_a_transient_provider_failure(
     *, path: str, compatibility_headers: dict[str, str]
 ) -> None:
     provider = _provider()
-    dataset: SeedDataset = provider.fetch_dataset_async.return_value
+    dataset = provider.fetch_dataset_async.return_value
+    assert isinstance(dataset, SeedDataset)
     provider.fetch_dataset_async.side_effect = [ValueError("Transient provider failure"), dataset]
     with patch.object(ScenarioRegistry, "_discover"):
         registry = ScenarioRegistry()
@@ -595,7 +597,8 @@ async def test_real_inline_execute_launch_is_not_deferred_after_estimate_failure
 async def test_pending_header_progress_delivers_complete_plan() -> None:
     """A progress read that starts while datasets load leaves the client's cursor where the plan comes next."""
     provider = _provider()
-    dataset: SeedDataset = provider.fetch_dataset_async.return_value
+    dataset = provider.fetch_dataset_async.return_value
+    assert isinstance(dataset, SeedDataset)
     fetch_entered, release_fetch = asyncio.Event(), asyncio.Event()
     second_send_entered, release_second_send = asyncio.Event(), asyncio.Event()
 

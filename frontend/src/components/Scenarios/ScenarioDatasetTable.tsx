@@ -17,7 +17,7 @@ import type {
 import DatasetLimitControl from './DatasetLimitControl'
 import {
   datasetCanRefresh, datasetChoices, datasetFacts, datasetLoadingChoice, datasetNameWithOrigin, datasetRegenerates,
-  datasetSize, datasetTotalLimit, parseCaseLimit,
+  datasetsNeedingImport, datasetSize, datasetTotalLimit, parseCaseLimit,
 } from './datasetPresentation'
 import { useScenarioDatasetTableStyles } from './ScenarioDatasetTable.styles'
 import { fluentRef } from '@/utils/fluentRef'
@@ -87,17 +87,16 @@ export default function ScenarioDatasetTable({
   const metadataSelected = (key: string, value: string): boolean => selectedMetadata(key).includes(value)
   const settingsFor = (name: string) => effective.sources.find((source) => source.name === name)
     ?? defaults.sources.find((source) => source.name === name)
-  const requiresImport = !loading && !metadataError && selected.some((source) => {
-    const metadata = datasets.find((item) => item.name === source.name)
-    return !metadata?.loaded && !metadata?.provider_available && !settingsFor(source.name)?.configured_provider
-  })
+  const importNames = datasetsNeedingImport(
+    selected.map((source) => source.name), datasets, settingsFor, !loading && !metadataError,
+  )
+  const requiresImport = importNames.length > 0
   const updateDraft = (key: string, text: string | null): void => {
-    setDrafts((previous) => {
-      const next = { ...previous }
-      if (text === null) delete next[key]
-      else next[key] = text
-      return next
-    })
+    setDrafts((previous) => (
+      text === null
+        ? Object.fromEntries(Object.entries(previous).filter(([entryKey]) => entryKey !== key))
+        : { ...previous, [key]: text }
+    ))
   }
   const clearSourceDrafts = (name?: string): void => {
     setDrafts((previous) => Object.fromEntries(Object.entries(previous).filter(([key]) =>
@@ -118,11 +117,11 @@ export default function ScenarioDatasetTable({
       return
     }
     setEmptySelections((previous) => previous.filter((item) => item !== key))
-    const edits = { ...request.filters }
     const allSelected = (availableMetadata[key] ?? []).every((item) => next.includes(item))
       && next.every((item) => (availableMetadata[key] ?? []).includes(item))
-    if (allSelected && !(defaults.filters[key]?.length)) delete edits[key]
-    else edits[key] = allSelected ? [] : next
+    const edits = (allSelected && !(defaults.filters[key]?.length))
+      ? Object.fromEntries(Object.entries(request.filters ?? {}).filter(([filterKey]) => filterKey !== key))
+      : { ...request.filters, [key]: allSelected ? [] : next }
     const result = { ...request }
     if (Object.keys(edits).length > 0) result.filters = edits
     else delete result.filters
@@ -193,7 +192,7 @@ export default function ScenarioDatasetTable({
         {loadingSelected ? 'Loading datasets...' : 'Checking dataset details...'}
       </Text>}
       {!compatibleOnly && !allLoaded && selected.length > 0 && (requiresImport || metadataError) && <div className={styles.toolbar}>
-        {requiresImport && <Text size={200}>Import the missing datasets into PyRIT first.</Text>}
+        {requiresImport && <Text size={200}>{`Import ${importNames.join(', ')} into PyRIT first.`}</Text>}
         {metadataError && <Button className={styles.button} disabled={busy} onClick={onReload}>Retry checking datasets</Button>}
       </div>}
       {[...failedLoads].map(([error, names]) => <MessageBar key={`load:${error}`} intent="error">
@@ -232,23 +231,27 @@ export default function ScenarioDatasetTable({
             const rowLoading = loadingNames.includes(source.name)
             const size = !metadata && (loading || rowLoading)
               ? 'Loading...' : datasetSize(metadata, canLimit ? displayedCap : 'all')
+            // A row that is loading reports it under its name; its size is not known yet, only its cap.
+            const pending = rowLoading && !metadata?.loaded
+            const fixedSize = pending ? '' : size
+            const limitText = pending && displayedCap === 'all' ? 'All available' : size
             return <TableRow key={source.name}>
               <TableCell><Text className={styles.datasetName} weight="semibold">
                 {datasetNameWithOrigin(source.name, metadata)}
               </Text>
               {/* Row states sit under the name, the one column that stays visible on a narrow screen. */}
-              {rowLoading && !metadata?.loaded && <Text block size={200} className={styles.loadingHint}>Loading...</Text>}
+              {pending && <Text block size={200} className={styles.loadingHint}>Loading...</Text>}
               {showLoadingChoice && loadingChoice === 'always' && metadata?.loaded && (regenerates(source.name)
                 ? <Text block size={200} className={styles.loadingHint}>Regenerates with saved settings</Text>
                 : !canRefresh(source.name)
                   && <Text block size={200} className={styles.loadingHint}>Uses stored copy</Text>)}</TableCell>
               <TableCell>{canLimit ? <DatasetLimitControl label={`${source.name} objective limit`}
-                showLabel={false} text={size} value={source.max_size} defaultValue={inherited}
+                showLabel={false} text={limitText} value={source.max_size} defaultValue={inherited}
                 draft={drafts[`source:${source.name}`]} disabled={busy}
                 hint={total === 'all' ? undefined : `Maximum objectives also limits the combined selection to ${total}.`}
                 onDraftChange={(text) => updateDraft(`source:${source.name}`, text)}
                 onChange={(value) => onChange({ ...request, sources: selected.map((item) =>
-                  item.name === source.name ? { ...item, max_size: value } : item) })} /> : <Text>{size}</Text>}</TableCell>
+                  item.name === source.name ? { ...item, max_size: value } : item) })} /> : <Text>{fixedSize}</Text>}</TableCell>
               <TableCell>{metadata?.loaded ? <div className={styles.metadata}>
                 {metadata.harm_categories.map((category) => canFilter
                   ? <ToggleButton key={`harm:${category}`} className={styles.chip} appearance="transparent" disabled={busy}

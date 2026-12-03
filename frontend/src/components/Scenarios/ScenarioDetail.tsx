@@ -74,7 +74,8 @@ import ScenarioEstimateSection from './ScenarioEstimateSection'
 import ScenarioRunPreviewDialog from './ScenarioRunPreviewDialog'
 import ScenarioTechniqueSection from './ScenarioTechniqueSection'
 import {
-  datasetCanRefresh, datasetRegenerates, datasetTotalLimit, scenarioDatasetDefaults, scenarioDatasetOptions,
+  datasetCanRefresh, datasetLoadingChoice, datasetRegenerates, datasetsNeedingImport, datasetTotalLimit,
+  scenarioDatasetDefaults, scenarioDatasetOptions,
 } from './datasetPresentation'
 import { formatCarriedParameterPreview } from './scenarioLaunchPresentation'
 import { normalizeScenarioMarkdown } from './scenarioMarkdown'
@@ -111,6 +112,7 @@ import {
   usesScenarioDatasets,
 } from './scenarioLaunchRequest'
 import ScenarioDatasetTable from './ScenarioDatasetTable'
+import { BACK_TO_LAUNCH_LABEL, launchBackPath, type ScenarioLaunchNavigationState } from './scenarioRunNavigation'
 import DatasetActions from './DatasetActions'
 import { fluentRef } from '@/utils/fluentRef'
 
@@ -184,11 +186,12 @@ interface ScenarioDetailStateFrameProps {
 
 function ScenarioDetailStateFrame({ children }: ScenarioDetailStateFrameProps) {
   const styles = useScenarioDetailStyles()
+  const location = useLocation()
   return (
     <section className={styles.root} data-testid="scenario-detail" aria-label="Scenario detail">
       <div className={styles.content}>
-        <Link to="/scanner/launch" className={styles.backLink}>
-          <ArrowLeftRegular /> Back to scanners
+        <Link to={launchBackPath(location.state as ScenarioLaunchNavigationState | null)} className={styles.backLink}>
+          <ArrowLeftRegular /> {BACK_TO_LAUNCH_LABEL}
         </Link>
         {children}
       </div>
@@ -667,15 +670,24 @@ function ScenarioLaunchForm({
       reloadDatasetMetadata()
     }
   }, [datasetSelectionKey, reloadDatasetMetadata, compatibleDatasetsOnly])
-  // Selected datasets that are missing and have a source load on their own, each name once per page visit
-  // (scenario and runtime generation). Compatible-only choices are already stored, and the preset editor never
+  // Selected datasets that are missing and have a source load on their own under Cached, each name once per page
+  // visit (scenario and runtime generation). Regenerate fetches every dataset again when the scan starts, so
+  // loading them now would fetch twice. Compatible-only choices are already stored, and the preset editor never
   // loads. A catalog reload that still omits or reports a tried name as missing starts nothing.
-  const autoLoadNames = compatibleDatasetsOnly || staleSelection || !runtime.ready || estimateRequest === null
-    || datasetMetadata.loading || datasetMetadata.error !== null ? [] : selectedDatasetNames.filter((name) => {
+  const regeneratesDatasets = datasetLoadingChoice(datasetEdits, datasetDefaults) === 'always'
+  const selectedDatasetSettings = (name: string) => effectiveDatasets.sources.find((source) => source.name === name)
+    ?? datasetDefaults.sources.find((source) => source.name === name)
+  // A load plans the whole selection, so one selected dataset that is missing and has no source fails it before
+  // anything is fetched. Nothing loads, and no Retry is offered, until that dataset is imported; the table names it.
+  const selectionNeedsImport = datasetsNeedingImport(
+    selectedDatasetNames, datasetMetadata.items, selectedDatasetSettings,
+    !datasetMetadata.loading && datasetMetadata.error === null,
+  ).length > 0
+  const autoLoadNames = compatibleDatasetsOnly || regeneratesDatasets || staleSelection || !runtime.ready
+    || estimateRequest === null || datasetMetadata.loading || datasetMetadata.error !== null || selectionNeedsImport
+    ? [] : selectedDatasetNames.filter((name) => {
       const metadata = datasetMetadata.items.find((item) => item.name === name)
-      const settings = effectiveDatasets.sources.find((source) => source.name === name)
-        ?? datasetDefaults.sources.find((source) => source.name === name)
-      return metadata !== undefined && !metadata.loaded && datasetCanRefresh(metadata, settings)
+      return metadata !== undefined && !metadata.loaded && datasetCanRefresh(metadata, selectedDatasetSettings(name))
     })
   const loadSelectedDatasets = datasetMetadata.loadSelected
   const startDatasetLoad = useCallback((names: string[]) => {
@@ -684,6 +696,12 @@ function ScenarioLaunchForm({
   const retryDatasetLoads = useDatasetAutoLoad(
     JSON.stringify([scenario.scenario_name, runtime.generation]), autoLoadNames, startDatasetLoad,
   )
+  // Nothing loads while the listing has failed, so a load Retry also checks the datasets again.
+  const datasetListingFailed = datasetMetadata.error !== null
+  const retryFailedDatasetLoads = useCallback((names: string[]) => {
+    retryDatasetLoads(names)
+    if (datasetListingFailed) reloadDatasetMetadata()
+  }, [retryDatasetLoads, datasetListingFailed, reloadDatasetMetadata])
   const confirmedDatasetSettings = currentDatasetEstimate?.status === 'resolved'
     ? currentDatasetEstimate.datasetSettings : undefined
   const checkingRefreshPolicies = supportsDatasets && selectedDatasetNames.length > 0 && currentDatasetEstimate === null
@@ -752,7 +770,10 @@ function ScenarioLaunchForm({
       if (requestResult.ok) rememberScanTargets(targets, requestResult.request)
       if (!compatibleDatasetsOnly) datasetMetadata.reload()
       void navigate(scenarioRunRoutePath(summary.scenario_result_id), {
-        state: { scenarioName: scenario.scenario_name },
+        state: {
+          scenarioName: scenario.scenario_name,
+          launchSearch: (location.state as ScenarioLaunchNavigationState | null)?.launchSearch,
+        },
       })
     },
   })
@@ -902,8 +923,13 @@ function ScenarioLaunchForm({
       aria-labelledby="scenario-detail-title"
     >
       <div className={styles.content}>
-        <Link to={sourceRunId ? scenarioRunRoutePath(sourceRunId) : '/scanner/launch'} className={styles.backLink}>
-          <ArrowLeftRegular /> {sourceRunId ? 'Back to scan' : 'Back to scanners'}
+        <Link
+          to={sourceRunId
+            ? scenarioRunRoutePath(sourceRunId)
+            : launchBackPath(location.state as ScenarioLaunchNavigationState | null)}
+          className={styles.backLink}
+        >
+          <ArrowLeftRegular /> {sourceRunId ? 'Back to scan' : BACK_TO_LAUNCH_LABEL}
         </Link>
 
         <div className={styles.headerText}>
@@ -1114,7 +1140,7 @@ function ScenarioLaunchForm({
                 datasets={datasetMetadata.items} disabled={submitting}
                 loading={datasetMetadata.loading} metadataError={datasetMetadata.error}
                 loadingNames={datasetMetadata.loadingNames} loadErrors={datasetMetadata.loadErrors}
-                onRetryLoad={retryDatasetLoads}
+                {...(selectionNeedsImport ? {} : { onRetryLoad: retryFailedDatasetLoads })}
                 compatibleOnly={compatibleDatasetsOnly}
                 required={datasetRequired} selectionError={datasetSelectionError} pickerRef={datasetPickerRef}
                 onReload={datasetMetadata.reload} onChange={setDatasetEdits} onValidationChange={setDatasetError}
