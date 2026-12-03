@@ -582,16 +582,49 @@ test('shows results in aligned columns with the attack outcome spelled out', asy
 
   const headers = within(resultsTable()).getAllByRole('columnheader')
   expect(headers.map((header: HTMLElement) => header.textContent)).toEqual([
-    'Objective', 'Outcome', 'Duration', 'Retries / error', 'Timestamp',
+    'Objective', 'Outcome', 'Duration', 'Errors', 'Retries', 'Timestamp',
   ])
   for (const header of headers) expect(header).toHaveAttribute('scope', 'col')
   // A child row has the same cells in the same columns as its parent; only the first column is indented.
   const cells = (text: string) => within(rowWith(text)).getAllByRole('cell').map((cell) => cell.textContent)
   expect(cells('objective parent')).toEqual([
-    'objective parentattack parent', 'Success', '1s', 'No retries', expect.any(String),
+    'objective parentattack parent', 'Success', '1s', '', 'No retries', expect.any(String),
   ])
   expect(cells('objective c1')).toEqual([
-    '#1objective c1attack c1', 'Error', '1s', '2 retries / errorTarget timed out', expect.any(String),
+    '#1objective c1attack c1', 'Error', '1s', '1 errorTarget timed out', '2 retries', expect.any(String),
   ])
   expect(screen.queryByText(/^Result rows are saved attacks\./)).not.toBeInTheDocument()
+})
+
+test.each([
+  { outcome: 'success' as const, successes: 5, failures: 0, errors: 0 },
+  { outcome: 'success' as const, successes: 1, failures: 2, errors: 2 },
+  { outcome: 'error' as const, successes: 0, failures: 0, errors: 5 },
+])('renders $errors saved trial errors for a $outcome parent before loading children', async ({
+  outcome, successes, failures, errors,
+}) => {
+  const decided = successes + failures
+  const successRate = decided > 0 ? successes / decided : null
+  getRoots.mockResolvedValue(projection([node('parent', {
+    outcome,
+    child_attack_result_ids: ['c1', 'c2', 'c3', 'c4', 'c5'],
+    children_count: 5,
+    children_truncated: true,
+    trial_outcomes: {
+      successes, failures, errors, undetermined: 0,
+      total_results: 5, total_decided: decided, decided_share: decided / 5,
+      success_rate: successRate, success_rate_decided: successRate, success_rate_all: successes / 5,
+      outcome_shares: { success: successes / 5, failure: failures / 5, error: errors / 5, undetermined: 0 },
+    },
+  })]))
+  mount()
+
+  const row = await screen.findByRole('row', { name: 'View attack details for attack parent: objective parent' })
+  const errorCell = within(row).getByRole('cell', { name: 'Errors' })
+  if (errors > 0) {
+    expect(errorCell).toHaveTextContent(`${errors} errors`)
+  } else {
+    expect(errorCell).toBeEmptyDOMElement()
+  }
+  expect(getNode).not.toHaveBeenCalled()
 })

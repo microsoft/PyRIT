@@ -309,7 +309,7 @@ describe('ScenarioRunPage', () => {
     await expand(user)
     const results = within(screen.getByRole('table', { name: 'Direct attack results' }))
     expect(results.getAllByRole('columnheader').map((header: HTMLElement) => header.textContent)).toEqual([
-      'Objective', 'Outcome', 'Duration', 'Retries / error', 'Conversation',
+      'Objective', 'Outcome', 'Duration', 'Errors', 'Retries', 'Conversation',
     ])
     expect(results.getAllByRole('cell', { name: 'Duration' })).toHaveLength(2)
     expect(results.queryByRole('cell', { name: 'Timestamp' })).not.toBeInTheDocument()
@@ -670,24 +670,28 @@ describe('ScenarioRunPage', () => {
   })
 
   it('shows excluded trial errors and undetermined counts beside decided trial ASR', () => {
+    const trialOutcomes = {
+      successes: 1, failures: 1, errors: 2, undetermined: 1,
+      total_results: 5, total_decided: 2, decided_share: 0.4,
+      success_rate: 0.5, success_rate_decided: 0.5, success_rate_all: 0.2,
+      outcome_shares: { success: 0.2, failure: 0.2, error: 0.4, undetermined: 0.2 },
+    }
     state = makeState({
+      results: [{ ...ATTEMPT, trial_outcomes: trialOutcomes }],
       summary: {
         ...SUMMARY,
         seed_groups: [{
           ...SUMMARY.seed_groups[0],
           trial_success_rate: 0.5,
-          trial_outcomes: {
-            successes: 1, failures: 1, errors: 2, undetermined: 1,
-            total_results: 5, total_decided: 2, decided_share: 0.4,
-            success_rate: 0.5, success_rate_decided: 0.5, success_rate_all: 0.2,
-            outcome_shares: { success: 0.2, failure: 0.2, error: 0.4, undetermined: 0.2 },
-          },
+          trial_outcomes: trialOutcomes,
         }],
       },
     })
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
     expect(objectives.getByText('50% (1/2 decided trials; 2 errors; 1 undetermined)')).toBeInTheDocument()
+    const attacks = within(screen.getByRole('table', { name: 'Direct attack results' }))
+    expect(attacks.getByRole('cell', { name: 'Errors' })).toHaveTextContent('2 errors')
   })
 
   it('keeps interrupted saved conversations reachable without inventing an outcome row', () => {

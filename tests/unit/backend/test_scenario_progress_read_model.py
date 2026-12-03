@@ -1154,6 +1154,7 @@ async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
     if other_technique:
         histories.append(("other", [AttackOutcome.SUCCESS] + [AttackOutcome.FAILURE] * 9))
     rows: list[AttackResult] = []
+    parents: dict[str, AttackResult] = {}
     for name, outcomes in histories:
         parent, children = make_sequential_attack_results(
             atomic_attack_name=name,
@@ -1165,6 +1166,7 @@ async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
             "num_trials": len(outcomes),
             "trials": [{"outcome": outcome.value} for outcome in outcomes],
         }
+        parents[name] = parent
         rows.extend([parent, *children])
     for index, row in enumerate(rows):
         row.attribution_parent_id = str(scenario.id)
@@ -1189,6 +1191,18 @@ async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
         assert seed.model_dump(mode="json")["trial_success_rate"] == seed.trial_success_rate
         assert progress.results[0].outcome is AttackOutcome.SUCCESS
         assert all(group.success_percentage == 100 for group in progress.summary.atomic_groups)
+        node = await service.get_run_hierarchy_node_async(
+            scenario_result_id=str(scenario.id),
+            attack_result_id=parents["repeated"].attack_result_id,
+            max_immediate_children=1,
+        )
+        assert node is not None
+        assert node.outcome is AttackOutcome.SUCCESS
+        assert len(node.children) == 1
+        assert node.children_truncated
+        assert node.trial_outcomes is not None
+        assert node.trial_outcomes.total_results == 5
+        assert node.trial_outcomes.errors == int(non_decided is AttackOutcome.ERROR)
     finally:
         await service.close_async()
 
@@ -1212,6 +1226,9 @@ def test_trial_outcomes_retain_non_decided_trials(outcome: AttackOutcome) -> Non
     assert mapped.trial_outcomes.errors + mapped.trial_outcomes.undetermined == 1
     assert mapped.trial_success_rate == 0.5
     assert mapped.model_dump(mode="json")["trial_success_rate"] == 0.5
+    node = ScenarioProgressReadModel._map_hierarchy_node(delta=delta, result=mapped)
+    assert node.trial_outcomes == mapped.trial_outcomes
+    assert node.model_dump(mode="json")["trial_outcomes"]["errors"] == int(outcome is AttackOutcome.ERROR)
 
 
 @pytest.mark.parametrize(

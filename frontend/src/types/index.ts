@@ -2509,6 +2509,7 @@ export interface ScenarioHierarchyNode {
   executed_turns: number
   timestamp: string
   score?: ScenarioProgressScore | null
+  trial_outcomes?: OutcomeStatistics | null
   error_type?: string | null
   error_message?: string | null
   total_retries: number

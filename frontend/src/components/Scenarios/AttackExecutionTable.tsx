@@ -79,7 +79,7 @@ export default function AttackExecutionTable({
   const styles = useAttackExecutionTableStyles()
   const options: RowOptions = {
     scenarioResultId, hierarchy, onOpenDetails, techniqueNames, showTimestamp, showConversationLink, booleanOutcome,
-    columnCount: 4 + Number(showTimestamp) + Number(showConversationLink),
+    columnCount: 5 + Number(showTimestamp) + Number(showConversationLink),
   }
   const savedRelationships = hierarchy.roots.status === 'ready'
   const results: readonly AttackExecution[] = savedRelationships ? roots : attempts
@@ -107,7 +107,8 @@ export default function AttackExecutionTable({
             <TableHeaderCell scope="col">Objective</TableHeaderCell>
             <TableHeaderCell scope="col">Outcome</TableHeaderCell>
             <TableHeaderCell scope="col">Duration</TableHeaderCell>
-            <TableHeaderCell scope="col">Retries / error</TableHeaderCell>
+            <TableHeaderCell scope="col">Errors</TableHeaderCell>
+            <TableHeaderCell scope="col">Retries</TableHeaderCell>
             {showTimestamp && <TableHeaderCell scope="col">Timestamp</TableHeaderCell>}
             {showConversationLink && <TableHeaderCell scope="col">Conversation</TableHeaderCell>}
           </TableRow>
@@ -159,6 +160,7 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
     ? attackConversationRoutePath(result.attack_result_id, result.conversation_id, options.scenarioResultId)
     : null
   const error = result.outcome === 'error' ? result.error_message ?? result.error_type ?? 'Error' : null
+  const errorCount = result.trial_outcomes?.errors ?? Number(result.outcome === 'error')
 
   return (
     <>
@@ -214,9 +216,12 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
           />
         </TableCell>
         <TableCell aria-label="Duration" className={styles.nowrap}>{formatDuration(result.execution_time_ms)}</TableCell>
-        <TableCell aria-label="Retries / error">
-          <Text>{formatRetries(result.total_retries)}{error ? ' / error' : ''}</Text>
+        <TableCell aria-label="Errors">
+          {errorCount > 0 && <Text>{errorCount} {errorCount === 1 ? 'error' : 'errors'}</Text>}
           {error && <Text as="p" size={200} className={styles.hint}>{error}</Text>}
+        </TableCell>
+        <TableCell aria-label="Retries" className={styles.nowrap}>
+          <Text>{formatRetries(result.total_retries)}</Text>
         </TableCell>
         {options.showTimestamp && (
           <TableCell aria-label="Timestamp" className={styles.nowrap}>{formatTimestamp(result.timestamp)}</TableCell>

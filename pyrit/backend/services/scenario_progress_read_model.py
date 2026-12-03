@@ -1519,6 +1519,7 @@ class ScenarioProgressReadModel:
             executed_turns=executed_turns,
             timestamp=result.timestamp,
             score=result.score,
+            trial_outcomes=result.trial_outcomes,
             error_type=result.error_type,
             error_message=result.error_message,
             total_retries=result.total_retries,

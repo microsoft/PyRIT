@@ -706,6 +706,9 @@ separately; ASR is undetermined only when no trials are decided. Logical group
 outcomes, resume eligibility, and completion counts are unchanged. Progress responses expose the
 canonical nullable `trial_success_rate` alongside `trial_outcomes`; the GUI
 formats that rate without deriving its own denominator or completeness policy.
+Execution rows show an Errors column between Duration and Retries. Independent-trial
+parents report saved trial errors even when the parent succeeds and its children
+are not loaded; other rows report whether that execution errored.
 Available flat execution rows remain usable while relationships load or if the
 hierarchy request fails, with an explicit loading/error notice.
 

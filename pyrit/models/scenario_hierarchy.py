@@ -5,6 +5,7 @@ from typing import ClassVar, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+from pyrit.models.analytics import OutcomeStatistics
 from pyrit.models.catalog import AttackErrorSummary, AttackRetrySummary
 from pyrit.models.conversation_summary import ConversationSummary
 from pyrit.models.results.attack_result import AttackOutcome, AttackResultRole
@@ -82,6 +83,7 @@ class ScenarioHierarchyNode(BaseModel):
     executed_turns: int = 0
     timestamp: AwareDatetime
     score: ScenarioProgressScore | None = None
+    trial_outcomes: OutcomeStatistics | None = None
     error_type: str | None = None
     error_message: str | None = None
     total_retries: int = 0
