@@ -124,8 +124,9 @@ class ProfileAggregation:
         JSON null and null members mean missing metadata. Empty harm arrays are
         missing; empty converter arrays mean a known pipeline with no converters.
         Scalar attack names and real blank strings are not JSON absence markers.
-        A database-lowered key (SQL Server ``LOWER`` of ``raw``) replaces Python
-        lowercasing so keys match that backend's SQL grouping and drilldown.
+        A database-lowered key (SQL Server ``LOWER`` of the attack type, or a JSON
+        array of each lowered harm-category member) replaces Python lowercasing so
+        keys match that backend's SQL grouping and drilldown.
 
         Returns:
             dict[ValueKey, RawAnalyticsOption]: One representative option per typed key.

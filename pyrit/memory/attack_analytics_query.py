@@ -50,6 +50,7 @@ from pyrit.memory.analytics_sql import (
     JsonArrayEmpty,
     JsonArrayItems,
     JsonArrayJoin,
+    JsonArrayLower,
     JsonClassNamePresent,
     JsonContainer,
     JsonIsArray,
@@ -219,8 +220,9 @@ class AttackAnalyticsQueryCompiler:
         Server returns raw harm arrays and excludes converters, whose legacy
         objects only SQLite canonicalizes; this also avoids compiling the full
         matrix statement, which can exceed the report budget on SQL Server. SQL
-        Server also returns ``key{index}``, its own ``LOWER`` of each source, so
-        chart keys match SQL grouping and drilldown rather than Python lowercasing.
+        Server also returns ``key{index}``: its own ``LOWER`` of each attack type
+        or of each decoded harm-category member, so chart keys match SQL grouping
+        and drilldown rather than Python lowercasing.
         The reader asks for one extra profile to detect overflow, checks per-value
         and combined text limits, and falls back to SQL grouping if any limit is
         exceeded. Oversized strings are replaced with NULL only in this rejected
@@ -243,16 +245,17 @@ class AttackAnalyticsQueryCompiler:
             if any(dimension.name is AttackAnalyticsDimensionName.CONVERTER_TYPE for dimension in dimensions):
                 return None
             profiles = compiler._compact_profile_inputs(dimensions)
-            keyed = select(
-                *profiles.c,
-                *[UnicodeLower(profiles.c[f"source{index}"]).label(f"key{index}") for index in range(len(dimensions))],
-            ).cte("keyed_analytics_profiles")
-            return self._bounded_profiles(
-                profiles=keyed,
-                dimensions=len(dimensions),
-                limit=limit,
-                max_value_length=max_value_length,
-            )
+            keys: list[ColumnElement[Any]] = []
+            for index, dimension in enumerate(dimensions):
+                source = profiles.c[f"source{index}"]
+                key = (
+                    JsonArrayLower(case((JsonIsArray(source) == true(), source)))
+                    if dimension.name is AttackAnalyticsDimensionName.TARGETED_HARM_CATEGORY
+                    else UnicodeLower(source)
+                )
+                keys.append(key.label(f"key{index}"))
+            keyed = select(*profiles.c, *keys).cte("keyed_analytics_profiles")
+            return self._bounded_profiles(profiles=keyed, limit=limit, max_value_length=max_value_length)
         profiles = self._materialize_sqlite(compiler._compact_profile_inputs(dimensions))
         origin: FromClause = profiles
         arrays: dict[str, ColumnElement[Any]] = {}
@@ -288,27 +291,22 @@ class AttackAnalyticsQueryCompiler:
             .group_by(*keys)
             .cte("distinct_analytics_profiles")
         )
-        return self._bounded_profiles(
-            profiles=canonical, dimensions=len(dimensions), limit=limit, max_value_length=max_value_length
-        )
+        return self._bounded_profiles(profiles=canonical, limit=limit, max_value_length=max_value_length)
 
     @staticmethod
-    def _bounded_profiles(
-        *, profiles: CTE, dimensions: int, limit: int, max_value_length: int
-    ) -> Select[*tuple[Any, ...]]:
+    def _bounded_profiles(*, profiles: CTE, limit: int, max_value_length: int) -> Select[*tuple[Any, ...]]:
         """
         Flag and blank oversized text so the reader can reject the probe before decoding it.
 
         Returns:
-            Select[Any]: At most ``limit`` profiles with an ``oversized`` flag.
+            Select[Any]: At most ``limit`` profiles with an ``oversized`` flag covering
+                every source and key column.
         """
         oversized = or_(
             *[
-                and_(
-                    profiles.c[f"source{index}"].isnot(None),
-                    func.length(profiles.c[f"source{index}"]) > max_value_length,
-                )
-                for index in range(dimensions)
+                and_(value.isnot(None), func.length(value) > max_value_length)
+                for key, value in profiles.c.items()
+                if key.startswith(("source", "key"))
             ]
         )
         return select(

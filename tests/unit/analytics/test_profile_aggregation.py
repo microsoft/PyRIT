@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import literal, select, text, update
+from sqlalchemy import text, update
 
 from pyrit.analytics._profile_aggregation import ProfileAggregation
 from pyrit.exceptions.analytics_exception import AnalyticsDataException, AnalyticsTimeoutException
@@ -449,25 +449,6 @@ def test_database_keys_must_align_with_the_stored_array() -> None:
             database_key='["a"]',
             has_database_key=True,
         )
-
-
-async def test_escaped_database_keys_fall_back_to_sql(sqlite_instance: SQLiteMemory) -> None:
-    probe = select(
-        literal('["\\u00c9"]').label("source0"),
-        literal('["\\u00e9"]').label("key0"),
-        literal("success").label("outcome"),
-        literal(1).label("weight"),
-        literal(False).label("oversized"),
-    )
-    reader = AttackAnalyticsReader(memory=sqlite_instance)
-    query = AttackAnalyticsQuery(group_by=AttackAnalyticsDimension(name="targeted_harm_category"))
-    compiler = AttackAnalyticsQueryCompiler(dialect="sqlite", filters=query.filters)
-    async with await sqlite_instance.get_session_async() as session:
-        with patch.object(compiler, "compact_profiles", return_value=probe):
-            profiles = await reader._read_compact_profiles_async(
-                session=session, compiler=compiler, query=query, control=control()
-            )
-    assert profiles is None
 
 
 def _report(profiles: list[RawAnalyticsProfile]) -> RawAnalyticsReport:

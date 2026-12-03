@@ -341,14 +341,6 @@ class AttackAnalyticsReader:
         text_length = sum(len(value) for record in records for value in record.values() if isinstance(value, str))
         if text_length > self.MAX_COMPACT_TOTAL_LENGTH:
             return None
-        # LOWER over serialized JSON cannot fold \u-escaped members; let SQL fold their decoded values.
-        if any(
-            "\\u" in value
-            for record in records
-            for name, value in record.items()
-            if name.startswith("key") and isinstance(value, str)
-        ):
-            return None
         return [self._raw_profile(record) for record in records]
 
     @classmethod
