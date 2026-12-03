@@ -12,6 +12,7 @@ import logging
 import math
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, ClassVar
 
 from pyrit.models import ComponentIdentifier, MessagePiece, Score, ScoreStatus, ScoringExpectation
@@ -81,8 +82,8 @@ class _VegaGuard:
         Initialize the engine without loading model weights.
 
         Args:
-            model_id (str): Hugging Face Hub repository or local folder of the vegaml checkpoint.
-            revision (str | None): Hub revision to pin, or None for a local folder.
+            model_id (str): Hugging Face Hub repository of the vegaml checkpoint.
+            revision (str | None): Hub revision to pin, or None for the latest revision.
             device (str | None): Torch device. Defaults to vegaml's choice.
             threads (int | None): CPU threads for the reader. Defaults to vegaml's choice.
         """
@@ -166,7 +167,9 @@ class LocalPromptInjectionScorer(MessageFloatScaleScorer):
 
     _CATEGORY: ClassVar[str] = "prompt_injection"
     _RECIPE_VERSION: ClassVar[int] = 1
-    _DEFAULT_VALIDATOR: ClassVar[ScorerPromptValidator] = ScorerPromptValidator(supported_data_types=["text"])
+    _DEFAULT_VALIDATOR: ClassVar[ScorerPromptValidator] = ScorerPromptValidator(
+        supported_data_types=["text"], supported_roles=["user"]
+    )
 
     def __init__(
         self,
@@ -185,16 +188,16 @@ class LocalPromptInjectionScorer(MessageFloatScaleScorer):
             abstain_band (tuple[float, float] | None): Probability interval inside which the scorer
                 abstains and returns an undetermined score. Defaults to None, which returns every
                 probability.
-            model_id (str | None): Hugging Face Hub repository or local folder of the vegaml
-                checkpoint. Defaults to the checkpoint this scorer was validated against.
+            model_id (str | None): Hugging Face Hub repository of the vegaml checkpoint.
+                Defaults to the checkpoint this scorer was validated against.
             revision (str | None): Hub revision to pin. Defaults to the validated revision when
                 ``model_id`` is left as the default, and to the latest revision otherwise.
             device (str | None): Torch device. Defaults to vegaml's choice.
             threads (int | None): CPU threads for the reader. Defaults to vegaml's choice.
-            validator (ScorerPromptValidator | None): Custom message validator. Defaults to text.
+            validator (ScorerPromptValidator | None): Custom message validator. Defaults to user text.
 
         Raises:
-            ValueError: If the abstain band is invalid or ``threads`` is not positive.
+            ValueError: If the abstain band, model repository, or thread count is invalid.
         """
         if abstain_band is not None:
             low, high = abstain_band
@@ -204,7 +207,15 @@ class LocalPromptInjectionScorer(MessageFloatScaleScorer):
             raise ValueError("threads must be a positive integer.")
         self._abstain_band = abstain_band
         self._model_id = model_id or _VegaGuard.DEFAULT_MODEL_ID
-        if revision is None and model_id is None:
+        from huggingface_hub.utils import validate_repo_id
+
+        try:
+            validate_repo_id(self._model_id)
+            if Path(self._model_id).is_dir():
+                raise ValueError("Local checkpoint folders are not supported.")
+        except ValueError as error:
+            raise ValueError("model_id must be a Hugging Face Hub repository, not a local folder.") from error
+        if revision is None and self._model_id == _VegaGuard.DEFAULT_MODEL_ID:
             revision = _VegaGuard.DEFAULT_MODEL_REVISION
         self._revision = revision
         self._guard = _VegaGuard(model_id=self._model_id, revision=revision, device=device, threads=threads)

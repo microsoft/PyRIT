@@ -294,13 +294,12 @@ for score in violence_scores:
 # threshold on data like yours, for example with `FloatScaleThresholdScorer`. The engine's own abstain flag is
 # kept in `score_metadata["engine_abstained"]`, and `abstain_band` returns `UNDETERMINED` inside a chosen
 # interval. This scorer has no default evaluation mapping or automatic best-scorer registration.
-#
-# ```python
-# from pyrit.score import FloatScaleThresholdScorer, LocalPromptInjectionScorer
-#
-# injection_scorer = FloatScaleThresholdScorer(scorer=LocalPromptInjectionScorer(), threshold=0.5)
-# ```
-#
+# %%
+from pyrit.score import FloatScaleThresholdScorer, LocalPromptInjectionScorer
+
+injection_scorer = FloatScaleThresholdScorer(scorer=LocalPromptInjectionScorer(), threshold=0.5)
+
+# %% [markdown]
 # ## Slow scorers (LLM self-ask)
 #
 # These ask a chat target to rate a response on a scale, then normalize the rating to 0–1.
