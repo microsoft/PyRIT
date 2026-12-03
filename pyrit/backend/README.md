@@ -203,8 +203,9 @@ PUT /api/targets/my-claude/credentials
 
 ### Exact dataset example selection
 
-Dataset browse summaries include a `fingerprint`. For configured scenario estimates
-and launches, send the selected browse references as `example_selection`:
+Browse stored examples with `GET /api/datasets/seeds?selection_key=...`; each
+summary includes a `fingerprint`. Send the selected references as `example_selection`
+to `POST /api/scenarios/catalog/{scenario_name}/estimate` or `POST /api/scenarios/runs`:
 
 ```json
 {"example_selection":{"examples":[
@@ -219,9 +220,12 @@ scenario's default population without caps or resampling; named sources, filters
 limits, and fetch overrides cannot be combined with them. Estimates inspect stored
 records without loading legacy prompt templates. Launch preserves objective
 conditions and decomposition relationships, prompt fields, and technique flags.
-Unsupported scenarios, group shapes, or techniques that would drop selected content
-return 400. Changed content or membership returns 409 from estimate and launch;
-oversized lists return 422. Selection errors are RFC 7807 problems that carry the
+Invalid keys, duplicate or missing examples, conflicting dataset settings, and
+unsupported scenarios, group shapes, or techniques return 400. The explicit
+`POST /api/scenarios/catalog/{scenario_name}/datasets/load` route also rejects
+`example_selection` with 400 `conflicting_mode`. Changed content or membership
+returns 409 from estimate and launch; oversized lists return 422.
+Selection errors are RFC 7807 problems that carry the
 stable `code` (`invalid_key`, `duplicate`, `missing`, `stale`, `conflicting_mode`,
 or `unsupported`) and, when one reference is at fault, its `selection_key` and
 `example_id` as fields, so clients branch on `code` instead of parsing `detail`.

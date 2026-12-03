@@ -15,10 +15,7 @@ from pydantic import ValidationError
 
 from pyrit.backend.services import ScenarioRunService
 from pyrit.backend.services.dataset_example_fingerprint import dataset_example_fingerprint
-from pyrit.backend.services.dataset_example_selection import (
-    resolve_dataset_example_selection_async,
-    scenario_supports_exact_example_selection,
-)
+from pyrit.backend.services.dataset_example_selection import resolve_dataset_example_selection_async
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.backend.services.scenario_run_service import (
     _LAUNCH_REQUEST_FIELDS,
@@ -62,7 +59,7 @@ from pyrit.scenario import (
 )
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.scenario.scenarios.airt import AggregationLeakage
+from pyrit.scenario.scenarios.airt import AggregationLeakage, Psychosocial
 from pyrit.scenario.scenarios.foundry import AssertPolicy
 from pyrit.scenario.scenarios.garak import (
     ApiKey,
@@ -70,10 +67,16 @@ from pyrit.scenario.scenarios.garak import (
     Divergence,
     Encoding,
     Exploitation,
+    LatentInjection,
     LeakReplay,
+    PackageHallucination,
+    PromptInject,
+    ProPILE,
     SystemPromptExtraction,
+    WebInjection,
 )
-from pyrit.score import SubStringScorer
+from pyrit.scenario.scenarios.technique import Execute
+from pyrit.score import SubStringScorer, TrueFalseScorer
 from unit.mocks import MockPromptTarget
 
 DATASET = "exact-selection"
@@ -97,11 +100,11 @@ class _Technique(ScenarioTechnique):
 class _ExactScenario(Scenario):
     """One concrete technique and the default baseline, so the estimate is 2N."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, objective_scorer: TrueFalseScorer | None = None) -> None:
         super().__init__(
             version=1,
             technique_class=_Technique,
-            objective_scorer=SubStringScorer(substring="yes"),
+            objective_scorer=objective_scorer or SubStringScorer(substring="yes"),
             default_dataset_config=DatasetAttackConfiguration(dataset_names=["unused-default"]),
         )
 
@@ -460,10 +463,25 @@ async def test_load_route_rejects_exact_selection_before_memory(sqlite_instance:
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
     "scenario_class",
-    [SystemPromptExtraction, Exploitation, LeakReplay, AssertPolicy, AudioAchillesHeel, Divergence, Encoding],
+    [
+        ApiKey,
+        AssertPolicy,
+        AudioAchillesHeel,
+        Divergence,
+        Encoding,
+        Execute,
+        Exploitation,
+        LatentInjection,
+        LeakReplay,
+        PackageHallucination,
+        PromptInject,
+        ProPILE,
+        Psychosocial,
+        SystemPromptExtraction,
+        WebInjection,
+    ],
 )
 async def test_unsupported_scenarios_reject_exact_selection_before_resolution(scenario_class: type[Scenario]) -> None:
-    assert scenario_supports_exact_example_selection(scenario_class) is False
     with (
         patch(
             "pyrit.backend.services.scenario_configuration_resolver.resolve_dataset_example_selection_async",
@@ -708,27 +726,34 @@ async def test_exact_selection_keeps_scorer_staleness_check(sqlite_instance: Mem
     seed = _objective("goal")
     await _store(sqlite_instance, seed)
     selection = await _selection(sqlite_instance, selection_key=NAMED, example_ids=[seed.id], dataset_name=DATASET)
-    with patch.object(ScorerRegistry, "get_registry_singleton", return_value=ScorerRegistry()):
+    scorer_registry = ScorerRegistry()
+    scenario_registry = MagicMock(spec=ScenarioRegistry)
+    scenario_registry.get_class.return_value = _ExactScenario
+    scenario_registry.create_and_initialize_async = AsyncMock(return_value=MagicMock(spec=Scenario))
+    service = ScenarioRunService()
+    with (
+        patch.object(ScorerRegistry, "get_registry_singleton", return_value=scorer_registry),
+        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=scenario_registry),
+        patch.object(service, "_run_initializers_async", new_callable=AsyncMock),
+        patch.object(type(service._configuration_resolver), "resolve_target", return_value=MockPromptTarget()),
+    ):
         scorer = SubStringScorer(substring="expected")
-        registry = ScorerRegistry.get_registry_singleton()
-        registry.instances.register(scorer, name="custom")
+        scorer_registry.instances.register(scorer, name="custom")
         reference = RegisteredComponentReference(registry_name="custom", identifier_hash=scorer.get_identifier().hash)
-        resolved = await ScenarioConfigurationResolver.resolve_configuration_async(
+        request = RunScenarioRequest(
             scenario_name="test.exact",
-            scenario_class=_ExactScenario,
+            target_name="target",
+            objective_scorer=reference,
             example_selection=selection,
-            memory=sqlite_instance,
         )
-        assert "objective_scorer" not in resolved
-        assert (
-            ScenarioConfigurationResolver.resolve_constructor_kwargs(scenario_class=ApiKey, objective_scorer=None) == {}
-        )
-        assert ScenarioConfigurationResolver.resolve_constructor_kwargs(
-            scenario_class=ApiKey, objective_scorer=reference
-        ) == {"objective_scorer": scorer}
-        registry.instances.register(SubStringScorer(substring="changed"), name="custom", replace=True)
+        await service._prepare_run_async(request=request)
+        init_kwargs = scenario_registry.create_and_initialize_async.call_args.kwargs
+        assert init_kwargs["constructor_kwargs"] == {"objective_scorer": scorer}
+        assert init_kwargs["dataset_config"].has_exact_population
+        scorer_registry.instances.register(SubStringScorer(substring="changed"), name="custom", replace=True)
         with pytest.raises(ValueError, match="has changed"):
-            ScenarioConfigurationResolver.resolve_constructor_kwargs(scenario_class=ApiKey, objective_scorer=reference)
+            await service._prepare_run_async(request=request)
+        scenario_registry.create_and_initialize_async.assert_awaited_once()
 
 
 @pytest.mark.usefixtures("patch_central_database")
