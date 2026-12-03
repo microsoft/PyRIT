@@ -4,7 +4,7 @@
 import logging
 from typing import Any, ClassVar
 
-from pyrit.common import forward_init_parameters
+from pyrit.common import forward_init_parameters, print_deprecation_message
 from pyrit.exceptions import (
     pyrit_target_retry,
 )
@@ -73,7 +73,8 @@ class OpenAICompletionTarget(OpenAITarget):
             frequency_penalty (float, Optional): Number between -2.0 and 2.0. Positive values penalize new
                 tokens based on their existing frequency in the text so far, decreasing the model's likelihood to
                 repeat the same line verbatim.
-            n (int, Optional): How many completions to generate for each prompt.
+            n (int, Optional): Deprecated, and removed in 1.4.0. How many completions to generate for each
+                prompt. Send once per sample, each in its own conversation, instead.
             custom_configuration (TargetConfiguration, Optional): Override the default configuration for
                 this target instance. Defaults to None.
             **kwargs: Additional keyword arguments passed to the parent OpenAITarget class.
@@ -84,6 +85,12 @@ class OpenAICompletionTarget(OpenAITarget):
         Raises:
             PyritException: If a generation parameter is out of bounds or a penalty is non-finite.
         """
+        if n is not None:
+            print_deprecation_message(
+                old_item=f"The n argument of {type(self).__name__}",
+                new_item="one send per sample, each in its own conversation,",
+                removed_in="1.4.0",
+            )
         # Validate generation parameters.
         validate_temperature(temperature)
         validate_top_p(top_p)

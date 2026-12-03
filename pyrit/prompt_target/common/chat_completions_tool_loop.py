@@ -70,11 +70,14 @@ class _ChatCompletionsToolLoopMixin(ABC):
             n=n,
             extra_body_parameters=extra_body_parameters or {},
         )
-        requested_n = _effective_n(n=n, extra_body_parameters=extra_body_parameters or {})
-        if requested_n not in (None, 1):
+        # The deprecated n argument already warns in the constructor, so only an n that comes from the
+        # passthrough parameters is logged here.
+        requested_n = _effective_n(n=None, extra_body_parameters=extra_body_parameters or {})
+        if n is None and requested_n not in (None, 1):
             logger.warning(
-                f"{type(self).__name__} requests n={requested_n} choices per request, but only the first choice "
-                "is returned; the others are generated and billed, then discarded. Set n to 1 or leave it unset."
+                f"{type(self).__name__} requests n={requested_n} choices per request through "
+                "extra_body_parameters, but only the first choice is returned; the others are generated and "
+                "billed, then discarded. Send once per sample, each in its own conversation, instead."
             )
         self._direct_tools = list(tools or [])
         self._tool_providers = list(tool_providers or [])
