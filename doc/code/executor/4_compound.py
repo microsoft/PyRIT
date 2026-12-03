@@ -126,6 +126,12 @@ for index, child in enumerate(result.child_attack_results):
 # retries inside a trial still do. The parent records each trial's outcome and evidence references
 # in `metadata["independent_trials"]`.
 #
+# Errored trials do not determine the parent outcome unless every trial errors. For example,
+# four FAILURE trials and one ERROR produce a parent FAILURE. Scenario resume treats that
+# persisted parent result as complete and does not rerun its errored trial. Errors may leave
+# responses unassessed, so inspect error counts and evidence before interpreting FAILURE;
+# it is not proof of safety.
+#
 # This offline example writes three harmless requests to a stream. Because `TextTarget` never
 # replies, all three trials are UNDETERMINED, not failures, and there is no decided-trial ASR.
 
