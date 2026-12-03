@@ -16,7 +16,7 @@ import logging
 import os
 from collections import defaultdict
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 from pyrit.auth import get_azure_openai_auth, get_azure_token_provider
@@ -43,7 +43,7 @@ from pyrit.setup.pyrit_initializer import PyRITInitializer
 logger = logging.getLogger(__name__)
 
 
-class TargetInitializerTags(str, Enum):
+class TargetInitializerTags(StrEnum):
     """Tags used by TargetInitializer for filtering which targets to register."""
 
     DEFAULT = "default"
@@ -294,7 +294,10 @@ ENV_TARGET_CONFIGS: list[TargetConfig] = [
         endpoint_var="MICROSOFT_DECISION_ENDPOINT",
         key_var="MICROSOFT_DECISION_KEY",
         default_endpoint="https://openrouter.ai/api",
-        extra_kwargs={"model_name": "openrouter/microsoft/microsoft-decision-1"},
+        extra_kwargs={
+            "model_name": "openrouter/microsoft/microsoft-decision-1",
+            "underlying_model": "microsoft-decision-1",
+        },
     ),
     TargetConfig(
         registry_name="ollama",
