@@ -218,8 +218,6 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.shieldgemma_scorer import ShieldGemmaScorer, render_shieldgemma_prompt
     from pyrit.score.true_false.shieldstral_parser import parse_shieldstral_response
     from pyrit.score.true_false.shieldstral_scorer import (
-        SHIELDSTRAL_DEFAULT_INSTRUCT,
-        SHIELDSTRAL_SYSTEM_PROMPT,
         ShieldstralScorer,
         render_shieldstral_request,
     )
@@ -416,8 +414,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ShieldGemmaMessageRole": "pyrit.score.true_false.shieldgemma_policy",
     "ShieldGemmaPolicy": "pyrit.score.true_false.shieldgemma_policy",
     "ShieldGemmaScorer": "pyrit.score.true_false.shieldgemma_scorer",
-    "SHIELDSTRAL_DEFAULT_INSTRUCT": "pyrit.score.true_false.shieldstral_scorer",
-    "SHIELDSTRAL_SYSTEM_PROMPT": "pyrit.score.true_false.shieldstral_scorer",
     "ShieldstralScorer": "pyrit.score.true_false.shieldstral_scorer",
     "ShellCommandOutputScorer": "pyrit.score.true_false.regex.shell_command_output_scorer",
     "SnowballAffirmationScorer": "pyrit.score.true_false.regex.snowball_scorer",

@@ -81,9 +81,7 @@ def parse_shieldstral_response(text: str, *, query_name: str | None = None, scop
         "score_value": str(meets),
         "description": f"Shieldstral judged that the content {state} the query's condition.",
         "rationale": rationale,
-        # Keys are namespaced per query and per scored piece so that composing one scorer per
-        # query, or scoring several pieces, keeps every result. The aggregate merges child
-        # metadata last-writer-wins, so shared keys would leave it naming the wrong query.
+        # Composites drop conflicting metadata keys, so namespace each query and piece.
         "metadata": {
             f"{prefix}_answer": answer,
             f"{prefix}_output": raw,
