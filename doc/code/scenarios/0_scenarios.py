@@ -266,17 +266,18 @@ print_scenario_list(items=response.items)
 #     subgraph aggregation["Scenario aggregation<br/>and resiliency"]
 #         COMPLETE --> EXECUTOR_RESULT["AttackExecutorResult"]
 #         INCOMPLETE --> EXECUTOR_RESULT
-#         EXECUTOR_RESULT --> HAS_INCOMPLETE{"Any incomplete objectives?"}
+#         EXECUTOR_RESULT --> KEEP["Keep every completed AttackResult<br/>SUCCESS, FAILURE, and UNDETERMINED"]
+#         KEEP --> STOP{"System-wide error, or the same<br/>error on several objectives?"}
+#         STOP -->|No| ALL_DONE{"All atomic attacks complete?"}
+#         ALL_DONE -->|No| NEXT_ATTACK["Repeat objective flow<br/>for next atomic attack"]
+#         ALL_DONE -->|Yes| HAS_INCOMPLETE{"Any incomplete objectives?"}
+#         HAS_INCOMPLETE -->|No| SCENARIO_COMPLETE["ScenarioResult<br/>ScenarioRunState.COMPLETED"]
 #
-#         HAS_INCOMPLETE -->|Yes| SCENARIO_RETRY{"Scenario retry budget remains?"}
+#         STOP -->|Yes; start no more<br/>atomic attacks| SCENARIO_RETRY{"Scenario retry budget remains?"}
+#         HAS_INCOMPLETE -->|Yes| SCENARIO_RETRY
 #         SCENARIO_RETRY -->|Yes; resume only<br/>incomplete objectives| RESUME["Repeat objective flow<br/>for incomplete objectives"]
 #         SCENARIO_RETRY -->|No / exhausted| PARTIAL["Raise ScenarioPartialFailureException<br/>structured counts, incomplete objectives, preserved cause<br/>completed_count may be zero"]
 #         PARTIAL --> SCENARIO_FAILED["Persist ScenarioRunState.FAILED"]
-#
-#         HAS_INCOMPLETE -->|No| KEEP["Keep every completed AttackResult<br/>SUCCESS, FAILURE, and UNDETERMINED"]
-#         KEEP --> ALL_DONE{"All atomic attacks complete?"}
-#         ALL_DONE -->|No| NEXT_ATTACK["Repeat objective flow<br/>for next atomic attack"]
-#         ALL_DONE -->|Yes| SCENARIO_COMPLETE["ScenarioResult<br/>ScenarioRunState.COMPLETED"]
 #     end
 #
 #     classDef model fill:#e8f0fe,stroke:#4285f4,color:#15233a;
@@ -298,12 +299,18 @@ print_scenario_list(items=response.items)
 # of the mix of successful and unsuccessful attack outcomes. Scenario retries resume only objectives
 # that have not completed; already-persisted results are preserved.
 #
+# An incomplete objective doesn't stop the run: the Scenario still starts its remaining atomic attacks,
+# then retries or fails once they finish. It stops starting atomic attacks early only after an error that
+# would fail every remaining objective too, such as rejected credentials, a missing model or deployment,
+# a connection failure or timeout, or a rate limit or server error that outlasted the target's retries,
+# or after the same error fails three distinct objectives.
+#
 # If retry exhaustion leaves any incomplete objectives, `ScenarioPartialFailureException` reports
 # `completed_count`, `incomplete_count`, and `incomplete_objectives`, and keeps the first objective
 # exception as its cause. This typed exception is also used when **none** of the objectives in the
 # returned `AttackExecutorResult` completed (`completed_count == 0`). If an `AtomicAttack` raises before
 # it can return an `AttackExecutorResult`, the Scenario instead retries and ultimately re-raises that
-# exception; multiple concurrent atomic-attack failures are surfaced as an `ExceptionGroup`. In every
+# exception; multiple atomic-attack failures are surfaced as an `ExceptionGroup`. In every
 # terminal execution-failure case, the persisted Scenario state is `ScenarioRunState.FAILED`.
 #
 # ### Automatic Resume

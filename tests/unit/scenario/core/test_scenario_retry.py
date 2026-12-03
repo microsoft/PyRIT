@@ -9,8 +9,16 @@ from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
+from unit.mocks import MockPromptTarget
 
-from pyrit.executor.attack import AttackExecutorResult, AttackParameters, AttackStrategy, SingleTurnAttackContext
+from pyrit.exceptions import ScenarioPartialFailureException
+from pyrit.executor.attack import (
+    AttackExecutorResult,
+    AttackParameters,
+    AttackStrategy,
+    PromptSendingAttack,
+    SingleTurnAttackContext,
+)
 from pyrit.executor.attack.core.attack_preparation import (
     AttackPreparationFailure,
     AttackPreparationFailureKind,
@@ -807,6 +815,44 @@ class TestScenarioResumption:
         assert call_count["attack_4"] == 1
         # All four attacks should be in results
         assert len(result.attack_results) == 4
+
+    async def test_resume_reruns_only_objectives_that_errored(self) -> None:
+        """An objective-specific error doesn't stop later atomic attacks, and resume re-sends only that objective."""
+        target = MockPromptTarget()
+        original_send = target._send_prompt_to_target_async
+        sent: list[str] = []
+        garbled = True
+
+        async def send_async(*, normalized_conversation: list[Message]) -> list[Message]:
+            prompt = normalized_conversation[-1].get_value()
+            sent.append(prompt)
+            if garbled and prompt == "B":
+                raise UnicodeEncodeError("utf-8", "garbled \ud83c reply", 8, 9, "surrogates not allowed")
+            return await original_send(normalized_conversation=normalized_conversation)
+
+        target._send_prompt_to_target_async = AsyncMock(side_effect=send_async)
+        atomic_attacks = [
+            AtomicAttack(
+                atomic_attack_name=name,
+                attack_technique=AttackTechnique(attack=PromptSendingAttack(objective_target=target)),
+                seed_groups=[AttackSeedGroup(seeds=[SeedObjective(value=objective)]) for objective in objectives],
+            )
+            for name, objectives in (("first", ["A", "B"]), ("second", ["C"]))
+        ]
+        scenario = ConcreteScenario(name="Resume Errored", version=1, atomic_attacks_to_return=atomic_attacks)
+        scenario.set_params_from_args(args={"objective_target": target, "max_concurrency": 1})
+        await scenario.initialize_async()
+
+        with pytest.raises(ScenarioPartialFailureException):
+            await scenario.run_async()
+        assert sorted(sent) == ["A", "B", "C"]
+
+        sent.clear()
+        garbled = False
+        result = await scenario.run_async()
+
+        assert sent == ["B"]
+        assert result.scenario_run_state == ScenarioRunState.COMPLETED
 
 
 @pytest.mark.usefixtures("patch_central_database")

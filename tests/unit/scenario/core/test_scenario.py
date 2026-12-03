@@ -10,6 +10,8 @@ import uuid
 from typing import Any, ClassVar
 from unittest.mock import ANY, AsyncMock, MagicMock, PropertyMock, patch
 
+import httpx
+import openai
 import pytest
 import sqlalchemy as sa
 from unit.async_utils import TEST_WATCHDOG_SECONDS
@@ -17,7 +19,12 @@ from unit.mocks import MockPromptTarget, make_scenario_identifier, make_scenario
 
 from pyrit.analytics import compute_scenario_statistics
 from pyrit.datasets import SeedDatasetProvider
-from pyrit.exceptions import ScenarioRunInProgressException
+from pyrit.exceptions import (
+    InvalidJsonException,
+    PyritException,
+    ScenarioPartialFailureException,
+    ScenarioRunInProgressException,
+)
 from pyrit.executor.attack import (
     AttackExecutorResult,
     AttackStrategy,
@@ -114,7 +121,7 @@ def _stamp_scenario_linkage(*, attack_results, atomic_attack):
         r.attribution_data = {"parent_collection": name}
 
 
-def create_mock_run_async(attack_results, *, atomic_attack=None):
+def create_mock_run_async(attack_results, *, atomic_attack=None, incomplete_objectives=None):
     """
     Create a mock ``run_async`` that stamps + saves results to memory.
 
@@ -122,15 +129,25 @@ def create_mock_run_async(attack_results, *, atomic_attack=None):
     its ``_scenario_result_id`` (set by ``Scenario._execute_scenario_async``)
     and ``atomic_attack_name`` onto each result. Without those the foreign-key-
     based hydration in ``get_scenario_results`` won't see the rows.
+    Pass ``incomplete_objectives`` to report objectives that failed with an error.
     """
 
     async def mock_run_async(*args, **kwargs):
         if atomic_attack is not None:
             _stamp_scenario_linkage(attack_results=attack_results, atomic_attack=atomic_attack)
         (await save_attack_results_to_memory_async(attack_results))
-        return AttackExecutorResult(completed_results=attack_results, incomplete_objectives=[])
+        return AttackExecutorResult(
+            completed_results=attack_results, incomplete_objectives=list(incomplete_objectives or [])
+        )
 
     return AsyncMock(side_effect=mock_run_async)
+
+
+def _attack_error(root: Exception) -> RuntimeError:
+    """Wrap ``root`` the way an attack surfaces it, labeled with whichever component was active."""
+    error = RuntimeError("Strategy execution failed for objective_target in PromptSendingAttack")
+    error.__cause__ = root
+    return error
 
 
 def _make_mock_atomic_attacks(count: int = 6):
@@ -1160,8 +1177,10 @@ class TestScenarioExecution:
         assert len(result.attack_results["attack_run_2"]) == 2
         assert len(result.attack_results["attack_run_3"]) == 1
 
-    async def test_run_async_stops_on_error(self, mock_atomic_attacks, sample_attack_results, mock_objective_target):
-        """With max_concurrency=1 the single worker pulls one attack at a time and stops on first failure."""
+    async def test_run_async_stops_when_atomic_attack_raises(
+        self, mock_atomic_attacks, sample_attack_results, mock_objective_target
+    ):
+        """With max_concurrency=1 the single worker stops pulling attacks after one raises outright."""
         mock_atomic_attacks[0].run_async = create_mock_run_async([sample_attack_results[0]])
         mock_atomic_attacks[1].run_async = AsyncMock(side_effect=Exception("Test error"))
         mock_atomic_attacks[2].run_async = create_mock_run_async([sample_attack_results[2]])
@@ -1190,6 +1209,100 @@ class TestScenarioExecution:
         # Third run should not have been executed (worker stops pulling after failure)
         mock_atomic_attacks[2].run_async.assert_not_called()
         assert scenario.active_atomic_group_ids == frozenset()
+
+    @pytest.mark.parametrize(
+        "root",
+        [
+            UnicodeEncodeError("utf-8", "garbled \ud83c reply", 8, 9, "surrogates not allowed"),
+            InvalidJsonException(message="Invalid JSON encountered: I can't help with that."),
+        ],
+        ids=lambda root: type(root).__name__,
+    )
+    async def test_run_async_continues_after_objective_specific_error(
+        self, mock_atomic_attacks, sample_attack_results, mock_objective_target, root
+    ):
+        """An error tied to one objective is recorded on it, and the remaining atomic attacks still run."""
+        failure = _attack_error(root)
+        mock_atomic_attacks[0].run_async = create_mock_run_async(
+            [sample_attack_results[0]],
+            atomic_attack=mock_atomic_attacks[0],
+            incomplete_objectives=[("garbled", failure)],
+        )
+        for i, run in enumerate(mock_atomic_attacks[1:], start=1):
+            run.run_async = create_mock_run_async([sample_attack_results[i]], atomic_attack=run)
+
+        scenario = ConcreteScenario(name="Test Scenario", version=1, atomic_attacks_to_return=mock_atomic_attacks)
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_concurrency": 1})
+        await scenario.initialize_async()
+
+        with pytest.raises(ScenarioPartialFailureException) as raised:
+            await scenario.run_async()
+
+        assert raised.value.incomplete_objectives == (("garbled", failure),)
+        for run in mock_atomic_attacks:
+            run.run_async.assert_called_once()
+        [stored] = await scenario._memory.get_scenario_results_async(scenario_result_ids=[scenario._scenario_result_id])
+        assert stored.scenario_run_state == ScenarioRunState.FAILED
+        assert sorted(stored.attack_results) == ["attack_run_1", "attack_run_2", "attack_run_3"]
+
+    @pytest.mark.parametrize(
+        "error_type, status_code", [(openai.AuthenticationError, 401), (openai.NotFoundError, 404)], ids=["401", "404"]
+    )
+    async def test_run_async_stops_after_system_wide_error(
+        self, mock_atomic_attacks, sample_attack_results, mock_objective_target, error_type, status_code
+    ):
+        """An error every objective would hit, such as a rejected key or a missing deployment, stops new attacks."""
+        request = httpx.Request("POST", "https://example.test/openai/deployments/missing/chat/completions")
+        response = httpx.Response(status_code, request=request)
+        failure = _attack_error(error_type(f"Error code: {status_code}", response=response, body=None))
+        mock_atomic_attacks[0].run_async = create_mock_run_async(
+            [], atomic_attack=mock_atomic_attacks[0], incomplete_objectives=[("objective1", failure)]
+        )
+        for i, run in enumerate(mock_atomic_attacks[1:], start=1):
+            run.run_async = create_mock_run_async([sample_attack_results[i]], atomic_attack=run)
+
+        scenario = ConcreteScenario(name="Test Scenario", version=1, atomic_attacks_to_return=mock_atomic_attacks)
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_concurrency": 1})
+        await scenario.initialize_async()
+
+        with pytest.raises(ScenarioPartialFailureException):
+            await scenario.run_async()
+
+        mock_atomic_attacks[0].run_async.assert_called_once()
+        mock_atomic_attacks[1].run_async.assert_not_called()
+        mock_atomic_attacks[2].run_async.assert_not_called()
+
+    async def test_run_async_stops_after_same_error_fails_three_objectives(
+        self, mock_atomic_attacks, sample_attack_results, mock_objective_target
+    ):
+        """An unlisted error that keeps failing distinct objectives stops new attacks as a safety net."""
+
+        def failure(objective: str) -> tuple[str, BaseException]:
+            return objective, _attack_error(PyritException(message="Adversarial chat returned a processing error."))
+
+        mock_atomic_attacks[0].run_async = create_mock_run_async(
+            [],
+            atomic_attack=mock_atomic_attacks[0],
+            incomplete_objectives=[failure("objective1"), failure("objective2")],
+        )
+        mock_atomic_attacks[1].run_async = create_mock_run_async(
+            [], atomic_attack=mock_atomic_attacks[1], incomplete_objectives=[failure("objective3")]
+        )
+        mock_atomic_attacks[2].run_async = create_mock_run_async(
+            [sample_attack_results[2]], atomic_attack=mock_atomic_attacks[2]
+        )
+
+        scenario = ConcreteScenario(name="Test Scenario", version=1, atomic_attacks_to_return=mock_atomic_attacks)
+        scenario.set_params_from_args(args={"objective_target": mock_objective_target, "max_concurrency": 1})
+        await scenario.initialize_async()
+
+        with pytest.raises(ExceptionGroup) as raised:
+            await scenario.run_async()
+
+        assert [type(error) for error in raised.value.exceptions] == [ScenarioPartialFailureException] * 2
+        mock_atomic_attacks[0].run_async.assert_called_once()
+        mock_atomic_attacks[1].run_async.assert_called_once()
+        mock_atomic_attacks[2].run_async.assert_not_called()
 
     async def test_run_async_fails_without_initialization(self, mock_objective_target):
         """Test that run_async fails if initialize_async was not called."""
