@@ -6,6 +6,7 @@ import logging
 import uuid
 from dataclasses import replace
 from textwrap import dedent
+from typing import Any, assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -37,6 +38,7 @@ from pyrit.score import (
     FloatScaleThresholdScorer,
     JsonSchemaResponseHandler,
     LegacyScorerHookError,
+    ManualScorer,
     MessageFloatScaleScorer,
     MessageScorable,
     MessageScorableResolver,
@@ -1851,7 +1853,7 @@ async def test_score_response_multiple_scorers_failure_cancels_and_drains_siblin
     slow_started = asyncio.Event()
     allow_slow_completion = asyncio.Event()
     events: list[str] = []
-    slow_task: asyncio.Task[list[Score]] | None = None
+    slow_task: asyncio.Task[Any] | None = None
 
     async def slow_score_async(**kwargs) -> list[Score]:
         nonlocal slow_task
@@ -1901,7 +1903,7 @@ async def test_score_response_multiple_scorers_outer_cancellation_during_drain_w
     slow_cleanup_started = asyncio.Event()
     allow_slow_cleanup = asyncio.Event()
     events: list[str] = []
-    slow_task: asyncio.Task[list[Score]] | None = None
+    slow_task: asyncio.Task[Any] | None = None
 
     async def slow_score_async(**kwargs: object) -> list[Score]:
         nonlocal slow_task
@@ -3657,3 +3659,18 @@ class TestScoreResponseAsyncBlockedContent:
 
         assert len(result["objective_scores"]) == 1
         assert leaf_scorer.scored_pieces[0].converted_value == "harmful text"
+
+
+def test_base_with_scorer_block_policy_returns_subclass(patch_central_database) -> None:
+    """Base Scorer.with_scorer_block_policy preserves the subclass (PyRIT #4504).
+
+    ManualScorer does not override the method, so this exercises Scorer itself.
+    """
+
+    class _SubScorer(ManualScorer):
+        pass
+
+    scorer = _SubScorer(value=True, rationale="manual", user_identifier="tester")
+    scoped = scorer.with_scorer_block_policy(raise_if_scorer_blocks=False)
+    assert_type(scoped, _SubScorer)
+    assert scoped is scorer
