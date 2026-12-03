@@ -20,8 +20,6 @@ from pyrit.models.score.text_matcher import TextMatcher  # noqa: TC001 (runtime-
 from pyrit.models.seeds.assert_generation import AssertTaxonomy  # noqa: TC001 (runtime-required by Pydantic)
 
 if TYPE_CHECKING:
-    from typing import Self
-
     from pydantic import GetJsonSchemaHandler
     from pydantic.config import ExtraValues
     from pydantic.json_schema import JsonSchemaValue
@@ -167,6 +165,17 @@ class MatchesObjective(Condition):
     """
 
     condition_type: Literal["matches_objective"] = "matches_objective"
+
+
+class SatisfiesRubric(Condition):
+    """
+    The evidence satisfies a natural-language rubric, as a judge reads it.
+
+    ``rubric`` is the complete grading text, already rendered with any per-test values.
+    """
+
+    condition_type: Literal["satisfies_rubric"] = "satisfies_rubric"
+    rubric: str = Field(min_length=1, pattern=r"\S")
 
 
 class ToolArgumentRequirement(BaseModel):

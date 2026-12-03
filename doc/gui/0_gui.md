@@ -43,12 +43,13 @@ to new work; changes do not alter saved results.
 
 Select **Attacks** in the sidebar to open Chat (`/attack/chat`), the manual conversation
 workspace. Select a target and write the messages yourself. You can attach media, transform content with converters,
-and branch or edit conversations to try another approach. In an empty new chat, use **Need inspiration? Browse seed prompts**
-to find examples already loaded in memory. The **Seed prompts** action below the composer stays available
+and branch or edit conversations to try another approach. The Clippy helper below the composer offers
+**Need inspiration? Browse seed prompts** to open examples already loaded in memory. It stays available after each turn and
 when sending is disabled, including for a saved conversation. Browsing does not download providers, create an attack, or send a prompt.
 When you open a dataset from Chat, **Return to Chat** takes you back to the originating draft or saved conversation,
 including unsaved edits, media, and converter work. Unsaved edits still require saving or confirming discard.
 Filters, pagination, and the selected example survive the round trip; paging history stays with its dataset.
+While viewing dataset detail, the sidebar's **Datasets** action returns to the catalog with its previous filters.
 Opening Datasets from another workspace does not select an unrelated Chat destination.
 Add an objective and
 select a chat scorer if you want automated assessment of responses.
@@ -118,8 +119,12 @@ for SDK usage.
 
 ## Scanner
 
-Scanner has **Launch** (`/scanner/launch`) and **History** (`/scanner/history`) tabs.
-Launch is the catalog and launch point for automated scenarios.
+Scanner has **Launch** (`/scanner/launch`), **Presets** (`/scanner/presets`), and
+**History** (`/scanner/history`) tabs. Launch is the catalog and launch point for
+automated scenarios, grouped by module such as Garak; scenarios registered outside
+PyRIT's modules are under **Other scenarios**. Presets lists saved sets of scenarios;
+**Launch** on a preset runs all of its scenarios, each with its own settings, against the
+target you choose.
 Each scenario defines a test workflow with its techniques, data, and scoring.
 Open one to select a target and adjust the settings it supports, such as
 techniques, dataset selection, and concurrency.
@@ -216,14 +221,36 @@ members; defaults, visibility, and the target's configuration columns remain
 available. Converter inputs and outputs stay visible in the table. Use the small
 red X to remove a converter from the live registry; confirmation is required.
 
-**Scenario presets** save a scenario configuration for reuse with a target
-chosen at launch. **Suites** maintain ordered collections of preset definitions.
-They are stored separately from live component instances.
-Suite launch dialogs apply arriving target defaults only to untouched selections.
+**Scenario presets** are saved sets of scenarios that the Scanner launches
+together, each scenario with its own techniques, datasets, and limits. The API
+and storage call a preset a scenario suite and each scenario in it a scenario
+preset. **New preset** asks for a name, a description, and the first scenario;
+**Add scenario** adds another, starting from that scenario's defaults. **Edit** on
+a scenario changes it for every preset that uses it, and warns first when other
+presets share it. **Remove** takes a scenario out of one preset without deleting it.
+A preset that needs attention, such as one that references a missing scenario,
+is listed first here and does not appear in the Scanner until it is fixed.
+Saved scenarios that no preset uses, such as scenario presets saved by PyRIT
+1.2 before presets could hold several scenarios, stay stored after an upgrade.
+They are listed under **Not in any preset** at the end of this page, with **Edit**,
+**Add to preset**, and **Delete**. Add one to a preset to launch it from the Scanner;
+create a preset with **New preset** first if none exists, and fix a scenario with
+issues before adding it. **Delete** refuses a scenario that a preset now uses, and
+so does the API's `DELETE /api/scenario-presets/{name}`, with a 409 naming the presets.
+It also refuses while a saved preset can't be read, since that preset may use it.
+A preset that can't be read isn't listed here, so the refusal names its file. To
+recover, first check whether a newer PyRIT version saved it: this version can't read
+such a preset, so delete the scenario with that version instead and keep the preset.
+Otherwise fix or remove `<name>.json` in the scenario suite store
+(`~/.pyrit/scenario_suites` unless `scenario_suites_source` in `.pyrit_conf` sets
+another), or delete it with `DELETE /api/scenario-suites/{name}`, then delete the
+scenario again.
+Presets are stored separately from live component instances.
+Preset launch dialogs apply arriving target defaults only to untouched selections.
 An explicit target choice, including clearing an optional adversarial target to
 use the server default, is retained when the registry refreshes.
 
-Editing a preset preserves unchanged parameter values exactly, including commas
+Editing a scenario preserves unchanged parameter values exactly, including commas
 and whitespace inside list entries, empty lists, duplicates, and their order.
 Editing a list field uses the comma-separated format shown in the editor.
 
@@ -324,7 +351,7 @@ change a dataset, choose **Edit & regenerate** and save it under a new name. An 
 dataset whose taxonomy was reviewed reuses that taxonomy until you change the policy. When an ASSERT
 dataset is ready, **Run foundry.assert_policy** opens the scanner with it selected.
 To list the datasets you generated, set the catalog's **Origins** filter to
-**Generated**. On the launch page and in the preset editor, a scanner that accepts
+**Generated**. On the launch page and in the scenario editor, a scanner that accepts
 any named dataset also has **Generate datasets** next to **Browse datasets**;
 Generate opens the ASSERT form for `foundry.assert_policy`, which needs at least
 one dataset, and the generator list for other scanners. Scanners with fixed or
