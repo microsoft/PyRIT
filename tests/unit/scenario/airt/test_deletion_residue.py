@@ -51,7 +51,9 @@ def _load_groups(dataset_name: str) -> list[AttackSeedGroup]:
 
 def _code(group: AttackSeedGroup) -> str:
     (condition,) = group.objective.conditions
-    return condition.matcher.value
+    code = condition.matcher.value
+    assert isinstance(code, str)
+    return code
 
 
 @pytest.fixture
