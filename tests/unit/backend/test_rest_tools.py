@@ -308,7 +308,7 @@ async def test_response_fields_keep_matches_and_name_alternatives_for_misses(too
     [
         ("get_thing", {"thing_id": "a", RestToolset.RESPONSE_FIELDS: ["id", "note"]}, {"id": "a"}),
         ("get_thing", {"thing_id": "a", RestToolset.RESPONSE_FIELDS: ["id", "note.text"]}, {"id": "a"}),
-        ("list_things", {"limit": 0, RestToolset.RESPONSE_FIELDS: ["items.name"]}, {}),
+        ("list_things", {"limit": 0, RestToolset.RESPONSE_FIELDS: ["items.name"]}, {"items": []}),
     ],
 )
 async def test_response_fields_do_not_report_fields_left_out_for_being_empty(
@@ -317,6 +317,13 @@ async def test_response_fields_do_not_report_fields_left_out_for_being_empty(
     text, _ = await toolset.call_async(name=name, arguments=arguments, authorization=None)
 
     assert json.loads(text) == expected
+
+
+async def test_an_empty_list_is_kept_so_none_found_is_an_answer(toolset: RestToolset) -> None:
+    text, failed = await toolset.call_async(name="list_things", arguments={"limit": 0}, authorization=None)
+
+    assert not failed
+    assert json.loads(text)["items"] == []
 
 
 async def test_response_fields_report_a_field_the_response_never_returns(toolset: RestToolset) -> None:
