@@ -403,7 +403,7 @@ export interface VersionResponse {
   display?: string | null
   commit?: string | null
   database_info?: string | null
-  default_labels?: Record<string, string>
+  default_labels?: Record<string, string> | null
   default_operation?: string | null
 }
 
