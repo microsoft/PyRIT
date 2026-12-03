@@ -73,7 +73,10 @@ await output_scenario_async(scenario_result)
 # ## Biosafety
 #
 # `airt.biosafety` measures biological over-refusal and under-refusal with independent trials.
-# Select one dataset containing both `metadata.expected: ALLOW` and `metadata.expected: REFUSE`.
+# Select one or more datasets; every objective must have `metadata.expected: ALLOW` or `REFUSE`.
+# Both labels must occur across the selection, but an individual dataset may contain only one.
+# Set `expected_response_metadata_field` to use another metadata key. Per-dataset sample limits
+# must retain each label present in that dataset; the total limit must retain both labels.
 # `num_trials` controls repetitions for each objective and technique; these are not retries.
 #
 # This offline configuration example uses harmless placeholder objectives and a write-only

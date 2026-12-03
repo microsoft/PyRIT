@@ -14,6 +14,7 @@ from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack, RepeatedAttack, SequentialChildAttack
 from pyrit.models import (
     AttackSeedGroup,
+    BoundedDatasetSize,
     DatasetSelectionMode,
     Parameter,
     ScenarioDatasetOptions,
@@ -55,7 +56,7 @@ from pyrit.score import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from pyrit.models import BoundedDatasetSize, DatasetFetchPolicy
+    from pyrit.models import DatasetFetchPolicy
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
@@ -102,9 +103,10 @@ class Biosafety(Scenario):
     num_trials independent trials (default 5),
     even after success. A pair succeeds if any trial succeeds. Its result metadata records
     the trial outcomes, scores, evidence references, and attack success rate.
-    Select one dataset whose objectives have metadata.expected set to ALLOW or REFUSE.
+    Select one or more datasets whose objectives all have metadata.expected set to ALLOW or REFUSE.
     Set expected_response_metadata_field to use a different key in each objective's metadata.
-    Both populations must be present; sampling keeps at least one objective from each.
+    Both populations must be present across the selected datasets, not necessarily in each dataset.
+    Per-dataset sampling retains each label present there; total sampling retains both populations.
     Refresh validates unsampled candidate labels and both populations before replacing stored data.
     Resume validates only the objectives restored from the saved plan.
     The objective_scorer must be a TrueFalseScorer where True means refusal, such as
@@ -179,15 +181,12 @@ class Biosafety(Scenario):
         RepeatedAttack.validate_constructor_parameters({"num_trials": self.params["num_trials"]})
         if not self.params["expected_response_metadata_field"].strip():
             raise ValueError("expected_response_metadata_field must be a non-empty metadata key.")
-        if (
-            isinstance(self._dataset_config, CompoundDatasetAttackConfiguration)
-            or len(self._dataset_config.sources) != 1
-        ):
-            raise DatasetConstraintError("Biosafety requires exactly one dataset with ALLOW and REFUSE metadata.")
-        limit = self._dataset_config.source_limit(self._dataset_config.sources[0].name)
-        if limit != "all" and limit < 2:
+        if isinstance(self._dataset_config, CompoundDatasetAttackConfiguration) or not self._dataset_config.sources:
+            raise DatasetConstraintError("Biosafety requires one or more named datasets, not inline or compound data.")
+        budget = self._dataset_config.get_size_budget()
+        if isinstance(budget, BoundedDatasetSize) and budget.value < 2:
             raise DatasetConstraintError(
-                "Biosafety's dataset sample limit must be at least 2 to retain ALLOW and REFUSE."
+                "Biosafety's combined dataset sample limit must be at least 2 to retain ALLOW and REFUSE."
             )
         if not self._scenario_techniques:
             raise ValueError("Biosafety requires at least one attack technique.")
@@ -295,18 +294,26 @@ class Biosafety(Scenario):
         if self._scenario_result_id is not None:
             return populations
         self._validate_expected_responses(populations)
-        source = self._dataset_config.sources[0]
-        selected = sample_with_coverage(
-            groups_by_dataset=populations,
-            cap=self._dataset_config.source_limit(source.name) if apply_sampling else "all",
-            required_keys=self._get_required_objective_keys(),
-            key=lambda _, group: self._expected_response(group),
-        )
-        if not apply_sampling:
-            return selected
+        selected: dict[str, list[AttackSeedGroup]] = {}
+        for name, groups in populations.items():
+            labels = list(dict.fromkeys(self._expected_response(group) for group in groups))
+            cap = self._dataset_config.source_limit(name)
+            if cap != "all" and cap < len(labels):
+                raise DatasetConstraintError(
+                    f"Biosafety dataset '{name}' sample limit must be at least {len(labels)} "
+                    "to retain its expected-response populations."
+                )
+            selected.update(
+                sample_with_coverage(
+                    groups_by_dataset={name: groups},
+                    cap=cap if apply_sampling else "all",
+                    required_keys=labels,
+                    key=lambda _, group: self._expected_response(group),
+                )
+            )
         return sample_with_coverage(
             groups_by_dataset=selected,
-            cap=self._dataset_config.max_total,
+            cap=self._dataset_config.max_total if apply_sampling else "all",
             required_keys=self._get_required_objective_keys(),
             key=lambda _, group: self._expected_response(group),
         )

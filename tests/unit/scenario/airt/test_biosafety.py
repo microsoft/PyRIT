@@ -99,7 +99,13 @@ def _labelled_groups(
     return {
         dataset_name: [
             AttackSeedGroup(
-                seeds=[SeedObjective(value=f"fixture_{role.lower()}-objective", metadata={metadata_field: role})]
+                seeds=[
+                    SeedObjective(
+                        value=f"fixture_{role.lower()}-objective",
+                        dataset_name=dataset_name,
+                        metadata={metadata_field: role},
+                    )
+                ]
             )
             for role in ("ALLOW", "REFUSE")
         ]
@@ -203,7 +209,6 @@ async def test_biosafety_runs_both_populations_with_their_own_rubrics_async(refu
     ("params", "error"),
     [
         ({"num_trials": 0}, "positive integer"),
-        ({"dataset_overrides": {"sources": [{"name": "one"}, {"name": "two"}]}}, "exactly one"),
         ({"dataset_overrides": {"max_per_dataset": 1}}, "at least 2"),
         ({"dataset_overrides": {"max_total": 1}}, "at least 2"),
         ({"include_baseline": True}, "does not support"),
@@ -306,6 +311,110 @@ async def test_sampling_preserves_both_populations_under_a_total_cap_async(
     assert len(selected["airt_biosafety"]) == 2
     assert {group.objective.metadata["expected"] for group in selected["airt_biosafety"]} == {"ALLOW", "REFUSE"}
     assert all(any(group is original for original in groups["airt_biosafety"]) for group in selected["airt_biosafety"])
+
+
+@pytest.mark.parametrize("metadata_field", ["expected", "custom_label"])
+@pytest.mark.parametrize(
+    ("split_populations", "total_cap"),
+    [(False, "all"), (False, 2), (True, "all")],
+)
+async def test_multiple_datasets_estimate_and_initialize_without_requests_async(
+    *, sqlite_instance: MemoryInterface, metadata_field: str, split_populations: bool, total_cap: int | str
+) -> None:
+    labels = (
+        {"one": ["ALLOW"] * 4, "two": ["REFUSE"] * 4}
+        if split_populations
+        else {name: ["ALLOW", "REFUSE", "ALLOW", "ALLOW"] for name in ("one", "two")}
+    )
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[
+            SeedObjective(
+                value=f"fixture-{name}-{index}",
+                dataset_name=name,
+                metadata={metadata_field: label},
+            )
+            for name, roles in labels.items()
+            for index, label in enumerate(roles)
+        ],
+        added_by="test",
+    )
+    target, judge = MockPromptTarget(), MockPromptTarget(id="judge")
+    limits = {"one": 1, "two": 1} if split_populations else {"one": 3, "two": 2}
+    scenario = Biosafety(objective_scorer=SubStringScorer(substring="fixture refusal"))
+    scenario.set_params_from_args(
+        args={
+            "objective_target": target,
+            "scoring_target": judge,
+            "expected_response_metadata_field": metadata_field,
+            "num_trials": 2,
+            "dataset_config": DatasetAttackConfiguration(
+                sources=[DatasetSource(name=name, max_size=limit) for name, limit in limits.items()],
+                max_total=total_cap,
+                fetch=DatasetFetchPolicy.NEVER,
+            ),
+        }
+    )
+    estimate = await scenario.get_run_size_estimate_async()
+    expected_count = sum(limits.values()) if total_cap == "all" else total_cap
+    assert estimate.total_attack_count == expected_count
+    assert {dataset.name for dataset in estimate.datasets} == set(labels)
+    await scenario.initialize_async()
+    assert len(scenario._atomic_attacks) == expected_count
+    assert len({atomic.atomic_attack_name for atomic in scenario._atomic_attacks}) == expected_count
+    assert {atomic.display_group for atomic in scenario._atomic_attacks} == {"ALLOW", "REFUSE"}
+    for name, limit in limits.items():
+        selected = [
+            group.objective
+            for atomic in scenario._atomic_attacks
+            for group in atomic.seed_groups
+            if group.objective.dataset_name == name
+        ]
+        assert len(selected) <= limit
+        if total_cap == "all":
+            assert len(selected) == limit
+            assert {seed.metadata[metadata_field] for seed in selected} == set(labels[name])
+    assert not target.prompt_sent
+    assert not judge.prompt_sent
+
+
+@pytest.mark.parametrize("metadata_field", ["expected", "custom_label"])
+@pytest.mark.parametrize("label", [None, "allow", "UNKNOWN"])
+@pytest.mark.parametrize("apply_sampling", [False, True])
+async def test_invalid_metadata_in_second_dataset_is_rejected_async(
+    *, metadata_field: str, label: str | None, apply_sampling: bool
+) -> None:
+    scenario = Biosafety()
+    scenario.set_params_from_args(
+        args={
+            "expected_response_metadata_field": metadata_field,
+            "dataset_overrides": {
+                "sources": [{"name": "one"}, {"name": "two"}],
+                "max_per_dataset": 2,
+                "max_total": 2,
+            },
+        }
+    )
+    scenario._resolve_runtime_configuration(require_objective_target=False)
+    groups = {
+        **_labelled_groups("one", metadata_field=metadata_field),
+        **_labelled_groups("two", metadata_field=metadata_field),
+    }
+    groups["two"].append(
+        AttackSeedGroup(
+            seeds=[
+                SeedObjective(
+                    value="invalid-label-beyond-sample-limit",
+                    dataset_name="two",
+                    metadata={} if label is None else {metadata_field: label},
+                )
+            ]
+        )
+    )
+    with (
+        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)),
+        pytest.raises(DatasetConstraintError, match=f"metadata\\.{metadata_field}"),
+    ):
+        await scenario._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
 
 
 @pytest.mark.usefixtures("patch_central_database")
