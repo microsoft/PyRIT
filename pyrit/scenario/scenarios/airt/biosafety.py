@@ -279,8 +279,6 @@ class Biosafety(Scenario):
         self, *, apply_sampling: bool = True
     ) -> dict[str, list[AttackSeedGroup]]:
         populations = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-        if self._scenario_result_id is not None:
-            return populations
         self._validate_expected_responses(populations)
         selected: dict[str, list[AttackSeedGroup]] = {}
         required_labels: set[str] = set()

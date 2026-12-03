@@ -378,6 +378,57 @@ async def test_multiple_datasets_estimate_and_initialize_without_requests_async(
     assert not judge.prompt_sent
 
 
+@pytest.mark.parametrize(("total_cap", "expected_count"), [("all", 15), (7, 7)])
+async def test_pending_run_respects_source_and_total_sampling_limits_async(
+    *, sqlite_instance: MemoryInterface, total_cap: int | str, expected_count: int
+) -> None:
+    names = ("one", "two", "three")
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[
+            SeedObjective(
+                value=f"fixture-{name}-{index}",
+                dataset_name=name,
+                metadata={"expected": "ALLOW" if index % 2 == 0 else "REFUSE"},
+            )
+            for name in names
+            for index in range(8)
+        ],
+        added_by="test",
+    )
+    target, judge = MockPromptTarget(), MockPromptTarget(id="judge")
+    scenario = Biosafety(objective_scorer=SubStringScorer(substring="fixture refusal"))
+    scenario.set_params_from_args(
+        args={
+            "objective_target": target,
+            "scoring_target": judge,
+            "dataset_overrides": {
+                "sources": [{"name": name, "max_size": 5} for name in names],
+                "max_total": total_cap,
+            },
+        }
+    )
+    await scenario.create_pending_run_async()
+    assert scenario._scenario_result_id is not None
+    await scenario.initialize_async()
+
+    planned = await sqlite_instance.get_planned_seed_groups_async(scenario_result_id=scenario._scenario_result_id)
+    assert sum(len(groups) for groups in planned.values()) == expected_count
+    assert all(len(groups) <= 5 for groups in planned.values())
+    if total_cap == "all":
+        assert {name: len(groups) for name, groups in planned.items()} == dict.fromkeys(names, 5)
+        for groups in planned.values():
+            assert {group.objective.metadata["expected"] for group in groups} == {"ALLOW", "REFUSE"}
+    assert len(scenario._atomic_attacks) == expected_count
+    trial_count = 0
+    for atomic in scenario._atomic_attacks:
+        repeated = atomic.attack_technique.attack
+        assert isinstance(repeated, RepeatedAttack)
+        trial_count += len(repeated._child_attacks)
+    assert trial_count == expected_count * 5
+    assert not target.prompt_sent
+    assert not judge.prompt_sent
+
+
 @pytest.mark.parametrize(("source_cap", "total_cap"), [(1, "all"), (2, 1)])
 async def test_mixed_population_still_requires_a_budget_for_each_present_label_async(
     *, source_cap: int, total_cap: int | str
