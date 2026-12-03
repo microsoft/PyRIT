@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button, MessageBar, MessageBarBody, mergeClasses, ToggleButton, Tooltip } from '@fluentui/react-components'
 import { HistoryRegular, InfoRegular, PanelRightContractRegular, SparkleRegular } from '@fluentui/react-icons'
@@ -9,9 +9,7 @@ import type { AgentPageReferenceRead } from '@/hooks/useAgentPageReference'
 import { useAgentPane } from '@/hooks/useAgentPane'
 import type { AgentStatusRead } from '@/hooks/useAgentStatus'
 import { useFollowLatest } from '@/hooks/useFollowLatest'
-import { useMediaQuery } from '@/hooks/useMediaQuery'
 import type { AgentLookup, ExcludedAgentTarget, TargetInstance } from '@/types'
-import { AGENT_PANE_OVERLAY_QUERY } from '@/utils/agentPaneWidth'
 import { resolveTargetReference, targetReference } from '@/utils/targetIdentity'
 
 import AgentComposer from './AgentComposer'
@@ -64,10 +62,6 @@ export default function AgentPane({
     // History replaces the conversation, which returns showing its newest content.
     content: `${showHistory}:${conversation.messages.length}:${activeLookups.length}:${responding}:${conversation.interrupted}`,
   })
-  const overlay = useMediaQuery(AGENT_PANE_OVERLAY_QUERY)
-  const followAppLink = useCallback((): void => {
-    if (overlay) setOpen(false)
-  }, [overlay, setOpen])
 
   useEffect(() => {
     if (showHistory || focusAfterHistory.current === null) return
@@ -179,7 +173,7 @@ export default function AgentPane({
             </div>
           )}
           <AgentConversation messages={conversation.messages} activeLookups={activeLookups} responding={responding}
-            interrupted={conversation.interrupted} follow={follow} targets={targets} onFollowAppLink={followAppLink} />
+            interrupted={conversation.interrupted} follow={follow} targets={targets} />
           {conversation.error && (
             <MessageBar intent="error" layout="multiline" className={styles.error}>
               <MessageBarBody>{conversation.error}</MessageBarBody>

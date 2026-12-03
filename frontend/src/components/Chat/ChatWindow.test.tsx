@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { FluentProvider, webLightTheme } from "@fluentui/react-components";
 import { createMemoryRouter, MemoryRouter, RouterProvider, Route, Routes, useLocation } from "react-router";
 import ChatWindow from "./ChatWindow";
+import { mockElementWidth } from "@/test-utils/layout";
 import { makeTarget } from "@/test-utils/targetFixtures";
 import { UserPreferencesProvider } from "@/hooks/useUserPreferences";
 import { ChatDraftProvider } from "@/hooks/useChatDraftHandoff";
@@ -160,39 +161,6 @@ function mockMatchMedia(matchesNarrowScreen: boolean): void {
     removeEventListener: jest.fn(),
     dispatchEvent: jest.fn(),
   }));
-}
-
-/**
- * Report one width for every observed element, such as the Attacks area.
- * The returned function changes that width and notifies the connected observers.
- */
-function mockAttacksAreaWidth(width: number): (nextWidth: number) => void {
-  let currentWidth = width;
-  const connected = new Set<() => void>();
-  // Fluent's positioning replaces the global observer in tests, so spy on the current one.
-  jest.spyOn(globalThis, "ResizeObserver").mockImplementation((
-    callback: (entries: ResizeObserverEntry[], observer: ResizeObserver) => void,
-  ) => {
-    const observed: Element[] = [];
-    const report = (element: Element): void => {
-      callback([{ target: element, contentRect: { width: currentWidth } } as unknown as ResizeObserverEntry], observer);
-    };
-    const notify = (): void => { observed.forEach(report); };
-    const observer: ResizeObserver = {
-      observe: (element: Element) => {
-        observed.push(element);
-        report(element);
-      },
-      unobserve: () => {},
-      disconnect: () => { connected.delete(notify); },
-    };
-    connected.add(notify);
-    return observer;
-  });
-  return (nextWidth: number) => {
-    currentWidth = nextWidth;
-    act(() => { connected.forEach((notify: () => void) => notify()); });
-  };
 }
 
 const mockTarget: TargetInstance = makeTarget({
@@ -8204,7 +8172,7 @@ describe("ChatWindow Integration", () => {
 
   it.each([false, true])("should preserve the operator's panel choice after a late conversation update, narrow area %s", async (isNarrowArea: boolean) => {
     const user = userEvent.setup();
-    mockAttacksAreaWidth(isNarrowArea ? 600 : 1000);
+    mockElementWidth(isNarrowArea ? 600 : 1000);
     const props = {
       ...defaultProps,
       attackResultId: "ar-late-conversations",
@@ -8304,7 +8272,7 @@ describe("ChatWindow Integration", () => {
       [601, "complementary"],
     ])("opens over a %ipx Attacks area as a %s in a wide window", async (width: number, role: string) => {
       const user = userEvent.setup();
-      mockAttacksAreaWidth(width);
+      mockElementWidth(width);
       const { container } = render(<TestWrapper><ChatWindow {...props} /></TestWrapper>);
 
       await user.click(screen.getByRole("button", { name: "Toggle conversations panel" }));
@@ -8315,7 +8283,7 @@ describe("ChatWindow Integration", () => {
 
     it("should close the open drawer when the Attacks area narrows instead of covering the chat", async () => {
       const user = userEvent.setup();
-      const resizeAttacksArea = mockAttacksAreaWidth(601);
+      const resizeAttacksArea = mockElementWidth(601);
       render(<TestWrapper><ChatWindow {...props} /></TestWrapper>);
       const toggleButton = screen.getByRole("button", { name: "Toggle conversations panel" });
       await user.click(toggleButton);
@@ -8330,7 +8298,7 @@ describe("ChatWindow Integration", () => {
 
     it("should keep the open drawer when the Attacks area widens, beside the chat", async () => {
       const user = userEvent.setup();
-      const resizeAttacksArea = mockAttacksAreaWidth(600);
+      const resizeAttacksArea = mockElementWidth(600);
       render(<TestWrapper><ChatWindow {...props} /></TestWrapper>);
       const toggleButton = screen.getByRole("button", { name: "Toggle conversations panel" });
       await user.click(toggleButton);
@@ -8344,7 +8312,7 @@ describe("ChatWindow Integration", () => {
 
     it("should reopen the drawer beside the chat when the Attacks area widens again", async () => {
       const user = userEvent.setup();
-      const resizeAttacksArea = mockAttacksAreaWidth(601);
+      const resizeAttacksArea = mockElementWidth(601);
       render(<TestWrapper><ChatWindow {...props} /></TestWrapper>);
       const toggleButton = screen.getByRole("button", { name: "Toggle conversations panel" });
       await user.click(toggleButton);
@@ -8360,7 +8328,7 @@ describe("ChatWindow Integration", () => {
 
     it("should leave the drawer closed after widening when the operator opened and closed it while narrow", async () => {
       const user = userEvent.setup();
-      const resizeAttacksArea = mockAttacksAreaWidth(601);
+      const resizeAttacksArea = mockElementWidth(601);
       render(<TestWrapper><ChatWindow {...props} /></TestWrapper>);
       const toggleButton = screen.getByRole("button", { name: "Toggle conversations panel" });
       await user.click(toggleButton);
@@ -8380,7 +8348,7 @@ describe("ChatWindow Integration", () => {
 
     it("should leave the drawer closed after widening when another attack opened while narrow", async () => {
       const user = userEvent.setup();
-      const resizeAttacksArea = mockAttacksAreaWidth(601);
+      const resizeAttacksArea = mockElementWidth(601);
       const { rerender } = render(<TestWrapper><ChatWindow {...props} /></TestWrapper>);
       const toggleButton = screen.getByRole("button", { name: "Toggle conversations panel" });
       await user.click(toggleButton);
@@ -8400,7 +8368,7 @@ describe("ChatWindow Integration", () => {
       [600, false],
       [601, true],
     ])("auto-opens a historical attack's drawer in a %ipx Attacks area: %s", async (width: number, opens: boolean) => {
-      mockAttacksAreaWidth(width);
+      mockElementWidth(width);
       render(<TestWrapper><ChatWindow {...props} relatedConversationCount={2} /></TestWrapper>);
 
       const toggleButton = screen.getByRole("button", { name: "Toggle conversations panel" });
@@ -8414,7 +8382,7 @@ describe("ChatWindow Integration", () => {
       [601, true],
     ])("keeps the drawer open after a new conversation in a %ipx Attacks area: %s", async (width: number, stays: boolean) => {
       const user = userEvent.setup();
-      mockAttacksAreaWidth(width);
+      mockElementWidth(width);
       mockedAttacksApi.createConversation.mockResolvedValue({ conversation_id: "conv-area-new" });
       render(<TestWrapper><ChatWindow {...props} /></TestWrapper>);
 
@@ -8433,7 +8401,7 @@ describe("ChatWindow Integration", () => {
       [601, true],
     ])("opens the drawer after branching in a %ipx Attacks area: %s", async (width: number, opens: boolean) => {
       const user = userEvent.setup();
-      mockAttacksAreaWidth(width);
+      mockElementWidth(width);
       const source: BackendMessage[] = [{
         role: "system", turn_number: 0, created_at: "",
         message_pieces: [{ id: "system", original_value_data_type: "text", original_value: "Context",

@@ -4,7 +4,7 @@ import type { ComponentProps, ReactNode } from 'react'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { createMemoryRouter, RouterProvider, useBlocker, useLocation } from 'react-router'
+import { createMemoryRouter, RouterProvider, useBlocker, useLocation, useNavigate } from 'react-router'
 
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import { useAgentConversation } from '@/hooks/useAgentConversation'
@@ -14,13 +14,14 @@ import { useAgentStatus } from '@/hooks/useAgentStatus'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { agentApi, attacksApi, labelsApi } from '@/services/api'
 import { deferred } from '@/test-utils/deferred'
+import { mockAppWidth } from '@/test-utils/layout'
 import { installRouterTestRequest } from '@/test-utils/routerRequest'
 import { makeTarget } from '@/test-utils/targetFixtures'
 import type {
   ActiveAgentTurn, AgentConversationListItem, AgentConversationListResponse, AgentConversationResponse,
   AgentLastState, AgentStatus, AttackMetadata, BackendMessage, BackendMessagePiece, TargetInstance,
 } from '@/types'
-import { AGENT_PANE_DEFAULT_WIDTH_PX, AGENT_PANE_OVERLAY_QUERY } from '@/utils/agentPaneWidth'
+import { AGENT_PANE_DEFAULT_WIDTH_PX } from '@/utils/agentPaneWidth'
 import { DEFAULT_USER_PREFERENCES, readUserPreferences, writeUserPreferences } from '@/utils/userPreferences'
 
 import AgentPane from './AgentPane'
@@ -736,6 +737,7 @@ describe('AgentPane', () => {
     /** A page with the pane docked or overlaid beside it, as MainLayout places it; the agent state is read above the drawer, as App reads it. */
     function Shell({ unsavedWork }: { readonly unsavedWork: boolean }) {
       const { pathname } = useLocation()
+      const navigate = useNavigate()
       const workspaceRef = useRef<HTMLDivElement>(null)
       const returnFocusRef = useRef<HTMLButtonElement>(null)
       const agent = useAgentStatus(PANE_TARGETS)
@@ -749,7 +751,8 @@ describe('AgentPane', () => {
           </div>
           <AgentPaneDrawer workspaceRef={workspaceRef} returnFocusRef={returnFocusRef}>
             <AgentPane targets={PANE_TARGETS} targetsLoading={false} targetsError={null} onRetryTargets={jest.fn()}
-              onOpenTargetSetup={jest.fn()} agent={agent} conversation={conversation} page={page} operator="alice" />
+              onOpenTargetSetup={() => { void navigate('/registry') }} agent={agent} conversation={conversation}
+              page={page} operator="alice" />
           </AgentPaneDrawer>
         </>
       )
@@ -776,13 +779,6 @@ describe('AgentPane', () => {
 
     function overlaidPane(): HTMLElement | null {
       return screen.queryByRole('dialog', { name: 'Agent conversation' })
-    }
-
-    function showAsOverlay(): void {
-      jest.mocked(window.matchMedia).mockImplementation((query: string) => ({
-        ...(defaultMatchMedia?.(query) as MediaQueryList),
-        matches: query === AGENT_PANE_OVERLAY_QUERY,
-      }))
     }
 
     beforeEach(() => {
@@ -823,9 +819,22 @@ describe('AgentPane', () => {
       expect(responding()).not.toBeInTheDocument()
     })
 
+    it('should close the overlay when the pane itself opens another page', async () => {
+      const user = userEvent.setup()
+      mockAppWidth(750)
+      getStatus.mockResolvedValue({ ...STATUS, eligible_target_names: [] })
+      renderOpenPane()
+      expect(await screen.findByRole('dialog', { name: 'Agent conversation' })).toBeInTheDocument()
+
+      await user.click(await screen.findByRole('button', { name: 'Register a target' }))
+
+      await waitFor(() => { expect(overlaidPane()).not.toBeInTheDocument() })
+      expect(currentPage()).toHaveTextContent('/registry')
+    })
+
     it('should keep the overlay open while unsaved work holds a linked attack, and close it once the attack opens', async () => {
       const user = userEvent.setup()
-      showAsOverlay()
+      mockAppWidth(750)
       renderOpenPane({ unsavedWork: true })
       expect(await screen.findByRole('dialog', { name: 'Agent conversation' })).toBeInTheDocument()
       await sendHello(user)
@@ -848,7 +857,7 @@ describe('AgentPane', () => {
       'should keep the overlay open after a %s-click, which opens the link outside this tab',
       async (key: string) => {
         const user = userEvent.setup()
-        showAsOverlay()
+        mockAppWidth(750)
         renderOpenPane()
         expect(await screen.findByRole('dialog', { name: 'Agent conversation' })).toBeInTheDocument()
         await sendHello(user)

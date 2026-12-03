@@ -14,10 +14,6 @@ interface AgentPaneSpace {
   readonly overlay: boolean
 }
 
-interface AgentPaneWidthInput extends AgentPaneSpace {
-  readonly width: number
-}
-
 /** The narrowest and widest the pane can be drawn in the given space. */
 export interface AgentPaneWidthBounds {
   readonly min: number
@@ -32,10 +28,4 @@ export function agentPaneWidthBounds({ availableWidth, overlay }: AgentPaneSpace
   const dockedLimit = Math.max(AGENT_PANE_MIN_WIDTH_PX, availableWidth - DOCKED_WORKSPACE_MIN_WIDTH_PX)
   const max = Math.min(availableWidth, AGENT_PANE_MAX_WIDTH_PX, overlay ? availableWidth : dockedLimit)
   return { min: Math.min(AGENT_PANE_ROOMY_MIN_WIDTH_PX, max), max }
-}
-
-/** The width to draw the pane at: the saved width, kept within what the space allows. */
-export function clampAgentPaneWidth({ width, ...space }: AgentPaneWidthInput): number {
-  const { min, max } = agentPaneWidthBounds(space)
-  return Math.min(max, Math.max(min, width))
 }

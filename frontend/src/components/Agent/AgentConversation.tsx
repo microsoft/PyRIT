@@ -32,8 +32,6 @@ interface AgentConversationProps {
   readonly follow: FollowLatest<HTMLDivElement>
   /** Registered targets, to name the model of a target the conversation switches to. */
   readonly targets: readonly TargetInstance[]
-  /** Called once the app opens a reply's link to a Co-PyRIT page that the operator clicked to open in this tab. */
-  readonly onFollowAppLink?: () => void
 }
 
 /**
@@ -44,7 +42,7 @@ interface AgentConversationProps {
  * offers Jump to latest.
  */
 export default function AgentConversation({
-  messages, activeLookups, responding, interrupted, follow, targets, onFollowAppLink,
+  messages, activeLookups, responding, interrupted, follow, targets,
 }: AgentConversationProps) {
   const styles = useAgentConversationStyles()
   const { ref, onScroll, following, jumpToLatest } = follow
@@ -58,8 +56,7 @@ export default function AgentConversation({
         return <div key={item.key} className={styles.operatorMessage}>{item.text}</div>
       case 'reply':
         return (
-          <MarkdownContent key={item.key} content={item.text} className={styles.reply}
-            appLink={replyAppLink} onAppLinkOpened={onFollowAppLink} />
+          <MarkdownContent key={item.key} content={item.text} className={styles.reply} appLink={replyAppLink} />
         )
       case 'turnEnd':
         return <p key={item.key} className={styles.turnEnd}>{item.text}</p>

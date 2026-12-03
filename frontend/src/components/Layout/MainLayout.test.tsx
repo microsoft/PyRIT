@@ -3,14 +3,22 @@
  * Licensed under the MIT license.
  */
 
-import { render, screen, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { FluentProvider, overlayDrawerClassNames, webLightTheme } from "@fluentui/react-components";
+import { MemoryRouter } from "react-router";
 import AgentPane from "@/components/Agent/AgentPane";
+import { useAgentConversation } from "@/hooks/useAgentConversation";
+import { useAgentPageReference } from "@/hooks/useAgentPageReference";
 import { AgentPaneProvider } from "@/hooks/useAgentPane";
+import { useAgentStatus } from "@/hooks/useAgentStatus";
 import { ThemeProvider, useTheme } from "@/hooks/useTheme";
 import { UserPreferencesProvider } from "@/hooks/useUserPreferences";
-import { readUserPreferences } from "@/utils/userPreferences";
+import { mockAppWidth, mockElementWidth } from "@/test-utils/layout";
+import type { TargetInstance } from "@/types";
+import { AGENT_PANE_DEFAULT_WIDTH_PX } from "@/utils/agentPaneWidth";
+import { DEFAULT_USER_PREFERENCES, readUserPreferences, writeUserPreferences } from "@/utils/userPreferences";
 import MainLayout from "./MainLayout";
 
 // Mock the api module
@@ -24,6 +32,9 @@ jest.mock("../../services/api", () => ({
   operationsApi: {
     list: jest.fn(() => new Promise(() => {})),
   },
+  agentApi: {
+    getStatus: jest.fn(),
+  },
 }));
 
 // Without sign-in configuration the real account button renders nothing.
@@ -31,7 +42,7 @@ jest.mock("@/components/UserAccountButton", () => ({
   UserAccountButton: () => <button>Account</button>,
 }));
 
-import { versionApi } from "../../services/api";
+import { agentApi, versionApi } from "../../services/api";
 
 const mockedVersionApi = versionApi as jest.Mocked<typeof versionApi>;
 
@@ -39,42 +50,15 @@ const renderWithProvider = (ui: React.ReactElement) => {
   return render(
     <UserPreferencesProvider accountKey="local">
       <AgentPaneProvider>
-        <FluentProvider theme={webLightTheme}>{ui}</FluentProvider>
+        <FluentProvider theme={webLightTheme}>
+          <MemoryRouter>{ui}</MemoryRouter>
+        </FluentProvider>
       </AgentPaneProvider>
     </UserPreferencesProvider>,
   );
 };
 
 const defaultMatchMedia = jest.mocked(window.matchMedia).getMockImplementation();
-
-function mockAppWidth(width: number): void {
-  jest.mocked(window.matchMedia).mockImplementation((query: string) => ({
-    matches: (query === "(max-width: 750px)" && width <= 750) || (query === "(max-width: 600px)" && width <= 600),
-    media: query,
-    onchange: null,
-    addListener: jest.fn(),
-    removeListener: jest.fn(),
-    addEventListener: jest.fn(),
-    removeEventListener: jest.fn(),
-    dispatchEvent: jest.fn(),
-  }));
-}
-
-/** Report a fixed width for every observed element, such as the workspace beside the pane. */
-function mockWorkspaceWidth(width: number): void {
-  jest.spyOn(globalThis, "ResizeObserver").mockImplementation((
-    callback: (entries: ResizeObserverEntry[], observer: ResizeObserver) => void,
-  ) => {
-    const observer: ResizeObserver = {
-      observe: (element: Element) => {
-        callback([{ target: element, contentRect: { width } } as unknown as ResizeObserverEntry], observer);
-      },
-      unobserve: () => {},
-      disconnect: () => {},
-    };
-    return observer;
-  });
-}
 
 describe("MainLayout", () => {
   beforeEach(() => {
@@ -374,23 +358,36 @@ describe("MainLayout", () => {
   });
 
   describe("Agent pane", () => {
-    const agentPane = (
-      <AgentPane targets={[]} targetsLoading={false} targetsError={null}
-        onRetryTargets={jest.fn()} onOpenTargetSetup={jest.fn()}
-        agent={{ status: null, error: null, loading: true, retry: jest.fn() }}
-        conversation={{
-          conversation: null, messages: [], activeTurn: null, interrupted: false, starting: false, error: null,
-          send: jest.fn(), stop: jest.fn(),
-        }} />
-    );
-    const renderLayout = () => renderWithProvider(
+    const NO_TARGETS: TargetInstance[] = [];
+
+    /** The pane with its state read as App reads it. */
+    function AgentPaneFromHooks() {
+      const agent = useAgentStatus(NO_TARGETS);
+      const conversation = useAgentConversation("alice");
+      const page = useAgentPageReference("/");
+      return (
+        <AgentPane targets={NO_TARGETS} targetsLoading={false} targetsError={null}
+          onRetryTargets={jest.fn()} onOpenTargetSetup={jest.fn()}
+          agent={agent} conversation={conversation} page={page} operator="alice" />
+      );
+    }
+
+    const renderLayout = (agentPane: React.ReactNode = <AgentPaneFromHooks />) => renderWithProvider(
       <MainLayout {...defaultProps} onStartTour={jest.fn()} agentPane={agentPane}>
         <div>Page</div>
       </MainLayout>
     );
 
+    function saveAgentPaneOpen(open: boolean): void {
+      writeUserPreferences("local", {
+        ...DEFAULT_USER_PREFERENCES,
+        agentPane: { open, width: AGENT_PANE_DEFAULT_WIDTH_PX, target: null, conversationId: null },
+      });
+    }
+
     beforeEach(() => {
       mockedVersionApi.getVersion.mockResolvedValue({ version: "1.0.0" });
+      jest.mocked(agentApi.getStatus).mockReturnValue(new Promise(() => {}));
       mockAppWidth(1280);
     });
 
@@ -492,7 +489,7 @@ describe("MainLayout", () => {
     it("should fit the docked pane to the workspace beside it", async () => {
       const user = userEvent.setup();
       mockAppWidth(751);
-      mockWorkspaceWidth(527);
+      mockElementWidth(527);
       renderLayout();
 
       await user.click(screen.getByRole("button", { name: "Agent" }));
@@ -510,6 +507,85 @@ describe("MainLayout", () => {
 
       expect(screen.getByRole("complementary", { name: "Agent conversation" })).toHaveStyle({ width: "406px" });
       await waitFor(() => expect(readUserPreferences("local").agentPane?.width).toBe(406));
+    });
+
+    it("should close the docked pane in this tab only when the app narrows, and bring it back when it widens", async () => {
+      const user = userEvent.setup();
+      const setAppWidth = mockAppWidth(1280);
+      renderLayout();
+      const agentButton = screen.getByRole("button", { name: "Agent" });
+      await user.click(agentButton);
+
+      setAppWidth(750);
+
+      await waitFor(() => {
+        expect(screen.queryByRole("complementary", { name: "Agent conversation" })).not.toBeInTheDocument();
+      });
+      expect(screen.queryByRole("dialog", { name: "Agent conversation" })).not.toBeInTheDocument();
+      expect(agentButton).toHaveAttribute("aria-expanded", "false");
+      expect(readUserPreferences("local").agentPane?.open).toBe(true);
+
+      setAppWidth(1280);
+
+      expect(await screen.findByRole("complementary", { name: "Agent conversation" })).toBeInTheDocument();
+    });
+
+    it("should open the overlay with one press of Agent after narrowing closed the pane", async () => {
+      const user = userEvent.setup();
+      const setAppWidth = mockAppWidth(1280);
+      renderLayout();
+      await user.click(screen.getByRole("button", { name: "Agent" }));
+      setAppWidth(750);
+      await waitFor(() => {
+        expect(screen.queryByRole("complementary", { name: "Agent conversation" })).not.toBeInTheDocument();
+      });
+
+      await user.click(screen.getByRole("button", { name: "Agent" }));
+
+      expect(await screen.findByRole("dialog", { name: "Agent conversation" })).toBeInTheDocument();
+    });
+
+    it("should restore an open overlay into the measured workspace, mounting the pane once", async () => {
+      mockAppWidth(750);
+      saveAgentPaneOpen(true);
+      let mounts = 0;
+      function CountedPane() {
+        useEffect(() => { mounts += 1; }, []);
+        return <p>Pane contents</p>;
+      }
+
+      renderLayout(<CountedPane />);
+
+      expect(await screen.findByRole("dialog", { name: "Agent conversation" })).toBeInTheDocument();
+      expect(mounts).toBe(1);
+      await screen.findByText("Co-PyRIT 1.0.0");
+    });
+
+    it("should not move focus when another tab opens the pane", async () => {
+      renderLayout();
+      const tourButton = screen.getByRole("button", { name: /take a tour/i });
+      tourButton.focus();
+
+      saveAgentPaneOpen(true);
+      act(() => { window.dispatchEvent(new StorageEvent("storage", { key: null, storageArea: window.localStorage })); });
+
+      expect(await screen.findByRole("complementary", { name: "Agent conversation" })).toBeInTheDocument();
+      expect(tourButton).toHaveFocus();
+    });
+
+    it("should show a failing pane's error in the pane and keep the rest of the app", async () => {
+      jest.spyOn(console, "error").mockImplementation(() => {});
+      function FailingPane(): React.ReactNode {
+        throw new Error("Pane crash");
+      }
+      saveAgentPaneOpen(true);
+
+      renderLayout(<FailingPane />);
+
+      expect(screen.getByText(/Something went wrong: Pane crash/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Agent" })).toBeInTheDocument();
+      expect(screen.getByText("Page")).toBeInTheDocument();
+      await screen.findByText("Co-PyRIT 1.0.0");
     });
   });
 });
