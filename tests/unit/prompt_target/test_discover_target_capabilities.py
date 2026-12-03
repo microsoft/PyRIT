@@ -497,6 +497,26 @@ async def test_failed_probe_conversation_reset_does_not_change_the_result() -> N
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_failed_probe_conversation_resets_log_one_warning(caplog: pytest.LogCaptureFixture) -> None:
+    target = _ConversationStateTarget()
+    with (
+        patch.object(type(target), "_SUPPORTS_CHAT_CAPABILITY_PROBES", True),
+        patch.object(
+            target, "reset_conversation_async", new_callable=AsyncMock, side_effect=RuntimeError("closed")
+        ) as reset,
+        caplog.at_level(logging.DEBUG),
+    ):
+        await discover_target_capabilities_async(target=target, raise_on_error=False, retries=0)
+
+    attempts = reset.await_count
+    assert attempts > 1
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert warnings == [
+        f"Could not release {attempts} of {attempts} capability probe conversations; last error: RuntimeError: closed"
+    ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("declared", [False, True])
 async def test_strict_discovery_runs_chat_probes_only_for_declared_targets(declared: bool) -> None:
     target = _ConversationStateTarget()
@@ -1436,6 +1456,8 @@ def test_probe_removes_nested_and_legacy_tool_settings(target_type: type[PromptT
             "metadata": {"keep": "yes"},
             "extra_body": {"metadata": {"keep": "yes"}},
         }
+        assert not target._execute_tools
+        assert target._suppress_tools
     assert target._extra_body_parameters is body
     assert body == original
 

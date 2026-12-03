@@ -46,7 +46,6 @@ from collections.abc import Awaitable, Callable, Generator, Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
 
 from pyrit.common.attack_result_scope import get_current_attack_result_id
 from pyrit.common.path import DATASETS_PATH
@@ -64,7 +63,6 @@ from pyrit.prompt_target.common.target_capabilities import (
 )
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
-from pyrit.prompt_target.common.utils import without_tool_settings
 
 logger = logging.getLogger(__name__)
 
@@ -270,28 +268,8 @@ def _permissive_configuration(
     # custom normalizer overrides from the target's runtime configuration.
     probe_configuration = TargetConfiguration(capabilities=permissive_caps)
     # Both overrides apply to this task only, so other requests to a live target are unaffected.
-    with target._probe_scope(configuration=probe_configuration, attributes=_probe_tool_settings(target=target)):
+    with target._probe_scope(configuration=probe_configuration, attributes=target._capability_probe_attributes()):
         yield
-
-
-def _probe_tool_settings(*, target: PromptTarget) -> dict[str, Any]:
-    """
-    Return task-local settings that keep configured tools out of probe requests.
-
-    Returns:
-        dict[str, Any]: Attribute values for ``PromptTarget._probe_scope``.
-    """
-    from pyrit.prompt_target.litellm_chat_target import LiteLLMChatTarget
-    from pyrit.prompt_target.openai.openai_chat_target import OpenAIChatTarget
-    from pyrit.prompt_target.openai.openai_response_target import OpenAIResponseTarget
-
-    if not isinstance(target, (OpenAIChatTarget, OpenAIResponseTarget, LiteLLMChatTarget)):
-        return {}
-    return {
-        "_extra_body_parameters": without_tool_settings(target._extra_body_parameters),
-        "_execute_tools": False,
-        "_suppress_tools": True,
-    }
 
 
 def _track_probe_conversation(conversation_id: str) -> str:
@@ -311,17 +289,32 @@ async def _reset_probe_conversations_async(
     *, target: PromptTarget, conversation_ids: Iterable[str], timeout_s: float
 ) -> None:
     """Release target-side state for each probe conversation concurrently, logging failures instead of raising."""
+    ordered = sorted(conversation_ids)
 
-    async def reset_async(conversation_id: str) -> None:
+    async def reset_async(conversation_id: str) -> BaseException | None:
         try:
             async with asyncio.timeout(timeout_s):
                 await target.reset_conversation_async(conversation_id=conversation_id)
         except Exception as exc:
-            logger.warning(
+            logger.debug(
                 "Could not reset capability probe conversation %s: %s: %s", conversation_id, type(exc).__name__, exc
             )
+            return exc
+        return None
 
-    await asyncio.gather(*(reset_async(conversation_id) for conversation_id in sorted(conversation_ids)))
+    errors = [
+        error
+        for error in await asyncio.gather(*(reset_async(conversation_id) for conversation_id in ordered))
+        if error is not None
+    ]
+    if errors:
+        logger.warning(
+            "Could not release %d of %d capability probe conversations; last error: %s: %s",
+            len(errors),
+            len(ordered),
+            type(errors[-1]).__name__,
+            errors[-1],
+        )
 
 
 def _new_conversation_id() -> str:

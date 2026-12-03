@@ -1154,6 +1154,17 @@ class PromptTarget(Identifiable):
         finally:
             self._CONFIGURATION_SCOPES.reset(token)
 
+    def _capability_probe_attributes(self) -> dict[str, Any]:
+        """
+        Return task-local settings that keep this target's configured tools out of capability probes.
+
+        Capability discovery passes them to ``_probe_scope``. Targets that send configured tools override this.
+
+        Returns:
+            dict[str, Any]: Values for this target's task-local attributes; empty when it has no tool settings.
+        """
+        return {}
+
     @contextmanager
     def _probe_scope(
         self, *, configuration: TargetConfiguration, attributes: Mapping[str, Any]
