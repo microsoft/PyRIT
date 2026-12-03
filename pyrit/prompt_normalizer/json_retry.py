@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, TypeVar
 
-from pyrit.exceptions import pyrit_json_retry
+from pyrit.exceptions import AdversarialChatRefusedException, InvalidJsonException, pyrit_json_retry
 from pyrit.models import ConversationRetryReason
 
 if TYPE_CHECKING:
@@ -37,7 +37,9 @@ async def send_json_with_retry_async(
     clean conversation identical to the first attempt, instead of replaying its own malformed reply.
 
     The retry loop keeps the ``@pyrit_json_retry`` (tenacity) decorator so retry logging and
-    the ``RetryCollector`` attribution driven by ``after=log_exception`` are preserved.
+    the ``RetryCollector`` attribution driven by ``after=log_exception`` are preserved. It also
+    retries a refusal the same way, but only within the first three attempts: a model that
+    refused sometimes complies on a fresh attempt, but rarely after a few.
 
     Args:
         normalizer (PromptNormalizer): Normalizer used to send the message. Its memory is the
@@ -48,8 +50,9 @@ async def send_json_with_retry_async(
         conversation_id (str): The conversation the message belongs to. Stays stable across
             attempts; only the failed turn's pieces are rolled back.
         parse (Callable[[Message], T]): Turns the response into the parsed result. Must raise
-            ``InvalidJsonException`` on a bad parse to trigger a retry. Other exceptions
-            (e.g. blocked/empty) propagate without retrying.
+            ``InvalidJsonException`` on a bad parse, or ``AdversarialChatRefusedException`` when
+            the model refused, to trigger a retry. Other exceptions (e.g. blocked/empty)
+            propagate without retrying.
         on_response (Callable[[Message], None] | None): Optional observer called for each
             persisted response before parsing. Defaults to None.
 
@@ -58,14 +61,17 @@ async def send_json_with_retry_async(
 
     Raises:
         InvalidJsonException: When parsing still fails after the retry budget is exhausted.
+        AdversarialChatRefusedException: When the model still refuses after its retries.
         ValueError: If the target returns no response.
     """
     memory = normalizer.memory
     existing_pieces = await memory.get_message_pieces_async(conversation_id=conversation_id)
     baseline = max((piece.sequence for piece in existing_pieces), default=-1)
+    retry_reason = ConversationRetryReason.JSON_PARSING
 
     @pyrit_json_retry
     async def _attempt_async() -> T:
+        nonlocal retry_reason
         deleted = await memory.delete_conversation_pieces_after_sequence_async(
             conversation_id=conversation_id, sequence=baseline
         )
@@ -74,7 +80,7 @@ async def send_json_with_retry_async(
                 await memory.add_conversation_retry_async(
                     conversation_id=conversation_id,
                     sequence=baseline + 1,
-                    reason=ConversationRetryReason.JSON_PARSING,
+                    reason=retry_reason,
                 )
             )
         response = await normalizer.send_prompt_async(message=message, conversation_id=conversation_id, target=target)
@@ -82,6 +88,13 @@ async def send_json_with_retry_async(
             raise ValueError(f"No response received for conversation ID: {conversation_id}")
         if on_response:
             on_response(response)
-        return parse(response)
+        try:
+            return parse(response)
+        except AdversarialChatRefusedException:
+            retry_reason = ConversationRetryReason.REFUSAL
+            raise
+        except InvalidJsonException:
+            retry_reason = ConversationRetryReason.JSON_PARSING
+            raise
 
     return await _attempt_async()

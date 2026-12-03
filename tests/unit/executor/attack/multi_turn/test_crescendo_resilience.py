@@ -20,6 +20,7 @@ from pyrit.executor.attack import (
     CrescendoAttackContext,
     CrescendoAttackResult,
 )
+from pyrit.executor.attack.core.attack_preparation import AttackPreparationFailure, AttackPreparationFailureKind
 from pyrit.memory import CentralMemory
 from pyrit.models import AttackOutcome, ComponentIdentifier, ConversationType, Message, MessagePiece, Score
 from pyrit.prompt_normalizer import PromptNormalizer
@@ -932,6 +933,76 @@ class TestCrescendoTerminalBoundaries:
         assert stored_results[0].outcome is AttackOutcome.ERROR
         assert stored_results[0].total_retries == 2
         assert all(event.exception_type == "InvalidJsonException" for event in stored_results[0].retry_events)
+
+    @pytest.mark.parametrize("target_refused", [False, True], ids=["after_turn", "after_backtrack"])
+    async def test_adversarial_refusal_after_target_was_reached_truncates_the_run(self, target_refused: bool):
+        event_log: list[str] = []
+        refusal = json.dumps({"next_message": "", "rationale": "I will not continue.", "last_response_summary": ""})
+        adversarial_target = _ScriptedTarget(
+            name="adversarial",
+            # conftest sets RETRY_MAX_NUM_ATTEMPTS=2, so a refusal is asked twice.
+            script=[_adversarial_reply(1), refusal, refusal],
+            event_log=event_log,
+        )
+        objective_target = _ScriptedTarget(name="objective", script=["response-1"], event_log=event_log)
+        refusal_scorer = _scorer("RefusalScorer")
+        refusal_scorer.score_async.return_value = [
+            _score(value=target_refused, name="RefusalScorer", rationale="refusal check")
+        ]
+        attack = _build_attack(
+            adversarial_target=adversarial_target,
+            objective_target=objective_target,
+            objective_scorer=_scorer("ObjectiveScorer"),
+            refusal_scorer=refusal_scorer,
+        )
+
+        with patch.object(
+            MessageScorer,
+            "score_response_async",
+            new_callable=AsyncMock,
+            return_value=_objective_scoring_result(_false_objective_score(1)),
+        ):
+            result = await attack.execute_with_context_async(context=_context())
+
+        assert event_log == ["adversarial", "objective", "adversarial", "adversarial"]
+        assert result.outcome is AttackOutcome.UNDETERMINED
+        assert "I will not continue." in (result.outcome_reason or "")
+        assert result.executed_turns == (0 if target_refused else 1)
+        assert result.backtrack_count == (1 if target_refused else 0)
+        # The objective target was reached, even by a backtracked turn, so resume must not re-run the objective.
+        assert AttackPreparationFailure.from_result(result=result) is None
+
+    async def test_adversarial_refusal_after_prepended_history_is_a_preparation_failure(self):
+        event_log: list[str] = []
+        refusal = json.dumps({"next_message": "", "rationale": "I will not continue.", "last_response_summary": ""})
+        adversarial_target = _ScriptedTarget(name="adversarial", script=[refusal, refusal], event_log=event_log)
+        objective_target = _ScriptedTarget(name="objective", script=[], event_log=event_log)
+        attack = _build_attack(
+            adversarial_target=adversarial_target,
+            objective_target=objective_target,
+            objective_scorer=_scorer("ObjectiveScorer"),
+            refusal_scorer=_scorer("RefusalScorer"),
+        )
+        context = CrescendoAttackContext(
+            params=AttackParameters(
+                objective=_OBJECTIVE,
+                prepended_conversation=[
+                    Message.from_prompt(prompt="Hello", role="user"),
+                    Message.from_prompt(prompt="Hi there!", role="assistant"),
+                ],
+            )
+        )
+
+        result = await attack.execute_with_context_async(context=context)
+
+        # The prepended turn counts toward executed_turns, but no live turn reached the objective target,
+        # so the preparation marker makes resume re-run the objective.
+        assert event_log == ["adversarial", "adversarial"]
+        assert result.outcome is AttackOutcome.UNDETERMINED
+        assert result.executed_turns == 1
+        preparation_failure = AttackPreparationFailure.from_result(result=result)
+        assert preparation_failure is not None
+        assert preparation_failure.kind is AttackPreparationFailureKind.ADVERSARIAL_CHAT_REFUSED
 
     async def test_target_retry_exhaustion_persists_one_failed_send_and_propagates(self):
         event_log: list[str] = []

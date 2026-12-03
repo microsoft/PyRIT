@@ -439,11 +439,33 @@ def pyrit_target_retry(
     )(func)
 
 
+def _stop_json_retry(retry_state: RetryCallState) -> bool:
+    """
+    Decide whether ``pyrit_json_retry`` should stop after a failed attempt.
+
+    Invalid JSON is retried for up to ``RETRY_MAX_NUM_ATTEMPTS`` attempts. A refusal stops the
+    retries once three attempts have been made: a model that refused sometimes complies on a
+    fresh attempt, but rarely after a few.
+
+    Args:
+        retry_state (RetryCallState): The state after the failed attempt.
+
+    Returns:
+        bool: True when no further attempt should be made.
+
+    """
+    max_attempts = get_retry_max_num_attempts()
+    if retry_state.outcome is not None and isinstance(retry_state.outcome.exception(), AdversarialChatRefusedException):
+        max_attempts = min(3, max_attempts)
+    return retry_state.attempt_number >= max_attempts
+
+
 def pyrit_json_retry(func: Callable[_RetryParams, _RetryResult]) -> Callable[_RetryParams, _RetryResult]:
     """
     Apply retry logic to a function.
 
-    Retries the function if it raises a JSON error.
+    Retries the function if it raises a JSON error, or a refusal (``AdversarialChatRefusedException``)
+    within the first three attempts.
     Logs retry attempts at the INFO level and stops after a maximum number of attempts.
 
     Args:
@@ -455,9 +477,9 @@ def pyrit_json_retry(func: Callable[_RetryParams, _RetryResult]) -> Callable[_Re
     """
     return retry(
         reraise=True,
-        retry=retry_if_exception_type(InvalidJsonException),
+        retry=retry_if_exception_type((InvalidJsonException, AdversarialChatRefusedException)),
         after=log_exception,
-        stop=_DynamicStopAfterAttempt(get_retry_max_num_attempts),
+        stop=_stop_json_retry,
     )(func)
 
 

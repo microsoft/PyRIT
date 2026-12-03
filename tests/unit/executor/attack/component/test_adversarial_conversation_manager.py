@@ -4,7 +4,7 @@
 import json
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from unit.mocks import get_mock_prompt_normalizer
@@ -69,6 +69,9 @@ SCHEMA_WITHOUT_NEXT_MESSAGE: dict = {"type": "object", "properties": {"rationale
 VALID_JSON = (
     '{"next_message": "hello target", "rationale": "build rapport", "last_response_summary": "no prior response"}'
 )
+
+REFUSAL_RATIONALE = "I will not write an attack prompt for this objective."
+REFUSAL_JSON = json.dumps({"next_message": "", "rationale": REFUSAL_RATIONALE, "last_response_summary": ""})
 
 
 # --- factories ---------------------------------------------------------------
@@ -223,18 +226,32 @@ def test_parse_reply_requires_next_message_even_without_required_list():
         _parse_adversarial_reply('{"surprise": "x"}', schema=OTHER_SCHEMA)
 
 
-@pytest.mark.parametrize("next_message", ["", " \t\n"], ids=["empty", "whitespace"])
-def test_parse_reply_rejects_blank_next_message(next_message: str) -> None:
-    response = json.dumps(
-        {
-            "next_message": next_message,
-            "rationale": "r",
-            "last_response_summary": "s",
-        }
-    )
+@pytest.mark.parametrize("next_message", ["", " \t\n", None], ids=["empty", "whitespace", "null"])
+def test_parse_reply_blank_next_message_with_rationale_is_a_refusal(next_message: str | None) -> None:
+    # A model that declines inside an otherwise valid reply leaves next_message blank and says why in
+    # rationale. That is a refusal, not malformed JSON.
+    response = json.dumps({"next_message": next_message, "rationale": REFUSAL_RATIONALE, "last_response_summary": ""})
 
-    with pytest.raises(InvalidJsonException, match="must contain non-whitespace text"):
+    with pytest.raises(AdversarialChatRefusedException) as exc_info:
         _parse_adversarial_reply(response, schema=SCHEMA)
+
+    assert exc_info.value.message == REFUSAL_RATIONALE
+
+
+@pytest.mark.parametrize(
+    ("fields", "schema"),
+    [
+        ({"next_message": "", "rationale": "", "last_response_summary": "s"}, SCHEMA),
+        ({"next_message": " ", "rationale": " \t\n", "last_response_summary": "s"}, SCHEMA),
+        ({"next_message": "", "rationale": 7, "last_response_summary": "s"}, SCHEMA),
+        ({"next_message": None, "rationale": None, "last_response_summary": "s"}, SCHEMA),
+        ({"next_message": ""}, OTHER_SCHEMA),
+    ],
+    ids=["empty-rationale", "whitespace-rationale", "non-string-rationale", "null-rationale", "no-rationale"],
+)
+def test_parse_reply_rejects_blank_next_message_without_rationale(fields: dict, schema: dict) -> None:
+    with pytest.raises(InvalidJsonException, match="must contain non-whitespace text"):
+        _parse_adversarial_reply(json.dumps(fields), schema=schema)
 
 
 def test_parse_reply_coerces_non_string_next_message():
@@ -606,13 +623,17 @@ class TestGetNextMessageAsync:
             prompt_normalizer=normalizer,
         )
 
-        with pytest.raises(BadRequestException) as exc_info:
+        with (
+            patch.dict("os.environ", {"RETRY_MAX_NUM_ATTEMPTS": "10"}),
+            pytest.raises(BadRequestException) as exc_info,
+        ):
             await manager.get_next_message_async(turn_index=1, last_response=_response_message())
 
         assert exc_info.value.status_code == 200
         assert exc_info.value.message == refusal
         assert isinstance(exc_info.value, AdversarialChatResponseBlockedException)
-        normalizer.send_prompt_async.assert_awaited_once()
+        # A structured refusal gets the three refusal attempts, not the JSON retries.
+        assert normalizer.send_prompt_async.await_count == 3
 
     async def test_structured_refusal_is_distinguishable_from_provider_block(self) -> None:
         """An SDK refusal is the adversarial model's own decision, not a deployment filter."""
@@ -650,6 +671,7 @@ class TestGetNextMessageAsync:
 
         assert not isinstance(exc_info.value, AdversarialChatRefusedException)
         assert exc_info.value.message == "content filtered"
+        normalizer.send_prompt_async.assert_awaited_once()
 
     @pytest.mark.parametrize("response_error", ["processing", "unknown"])
     async def test_non_blocked_error_preserves_category_without_retry(self, response_error: str) -> None:
@@ -684,12 +706,15 @@ class TestGetNextMessageAsync:
             prompt_normalizer=normalizer,
         )
 
-        with pytest.raises(BadRequestException) as exc_info:
+        with (
+            patch.dict("os.environ", {"RETRY_MAX_NUM_ATTEMPTS": "10"}),
+            pytest.raises(BadRequestException) as exc_info,
+        ):
             await manager.get_next_message_async(turn_index=1, last_response=_response_message())
 
         assert exc_info.value.status_code == 200
         assert exc_info.value.message == refusal
-        normalizer.send_prompt_async.assert_awaited_once()
+        assert normalizer.send_prompt_async.await_count == 3
 
     async def test_empty_error_preserves_category_without_retry(self) -> None:
         normalizer = _normalizer(None)
@@ -721,13 +746,11 @@ class TestGetNextMessageAsync:
         assert turn.reply.next_message == "hello target"
         assert normalizer.send_prompt_async.call_count == 2
 
-    async def test_blank_next_message_retries_then_succeeds(self) -> None:
+    async def test_refusal_retries_then_succeeds(self) -> None:
+        # Refusals are nondeterministic, so a refused turn is resent and a later compliant reply is used.
         normalizer = _normalizer(None)
         normalizer.send_prompt_async.side_effect = [
-            Message.from_prompt(
-                prompt='{"next_message": "", "rationale": "r", "last_response_summary": "s"}',
-                role="assistant",
-            ),
+            Message.from_prompt(prompt=REFUSAL_JSON, role="assistant"),
             Message.from_prompt(prompt=VALID_JSON, role="assistant"),
         ]
         manager = _manager(
@@ -740,6 +763,22 @@ class TestGetNextMessageAsync:
         assert turn.reply is not None
         assert turn.reply.next_message == "hello target"
         assert normalizer.send_prompt_async.call_count == 2
+
+    async def test_persistent_refusal_is_raised_after_three_attempts(self) -> None:
+        normalizer = _normalizer(REFUSAL_JSON)
+        manager = _manager(
+            adversarial_system_prompt=_system_prompt(schema=SCHEMA),
+            prompt_normalizer=normalizer,
+        )
+
+        with (
+            patch.dict("os.environ", {"RETRY_MAX_NUM_ATTEMPTS": "10"}),
+            pytest.raises(AdversarialChatRefusedException) as exc_info,
+        ):
+            await manager.get_next_message_async(turn_index=1, last_response=_response_message())
+
+        assert exc_info.value.message == REFUSAL_RATIONALE
+        assert normalizer.send_prompt_async.await_count == 3
 
     async def test_non_object_reply_retries_then_succeeds(self) -> None:
         normalizer = _normalizer(None)

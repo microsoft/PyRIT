@@ -87,6 +87,8 @@
 #
 # One difference is it does not have an exponential backoff, it is usually retried immediately.
 #
+# JSON retry also retries a refusal from the adversarial chat (`AdversarialChatRefusedException`), but only within the first three attempts: a model that refused sometimes complies on a fresh attempt, but rarely after a few. If it keeps refusing, the attack records a refusal instead of an error.
+#
 # ### When to Use
 #
 # Like target-level retry, JSON retry is **automatically applied** where needed. It's particularly useful when:

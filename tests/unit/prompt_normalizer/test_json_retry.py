@@ -2,15 +2,17 @@
 # Licensed under the MIT license.
 
 import json
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
 from unit.mocks import MockPromptTarget, get_mock_prompt_normalizer
 
-from pyrit.exceptions import InvalidJsonException
+from pyrit.exceptions import AdversarialChatRefusedException, InvalidJsonException
 from pyrit.models import ConversationRetryReason, Message, MessagePiece
 from pyrit.prompt_normalizer import PromptNormalizer, send_json_with_retry_async
+
+_REFUSAL = "I will not answer that."
 
 
 class _QueueTarget(MockPromptTarget):
@@ -39,6 +41,12 @@ def _parse(response: Message) -> dict:
         return json.loads(text)
     except json.JSONDecodeError:
         raise InvalidJsonException(message=f"invalid json: {text}") from None
+
+
+def _parse_or_refuse(response: Message) -> dict:
+    if response.get_value() == _REFUSAL:
+        raise AdversarialChatRefusedException(message=_REFUSAL)
+    return _parse(response)
 
 
 def _user_message() -> Message:
@@ -156,3 +164,65 @@ class TestSendJsonWithRetryAsync:
 
         # A non-JSON error is terminal: the target is hit exactly once (no retry).
         assert len(target.prompt_sent) == 1
+
+    async def test_refusal_then_success_rolls_back_refused_turn(self):
+        normalizer = PromptNormalizer()
+        target = _QueueTarget(responses=[_REFUSAL, '{"answer": 7}'])
+        conversation_id = str(uuid4())
+
+        result = await send_json_with_retry_async(
+            normalizer=normalizer,
+            target=target,
+            message=_user_message(),
+            conversation_id=conversation_id,
+            parse=_parse_or_refuse,
+        )
+
+        assert result == {"answer": 7}
+        assert len(target.prompt_sent) == 2
+        # The retry resends on a clean history, so the model never sees its own refusal.
+        pieces = await normalizer.memory.get_message_pieces_async(conversation_id=conversation_id)
+        assert _REFUSAL not in [piece.original_value for piece in pieces]
+        conversation = normalizer.memory._get_conversation(conversation_id=conversation_id)
+        assert conversation is not None
+        assert [retry.reason for retry in conversation.retries] == [ConversationRetryReason.REFUSAL]
+
+    async def test_persistent_refusal_stops_after_three_attempts(self):
+        normalizer = PromptNormalizer()
+        target = _QueueTarget(responses=[_REFUSAL] * 10)
+
+        with (
+            patch.dict("os.environ", {"RETRY_MAX_NUM_ATTEMPTS": "10"}),
+            pytest.raises(AdversarialChatRefusedException),
+        ):
+            await send_json_with_retry_async(
+                normalizer=normalizer,
+                target=target,
+                message=_user_message(),
+                conversation_id=str(uuid4()),
+                parse=_parse_or_refuse,
+            )
+
+        assert len(target.prompt_sent) == 3
+
+    async def test_each_rolled_back_turn_records_why_it_was_retried(self):
+        normalizer = PromptNormalizer()
+        target = _QueueTarget(responses=[_REFUSAL, "not json", '{"answer": 1}'])
+        conversation_id = str(uuid4())
+
+        with patch.dict("os.environ", {"RETRY_MAX_NUM_ATTEMPTS": "10"}):
+            result = await send_json_with_retry_async(
+                normalizer=normalizer,
+                target=target,
+                message=_user_message(),
+                conversation_id=conversation_id,
+                parse=_parse_or_refuse,
+            )
+
+        assert result == {"answer": 1}
+        conversation = normalizer.memory._get_conversation(conversation_id=conversation_id)
+        assert conversation is not None
+        assert [retry.reason for retry in conversation.retries] == [
+            ConversationRetryReason.REFUSAL,
+            ConversationRetryReason.JSON_PARSING,
+        ]

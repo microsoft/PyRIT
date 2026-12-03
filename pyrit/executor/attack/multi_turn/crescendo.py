@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
-from pyrit.exceptions import ComponentRole, execution_context
+from pyrit.exceptions import AdversarialChatResponseBlockedException, ComponentRole, execution_context
 from pyrit.executor.attack.component import (
     ConversationManager,
     PrependedConversationConfig,
@@ -20,6 +20,10 @@ from pyrit.executor.attack.component import (
 from pyrit.executor.attack.component.modality_router import _ModalityFeedbackRouter
 from pyrit.executor.attack.core import AttackAdversarialConfig, AttackConverterConfig, AttackScoringConfig
 from pyrit.executor.attack.core.attack_config import AdversarialPromptRequirements
+from pyrit.executor.attack.core.attack_preparation import (
+    AttackPreparationFailure,
+    AttackPreparationFailureKind,
+)
 from pyrit.executor.attack.core.attack_scoring import score_attack_response_async
 from pyrit.executor.attack.core.attack_strategy import attack_outcome_from_score
 from pyrit.executor.attack.multi_turn.multi_turn_attack_strategy import (
@@ -456,7 +460,10 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
             self._logger.info(f"Executing turn {context.executed_turns + 1}/{self._max_turns}")
 
             # Determine what to send next
-            message_to_send = await self._generate_next_prompt_async(context=context)
+            try:
+                message_to_send = await self._generate_next_prompt_async(context=context)
+            except AdversarialChatResponseBlockedException as blocked:
+                return self._create_adversarial_chat_blocked_result(context=context, blocked=blocked)
 
             # Clear refused text after it's been used
             context.refused_text = None
@@ -499,7 +506,57 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         else:
             outcome_reason = f"Max turns ({self._max_turns}) reached without achieving objective"
 
-        # Prepare the result
+        return self._create_attack_result(context=context, outcome=outcome, outcome_reason=outcome_reason)
+
+    def _create_adversarial_chat_blocked_result(
+        self, *, context: CrescendoAttackContext, blocked: AdversarialChatResponseBlockedException
+    ) -> CrescendoAttackResult:
+        """
+        Create the result for a run whose adversarial chat refused or was blocked instead of producing a turn.
+
+        As in ``RedTeamingAttack``, nothing new reached the objective target, so the outcome is UNDETERMINED
+        rather than a measured failure. The preparation marker, which makes resume re-run the objective, is
+        only set when this run never reached the objective target; a turn that was later backtracked did.
+
+        Args:
+            context (CrescendoAttackContext): The attack context.
+            blocked (AdversarialChatResponseBlockedException): The adversarial chat's refusal or block.
+
+        Returns:
+            CrescendoAttackResult: The UNDETERMINED result.
+        """
+        if context.last_response is not None:
+            return self._create_attack_result(
+                context=context,
+                outcome=AttackOutcome.UNDETERMINED,
+                outcome_reason=(
+                    f"Adversarial chat was blocked after {context.executed_turns} completed turn(s), "
+                    f"truncating the attack before it reached its turn limit. Details: {blocked}"
+                ),
+            )
+        kind = AttackPreparationFailureKind.from_exception(blocked)
+        preparation_failure = AttackPreparationFailure(kind=kind, reason=f"{kind.default_reason} Details: {blocked}")
+        return self._create_attack_result(
+            context=context,
+            outcome=AttackOutcome.UNDETERMINED,
+            outcome_reason=preparation_failure.reason,
+            metadata=preparation_failure.to_metadata(),
+        )
+
+    def _create_attack_result(
+        self,
+        *,
+        context: CrescendoAttackContext,
+        outcome: AttackOutcome,
+        outcome_reason: str,
+        metadata: dict[str, Any] | None = None,
+    ) -> CrescendoAttackResult:
+        """
+        Create a result from the current attack context.
+
+        Returns:
+            CrescendoAttackResult: The completed attack result, including the backtrack count.
+        """
         result = CrescendoAttackResult(
             atomic_attack_identifier=AtomicAttackIdentifier.build(attack_identifier=self.get_identifier()),
             conversation_id=context.session.conversation_id,
@@ -510,6 +567,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
             last_response=context.last_response.get_piece() if context.last_response else None,
             automated_score=context.last_score,
             related_conversations=context.related_conversations,
+            metadata=metadata or {},
             labels=context.memory_labels,
         )
         # setting metadata for backtrack count

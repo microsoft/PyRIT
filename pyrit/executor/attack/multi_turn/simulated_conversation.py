@@ -605,7 +605,8 @@ async def _write_one_shot_history_async(
     Request a history and send validation feedback in the same conversation until it passes.
 
     Responses that are not JSON at all are retried on a clean turn through the shared JSON retry
-    policy instead of spending an attempt. Blocked, refused, and empty responses end generation.
+    policy instead of spending an attempt; refusals get a few such retries too. Blocked and empty
+    responses, and refusals that persist, end generation.
 
     Returns:
         list[SeedPrompt]: The validated history, numbered from sequence 0.
