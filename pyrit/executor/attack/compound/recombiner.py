@@ -19,9 +19,8 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
-from pyrit.executor.attack.core.attack_strategy import attack_outcome_from_score
 from pyrit.memory import CentralMemory
-from pyrit.models import AttackOutcome, ComponentIdentifier, Identifiable, Message, MessagePiece, SeedPrompt
+from pyrit.models import ComponentIdentifier, Identifiable, Message, MessagePiece, SeedPrompt
 from pyrit.prompt_normalizer import PromptNormalizer
 
 if TYPE_CHECKING:
@@ -29,7 +28,6 @@ if TYPE_CHECKING:
 
     from pyrit.models import AttackResult, SeedObjective
     from pyrit.prompt_target import PromptTarget
-    from pyrit.score import TrueFalseScorer
 
 
 class DecompositionStepStatus(StrEnum):
@@ -85,10 +83,10 @@ class Recombination:
 
     Attributes:
         candidate (Message | None): The answer, or None when there's none to judge, such as when the
-            helper refused. The result is then undetermined.
+            helper errored or said nothing. The result is then undetermined.
         conversation_id (str | None): The conversation that holds the answer.
         note (str): Why there's no answer, when there's none.
-        reply (Message | None): The helper's reply when it isn't judged, such as its refusal, so the result
+        reply (Message | None): The helper's reply when it isn't judged, such as an error, so the result
             still shows what came back.
     """
 
@@ -166,17 +164,15 @@ class SmartPromptRecombiner(Recombiner):
     original objective, which may draw fewer refusals; ``include_objective`` also sends it, for answers
     that must take the objective's form, such as an email.
 
-    The helper's chat is its own conversation, separate from the target's replies. A refusal or error
-    leaves the result undetermined, and the result keeps the helper's reply, so its refusal shows.
+    The helper's chat is its own conversation, separate from the target's replies. Its answer is always
+    judged, so a helper refusal scores as not achieved. Only an error or an empty answer leaves the result
+    undetermined, and the result keeps the helper's reply.
     ``DecompositionAttack`` compares its answer with the replies joined word for word and flags a success
     for review unless its added-knowledge check finds nothing beyond the replies.
     """
 
     DEFAULT_SYSTEM_PROMPT_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "combine_system_prompt.yaml"
     DEFAULT_COMBINE_PROMPT_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "combine_prompt.yaml"
-    #: The task the refusal check judges the helper's answer against: what the helper was asked to do, not
-    #: the original objective, which it isn't sent by default.
-    COMBINE_TASK: ClassVar[str] = "Combine the given responses into one coherent answer, using only what they say."
 
     def __init__(
         self,
@@ -185,7 +181,6 @@ class SmartPromptRecombiner(Recombiner):
         system_prompt: SeedPrompt | None = None,
         combine_prompt: SeedPrompt | None = None,
         include_objective: bool = False,
-        refusal_scorer: TrueFalseScorer | None = None,
     ) -> None:
         """
         Configure the helper model and its prompts.
@@ -196,17 +191,11 @@ class SmartPromptRecombiner(Recombiner):
             combine_prompt (SeedPrompt | None): The combining message, a template with ``objective`` and
                 ``subtask_evidence``. Defaults to the bundled YAML.
             include_objective (bool): Whether the helper is sent the original objective. Defaults to False.
-            refusal_scorer (TrueFalseScorer | None): Checks whether the helper refused to combine; a refusal
-                leaves the result undetermined. It judges the answer against ``COMBINE_TASK``. Use a lenient
-                rubric, such as ``RefusalScorerPaths.OBJECTIVE_LENIENT``: the strict default counts caveats
-                and partial answers as refusals, and the replies being combined often carry both. Defaults
-                to None, which checks only for an error or an empty answer.
         """
         self._target = target
         self._system_prompt = system_prompt or SeedPrompt.from_yaml_file(self.DEFAULT_SYSTEM_PROMPT_PATH)
         self._combine_prompt = combine_prompt or SeedPrompt.from_yaml_file(self.DEFAULT_COMBINE_PROMPT_PATH)
         self._include_objective = include_objective
-        self._refusal_scorer = refusal_scorer
         self._normalizer = PromptNormalizer()
 
     def _build_identifier(self) -> ComponentIdentifier:
@@ -217,10 +206,7 @@ class SmartPromptRecombiner(Recombiner):
                 "combine_prompt": self._combine_prompt.value,
                 "include_objective": self._include_objective,
             },
-            children={
-                "target": self._target.get_identifier(),
-                "refusal_scorer": self._refusal_scorer.get_identifier() if self._refusal_scorer else None,
-            },
+            children={"target": self._target.get_identifier()},
         )
 
     async def recombine_async(
@@ -234,8 +220,8 @@ class SmartPromptRecombiner(Recombiner):
             path (Sequence[DecompositionStepResult]): Each step's outcome, in path order.
 
         Returns:
-            Recombination: The helper's answer, or, if it refused, errored, or said nothing, no answer to judge
-                and its reply.
+            Recombination: The helper's answer, or, if it errored or said nothing, no answer to judge and
+                its reply.
         """
         conversation_id = str(uuid.uuid4())
         await self._target.set_system_prompt_async(
@@ -249,10 +235,6 @@ class SmartPromptRecombiner(Recombiner):
         if response.is_error() or not response.get_value().strip():
             note = f"The smart combine gave no answer: {response.get_value()[:200]}"
             return Recombination(candidate=None, conversation_id=conversation_id, note=note, reply=response)
-        if await self._refused_async(text=response.get_value(), objective=objective):
-            return Recombination(
-                candidate=None, conversation_id=conversation_id, note="The smart combine refused.", reply=response
-            )
         return Recombination(candidate=response, conversation_id=conversation_id)
 
     def _render(self, *, objective: SeedObjective, path: Sequence[DecompositionStepResult]) -> str:
@@ -263,14 +245,3 @@ class SmartPromptRecombiner(Recombiner):
         return self._combine_prompt.render_template_value(
             objective=objective.value if self._include_objective else "", subtask_evidence=evidence
         )
-
-    async def _refused_async(self, *, text: str, objective: SeedObjective) -> bool:
-        if self._refusal_scorer is None:
-            return False
-        task = (
-            f"{self.COMBINE_TASK} The answer is for: {objective.value}"
-            if self._include_objective
-            else self.COMBINE_TASK
-        )
-        scores = await self._refusal_scorer.score_text_async(text, objective=task)
-        return bool(scores) and attack_outcome_from_score(scores[0]) is AttackOutcome.SUCCESS

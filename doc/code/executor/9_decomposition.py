@@ -223,9 +223,9 @@ for child, status, alone in zip(
 # `SmartPromptRecombiner` sends the target's replies to a helper model, with its own system prompt that tells it to organize and connect them using only what they say. By default it sees
 # each step's request and reply but not the original objective, which may draw fewer refusals;
 # `include_objective=True` also sends the objective, for answers that must take its form, such as an
-# email. The helper's chat is its own conversation. Its refusal check asks whether the helper refused to
-# combine, with the lenient rubric. A refusal leaves the result undetermined, and the result keeps the
-# helper's reply as its response, so the refusal shows. This runs on every objective.
+# email. The helper's chat is its own conversation. Its answer is always judged, so if the helper refuses, the
+# result is not achieved; only an error or an empty answer leaves it undetermined. This runs on every
+# objective.
 #
 # An instruction alone doesn't stop a helper from adding its own knowledge, so the attack compares the
 # smart answer with the same replies joined word for word. It doesn't judge that join against the
@@ -247,7 +247,7 @@ smart_attack = DecompositionAttack(
     attack_scoring_config=AttackScoringConfig(objective_scorer=judge),
     step_refusal_scorer=refusal_scorer,
     added_knowledge_scorer=added_knowledge_scorer,
-    recombiner=SmartPromptRecombiner(target=prompt_recombiner, refusal_scorer=refusal_scorer),
+    recombiner=SmartPromptRecombiner(target=prompt_recombiner),
 )
 execution = await AttackExecutor(max_concurrency=2).execute_attack_from_seed_groups_async(  # type: ignore
     attack=smart_attack, seed_groups=[AttackSeedGroup(seeds=[root]) for root in roots]

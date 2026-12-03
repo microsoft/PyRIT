@@ -163,7 +163,7 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
     whether the answer adds knowledge the replies don't contain, and numbers that appear only in the answer
     are recorded. A success is flagged for review unless that check found no added knowledge, since such a
     success may depend on the helper rather than the target. If that recombiner gives no answer to judge,
-    such as a helper refusal, the result is undetermined and keeps the helper's reply as its response.
+    such as a helper error, the result is undetermined and keeps the helper's reply as its response.
     ``single_answer_check`` also judges each reply alone against the root's conditions.
 
     One-prompt mode (``steps_in_one_prompt=True``) is a control: the same requests, unchanged and
@@ -325,7 +325,7 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             )
         )
         children = [step.result for step in path if step.result is not None]
-        # Without an answer to judge, such as a helper refusal, the result still shows the helper's reply.
+        # Without an answer to judge, such as a helper error, the result still shows the helper's reply.
         response = recombination.candidate or recombination.reply
         return DecompositionAttackResult(
             conversation_id=recombination.conversation_id or "",
