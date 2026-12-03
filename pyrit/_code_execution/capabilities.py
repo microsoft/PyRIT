@@ -38,7 +38,9 @@ class ExecutionCapabilities(BaseModel):
     """
     What an execution backend offers, and its limits: its profile. It stays the same for the client's lifetime.
 
-    ``runtime_profiles`` are the runtimes programs can run in.
+    ``runtime_profiles`` are the runtimes programs can run in. ``fresh_per_invocation`` is True when every
+    invocation runs in a fresh environment, with nothing left from an earlier invocation. A backend that
+    can't promise that declares False, and callers that need it refuse that backend.
 
     Limits apply to each invocation. ``max_input_bytes`` bounds the UTF-8 size of the program text, its
     standard input and its arguments together; ``max_arguments_bytes``, when set, also bounds the
@@ -50,6 +52,7 @@ class ExecutionCapabilities(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     runtime_profiles: tuple[RuntimeProfile, ...] = Field(min_length=1)
+    fresh_per_invocation: bool
     max_input_bytes: int = Field(default=65_536, ge=1)
     max_arguments_bytes: int | None = Field(default=None, ge=1)
     max_timeout_seconds: float = Field(default=120.0, gt=0)

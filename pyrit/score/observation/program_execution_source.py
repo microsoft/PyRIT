@@ -41,11 +41,14 @@ class ProgramExecutionSource:
     references. A message must contain exactly one text piece; blocked or failed responses
     leave evidence unavailable. Code is not extracted from prose.
 
-    Each acquisition runs afresh and returns a new observation. Program failures are execution
-    evidence; infrastructure failures are acquisition errors. A request the client rejects before
-    running, such as one over its declared limits, leaves evidence unavailable. A run that stops after some
-    invocations leaves partial evidence. Streams retain at most ``max_output_chars`` characters
-    with truncation flags, and cleanup warnings remain in ``sandbox_warnings`` metadata.
+    Each acquisition runs afresh and returns a new observation. The client must declare
+    ``fresh_per_invocation``, so nothing an earlier run left behind can change a verdict.
+
+    Program failures are execution evidence; infrastructure failures are acquisition errors. A
+    request the client rejects before running, such as one over its declared limits, leaves
+    evidence unavailable. A run that stops after some invocations leaves partial evidence. Streams
+    retain at most ``max_output_chars`` characters with truncation flags, and cleanup warnings
+    remain in ``sandbox_warnings`` metadata.
     """
 
     def __init__(self, *, client: ExecutionClient, max_output_chars: int = 64_000) -> None:
@@ -53,14 +56,21 @@ class ProgramExecutionSource:
         Initialize with the client that runs submitted programs.
 
         Args:
-            client (ExecutionClient): Runs programs under its allowlisted runtime profiles.
+            client (ExecutionClient): Runs programs under its allowlisted runtime profiles, each
+                invocation in a fresh environment.
             max_output_chars (int): The most characters of each stream retained per invocation.
 
         Raises:
-            ValueError: If the output limit is not positive.
+            ValueError: If the output limit is not positive, or the client does not declare
+                ``fresh_per_invocation``.
         """
         if max_output_chars < 1:
             raise ValueError("max_output_chars must be positive.")
+        if not client.get_capabilities().fresh_per_invocation:
+            raise ValueError(
+                "ProgramExecutionSource needs an execution client that runs every invocation in a fresh "
+                "environment; this client does not declare fresh_per_invocation."
+            )
         self._client = client
         self._max_output_chars = max_output_chars
 

@@ -805,6 +805,7 @@ def test_capabilities_declare_the_configured_runtimes_and_limits(client: DockerE
     capabilities = client.get_capabilities()
     assert isinstance(client, ExecutionClient)
     assert capabilities.get_runtime_profile_names() == client.get_runtime_profile_names() == frozenset({"python"})
+    assert capabilities.fresh_per_invocation is True
     assert capabilities.min_timeout_seconds == capabilities.default_timeout_seconds == 10.0
     assert capabilities.max_timeout_seconds == 10.0
     assert capabilities.max_arguments_bytes == 8_192

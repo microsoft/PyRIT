@@ -215,6 +215,7 @@ class DockerExecutionClient:
         self._temp_root = Path(tempfile.gettempdir())
         self._capabilities = ExecutionCapabilities(
             runtime_profiles=tuple(RuntimeProfile(name=name) for name in sorted(self._profiles)),
+            fresh_per_invocation=True,  # every invocation gets a new container
             max_input_bytes=self._MAX_INPUT_BYTES,
             max_arguments_bytes=self._MAX_ARGUMENTS_BYTES,
             max_timeout_seconds=self._timeout_seconds,

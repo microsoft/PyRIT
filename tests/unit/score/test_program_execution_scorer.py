@@ -11,7 +11,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pyrit._code_execution import DockerExecutionClient, DockerRuntimeProfile, ExecutionInfrastructureError
+from pyrit._code_execution import (
+    DockerExecutionClient,
+    DockerRuntimeProfile,
+    ExecutionCapabilities,
+    ExecutionInfrastructureError,
+    RuntimeProfile,
+)
 from pyrit.models import (
     Acquisition,
     ComponentIdentifier,
@@ -69,9 +75,16 @@ def _event(*, invocation_index: int = 0, **updates: object) -> _ProgramExecution
 class _FakeSandbox:
     """Answers each invocation from a script keyed by its first argument, and records calls."""
 
-    def __init__(self, *, outputs: dict[str, dict[str, object]] | None = None, profiles: frozenset[str] | None = None):
+    def __init__(
+        self,
+        *,
+        outputs: dict[str, dict[str, object]] | None = None,
+        profiles: frozenset[str] | None = None,
+        fresh: bool = True,
+    ):
         self.outputs = outputs or {}
         self.profiles = profiles or frozenset({_PROFILE})
+        self.fresh = fresh
         self.calls: list[tuple[str, str, tuple[_ProgramInvocation, ...]]] = []
         self.error: ExecutionInfrastructureError | None = None
         self.stop_after: int | None = None
@@ -81,6 +94,12 @@ class _FakeSandbox:
 
     def get_runtime_profile_names(self) -> frozenset[str]:
         return self.profiles
+
+    def get_capabilities(self) -> ExecutionCapabilities:
+        return ExecutionCapabilities(
+            runtime_profiles=tuple(RuntimeProfile(name=name) for name in sorted(self.profiles)),
+            fresh_per_invocation=self.fresh,
+        )
 
     async def execute_async(
         self, *, program: str, runtime_profile_name: str, invocations: tuple[_ProgramInvocation, ...]
@@ -615,6 +634,14 @@ async def test_inverter_keeps_undetermined_async() -> None:
 def test_source_rejects_a_nonpositive_output_limit() -> None:
     with pytest.raises(ValueError, match="positive"):
         ProgramExecutionSource(client=_FakeSandbox(), max_output_chars=0)
+
+
+def test_source_refuses_a_client_whose_invocations_may_not_run_fresh() -> None:
+    sandbox = _FakeSandbox(fresh=False)
+
+    with pytest.raises(ValueError, match="fresh_per_invocation"):
+        ProgramExecutionSource(client=sandbox)
+    assert sandbox.calls == []
 
 
 def test_identifier_names_the_source_and_client() -> None:
