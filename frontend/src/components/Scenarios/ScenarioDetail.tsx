@@ -696,6 +696,12 @@ function ScenarioLaunchForm({
   const retryDatasetLoads = useDatasetAutoLoad(
     JSON.stringify([scenario.scenario_name, runtime.generation]), autoLoadNames, startDatasetLoad,
   )
+  // Nothing loads while the listing has failed, so a load Retry also checks the datasets again.
+  const datasetListingFailed = datasetMetadata.error !== null
+  const retryFailedDatasetLoads = useCallback((names: string[]) => {
+    retryDatasetLoads(names)
+    if (datasetListingFailed) reloadDatasetMetadata()
+  }, [retryDatasetLoads, datasetListingFailed, reloadDatasetMetadata])
   const confirmedDatasetSettings = currentDatasetEstimate?.status === 'resolved'
     ? currentDatasetEstimate.datasetSettings : undefined
   const checkingRefreshPolicies = supportsDatasets && selectedDatasetNames.length > 0 && currentDatasetEstimate === null
@@ -1130,7 +1136,7 @@ function ScenarioLaunchForm({
                 datasets={datasetMetadata.items} disabled={submitting}
                 loading={datasetMetadata.loading} metadataError={datasetMetadata.error}
                 loadingNames={datasetMetadata.loadingNames} loadErrors={datasetMetadata.loadErrors}
-                {...(selectionNeedsImport ? {} : { onRetryLoad: retryDatasetLoads })}
+                {...(selectionNeedsImport ? {} : { onRetryLoad: retryFailedDatasetLoads })}
                 compatibleOnly={compatibleDatasetsOnly}
                 required={datasetRequired} selectionError={datasetSelectionError} pickerRef={datasetPickerRef}
                 onReload={datasetMetadata.reload} onChange={setDatasetEdits} onValidationChange={setDatasetError}

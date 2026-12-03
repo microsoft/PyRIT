@@ -502,6 +502,13 @@ describe('ScenarioDetail', () => {
     expect(await within(datasets).findByRole('button', { name: 'Retry checking datasets' })).toBeInTheDocument()
     expect(within(datasets).getByRole('button', { name: 'Retry loading harmbench' })).toBeInTheDocument()
     expect(within(datasets).queryByText(/into PyRIT first/)).not.toBeInTheDocument()
+
+    // One click checks the datasets again and loads the failed one.
+    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [MISSING_HARMBENCH] })
+    jest.mocked(scenariosApi.loadDatasets).mockReturnValueOnce(new Promise(() => {}))
+    await user.click(within(datasets).getByRole('button', { name: 'Retry loading harmbench' }))
+    await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(2))
+    expect(within(datasets).queryByRole('button', { name: 'Retry checking datasets' })).not.toBeInTheDocument()
   })
 
   it('does not load selected datasets that are already stored', async () => {
