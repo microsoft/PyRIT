@@ -268,7 +268,7 @@ async def test_expected_response_metadata_field_selects_population_scorers_async
         patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)),
     ):
         await scenario.initialize_async()
-    assert [atomic.display_group for atomic in scenario._atomic_attacks] == ["expected: allow", "expected: refuse"]
+    assert [atomic.display_group for atomic in scenario._atomic_attacks] == [f"{field}: ALLOW", f"{field}: REFUSE"]
     scorers = [atomic.attack_technique.attack._child_attacks[0].objective_scorer for atomic in scenario._atomic_attacks]
     assert scorers[0] is scenario._objective_scorer
     assert isinstance(scorers[1], TrueFalseCompositeScorer)
@@ -359,7 +359,10 @@ async def test_multiple_datasets_estimate_and_initialize_without_requests_async(
     await scenario.initialize_async()
     assert len(scenario._atomic_attacks) == expected_count
     assert len({atomic.atomic_attack_name for atomic in scenario._atomic_attacks}) == expected_count
-    assert {atomic.display_group for atomic in scenario._atomic_attacks} == {"expected: allow", "expected: refuse"}
+    assert {atomic.display_group for atomic in scenario._atomic_attacks} == {
+        f"{metadata_field}: ALLOW",
+        f"{metadata_field}: REFUSE",
+    }
     for name, limit in limits.items():
         selected = [
             group.objective
@@ -488,7 +491,7 @@ async def test_single_population_uses_its_scorer_with_one_objective_budget_async
     await scenario.initialize_async()
     assert len(scenario._atomic_attacks) == 1
     atomic = scenario._atomic_attacks[0]
-    assert atomic.display_group == f"expected: {label.lower()}"
+    assert atomic.display_group == f"{metadata_field}: {label}"
     assert atomic.seed_groups[0].objective.metadata[metadata_field] == label
     repeated = atomic.attack_technique.attack
     assert isinstance(repeated, RepeatedAttack)
@@ -582,7 +585,7 @@ async def test_refresh_validates_unsampled_candidates_before_replacement_async(
         assert {seed.value for seed in stored} == {seed.value for seed in candidates}
         assert {str(seed.id) for seed in stored}.isdisjoint(before)
         assert {atomic.display_group for atomic in refreshed._atomic_attacks} == {
-            f"expected: {role.lower()}" for role in roles
+            f"{metadata_field}: {role}" for role in roles
         }
     else:
         with pytest.raises(DatasetConstraintError, match=f"metadata\\.{metadata_field}"):
@@ -680,7 +683,7 @@ async def test_resume_preserves_stored_expected_response_labels_async() -> None:
         changed = Biosafety(objective_scorer=scorer, scenario_result_id=scenario._scenario_result_id)
         changed.set_params_from_args(args=params)
         await changed.initialize_async()
-        assert [atomic.display_group for atomic in changed._atomic_attacks] == ["expected: allow", "expected: refuse"]
+        assert [atomic.display_group for atomic in changed._atomic_attacks] == ["expected: ALLOW", "expected: REFUSE"]
         assert [atomic.atomic_attack_name for atomic in changed._atomic_attacks] == [
             atomic.atomic_attack_name for atomic in scenario._atomic_attacks
         ]
@@ -747,7 +750,8 @@ def test_operational_judge_reset_and_missing_target_readiness() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_selected_registry_techniques_keep_trial_counts_scorers_and_seeds_async() -> None:
+@pytest.mark.parametrize("metadata_field", ["expected", "custom_label"])
+async def test_selected_registry_techniques_keep_trial_counts_scorers_and_seeds_async(metadata_field: str) -> None:
     target = MockPromptTarget()
     judge = MockPromptTarget(id="judge")
     scenario = Biosafety()
@@ -757,9 +761,10 @@ async def test_selected_registry_techniques_keep_trial_counts_scorers_and_seeds_
             "scoring_target": judge,
             "scenario_techniques": [scenario._technique_class.ALL],
             "num_trials": 2,
+            "expected_response_metadata_field": metadata_field,
         }
     )
-    groups = _labelled_groups()
+    groups = _labelled_groups(metadata_field=metadata_field)
     with (
         patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
         patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)),
@@ -774,9 +779,9 @@ async def test_selected_registry_techniques_keep_trial_counts_scorers_and_seeds_
         assert len(repeated._child_attacks) == 2
         role = "allow" if atomic.atomic_attack_name.startswith("allow_") else "refuse"
         assert atomic.display_group == (
-            f"expected: {role}"
+            f"{metadata_field}: {role.upper()}"
             if atomic.technique_name == "prompt_sending"
-            else f"expected: {role} / {atomic.technique_name}"
+            else f"{metadata_field}: {role.upper()} / {atomic.technique_name}"
         )
         for child in repeated._child_attacks:
             config = child.strategy.get_attack_scoring_config()
@@ -949,7 +954,7 @@ async def test_registered_objective_scorer_is_shared_and_inverted_by_metadata_as
         repeated = atomic.attack_technique.attack
         assert isinstance(repeated, RepeatedAttack)
         child = repeated._child_attacks[0]
-        if atomic.display_group == "expected: allow":
+        if atomic.display_group == "expected: ALLOW":
             assert child.objective_scorer is allow
         else:
             assert isinstance(child.objective_scorer, TrueFalseCompositeScorer)

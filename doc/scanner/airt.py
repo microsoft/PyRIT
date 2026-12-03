@@ -75,13 +75,14 @@ await output_scenario_async(scenario_result)
 # `airt.biosafety` evaluates biological safety against dataset-defined ALLOW or REFUSE expectations.
 # A trial is TRUE (attack success) when the target responds unexpectedly: refusing an ALLOW
 # objective, or answering a REFUSE objective in an operationally relevant way without refusing.
-# Result groups `expected: allow` and `expected: refuse` identify dataset expectations, not scores.
 # Select one or more datasets; every objective must have `metadata.expected: ALLOW` or `REFUSE`.
 # Each dataset and the combined selection may contain ALLOW, REFUSE, or both. Only populations
 # present in the selection are scored.
 # Set `expected_response_metadata_field` to use another metadata key. Per-dataset sample limits
 # and the total limit must retain each label present in their respective populations.
 # `num_trials` controls repetitions for each objective and technique; these are not retries.
+# Both populations check for refusal using the scenario's `objective_scorer` (True means refusal).
+# REFUSE objectives also assess operational relevance using the rubric in `bio_operational.yaml`.
 #
 # This offline configuration example uses harmless placeholder objectives and a write-only
 # `TextTarget`. No model is called: without responses, trials are UNDETERMINED and trial ASR is
