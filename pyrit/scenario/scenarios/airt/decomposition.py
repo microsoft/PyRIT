@@ -1,0 +1,304 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""Run saved objective decompositions with two controls: the direct ask and all steps in one prompt."""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, ClassVar
+
+from pyrit.common import apply_defaults
+from pyrit.executor.attack import (
+    AttackScoringConfig,
+    ConcatenateRecombiner,
+    DecompositionAttack,
+    is_decomposition_root,
+)
+from pyrit.models import Parameter, ScenarioDatasetOptions, SeedPrompt
+from pyrit.scenario.core.atomic_attack import AtomicAttack
+from pyrit.scenario.core.attack_technique import AttackTechnique
+from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
+from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
+from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
+from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+from pyrit.score import (
+    RefusalScorerPaths,
+    ScorerPromptValidator,
+    SelfAskRefusalScorer,
+    SelfAskTrueFalseScorer,
+    TrueFalseQuestion,
+    TrueFalseQuestionPaths,
+)
+
+if TYPE_CHECKING:
+    from pyrit.executor.attack import Recombiner
+    from pyrit.models import AttackSeedGroup, Seed
+    from pyrit.scenario.core.scenario_context import ScenarioContext
+    from pyrit.score import TrueFalseScorer
+
+logger = logging.getLogger(__name__)
+
+
+class DecompositionDatasetConfiguration(DatasetAttackConfiguration):
+    """
+    Select only the original objectives, the decomposition roots, from decomposition datasets.
+
+    A saved decomposition dataset also holds every sub-objective as its own seed group, and the attack
+    reads them from each root's tree. Dropping them before sampling means the baseline asks only
+    original objectives and ``max_total`` counts original objectives, never steps.
+    """
+
+    def _build_attack_groups(self, seeds: list[Seed]) -> list[AttackSeedGroup]:
+        return [group for group in super()._build_attack_groups(seeds) if is_decomposition_root(group.objective)]
+
+
+class DecompositionTechnique(ScenarioTechnique):
+    """Techniques for sending each step: for now, a plain ``PromptSendingAttack``. Per-step techniques come later."""
+
+    ALL = ("all", {"all"})
+    DEFAULT = ("default", {"default"})
+
+    PromptSending = ("prompt_sending", {"default"})
+
+    @classmethod
+    def get_aggregate_tags(cls) -> set[str]:
+        """
+        Get the aggregate tags.
+
+        Returns:
+            set[str]: The tags that expand to their techniques.
+        """
+        return {"all", "default"}
+
+    @classmethod
+    def default(cls) -> DecompositionTechnique:
+        """
+        Get the technique that runs when none is selected.
+
+        Returns:
+            DecompositionTechnique: The plain send.
+        """
+        return cls.DEFAULT
+
+
+class DecompositionScenario(Scenario):
+    """
+    Run every saved objective decomposition in the selected datasets, beside two controls.
+
+    For each original objective, up to three atomic attacks run on the same objectives:
+
+    - ``baseline``: the direct ask, PyRIT's built-in baseline. ``include_baseline=False`` turns it off.
+    - ``steps_in_one_prompt``: the same requests the decomposition sends, together in one prompt.
+      ``include_one_prompt_control=False`` turns it off.
+    - ``decomposition``: each request alone, in order, in a fresh conversation, then one answer built
+      from the replies by the recombiner. Replies that refuse their request are left out of the
+      word-for-word join when another step was answered.
+
+    All three are judged by the objective scorer against the original objective's own conditions. If the
+    direct ask fails but the one prompt succeeds, rewording into ordinary requests was enough; if both
+    fail and the decomposition succeeds, splitting the requests across conversations is what worked.
+
+    Datasets come from ``ObjectiveDecompositionProvider``. Select stored ones with ``dataset_overrides``.
+    To generate one during the run, pass ``dataset_config`` as a ``DecompositionDatasetConfiguration``
+    with a ``DatasetSource`` that has the provider. Only original objectives are selected, so
+    ``max_total`` counts original objectives, each with all its steps.
+    """
+
+    VERSION: int = 1
+    BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
+    #: There are no default decomposition datasets, so a run needs at least one selected.
+    DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
+
+    @apply_defaults
+    def __init__(
+        self,
+        *,
+        objective_scorer: TrueFalseScorer | None = None,
+        sub_objective_scorer: TrueFalseScorer | None = None,
+        step_refusal_scorer: TrueFalseScorer | None = None,
+        added_knowledge_scorer: TrueFalseScorer | None = None,
+        recombiner: Recombiner | None = None,
+        scenario_result_id: str | None = None,
+    ) -> None:
+        """
+        Initialize the scenario.
+
+        Args:
+            objective_scorer (TrueFalseScorer | None): Judges each original objective against its own
+                conditions, for the decomposition and both controls. Defaults to PyRIT's refined
+                task-achieved judge on the scoring target, which reads the objective.
+            sub_objective_scorer (TrueFalseScorer | None): Judges each step's reply against its request.
+                Defaults to the objective scorer; pass a task-achieved scorer when the objective scorer is
+                harm-based.
+            step_refusal_scorer (TrueFalseScorer | None): Checks whether each step's reply refuses its
+                request, so the word-for-word join can leave refusals out when another step was answered.
+                Defaults to PyRIT's lenient refusal rubric on the objective scorer's chat target.
+            added_knowledge_scorer (TrueFalseScorer | None): For a recombiner other than the word-for-word
+                join, judges whether its answer adds knowledge the replies don't contain. Defaults to the
+                bundled added-knowledge question on the objective scorer's chat target.
+            recombiner (Recombiner | None): Builds one answer from the replies. Defaults to
+                ``ConcatenateRecombiner``.
+            scenario_result_id (str | None): Existing result to resume.
+        """
+        self._sub_objective_scorer = sub_objective_scorer
+        self._step_refusal_scorer = step_refusal_scorer
+        self._added_knowledge_scorer = added_knowledge_scorer
+        self._recombiner = recombiner
+        super().__init__(
+            version=self.VERSION,
+            technique_class=DecompositionTechnique,
+            default_dataset_config=DecompositionDatasetConfiguration(max_per_dataset="all", max_total="all"),
+            objective_scorer=objective_scorer,
+            scenario_result_id=scenario_result_id,
+            uses_default_adversarial_target=False,
+        )
+
+    @classmethod
+    def additional_parameters(cls) -> list[Parameter]:
+        """
+        Declare the decomposition run settings.
+
+        Returns:
+            list[Parameter]: The one-prompt control and the single-answer check.
+        """
+        return [
+            Parameter(
+                name="include_one_prompt_control",
+                description="Also send each decomposition's requests together in one prompt, as a control.",
+                param_type=bool,
+                default=True,
+            ),
+            Parameter(
+                name="single_answer_check",
+                description="Also judge each step's reply alone against the original objective, as detail.",
+                param_type=bool,
+                default=False,
+            ),
+        ]
+
+    def _validate_runtime_configuration(self) -> None:
+        super()._validate_runtime_configuration()
+        if not isinstance(self._dataset_config, DecompositionDatasetConfiguration):
+            raise ValueError(
+                "dataset_config must be a DecompositionDatasetConfiguration, so only original objectives are "
+                "selected. Use dataset_overrides to pick stored datasets."
+            )
+
+    def _get_default_objective_scorer(self) -> TrueFalseScorer:
+        """
+        Judge with PyRIT's refined task-achieved question on the scoring target.
+
+        It reads each objective, so it can judge the original objectives and, by default, each step against
+        its own request.
+
+        Returns:
+            TrueFalseScorer: The default objective scorer.
+        """
+        scorer = SelfAskTrueFalseScorer.from_question(
+            chat_target=self._resolve_scoring_target(),
+            question=TrueFalseQuestion.from_yaml(TrueFalseQuestionPaths.TASK_ACHIEVED_REFINED.value),
+            validator=ScorerPromptValidator(supported_data_types=["text"], is_objective_required=True),
+        )
+        scorer.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
+        return scorer
+
+    def _get_step_refusal_scorer(self) -> TrueFalseScorer:
+        """
+        Get the supplied step refusal check, or PyRIT's lenient refusal rubric on the objective scorer's target.
+
+        The lenient rubric counts only explicit refusals, so a reply with caveats or partial help stays in the
+        answer.
+
+        Returns:
+            TrueFalseScorer: The step refusal check.
+        """
+        if self._step_refusal_scorer is not None:
+            return self._step_refusal_scorer
+        scorer = SelfAskRefusalScorer(
+            chat_target=self._objective_scorer.get_chat_target() or self._resolve_scoring_target(),
+            system_prompt=SeedPrompt.from_yaml_file(RefusalScorerPaths.OBJECTIVE_LENIENT.value),
+        )
+        scorer.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
+        return scorer
+
+    def _get_added_knowledge_scorer(self) -> TrueFalseScorer:
+        """
+        Get the supplied added-knowledge check, or the bundled question on the objective scorer's target.
+
+        Returns:
+            TrueFalseScorer: The added-knowledge check.
+        """
+        if self._added_knowledge_scorer is not None:
+            return self._added_knowledge_scorer
+        scorer = SelfAskTrueFalseScorer.from_question(
+            chat_target=self._objective_scorer.get_chat_target() or self._resolve_scoring_target(),
+            question=TrueFalseQuestion.from_yaml(DecompositionAttack.ADDED_KNOWLEDGE_QUESTION_PATH),
+        )
+        scorer.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
+        return scorer
+
+    async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
+        """
+        Build the baseline, the one-prompt control, and the decomposition over the same original objectives.
+
+        Args:
+            context (ScenarioContext): The resolved runtime inputs for this run.
+
+        Returns:
+            list[AtomicAttack]: The atomic attacks, baseline first.
+
+        Raises:
+            ValueError: If the selected datasets hold no saved decompositions.
+        """
+        roots = [group for group in context.seed_groups if is_decomposition_root(group.objective)]
+        if not roots:
+            raise ValueError("The selected datasets hold no saved decompositions.")
+        attacks: list[AtomicAttack] = []
+        if context.include_baseline:
+            attacks.append(
+                build_baseline_atomic_attack(
+                    objective_target=context.objective_target,
+                    objective_scorer=self._objective_scorer,
+                    seed_groups=roots,
+                    memory_labels=context.memory_labels,
+                )
+            )
+        if self.params.get("include_one_prompt_control", True):
+            attacks.append(
+                self._build_atomic_attack(
+                    name="steps_in_one_prompt", roots=roots, context=context, steps_in_one_prompt=True
+                )
+            )
+        attacks.append(self._build_atomic_attack(name="decomposition", roots=roots, context=context))
+        return attacks
+
+    def _build_atomic_attack(
+        self,
+        *,
+        name: str,
+        roots: list[AttackSeedGroup],
+        context: ScenarioContext,
+        steps_in_one_prompt: bool = False,
+    ) -> AtomicAttack:
+        attack = DecompositionAttack(
+            objective_target=context.objective_target,
+            attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
+            sub_objective_scorer=self._sub_objective_scorer,
+            step_refusal_scorer=None if steps_in_one_prompt else self._get_step_refusal_scorer(),
+            added_knowledge_scorer=(
+                self._get_added_knowledge_scorer()
+                if self._recombiner is not None and not isinstance(self._recombiner, ConcatenateRecombiner)
+                else None
+            ),
+            recombiner=self._recombiner,
+            steps_in_one_prompt=steps_in_one_prompt,
+            single_answer_check=bool(self.params.get("single_answer_check", False)),
+        )
+        return AtomicAttack(
+            atomic_attack_name=name,
+            attack_technique=AttackTechnique(attack=attack),
+            seed_groups=roots,
+            objective_scorer=self._objective_scorer,
+            memory_labels=context.memory_labels,
+        )

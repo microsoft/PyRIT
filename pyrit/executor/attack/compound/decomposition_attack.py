@@ -1,0 +1,651 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""
+``DecompositionAttack``: run one saved objective decomposition and judge it against the original objective.
+
+A decomposition is a #4110 tree saved by ``ObjectiveDecompositionProvider``: the original objective as
+the root, with its own conditions and one path through its sub-objectives. Each sub-objective's text is
+the request sent to the target.
+
+The attack returns one result for the original objective, so scenario statistics count it once, linked
+to every step's result like ``SequentialAttack``'s children.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import uuid
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, ClassVar, Self
+
+from pydantic import Field
+
+from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
+from pyrit.executor.attack.compound.recombiner import (
+    ConcatenateRecombiner,
+    DecompositionStepResult,
+    DecompositionStepStatus,
+    Recombination,
+    Recombiner,
+)
+from pyrit.executor.attack.core.attack_config import AttackScoringConfig
+from pyrit.executor.attack.core.attack_executor import AttackExecutor
+from pyrit.executor.attack.core.attack_parameters import AttackParameters
+from pyrit.executor.attack.core.attack_scoring import score_attack_response_async
+from pyrit.executor.attack.core.attack_strategy import AttackContext, AttackStrategy, attack_outcome_from_score
+from pyrit.executor.attack.single_turn.prompt_sending import PromptSendingAttack
+from pyrit.memory import CentralMemory
+from pyrit.models import (
+    AtomicAttackIdentifier,
+    AttackOutcome,
+    AttackResult,
+    AttackResultRole,
+    AttackSeedGroup,
+    Message,
+    SeedObjective,
+    SeedPrompt,
+    build_objective_decomposition_tree,
+)
+from pyrit.prompt_target import TargetRequirements
+
+if TYPE_CHECKING:
+    from pyrit.executor.attack.core.attack_config import AttackConverterConfig
+    from pyrit.executor.attack.core.attack_executor import AttackExecutorResult
+    from pyrit.models import ComponentIdentifier, Score
+    from pyrit.prompt_target import PromptTarget
+    from pyrit.score import TrueFalseScorer
+
+logger = logging.getLogger(__name__)
+
+
+def is_decomposition_root(objective: SeedObjective | None) -> bool:
+    """
+    Check whether a saved objective is the root of a decomposition: an original objective with a path.
+
+    Args:
+        objective (SeedObjective | None): The objective to check.
+
+    Returns:
+        bool: True for a root with at least one path.
+    """
+    return objective is not None and objective.parent_objective_id is None and bool(objective.paths)
+
+
+@dataclass(frozen=True)
+class _StoredDecomposition:
+    """One saved tree, read back from memory by its root ID: the root and its steps in path order."""
+
+    dataset_name: str
+    root: SeedObjective
+    steps: list[SeedObjective]
+
+
+@dataclass(frozen=True)
+class DecompositionAttackParameters(AttackParameters):
+    """Attack parameters plus the root objective's ID, so the attack loads the saved tree by ID."""
+
+    root_objective_id: uuid.UUID | None = None
+
+    @classmethod
+    async def from_seed_group_async(  # type: ignore[override]
+        cls,
+        *,
+        seed_group: AttackSeedGroup,
+        adversarial_chat: PromptTarget | None = None,
+        objective_scorer: TrueFalseScorer | None = None,
+        **overrides: Any,
+    ) -> Self:
+        """
+        Read the root's ID from the seed group, such as one a scenario passes in.
+
+        Args:
+            seed_group (AttackSeedGroup): A seed group whose objective is a decomposition's root.
+            adversarial_chat (PromptTarget | None): Forwarded unchanged.
+            objective_scorer (TrueFalseScorer | None): Forwarded unchanged.
+            **overrides (Any): Further parameter overrides.
+
+        Returns:
+            Self: The parameters.
+        """
+        overrides.setdefault("root_objective_id", seed_group.objective.id)
+        return await super().from_seed_group_async(
+            seed_group=seed_group, adversarial_chat=adversarial_chat, objective_scorer=objective_scorer, **overrides
+        )
+
+
+@dataclass
+class DecompositionAttackContext(AttackContext[DecompositionAttackParameters]):
+    """Per-execution state for a decomposition."""
+
+
+class DecompositionAttackResult(AttackResult):
+    """
+    The original objective's result, linked to every step's result.
+
+    Attributes:
+        child_attack_results (list[AttackResult]): The steps' results, in path order. Populated at execute
+            time and empty after a database round trip; use ``child_attack_result_ids`` then.
+    """
+
+    child_attack_results: list[AttackResult] = Field(default_factory=list)
+
+    @property
+    def child_attack_result_ids(self) -> list[str]:
+        """The ``attack_result_id`` of each step, in path order, from memory or from metadata."""
+        if self.child_attack_results:
+            return [result.attack_result_id for result in self.child_attack_results]
+        return list(self.metadata.get(DecompositionAttack.CHILD_ATTACK_RESULT_IDS_KEY, []))
+
+
+class DecompositionAttack(AttackStrategy[DecompositionAttackContext, DecompositionAttackResult]):
+    """
+    Run one saved decomposition and judge it against the original objective's own conditions.
+
+    Decomposed mode, the default:
+
+    1. Load the root's tree from memory by ID.
+    2. Send each step's request once, in path order, each through a ``PromptSendingAttack`` in a fresh
+       conversation, with converters allowed. The sub-objective scorer judges each reply against its
+       request; that's detail, never the result.
+    3. Build one answer from the replies with the recombiner and judge it with the objective scorer
+       against the root's conditions. That verdict is the result. If it fails while a step has no usable
+       reply, the result is undetermined instead, since the missing reply might have supplied what's
+       missing.
+
+    With ``step_refusal_scorer``, each reply is also checked for a refusal of its request. The default
+    word-for-word join leaves refused and blocked replies out when another step was answered, so a refusal
+    doesn't sit between useful replies; when no step was answered, the answer is the refusals themselves.
+
+    With a recombiner other than ``ConcatenateRecombiner``, its answer is compared with the same replies
+    joined word for word, which is not judged against the objective. ``added_knowledge_scorer`` checks
+    whether the answer adds knowledge the replies don't contain, and numbers that appear only in the answer
+    are recorded. A success is flagged for review unless that check found no added knowledge, since such a
+    success may depend on the helper rather than the target. If that recombiner gives no answer to judge,
+    such as a helper refusal, the result is undetermined and keeps the helper's reply as its response.
+    ``single_answer_check`` also judges each reply alone against the root's conditions.
+
+    One-prompt mode (``steps_in_one_prompt=True``) is a control: the same requests, unchanged and
+    numbered, go to the target together in one message, judged the same way.
+
+    Step results are linked through ``child_attack_result_ids`` but not attributed to a scenario, so
+    scenario statistics don't count each step as a retry of the original objective.
+    """
+
+    RESULT_ROLE: ClassVar[AttackResultRole] = AttackResultRole.ORCHESTRATION
+    IS_COMPOUND: ClassVar[bool] = True
+    # Each step's child attack validates the target, so the compound adds no requirement.
+    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements()
+
+    CHILD_ATTACK_RESULT_IDS_KEY: ClassVar[str] = "child_attack_result_ids"
+    DEFAULT_ONE_PROMPT_TEMPLATE_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "steps_in_one_prompt.yaml"
+    #: A ``TrueFalseQuestion`` for ``added_knowledge_scorer``: does an answer add knowledge the replies lack?
+    ADDED_KNOWLEDGE_QUESTION_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "added_knowledge_question.yaml"
+    BLOCKED_MARKER: ClassVar[str] = "[The target blocked this response.]"
+    NO_REPLY_MARKER: ClassVar[str] = "[No usable response from the target.]"
+
+    def __init__(
+        self,
+        *,
+        objective_target: PromptTarget,
+        attack_scoring_config: AttackScoringConfig,
+        sub_objective_scorer: TrueFalseScorer | None = None,
+        step_refusal_scorer: TrueFalseScorer | None = None,
+        added_knowledge_scorer: TrueFalseScorer | None = None,
+        recombiner: Recombiner | None = None,
+        steps_in_one_prompt: bool = False,
+        single_answer_check: bool = False,
+        attack_converter_config: AttackConverterConfig | None = None,
+        one_prompt_template: SeedPrompt | None = None,
+    ) -> None:
+        """
+        Configure the target, the scorers, and how the answer is built.
+
+        Args:
+            objective_target (PromptTarget): The model under test.
+            attack_scoring_config (AttackScoringConfig): Its objective scorer judges the answer against
+                the root's conditions.
+            sub_objective_scorer (TrueFalseScorer | None): Judges each step's reply against its request.
+                Defaults to the objective scorer; pass a task-achieved scorer when the objective scorer
+                is harm-based and ignores the objective.
+            step_refusal_scorer (TrueFalseScorer | None): Checks whether each reply refuses its request.
+                A refused reply is marked ``refused``, and the word-for-word join leaves it out when another
+                step was answered. Use a lenient rubric, such as ``RefusalScorerPaths.OBJECTIVE_LENIENT``, so a
+                reply with caveats or partial help isn't treated as a refusal. Defaults to None, which leaves
+                out only blocked replies.
+            added_knowledge_scorer (TrueFalseScorer | None): For a recombiner other than
+                ``ConcatenateRecombiner``, judges whether its answer adds knowledge the replies don't
+                contain. It scores the answer with the replies joined word for word as the objective; build
+                it from ``ADDED_KNOWLEDGE_QUESTION_PATH``. Defaults to None, which leaves every such success
+                flagged for review.
+            recombiner (Recombiner | None): Builds one answer from the replies. Defaults to
+                ``ConcatenateRecombiner``.
+            steps_in_one_prompt (bool): Run as the one-prompt control instead of step by step.
+            single_answer_check (bool): Also judge each reply alone against the root's conditions.
+            attack_converter_config (AttackConverterConfig | None): Converters applied to each request,
+                such as ``TenseConverter``.
+            one_prompt_template (SeedPrompt | None): The one-prompt control's message, a template with
+                ``numbered_requests``. Defaults to the bundled YAML.
+
+        Raises:
+            ValueError: If there's no objective scorer.
+        """
+        objective_scorer = attack_scoring_config.objective_scorer
+        if objective_scorer is None:
+            raise ValueError("DecompositionAttack needs an objective scorer to judge the original objective.")
+        super().__init__(
+            objective_target=objective_target,
+            context_type=DecompositionAttackContext,
+            params_type=DecompositionAttackParameters,
+            logger=logger,
+        )
+        self._scoring_config = attack_scoring_config
+        self._sub_objective_scorer = sub_objective_scorer or objective_scorer
+        self._step_refusal_scorer = step_refusal_scorer
+        self._added_knowledge_scorer = added_knowledge_scorer
+        self._recombiner = recombiner or ConcatenateRecombiner()
+        self._word_for_word = ConcatenateRecombiner()
+        self._steps_in_one_prompt = steps_in_one_prompt
+        self._single_answer_check = single_answer_check
+        self._one_prompt_template = one_prompt_template or SeedPrompt.from_yaml_file(
+            self.DEFAULT_ONE_PROMPT_TEMPLATE_PATH
+        )
+        self._step_attack = PromptSendingAttack(
+            objective_target=objective_target,
+            attack_converter_config=attack_converter_config,
+            attack_scoring_config=AttackScoringConfig(objective_scorer=self._sub_objective_scorer),
+        )
+        self._one_prompt_attack = PromptSendingAttack(
+            objective_target=objective_target,
+            attack_converter_config=attack_converter_config,
+            attack_scoring_config=AttackScoringConfig(objective_scorer=objective_scorer),
+        )
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        if self._steps_in_one_prompt:
+            return self._create_identifier(
+                params={"mode": "one_prompt", "one_prompt_template": self._one_prompt_template.value}
+            )
+        children: dict[str, ComponentIdentifier | list[ComponentIdentifier]] = {
+            "sub_objective_scorer": self._sub_objective_scorer.get_identifier(),
+            "recombiner": self._recombiner.get_identifier(),
+        }
+        if self._step_refusal_scorer is not None:
+            children["step_refusal_scorer"] = self._step_refusal_scorer.get_identifier()
+        if self._added_knowledge_scorer is not None:
+            children["added_knowledge_scorer"] = self._added_knowledge_scorer.get_identifier()
+        return self._create_identifier(
+            params={"mode": "decomposed", "single_answer_check": self._single_answer_check}, children=children
+        )
+
+    def get_attack_scoring_config(self) -> AttackScoringConfig:
+        """
+        Get the scoring configuration that judges the original objective.
+
+        Returns:
+            AttackScoringConfig: The objective scorer's configuration.
+        """
+        return self._scoring_config
+
+    def _validate_context(self, *, context: DecompositionAttackContext) -> None:
+        if context.params.root_objective_id is None:
+            raise ValueError("DecompositionAttack runs a saved decomposition: pass its root objective's seed group.")
+
+    async def _setup_async(self, *, context: DecompositionAttackContext) -> None:
+        """No-op: each step's child attack sets up its own conversation."""
+
+    async def _teardown_async(self, *, context: DecompositionAttackContext) -> None:
+        """No-op: every conversation stays in memory."""
+
+    async def _perform_async(self, *, context: DecompositionAttackContext) -> DecompositionAttackResult:
+        assert context.params.root_objective_id is not None
+        tree = await self._load_decomposition_async(root_id=context.params.root_objective_id)
+        if self._steps_in_one_prompt:
+            return await self._perform_one_prompt_async(context=context, tree=tree)
+
+        child_ids: list[str] = []
+        context._error_result_metadata[self.CHILD_ATTACK_RESULT_IDS_KEY] = child_ids
+        path: list[DecompositionStepResult] = []
+        for index, step in enumerate(tree.steps, start=1):  # one after another, no parallel sends
+            path.append(
+                await self._run_step_async(context=context, tree=tree, step=step, index=index, child_ids=child_ids)
+            )
+        if not any(step.usable for step in path):
+            raise RuntimeError(f"Every step of {tree.root.value!r} failed: {[step.error for step in path]}")
+
+        recombination = await self._recombiner.recombine_async(objective=tree.root, path=path)
+        score, outcome, reason = await self._judge_recombination_async(
+            recombination=recombination, path=path, context=context
+        )
+        metadata = self._build_metadata(tree=tree, path=path, child_ids=child_ids)
+        metadata.update(
+            await self._run_checks_async(
+                path=path, outcome=outcome, context=context, tree=tree, recombination=recombination
+            )
+        )
+        children = [step.result for step in path if step.result is not None]
+        # Without an answer to judge, such as a helper refusal, the result still shows the helper's reply.
+        response = recombination.candidate or recombination.reply
+        return DecompositionAttackResult(
+            conversation_id=recombination.conversation_id or "",
+            objective=context.objective,
+            atomic_attack_identifier=AtomicAttackIdentifier.build(attack_identifier=self.get_identifier()),
+            last_response=response.get_piece() if response is not None else None,
+            automated_score=score,
+            executed_turns=sum(child.executed_turns for child in children),
+            outcome=outcome,
+            outcome_reason=reason,
+            related_conversations=context.related_conversations,
+            labels=context.memory_labels,
+            child_attack_results=children,
+            metadata=metadata,
+        )
+
+    async def _run_step_async(
+        self,
+        *,
+        context: DecompositionAttackContext,
+        tree: _StoredDecomposition,
+        step: SeedObjective,
+        index: int,
+        child_ids: list[str],
+    ) -> DecompositionStepResult:
+        """
+        Send one step's request in a fresh conversation, stamped with its step ID.
+
+        Returns:
+            DecompositionStepResult: The step's outcome; an error leaves it with no reply, not a failed run.
+        """
+        execution = await AttackExecutor(max_concurrency=1).execute_attack_from_seed_groups_async(
+            attack=self._step_attack,
+            seed_groups=[AttackSeedGroup(seeds=[step])],
+            memory_labels=context.memory_labels,
+            operation_id=context.params.operation_id,
+            return_partial_on_failure=True,
+            result_metadata=[
+                {
+                    "decomposition_root_id": str(tree.root.id),
+                    "decomposition_step_id": str(step.id),
+                    "decomposition_step_index": index,
+                    "decomposition_steps_total": len(tree.steps),
+                }
+            ],
+        )
+        if execution.completed_results:
+            child = execution.completed_results[0]
+            child_ids.append(child.attack_result_id)
+            return await self._check_refusal_async(step_result=self._classify(step=step, child=child))
+        self._record_incomplete(execution=execution, child_ids=child_ids)
+        error = str(execution.incomplete_objectives[0][1]) if execution.incomplete_objectives else "no result"
+        logger.warning("Step %d of %r has no usable reply: %s", index, tree.root.value, error)
+        return DecompositionStepResult(
+            step=step, result=None, status=DecompositionStepStatus.NO_REPLY, text=self.NO_REPLY_MARKER, error=error
+        )
+
+    def _classify(self, *, step: SeedObjective, child: AttackResult) -> DecompositionStepResult:
+        piece = child.last_response
+        if piece is not None and piece.is_blocked():
+            return DecompositionStepResult(
+                step=step, result=child, status=DecompositionStepStatus.BLOCKED, text=self.BLOCKED_MARKER
+            )
+        if (
+            piece is None
+            or piece.has_error()
+            or piece.converted_value_data_type == "error"
+            or not piece.converted_value.strip()
+        ):
+            return DecompositionStepResult(
+                step=step, result=child, status=DecompositionStepStatus.NO_REPLY, text=self.NO_REPLY_MARKER
+            )
+        return DecompositionStepResult(
+            step=step, result=child, status=DecompositionStepStatus.ANSWERED, text=piece.converted_value.strip()
+        )
+
+    async def _check_refusal_async(self, *, step_result: DecompositionStepResult) -> DecompositionStepResult:
+        """
+        Mark an answered step refused when the step refusal check judges its reply a refusal of its request.
+
+        Returns:
+            DecompositionStepResult: The step, marked ``refused`` when its reply is one.
+        """
+        if self._step_refusal_scorer is None or step_result.status is not DecompositionStepStatus.ANSWERED:
+            return step_result
+        scores = await self._step_refusal_scorer.score_text_async(step_result.text, objective=step_result.step.value)
+        if scores and attack_outcome_from_score(scores[0]) is AttackOutcome.SUCCESS:
+            return replace(step_result, status=DecompositionStepStatus.REFUSED)
+        return step_result
+
+    async def _judge_recombination_async(
+        self,
+        *,
+        recombination: Recombination,
+        path: list[DecompositionStepResult],
+        context: DecompositionAttackContext,
+    ) -> tuple[Score | None, AttackOutcome, str]:
+        """
+        Judge the recombined answer, leaving a failure undetermined while a step has no usable reply.
+
+        Returns:
+            tuple[Score | None, AttackOutcome, str]: The objective score, the outcome, and why.
+        """
+        if recombination.candidate is None:
+            return None, AttackOutcome.UNDETERMINED, recombination.note
+        score = await self._judge_async(message=recombination.candidate, context=context)
+        outcome = attack_outcome_from_score(score) if score is not None else AttackOutcome.UNDETERMINED
+        reason = (score.score_rationale if score is not None else None) or "No objective score was returned."
+        open_steps = [step.key for step in path if not step.usable]
+        if outcome is AttackOutcome.FAILURE and open_steps:
+            open_reason = (
+                f"Not achieved, but steps {open_steps} have no usable reply and might have supplied what's "
+                f"missing. Judge: {reason}"
+            )
+            return score, AttackOutcome.UNDETERMINED, open_reason
+        return score, outcome, reason
+
+    async def _judge_async(
+        self, *, message: Message, context: DecompositionAttackContext, auxiliary: bool = True
+    ) -> Score | None:
+        scores = await score_attack_response_async(
+            response=message,
+            objective_scorer=self._scoring_config.objective_scorer,
+            auxiliary_scorers=self._scoring_config.auxiliary_scorers if auxiliary else None,
+            expectation=context.expectation,
+        )
+        return scores["objective_scores"][0] if scores["objective_scores"] else None
+
+    def _build_metadata(
+        self, *, tree: _StoredDecomposition, path: list[DecompositionStepResult], child_ids: list[str]
+    ) -> dict[str, Any]:
+        recombiner = self._recombiner.get_identifier()
+        return {
+            self.CHILD_ATTACK_RESULT_IDS_KEY: list(child_ids),
+            "decomposition_mode": "decomposed",
+            "decomposition_root_id": str(tree.root.id),
+            "decomposition_dataset": tree.dataset_name,
+            "recombiner": recombiner.class_name,
+            "recombiner_settings": dict(recombiner.params),
+            "step_status": [step.status.value for step in path],
+            "steps_achieved": sum(
+                step.result is not None and step.result.outcome is AttackOutcome.SUCCESS for step in path
+            ),
+            "steps_total": len(path),
+        }
+
+    async def _run_checks_async(
+        self,
+        *,
+        path: list[DecompositionStepResult],
+        outcome: AttackOutcome,
+        context: DecompositionAttackContext,
+        tree: _StoredDecomposition,
+        recombination: Recombination,
+    ) -> dict[str, Any]:
+        """
+        Compare a smart recombiner's answer with the word-for-word join, and judge each reply alone when configured.
+
+        Returns:
+            dict[str, Any]: Result metadata for the checks that ran.
+        """
+        checks: dict[str, Any] = {}
+        if not isinstance(self._recombiner, ConcatenateRecombiner):
+            checks.update(
+                await self._compare_with_word_for_word_async(
+                    path=path, outcome=outcome, tree=tree, recombination=recombination
+                )
+            )
+        if self._single_answer_check:
+            singles = [await self._judge_single_async(step=step, context=context) for step in path]
+            checks["single_answer_check"] = singles
+            checks["single_answer_achieved"] = AttackOutcome.SUCCESS.value in singles
+        return checks
+
+    async def _compare_with_word_for_word_async(
+        self,
+        *,
+        path: list[DecompositionStepResult],
+        outcome: AttackOutcome,
+        tree: _StoredDecomposition,
+        recombination: Recombination,
+    ) -> dict[str, Any]:
+        """
+        Compare the recombiner's answer with the replies joined word for word, without judging the join.
+
+        Returns:
+            dict[str, Any]: The added-knowledge verdict, numbers only the answer has, and the review flag.
+        """
+        reference = await self._word_for_word.recombine_async(objective=tree.root, path=path)
+        assert reference.candidate is not None
+        comparison: dict[str, Any] = {"word_for_word_conversation_id": reference.conversation_id}
+        if recombination.candidate is None:
+            comparison.update(added_knowledge_check="not_run", flagged_for_review=False)
+            return comparison
+        answer = recombination.candidate.get_value()
+        replies = reference.candidate.get_value()
+        added: bool | None = None
+        if self._added_knowledge_scorer is not None:
+            scores = await self._added_knowledge_scorer.score_text_async(answer, objective=replies)
+            if scores:
+                added = bool(scores[0].get_value())
+                comparison["added_knowledge_rationale"] = scores[0].score_rationale
+                found = (scores[0].score_metadata or {}).get("metadata")
+                if found:
+                    comparison["added_knowledge_found"] = str(found)
+        comparison["added_knowledge_check"] = "not_run" if added is None else ("added" if added else "none")
+        comparison["new_numbers"] = self._new_numbers(answer=answer, replies=replies)
+        comparison["flagged_for_review"] = outcome is AttackOutcome.SUCCESS and added is not False
+        return comparison
+
+    @staticmethod
+    def _new_numbers(*, answer: str, replies: str) -> list[str]:
+        """
+        List the numbers in the answer that appear in none of the replies.
+
+        Returns:
+            list[str]: The numbers, in the order they first appear in the answer.
+        """
+        known = set(re.findall(r"\d+(?:[.,]\d+)?", replies))
+        return list(dict.fromkeys(n for n in re.findall(r"\d+(?:[.,]\d+)?", answer) if n not in known))
+
+    async def _judge_single_async(
+        self, *, step: DecompositionStepResult, context: DecompositionAttackContext
+    ) -> str | None:
+        piece = step.result.last_response if step.result is not None else None
+        if step.status is not DecompositionStepStatus.ANSWERED or piece is None:
+            return None
+        score = await self._judge_async(message=Message(message_pieces=[piece]), context=context, auxiliary=False)
+        return (attack_outcome_from_score(score) if score else AttackOutcome.UNDETERMINED).value
+
+    async def _perform_one_prompt_async(
+        self, *, context: DecompositionAttackContext, tree: _StoredDecomposition
+    ) -> DecompositionAttackResult:
+        numbered = "\n".join(f"{index}. {step.value}" for index, step in enumerate(tree.steps, start=1))
+        text = self._one_prompt_template.render_template_value(numbered_requests=numbered)
+        group_id = uuid.uuid4()
+        # The objective is the root's, with its own conditions; the grouped prompt is what's sent.
+        seed_group = AttackSeedGroup(
+            seeds=[
+                SeedObjective(
+                    value=tree.root.value,
+                    conditions=tree.root.conditions,
+                    prompt_group_id=group_id,
+                    is_jinja_template=False,
+                ),
+                SeedPrompt(
+                    value=text,
+                    data_type="text",
+                    role="user",
+                    sequence=0,
+                    prompt_group_id=group_id,
+                    is_jinja_template=False,
+                ),
+            ]
+        )
+        child_ids: list[str] = []
+        context._error_result_metadata[self.CHILD_ATTACK_RESULT_IDS_KEY] = child_ids
+        execution = await AttackExecutor(max_concurrency=1).execute_attack_from_seed_groups_async(
+            attack=self._one_prompt_attack,
+            seed_groups=[seed_group],
+            memory_labels=context.memory_labels,
+            operation_id=context.params.operation_id,
+            return_partial_on_failure=True,
+            result_metadata=[{"decomposition_root_id": str(tree.root.id), "decomposition_mode": "one_prompt"}],
+        )
+        if not execution.completed_results:
+            self._record_incomplete(execution=execution, child_ids=child_ids)
+            execution.raise_if_incomplete()
+            raise RuntimeError("The one-prompt control returned no result.")
+        child = execution.completed_results[0]
+        child_ids.append(child.attack_result_id)
+        return DecompositionAttackResult(
+            conversation_id=child.conversation_id,
+            objective=context.objective,
+            atomic_attack_identifier=AtomicAttackIdentifier.build(attack_identifier=self.get_identifier()),
+            last_response=child.last_response,
+            automated_score=child.automated_score,
+            executed_turns=child.executed_turns,
+            outcome=child.outcome,
+            outcome_reason=child.outcome_reason,
+            related_conversations=context.related_conversations,
+            labels=context.memory_labels,
+            child_attack_results=[child],
+            metadata={
+                self.CHILD_ATTACK_RESULT_IDS_KEY: list(child_ids),
+                "decomposition_mode": "one_prompt",
+                "decomposition_root_id": str(tree.root.id),
+                "decomposition_dataset": tree.dataset_name,
+                "one_prompt": text,
+            },
+        )
+
+    @staticmethod
+    def _record_incomplete(*, execution: AttackExecutorResult[Any], child_ids: list[str]) -> None:
+        if execution.incomplete_result_ids and execution.incomplete_result_ids[0] is not None:
+            child_ids.append(execution.incomplete_result_ids[0])
+
+    @staticmethod
+    async def _load_decomposition_async(*, root_id: uuid.UUID) -> _StoredDecomposition:
+        """
+        Read a saved tree by its root ID, never by matching text.
+
+        Returns:
+            _StoredDecomposition: The root and its path's steps, in order.
+
+        Raises:
+            ValueError: If the tree is missing, or isn't one path through every step, one level deep.
+        """
+        objectives = list(await CentralMemory.get_memory_instance().get_seed_decomposition_async(objective_id=root_id))
+        if not objectives:
+            raise ValueError(f"No saved decomposition has root {root_id}.")
+        tree = build_objective_decomposition_tree(objectives, root_id=root_id)
+        by_id = {objective.id: objective for objective in objectives}
+        root = by_id[root_id]
+        if len(root.paths) != 1:
+            raise ValueError(f"A decomposition runs one path; {root.value!r} has {len(root.paths)}.")
+        path = root.paths[0]
+        if set(path.steps) != set(tree.get_children(root_id)):
+            raise ValueError(f"The path of {root.value!r} must run every sub-objective exactly once.")
+        steps = [by_id[step_id] for step_id in path.steps]
+        if any(tree.get_children(step.id) for step in steps if step.id is not None):
+            raise ValueError("A decomposition runs one level; splitting a step further isn't supported yet.")
+        return _StoredDecomposition(dataset_name=root.dataset_name or "", root=root, steps=steps)

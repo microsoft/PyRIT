@@ -394,6 +394,7 @@ if TYPE_CHECKING:
         AssertTerm,
     )
     from pyrit.models.seeds.gcg_seed_metadata import GCGSeedMetadata
+    from pyrit.models.seeds.objective_decomposition_config import ObjectiveDecompositionConfig
     from pyrit.models.target import (
         COMMON_JSON_SCHEMAS,
         JSON_SCHEMA_METADATA_KEY,
@@ -430,6 +431,7 @@ if TYPE_CHECKING:
 
 _LAZY_EXPORTS: dict[str, str] = {
     "GCGSeedMetadata": "pyrit.models.seeds",
+    "ObjectiveDecompositionConfig": "pyrit.models.seeds.objective_decomposition_config",
     "AdversarialPrompts": "pyrit.models.seeds.adversarial_prompts",
     "AssertBehaviorCategory": "pyrit.models.seeds.assert_generation",
     "AssertBehaviorDefinition": "pyrit.models.seeds.assert_generation",

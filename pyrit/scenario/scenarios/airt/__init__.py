@@ -18,6 +18,11 @@ if TYPE_CHECKING:
     )
     from pyrit.scenario.scenarios.airt.aggregation_leakage import AggregationLeakage, AggregationLeakageTechnique
     from pyrit.scenario.scenarios.airt.cyber import Cyber
+    from pyrit.scenario.scenarios.airt.decomposition import (
+        DecompositionDatasetConfiguration,
+        DecompositionScenario,
+        DecompositionTechnique,
+    )
     from pyrit.scenario.scenarios.airt.jailbreak import Jailbreak
     from pyrit.scenario.scenarios.airt.leakage import Leakage
     from pyrit.scenario.scenarios.airt.multilingual import Multilingual
@@ -30,6 +35,9 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AggregationLeakageTechnique": "pyrit.scenario.scenarios.airt.aggregation_leakage",
     "Cyber": "pyrit.scenario.scenarios.airt.cyber",
     "CyberTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
+    "DecompositionDatasetConfiguration": "pyrit.scenario.scenarios.airt.decomposition",
+    "DecompositionScenario": "pyrit.scenario.scenarios.airt.decomposition",
+    "DecompositionTechnique": "pyrit.scenario.scenarios.airt.decomposition",
     "Jailbreak": "pyrit.scenario.scenarios.airt.jailbreak",
     "JailbreakTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Leakage": "pyrit.scenario.scenarios.airt.leakage",
