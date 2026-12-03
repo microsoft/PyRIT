@@ -163,8 +163,8 @@ print("Multi-turn check passed")
 #
 # A target that accepts `binary_path` input declares which files it accepts in `input_file_types`: MIME
 # types such as `application/pdf`, families such as `text/*`, or `*/*` for any file. The default is `*/*`.
-# Providers differ, so `OpenAIChatTarget` declares only PDF, the one type every Chat Completions endpoint
-# we tested accepted. A file of an undeclared type raises a `ValueError` before the request is sent.
+# Providers differ, so `OpenAIChatTarget` declares only PDF, the one type every file-capable endpoint we
+# tested accepted. A file of an undeclared type raises a `ValueError` before the request is sent.
 #
 # A consumer that sends particular files lists their MIME types in `required_input_file_types`. Below, a
 # requirement for PDF and Word files fails against the PDF-only default and passes once the instance
@@ -428,19 +428,13 @@ print(f"  input_file_types:              {sorted(queried.input_file_types)}")
 #
 # When the checked input combinations include `binary_path`, discovery also finds which file types the
 # target accepts. It first sends a file with an unrecognized extension, which is sent as
-# `application/octet-stream`. A target that accepts it accepts any file, so `input_file_types` becomes
-# `*/*` and no other file is sent. The mocked target above accepts every request, so it reports `*/*`.
-# Otherwise discovery sends one small file of each common type (PDF, Word, Excel, plain text, CSV, JSON,
-# and HTML) and records each type the target accepts. File combinations are then checked with an
-# accepted file. To check other files, pass `test_file_assets=`; each file's MIME type comes from its
-# extension:
-#
-# ```python
-# queried = await discover_target_capabilities_async(
-#     target=target,
-#     test_file_assets=["/path/to/slides.pptx", "/path/to/notes.md"],
-# )
-# ```
+# `application/octet-stream`. A target that accepts it is assumed to accept any file, so
+# `input_file_types` becomes `*/*` and no other file is sent. The mocked target above accepts every
+# request, so it reports `*/*`. Like every probe result, this is an upper bound: a provider that accepts
+# unknown files may still reject or ignore some types. Otherwise discovery sends one small file of each
+# common type (PDF, Word, Excel, plain text, CSV, JSON, and HTML) and records each type the target
+# accepts. File combinations are then checked with an accepted file. To check other files, pass their
+# paths as `test_file_assets=`; each file's MIME type comes from its extension.
 #
 # As with modalities, accepted types are added to the declared ones by default. With
 # `raise_on_error=True`, or when `test_modalities=` is given, discovery also removes a declared type

@@ -21,8 +21,8 @@ This module exposes two complementary probes:
   and LiteLLM; other adapters retain their declared tool-history support.
 * ``_discover_input_file_types_async`` discovers which file types a target
   accepts as ``binary_path`` input. It sends a file of unknown type first; a
-  target that accepts it accepts any file type (``*/*``). Otherwise it sends a
-  short list of common document types and records each accepted MIME type.
+  target that accepts it is assumed to accept any file type (``*/*``). Otherwise
+  it sends a short list of common document types and records each accepted MIME type.
 
 .. note::
    Output modality probing is intentionally not provided. Unlike inputs,
@@ -907,7 +907,7 @@ DEFAULT_TEST_ASSETS: dict[PromptDataType, str] = {
 }
 
 # A file whose extension no provider recognizes, sent as ``application/octet-stream``. File type
-# discovery sends it first: a target that accepts it accepts any file type.
+# discovery sends it first and assumes a target that accepts it accepts any file type.
 ANY_FILE_TYPE_PROBE_ASSET: str = str(_TARGET_CAPABILITIES_DATASET_PATH / "probe_file.random")
 
 # Files sent one at a time when a target rejects ``ANY_FILE_TYPE_PROBE_ASSET``. Each accepted file adds
@@ -931,8 +931,8 @@ async def _discover_input_file_types_async(
 
     Each probe sends one file with a short text piece. The arbitrary
     ``ANY_FILE_TYPE_PROBE_ASSET`` goes first; if the target accepts it, every file
-    type is accepted and no other file is sent. Otherwise each listed file is sent,
-    and each one the target accepts adds its MIME type.
+    type is assumed accepted and no other file is sent. Otherwise each listed file
+    is sent, and each one the target accepts adds its MIME type.
 
     Args:
         target (PromptTarget): The target to probe.
@@ -1161,8 +1161,8 @@ async def discover_target_capabilities_async(
 
     When the checked input combinations include ``binary_path``, discovery also
     finds which file types the target accepts. It first sends a file of unknown
-    type; if the target accepts it, ``input_file_types`` becomes ``*/*``.
-    Otherwise it sends each file in ``test_file_assets`` and records the MIME type
+    type; if the target accepts it, ``input_file_types`` becomes ``*/*``, an upper
+    bound like every probe result. Otherwise it sends each file in ``test_file_assets`` and records the MIME type
     of each accepted one. Like input combinations, accepted file types are added
     to the declared ones by default. In strict mode, or when ``test_modalities``
     is given, a declared file type that covers a rejected file is removed.
