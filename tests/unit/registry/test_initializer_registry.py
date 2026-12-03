@@ -3,6 +3,7 @@
 
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import MagicMock, patch
@@ -883,6 +884,57 @@ def test_load_module_from_path_removes_sys_modules_entry_on_failure() -> None:
             InitializerRegistry._load_module_from_path(file_path=path, module_name="failing_test_module")
 
     assert "failing_test_module" not in sys.modules
+
+
+def test_load_module_from_path_overlapping_loads_keep_their_own_module() -> None:
+    """Test that overlapping same-name loads each see their own module and leave no entry behind."""
+    sync = ModuleType("overlap_sync")
+    sync.first_installed = threading.Event()
+    sync.second_running = threading.Event()
+    sync.first_done = threading.Event()
+    first_script = (
+        "import sys\nimport overlap_sync\n"
+        "overlap_sync.first_installed.set()\n"
+        "overlap_sync.second_running.wait(timeout=1)\n"
+        "VISIBLE_AT_END = sys.modules.get(__name__)\n"
+    )
+    second_script = (
+        "import sys\nimport overlap_sync\n"
+        "overlap_sync.second_running.set()\n"
+        "overlap_sync.first_done.wait(timeout=5)\n"
+        "VISIBLE_AT_END = sys.modules.get(__name__)\n"
+    )
+    results: dict[str, ModuleType] = {}
+
+    with tempfile.TemporaryDirectory() as temp_dir, patch.dict(sys.modules, {"overlap_sync": sync}):
+        first_path = Path(temp_dir) / "first.py"
+        first_path.write_text(first_script)
+        second_path = Path(temp_dir) / "second.py"
+        second_path.write_text(second_script)
+
+        def load_first() -> None:
+            try:
+                results["first"] = InitializerRegistry._load_module_from_path(
+                    file_path=first_path, module_name="overlap_test_module"
+                )
+            finally:
+                sync.first_done.set()
+
+        def load_second() -> None:
+            sync.first_installed.wait(timeout=5)
+            results["second"] = InitializerRegistry._load_module_from_path(
+                file_path=second_path, module_name="overlap_test_module"
+            )
+
+        threads = [threading.Thread(target=load_first), threading.Thread(target=load_second)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+
+        assert results["first"].VISIBLE_AT_END is results["first"]
+        assert results["second"].VISIBLE_AT_END is results["second"]
+        assert "overlap_test_module" not in sys.modules
 
 
 def test_create_from_script_paths_instantiation_failure_raises(lazy_registry):
