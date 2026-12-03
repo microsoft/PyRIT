@@ -41,7 +41,6 @@ from pyrit.backend.models import (
     ScenarioRunListResponse,
     filter_sensitive_fields,
 )
-from pyrit.backend.services.dataset_regeneration import DatasetRegenerationResolver
 from pyrit.backend.services.live_attack_reader import LiveAttack
 from pyrit.backend.services.pagination import (
     decode_keyset_cursor,
@@ -124,7 +123,6 @@ from pyrit.registry.instance_registry import (
 from pyrit.registry.resolution import reject_non_external_params, resolve_declared_params
 from pyrit.scenario import IncompatibleTechniquePolicy, Scenario
 from pyrit.scenario.core import get_default_adversarial_target, override_default_adversarial_target
-from pyrit.scenario.core.dataset_configuration import refresh_stored_datasets_with
 from pyrit.setup.initializers import FindingsInitializer
 
 if TYPE_CHECKING:
@@ -291,20 +289,16 @@ class ScenarioRunService:
         max_concurrent_runs: int = _DEFAULT_MAX_CONCURRENT_RUNS,
         memory: MemoryInterface | None = None,
         progress_read_model: ScenarioProgressReadModel | None = None,
-        dataset_regeneration: DatasetRegenerationResolver | None = None,
     ) -> None:
         """
         Initialize the scenario run service.
 
         ``max_concurrent_runs`` remains accepted for configuration compatibility;
-        scenario execution is always serialized to one active run. ``dataset_regeneration``
-        finds the stored generated datasets a new run under ``always`` generates again; it
-        defaults to one that reads this service's memory.
+        scenario execution is always serialized to one active run.
         """
         if max_concurrent_runs < 1:
             raise ValueError("max_concurrent_runs must be at least 1.")
         self._memory = memory if memory is not None else CentralMemory.get_memory_instance()
-        self._dataset_regeneration = dataset_regeneration or DatasetRegenerationResolver(memory=self._memory)
         self._active_tasks: dict[str, _ActiveTask] = {}
         self._configuration_resolver = ScenarioConfigurationResolver()
         self._progress_read_model = (
@@ -1077,14 +1071,11 @@ class ScenarioRunService:
                 references = stored.metadata.get(_LAUNCH_REFERENCES_METADATA_KEY) if stored is not None else None
                 if isinstance(references, dict):
                     metadata["scenario_expected_role_references_v1"] = references
-            # Under always, preparation generates stored generated datasets again. A resumed run reads the
-            # seeds it planned and never prepares, so it never regenerates.
-            with refresh_stored_datasets_with(self._dataset_regeneration.get_providers_async):
-                scenario = await self._initialize_scenario_async(
-                    request=request,
-                    init_kwargs=init_kwargs,
-                    initial_metadata=metadata,
-                )
+            scenario = await self._initialize_scenario_async(
+                request=request,
+                init_kwargs=init_kwargs,
+                initial_metadata=metadata,
+            )
         return _PreparedRun(scenario=scenario, adversarial_target=adversarial_target)
 
     @staticmethod
@@ -1955,8 +1946,7 @@ class ScenarioRunService:
         try:
             with override_default_adversarial_target(active.adversarial_target):
                 if active.prepare_datasets:
-                    with refresh_stored_datasets_with(self._dataset_regeneration.get_providers_async):
-                        await active.scenario.initialize_async()
+                    await active.scenario.initialize_async()
                 await active.scenario.run_async()
 
         except asyncio.CancelledError:

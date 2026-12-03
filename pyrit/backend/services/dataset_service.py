@@ -32,10 +32,9 @@ from pyrit.backend.models.datasets import (
     SeedExampleSummary,
     SeedMemberView,
 )
-from pyrit.backend.services.dataset_regeneration import DatasetRegenerationResolver
 from pyrit.common.pagination import DecodedKeysetCursor, decode_keyset_cursor, encode_keyset_cursor, fingerprint_filters
 from pyrit.common.text_search import compile_like_pattern, validate_text_search
-from pyrit.datasets import SeedDatasetProvider
+from pyrit.datasets import SeedDatasetProvider, get_recorded_generation_providers_async
 from pyrit.exceptions.dataset_exception import DatasetAPIException
 from pyrit.memory import CentralMemory
 from pyrit.memory.dataset_lifecycle import DatasetNameConflictError
@@ -79,16 +78,9 @@ def parse_dataset_selection_key(selection_key: str) -> str | None:
 class DatasetService:
     """Service for listing seed datasets."""
 
-    def __init__(self, *, regeneration: DatasetRegenerationResolver | None = None) -> None:
-        """
-        Initialize the dataset service.
-
-        Args:
-            regeneration (DatasetRegenerationResolver | None): Finds the stored datasets a scan can generate
-                again. Defaults to one that reads the central memory's generation records.
-        """
+    def __init__(self) -> None:
+        """Initialize the dataset service."""
         self._memory = CentralMemory.get_memory_instance()
-        self._regeneration = regeneration or DatasetRegenerationResolver(memory=self._memory)
 
     async def delete_dataset_async(self, *, selection_key: str) -> DatasetDeletionResponse:
         """
@@ -163,7 +155,7 @@ class DatasetService:
         named_summaries = {summary.dataset_name: summary for summary in summaries if summary.dataset_name}
 
         dataset_names = set(named_summaries) if loaded_only else provider_names | set(named_summaries)
-        regenerable = await self._regeneration.get_providers_async(set(named_summaries))
+        regenerable = await self._get_regenerable_names_async(set(named_summaries))
 
         items: list[DatasetInfo] = []
         for dataset_name in sorted(dataset_names):
@@ -348,6 +340,16 @@ class DatasetService:
         if version is not None:
             summary.editable_seeds = await asyncio.to_thread(self._editable_seeds, records=seeds, version=version)
         return SeedExampleDetailResponse(**summary.model_dump(), members=members, version=version)
+
+    async def _get_regenerable_names_async(self, dataset_names: set[str]) -> set[str]:
+        providers, not_regenerated = await get_recorded_generation_providers_async(
+            dataset_names=dataset_names, memory=self._memory
+        )
+        # Listings run on every picker open, so the reasons stay below the default WARNING level. A scan that
+        # keeps one of these stored copies warns with its reason.
+        for name, reason in not_regenerated.items():
+            logger.info("Dataset '%s' can't be generated again: %s", name, reason)
+        return set(providers)
 
     async def _editing_snapshot_async(self, dataset_name: str | None) -> "DatasetEditingSnapshot":
         if dataset_name is None:

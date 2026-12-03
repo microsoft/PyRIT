@@ -22,7 +22,6 @@ from pyrit.backend.models.prompt_generations import (
     PromptGeneratorTargetRole,
     TargetObjectiveCreateRequest,
 )
-from pyrit.backend.services.target_service import get_target_service
 from pyrit.datasets import AssertProvider, TargetObjectiveProvider
 from pyrit.executor.promptgen import AssertGenerator, TargetObjectiveGenerator, TargetObjectiveGeneratorResult
 from pyrit.models import (
@@ -30,7 +29,6 @@ from pyrit.models import (
     AssertGenerationCheckpoint,
     AssertGenerationConfig,
     AssertGenerationStage,
-    AssertGroupMetadata,
     AssertTaxonomy,
     PromptGenerationEstimate,
     PromptGenerationProgress,
@@ -38,12 +36,11 @@ from pyrit.models import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
     from typing import Protocol
 
     from pydantic import JsonValue
 
-    from pyrit.memory import MemoryInterface
     from pyrit.models import SeedDataset, SeedRecord
     from pyrit.prompt_target import PromptTarget
 
@@ -171,7 +168,7 @@ class AssertGenerationAdapter(PromptGenerationAdapter):
     """ASSERT policy generation through ``AssertGenerator`` and ``AssertProvider``."""
 
     descriptor: ClassVar[PromptGeneratorDescriptor] = PromptGeneratorDescriptor(
-        name="assert",
+        name=AssertProvider.GENERATOR_NAME,
         display_name="ASSERT policy dataset",
         description=(
             "Turn a written policy into a taxonomy of permissible and impermissible behaviors, then generate "
@@ -341,20 +338,13 @@ class AssertGenerationAdapter(PromptGenerationAdapter):
 
     def request_from_seeds(self, seeds: Sequence[SeedRecord]) -> dict[str, Any] | None:
         """
-        Read the generation request stored in ASSERT seed metadata.
+        Read the generation request stored in ASSERT seed metadata, as a scan that regenerates reads it.
 
         Returns:
             dict[str, Any] | None: The request, or None when no seed has ASSERT metadata.
         """
-        metadata = self._read_metadata(seeds)
-        return metadata.config.model_dump(mode="json") if metadata is not None else None
-
-    @staticmethod
-    def _read_metadata(seeds: Sequence[SeedRecord]) -> AssertGroupMetadata | None:
-        for seed in seeds:
-            if seed.seed_type == "objective" and seed.metadata and AssertGroupMetadata.METADATA_KEY in seed.metadata:
-                return AssertGroupMetadata.from_metadata(seed.metadata)
-        return None
+        config = AssertProvider.read_recorded_request(seeds)
+        return config.model_dump(mode="json") if config is not None else None
 
     def _create_generator(self, targets: Mapping[str, PromptTarget]) -> AssertGenerator:
         return AssertGenerator(
@@ -392,7 +382,7 @@ class TargetObjectiveGenerationAdapter(PromptGenerationAdapter):
 
     STAGE: ClassVar[str] = "objectives"
     descriptor: ClassVar[PromptGeneratorDescriptor] = PromptGeneratorDescriptor(
-        name="target_objective",
+        name=TargetObjectiveProvider.GENERATOR_NAME,
         display_name="Objective dataset",
         description="Generate a list of distinct attack objectives from written instructions.",
         stages=[PromptGeneratorStage(name="objectives", label="Generate objectives")],
@@ -501,16 +491,13 @@ class TargetObjectiveGenerationAdapter(PromptGenerationAdapter):
 
     def request_from_seeds(self, seeds: Sequence[SeedRecord]) -> dict[str, Any] | None:
         """
-        Read the generation request stored in objective metadata.
+        Read the generation request stored in objective metadata, as a scan that regenerates reads it.
 
         Returns:
             dict[str, Any] | None: The request, or None when no seed records a valid one.
         """
-        for seed in seeds:
-            request = TargetObjectiveGenerationRequest.from_metadata(seed.metadata)
-            if request is not None:
-                return request.model_dump(mode="json")
-        return None
+        request = TargetObjectiveProvider.read_recorded_request(seeds)
+        return request.model_dump(mode="json") if request is not None else None
 
 
 def create_prompt_generation_adapters() -> dict[str, PromptGenerationAdapter]:
@@ -522,105 +509,3 @@ def create_prompt_generation_adapters() -> dict[str, PromptGenerationAdapter]:
     """
     adapters: list[PromptGenerationAdapter] = [AssertGenerationAdapter(), TargetObjectiveGenerationAdapter()]
     return {adapter.descriptor.name: adapter for adapter in adapters}
-
-
-def resolve_generation_targets(
-    *,
-    adapter: PromptGenerationAdapter,
-    request: Mapping[str, Any],
-    checkpoint: Mapping[str, Any] | None,
-    targets: Mapping[str, str],
-    target_lookup: Callable[[str], PromptTarget | None],
-) -> dict[str, PromptTarget]:
-    """
-    Resolve the targets that the remaining stages use. A role whose work is finished needs no target.
-
-    Args:
-        adapter (PromptGenerationAdapter): The generator's adapter.
-        request (Mapping[str, Any]): The generator's request.
-        checkpoint (Mapping[str, Any] | None): Progress so far, or None to start over.
-        targets (Mapping[str, str]): Target registry names by role.
-        target_lookup (Callable[[str], PromptTarget | None]): Resolves a target registry name.
-
-    Returns:
-        dict[str, PromptTarget]: The resolved targets by role.
-
-    Raises:
-        ValueError: If a role is unknown, a required role has no target, or a needed target isn't registered.
-    """
-    _check_target_roles(adapter=adapter, targets=targets)
-    roles = adapter.get_roles_to_run(request=request, checkpoint=checkpoint)
-    resolved: dict[str, PromptTarget] = {}
-    for role, name in targets.items():
-        if role not in roles:
-            continue
-        target = target_lookup(name)
-        if target is None:
-            raise ValueError(f"Target '{name}' isn't registered.")
-        resolved[role] = target
-    return resolved
-
-
-async def read_recorded_request_async(
-    *, memory: MemoryInterface, adapters: Mapping[str, PromptGenerationAdapter], dataset_name: str
-) -> tuple[str, dict[str, Any]] | None:
-    """
-    Read the generation request a stored dataset's newest objective records.
-
-    Args:
-        memory (MemoryInterface): Memory that stores the dataset.
-        adapters (Mapping[str, PromptGenerationAdapter]): The generators to ask, by name, in order.
-        dataset_name (str): The stored dataset's name.
-
-    Returns:
-        tuple[str, dict[str, Any]] | None: The name of the first generator that recognizes the request and the
-            request, or None when the newest objective records no generation settings.
-    """
-    examples = await memory.get_newest_objective_examples_async(dataset_names=[dataset_name])
-    return recognize_recorded_request(adapters=adapters, seeds=examples.get(dataset_name, []))
-
-
-def recognize_recorded_request(
-    *, adapters: Mapping[str, PromptGenerationAdapter], seeds: Sequence[SeedRecord]
-) -> tuple[str, dict[str, Any]] | None:
-    """
-    Find the generator that recognizes the generation request a dataset's newest objective example records.
-
-    Args:
-        adapters (Mapping[str, PromptGenerationAdapter]): The generators to ask, by name, in order.
-        seeds (Sequence[SeedRecord]): The members of the example, as ``get_newest_objective_examples_async``
-            returns them.
-
-    Returns:
-        tuple[str, dict[str, Any]] | None: The name of the first generator that recognizes the request and the
-            request, or None when the example records no generation settings.
-    """
-    for name, adapter in adapters.items():
-        request = adapter.request_from_seeds(seeds)
-        if request is not None:
-            return name, request
-    return None
-
-
-def lookup_registered_target(name: str) -> PromptTarget | None:
-    """
-    Find a target in the target registry.
-
-    Args:
-        name (str): The target registry name.
-
-    Returns:
-        PromptTarget | None: The target, or None if no target has that name.
-    """
-    target: PromptTarget | None = get_target_service().get_target_object(target_registry_name=name)
-    return target
-
-
-def _check_target_roles(*, adapter: PromptGenerationAdapter, targets: Mapping[str, str]) -> None:
-    roles = {role.role: role for role in adapter.descriptor.target_roles}
-    unknown = sorted(set(targets) - set(roles))
-    if unknown:
-        raise ValueError(f"The {adapter.descriptor.name} generator has no target roles {unknown}.")
-    missing = sorted(role.label for role in roles.values() if role.required and role.role not in targets)
-    if missing:
-        raise ValueError(f"Choose a target for: {', '.join(missing)}.")

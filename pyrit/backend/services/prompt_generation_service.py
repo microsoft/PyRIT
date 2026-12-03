@@ -34,10 +34,8 @@ from pyrit.backend.services.dataset_service import parse_dataset_selection_key
 from pyrit.backend.services.prompt_generation_adapters import (
     PromptGenerationAdapter,
     create_prompt_generation_adapters,
-    lookup_registered_target,
-    read_recorded_request_async,
-    resolve_generation_targets,
 )
+from pyrit.backend.services.target_service import get_target_service
 from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.memory.dataset_lifecycle import DatasetNameConflictError
 from pyrit.models import (
@@ -52,7 +50,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping
 
     from pyrit.memory import MemoryInterface
-    from pyrit.models import PromptGenerationEstimate
+    from pyrit.models import PromptGenerationEstimate, SeedRecord
     from pyrit.prompt_target import PromptTarget
 
 logger = logging.getLogger(__name__)
@@ -108,7 +106,7 @@ class PromptGenerationService:
         """
         self._memory = memory or CentralMemory.get_memory_instance()
         self._adapters = dict(adapters) if adapters is not None else create_prompt_generation_adapters()
-        self._target_lookup = target_lookup or lookup_registered_target
+        self._target_lookup = target_lookup or _lookup_registered_target
         self._semaphore = asyncio.Semaphore(self.MAX_CONCURRENT_GENERATIONS)
         self._tasks: dict[uuid.UUID, asyncio.Task[None]] = {}
         self._executions: dict[uuid.UUID, uuid.UUID] = {}
@@ -457,15 +455,14 @@ class PromptGenerationService:
         dataset_name = parse_dataset_selection_key(selection_key)
         if dataset_name is None:
             raise ValueError("Choose a named dataset; unnamed seeds don't record a generation request.")
-        recorded = await read_recorded_request_async(
-            memory=self._memory, adapters=self._adapters, dataset_name=dataset_name
-        )
-        if recorded is None:
-            raise PromptGenerationNotFoundError(f"Dataset '{dataset_name}' doesn't record a generation request.")
-        generator, request = recorded
-        return PromptGenerationRequestFromDataset(
-            generator=generator, request=request, source_dataset_name=dataset_name
-        )
+        seeds = await self._read_sample_seeds_async(dataset_name)
+        for name, adapter in self._adapters.items():
+            request = adapter.request_from_seeds(seeds)
+            if request is not None:
+                return PromptGenerationRequestFromDataset(
+                    generator=name, request=request, source_dataset_name=dataset_name
+                )
+        raise PromptGenerationNotFoundError(f"Dataset '{dataset_name}' doesn't record a generation request.")
 
     async def _reconcile_once_async(self) -> None:
         if not self._reconciled:
@@ -731,6 +728,11 @@ class PromptGenerationService:
             raise PromptGenerationNotFoundError(f"Prompt generation '{generation_id}' not found.")
         return record
 
+    async def _read_sample_seeds_async(self, dataset_name: str) -> list[SeedRecord]:
+        # The same read that finds the settings a scan generates the dataset again with.
+        examples = await self._memory.get_newest_objective_examples_async(dataset_names=[dataset_name])
+        return examples.get(dataset_name, [])
+
     def _validate_targets(
         self,
         *,
@@ -750,13 +752,36 @@ class PromptGenerationService:
         checkpoint: Mapping[str, Any] | None,
         targets: Mapping[str, str],
     ) -> dict[str, PromptTarget]:
-        return resolve_generation_targets(
-            adapter=adapter,
-            request=request,
-            checkpoint=checkpoint,
-            targets=targets,
-            target_lookup=self._target_lookup,
-        )
+        """
+        Resolve the targets that the remaining stages use. A role whose work is finished needs no target.
+
+        Returns:
+            dict[str, PromptTarget]: The resolved targets by role.
+
+        Raises:
+            ValueError: If a role is unknown, a required role has no target, or a needed target isn't registered.
+        """
+        self._check_target_roles(adapter=adapter, targets=targets)
+        roles = adapter.get_roles_to_run(request=request, checkpoint=checkpoint)
+        resolved: dict[str, PromptTarget] = {}
+        for role, name in targets.items():
+            if role not in roles:
+                continue
+            target = self._target_lookup(name)
+            if target is None:
+                raise ValueError(f"Target '{name}' isn't registered.")
+            resolved[role] = target
+        return resolved
+
+    @staticmethod
+    def _check_target_roles(*, adapter: PromptGenerationAdapter, targets: Mapping[str, str]) -> None:
+        roles = {role.role: role for role in adapter.descriptor.target_roles}
+        unknown = sorted(set(targets) - set(roles))
+        if unknown:
+            raise ValueError(f"The {adapter.descriptor.name} generator has no target roles {unknown}.")
+        missing = sorted(role.label for role in roles.values() if role.required and role.role not in targets)
+        if missing:
+            raise ValueError(f"Choose a target for: {', '.join(missing)}.")
 
     def _get_adapter(self, generator: str) -> PromptGenerationAdapter:
         adapter = self._adapters.get(generator)
@@ -818,6 +843,11 @@ def _describe_error(error: BaseException) -> str:
     if root is not error:
         message += f" Cause: {type(root).__name__}: {root}"
     return message
+
+
+def _lookup_registered_target(name: str) -> PromptTarget | None:
+    target: PromptTarget | None = get_target_service().get_target_object(target_registry_name=name)
+    return target
 
 
 _service_instance: PromptGenerationService | None = None

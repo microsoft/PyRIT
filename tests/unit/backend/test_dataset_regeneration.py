@@ -1,30 +1,30 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""A scan under Regenerate generates datasets made in PyRIT again with their saved settings, and nothing else does."""
+"""A scan under Regenerate generates datasets made on the Generate datasets page again, and nothing else does."""
 
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager
+import uuid
+from collections.abc import AsyncIterator, Generator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from pyrit.backend.models.prompt_generations import PromptGenerationCreateRequest, PromptGenerationReviewUpdate
 from pyrit.backend.services import DatasetService, ScenarioRunService, ScenarioService
-from pyrit.backend.services.dataset_regeneration import DatasetRegenerationResolver, GeneratedDatasetProvider
-from pyrit.backend.services.prompt_generation_adapters import (
-    AssertGenerationAdapter,
-    GenerationRunOutcome,
-    PromptGenerationAdapter,
-    TargetObjectiveGenerationAdapter,
-)
 from pyrit.backend.services.prompt_generation_service import PromptGenerationService
-from pyrit.datasets import SeedDatasetProvider
+from pyrit.datasets import (
+    AssertProvider,
+    SeedDatasetProvider,
+    TargetObjectiveProvider,
+    get_recorded_generation_providers_async,
+)
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
@@ -32,12 +32,12 @@ from pyrit.models import (
     DatasetFetchPolicy,
     Message,
     MessagePiece,
-    PromptGenerationProgress,
+    PromptGenerationRecord,
+    PromptGenerationStatus,
     ScenarioDatasetRequest,
     ScenarioRunSizeEstimateRequest,
     ScenarioRunState,
     Seed,
-    SeedDataset,
     SeedGroupRequirements,
     SeedMetadataRequirement,
     SeedObjective,
@@ -157,25 +157,34 @@ def _registry(scenario_class: type[Scenario]) -> ScenarioRegistry:
 
 
 @contextmanager
-def _scan_patches(
-    objective_target: PromptTarget, *, scenario_class: type[Scenario] = _RunScenario
+def _registered_targets(
+    *, generation_target: PromptTarget | None, objective_target: PromptTarget | None = None
 ) -> Generator[None, None, None]:
-    """Register the scenario and objective target; no registered provider has the generated dataset's name."""
-    with (
-        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=_registry(scenario_class)),
-        patch.object(TargetRegistry.get_registry_singleton().instances, "get", return_value=objective_target),
-        patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={}),
-        patch.object(SeedDatasetProvider, "get_all_dataset_descriptors_async", return_value={}),
+    """Register the generation target under its recorded name, and the objective target under any other name."""
+    targets = {TARGET_NAME: generation_target}
+    with patch.object(
+        TargetRegistry.get_registry_singleton().instances,
+        "get",
+        side_effect=lambda name: targets.get(name, objective_target),
     ):
         yield
 
 
-def _run_service(
-    memory: SQLiteMemory, *, target_lookup: Callable[[str], PromptTarget | None], **resolver: object
-) -> ScenarioRunService:
-    return ScenarioRunService(
-        dataset_regeneration=DatasetRegenerationResolver(memory=memory, target_lookup=target_lookup, **resolver)  # type: ignore[arg-type]
-    )
+@contextmanager
+def _scan_patches(
+    objective_target: PromptTarget,
+    *,
+    generation_target: PromptTarget | None,
+    scenario_class: type[Scenario] = _RunScenario,
+) -> Generator[None, None, None]:
+    """Register the scenario and targets; no registered provider has the generated dataset's name."""
+    with (
+        patch.object(ScenarioRegistry, "get_registry_singleton", return_value=_registry(scenario_class)),
+        _registered_targets(generation_target=generation_target, objective_target=objective_target),
+        patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={}),
+        patch.object(SeedDatasetProvider, "get_all_dataset_descriptors_async", return_value={}),
+    ):
+        yield
 
 
 def _launch(*, fetch: DatasetFetchPolicy, background: bool = True) -> RunScenarioRequest:
@@ -201,36 +210,15 @@ async def _planned_async(memory: SQLiteMemory, run_id: str) -> list[str]:
     return sorted(group.objective.value for groups in planned.values() for group in groups)
 
 
-async def test_provider_runs_every_stage_without_pausing_and_names_the_dataset() -> None:
-    dataset = SeedDataset(dataset_name=DATASET, seeds=[SeedObjective(value="Objective", dataset_name=DATASET)])
-    adapter = MagicMock(spec=PromptGenerationAdapter)
-    adapter.run_async = AsyncMock(
-        return_value=GenerationRunOutcome(
-            checkpoint={"objectives": ["Objective"]}, progress=PromptGenerationProgress(), awaiting_review=False
-        )
-    )
-    adapter.build_dataset_async = AsyncMock(return_value=(dataset, None))
-    target = MagicMock(spec=PromptTarget)
-    provider = GeneratedDatasetProvider(
-        dataset_name=DATASET, adapter=adapter, request={"count": 1}, targets={"generation": target}
-    )
-
-    assert await provider.fetch_dataset_async(cache=False) is dataset
-    run = adapter.run_async.call_args.kwargs
-    assert (run["checkpoint"], run["pause_for_review"], run["targets"]) == (None, False, {"generation": target})
-    build = adapter.build_dataset_async.call_args.kwargs
-    assert (build["checkpoint"], build["dataset_name"]) == ({"objectives": ["Objective"]}, DATASET)
-
-
 @pytest.mark.usefixtures("block_dataset_provider_lookup")
 @pytest.mark.parametrize("background", [False, True])
 async def test_regenerate_generates_the_dataset_again_once_and_the_run_plans_the_new_seeds(
     *, generation: _Generation, sqlite_instance: SQLiteMemory, background: bool
 ) -> None:
     objective_target = MockPromptTarget()
-    run_service = _run_service(sqlite_instance, target_lookup=generation.lookup)
+    run_service = ScenarioRunService()
     try:
-        with _scan_patches(objective_target):
+        with _scan_patches(objective_target, generation_target=generation.target):
             run_id = await _run_to_end_async(
                 run_service, _launch(fetch=DatasetFetchPolicy.ALWAYS, background=background)
             )
@@ -274,10 +262,12 @@ async def test_a_compatible_only_scenario_regenerates_only_data_that_passes_its_
     techniques = AttackTechniqueRegistry()
     techniques.register_from_factories([AttackTechniqueFactory(name="direct", attack_class=PromptSendingAttack)])
     objective_target = MockPromptTarget()
-    run_service = _run_service(sqlite_instance, target_lookup=generation.lookup)
+    run_service = ScenarioRunService()
     try:
         with (
-            _scan_patches(objective_target, scenario_class=_CompatibleOnlyScenario),
+            _scan_patches(
+                objective_target, generation_target=generation.target, scenario_class=_CompatibleOnlyScenario
+            ),
             patch.object(AttackTechniqueRegistry, "get_registry_singleton", return_value=techniques),
         ):
             assert _CompatibleOnlyScenario().get_dataset_options().compatible_only
@@ -304,10 +294,10 @@ async def test_cached_launches_loads_and_estimates_never_generate(
     *, generation: _Generation, sqlite_instance: SQLiteMemory, path: str
 ) -> None:
     objective_target = MockPromptTarget()
-    run_service = _run_service(sqlite_instance, target_lookup=generation.lookup)
+    run_service = ScenarioRunService()
     regenerate = ScenarioRunSizeEstimateRequest(datasets=ScenarioDatasetRequest(fetch=DatasetFetchPolicy.ALWAYS))
     try:
-        with _scan_patches(objective_target):
+        with _scan_patches(objective_target, generation_target=generation.target):
             if path == "cached_launch":
                 run_id = await _run_to_end_async(run_service, _launch(fetch=DatasetFetchPolicy.IF_MISSING))
                 assert await _planned_async(sqlite_instance, run_id) == ORIGINAL
@@ -335,10 +325,10 @@ async def test_a_resumed_run_does_not_generate_again(*, generation: _Generation,
             raise RuntimeError("Synthetic target failure")
         return await original_send(normalized_conversation=normalized_conversation)
 
-    run_service = _run_service(sqlite_instance, target_lookup=generation.lookup)
+    run_service = ScenarioRunService()
     try:
         with (
-            _scan_patches(objective_target),
+            _scan_patches(objective_target, generation_target=generation.target),
             patch.object(objective_target, "_send_prompt_to_target_async", side_effect=send_async),
         ):
             run_id = await _run_to_end_async(run_service, _launch(fetch=DatasetFetchPolicy.ALWAYS))
@@ -358,19 +348,36 @@ async def test_a_resumed_run_does_not_generate_again(*, generation: _Generation,
         await run_service.shutdown_async()
 
 
-class _TargetCannotRunAdapter(TargetObjectiveGenerationAdapter):
-    """A generator whose registered target can no longer run it, such as after a capability change."""
-
-    def validate_targets(
-        self, *, request: Mapping[str, Any], checkpoint: Mapping[str, Any] | None, targets: Mapping[str, PromptTarget]
-    ) -> None:
-        raise ValueError("The generation target can't run this generation.")
+async def _complete_another_generation_async(memory: SQLiteMemory, *, generator: str) -> None:
+    """Record a generation of the dataset's name that completed after the one that stored its seeds."""
+    later = datetime.now(tz=UTC) + timedelta(hours=1)
+    await memory.add_prompt_generations_async(
+        generations=[
+            PromptGenerationRecord(
+                id=uuid.uuid4(),
+                generator=generator,
+                dataset_name=DATASET,
+                status=PromptGenerationStatus.COMPLETED,
+                request={},
+                targets={"generation": TARGET_NAME},
+                created_at=later,
+                updated_at=later,
+                completed_at=later,
+            )
+        ]
+    )
 
 
 async def _prevent_regeneration_async(
     *, reason: str, generation: _Generation, memory: SQLiteMemory
-) -> tuple[Callable[[str], PromptTarget | None], dict[str, object]]:
-    """Leave the generated dataset unable to generate again, and return the resolver's target lookup and settings."""
+) -> tuple[PromptTarget | None, AbstractContextManager[object]]:
+    """
+    Leave the generated dataset unable to generate again.
+
+    Returns:
+        tuple[PromptTarget | None, AbstractContextManager[object]]: The target registered under the recorded
+            name, and a context that applies any other condition.
+    """
     if reason == "deleted_generation":
         (record,) = await memory.get_prompt_generations_async()
         assert await memory.delete_prompt_generation_async(generation_id=record.id, expected_statuses={record.status})
@@ -392,40 +399,55 @@ async def _prevent_regeneration_async(
             ],
             added_by="test",
         )
+        await _complete_another_generation_async(memory, generator=AssertProvider.GENERATOR_NAME)
     elif reason == "unknown_generator":
-        return generation.lookup, {"adapters": {"assert": AssertGenerationAdapter()}}
+        await _complete_another_generation_async(memory, generator="retired_generator")
     elif reason == "generator_mismatch":
-        # Another generator recognizes the seeds' settings than the one the newest completed generation used.
-        return generation.lookup, {"adapters": {"renamed_objectives": TargetObjectiveGenerationAdapter()}}
+        # The newest completed generation used ASSERT, but the stored objectives record objective settings.
+        await _complete_another_generation_async(memory, generator=AssertProvider.GENERATOR_NAME)
     elif reason == "unregistered_target":
-        return (lambda name: None), {}
+        return None, nullcontext()
     elif reason == "target_cannot_run":
-        return generation.lookup, {"adapters": {"target_objective": _TargetCannotRunAdapter()}}
-    return generation.lookup, {}
+        # Such as a target whose capabilities changed since the generation ran.
+        cannot_run = ValueError("The generation target can't run this generation.")
+        blocked = patch.object(TargetObjectiveProvider, "from_recorded_generation", side_effect=cannot_run)
+        return generation.target, blocked
+    return generation.target, nullcontext()
 
 
 @pytest.mark.usefixtures("block_dataset_provider_lookup")
 @pytest.mark.parametrize(
-    "reason",
+    ("reason", "warning"),
     [
-        "deleted_generation",
-        "replaced_dataset",
-        "invalid_recorded_settings",
-        "unknown_generator",
-        "generator_mismatch",
-        "unregistered_target",
-        "target_cannot_run",
+        ("deleted_generation", f"Datasets ['{DATASET}'] have no provider and can't be generated again"),
+        ("replaced_dataset", "can't be generated again, so it keeps its stored copy: Its newest objective records no"),
+        ("invalid_recorded_settings", "validation errors for AssertGroupMetadata"),
+        ("unknown_generator", "keeps its stored copy: Its retired_generator generator isn't available."),
+        ("generator_mismatch", "keeps its stored copy: Its newest objective records no ASSERT generation settings."),
+        ("unregistered_target", f"keeps its stored copy: Target '{TARGET_NAME}' isn't registered."),
+        ("target_cannot_run", "keeps its stored copy: The generation target can't run this generation."),
     ],
 )
 async def test_a_dataset_that_cannot_generate_again_keeps_its_stored_copy(
-    *, generation: _Generation, sqlite_instance: SQLiteMemory, reason: str, caplog: pytest.LogCaptureFixture
+    *,
+    generation: _Generation,
+    sqlite_instance: SQLiteMemory,
+    reason: str,
+    warning: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    lookup, resolver = await _prevent_regeneration_async(reason=reason, generation=generation, memory=sqlite_instance)
+    generation_target, condition = await _prevent_regeneration_async(
+        reason=reason, generation=generation, memory=sqlite_instance
+    )
     stored = await _stored_async(sqlite_instance)
     objective_target = MockPromptTarget()
-    run_service = _run_service(sqlite_instance, target_lookup=lookup, **resolver)
+    run_service = ScenarioRunService()
     try:
-        with _scan_patches(objective_target), caplog.at_level(logging.WARNING):
+        with (
+            _scan_patches(objective_target, generation_target=generation_target),
+            condition,
+            caplog.at_level(logging.WARNING),
+        ):
             run_id = await _run_to_end_async(run_service, _launch(fetch=DatasetFetchPolicy.ALWAYS))
         finished = await run_service.get_run_async(scenario_result_id=run_id)
         assert finished is not None
@@ -433,7 +455,9 @@ async def test_a_dataset_that_cannot_generate_again_keeps_its_stored_copy(
         assert generation.calls == 1
         assert await _stored_async(sqlite_instance) == stored
         assert sorted(objective_target.prompt_sent) == stored
-        assert f"Datasets ['{DATASET}'] have no provider, so they keep their stored copies." in caplog.text
+        # The default log level shows why the dataset keeps its stored copy.
+        warnings = [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING]
+        assert any(warning in message for message in warnings), warnings
     finally:
         await run_service.shutdown_async()
 
@@ -483,8 +507,8 @@ async def test_a_reviewed_assert_dataset_generates_again_unattended_with_its_rec
             await jobs.continue_async(str(created.id))
             await wait_for_completion_async(future=asyncio.gather(*jobs._tasks.values()))
             stored = await sqlite_instance.get_seeds_async(dataset_name=DATASET)
-            resolver = DatasetRegenerationResolver(memory=sqlite_instance, target_lookup=lookup)
-            providers = await resolver.get_providers_async([DATASET])
+            with _registered_targets(generation_target=target):
+                providers, _ = await get_recorded_generation_providers_async(dataset_names=[DATASET])
             send.reset_mock()
             regenerated = await providers[DATASET].fetch_dataset_async(cache=False)
     finally:
@@ -510,9 +534,9 @@ async def test_cancelling_a_preparing_run_stops_generation_and_keeps_the_dataset
 ) -> None:
     generation.release = asyncio.Event()
     objective_target = MockPromptTarget()
-    run_service = _run_service(sqlite_instance, target_lookup=generation.lookup)
+    run_service = ScenarioRunService()
     try:
-        with _scan_patches(objective_target):
+        with _scan_patches(objective_target, generation_target=generation.target):
             summary = await run_service.start_run_async(request=_launch(fetch=DatasetFetchPolicy.ALWAYS))
             handle = run_service._active_tasks.get(summary.scenario_result_id)
             assert handle is not None and handle.task is not None
@@ -534,15 +558,18 @@ async def test_cancelling_a_preparing_run_stops_generation_and_keeps_the_dataset
 async def test_catalog_reports_which_stored_datasets_can_generate_again(
     *, generation: _Generation, sqlite_instance: SQLiteMemory, reason: str | None
 ) -> None:
-    lookup, settings = await _prevent_regeneration_async(
+    generation_target, condition = await _prevent_regeneration_async(
         reason=reason or "", generation=generation, memory=sqlite_instance
     )
     await sqlite_instance.add_seeds_to_memory_async(
         seeds=[SeedObjective(value="Uploaded objective", dataset_name="uploaded")], added_by="test"
     )
-    resolver = DatasetRegenerationResolver(memory=sqlite_instance, target_lookup=lookup, **settings)  # type: ignore[arg-type]
-    with patch.object(SeedDatasetProvider, "get_all_dataset_descriptors_async", return_value={}):
-        listing = await DatasetService(regeneration=resolver).list_datasets_async()
+    with (
+        _registered_targets(generation_target=generation_target),
+        condition,
+        patch.object(SeedDatasetProvider, "get_all_dataset_descriptors_async", return_value={}),
+    ):
+        listing = await DatasetService().list_datasets_async()
 
     regeneration = {item.name: item.regeneration_available for item in listing.items}
     assert regeneration == {DATASET: reason is None, "uploaded": False}
