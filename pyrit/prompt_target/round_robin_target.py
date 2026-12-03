@@ -235,9 +235,9 @@ class RoundRobinTarget(PromptTarget):
         """
         Combine one capability result per child without changing the children.
 
-        Inputs and feature flags must be supported by every child because
-        requests can reach any child. Outputs include every combination that
-        any child can produce.
+        Inputs, file types, and feature flags must be supported by every child
+        because requests can reach any child. Outputs include every combination
+        that any child can produce.
 
         Args:
             child_capabilities: Capability results in inner-target order.
@@ -253,6 +253,7 @@ class RoundRobinTarget(PromptTarget):
         inputs = frozenset.intersection(*(result.input_modalities for result in child_capabilities))
         if not inputs:
             raise ValueError("Round-robin children have no shared supported input modality combination.")
+        candidate_file_types = frozenset().union(*(result.input_file_types for result in child_capabilities))
         return TargetCapabilities.model_validate(
             {
                 **{
@@ -260,6 +261,12 @@ class RoundRobinTarget(PromptTarget):
                     for capability in CapabilityName
                 },
                 "input_modalities": inputs,
+                # A file type is shared when every child accepts it, e.g. "*/*" and "application/pdf" share PDF.
+                "input_file_types": frozenset(
+                    file_type
+                    for file_type in candidate_file_types
+                    if all(result.accepts_input_file_type(file_type=file_type) for result in child_capabilities)
+                ),
                 "output_modalities": frozenset.union(*(result.output_modalities for result in child_capabilities)),
             }
         )

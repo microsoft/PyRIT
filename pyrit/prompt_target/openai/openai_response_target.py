@@ -179,6 +179,21 @@ class OpenAIResponseTarget(OpenAITarget):
                     frozenset(["reasoning"]),
                 }
             ),
+            # OpenAI and Azure OpenAI Responses both accepted these types in live requests. OpenAI documents
+            # more, such as presentations and code files; declare them through custom_configuration or detect
+            # them with discover_target_capabilities_async.
+            input_file_types=frozenset(
+                {
+                    "application/pdf",
+                    "application/json",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    "text/csv",
+                    "text/html",
+                    "text/markdown",
+                    "text/plain",
+                }
+            ),
         )
     )
     _response_adapter = ResponsesResponseAdapter()
@@ -484,9 +499,9 @@ class OpenAIResponseTarget(OpenAITarget):
         """
         Convert a ``binary_path`` piece into a Responses API ``input_file`` content item.
 
-        The file is sent inline as a base64 data URL. Supported formats and size limits depend
-        on the API and model; OpenAI accepts PDFs, documents, spreadsheets, presentations, and
-        text files, with up to 50 MB across all files in one request.
+        The file is sent inline as a base64 data URL. Accepted file types depend on the provider
+        and model, so the target checks the file against ``TargetCapabilities.input_file_types``
+        before building the request. OpenAI allows up to 50 MB across all files in one request.
 
         Args:
             piece: The ``binary_path`` piece.

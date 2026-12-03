@@ -105,10 +105,11 @@ async def test_convert_file_raises_file_not_found(tmp_path: Path):
         await convert_local_file_to_data_url_async(str(tmp_path / "missing.pdf"))
 
 
-@pytest.mark.parametrize("file_name", ["payload.bin", "payload", "payload.unknownext"])
-async def test_convert_file_raises_for_unknown_type(tmp_path: Path, file_name: str):
+@pytest.mark.parametrize("file_name", ["payload.bin", "payload", "payload.random"])
+async def test_convert_file_sends_unknown_type_as_octet_stream(tmp_path: Path, file_name: str):
     file_path = tmp_path / file_name
     file_path.write_bytes(b"data")
 
-    with pytest.raises(ValueError, match="Cannot determine the file type"):
-        await convert_local_file_to_data_url_async(str(file_path))
+    result = await convert_local_file_to_data_url_async(str(file_path))
+
+    assert result == f"data:application/octet-stream;base64,{base64.b64encode(b'data').decode()}"

@@ -3,6 +3,7 @@
 
 from mimetypes import guess_type
 from pathlib import Path
+from urllib.parse import urlparse
 
 _EXTENSION_TO_MIME_TYPE: dict[str, str] = {
     ".txt": "text/plain",
@@ -62,3 +63,20 @@ def get_mime_type(file_path: str | Path) -> str | None:
 
     mime_type, _ = guess_type(file_path, strict=False)
     return mime_type
+
+
+def get_file_mime_type(file_path: str | Path) -> str:
+    """
+    Get the MIME type a stored file is sent as.
+
+    A storage URL is read by its path, so a query string does not hide the extension. A file
+    whose type cannot be determined from its extension is sent as ``application/octet-stream``.
+
+    Args:
+        file_path (str | Path): The local path or storage URL of the file.
+
+    Returns:
+        str: The file's MIME type.
+    """
+    path = urlparse(file_path).path if isinstance(file_path, str) and "://" in file_path else file_path
+    return get_mime_type(path) or "application/octet-stream"

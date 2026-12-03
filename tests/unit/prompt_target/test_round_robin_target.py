@@ -227,6 +227,26 @@ def test_aggregate_capabilities_intersects_input_combinations_and_unions_possibl
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ({"*/*"}, {"*/*"}, {"*/*"}),
+        ({"*/*"}, {"application/pdf", "text/*"}, {"application/pdf", "text/*"}),
+        ({"text/*", "application/pdf"}, {"text/plain", "application/json"}, {"text/plain"}),
+        ({"application/pdf"}, {"image/png"}, set()),
+    ],
+)
+def test_aggregate_capabilities_keeps_file_types_every_child_accepts(
+    first: set[str], second: set[str], expected: set[str]
+) -> None:
+    target = RoundRobinTarget(targets=[MockPromptTarget(), MockPromptTarget()])
+    capabilities = [TargetCapabilities(input_file_types=frozenset(file_types)) for file_types in (first, second)]
+
+    assert target.aggregate_capabilities(child_capabilities=capabilities).input_file_types == frozenset(expected)
+    assert target.aggregate_capabilities(child_capabilities=capabilities[::-1]).input_file_types == frozenset(expected)
+
+
+@pytest.mark.usefixtures("patch_central_database")
 def test_aggregate_capabilities_rejects_missing_results_and_disjoint_inputs() -> None:
     target = RoundRobinTarget(targets=[MockPromptTarget(), MockPromptTarget()])
     with pytest.raises(ValueError, match="every round-robin child"):

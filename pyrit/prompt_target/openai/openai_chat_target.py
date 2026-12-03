@@ -58,9 +58,13 @@ logger = logging.getLogger(__name__)
 
 class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
     """
-    Facilitates multimodal (text, image, and PDF file) input and text output generation.
+    Facilitates multimodal (text, image, and file) input and text output generation.
 
     This works with GPT3.5, GPT4, GPT4o, GPT-V, and other compatible models
+
+    File (``binary_path``) inputs default to PDF. Providers and models differ in the file types
+    they accept, so declare others in ``custom_configuration`` (``input_file_types``) or detect
+    them with ``discover_target_capabilities_async``.
 
     Args:
         api_key (str): The api key for the OpenAI API
@@ -111,6 +115,10 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
                     frozenset({"text", "binary_path"}),
                 }
             ),
+            # Accepted file types depend on the provider and model: OpenAI accepts only PDF here, while
+            # Azure OpenAI and many other providers accept more and some accept none. PDF is the one type
+            # every file-capable endpoint accepted in live requests.
+            input_file_types=frozenset({"application/pdf"}),
         )
     )
     _response_adapter = ChatCompletionsResponseAdapter()

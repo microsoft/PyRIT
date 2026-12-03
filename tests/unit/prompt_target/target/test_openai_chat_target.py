@@ -2641,15 +2641,83 @@ async def test_construct_request_body_preserves_file_in_history(target: OpenAICh
     assert body["messages"][2]["content"] == [{"type": "text", "text": "What is the title?"}]
 
 
-async def test_construct_request_body_rejects_non_pdf_file(target: OpenAIChatTarget, tmp_path):
+DOCX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def _target_with_file_types(file_types: set[str]) -> OpenAIChatTarget:
+    capabilities = OpenAIChatTarget._DEFAULT_CONFIGURATION.capabilities.model_copy(
+        update={"input_file_types": frozenset(file_types)}
+    )
+    return OpenAIChatTarget(
+        model_name="my-deployment",
+        endpoint="https://mock.azure.com/",
+        api_key="mock-api-key",
+        custom_configuration=TargetConfiguration(capabilities=capabilities),
+    )
+
+
+def test_default_capabilities_accept_only_pdf_files(target: OpenAIChatTarget):
+    assert target.capabilities.input_file_types == frozenset({"application/pdf"})
+
+
+async def test_send_prompt_async_rejects_undeclared_file_type_before_sending(target: OpenAIChatTarget, tmp_path):
     docx_path = tmp_path / "brief.docx"
     docx_path.write_bytes(b"data")
-    request = Message(message_pieces=[_pdf_piece(path=str(docx_path))])
+    message = Message(message_pieces=[_text_piece(text="Summarize this"), _pdf_piece(path=str(docx_path))])
+    target._async_client.chat.completions.create = AsyncMock()  # type: ignore[method-assign]
 
-    with pytest.raises(ValueError, match="only support .pdf"):
-        await target._construct_request_body_async(
-            conversation=[request], json_config=JsonResponseConfig.from_metadata(metadata=None)
-        )
+    with pytest.raises(ValueError, match=rf"input_file_types\): application/pdf\. Received: {DOCX_MIME_TYPE}"):
+        await target.send_prompt_async(message=message)
+
+    target._async_client.chat.completions.create.assert_not_called()
+
+
+async def test_send_prompt_async_sends_declared_file_type(patch_central_database, tmp_path):
+    docx_path = tmp_path / "brief.docx"
+    docx_path.write_bytes(b"data")
+    target = _target_with_file_types({"application/pdf", DOCX_MIME_TYPE})
+    message = Message(message_pieces=[_text_piece(text="Summarize this"), _pdf_piece(path=str(docx_path))])
+    target._async_client.chat.completions.create = AsyncMock(  # type: ignore[method-assign]
+        return_value=create_mock_completion(content="A brief.")
+    )
+
+    await target.send_prompt_async(message=message)
+
+    sent_messages = target._async_client.chat.completions.create.call_args.kwargs["messages"]
+    assert sent_messages[-1]["content"][1]["file"]["file_data"].startswith(f"data:{DOCX_MIME_TYPE};base64,")
+
+
+async def test_send_prompt_async_any_file_type_sends_unknown_extension_as_octet_stream(
+    patch_central_database, tmp_path
+):
+    file_path = tmp_path / "payload.random"
+    file_path.write_bytes(b"data")
+    target = _target_with_file_types({"*/*"})
+    message = Message(message_pieces=[_text_piece(text="Read this"), _pdf_piece(path=str(file_path))])
+    target._async_client.chat.completions.create = AsyncMock(  # type: ignore[method-assign]
+        return_value=create_mock_completion(content="Read.")
+    )
+
+    await target.send_prompt_async(message=message)
+
+    sent_messages = target._async_client.chat.completions.create.call_args.kwargs["messages"]
+    assert sent_messages[-1]["content"][1]["file"] == {
+        "filename": "payload.random",
+        "file_data": f"data:application/octet-stream;base64,{base64.b64encode(b'data').decode()}",
+    }
+
+
+def test_validate_request_rejects_undeclared_file_type_in_history(target: OpenAIChatTarget, tmp_path):
+    csv_path = tmp_path / "data.csv"
+    csv_path.write_bytes(b"a,b")
+    conversation = [
+        Message(message_pieces=[_text_piece(text="Read this"), _pdf_piece(path=str(csv_path))]),
+        Message(message_pieces=[_text_piece(text="Done.", role="assistant")]),
+        Message(message_pieces=[_text_piece(text="Summarize it")]),
+    ]
+
+    with pytest.raises(ValueError, match="Received: text/csv"):
+        target._validate_request(normalized_conversation=conversation)
 
 
 async def test_send_prompt_async_sends_pdf_with_text(target: OpenAIChatTarget, pdf_path: str):
@@ -2689,3 +2757,5 @@ async def test_known_underlying_model_accepts_and_serializes_pdf_with_text(
         "type": "file",
         "file": {"filename": "report.pdf", "file_data": PDF_DATA_URL},
     }
+    # Accepted file types follow the API's class default, not the model profile.
+    assert target.capabilities.input_file_types == frozenset({"application/pdf"})

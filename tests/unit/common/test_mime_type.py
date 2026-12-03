@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from pyrit.common import get_mime_type
+from pyrit.common import get_file_mime_type, get_mime_type
 
 
 @pytest.mark.parametrize(
@@ -44,3 +44,16 @@ def test_get_mime_type_returns_none_when_unknown():
         result = get_mime_type("README")
 
     assert result is None
+
+
+@pytest.mark.parametrize(
+    ("file_path", "expected_mime_type"),
+    [
+        ("report.pdf", "application/pdf"),
+        ("https://account.blob.core.windows.net/results/report.pdf?sv=2024&sig=abc", "application/pdf"),
+        ("payload.random", "application/octet-stream"),
+        ("payload", "application/octet-stream"),
+    ],
+)
+def test_get_file_mime_type(file_path: str, expected_mime_type: str):
+    assert get_file_mime_type(file_path) == expected_mime_type

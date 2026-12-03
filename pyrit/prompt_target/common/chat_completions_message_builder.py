@@ -50,10 +50,6 @@ def _renders_as_text(piece: MessagePiece) -> bool:
 # defines format: Required[Literal["wav", "mp3"]].
 _INPUT_AUDIO_EXTENSIONS = (".wav", ".mp3")
 
-# Chat Completions accepts only PDFs as ``file`` content parts. The Responses API accepts more formats.
-# https://developers.openai.com/api/docs/guides/pdf-files
-_INPUT_FILE_EXTENSIONS = (".pdf",)
-
 
 def is_text_only_conversation(conversation: MutableSequence[Message]) -> bool:
     """
@@ -172,8 +168,11 @@ async def build_file_content_entry_async(*, message_piece: MessagePiece) -> dict
     """
     Build a ``file`` content part (as a base64 data URL) for a multipart chat message.
 
-    Chat Completions accepts files only in user messages and only in PDF format. Providers
-    also limit file size (OpenAI allows up to 50 MB across all files in one request).
+    Chat Completions accepts files only in user messages. Which file types are accepted depends
+    on the provider and model (OpenAI accepts only PDF; Azure OpenAI and many other providers
+    accept more), so targets check the file against ``TargetCapabilities.input_file_types``
+    before building the request. Providers also limit file size (OpenAI allows up to 50 MB
+    across all files in one request).
 
     Args:
         message_piece (MessagePiece): The ``binary_path`` piece.
@@ -182,14 +181,11 @@ async def build_file_content_entry_async(*, message_piece: MessagePiece) -> dict
         dict[str, Any]: A ``{"type": "file", "file": {"filename", "file_data"}}`` content part.
 
     Raises:
-        ValueError: If the piece is not in a user message or the file is not a PDF.
+        ValueError: If the piece is not in a user message.
     """
     if message_piece.api_role != "user":
         raise ValueError(f"File inputs are only supported in user messages. Received role: {message_piece.api_role}.")
     file_path = message_piece.converted_value
-    ext = DataTypeSerializer.get_extension(file_path)
-    if not ext or ext.lower() not in _INPUT_FILE_EXTENSIONS:
-        raise ValueError(f"Unsupported file format: {ext}. OpenAI Chat Completions file inputs only support .pdf.")
     file_data = await convert_local_file_to_data_url_async(file_path)
     return {"type": "file", "file": {"filename": Path(urlparse(file_path).path).name, "file_data": file_data}}
 

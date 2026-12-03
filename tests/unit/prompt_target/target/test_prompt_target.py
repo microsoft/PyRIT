@@ -223,6 +223,27 @@ def test_validate_history_uses_converted_type_and_allows_incomplete_history(
     azure_openai_target.validate_history(history)
 
 
+@pytest.mark.parametrize(("file_name", "accepted"), [("report.pdf", True), ("report.docx", False), ("data", False)])
+def test_validate_history_checks_file_types(
+    *, azure_openai_target: OpenAIChatTarget, file_name: str, accepted: bool
+) -> None:
+    history = [
+        MessagePiece(
+            role="user",
+            original_value=file_name,
+            original_value_data_type="binary_path",
+            converted_value=file_name,
+            converted_value_data_type="binary_path",
+        ).to_message(),
+        MessagePiece(role="simulated_assistant", original_value="reply").to_message(),
+    ]
+    if accepted:
+        azure_openai_target.validate_history(history)
+    else:
+        with pytest.raises(ValueError, match="history file types"):
+            azure_openai_target.validate_history(history)
+
+
 def test_validate_history_preserves_provider_validation(azure_openai_target: OpenAIChatTarget) -> None:
     history = [MessagePiece(role="user", original_value="text").to_message()]
     with patch.object(azure_openai_target, "validate_tool_history", side_effect=ValueError("provider constraint")):

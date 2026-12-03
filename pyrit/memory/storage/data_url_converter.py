@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-from pyrit.common import get_mime_type
+from pyrit.common import get_file_mime_type, get_mime_type
 from pyrit.memory.storage.serializers import DataTypeSerializer, data_serializer_factory
 
 # Supported image formats for OpenAI vision models.
@@ -46,9 +46,10 @@ async def convert_local_file_to_data_url_async(file_path: str) -> str:
     """
     Convert a stored file to a base64 data URL.
 
-    The MIME type comes from the file extension, so the file must have one that
-    identifies its format (for example ``.pdf``). Providers decide which formats
-    they accept.
+    The MIME type comes from the file extension; a file whose type cannot be
+    determined is sent as ``application/octet-stream``. Providers decide by this
+    MIME type, so targets check it against ``TargetCapabilities.input_file_types``
+    before sending.
 
     Args:
         file_path (str): The local path or storage URL of the file.
@@ -58,14 +59,8 @@ async def convert_local_file_to_data_url_async(file_path: str) -> str:
 
     Raises:
         FileNotFoundError: If no file is found at ``file_path``.
-        ValueError: If the file type cannot be determined from its extension.
     """
-    mime_type = get_mime_type(file_path)
-    if not mime_type or mime_type == "application/octet-stream":
-        raise ValueError(
-            f"Cannot determine the file type of '{file_path}'. "
-            "Use a file with an extension that identifies its format, such as .pdf."
-        )
+    mime_type = get_file_mime_type(file_path)
 
     file_serializer = data_serializer_factory(
         category="prompt-memory-entries",

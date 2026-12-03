@@ -603,13 +603,25 @@ async def test_build_file_content_entry_async_pdf(tmp_path: Path):
     }
 
 
-@pytest.mark.parametrize("file_name", ["notes.txt", "brief.docx", "payload.bin", "payload"])
-async def test_build_file_content_entry_async_rejects_non_pdf(tmp_path: Path, file_name: str):
+@pytest.mark.parametrize(
+    ("file_name", "mime_type"),
+    [
+        ("notes.txt", "text/plain"),
+        ("brief.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        ("payload.random", "application/octet-stream"),
+    ],
+)
+async def test_build_file_content_entry_async_sends_other_file_types(tmp_path: Path, file_name: str, mime_type: str):
+    # The builder leaves file-type checks to the target's input_file_types.
     file_path = tmp_path / file_name
     file_path.write_bytes(b"data")
 
-    with pytest.raises(ValueError, match="only support .pdf"):
-        await build_file_content_entry_async(message_piece=_file_piece(file_path))
+    entry = await build_file_content_entry_async(message_piece=_file_piece(file_path))
+
+    assert entry["file"] == {
+        "filename": file_name,
+        "file_data": f"data:{mime_type};base64,{base64.b64encode(b'data').decode()}",
+    }
 
 
 async def test_build_file_content_entry_async_missing_file_raises(tmp_path: Path):

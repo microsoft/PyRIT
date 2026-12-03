@@ -669,6 +669,18 @@ class TestGetDefaultConfiguration:
 
         assert not any("binary_path" in combo for combo in caps.input_modalities)
 
+    @pytest.mark.parametrize("model", ["gpt-4o", "gpt-5"])
+    def test_known_profile_keeps_class_default_file_types(self, model: str):
+        file_config = TargetConfiguration(
+            capabilities=TargetCapabilities(
+                input_modalities=frozenset({frozenset({"text"}), frozenset({"text", "binary_path"})}),
+                input_file_types=frozenset({"application/pdf"}),
+            )
+        )
+        cls = self._make_target_class(default_config=file_config)
+
+        assert cls.get_default_configuration(model).capabilities.input_file_types == frozenset({"application/pdf"})
+
     def test_returns_class_default_and_warns_when_model_is_unrecognized(self):
         custom_config = TargetConfiguration(capabilities=TargetCapabilities(supports_multi_turn=True))
         cls = self._make_target_class(default_config=custom_config)
@@ -703,6 +715,54 @@ class TestGetDefaultConfiguration:
         assert result.capabilities.supports_multi_turn is True
         assert result.capabilities.supports_multi_message_pieces is True
         assert result.capabilities.supports_system_prompt is True
+
+
+class TestInputFileTypes:
+    def test_default_accepts_any_file_type(self):
+        caps = TargetCapabilities()
+
+        assert caps.input_file_types == frozenset({"*/*"})
+        assert caps.accepts_input_file_type(file_type="application/octet-stream")
+
+    @pytest.mark.parametrize(
+        ("declared", "expected"),
+        [
+            ({" Application/PDF "}, {"application/pdf"}),
+            ({"*/*", "application/pdf"}, {"*/*"}),
+            ({"text/*", "text/plain", "application/json"}, {"text/*", "application/json"}),
+            (set(), set()),
+        ],
+    )
+    def test_entries_are_lowercased_and_covered_entries_dropped(self, declared: set[str], expected: set[str]):
+        assert TargetCapabilities(input_file_types=frozenset(declared)).input_file_types == frozenset(expected)
+
+    @pytest.mark.parametrize("file_type", ["pdf", "application/", "/pdf", "*/pdf", "application/*.pdf", "a/b/c"])
+    def test_invalid_entries_raise(self, file_type: str):
+        with pytest.raises(ValidationError, match="Invalid file type"):
+            TargetCapabilities(input_file_types=frozenset({file_type}))
+
+    @pytest.mark.parametrize(
+        ("file_type", "accepted"),
+        [
+            ("text/csv", True),
+            ("TEXT/PLAIN", True),
+            ("text/*", True),
+            ("application/pdf", True),
+            ("application/json", False),
+            ("application/*", False),
+            ("*/*", False),
+        ],
+    )
+    def test_accepts_input_file_type_matches_families(self, file_type: str, accepted: bool):
+        caps = TargetCapabilities(input_file_types=frozenset({"text/*", "application/pdf"}))
+
+        assert caps.accepts_input_file_type(file_type=file_type) is accepted
+
+    def test_file_types_serialize_sorted_and_round_trip(self):
+        caps = TargetCapabilities(input_file_types=frozenset({"text/plain", "application/pdf", "text/csv"}))
+
+        assert caps.model_dump(mode="json")["input_file_types"] == ["application/pdf", "text/csv", "text/plain"]
+        assert TargetCapabilities.model_validate_json(caps.model_dump_json()) == caps
 
 
 class TestTargetCapabilitiesWireRoundTrip:

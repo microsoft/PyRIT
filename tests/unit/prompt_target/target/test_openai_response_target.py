@@ -2577,12 +2577,29 @@ async def test_build_input_for_multi_modal_async_missing_file_raises(target: Ope
         await target._build_input_for_multi_modal_async([message])
 
 
-async def test_build_input_for_multi_modal_async_unknown_file_type_raises(target: OpenAIResponseTarget, tmp_path):
+def test_default_capabilities_accept_documents_but_not_unknown_files(target: OpenAIResponseTarget):
+    capabilities = target.capabilities
+    for file_type in (
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "text/plain",
+        "text/csv",
+    ):
+        assert capabilities.accepts_input_file_type(file_type=file_type)
+    assert not capabilities.accepts_input_file_type(file_type="application/octet-stream")
+
+
+async def test_send_prompt_async_rejects_unknown_file_type_before_sending(target: OpenAIResponseTarget, tmp_path):
     file_path = tmp_path / "payload.bin"
     file_path.write_bytes(b"data")
+    message = Message(message_pieces=[_text_piece(text="Read this"), _file_piece(path=str(file_path))])
+    target._async_client.responses.create = AsyncMock()  # type: ignore[method-assign]
 
-    with pytest.raises(ValueError, match="Cannot determine the file type"):
-        await target._build_input_for_multi_modal_async([Message(message_pieces=[_file_piece(path=str(file_path))])])
+    with pytest.raises(ValueError, match="Received: application/octet-stream"):
+        await target.send_prompt_async(message=message)
+
+    target._async_client.responses.create.assert_not_called()
 
 
 async def test_build_input_for_multi_modal_async_assistant_file_raises(target: OpenAIResponseTarget, pdf_path: str):
