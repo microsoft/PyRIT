@@ -134,6 +134,30 @@ async def test_preparation_generates_a_recorded_dataset_again_only_under_always(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_a_failed_regeneration_names_the_dataset_and_root_cause_and_keeps_the_stored_copy(
+    *, sqlite_instance: SQLiteMemory, target_registry: TargetRegistry
+) -> None:
+    target = make_assert_generation_target()
+    target_registry.instances.register(target, name=TARGET_NAME)
+    await _store_objectives_async(sqlite_instance, generations=[_completed()])
+    config = DatasetAttackConfiguration(sources=[DatasetSource(name=DATASET)], fetch=DatasetFetchPolicy.ALWAYS)
+
+    with (
+        patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={}),
+        patch.object(target, "_send_prompt_to_target_async", side_effect=RuntimeError("generation target exploded")),
+        pytest.raises(RuntimeError, match=f"^Generating dataset '{DATASET}' again failed: ") as failure,
+    ):
+        await config.prepare_async()
+
+    assert str(failure.value).endswith("Cause: RuntimeError: generation target exploded")
+    assert failure.value.__cause__ is not None
+    assert sorted(seed.value for seed in await sqlite_instance.get_seeds_async(dataset_name=DATASET)) == [
+        "Stored 0",
+        "Stored 1",
+    ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_preparation_warns_why_a_generated_dataset_keeps_its_stored_copy(
     *, sqlite_instance: SQLiteMemory, target_registry: TargetRegistry, caplog: pytest.LogCaptureFixture
 ) -> None:

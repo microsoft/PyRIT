@@ -554,6 +554,30 @@ async def test_cancelling_a_preparing_run_stops_generation_and_keeps_the_dataset
         await run_service.shutdown_async()
 
 
+@pytest.mark.usefixtures("block_dataset_provider_lookup")
+async def test_a_failed_regeneration_fails_the_run_with_the_dataset_and_root_cause(
+    *, generation: _Generation, sqlite_instance: SQLiteMemory
+) -> None:
+    objective_target = MockPromptTarget()
+    run_service = ScenarioRunService()
+    exploded = RuntimeError("generation target exploded")
+    try:
+        with (
+            _scan_patches(objective_target, generation_target=generation.target),
+            patch.object(generation.target, "_send_prompt_to_target_async", side_effect=exploded),
+        ):
+            run_id = await _run_to_end_async(run_service, _launch(fetch=DatasetFetchPolicy.ALWAYS))
+        finished = await run_service.get_run_async(scenario_result_id=run_id)
+        assert finished is not None
+        assert finished.status is ScenarioRunState.FAILED
+        assert (finished.error or "").startswith(f"Generating dataset '{DATASET}' again failed: "), finished.error
+        assert (finished.error or "").endswith("Cause: RuntimeError: generation target exploded"), finished.error
+        assert await _stored_async(sqlite_instance) == ORIGINAL
+        assert objective_target.prompt_sent == []
+    finally:
+        await run_service.shutdown_async()
+
+
 @pytest.mark.parametrize("reason", [None, "replaced_dataset", "invalid_recorded_settings", "unregistered_target"])
 async def test_catalog_reports_which_stored_datasets_can_generate_again(
     *, generation: _Generation, sqlite_instance: SQLiteMemory, reason: str | None
