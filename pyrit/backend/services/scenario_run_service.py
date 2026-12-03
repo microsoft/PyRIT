@@ -2279,20 +2279,29 @@ class ScenarioRunService:
         """
         Read whether one history row's run has not finished preparing its datasets.
 
-        The history projection reads a stored JSON null, and any scalar on SQL Server, as none.
+        A row whose stored state is malformed, including a JSON null, is logged and reported as pending
+        so History still lists every run but offers no Resume for it. Detail and progress reads raise.
 
         Returns:
-            bool: True if the run recorded pending preparation; False if it recorded none.
-
-        Raises:
-            ValueError: If the projected state is malformed or its text is not JSON.
+            bool: True if the run recorded pending or malformed preparation; False if it recorded none.
         """
-        stored = record.dataset_preparation
-        if stored is None:
+        if not record.dataset_preparation_present:
             return False
-        if isinstance(stored, str):
-            stored = json.loads(stored)
-        return ScenarioDatasetPreparation.is_pending(metadata={ScenarioDatasetPreparation.METADATA_KEY: stored})
+        try:
+            stored = record.dataset_preparation
+            if stored is None:
+                # The container projection reads a stored JSON null, and any scalar on SQL Server, as None.
+                raise ValueError("dataset-preparation state is not an object")
+            if isinstance(stored, str):
+                stored = json.loads(stored)
+            return ScenarioDatasetPreparation.is_pending(metadata={ScenarioDatasetPreparation.METADATA_KEY: stored})
+        except ValueError as error:
+            logger.warning(
+                "Run %s has malformed dataset-preparation state; reporting it as not resumable: %s",
+                record.scenario_result_id,
+                error,
+            )
+            return True
 
     async def _recount_with_sdk_statistics_async(
         self,

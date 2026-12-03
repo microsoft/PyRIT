@@ -73,7 +73,9 @@ import { useScenarioDetailStyles } from './ScenarioDetail.styles'
 import ScenarioEstimateSection from './ScenarioEstimateSection'
 import ScenarioRunPreviewDialog from './ScenarioRunPreviewDialog'
 import ScenarioTechniqueSection from './ScenarioTechniqueSection'
-import { datasetCanRefresh, datasetTotalLimit, scenarioDatasetDefaults, scenarioDatasetOptions } from './datasetPresentation'
+import {
+  datasetCanRefresh, datasetLoadingChoice, datasetTotalLimit, scenarioDatasetDefaults, scenarioDatasetOptions,
+} from './datasetPresentation'
 import { formatCarriedParameterPreview } from './scenarioLaunchPresentation'
 import { normalizeScenarioMarkdown } from './scenarioMarkdown'
 import { carriedPresetScenarioParams, seedPresetTechniques, untouchedPresetScenarioParams } from './scenarioPresetSeed'
@@ -667,11 +669,14 @@ function ScenarioLaunchForm({
       reloadDatasetMetadata()
     }
   }, [datasetSelectionKey, reloadDatasetMetadata, compatibleDatasetsOnly])
-  // Selected datasets that are missing and have a source load on their own, each name once per page visit
-  // (scenario and runtime generation). Compatible-only choices are already stored, and the preset editor never
+  // Selected datasets that are missing and have a source load on their own under Cached, each name once per page
+  // visit (scenario and runtime generation). Regenerate fetches every dataset again when the scan starts, so
+  // loading them now would fetch twice. Compatible-only choices are already stored, and the preset editor never
   // loads. A catalog reload that still omits or reports a tried name as missing starts nothing.
-  const autoLoadNames = compatibleDatasetsOnly || staleSelection || !runtime.ready || estimateRequest === null
-    || datasetMetadata.loading || datasetMetadata.error !== null ? [] : selectedDatasetNames.filter((name) => {
+  const regeneratesDatasets = datasetLoadingChoice(datasetEdits, datasetDefaults) === 'always'
+  const autoLoadNames = compatibleDatasetsOnly || regeneratesDatasets || staleSelection || !runtime.ready
+    || estimateRequest === null || datasetMetadata.loading || datasetMetadata.error !== null
+    ? [] : selectedDatasetNames.filter((name) => {
       const metadata = datasetMetadata.items.find((item) => item.name === name)
       const settings = effectiveDatasets.sources.find((source) => source.name === name)
         ?? datasetDefaults.sources.find((source) => source.name === name)

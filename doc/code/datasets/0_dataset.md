@@ -78,8 +78,9 @@ The scanner shows the two policies as **Cached** (`if_missing`) and **Regenerate
 when a selected dataset has a provider to refresh from. Under **Regenerate**, a selected dataset without one says it
 uses its stored copy.
 
-Selected datasets that aren't stored yet and have a provider load automatically when the page opens or when you
-select them, once per visit and in either mode. A failed load shows its error with **Retry**. Estimating a scan never
+Under **Cached**, selected datasets that aren't stored yet and have a provider load automatically when the page opens or
+when you select them, once per visit. **Regenerate** fetches every dataset when the scan starts, so the page doesn't
+load them first. A failed load shows its error with **Retry**. Estimating a scan never
 loads data. **Launch scan** stays usable while datasets load: the run is saved first, shown as **Preparing
 datasets**, and starts attacks after loading finishes. A scan is rejected before it's saved when a missing dataset
 has no provider, or any dataset is missing under the deprecated `never` policy. If loading fails, the run fails before any attack executes and can't be resumed; use **Rerun with

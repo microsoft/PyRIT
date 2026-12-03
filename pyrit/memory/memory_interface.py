@@ -465,6 +465,7 @@ class ScenarioHistoryRunRecord:
     started_at: datetime | None = None
     operation_id: uuid.UUID | None = None
     dataset_preparation: str | dict[str, Any] | None = None
+    dataset_preparation_present: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -472,6 +472,27 @@ describe('ScenarioDetail', () => {
     expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
   })
 
+  it('does not load missing datasets under Regenerate, which fetches them when the scan starts', async () => {
+    const user = userEvent.setup()
+    mockGetScenario.mockResolvedValue(makeScenario({
+      default_datasets: ['harmbench'],
+      dataset_defaults: {
+        sources: [{ name: 'harmbench', max_size: 5, fetch: 'always', configured_provider: false }],
+        max_per_dataset: 5, max_total: 'all', fetch: 'always', filters: {},
+      },
+    }))
+    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [MISSING_HARMBENCH] })
+    jest.mocked(scenariosApi.loadDatasets).mockReturnValue(new Promise(() => {}))
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    expect(await screen.findByRole('radio', { name: 'Regenerate' })).toBeChecked()
+    await waitFor(() => expect(mockEstimateRun).toHaveBeenCalled())
+    await flushRenderedPromises()
+    expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('radio', { name: 'Cached' }))
+    await waitFor(() => expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(1))
+  })
+
   it('keeps the eager launch for an inline-only scanner without dataset inputs or sources', async () => {
     const user = userEvent.setup()
     mockGetScenario.mockResolvedValue(makeScenario({
