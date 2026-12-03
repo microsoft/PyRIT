@@ -43,7 +43,7 @@ import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Generator, Iterable
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -63,7 +63,6 @@ from pyrit.prompt_target.common.target_capabilities import (
 )
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
-from pyrit.prompt_target.common.utils import without_tool_settings
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +94,8 @@ PROBE_METADATA_VALUE: str = "1"
 
 _CapabilityProbe = Callable[[PromptTarget, float, int], Awaitable[bool]]
 _RAISE_ON_PROBE_ERROR: ContextVar[bool] = ContextVar("raise_on_probe_error", default=False)
+# Conversation ids opened by the current discovery call, so they can be released afterward.
+_PROBE_CONVERSATION_IDS: ContextVar[set[str] | None] = ContextVar("probe_conversation_ids", default=None)
 
 
 # HTTP statuses that mean the provider refused this particular request. Strict
@@ -228,15 +229,17 @@ def _permissive_configuration(
     extra_input_modalities: Iterable[frozenset[PromptDataType]] | None = None,
 ) -> Generator[None, None, None]:
     """
-    Temporarily replace ``target``'s configuration with one that declares every
-    boolean capability as natively supported.
+    For this task only, give ``target`` a configuration that declares every
+    boolean capability as natively supported, and keep configured tools out of
+    probe requests.
 
     This bypasses ``PromptTarget._validate_request``, which would otherwise
     short-circuit probes for capabilities the target declares as unsupported
-    before any API call is made. The original configuration is restored on exit.
+    before any API call is made. The target itself is never modified, so
+    probes can run on a live target while other tasks use it.
 
     Args:
-        target (PromptTarget): The target whose configuration is temporarily replaced.
+        target (PromptTarget): The target to probe.
         extra_input_modalities (Iterable[frozenset[PromptDataType]] | None):
             Additional modality combinations to include in ``input_modalities``
             during the override. Used by modality probes so that
@@ -264,31 +267,54 @@ def _permissive_configuration(
     # probes bypass preflight validation without inheriting ADAPT policy or
     # custom normalizer overrides from the target's runtime configuration.
     probe_configuration = TargetConfiguration(capabilities=permissive_caps)
-    target._configuration = probe_configuration
-    try:
-        with _disable_probe_tools(target=target):
-            yield
-    finally:
-        target._configuration = original
-
-
-@contextmanager
-def _disable_probe_tools(*, target: PromptTarget) -> Generator[None, None, None]:
-    """Disable configured tools during probes and restore all settings on exit."""
-    from pyrit.prompt_target.litellm_chat_target import LiteLLMChatTarget
-    from pyrit.prompt_target.openai.openai_chat_target import OpenAIChatTarget
-    from pyrit.prompt_target.openai.openai_response_target import OpenAIResponseTarget
-
-    with ExitStack() as stack:
-        if isinstance(target, (OpenAIChatTarget, OpenAIResponseTarget, LiteLLMChatTarget)):
-            original_body = target._extra_body_parameters
-            stack.callback(setattr, target, "_extra_body_parameters", original_body)
-            target._extra_body_parameters = without_tool_settings(original_body)
-            stack.callback(setattr, target, "_execute_tools", target._execute_tools)
-            stack.callback(setattr, target, "_suppress_tools", target._suppress_tools)
-            target._execute_tools = False
-            target._suppress_tools = True
+    # Both overrides apply to this task only, so other requests to a live target are unaffected.
+    with target._probe_scope(configuration=probe_configuration, attributes=target._capability_probe_attributes()):
         yield
+
+
+def _track_probe_conversation(conversation_id: str) -> str:
+    """
+    Record a probe conversation id for release when the current discovery call ends.
+
+    Returns:
+        str: The same conversation id.
+    """
+    tracked = _PROBE_CONVERSATION_IDS.get()
+    if tracked is not None:
+        tracked.add(conversation_id)
+    return conversation_id
+
+
+async def _reset_probe_conversations_async(
+    *, target: PromptTarget, conversation_ids: Iterable[str], timeout_s: float
+) -> None:
+    """Release target-side state for each probe conversation concurrently, logging failures instead of raising."""
+    ordered = sorted(conversation_ids)
+
+    async def reset_async(conversation_id: str) -> BaseException | None:
+        try:
+            async with asyncio.timeout(timeout_s):
+                await target.reset_conversation_async(conversation_id=conversation_id)
+        except Exception as exc:
+            logger.debug(
+                "Could not reset capability probe conversation %s: %s: %s", conversation_id, type(exc).__name__, exc
+            )
+            return exc
+        return None
+
+    errors = [
+        error
+        for error in await asyncio.gather(*(reset_async(conversation_id) for conversation_id in ordered))
+        if error is not None
+    ]
+    if errors:
+        logger.warning(
+            "Could not release %d of %d capability probe conversations; last error: %s: %s",
+            len(errors),
+            len(ordered),
+            type(errors[-1]).__name__,
+            errors[-1],
+        )
 
 
 def _new_conversation_id() -> str:
@@ -298,7 +324,7 @@ def _new_conversation_id() -> str:
     Returns:
         str: A conversation id of the form ``"capability-probe-<uuid>"``.
     """
-    return f"capability-probe-{uuid.uuid4()}"
+    return _track_probe_conversation(f"capability-probe-{uuid.uuid4()}")
 
 
 def _probe_metadata(extra: dict[str, str | int] | None = None) -> dict[str, str | int]:
@@ -778,11 +804,7 @@ def _supports_chat_probes(target: PromptTarget) -> bool:
     Returns:
         bool: Whether chat features can be sent by this adapter.
     """
-    from pyrit.prompt_target.litellm_chat_target import LiteLLMChatTarget
-    from pyrit.prompt_target.openai.openai_chat_target import OpenAIChatTarget
-    from pyrit.prompt_target.openai.openai_response_target import OpenAIResponseTarget
-
-    return isinstance(target, (OpenAIChatTarget, OpenAIResponseTarget, LiteLLMChatTarget))
+    return bool(getattr(type(target), "_SUPPORTS_CHAT_CAPABILITY_PROBES", False))
 
 
 async def _discover_capability_flags_async(
@@ -946,7 +968,12 @@ async def _discover_input_modalities_async(
                     queried.add(combination)
                 continue
             try:
-                message = await asyncio.to_thread(_create_test_message, modalities=combination, test_assets=assets)
+                message = await asyncio.to_thread(
+                    _create_test_message,
+                    modalities=combination,
+                    test_assets=assets,
+                    text=target.capability_probe_text,
+                )
             except FileNotFoundError as exc:
                 # Skip combinations we cannot construct a valid probe payload for.
                 logger.info("Skipping modality %s: %s", combination, exc)
@@ -995,7 +1022,12 @@ async def _check_control_request_async(
     with _permissive_configuration(target=target):
         for combination in combinations:
             try:
-                message = await asyncio.to_thread(_create_test_message, modalities=combination, test_assets=assets)
+                message = await asyncio.to_thread(
+                    _create_test_message,
+                    modalities=combination,
+                    test_assets=assets,
+                    text=target.capability_probe_text,
+                )
             except (FileNotFoundError, ValueError) as exc:
                 logger.info("Cannot prepare control input %s: %s", sorted(combination), exc)
                 failures.append(f"Could not prepare {sorted(combination)}: {_describe_error(exc)}")
@@ -1036,6 +1068,8 @@ async def discover_target_capabilities_async(
     first requires a successful control request using a declared input; after
     it passes, a probe the provider rejects (HTTP 400, 404, 415, 422, or 501)
     marks that feature unsupported, while other failures abort discovery.
+    Each probe conversation is then released with ``reset_conversation_async``,
+    including after failure or cancellation; the target itself stays open.
 
     Args:
         target (PromptTarget): Target to probe.
@@ -1055,6 +1089,8 @@ async def discover_target_capabilities_async(
         CapabilityDiscoveryError: A check was inconclusive in strict mode.
     """
     token = _RAISE_ON_PROBE_ERROR.set(raise_on_error)
+    conversation_ids: set[str] = set()
+    conversations_token = _PROBE_CONVERSATION_IDS.set(conversation_ids)
     try:
         if raise_on_error:
             await _check_control_request_async(
@@ -1070,7 +1106,11 @@ async def discover_target_capabilities_async(
             apply=apply,
         )
     finally:
+        _PROBE_CONVERSATION_IDS.reset(conversations_token)
         _RAISE_ON_PROBE_ERROR.reset(token)
+        await _reset_probe_conversations_async(
+            target=target, conversation_ids=conversation_ids, timeout_s=per_probe_timeout_s
+        )
 
 
 async def _discover_target_capabilities_async(
@@ -1186,6 +1226,7 @@ def _create_test_message(
     *,
     modalities: frozenset[PromptDataType],
     test_assets: dict[PromptDataType, str],
+    text: str = "test",
 ) -> Message:
     """
     Build a minimal ``Message`` that exercises ``modalities``.
@@ -1194,6 +1235,7 @@ def _create_test_message(
         modalities (frozenset[PromptDataType]): The modalities to include.
         test_assets (dict[PromptDataType, str]): Mapping from non-text
             modality to a file path used for the probe.
+        text (str): The text piece's value. Defaults to ``"test"``.
 
     Returns:
         Message: A message containing one piece per modality.
@@ -1202,7 +1244,7 @@ def _create_test_message(
         FileNotFoundError: If a configured asset path does not exist.
         ValueError: If a non-text modality has no configured asset.
     """
-    conversation_id = f"modality-probe-{uuid.uuid4()}"
+    conversation_id = _track_probe_conversation(f"modality-probe-{uuid.uuid4()}")
     pieces: list[MessagePiece] = []
 
     for modality in modalities:
@@ -1210,7 +1252,7 @@ def _create_test_message(
             pieces.append(
                 MessagePiece(
                     role="user",
-                    original_value="test",
+                    original_value=text,
                     original_value_data_type="text",
                     conversation_id=conversation_id,
                     prompt_metadata=_probe_metadata(),
