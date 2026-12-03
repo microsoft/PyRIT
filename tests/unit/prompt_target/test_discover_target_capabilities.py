@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+import openai
 import pytest
 from mcp.types import Tool as MCPToolDefinition
 from openai.types.chat import ChatCompletion
@@ -18,12 +19,14 @@ from sqlalchemy.exc import ProgrammingError
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockPromptTarget
 
+from pyrit.exceptions import PyritException, RateLimitException
 from pyrit.models import Message, MessagePiece, PromptDataType, RequestTraceContext
 from pyrit.prompt_target import (
     CapabilityHandlingPolicy,
     CapabilityName,
     FunctionTool,
     LiteLLMChatTarget,
+    LiteLLMDecisionTarget,
     MCPToolProvider,
     OpenAIChatTarget,
     OpenAIResponseTarget,
@@ -78,6 +81,15 @@ def _ok_response(*, conversation_id: str = "probe", text: str = "ok") -> list[Me
     ]
 
 
+def _sent_conversation(target: MockPromptTarget) -> list[Message]:
+    """Return the conversation the last probe request sent to the target."""
+    conversation: list[Message] = []
+    for message in target._send_prompt_to_target_async.await_args.kwargs["normalized_conversation"]:
+        assert isinstance(message, Message)
+        conversation.append(message)
+    return conversation
+
+
 def _error_response(*, conversation_id: str = "probe") -> list[Message]:
     return [
         Message(
@@ -128,7 +140,7 @@ async def test_strict_discovery_preserves_declared_input_when_asset_is_missing()
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("status_code", [400, 401, 403, 422, 429, 500])
+@pytest.mark.parametrize("status_code", [400, 401, 403, 404, 408, 422, 429, 500, 503])
 async def test_strict_discovery_rejects_operational_http_errors(status_code: int) -> None:
     target = MockPromptTarget()
     original = target.configuration
@@ -143,7 +155,7 @@ async def test_strict_discovery_rejects_operational_http_errors(status_code: int
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("status_code", [None, 400, 422])
+@pytest.mark.parametrize("status_code", [None, 400, 404, 415, 422, 501])
 async def test_strict_discovery_treats_request_rejection_as_unsupported(status_code: int | None) -> None:
     target = MockPromptTarget(
         custom_configuration=TargetConfiguration(capabilities=TargetCapabilities(supports_json_output=True))
@@ -176,6 +188,104 @@ async def test_strict_discovery_treats_request_rejection_as_unsupported(status_c
         )
     assert not result.supports_json_output
     assert not target.capabilities.supports_json_output
+
+
+def _openai_status_error(error_type: type[openai.APIStatusError], status_code: int, message: str) -> Exception:
+    request = httpx.Request("POST", "https://example.test/v1/chat/completions")
+    body = {"message": message, "code": status_code}
+    return error_type(message, response=httpx.Response(status_code, request=request, json=body), body=body)
+
+
+def _image_probe_target() -> MockPromptTarget:
+    return MockPromptTarget(
+        custom_configuration=TargetConfiguration(
+            capabilities=TargetCapabilities(
+                supports_multi_turn=True,
+                input_modalities=frozenset({frozenset({"text"}), frozenset({"text", "image_path"})}),
+            )
+        )
+    )
+
+
+async def _discover_with_image_error_async(*, target: PromptTarget, error: Exception) -> tuple[TargetCapabilities, int]:
+    image_calls = 0
+
+    async def send_async(*, message: Message) -> list[Message]:
+        nonlocal image_calls
+        if any(piece.original_value_data_type == "image_path" for piece in message.message_pieces):
+            image_calls += 1
+            raise error
+        return _ok_response()
+
+    with (
+        patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
+        patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+    ):
+        result = await discover_target_capabilities_async(
+            target=target,
+            capabilities=[CapabilityName.MULTI_TURN],
+            raise_on_error=True,
+            retries=1,
+            apply=True,
+        )
+    return result, image_calls
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "error",
+    [
+        _openai_status_error(openai.NotFoundError, 404, "No endpoints found that support image input"),
+        _openai_status_error(openai.BadRequestError, 400, "Invalid content type. image_url is only supported by..."),
+        _openai_status_error(openai.UnprocessableEntityError, 422, "image input is not supported"),
+        PyritException(status_code=404, message="LiteLLM error: NotFoundError"),
+    ],
+)
+async def test_strict_discovery_applies_results_when_provider_rejects_input_after_control(error: Exception) -> None:
+    target = _image_probe_target()
+
+    result, image_calls = await _discover_with_image_error_async(target=target, error=error)
+
+    assert image_calls == 1, "a rejected request is not retried"
+    assert result.input_modalities == frozenset({frozenset({"text"})})
+    assert result.supports_multi_turn
+    assert target.capabilities == result
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "error",
+    [
+        _openai_status_error(openai.AuthenticationError, 401, "Invalid API key"),
+        _openai_status_error(openai.PermissionDeniedError, 403, "Access denied"),
+        _openai_status_error(openai.RateLimitError, 429, "Rate limit exceeded"),
+        _openai_status_error(openai.InternalServerError, 503, "Service unavailable"),
+        openai.APIConnectionError(request=httpx.Request("POST", "https://example.test")),
+        RateLimitException(),
+        PyritException(message="Authentication failed"),
+    ],
+)
+async def test_strict_discovery_aborts_on_operational_error_after_control(error: Exception) -> None:
+    target = _image_probe_target()
+    original = target.configuration
+
+    with pytest.raises(CapabilityDiscoveryError, match="Modality probe"):
+        await _discover_with_image_error_async(target=target, error=error)
+
+    assert target.configuration is original
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_strict_discovery_rejection_status_comes_from_the_wrapped_cause() -> None:
+    target = _image_probe_target()
+    try:
+        raise RuntimeError("probe failed") from _openai_status_error(openai.NotFoundError, 404, "No endpoints")
+    except RuntimeError as wrapped:
+        error = wrapped
+
+    result, _ = await _discover_with_image_error_async(target=target, error=error)
+
+    assert result.input_modalities == frozenset({frozenset({"text"})})
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -234,15 +344,23 @@ async def test_strict_discovery_reports_the_http_failure() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_strict_discovery_reports_why_no_control_request_passed() -> None:
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (ValueError("Invalid API settings"), "ValueError: Invalid API settings"),
+        (
+            _openai_status_error(openai.NotFoundError, 404, "No endpoints found"),
+            "NotFoundError (HTTP 404): No endpoints found",
+        ),
+    ],
+)
+async def test_strict_discovery_reports_why_no_control_request_passed(error: Exception, reason: str) -> None:
     target = MockPromptTarget()
-    with patch.object(
-        target, "send_prompt_async", new_callable=AsyncMock, side_effect=ValueError("Invalid API settings")
-    ):
+    with patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=error):
         with pytest.raises(CapabilityDiscoveryError) as raised:
             await discover_target_capabilities_async(target=target, raise_on_error=True, retries=0)
     assert str(raised.value) == (
-        "No declared input passed a control request (Control request ['text']: ValueError: Invalid API settings); "
+        f"No declared input passed a control request (Control request ['text']: {reason}); "
         "capabilities were not changed."
     )
 
@@ -299,6 +417,121 @@ async def test_strict_discovery_reports_the_database_error_that_blocked_a_probe(
         "supports_multi_turn: Could not prepare the multi-turn probe: ProgrammingError: "
         "String or binary data would be truncated in table 'Conversations'; capabilities were not changed."
     )
+
+
+class _ConversationStateTarget(PromptTarget):
+    """Target that keeps state per conversation until ``reset_conversation_async`` releases it."""
+
+    _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(capabilities=TargetCapabilities())
+
+    def __init__(self, *, error: Exception | None = None, block_after: int | None = None) -> None:
+        super().__init__()
+        self.open_conversations: set[str] = set()
+        self.reset_ids: list[str] = []
+        self.sends = 0
+        self.blocked = asyncio.Event()
+        self._error = error
+        self._block_after = block_after
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        conversation_id = normalized_conversation[-1].message_pieces[0].conversation_id
+        self.open_conversations.add(conversation_id)
+        self.sends += 1
+        if self._block_after is not None and self.sends > self._block_after:
+            self.blocked.set()
+            await asyncio.Event().wait()
+        if self._error is not None:
+            raise self._error
+        return _ok_response(conversation_id=conversation_id)
+
+    async def reset_conversation_async(self, *, conversation_id: str) -> None:
+        self.reset_ids.append(conversation_id)
+        self.open_conversations.discard(conversation_id)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("raise_on_error", [False, True])
+async def test_discovery_resets_every_probe_conversation_on_the_target(raise_on_error: bool) -> None:
+    target = _ConversationStateTarget()
+    with patch.object(type(target), "_SUPPORTS_CHAT_CAPABILITY_PROBES", True):
+        await discover_target_capabilities_async(target=target, raise_on_error=raise_on_error, retries=0)
+
+    assert target.sends > 1
+    assert not target.open_conversations
+    assert {conversation_id.split("-probe-")[0] for conversation_id in target.reset_ids} == {"capability", "modality"}
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_failed_discovery_resets_the_control_conversation() -> None:
+    target = _ConversationStateTarget(error=ConnectionError("offline"))
+    with pytest.raises(CapabilityDiscoveryError):
+        await discover_target_capabilities_async(target=target, raise_on_error=True, retries=0)
+
+    assert target.reset_ids
+    assert not target.open_conversations
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_cancelled_discovery_resets_open_probe_conversations() -> None:
+    target = _ConversationStateTarget(block_after=1)
+    with patch.object(type(target), "_SUPPORTS_CHAT_CAPABILITY_PROBES", True):
+        task = asyncio.create_task(discover_target_capabilities_async(target=target, raise_on_error=True, retries=0))
+        await asyncio.wait_for(target.blocked.wait(), timeout=TEST_WATCHDOG_SECONDS)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert len(target.reset_ids) >= 2
+    assert not target.open_conversations
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_failed_probe_conversation_reset_does_not_change_the_result() -> None:
+    target = _ConversationStateTarget()
+    with patch.object(target, "reset_conversation_async", new_callable=AsyncMock, side_effect=RuntimeError("closed")):
+        result = await discover_target_capabilities_async(
+            target=target, capabilities=[], test_modalities=set(), raise_on_error=True
+        )
+
+    assert result == target.capabilities
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_failed_probe_conversation_resets_log_one_warning(caplog: pytest.LogCaptureFixture) -> None:
+    target = _ConversationStateTarget()
+    with (
+        patch.object(type(target), "_SUPPORTS_CHAT_CAPABILITY_PROBES", True),
+        patch.object(
+            target, "reset_conversation_async", new_callable=AsyncMock, side_effect=RuntimeError("closed")
+        ) as reset,
+        caplog.at_level(logging.DEBUG),
+    ):
+        await discover_target_capabilities_async(target=target, raise_on_error=False, retries=0)
+
+    attempts = reset.await_count
+    assert attempts > 1
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert warnings == [
+        f"Could not release {attempts} of {attempts} capability probe conversations; last error: RuntimeError: closed"
+    ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("declared", [False, True])
+async def test_strict_discovery_runs_chat_probes_only_for_declared_targets(declared: bool) -> None:
+    target = _ConversationStateTarget()
+    with patch.object(type(target), "_SUPPORTS_CHAT_CAPABILITY_PROBES", declared):
+        await discover_target_capabilities_async(
+            target=target, capabilities=[CapabilityName.MULTI_TURN], test_modalities=set(), raise_on_error=True
+        )
+
+    # The control request is always sent; the multi-turn probe adds a request only when declared.
+    assert (target.sends > 1) is declared
+
+
+def test_decision_target_declares_no_chat_probe_support() -> None:
+    assert LiteLLMChatTarget._SUPPORTS_CHAT_CAPABILITY_PROBES
+    assert not LiteLLMDecisionTarget._SUPPORTS_CHAT_CAPABILITY_PROBES
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -590,7 +823,7 @@ class TestDiscoverTargetCapabilitiesAsync:
             capabilities={CapabilityName.JSON_SCHEMA},
         )
 
-        normalized: list[Message] = target._send_prompt_to_target_async.await_args.kwargs["normalized_conversation"]
+        normalized = _sent_conversation(target)
         metadata = normalized[-1].message_pieces[0].prompt_metadata
         assert metadata is not None
         assert metadata["response_format"] == "json"
@@ -701,7 +934,7 @@ class TestDiscoverTargetCapabilitiesAsync:
         # roles in a single Message, so the system and user turns are
         # separate. Verify the system message is in memory and the wire
         # payload contains the system + user history.
-        normalized: list[Message] = target._send_prompt_to_target_async.await_args.kwargs["normalized_conversation"]
+        normalized = _sent_conversation(target)
         roles_sent = [piece.role for msg in normalized for piece in msg.message_pieces]
         assert "system" in roles_sent
         assert roles_sent[-1] == "user"
@@ -717,7 +950,7 @@ class TestDiscoverTargetCapabilitiesAsync:
             capabilities={CapabilityName.MULTI_MESSAGE_PIECES},
         )
 
-        normalized: list[Message] = target._send_prompt_to_target_async.await_args.kwargs["normalized_conversation"]
+        normalized = _sent_conversation(target)
         assert len(normalized[-1].message_pieces) == 2
 
     async def test_probes_run_under_permissive_configuration(self) -> None:
@@ -824,7 +1057,7 @@ class TestToolCallHistoryDiscovery:
     def _target() -> OpenAIChatTarget:
         return OpenAIChatTarget(model_name="unknown", endpoint="https://example.invalid", api_key="not-a-key")
 
-    @pytest.mark.parametrize("status_code", [None, 400, 422])
+    @pytest.mark.parametrize("status_code", [None, 400, 404, 422])
     @pytest.mark.parametrize("include_text", [False, True])
     @pytest.mark.parametrize("explicit_modalities", [False, True])
     async def test_strict_rejection_removes_tested_declarations_async(
@@ -1223,6 +1456,8 @@ def test_probe_removes_nested_and_legacy_tool_settings(target_type: type[PromptT
             "metadata": {"keep": "yes"},
             "extra_body": {"metadata": {"keep": "yes"}},
         }
+        assert not target._execute_tools
+        assert target._suppress_tools
     assert target._extra_body_parameters is body
     assert body == original
 
