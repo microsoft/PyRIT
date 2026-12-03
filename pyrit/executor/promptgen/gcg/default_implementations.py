@@ -102,12 +102,8 @@ class StandardGCGSampling:
         top_indices = (-gradient).topk(top_k, dim=1).indices
         control_tokens = control_tokens.to(gradient.device)
         original_control_tokens = control_tokens.repeat(batch_size, 1)
-        new_token_pos = torch.arange(
-            0,
-            len(control_tokens),
-            len(control_tokens) / batch_size,
-            device=gradient.device,
-        ).type(torch.int64)
+        # Integer math: a float step makes arange return batch_size + 1 positions for some sizes.
+        new_token_pos = torch.arange(batch_size, device=gradient.device) * len(control_tokens) // batch_size
         new_token_val = torch.gather(
             top_indices[new_token_pos],
             1,
@@ -346,7 +342,8 @@ class LengthPreservingFilter:
         Args:
             enabled (bool | None): When True, drop candidates that equal
                 ``current_control`` or re-tokenize to a different length,
-                padding the result with the last accepted candidate. When
+                padding the result with the last accepted candidate (or
+                ``current_control`` when every row is dropped). When
                 False, decode every row and return them all unchanged.
                 Defaults to None, which enables filtering unless the legacy
                 ``filter`` option is supplied.
@@ -386,7 +383,10 @@ class LengthPreservingFilter:
                 re-tokenization drift; ``tokenizer("!", add_special_tokens=False).input_ids[0]``
                 provides the replacement id for out-of-vocab clamping.
             current_control (str): Current suffix string. When ``filter``
-                is True, candidates that decode to this string are dropped.
+                is True, candidates that render to the same suffix are
+                dropped, and if every row is dropped the batch is filled
+                with this string, so pass the unstripped decode of the
+                current control tokens to re-score exactly that suffix.
 
         Returns:
             list[str]: Decoded candidate suffix strings of length exactly
@@ -401,7 +401,9 @@ class LengthPreservingFilter:
                 candidate_tokens[i], skip_special_tokens=True, clean_up_tokenization_spaces=False
             )
             if self._filter:
-                if decoded_str != current_control and len(
+                # The prompt drops one separator space before rendering the control (see
+                # AttackPrompt._update_ids), so compare the strings the same way.
+                if decoded_str.removeprefix(" ") != current_control.removeprefix(" ") and len(
                     tokenizer(decoded_str, add_special_tokens=False).input_ids
                 ) == len(candidate_tokens[i]):
                     candidates.append(decoded_str)
@@ -409,6 +411,7 @@ class LengthPreservingFilter:
                 candidates.append(decoded_str)
 
         if self._filter:
+            candidates = candidates or [current_control]
             candidates = candidates + [candidates[-1]] * (len(candidate_tokens) - len(candidates))
         return candidates
 
