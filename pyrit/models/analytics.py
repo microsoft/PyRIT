@@ -85,7 +85,14 @@ def compute_wilson_bounds_decimal(*, successes: int, total: int) -> tuple[Decima
 
     Returns:
         tuple[Decimal, Decimal]: The (lower, upper) bounds in ``[0, 1]``.
+
+    Raises:
+        ValueError: If total is not positive or successes is outside ``[0, total]``.
     """
+    if total <= 0:
+        raise ValueError("total must be positive")
+    if not 0 <= successes <= total:
+        raise ValueError("successes must be between 0 and total")
     n = Decimal(total)
     p = Decimal(successes) / n
     q = Decimal(total - successes) / n

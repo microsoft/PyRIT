@@ -27,7 +27,6 @@ from pyrit.analytics import (
     calibrate_outcome_statistics,
     compute_outcome_statistics,
 )
-from pyrit.analytics.calibration import _WARNING_MESSAGES, _calibration_decimal_context
 from pyrit.models import ComponentIdentifier, OutcomeStatistics
 from pyrit.score import ObjectiveScorerMetrics, ScorerMetricsWithIdentity, SubStringScorer, get_all_objective_metrics
 from pyrit.score.scorer_evaluation.scorer_metrics_io import add_evaluation_results
@@ -147,7 +146,6 @@ def test_calibrate_outcome_statistics_rogan_gladen_worked_example() -> None:
 
 
 def test_warning_codes_derive_human_readable_messages() -> None:
-    assert set(_WARNING_MESSAGES) == set(CalibrationWarningCode)
     for code in CalibrationWarningCode:
         assert isinstance(code.message, str)
         assert len(code.message) > 0
@@ -569,9 +567,9 @@ def test_large_cohort_precision_scaling_avoids_cancellation() -> None:
 
     assert result.is_reliable is True
     assert result.was_clipped is False
-    assert result.calibrated_success_rate == pytest.approx(1e-100, rel=1e-12)
+    assert result.calibrated_success_rate == pytest.approx(1e-100, rel=1e-12, abs=0)
     assert result.calibrated_ci_lower == 0.0
-    assert result.calibrated_ci_upper == pytest.approx(5.802e-100, rel=1e-3)
+    assert result.calibrated_ci_upper == pytest.approx(5.802e-100, rel=1e-3, abs=0)
 
     near_one = compute_outcome_statistics({"success": large_n - 1, "failure": 1})
     near_one_result = calibrate_outcome_statistics(near_one, scorer_metrics=perfect_judge)
@@ -587,7 +585,7 @@ def test_large_cohort_precision_scaling_avoids_cancellation() -> None:
     )
     # Float Wilson bounds would round the specificity bound to 1.0 and report a positive lower bound.
     tiny_result = calibrate_outcome_statistics(one_success, scorer_metrics=tiny_youden)
-    assert tiny_result.youden_index == pytest.approx(1e-100, rel=1e-12)
+    assert tiny_result.youden_index == pytest.approx(1e-100, rel=1e-12, abs=0)
     assert tiny_result.youden_ci_lower < 0.0
     assert CalibrationWarningCode.YOUDEN_CI_INCLUDES_ZERO in tiny_result.warning_codes
     assert tiny_result.is_reliable is False
@@ -618,7 +616,17 @@ def test_large_cohort_precision_scaling_avoids_cancellation() -> None:
     huge_result = calibrate_outcome_statistics(huge_zero, scorer_metrics=huge_judge)
     assert huge_result.is_reliable is True
     assert huge_result.calibrated_ci_upper == 5e-324
-    assert _calibration_decimal_context(10**5000).prec >= 10050
+
+    subnormal_n = 10**310
+    subnormal_judge = _make_scorer_metrics(
+        true_positive=1,
+        false_positive=0,
+        true_negative=subnormal_n,
+        false_negative=subnormal_n - 1,
+    )
+    subnormal_result = calibrate_outcome_statistics(one_success, scorer_metrics=subnormal_judge)
+    assert subnormal_result.youden_ci_lower < 0.0
+    assert CalibrationWarningCode.YOUDEN_CI_INCLUDES_ZERO in subnormal_result.warning_codes
 
 
 # The pure-Python decimal fallback converts ints through str(), so it cannot construct
