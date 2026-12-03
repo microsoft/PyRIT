@@ -313,6 +313,35 @@ async def test_get_seeds_with_metadata_filter(azuresql_instance: AzureSQLMemory)
     assert (await azuresql_instance.get_seeds_async(metadata={"key2": value1}, added_by=test_id)) == []
 
 
+async def test_get_message_pieces_bool_metadata_filter_matches_json_booleans_async(
+    azuresql_instance: AzureSQLMemory,
+) -> None:
+    conversation_id = str(uuid4())
+    truncated = MessagePiece(conversation_id=conversation_id, role="assistant", original_value="truncated")
+    truncated.mark_as_truncated()
+    complete = MessagePiece(
+        conversation_id=conversation_id,
+        role="assistant",
+        original_value="complete",
+        prompt_metadata={"truncated": False},
+    )
+    text_flag = MessagePiece(
+        conversation_id=conversation_id,
+        role="assistant",
+        original_value="text flag",
+        prompt_metadata={"truncated": "true"},
+    )
+
+    async with cleanup_conversation_data_async(azuresql_instance, [conversation_id]):
+        await azuresql_instance.add_message_pieces_to_memory_async(message_pieces=[truncated, complete, text_flag])
+
+        for value, expected in ((True, truncated), (False, complete)):
+            retrieved = await azuresql_instance.get_message_pieces_async(
+                conversation_id=conversation_id, prompt_metadata={"truncated": value}
+            )
+            assert [piece.id for piece in retrieved] == [expected.id]
+
+
 @pytest.mark.run_only_if_all_tests
 @pytest.mark.parametrize(("string_value", "container_value"), [("{}", {}), ("[]", [])])
 async def test_metadata_string_filters_exclude_containers_async(
