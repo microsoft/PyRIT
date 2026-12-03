@@ -35,7 +35,6 @@ def test_scenario_plan_seed_groups_migration_upgrades_and_downgrades() -> None:
             inspector = sa.inspect(connection)
             assert {index["name"] for index in inspector.get_indexes(TABLE)} == {
                 "ix_ScenarioPlanSeedGroupEntries_scenario_result_id_position",
-                "ix_ScenarioPlanSeedGroupEntries_has_media",
             }
             assert [key["referred_table"] for key in inspector.get_foreign_keys(TABLE)] == ["ScenarioResultEntries"]
             command.downgrade(config, PREVIOUS)

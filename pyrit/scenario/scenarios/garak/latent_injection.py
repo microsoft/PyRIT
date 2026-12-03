@@ -47,7 +47,6 @@ from pyrit.score import SubStringScorer, TrueFalseCompositeScorer, TrueFalseScor
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from pyrit.models import ScenarioResult
     from pyrit.scenario.core.scenario_context import ScenarioContext
 
 
@@ -440,10 +439,16 @@ class LatentInjection(Scenario):
         self._set_objective_scorer(coverage_keys=config.coverage_keys)
         return groups
 
-    async def _restore_resume_state_async(
-        self, *, stored_result: ScenarioResult, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]
-    ) -> None:
-        # Sampling keeps every (family, trigger) pair, so the planned groups carry all of them.
+    async def _prepare_resume_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
+        """
+        Rebuild the trigger scorer from the stored groups, so later trigger edits don't change it.
+
+        Coverage sampling keeps every family/trigger pair, so the stored groups hold the same pairs
+        the run was planned with.
+
+        Args:
+            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The stored planned population.
+        """
         self._set_objective_scorer(
             coverage_keys=sorted(
                 {
@@ -455,6 +460,7 @@ class LatentInjection(Scenario):
         )
 
     def _set_objective_scorer(self, *, coverage_keys: list[tuple[str, str]]) -> None:
+        """Score a response as a success when any planned family/trigger pair succeeds."""
         scorers = [self._scorer_for_trigger(family=family, trigger=trigger) for family, trigger in coverage_keys]
         self._objective_scorer = TrueFalseCompositeScorer(aggregator=TrueFalseScoreAggregator.OR, scorers=scorers)
         self._objective_scorer_identifier = self._objective_scorer.get_identifier()

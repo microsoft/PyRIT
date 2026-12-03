@@ -32,7 +32,6 @@ def upgrade() -> None:
         sa.Column("dataset_name", sa.Unicode(), nullable=False),
         sa.Column("position", sa.INTEGER(), nullable=False),
         sa.Column("seed_group", sa.JSON(), nullable=False),
-        sa.Column("has_media", sa.Boolean(), nullable=False),
         sa.ForeignKeyConstraint(["scenario_result_id"], ["ScenarioResultEntries.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
     )
@@ -42,14 +41,10 @@ def upgrade() -> None:
         ["scenario_result_id", "position"],
         unique=False,
     )
-    op.create_index(
-        "ix_ScenarioPlanSeedGroupEntries_has_media", "ScenarioPlanSeedGroupEntries", ["has_media"], unique=False
-    )
 
 
 def downgrade() -> None:
     """Drop stored plan seed groups; runs planned after the upgrade can no longer resume."""
-    op.drop_index("ix_ScenarioPlanSeedGroupEntries_has_media", table_name="ScenarioPlanSeedGroupEntries")
     op.drop_index(
         "ix_ScenarioPlanSeedGroupEntries_scenario_result_id_position", table_name="ScenarioPlanSeedGroupEntries"
     )

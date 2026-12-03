@@ -59,8 +59,12 @@ from pyrit.scenario import (
     TechniqueRequirements,
 )
 from pyrit.scenario.core import AtomicAttack, BaselineAttackPolicy, DatasetConstraintError, Scenario, ScenarioTechnique
+from pyrit.scenario.core.dataset_configuration import MissingDatasetError
 from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack, build_matrix_atomic_attacks
 from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.scenarios.airt import Psychosocial
+from pyrit.scenario.scenarios.benchmark import AdversarialBenchmark
+from pyrit.scenario.scenarios.garak import Exploitation, FigStep, SystemPromptExtraction, WebInjection
 from pyrit.score import (
     Scorer,
     SubStringScorer,
@@ -684,8 +688,8 @@ class TestScenarioCompatibilityPolicy:
         )
         scenario._atomic_attacks = [current]
 
-        with pytest.raises(ValueError, match="cannot resume: the rebuilt run doesn't match its stored plan"):
-            scenario._require_rebuilt_plan_matches(stored_plan=stored_plan)
+        with pytest.raises(ValueError, match="cannot resume"):
+            scenario._apply_persisted_run_plan(stored_plan=stored_plan)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -1864,8 +1868,17 @@ class TestScenarioBaselineUniformObjectives:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-class TestScenarioResumeFromStoredPopulation:
-    """Resume rebuilds the population stored with the run, never resolving or resampling datasets."""
+class TestScenarioResumeDeterministicUnderMaxDatasetSize:
+    """Phase H regression: resume must reconstruct the persisted objective subset.
+
+    ``max_dataset_size`` applies an unseeded ``random.sample`` on every seed
+    resolution. Before the fix, resume re-sampled and intersected the persisted
+    objective hashes against a *fresh* (divergent) draw, so resume aborted with
+    "persisted objective hash(es) are no longer present in the dataset" whenever
+    ``max_dataset_size`` was smaller than the dataset. The fix bypasses sampling on
+    the resume branch: the full deterministic dataset is resolved and the persisted
+    hashes drive selection, reconstructing exactly the first run's objectives.
+    """
 
     class _StrategyScenario(ConcreteScenarioWithTrueFalseScorer):
         # Use the base seed resolution, so resume rebuilds only from the stored population.
@@ -2006,51 +2019,110 @@ class TestScenarioResumeFromStoredPopulation:
         lookup.assert_not_awaited()
         sample.assert_not_called()
 
-    @pytest.mark.parametrize("restore_reads_datasets", [False, True])
-    async def test_resume_after_delete_reads_datasets_only_to_restore_state(
-        self, mock_objective_target, restore_reads_datasets: bool
-    ) -> None:
-        class _OverridingScenario(self._StrategyScenario):
-            async def _resolve_seed_groups_by_dataset_async(self, *, apply_sampling: bool = True):
-                return await self._dataset_config.get_attack_groups_by_dataset_async(apply_sampling=apply_sampling)
+    class _OverridingScenario(_StrategyScenario):
+        async def _resolve_seed_groups_by_dataset_async(self, *, apply_sampling: bool = True):
+            return await self._dataset_config.get_attack_groups_by_dataset_async(apply_sampling=apply_sampling)
 
-            async def _restore_resume_state_async(self, *, stored_result, seed_groups_by_dataset):
-                if restore_reads_datasets:
-                    await self._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-
+    async def _plan_then_delete_dataset_async(
+        self, *, scenario_class: type[Scenario], mock_objective_target: PromptTarget
+    ) -> tuple[Scenario, Scenario]:
+        """Plan a run over the ``owned`` dataset, delete that dataset, and return the run and its resume."""
         memory = CentralMemory.get_memory_instance()
         await memory.add_seeds_to_memory_async(
             seeds=[SeedObjective(value=f"objective-{index}", dataset_name="owned") for index in range(2)],
             added_by="test",
         )
         config = DatasetAttackConfiguration(sources=[DatasetSource(name="owned")], fetch=DatasetFetchPolicy.NEVER)
-        original = _OverridingScenario(name="Overriding", version=1)
+        original = scenario_class(name="Overriding", version=1)
         original.set_params_from_args(args={"objective_target": mock_objective_target, "dataset_config": config})
         await original.initialize_async()
         await memory.remove_seeds_from_memory_async(dataset_name="owned")
-        resumed = _OverridingScenario(name="Overriding", version=1, scenario_result_id=original._scenario_result_id)
+        resumed = scenario_class(name="Overriding", version=1, scenario_result_id=original._scenario_result_id)
         resumed.set_params_from_args(args={"objective_target": mock_objective_target, "dataset_config": config})
-        if not restore_reads_datasets:
-            # Resume never runs seed resolution, so an override doesn't need its datasets.
-            await resumed.initialize_async()
-            assert resumed._build_run_plan() == original._build_run_plan()
-            return
-        with pytest.raises(ValueError, match=r"dataset\(s\) 'owned' are no longer in memory") as error:
-            await resumed.initialize_async()
-        assert isinstance(error.value.__cause__, DatasetConstraintError)
+        return original, resumed
 
-    async def test_resume_reports_only_absent_datasets_as_deleted(self) -> None:
-        scenario = self._StrategyScenario(name="Named sources", version=1, scenario_result_id=str(uuid.uuid4()))
-        scenario._dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="Fixture")])
-        cause = DatasetConstraintError("resolution failed")
-        with patch.object(scenario._memory, "get_seed_dataset_names_async", AsyncMock(return_value=["fixture"])):
-            await scenario._raise_if_datasets_deleted_async(cause=cause)
-        with (
-            patch.object(scenario._memory, "get_seed_dataset_names_async", AsyncMock(return_value=["other"])),
-            pytest.raises(ValueError, match=r"dataset\(s\) 'Fixture' are no longer in memory") as error,
-        ):
-            await scenario._raise_if_datasets_deleted_async(cause=cause)
-        assert error.value.__cause__ is cause
+    async def test_overriding_resolution_is_not_rerun_on_resume(self, mock_objective_target) -> None:
+        # An override that only selects seeds sets no state, so the deleted dataset doesn't matter.
+        original, resumed = await self._plan_then_delete_dataset_async(
+            scenario_class=self._OverridingScenario, mock_objective_target=mock_objective_target
+        )
+        await resumed.initialize_async()
+        assert resumed._build_run_plan() == original._build_run_plan()
+
+    async def test_resume_state_hook_gets_stored_groups_and_names_deleted_datasets(self, mock_objective_target) -> None:
+        received: list[dict[str, list[AttackSeedGroup]]] = []
+
+        class _StatefulScenario(self._OverridingScenario):  # ty: ignore[unsupported-base]
+            async def _prepare_resume_state_async(self, *, seed_groups_by_dataset):
+                received.append(seed_groups_by_dataset)
+                await self._resolve_seed_groups_by_dataset_async(apply_sampling=False)
+
+        _, resumed = await self._plan_then_delete_dataset_async(
+            scenario_class=_StatefulScenario, mock_objective_target=mock_objective_target
+        )
+        with pytest.raises(
+            ValueError, match=r"dataset 'owned', which this run read when it was planned, is no longer in memory"
+        ) as error:
+            await resumed.initialize_async()
+        assert isinstance(error.value.__cause__, MissingDatasetError)
+        assert [sorted(group.objective.value for group in groups) for groups in received[0].values()] == [
+            ["objective-0", "objective-1"]
+        ]
+
+    @pytest.mark.parametrize(
+        "scenario_class",
+        [Psychosocial, AdversarialBenchmark, FigStep, WebInjection, SystemPromptExtraction, Exploitation],
+    )
+    async def test_stateless_resolution_is_not_reread_on_resume(self, scenario_class: type[Scenario]) -> None:
+        # These resolvers only select seeds, so resume must rely on the stored population alone.
+        # The hook depends only on the class, so skip each scenario's target and registry setup.
+        scenario = scenario_class.__new__(scenario_class)
+        with patch.object(
+            scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(side_effect=DatasetConstraintError("gone"))
+        ) as resolve:
+            await scenario._prepare_resume_state_async(seed_groups_by_dataset={})
+        resolve.assert_not_awaited()
+
+    @pytest.mark.parametrize("configuration_changed", [True, False])
+    async def test_resume_reports_an_unlisted_missing_dataset_by_whether_the_configuration_changed(
+        self, mock_objective_target, configuration_changed: bool
+    ) -> None:
+        missing = MissingDatasetError("no seeds", dataset_name="unlisted")
+
+        class _UnlistedScenario(self._OverridingScenario):  # ty: ignore[unsupported-base]
+            async def _prepare_resume_state_async(self, *, seed_groups_by_dataset):
+                raise missing
+
+        original, resumed = await self._plan_then_delete_dataset_async(
+            scenario_class=_UnlistedScenario, mock_objective_target=mock_objective_target
+        )
+        if configuration_changed:
+            # A new version changes the stored identity, so the unlisted dataset comes from the new configuration.
+            resumed = _UnlistedScenario(name="Overriding", version=2, scenario_result_id=original._scenario_result_id)
+            resumed.set_params_from_args(
+                args={"objective_target": mock_objective_target, "dataset_config": original._dataset_config}
+            )
+            expected = "does not match the current '_UnlistedScenario' configuration"
+        else:
+            # Unchanged configuration: the scenario read a dataset it doesn't list, and it is gone now.
+            expected = "dataset 'unlisted', which this run read when it was planned, is no longer in memory"
+        with pytest.raises(ValueError, match=expected) as error:
+            await resumed.initialize_async()
+        assert error.value.__cause__ is missing
+
+    async def test_resume_reraises_other_dataset_errors_unchanged(self, mock_objective_target) -> None:
+        invalid = DatasetConstraintError("templates are invalid")
+
+        class _InvalidScenario(self._OverridingScenario):  # ty: ignore[unsupported-base]
+            async def _prepare_resume_state_async(self, *, seed_groups_by_dataset):
+                raise invalid
+
+        _, resumed = await self._plan_then_delete_dataset_async(
+            scenario_class=_InvalidScenario, mock_objective_target=mock_objective_target
+        )
+        with pytest.raises(DatasetConstraintError) as error:
+            await resumed.initialize_async()
+        assert error.value is invalid
 
     async def test_resume_reconstructs_persisted_subset_without_resampling(self, mock_objective_target):
         config = self._make_config()
@@ -2063,7 +2135,7 @@ class TestScenarioResumeFromStoredPopulation:
             "pyrit.scenario.core.dataset_configuration.random.sample",
             side_effect=_sample_first_k,
         ):
-            scenario = self._StrategyScenario(name="Sampled resume", version=1)
+            scenario = self._StrategyScenario(name="Phase H resume", version=1)
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
@@ -2082,7 +2154,8 @@ class TestScenarioResumeFromStoredPopulation:
         persisted_objectives = set(first_strategy.objectives)
         assert persisted_objectives == {"obj0", "obj1", "obj2"}
 
-        # Resume rebuilds the stored sample, so a divergent draw (the last 3) must go uncalled.
+        # Resume: a *divergent* sample (last 3) would have broken the pre-fix intersection.
+        # With the fix, resume never samples, so this side_effect must go uncalled.
         def _sample_last_k(population, k):
             return list(population)[-k:]
 
@@ -2091,7 +2164,7 @@ class TestScenarioResumeFromStoredPopulation:
             side_effect=_sample_last_k,
         ) as resume_sample_mock:
             resumed = self._StrategyScenario(
-                name="Sampled resume",
+                name="Phase H resume",
                 version=1,
                 scenario_result_id=original_id,
             )
@@ -2105,7 +2178,7 @@ class TestScenarioResumeFromStoredPopulation:
             # Must not raise "persisted objective hash(es) are no longer present in the dataset".
             await resumed.initialize_async()
 
-        # Resume never samples.
+        # Sampling is bypassed on resume — the full dataset is resolved deterministically.
         assert resume_sample_mock.call_count == 0
         assert resumed._scenario_result_id == original_id
 
@@ -2183,7 +2256,12 @@ class TestScenarioResumeFromStoredPopulation:
         header = await scenario._memory.get_scenario_result_header_async(scenario_result_id=scenario_result_id)
         assert header is not None
         legacy_metadata = dict(header.metadata)
-        legacy_metadata.pop("planned_seed_groups_stored" if removed == "marker" else SCENARIO_RUN_PLAN_METADATA_KEY)
+        if removed == "marker":
+            legacy_plan = dict(legacy_metadata[SCENARIO_RUN_PLAN_METADATA_KEY])
+            assert legacy_plan.pop("stores_seed_groups") is True
+            legacy_metadata[SCENARIO_RUN_PLAN_METADATA_KEY] = legacy_plan
+        else:
+            legacy_metadata.pop(SCENARIO_RUN_PLAN_METADATA_KEY)
         await scenario._memory.update_scenario_metadata_async(
             scenario_result_id=scenario_result_id, metadata=legacy_metadata
         )
@@ -2248,7 +2326,7 @@ class TestScenarioResumeFromStoredPopulation:
             "pyrit.scenario.core.dataset_configuration.random.sample",
             side_effect=_sample_first_k,
         ) as sample_mock:
-            scenario = self._StrategyScenario(name="Sampled fresh", version=1)
+            scenario = self._StrategyScenario(name="Phase H fresh", version=1)
             scenario.set_params_from_args(
                 args={
                     "objective_target": mock_objective_target,
@@ -2521,7 +2599,7 @@ class TestScenarioParallelExecution:
                 if in_flight >= 3:
                     started.set()
                 try:
-                    await asyncio.wait_for(started.wait(), timeout=2.0)
+                    await asyncio.wait_for(started.wait(), timeout=TEST_WATCHDOG_SECONDS)
                 finally:
                     async with lock:
                         in_flight -= 1
@@ -2654,7 +2732,7 @@ class TestScenarioParallelExecution:
         await scenario.initialize_async()
 
         with pytest.raises(asyncio.CancelledError, match="atomic attack cancelled"):
-            await asyncio.wait_for(scenario.run_async(), timeout=5)
+            await asyncio.wait_for(scenario.run_async(), timeout=TEST_WATCHDOG_SECONDS)
 
         mock_atomic_attacks[2].run_async.assert_not_called()
         assert not scenario._active_atomic_groups

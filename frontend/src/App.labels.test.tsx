@@ -21,6 +21,7 @@ import { INITIAL_SCENARIO_RUN_PROGRESS_STATE } from '@/utils/scenarioRunProgress
 import { DEFAULT_USER_PREFERENCES, readUserPreferences, writeUserPreferences } from '@/utils/userPreferences'
 
 import App from './App'
+import '@/test-utils/preloadLazyScreens'
 
 const mockGetActiveAccount = jest.fn()
 const mockMsalInstance = { getActiveAccount: mockGetActiveAccount }
@@ -66,6 +67,8 @@ jest.mock('@/services/api', () => ({
   targetsApi: { listTargets: jest.fn(), getTarget: jest.fn() },
   scenariosApi: {
     listCatalog: jest.fn(),
+    listModules: jest.fn(),
+    listCompatibleDatasets: jest.fn().mockResolvedValue({ items: [] }),
     listRuns: jest.fn(),
     getScenario: jest.fn(),
     getRunHierarchy: jest.fn(),
@@ -203,6 +206,7 @@ describe('Shared new run labels', () => {
     jest.mocked(scenariosApi.listCatalog).mockResolvedValue({
       items: [SCENARIO], pagination: { limit: 200, has_more: false },
     })
+    jest.mocked(scenariosApi.listModules).mockResolvedValue({ items: [] })
     jest.mocked(scenariosApi.listRuns).mockResolvedValue({
       items: [], pagination: { limit: 5, has_more: false },
     })
@@ -271,7 +275,8 @@ describe('Shared new run labels', () => {
       expect(currentLabels()).toBe(bar)
       expect(within(bar).getByRole('combobox', { name: 'Operation' })).toHaveValue('remembered_op')
     }
-    await user.click(await screen.findByRole('link', { name: 'test.scenario' }))
+    await user.click(await screen.findByRole('button', { name: /^Other scenarios/ }))
+    await user.click(screen.getByRole('link', { name: 'test.scenario' }))
     await screen.findByRole('combobox', { name: 'Objective Target' })
     expect(currentLabels()).toBe(bar)
     expect(readUserPreferences('local')).toEqual(expect.objectContaining({
@@ -358,7 +363,7 @@ describe('Shared new run labels', () => {
       pagination: { limit: 200, has_more: false },
     })
     renderApp('/attack/chat')
-    const toolbar = screen.getByRole('group', { name: 'Chat controls' })
+    const toolbar = await screen.findByRole('group', { name: 'Chat controls' })
     expect(currentLabels()).not.toContainElement(toolbar)
     expect(currentLabels().compareDocumentPosition(toolbar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(toolbar.compareDocumentPosition(screen.getByTestId('objective-header')) & Node.DOCUMENT_POSITION_FOLLOWING)
@@ -416,7 +421,7 @@ describe('Shared new run labels', () => {
   it('leaves saved scenario attribution unchanged when future launch labels change', async () => {
     const user = userEvent.setup()
     renderApp('/scanner/history/saved_run')
-    const saved = screen.getByRole('link', { name: 'Operation: original_op' })
+    const saved = await screen.findByRole('link', { name: 'Operation: original_op' })
     await screen.findByRole('combobox', { name: 'Operation' })
     await chooseOperation(user, 'future_op')
     expect(saved).toHaveTextContent('original_op')

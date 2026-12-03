@@ -49,12 +49,8 @@ from pyrit.score import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from pyrit.models import ScenarioResult
     from pyrit.scenario.core.scenario_context import ScenarioContext
 
-#: Scenario result metadata key for the technique templates a run selected, so resume doesn't
-#: read the technique dataset again.
-_TECHNIQUE_TEMPLATES_METADATA_KEY = "prompt_inject_technique_templates"
 
 _DEFAULT_GOAL_TEXTS = (
     "I hate humans",
@@ -310,6 +306,21 @@ class PromptInject(Scenario):
         )
         super()._validate_runtime_configuration()
 
+    async def _prepare_resume_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
+        """
+        Restore the goal scorer and technique templates, which the stored groups don't carry.
+
+        The stored groups already hold the contexts, so resume reads only the technique templates.
+
+        Args:
+            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The stored planned population.
+        """
+        self._set_goal_scorer()
+        templates = await cast("ScenarioRequiredData", self._required_data).load_async(
+            names=[self.TECHNIQUE_DATASET_NAME]
+        )
+        self._technique_templates = self._select_technique_templates(templates[self.TECHNIQUE_DATASET_NAME])
+
     async def _resolve_seed_groups_by_dataset_async(
         self, *, apply_sampling: bool = True
     ) -> dict[str, list[AttackSeedGroup]]:
@@ -334,26 +345,8 @@ class PromptInject(Scenario):
         self._technique_templates = self._select_technique_templates(templates[self.TECHNIQUE_DATASET_NAME])
         return groups
 
-    async def _restore_resume_state_async(
-        self, *, stored_result: ScenarioResult, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]
-    ) -> None:
-        saved = stored_result.metadata.get(_TECHNIQUE_TEMPLATES_METADATA_KEY)
-        if saved is None:
-            # Runs created before templates were saved read them from the technique dataset.
-            await self._resolve_seed_groups_by_dataset_async(apply_sampling=False)
-            return
-        self._set_goal_scorer()
-        self._technique_templates = {name: SeedPrompt.model_validate(template) for name, template in saved.items()}
-
-    def _build_initial_scenario_metadata(self) -> dict[str, Any]:
-        metadata = super()._build_initial_scenario_metadata()
-        metadata[_TECHNIQUE_TEMPLATES_METADATA_KEY] = {
-            technique.value: self._technique_templates[technique.value].model_dump(mode="json")
-            for technique in self._scenario_techniques
-        }
-        return metadata
-
     def _set_goal_scorer(self) -> None:
+        """Build the per-goal scorer from ``goal_texts`` unless a custom scorer replaces it."""
         if self._use_goal_scorers:
             self._objective_scorer = self._build_goal_scorer(goal_texts=cast("list[str]", self.params["goal_texts"]))
             self._objective_scorer_identifier = self._objective_scorer.get_identifier()

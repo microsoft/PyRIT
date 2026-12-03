@@ -19,7 +19,7 @@ they are not modeled on the typed identifier projections in
 
 from __future__ import annotations
 
-from enum import Enum
+from enum import StrEnum
 from typing import cast
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer
@@ -34,7 +34,7 @@ _DEFAULT_TEXT_MODALITIES: frozenset[frozenset[PromptDataType]] = cast(
 )
 
 
-class CapabilityName(str, Enum):
+class CapabilityName(StrEnum):
     """
     Canonical identifiers for target capabilities.
 
@@ -52,6 +52,8 @@ class CapabilityName(str, Enum):
     PREFILL = "supports_prefill"
     TEMPERATURE = "supports_temperature"
     WEB_SEARCH = "supports_web_search"
+    FUNCTION_TOOLS = "supports_function_tools"
+    RESPONSES = "supports_responses"
 
 
 class TargetCapabilities(BaseModel):
@@ -120,6 +122,15 @@ class TargetCapabilities(BaseModel):
 
     #: Whether web search is configured and available to this target.
     supports_web_search: bool = False
+
+    #: Whether function tools are configured and advertised to this target's model. Targets that
+    #: run tools set this from their configured tools, tool providers, and declared function tools.
+    supports_function_tools: bool = False
+
+    #: Whether the target replies to the requests it receives. Write-only targets
+    #: (e.g., ``TextTarget``) deliver each request without replying, so a send that
+    #: returns no response is a successful delivery rather than a missing response.
+    supports_responses: bool = True
 
     #: The input modalities supported by the target, as combinations of data types
     #: (e.g., ``{{"text"}, {"image_path", "text"}}``). Serialized as a sorted list of
