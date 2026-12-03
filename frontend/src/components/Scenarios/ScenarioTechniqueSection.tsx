@@ -90,7 +90,7 @@ export default function ScenarioTechniqueSection({
           <TagGroup
             aria-label="Techniques without a checkbox"
             data-testid="techniques-without-checkbox"
-            onDismiss={(_, data) => onRemoveToken(String(data.value))}
+            onDismiss={(_, data) => onRemoveToken(data.value)}
           >
             {tokensWithoutCheckbox.map((token) => (
               <Tag

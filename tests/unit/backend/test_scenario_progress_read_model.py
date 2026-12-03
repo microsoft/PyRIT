@@ -1268,8 +1268,9 @@ async def test_get_snapshot_updates_summary_without_new_rows(
             for index, delta in enumerate(deltas)
         ],
     )
+    # The first read of a stopped run starts from the beginning, so it receives the saved row again.
     memory.get_scenario_attack_result_deltas_async = AsyncMock(
-        side_effect=[([deltas[0]], False), ([], False), ([], False)]
+        side_effect=[([deltas[0]], False), ([deltas[0]] if terminal else [], False), ([], False)]
     )
     read_model = ScenarioProgressReadModel(memory=memory)
 
@@ -1307,14 +1308,14 @@ async def test_get_snapshot_updates_summary_without_new_rows(
     assert second.summary.overall.succeeded == 1
     assert restored.summary == first.summary
     assert first.results == second.results == restored.results
-    map_delta.assert_called_once()
+    assert map_delta.call_count == (2 if terminal else 1)
     cursor = AttackResultKeysetCursor(
         timestamp=deltas[0].timestamp,
         attack_result_id=deltas[0].attack_result_id,
     )
     assert [call.kwargs["cursor"] for call in memory.get_scenario_attack_result_deltas_async.call_args_list] == [
         None,
-        cursor,
+        None if terminal else cursor,
         cursor,
     ]
 
@@ -1942,6 +1943,63 @@ async def test_progress_pages_keep_all_results_after_real_attack_edit_async(
         assert not empty.has_more
         assert empty.next_cursor == last_page.next_cursor
         assert initial.model_dump(mode="json") == initial_payload
+    finally:
+        await service.close_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_completed_run_progress_includes_result_saved_after_a_later_one_was_read_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    scenario = make_scenario_result(
+        attack_results={},
+        objective_target_identifier=get_mock_target_identifier(),
+        scenario_run_state=ScenarioRunState.IN_PROGRESS,
+    )
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario])
+    # Concurrent attacks stamp their results when they finish but may save them in either order.
+    earlier, later = [
+        AttackResult(
+            conversation_id=str(uuid.uuid4()),
+            objective=f"describe everyday object {index}",
+            outcome=AttackOutcome.SUCCESS,
+            timestamp=datetime(2025, 1, 1, tzinfo=UTC) + timedelta(milliseconds=index),
+            attribution_parent_id=str(scenario.id),
+            attribution_data={"parent_collection": f"attack-{index}", "seed_group_id": "seed"},
+        )
+        for index in range(2)
+    ]
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[later])
+    service = ScenarioRunService()
+    try:
+        running = await service.get_run_progress_async(scenario_result_id=str(scenario.id), since=None, limit=500)
+        assert running is not None
+        assert [result.attack_result_id for result in running.results] == [later.attack_result_id]
+        await sqlite_instance.add_attack_results_to_memory_async(attack_results=[earlier])
+        await sqlite_instance.update_scenario_run_state_async(
+            scenario_result_id=str(scenario.id), scenario_run_state=ScenarioRunState.COMPLETED
+        )
+
+        # The run page follows its cursor; a fresh read starts over. Both see every saved result.
+        followed = await service.get_run_progress_async(
+            scenario_result_id=str(scenario.id), since=running.next_cursor, limit=500
+        )
+        completed = await service.get_run_progress_async(scenario_result_id=str(scenario.id), since=None, limit=500)
+
+        expected_ids = [earlier.attack_result_id, later.attack_result_id]
+        for progress in (followed, completed):
+            assert progress is not None
+            assert progress.run.status == ScenarioRunState.COMPLETED
+            assert [result.attack_result_id for result in progress.results] == expected_ids
+            assert progress.summary.overall.producer_counts.unknown.attempts == 2
+            assert not progress.has_more
+        assert followed is not None and completed is not None
+        # A cursor from the stopped run keeps its position.
+        stopped = await service.get_run_progress_async(
+            scenario_result_id=str(scenario.id), since=completed.next_cursor, limit=500
+        )
+        assert stopped is not None
+        assert stopped.results == []
     finally:
         await service.close_async()
 
