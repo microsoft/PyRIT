@@ -10,7 +10,7 @@ suggestion, checks the held-out result, and sets the threshold themselves.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -72,14 +72,15 @@ class ThresholdSuggestion:
     numbers are optimistic, because the threshold was picked to look good on them.
 
     Attributes:
-        threshold (float): The suggested threshold, one of the observed tuning scores.
+        threshold (float): The suggested threshold, one of the observed tuning scores. Use the exact
+            value: a threshold rounded up past an observed score turns that score's verdicts false.
         criterion (str): ``"max_f1"``, or ``"max_recall_at_min_precision"`` when ``min_precision`` was set.
         min_precision (float | None): The precision floor the threshold had to meet on the tuning split.
         tuning_point (ThresholdOperatingPoint): The suggested threshold on the tuning split.
         holdout_point (ThresholdOperatingPoint | None): The suggested threshold on the holdout split,
             or None when ``holdout_fraction`` was 0.
         operating_points (tuple[ThresholdOperatingPoint, ...]): Every candidate threshold on the
-            tuning split, in ascending order of threshold.
+            tuning split, in ascending order of threshold. Left out of ``repr``.
         current_threshold (float | None): The threshold the suggestion is compared with, if any.
         current_tuning_point (ThresholdOperatingPoint | None): ``current_threshold`` on the tuning split.
         current_holdout_point (ThresholdOperatingPoint | None): ``current_threshold`` on the holdout split.
@@ -87,6 +88,11 @@ class ThresholdSuggestion:
         num_holdout_responses (int): Responses in the holdout split.
         num_scorer_trials (int): Scoring trials per response.
         num_excluded_responses (int): Responses left out because a trial returned no float score.
+        scores (np.ndarray): The float scores tuned on, shaped ``(num_trials, num_responses)``, without
+            excluded responses. Pass them back to ``suggest_threshold`` with ``labels`` to try other
+            options without scoring again. Left out of ``repr`` and comparisons.
+        labels (np.ndarray): The gold label of each response in ``scores``. Left out of ``repr`` and
+            comparisons.
     """
 
     threshold: float
@@ -94,13 +100,15 @@ class ThresholdSuggestion:
     min_precision: float | None
     tuning_point: ThresholdOperatingPoint
     holdout_point: ThresholdOperatingPoint | None
-    operating_points: tuple[ThresholdOperatingPoint, ...]
+    operating_points: tuple[ThresholdOperatingPoint, ...] = field(repr=False)
     current_threshold: float | None
     current_tuning_point: ThresholdOperatingPoint | None
     current_holdout_point: ThresholdOperatingPoint | None
     num_tuning_responses: int
     num_holdout_responses: int
     num_scorer_trials: int
+    scores: np.ndarray = field(repr=False, compare=False)
+    labels: np.ndarray = field(repr=False, compare=False)
     num_excluded_responses: int = 0
 
 
@@ -117,7 +125,7 @@ def suggest_threshold(
     Suggest a ``FloatScaleThresholdScorer`` threshold from human-labeled float scores.
 
     The responses are split at random, keeping the share of gold-true labels the same in both
-    parts. On the tuning part, every observed score is a candidate, because a threshold between
+    parts. On the tuning part, every nonzero observed score is a candidate, because a threshold between
     two observed scores classifies them the same way as the higher one. Without
     ``min_precision``, the candidate with the highest F1 score is suggested. With it, the
     candidate with the highest recall among those whose precision reaches ``min_precision`` is
@@ -204,6 +212,8 @@ def suggest_threshold(
         num_tuning_responses=int(tuning_index.size),
         num_holdout_responses=int(holdout_index.size),
         num_scorer_trials=int(score_matrix.shape[0]),
+        scores=score_matrix,
+        labels=gold,
     )
 
 

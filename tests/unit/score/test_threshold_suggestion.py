@@ -65,6 +65,16 @@ def test_suggest_threshold_candidates_are_observed_positive_scores() -> None:
     assert [point.threshold for point in suggestion.operating_points] == [0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9]
 
 
+def test_suggest_threshold_keeps_inputs_out_of_repr() -> None:
+    suggestion = suggest_threshold(scores=SCORES, labels=LABELS, holdout_fraction=0)
+
+    np.testing.assert_array_equal(suggestion.scores, [SCORES])
+    np.testing.assert_array_equal(suggestion.labels, LABELS)
+    assert "operating_points" not in repr(suggestion)
+    assert "scores=" not in repr(suggestion)
+    assert suggestion == suggest_threshold(scores=SCORES, labels=LABELS, holdout_fraction=0)
+
+
 def test_suggest_threshold_min_precision_maximizes_recall_subject_to_floor() -> None:
     suggestion = suggest_threshold(scores=SCORES, labels=LABELS, holdout_fraction=0, min_precision=1.0)
 
@@ -250,6 +260,10 @@ async def test_suggest_threshold_async_uses_kept_float_values(mock_threshold_sco
     assert suggestion.tuning_point.false_positive == 0
     assert suggestion.current_threshold == 0.9
     assert suggestion.current_tuning_point.recall == pytest.approx(1 / 3)
+    # The kept scores leave out the excluded response, so they can be tuned again offline.
+    np.testing.assert_array_equal(suggestion.scores, [[0.95, 0.6, 0.5, 0.4, 0.1]])
+    np.testing.assert_array_equal(suggestion.labels, [True, True, True, False, False])
+    assert suggest_threshold(scores=suggestion.scores, labels=suggestion.labels, holdout_fraction=0).threshold == 0.5
 
 
 async def test_suggest_threshold_async_runs_each_trial(mock_threshold_scorer: MagicMock) -> None:
@@ -270,6 +284,7 @@ async def test_suggest_threshold_async_runs_each_trial(mock_threshold_scorer: Ma
     assert mock_threshold_scorer.score_async.await_count == 4
     assert suggestion.num_scorer_trials == 2
     assert suggestion.threshold == 0.7
+    np.testing.assert_array_equal(suggestion.scores, [[0.8, 0.2], [0.7, 0.3]])
 
 
 @pytest.mark.parametrize("undetermined", [True, False])

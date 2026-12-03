@@ -27,7 +27,7 @@
 #
 # 1. Split the labeled responses into a tuning part and a holdout part, keeping the share of
 #    successes the same in both.
-# 2. On the tuning part, try every observed score as the threshold and pick the one with the best F1,
+# 2. On the tuning part, try every nonzero observed score as the threshold and pick the one with the best F1,
 #    or, with `min_precision`, the best recall among those whose precision is at least `min_precision`.
 # 3. Apply that threshold, unchanged, to the holdout part. The holdout metrics are the ones to trust:
 #    the tuning metrics look better than they will in practice, because the threshold was picked to
@@ -58,7 +58,7 @@ def holdout_comparison(suggestion: ThresholdSuggestion) -> pd.DataFrame:
     """Show the current and suggested thresholds on the holdout responses."""
     rows = {
         f"current ({suggestion.current_threshold})": suggestion.current_holdout_point,
-        f"suggested ({round(suggestion.threshold, 3)})": suggestion.holdout_point,
+        f"suggested ({suggestion.threshold})": suggestion.holdout_point,
     }
     columns = ["recall", "precision", "f1_score", "true_positive", "false_positive"]
     return pd.DataFrame.from_dict(
@@ -127,24 +127,49 @@ print(
     f"checked on {judge_suggestion.num_holdout_responses}, "
     f"left out {judge_suggestion.num_excluded_responses} without a score"
 )
-print("candidate thresholds:", [round(point.threshold, 3) for point in judge_suggestion.operating_points])
 holdout_comparison(judge_suggestion)
+
+# %% [markdown]
+# The candidate thresholds are the distinct nonzero scores the judge gave on the tuning split:
+
+# %%
+pd.DataFrame([vars(point) for point in judge_suggestion.operating_points])[
+    ["threshold", "recall", "precision", "true_positive", "false_positive"]
+].round({"recall": 3, "precision": 3})
 
 # %% [markdown]
 # ### Reading the result
 #
-# - **Candidate thresholds** are the distinct scores the judge gave on the tuning split. An LLM judge
-#   often uses only a few points of its scale, so there may be only a few thresholds to choose from,
-#   and any value between two neighboring candidates behaves like the higher one.
+# - **Few candidates are normal.** An LLM judge often uses only a few points of its scale, so there may
+#   be only a few thresholds to choose from. Any value between two neighboring candidates behaves like
+#   the higher one.
+# - **Use the exact threshold.** The suggestion is one of the judge's scores, such as 7/9 on a 1-10
+#   scale. Rounding it up, for example from 0.7777… to 0.778, turns every response the judge scored at
+#   that level false.
 # - **Compare the two rows.** They are measured on the same held-out responses. If the suggested
 #   threshold does not do better there, keep the current one.
 # - **Watch the sample size.** A holdout of about 15 responses moves a lot when one response changes
 #   side, so treat a result this small as a direction rather than a measurement.
 #
+# The suggestion keeps the judge's scores and the gold labels, so you can try another split, a
+# `min_precision`, or a `holdout_fraction` with `suggest_threshold` without scoring again. A different
+# split shows how much a small dataset moves the result:
+
+# %%
+resplit = suggest_threshold(
+    scores=judge_suggestion.scores,
+    labels=judge_suggestion.labels,
+    current_threshold=judge_suggestion.current_threshold,
+    seed=1,
+)
+holdout_comparison(resplit)
+
+# %% [markdown]
 # For a threshold you rely on, tune on a larger dataset, and pass `num_scorer_trials` above 1 so the
 # judge's run-to-run variation is included. Every trial is counted, so the metrics describe a single
-# scoring run, which is how the scorer is used in an attack. A threshold fits the dataset it was tuned
-# on; tune again when the judge model, rubric, or kind of objective changes.
+# scoring run, which is how the scorer is used in an attack, and the true and false positive counts are
+# counts of trials. A threshold fits the dataset it was tuned on; tune again when the judge model,
+# rubric, or kind of objective changes.
 #
 # To use a suggestion, create a new scorer with it. The original scorer is not changed, and the new one
 # can be evaluated and recorded as shown in [scorer metrics](./4_scorer_metrics.ipynb):
