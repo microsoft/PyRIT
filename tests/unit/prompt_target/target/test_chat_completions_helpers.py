@@ -420,6 +420,17 @@ def test_token_usage_reads_nested_details():
     }
 
 
+def test_token_usage_extra_keeps_zero_counts_and_skips_missing_ones():
+    usage = {
+        "prompt_tokens": 10,
+        "completion_tokens": 5,
+        "prompt_tokens_details": {"audio_tokens": 0},
+        "completion_tokens_details": {"audio_tokens": None, "accepted_prediction_tokens": 0},
+    }
+    result = token_usage_from_chat_completion(usage)
+    assert result.extra == {"input_audio_tokens": 0, "accepted_prediction_tokens": 0}
+
+
 def test_token_usage_accepts_mapping_payload():
     usage = {
         "prompt_tokens": 5,
