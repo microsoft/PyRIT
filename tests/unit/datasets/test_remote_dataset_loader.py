@@ -556,3 +556,32 @@ class TestFetchFromHuggingFaceDownloadMode:
             await loader._fetch_from_huggingface_async(dataset_name="owner/ds", split="train", cache=True)
 
         assert mock_load.call_args.kwargs["cache_dir"] == str(DB_DATA_PATH / "huggingface")
+
+
+class TestFetchFromHuggingFaceToken:
+    """The token reaches Hugging Face as a valid header value, and a bad one is never echoed."""
+
+    @pytest.mark.parametrize(
+        ("token", "expected"),
+        [("hf_abc", "hf_abc"), ("hf_abc ", "hf_abc"), ("hf_abc\n", "hf_abc"), (" \t", None), (None, None)],
+    )
+    async def test_surrounding_whitespace_is_removed(self, token: str | None, expected: str | None) -> None:
+        loader = ConcreteRemoteLoader()
+        with patch("pyrit.datasets.seed_datasets.remote.remote_dataset_loader.load_dataset") as mock_load:
+            await loader._fetch_from_huggingface_async(dataset_name="owner/ds", split="train", token=token)
+
+        assert mock_load.call_args.kwargs["token"] == expected
+
+    @pytest.mark.parametrize(
+        "token", ["hf_SECRET marker", "hf_SECRET\nmarker", "hf_SECRET\x7fmarker", "hf_SECRET\u00e9"]
+    )
+    async def test_invalid_header_characters_are_rejected_without_the_value(self, token: str) -> None:
+        loader = ConcreteRemoteLoader()
+        with (
+            patch("pyrit.datasets.seed_datasets.remote.remote_dataset_loader.load_dataset") as mock_load,
+            pytest.raises(ValueError, match="HUGGINGFACE_TOKEN") as raised,
+        ):
+            await loader._fetch_from_huggingface_async(dataset_name="owner/ds", split="train", token=token)
+
+        assert "hf_SECRET" not in str(raised.value)
+        mock_load.assert_not_called()

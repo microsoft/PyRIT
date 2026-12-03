@@ -464,6 +464,31 @@ describe('ScenarioDetail', () => {
     expect(within(remoteRow).getByText('Loading...')).toBeInTheDocument()
   })
 
+  it('loads nothing and offers no Retry while a selected dataset must be imported first', async () => {
+    const user = userEvent.setup()
+    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [
+      MISSING_HARMBENCH,
+      { ...MISSING_HARMBENCH, name: 'local_only', selection_key: 'dataset:named:local_only', provider_available: false },
+    ] })
+    jest.mocked(scenariosApi.loadDatasets).mockRejectedValueOnce(new Error('Provider offline.'))
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    const datasets = await screen.findByRole('region', { name: 'Datasets' })
+    const failure = await within(datasets).findByText("Couldn't load harmbench: Provider offline.")
+    expect(within(failure.parentElement as HTMLElement).getByRole('button', { name: 'Retry loading harmbench' }))
+      .toBeInTheDocument()
+
+    // The load request plans the whole selection, which fails while local_only has no source.
+    await user.click(within(datasets).getByRole('combobox', { name: 'Add dataset' }))
+    await user.click(await screen.findByRole('option', { name: 'local_only (Unknown)' }))
+    expect(await within(datasets).findByText('Import the missing datasets into PyRIT first.')).toBeInTheDocument()
+    expect(within(datasets).queryByRole('button', { name: /Retry loading/ })).not.toBeInTheDocument()
+    await flushRenderedPromises()
+    expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(1)
+
+    await user.click(within(datasets).getByRole('button', { name: 'Remove local_only' }))
+    expect(await within(datasets).findByRole('button', { name: 'Retry loading harmbench' })).toBeInTheDocument()
+  })
+
   it('does not load selected datasets that are already stored', async () => {
     renderDetail('/scanner/launch/foundry.red_team_agent')
     await screen.findByRole('table', { name: 'Selected datasets' })

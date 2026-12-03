@@ -674,13 +674,19 @@ function ScenarioLaunchForm({
   // loading them now would fetch twice. Compatible-only choices are already stored, and the preset editor never
   // loads. A catalog reload that still omits or reports a tried name as missing starts nothing.
   const regeneratesDatasets = datasetLoadingChoice(datasetEdits, datasetDefaults) === 'always'
+  const selectedDatasetSettings = (name: string) => effectiveDatasets.sources.find((source) => source.name === name)
+    ?? datasetDefaults.sources.find((source) => source.name === name)
+  // A load plans the whole selection, so one selected dataset that is missing and has no source fails it before
+  // anything is fetched. Nothing loads, and no Retry is offered, until that dataset is imported.
+  const selectionNeedsImport = selectedDatasetNames.some((name) => {
+    const metadata = datasetMetadata.items.find((item) => item.name === name)
+    return !metadata?.loaded && !datasetCanRefresh(metadata, selectedDatasetSettings(name))
+  })
   const autoLoadNames = compatibleDatasetsOnly || regeneratesDatasets || staleSelection || !runtime.ready
-    || estimateRequest === null || datasetMetadata.loading || datasetMetadata.error !== null
+    || estimateRequest === null || datasetMetadata.loading || datasetMetadata.error !== null || selectionNeedsImport
     ? [] : selectedDatasetNames.filter((name) => {
       const metadata = datasetMetadata.items.find((item) => item.name === name)
-      const settings = effectiveDatasets.sources.find((source) => source.name === name)
-        ?? datasetDefaults.sources.find((source) => source.name === name)
-      return metadata !== undefined && !metadata.loaded && datasetCanRefresh(metadata, settings)
+      return metadata !== undefined && !metadata.loaded && datasetCanRefresh(metadata, selectedDatasetSettings(name))
     })
   const loadSelectedDatasets = datasetMetadata.loadSelected
   const startDatasetLoad = useCallback((names: string[]) => {
@@ -1123,7 +1129,7 @@ function ScenarioLaunchForm({
                 datasets={datasetMetadata.items} disabled={submitting}
                 loading={datasetMetadata.loading} metadataError={datasetMetadata.error}
                 loadingNames={datasetMetadata.loadingNames} loadErrors={datasetMetadata.loadErrors}
-                onRetryLoad={retryDatasetLoads}
+                {...(selectionNeedsImport ? {} : { onRetryLoad: retryDatasetLoads })}
                 compatibleOnly={compatibleDatasetsOnly}
                 required={datasetRequired} selectionError={datasetSelectionError} pickerRef={datasetPickerRef}
                 onReload={datasetMetadata.reload} onChange={setDatasetEdits} onValidationChange={setDatasetError}

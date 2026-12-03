@@ -38,6 +38,37 @@ FileHandlerRead = Callable[[TextIO], list[dict[str, str]]]
 FileHandlerWrite = Callable[[TextIO, list[dict[str, str]]], None]
 
 
+def _normalize_huggingface_token(token: str | None) -> str | None:
+    """
+    Prepare a Hugging Face token for use in an HTTP Authorization header.
+
+    Surrounding whitespace, such as a trailing newline from a secret file or a space inside
+    quotes in a ``.env`` file, is removed. A token that still holds characters an HTTP header
+    cannot carry is rejected without repeating its value, because the HTTP client's own error
+    would quote the whole header, token included, into logs and stored run errors.
+
+    Args:
+        token (str | None): The configured token, or None to use the Hugging Face default.
+
+    Returns:
+        str | None: The token without surrounding whitespace, or None when it is unset or blank.
+
+    Raises:
+        ValueError: If the token contains characters that are not allowed in an HTTP header.
+    """
+    if token is None:
+        return None
+    normalized = token.strip()
+    if not normalized:
+        return None
+    if any(not "\x21" <= character <= "\x7e" for character in normalized):
+        raise ValueError(
+            "The Hugging Face token (HUGGINGFACE_TOKEN) contains spaces or characters that are not "
+            "allowed in an HTTP header. Check the configured value for stray quotes or whitespace."
+        )
+    return normalized
+
+
 class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
     """
     Abstract base class for loading remote datasets.
@@ -407,6 +438,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
 
         Raises:
             ImportError: If datasets library is not installed.
+            ValueError: If the token contains characters that are not allowed in an HTTP header.
             Exception: If the dataset cannot be loaded.
 
         Example:
@@ -418,6 +450,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
             ... )
         """
         disable_progress_bars()
+        token = _normalize_huggingface_token(token)
 
         def _load_dataset_sync() -> Any:
             """

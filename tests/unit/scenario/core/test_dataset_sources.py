@@ -601,6 +601,51 @@ async def test_writers_of_one_dataset_take_turns_and_recheck_storage_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_preparations_naming_shared_datasets_in_opposite_orders_both_finish_async(
+    *, sqlite_instance: SQLiteMemory
+) -> None:
+    writer_class = dataset_configuration._DatasetWriter
+    arrived: set[asyncio.Task[Any] | None] = set()
+    both_arrived = asyncio.Event()
+
+    class _MeetingLock(asyncio.Lock):
+        # A preparation holds its first writer until the other preparation reaches its writers too.
+        async def acquire(self) -> Any:
+            task = asyncio.current_task()
+            first = task not in arrived
+            arrived.add(task)
+            if len(arrived) == 2:
+                both_arrived.set()
+            acquired = await super().acquire()
+            if first:
+                await both_arrived.wait()
+            return acquired
+
+    def provider(name: str) -> MagicMock:
+        source = MagicMock(spec=SeedDatasetProvider)
+        source.dataset_name = name
+        source.fetch_dataset_async = AsyncMock(return_value=dataset(name, 2))
+        return source
+
+    forward, backward = (
+        DatasetAttackConfiguration(sources=[DatasetSource(name=name, provider=provider(name)) for name in names])
+        for names in (("first", "second"), ("second", "first"))
+    )
+    tasks: list[asyncio.Task[None]] = []
+    with patch.object(dataset_configuration, "_DatasetWriter", new=lambda: writer_class(lock=_MeetingLock())):
+        try:
+            tasks = [asyncio.create_task(config.prepare_async()) for config in (forward, backward)]
+            for task in tasks:
+                await wait_for_completion_async(future=task)
+        finally:
+            await settle_tasks_async(*tasks)
+
+    for name in ("first", "second"):
+        assert len(await sqlite_instance.get_seeds_async(dataset_name=name)) == 2
+    assert not dataset_configuration._dataset_writers
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_insert_failure_rolls_back_complete_dataset(
     *, sqlite_instance: SQLiteMemory, configured_provider: bool
 ) -> None:

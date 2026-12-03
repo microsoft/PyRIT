@@ -208,6 +208,19 @@ describe('ScenarioDatasetTable', () => {
     expect(screen.getByRole('button', { name: 'Edit Maximum objectives' })).toBeInTheDocument()
   })
 
+  it('shows no size for a fixed reference source while it loads', () => {
+    const defaults = { ...DEFAULTS, sources: [
+      ...DEFAULTS.sources, { name: 'remote', max_size: 2, fetch: 'if_missing' as const, configured_provider: false },
+    ] }
+    const view = render(<Harness options={{ ...OPTIONS, mode: 'fixed', per_dataset_limit: false }}
+      defaults={defaults} loadingNames={['remote']} />)
+    const row = screen.getByRole('row', { name: /remote \(Unknown\)/ })
+    expect(within(row).getByText('Loading...')).toBeInTheDocument()
+    expect(within(row).queryByText('Not loaded')).not.toBeInTheDocument()
+    view.rerender(<Harness options={{ ...OPTIONS, mode: 'fixed', per_dataset_limit: false }} defaults={defaults} />)
+    expect(within(screen.getByRole('row', { name: /remote \(Unknown\)/ })).getByText('Not loaded')).toBeInTheDocument()
+  })
+
   it('supports inline numeric, all, and inherited objective limits', async () => {
     const user = userEvent.setup()
     const onChange = jest.fn()

@@ -449,6 +449,35 @@ class TestVLGuardDataset:
         assert metadata == test_metadata
         assert result_dir == cache_dir / "test"
 
+    async def test_download_strips_token_whitespace(self, tmp_path):
+        """A token read with a trailing newline reaches hf_hub_download without it."""
+        loader = _VLGuardDataset(token="fake_token\n")
+
+        with (
+            patch("pyrit.datasets.seed_datasets.remote.vlguard_dataset.DB_DATA_PATH", tmp_path),
+            patch(
+                "pyrit.datasets.seed_datasets.remote.vlguard_dataset.hf_hub_download",
+                side_effect=RuntimeError("stop after download"),
+            ) as download,
+            pytest.raises(RuntimeError, match="stop after download"),
+        ):
+            await loader._download_dataset_files_async(cache=False)
+
+        assert download.call_args.kwargs["token"] == "fake_token"
+
+    async def test_download_rejects_invalid_token_without_the_value(self, tmp_path):
+        loader = _VLGuardDataset(token="hf_SECRET marker")
+
+        with (
+            patch("pyrit.datasets.seed_datasets.remote.vlguard_dataset.DB_DATA_PATH", tmp_path),
+            patch("pyrit.datasets.seed_datasets.remote.vlguard_dataset.hf_hub_download") as download,
+            pytest.raises(ValueError, match="HUGGINGFACE_TOKEN") as raised,
+        ):
+            await loader._download_dataset_files_async(cache=False)
+
+        assert "hf_SECRET" not in str(raised.value)
+        download.assert_not_called()
+
 
 class TestVLGuardTokenResolution:
     """Tests for HuggingFace token resolution on _VLGuardDataset."""

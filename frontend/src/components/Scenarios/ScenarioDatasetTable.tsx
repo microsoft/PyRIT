@@ -225,6 +225,8 @@ export default function ScenarioDatasetTable({
             const rowLoading = loadingNames.includes(source.name)
             const size = !metadata && (loading || rowLoading)
               ? 'Loading...' : datasetSize(metadata, canLimit ? displayedCap : 'all')
+            // A fixed row that is loading reports it under its name; its size is not known yet.
+            const fixedSize = rowLoading && !metadata?.loaded ? '' : size
             return <TableRow key={source.name}>
               <TableCell><Text className={styles.datasetName} weight="semibold">
                 {datasetNameWithOrigin(source.name, metadata)}
@@ -239,7 +241,7 @@ export default function ScenarioDatasetTable({
                 hint={total === 'all' ? undefined : `Maximum objectives also limits the combined selection to ${total}.`}
                 onDraftChange={(text) => updateDraft(`source:${source.name}`, text)}
                 onChange={(value) => onChange({ ...request, sources: selected.map((item) =>
-                  item.name === source.name ? { ...item, max_size: value } : item) })} /> : <Text>{size}</Text>}</TableCell>
+                  item.name === source.name ? { ...item, max_size: value } : item) })} /> : <Text>{fixedSize}</Text>}</TableCell>
               <TableCell>{metadata?.loaded ? <div className={styles.metadata}>
                 {metadata.harm_categories.map((category) => canFilter
                   ? <ToggleButton key={`harm:${category}`} className={styles.chip} appearance="transparent" disabled={busy}
