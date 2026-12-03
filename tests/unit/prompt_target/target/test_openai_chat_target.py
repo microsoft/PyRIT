@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import os
+import warnings
 from collections.abc import MutableSequence
 from tempfile import NamedTemporaryFile
 from types import SimpleNamespace
@@ -2574,34 +2575,63 @@ async def test_construct_message_from_response_token_usage_omits_missing_attrs(
     assert "token_usage_reasoning_tokens" not in piece.prompt_metadata
 
 
+def _make_chat_target(*, n: int | None = None, extra_body_parameters: dict[str, Any] | None = None) -> OpenAIChatTarget:
+    return OpenAIChatTarget(
+        model_name="gpt-4o",
+        endpoint="https://api.openai.com/v1",
+        api_key="test-key",
+        n=n,
+        extra_body_parameters=extra_body_parameters,
+    )
+
+
+@pytest.mark.parametrize("n", [1, 3])
+def test_init_warns_that_n_is_deprecated(*, patch_central_database: Any, n: int) -> None:
+    # Passing n at all is deprecated, including n=1, because the argument goes away in 1.4.0.
+    with pytest.warns(
+        DeprecationWarning, match=r"The n argument of OpenAIChatTarget is deprecated and will be removed in 1\.4\.0"
+    ):
+        _make_chat_target(n=n)
+
+
+def test_init_without_n_does_not_warn(*, caplog: pytest.LogCaptureFixture, patch_central_database: Any) -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        with caplog.at_level(logging.WARNING):
+            _make_chat_target()
+    assert not [record for record in caplog.records if "only the first choice" in record.getMessage()]
+
+
 @pytest.mark.parametrize(
-    "n, extra_body_parameters, warns",
+    "extra_body_parameters, logs",
     [
-        (None, None, False),
-        (1, None, False),
-        (3, None, True),
-        (None, {"n": 2}, True),
-        (2, {"extra_body": {"n": 1}}, False),
+        ({"n": 2}, True),
+        ({"extra_body": {"n": 3}}, True),
+        ({"n": 1}, False),
+        ({"n": 2, "extra_body": {"n": 1}}, False),
     ],
 )
-def test_init_warns_when_extra_choices_would_be_discarded(
+def test_init_logs_when_passthrough_n_would_discard_choices(
     *,
     caplog: pytest.LogCaptureFixture,
     patch_central_database: Any,
-    n: int | None,
-    extra_body_parameters: dict[str, Any] | None,
-    warns: bool,
+    extra_body_parameters: dict[str, Any],
+    logs: bool,
 ) -> None:
-    # Only the first choice is returned, so asking for more generates and bills output nobody sees.
+    # An n above 1 in extra_body_parameters is not the deprecated argument, but the extra choices
+    # are still generated, billed and discarded.
     with caplog.at_level(logging.WARNING):
-        OpenAIChatTarget(
-            model_name="gpt-4o",
-            endpoint="https://api.openai.com/v1",
-            api_key="test-key",
-            n=n,
-            extra_body_parameters=extra_body_parameters,
-        )
-    warnings = [record.getMessage() for record in caplog.records if "only the first choice" in record.getMessage()]
-    assert bool(warnings) is warns
-    if warns:
-        assert warnings[0].startswith("OpenAIChatTarget requests n=")
+        _make_chat_target(extra_body_parameters=extra_body_parameters)
+    messages = [record.getMessage() for record in caplog.records if "only the first choice" in record.getMessage()]
+    assert bool(messages) is logs
+    if logs:
+        assert messages[0].startswith("OpenAIChatTarget requests n=")
+
+
+def test_init_does_not_log_when_the_n_argument_already_warned(
+    *, caplog: pytest.LogCaptureFixture, patch_central_database: Any
+) -> None:
+    with pytest.warns(DeprecationWarning, match="The n argument of OpenAIChatTarget"):
+        with caplog.at_level(logging.WARNING):
+            _make_chat_target(n=2, extra_body_parameters={"n": 2})
+    assert not [record for record in caplog.records if "only the first choice" in record.getMessage()]

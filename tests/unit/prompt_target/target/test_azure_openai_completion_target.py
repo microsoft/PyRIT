@@ -292,3 +292,14 @@ def test_boundary_temperature_and_top_p_are_accepted(patch_central_database):
 
     assert target._temperature == 0.0
     assert target._top_p == 1.0
+
+
+@pytest.mark.parametrize("n", [1, 3])
+def test_init_warns_that_n_is_deprecated(*, patch_central_database, n: int) -> None:
+    with pytest.warns(
+        DeprecationWarning,
+        match=r"The n argument of OpenAICompletionTarget is deprecated and will be removed in 1\.4\.0",
+    ):
+        OpenAICompletionTarget(
+            model_name="gpt-35-turbo", endpoint="https://mock.azure.com/", api_key="mock-api-key", n=n
+        )
