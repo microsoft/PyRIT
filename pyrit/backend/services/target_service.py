@@ -40,7 +40,7 @@ from pyrit.backend.models.targets import (
     TargetTypeResponse,
     UnregisteredTarget,
 )
-from pyrit.backend.services.component_lifecycle import construct_component_async, release_component_async
+from pyrit.backend.services.component_lifecycle import release_component_async
 from pyrit.common import AUTH_MODES, REQUIRED_VALUE, AuthMode, default_values
 from pyrit.models import Parameter, PromptDataType, TargetCapabilities, TargetIdentifier
 from pyrit.models.catalog import (
@@ -87,6 +87,10 @@ logger = logging.getLogger(__name__)
 
 # Constructor parameter through which a target accepts an explicit auth mode.
 _AUTH_MODE_PARAM = "auth_mode"
+
+
+class StaleTargetCursorError(ValueError):
+    """The pagination cursor no longer names a registered target."""
 
 
 class TargetService:
@@ -141,7 +145,7 @@ class TargetService:
 
     async def detect_capabilities_async(self, *, target_registry_name: str, expected_hash: str) -> TargetInstance:
         """
-        Probe private targets and apply a completed result to the selected source.
+        Probe a live target and apply a completed result to it.
 
         Round-robin detection probes each child independently and combines their
         results. Only the selected parent is updated; live children are not changed.
@@ -215,23 +219,19 @@ class TargetService:
 
     async def _probe_capabilities_async(self, target: PromptTarget) -> TargetCapabilities:
         """
-        Check one private target and release its resources.
+        Check one live target without changing it.
+
+        Probes see their permissive settings only in their own task, so concurrent
+        requests to the target are unaffected and any target type can be checked.
 
         Returns:
             TargetCapabilities: Completed capability results.
         """
-        probe = await construct_component_async(self._registry.recreate_instance, source=target, params={})
-        try:
-            probe.apply_capabilities(capabilities=target.capabilities)
-            modalities: set[frozenset[PromptDataType]] = {frozenset({"text"})}
-            for modality in DEFAULT_TEST_ASSETS:
-                modalities.update({frozenset({modality}), frozenset({"text", modality})})
-            modalities.update(TOOL_CALL_INPUT_MODALITIES)
-            return await discover_target_capabilities_async(
-                target=probe, test_modalities=modalities, raise_on_error=True
-            )
-        finally:
-            await release_component_async(probe)
+        modalities: set[frozenset[PromptDataType]] = {frozenset({"text"})}
+        for modality in DEFAULT_TEST_ASSETS:
+            modalities.update({frozenset({modality}), frozenset({"text", modality})})
+        modalities.update(TOOL_CALL_INPUT_MODALITIES)
+        return await discover_target_capabilities_async(target=target, test_modalities=modalities, raise_on_error=True)
 
     def _build_instance_from_entry(
         self, entry: RegistryEntry[PromptTarget], *, origin: RegistryEntryOrigin | None = None
@@ -269,6 +269,9 @@ class TargetService:
 
         Returns:
             TargetListResponse containing paginated targets.
+
+        Raises:
+            ValueError: If the cursor does not name a registered target.
         """
         items = [self._build_instance_from_entry(entry) for entry in self._registry.instances.get_all_instances()]
         page, has_more = self._paginate(items=items, cursor=cursor, limit=limit)
@@ -290,6 +293,9 @@ class TargetService:
 
         Returns:
             Tuple of (paginated items, has_more flag).
+
+        Raises:
+            ValueError: If the cursor does not name a registered target.
         """
         start_idx = 0
         if cursor:
@@ -297,6 +303,10 @@ class TargetService:
                 if item.target_registry_name == cursor:
                     start_idx = i + 1
                     break
+            else:
+                # A cursor naming an entry that no longer exists must not silently
+                # restart at the first page, which would serve duplicate rows.
+                raise StaleTargetCursorError("The cursor is not valid for the target registry")
 
         page = items[start_idx : start_idx + limit]
         has_more = len(items) > start_idx + limit
@@ -987,17 +997,16 @@ class TargetService:
             RegistryEntry(name=name, instance=target_obj, metadata=dict(creator)), origin=RegistryEntryOrigin.SAVED
         )
         auth_parameters = target_cls.get_auth_mode_parameters(auth_mode=auth_mode)
-        recipe = ComponentRecipe(
-            class_module=target_cls.__module__,
-            class_name=type_name,
-            auth_mode=auth_mode,
-            params={key: value for key, value in params.items() if key not in auth_parameters},
-            owner=owner,
-        )
         await save_then_register_async(
             kind=RegistryRecipeKind.TARGETS,
             name=name,
-            recipe=recipe,
+            recipe=ComponentRecipe(
+                class_module=target_cls.__module__,
+                class_name=type_name,
+                auth_mode=auth_mode,
+                params={key: value for key, value in params.items() if key not in auth_parameters},
+                owner=owner,
+            ),
             register=lambda metadata: self._registry.instances.register(
                 target_obj, name=name, metadata={**creator, **metadata}
             ),

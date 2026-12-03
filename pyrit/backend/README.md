@@ -74,16 +74,18 @@ its database collation.
 - `PUT /api/targets/{id}/credentials` - Update the API key or request headers of a target that allows it
 - `POST /api/targets/{id}/detect-capabilities` - Run live capability checks and
   apply the result to the registered target. Send `{"expected_hash": "<identifier hash>"}`.
-  Detection uses a private target, has a four-minute operation deadline, and
+  Detection probes the registered target with task-local probe settings, so
+  concurrent requests and the target's configuration are unaffected. It has a
+  four-minute operation deadline, releases its probe conversations afterward, and
   returns the updated target. Changes last only for the current backend session.
-  Unsupported reconstruction returns 400, an unknown target 404, a changed or
+  An unsupported composite target returns 400, an unknown target 404, a changed or
   busy target 409, an inconclusive check 502, and an operation timeout 504.
   Checks send provider requests and can incur charges. Request acceptance does
   not verify full feature behavior; features without probes keep declared values.
   Shared target discovery first requires a successful control request with a
   declared input. A failed control request is inconclusive, not evidence that
   features are unsupported, and leaves the target unchanged.
-  For round-robin targets, each child is checked on a private copy. The parent
+  For round-robin targets, each child is checked the same way. The parent
   reports shared input combinations and feature support, and all possible outputs.
   Only the selected parent is updated, after every child check succeeds; child
   configuration and round-robin rotation stay unchanged. The four-minute deadline
@@ -198,6 +200,28 @@ PUT /api/targets/my-claude/credentials
   `--header`, from a prompt, an environment variable, or the `ant` CLI.
 - Like other targets created through the API, private targets are gone after the backend
   restarts or reinitializes.
+
+### Converters and scorers
+
+- `POST /api/converters` - Create a converter
+- `DELETE /api/converters/{converter_id}` - Remove a converter
+- `POST /api/scorers` - Create a scorer
+
+A created converter or scorer is Temporary unless the request sets `"persist": true`, which works as it does for
+targets: it needs `register` left on and a name of lowercase letters, digits, and underscores (otherwise **422**), the
+entry is saved under `registry_recipes_source` with the signed-in user recorded, and it's restored at every start. A
+request receives **400** with `"type": "/errors/not-saveable"`, and can be sent again without `persist`, if the entry
+would save a key, use a
+Temporary target, converter, or scorer, be of a type that only a scan's launch scripts added, or, for a converter, need
+or keep an uploaded file. A saved converter or scorer can use this server's keys and Azure identity, as the ones from
+the configuration do. A target left out of the
+request and filled from the configured defaults is saved by name, so it must be registered and not Temporary. A
+converter copy made with `source` can't be saved yet, and a private converter or scorer can't be saved (**422**). A
+taken converter name receives **409** with or without `persist`, a taken scorer name receives **409** when saving
+and **400** otherwise, and storage that can't be written receives **503**. Each listed converter's and scorer's
+`origin` is `saved`, `configuration`, or
+`temporary`, as for targets. A saved converter can't be removed through the API yet (**409**): delete its file under
+`registry_recipes_source` and restart the backend.
 
 ### Dataset creation, batch mutation, and deletion
 
@@ -504,6 +528,21 @@ Code inspecting these collections must use the internal name or the field's
 alias metadata. `model_dump(by_alias=False)` likewise deliberately exposes
 `register_instance`; use the default or `by_alias=True` for the existing JSON
 shape. Copy updates and field filters accept either name.
+
+### Scenario dataset compatibility
+
+`GET /api/scenarios/catalog/{scenario_name}/datasets` returns the named catalog datasets the
+scenario can run, as a `DatasetListResponse`. It never fetches providers or calls a model. An
+unknown scenario returns 404, and a listing the scenario can't configure returns 400.
+
+- A scenario without dataset requirements gets every named dataset its source options allow:
+  all of them for `ANY`, and only the permitted sources for `SUBSET` and `FIXED`.
+- A scenario with dataset requirements reports `dataset_options.compatible_only`, as
+  `foundry.assert_policy` does. It gets only the stored datasets whose full contents pass its
+  checks, plus any required ingredient datasets. Datasets that aren't stored are left out.
+
+A listed name is not a launch guarantee. The run-size estimate and launch check the selected
+contents again, so data changed after the listing is rejected there with the reason.
 
 ### Manual attack creation
 
@@ -890,6 +929,27 @@ from `frontend`. Set `PYRIT_PYTHON` to this worktree's Python interpreter if Vit
 find `python` (for example, `<worktree>\.venv\Scripts\python.exe` on Windows).
 Stop these test-owned servers after the run.
 
+### REST tools
+
+MCP tools are generated from this server's OpenAPI document; none are hand-written. To offer
+another operation as a tool, add its route function's name to `RestToolset.OPERATIONS` in
+`pyrit/backend/rest_tools.py`. The list is curated because every tool schema is sent with each
+model request, and some operations, such as reading environment files, must not be given to a
+model.
+
+### MCP
+
+External MCP clients can use these [tools](#rest-tools) over Streamable HTTP at `/api/mcp`. To
+connect one, see [Using an AI Agent](../../doc/scanner/0_scanner.md#using-an-ai-agent).
+Authentication and runtime admission apply as for the rest of `/api`, and the endpoint accepts
+only POST. A request with an `Origin` header, which browsers send, must come from an origin in
+`PYRIT_CORS_ORIGINS`.
+
+With Entra authentication, the sign-in metadata names the URL the client connected to. Behind a
+proxy that changes the scheme or host, such as Azure Container Apps or Front Door, list the
+public origin in `PYRIT_CORS_ORIGINS`, as the deployment templates do; the backend then takes
+the scheme and host from `X-Forwarded-Proto` and `X-Forwarded-Host`.
+
 ### Request Limits
 
 Attachments upload in the background while editing remains available, with up to three
@@ -943,11 +1003,13 @@ uses them:
   folder, and callers cannot supply their own.
 - A copy of a registered target or converter, made from its `source`, keeps the source's
   connection: it can't change the parameters its type reports as `copy_locked` (for OpenAI
-  targets the endpoint, `auth_mode`, key, headers, and HTTP client settings; for the Azure
-  Speech converters the region, key, and resource ID), and trying returns **400**. So a copy
-  can't take its source's credentials, or a token for an identity its source was set up with,
-  to another endpoint or resource. This rule covers copies only: creating a new target can
-  still send this server's key to an endpoint the caller chooses, as described below.
+  targets the endpoint, `auth_mode`, key, headers, and HTTP client settings; for LiteLLM
+  targets, including Claude, the model name, endpoint, key, headers, and extra body
+  parameters; for the Azure Speech converters the region, key, and resource ID), and trying
+  returns **400**. So a copy can't take its source's credentials, or a token for an identity
+  its source was set up with, to another endpoint or resource. This rule covers copies only:
+  creating a new target can still send this server's key to an endpoint the caller chooses,
+  as described below.
 
 Targets that need a setting the API does not allow can be registered in Python or with an
 initializer.
@@ -979,9 +1041,8 @@ API callers are trusted operators, so these are intentional exceptions:
   only files from the media folders above.
 - Initializers and custom initializer scripts are trusted Python. Uploading scripts requires
   an administrator and `allow_custom_initializers: true`.
-- `GitHubCopilotTarget.working_directory`, `HuggingFaceChatTarget.model_path`, and
-  `LocalRefusalClassifierScorer.model_id` may name local folders; callers set them like any
-  other operator setting.
+- `GitHubCopilotTarget.working_directory` and `HuggingFaceChatTarget.model_path` may name local
+  folders; callers set them like any other operator setting.
 
 ## Strict Lockstep Compatibility
 
@@ -1010,7 +1071,7 @@ Problem responses use `application/problem+json` and include `expected` (backend
 `actual` (caller or null), `status`, `title`, and `detail`. On failure, stop further
 business requests and explain which matching artifacts are needed. Do not replay
 mutations. Backend replacement is detected by the next request even after a successful
-startup handshake. Health, authentication discovery, version, and media retain their
+startup handshake. Health, authentication discovery, version, media, and MCP retain their
 existing authentication behavior and bypass only compatibility enforcement.
 
 Example using the packaged CLI client (authentication and handshake are automatic):

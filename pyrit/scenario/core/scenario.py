@@ -14,7 +14,8 @@ import logging
 import threading
 import uuid
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections import Counter
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -70,8 +71,12 @@ from pyrit.models import (
     ScenarioRunSizeFactor,
     ScenarioRunState,
     ScorerEvaluationIdentifier,
+    ScorerSelectionReport,
+    SeedDatasetGroupProfile,
+    SeedGroupRequirements,
     config_hash,
 )
+from pyrit.models.dataset_limit import ResolvedDatasetLimit
 from pyrit.models.scenario_readiness import (
     SCENARIO_ROLE_REFERENCES_METADATA_KEY,
     ScenarioConfigurationError,
@@ -82,13 +87,24 @@ from pyrit.models.scenario_readiness import (
 from pyrit.prompt_target import PromptTarget, TargetRequirements
 from pyrit.registry import ScorerRegistry
 from pyrit.registry.resolution import resolve_declared_params, resolve_reference_value
+from pyrit.scenario.core._technique_resolution import (
+    TechniqueResolutionError,
+    resolve_technique_factories_for_techniques,
+)
 from pyrit.scenario.core.atomic_attack import AtomicAttack, compute_atomic_group_id
+from pyrit.scenario.core.dataset_compatibility import (
+    PopulationCoverage,
+    assess_candidate_profiles,
+    assess_technique_groups,
+    validate_scenario_groups,
+)
 from pyrit.scenario.core.dataset_configuration import (
     DatasetAttackConfiguration,
     DatasetConstraintError,
     DatasetSource,
     DatasetSourceKind,
     MissingDatasetError,
+    prepare_configurations_async,
 )
 from pyrit.scenario.core.dataset_overrides import (
     apply_dataset_overrides,
@@ -106,7 +122,11 @@ from pyrit.scenario.core.scenario_target_defaults import (
     validate_default_adversarial_target,
 )
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.technique_requirements import IncompatibleTechniqueError, IncompatibleTechniquePolicy
+from pyrit.scenario.core.technique_requirements import (
+    IncompatibleTechniqueError,
+    IncompatibleTechniquePolicy,
+    describe_target_incompatibility,
+)
 from pyrit.score import (
     CompatibleScorers,
     ScorerRequirements,
@@ -121,8 +141,8 @@ from pyrit.score import (
 
 if TYPE_CHECKING:
     from pyrit.converter import Converter
-    from pyrit.models import ComponentIdentifier
     from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
+    from pyrit.scenario.core.dataset_configuration import _ResolvedAttackGroups
     from pyrit.scenario.core.technique_requirements import TechniqueRequirements
 
 logger = logging.getLogger(__name__)
@@ -693,10 +713,7 @@ class Scenario(ABC):
             TrueFalseScorer: ``scorer`` unchanged when it already matches the policy or
             cannot express it, otherwise an independent scorer carrying the policy.
         """
-        return cast(
-            "TrueFalseScorer",
-            scorer.with_scorer_block_policy(raise_if_scorer_blocks=self.RAISE_IF_DEFAULT_SCORER_BLOCKS),
-        )
+        return scorer.with_scorer_block_policy(raise_if_scorer_blocks=self.RAISE_IF_DEFAULT_SCORER_BLOCKS)
 
     def set_params_from_args(self, *, args: dict[str, Any]) -> None:
         """
@@ -838,8 +855,13 @@ class Scenario(ABC):
 
         Returns:
             ScenarioRunSizeEstimate: Estimate with dataset defaults and effective settings.
+
+        Raises:
+            ValueError: If selected stored data fails the scenario's requirements or no selected
+                technique or baseline can use it.
         """
         estimate = await self._get_run_size_estimate_async(target_is_configured=target_is_configured)
+        await self._check_selected_stored_datasets_async()
         return estimate.model_copy(
             update={
                 "dataset_options": self.get_dataset_options(),
@@ -1003,7 +1025,11 @@ class Scenario(ABC):
         ]
 
     def _resolve_runtime_configuration(
-        self, *, require_objective_target: bool, validate_objective_target: bool = True
+        self,
+        *,
+        require_objective_target: bool,
+        validate_objective_target: bool = True,
+        require_minimum_selection: bool = True,
     ) -> None:
         """
         Resolve the common parameter bag shared by initialization and estimation.
@@ -1011,6 +1037,8 @@ class Scenario(ABC):
         Args:
             require_objective_target: Whether an omitted objective target is an error.
             validate_objective_target: Whether to raise immediately on scenario target incompatibility.
+            require_minimum_selection: Whether too few selected datasets is an error. Dataset compatibility
+                listings and assessments resolve before a selection exists.
 
         Raises:
             ValueError: If required target or baseline constraints are not satisfied.
@@ -1094,7 +1122,8 @@ class Scenario(ABC):
             )
         self._load_required_data_like_dataset_config()
         self._validate_runtime_configuration()
-        validate_minimum_selection(config=self._dataset_config, options=options)
+        if require_minimum_selection:
+            validate_minimum_selection(config=self._dataset_config, options=options)
 
     def _validate_dataset_scorer_requirements(self) -> None:
         """
@@ -1203,21 +1232,290 @@ class Scenario(ABC):
 
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions()
 
+    def get_dataset_requirements(self) -> SeedGroupRequirements:
+        """
+        Declare evaluation-wide inputs, independently of delivery technique.
+
+        Bump the scenario's definition version when changing its accepted inputs. Declaring a
+        contract the scenario already enforced does not change existing run identities. Stored
+        catalog facts are only hints: the selected contents are validated before sampling, and the
+        stored population is checked again on resume.
+
+        Returns:
+            SeedGroupRequirements: The scenario's input contract.
+        """
+        return SeedGroupRequirements()
+
+    def get_baseline_dataset_requirements(self) -> SeedGroupRequirements:
+        """Return the baseline's input requirements in addition to the scenario contract."""
+        return SeedGroupRequirements()
+
+    def _get_dataset_technique_factories(self) -> dict[str, "AttackTechniqueFactory"]:
+        local = self.params.get("local_technique_factory")
+        return resolve_technique_factories_for_techniques(
+            scenario_techniques=self._scenario_techniques,
+            extra_factories={local.name: local} if local is not None else None,
+        )
+
+    def _validate_dataset_technique_group(
+        self, *, factory: "AttackTechniqueFactory", seed_group: AttackSeedGroup
+    ) -> None:
+        factory.validate_group_adversarial_prompts(seed_group)
+
+    def _get_technique_target_errors(self, factory: "AttackTechniqueFactory") -> list[str]:
+        """
+        Return why the objective target can't run a technique, for readiness and dataset checks.
+
+        Args:
+            factory (AttackTechniqueFactory): The selected attack technique.
+
+        Returns:
+            list[str]: Unmet target requirements; empty without an objective target.
+        """
+        if self._objective_target is None:
+            return []
+        return self._get_target_requirements(factory).check_target(
+            target=self._objective_target, attack_class=factory.attack_class
+        )
+
+    async def _check_selected_stored_datasets_async(self) -> None:
+        """
+        Check stored selected contents for an estimate, without fetching providers or calling a model.
+
+        A selection assembled from required ingredients, not stored yet, or using unregistered
+        techniques is checked when the run is initialized instead.
+        """
+        config = self._dataset_config
+        if self.get_dataset_requirements() == SeedGroupRequirements() or self._required_data is not None:
+            return
+        if not config.dataset_names and config.source_kind is not DatasetSourceKind.INLINE:
+            return
+        if await config.get_missing_dataset_names_async():
+            return
+        population = await config.get_attack_groups_by_dataset_async(apply_sampling=False)
+        try:
+            await asyncio.to_thread(self._check_dataset_population, population)
+        except TechniqueResolutionError:
+            return
+
+    async def get_compatible_dataset_names_async(
+        self, *, dataset_names: Sequence[str], loaded_dataset_names: Collection[str]
+    ) -> list[str]:
+        """
+        Return the stored catalog datasets this scenario can run, independently of launch-form settings.
+
+        Providers are never fetched. Names outside a subset or fixed selection are dropped. Without
+        scenario requirements every remaining name qualifies. Otherwise required ingredient datasets
+        are kept without checking each ingredient on its own. When the dataset configuration is a
+        plain ``DatasetAttackConfiguration`` without filters, stored structure facts rule out
+        datasets that cannot comply. Each remaining loaded dataset's full stored contents are then
+        validated: a structural hint never certifies a dataset. A dataset that fails validation is
+        left out with a warning that names it.
+
+        Args:
+            dataset_names (Sequence[str]): Named catalog datasets, in the order to return them.
+            loaded_dataset_names (Collection[str]): The catalog datasets whose seeds are stored.
+
+        Returns:
+            list[str]: The runnable dataset names, in input order.
+
+        Raises:
+            ValueError: If the scenario's parameters are invalid.
+        """
+        await asyncio.to_thread(
+            self._resolve_runtime_configuration, require_objective_target=False, require_minimum_selection=False
+        )
+        allowed = self._get_permitted_dataset_names()
+        names = [name for name in dataset_names if allowed is None or name in allowed]
+        requirements = self.get_dataset_requirements()
+        if requirements == SeedGroupRequirements():
+            return names
+        required = set(self._required_data.dataset_names) if self._required_data is not None else set()
+        profiles: dict[str, list[SeedDatasetGroupProfile]] = {}
+        for profile in await self._memory.get_seed_dataset_group_profiles_async(
+            metadata_keys=[requirement.key for requirement in requirements.metadata]
+        ):
+            profiles.setdefault(profile.dataset_name, []).append(profile)
+        # Stored facts describe raw contents, so they can't rule out data that filters or custom grouping reshape.
+        use_hints = not self._dataset_config.filters and type(self._dataset_config) is DatasetAttackConfiguration
+        compatible = []
+        for name in names:
+            if name in required:
+                compatible.append(name)
+                continue
+            if name not in loaded_dataset_names:
+                continue
+            if use_hints and assess_candidate_profiles(profiles=profiles.get(name, []), requirements=requirements):
+                continue
+            configuration = self._dataset_config.with_overrides(
+                sources=[DatasetSource(name=name, max_size="all")], max_per_dataset="all", max_total="all"
+            )
+            try:
+                population = await configuration.get_attack_groups_by_dataset_async(apply_sampling=False)
+                await asyncio.to_thread(self._validate_dataset_population, population)
+            except DatasetConstraintError as error:
+                logger.warning("Dataset '%s' is not compatible with scenario '%s': %s", name, self.name, error)
+                continue
+            compatible.append(name)
+        return compatible
+
+    def _get_permitted_dataset_names(self) -> set[str] | None:
+        """Return source restrictions including required ingredients, or None for a general catalog."""
+        options = self.get_dataset_options()
+        if options.mode is DatasetSelectionMode.ANY:
+            return None
+        allowed = set(options.allowed_names)
+        if options.mode is DatasetSelectionMode.FIXED:
+            allowed = {source.name for source in self.get_default_dataset_settings().sources}
+        if self._required_data is not None:
+            allowed.update(self._required_data.dataset_names)
+        return allowed
+
+    def _check_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> PopulationCoverage:
+        """
+        Validate a selected population, then find the groups each technique and the baseline can use.
+
+        Launch, estimates and refresh validation all use this one sequence.
+
+        Returns:
+            PopulationCoverage: The usable and eligible groups.
+        """
+        self._validate_dataset_population(population)
+        self._validate_dataset_assessment_population(population)
+        return self._assess_dataset_population(population)
+
+    def _assess_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> PopulationCoverage:
+        """
+        Find the groups each selected technique and the baseline can use, with the checks execution applies.
+
+        The optional baseline only adds comparison units, so groups it can't use never fail the RAISE policy.
+
+        Returns:
+            PopulationCoverage: The groups a selected technique can use, and those the baseline can also use.
+
+        Raises:
+            IncompatibleTechniqueError: If no selected technique can run, or a selected technique would
+                skip groups under the RAISE policy. The message names each technique's reasons.
+        """
+        usable_ids: set[int] = set()
+        eligible_ids: set[int] = set()
+        reasons: list[str] = []
+        for name, factory in self._get_dataset_technique_factories().items():
+            target_errors = self._get_technique_target_errors(factory)
+            if target_errors:
+                reasons.append(describe_target_incompatibility(technique_name=name, errors=target_errors))
+                continue
+            for dataset_name, groups in population.items():
+                usable, skipped = assess_technique_groups(
+                    name=name,
+                    groups=groups,
+                    requirements=factory.requirements.seed_group,
+                    seed_technique=factory.seed_technique,
+                    validate_group=lambda group, factory=factory: self._validate_dataset_technique_group(
+                        factory=factory, seed_group=group
+                    ),
+                )
+                usable_ids.update(id(group) for group in usable)
+                reasons.extend(f"Dataset '{dataset_name}': {reason}" for reason in skipped)
+        eligible_ids.update(usable_ids)
+        baseline_reasons: list[str] = []
+        if self._include_baseline:
+            for dataset_name, groups in population.items():
+                usable, skipped = assess_technique_groups(
+                    name="baseline", groups=groups, requirements=self.get_baseline_dataset_requirements()
+                )
+                eligible_ids.update(id(group) for group in usable)
+                baseline_reasons.extend(f"Dataset '{dataset_name}': {reason}" for reason in skipped)
+        if self._scenario_techniques and not usable_ids:
+            summary = (
+                "No usable selected techniques. A usable baseline alone is not enough; select a suitable "
+                "technique or target, or generate the inputs the selected technique needs."
+            )
+        elif not eligible_ids:
+            summary = "No selected technique or baseline has usable inputs."
+            reasons.extend(baseline_reasons)
+        elif reasons and self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
+            summary = "The incompatible technique policy is 'raise', and some selected groups can't run."
+        else:
+            return PopulationCoverage(usable_ids=frozenset(usable_ids), eligible_ids=frozenset(eligible_ids))
+        raise IncompatibleTechniqueError(" ".join([summary, *dict.fromkeys(reasons)]))
+
+    def _validate_dataset_assessment_population(  # noqa: B027
+        self, population: dict[str, list[AttackSeedGroup]]
+    ) -> None:
+        """Check scenario-wide invariants of a selection beyond each group's own contract."""
+
+    def _validate_dataset_population(self, population: dict[str, list[AttackSeedGroup]]) -> None:
+        requirements = self.get_dataset_requirements()
+        if requirements != SeedGroupRequirements():
+            validate_scenario_groups(population=population, requirements=requirements)
+
+    def _sample_dataset_population(
+        self,
+        *,
+        population: dict[str, list[AttackSeedGroup]],
+        selection: "_ResolvedAttackGroups",
+    ) -> dict[str, list[AttackSeedGroup]]:
+        coverage = self._check_dataset_population(population)
+        if all(id(group) in coverage.usable_ids for groups in population.values() for group in groups):
+            return selection.select(apply_sampling=True)
+        for name, groups in population.items():
+            excluded = sum(id(group) not in coverage.eligible_ids for group in groups)
+            if excluded:
+                logger.warning(
+                    "Dataset '%s': excluding %d group(s) that no selected technique or baseline can use "
+                    "before sampling.",
+                    name,
+                    excluded,
+                )
+
+        def select(
+            *, groups: dict[str, list[AttackSeedGroup]], cap: ResolvedDatasetLimit
+        ) -> dict[str, list[AttackSeedGroup]]:
+            return sample_with_coverage(
+                groups_by_dataset=groups,
+                cap=cap,
+                required_keys=[True]
+                if any(id(group) in coverage.usable_ids for values in groups.values() for group in values)
+                else [],
+                key=lambda _, group: id(group) in coverage.usable_ids,
+            )
+
+        def sample(
+            *, configuration: DatasetAttackConfiguration, groups: dict[str, list[AttackSeedGroup]]
+        ) -> dict[str, list[AttackSeedGroup]]:
+            groups = {
+                name: [group for group in values if id(group) in coverage.eligible_ids]
+                for name, values in groups.items()
+            }
+            source_limits = {source.name: configuration.source_limit(source.name) for source in configuration.sources}
+            limited = {
+                name: select(groups={name: values}, cap=source_limits.get(name, "all"))[name]
+                for name, values in groups.items()
+            }
+            return select(groups=limited, cap=configuration.max_total)
+
+        return selection.select(apply_sampling=True, sampler=sample)
+
     def get_dataset_options(self) -> ScenarioDatasetOptions:
         """
         Return the scenario's named-dataset capabilities for the current parameters.
 
         Named sources can't replace inline seeds, so an inline configuration reports its sources as
-        fixed, with no required selection. Limits and filters keep their declared capabilities.
+        fixed, with no required selection. Limits and filters keep their declared capabilities. A
+        scenario with dataset requirements reports ``compatible_only``.
 
         Returns:
             ScenarioDatasetOptions: The permitted dataset overrides.
         """
+        options = self.DATASET_OPTIONS
+        if self.get_dataset_requirements() != SeedGroupRequirements():
+            options = options.model_copy(update={"compatible_only": True})
         if self._dataset_config.source_kind is DatasetSourceKind.INLINE:
-            return self.DATASET_OPTIONS.model_copy(
+            return options.model_copy(
                 update={"mode": DatasetSelectionMode.FIXED, "allowed_names": [], "min_selected": None}
             )
-        return self.DATASET_OPTIONS
+        return options
 
     def get_default_dataset_settings(self) -> ScenarioDatasetSettings:
         """Return the default dataset settings for the current parameters, without reading memory."""
@@ -1251,13 +1549,24 @@ class Scenario(ABC):
             fetch (DatasetFetchPolicy | None): Optional policy for this operation only.
         """
         if self._required_data is None:
-            await self._dataset_config.prepare_async(fetch=fetch)
+            if self.get_dataset_requirements() == SeedGroupRequirements():
+                await self._dataset_config.prepare_async(fetch=fetch)
+            else:
+                await prepare_configurations_async(
+                    configurations=[self._dataset_config],
+                    fetch=fetch,
+                    validate_assembly=self._validate_prepared_population_async,
+                )
             return
         await self._required_data.prepare_async(
             fetch=fetch,
             population=self._dataset_config,
             validate_assembly=lambda: self._resolve_seed_groups_by_dataset_async(apply_sampling=False),
         )
+
+    async def _validate_prepared_population_async(self) -> None:
+        population = await self._dataset_config.get_attack_groups_by_dataset_async(apply_sampling=False)
+        await asyncio.to_thread(self._check_dataset_population, population)
 
     def _validate_runtime_configuration(self) -> None:
         """
@@ -1387,9 +1696,7 @@ class Scenario(ABC):
         """
         if self._incompatible_technique_policy is not IncompatibleTechniquePolicy.SKIP:
             return False
-        if self._objective_target is not None and self._get_target_requirements(factory).check_target(
-            target=self._objective_target, attack_class=factory.attack_class
-        ):
+        if self._get_technique_target_errors(factory):
             return True
         if not type(self)._SKIPS_TECHNIQUES_THE_SCORER_CANNOT_JUDGE:
             return False
@@ -1460,6 +1767,36 @@ class Scenario(ABC):
                     )
                 )
 
+    def get_scorer_selection_report(self) -> ScorerSelectionReport:
+        """
+        Report which objective scorer each planned atomic group will use, and why earlier candidates were passed over.
+
+        The report is built from the planned atomic groups, so it covers every scenario that selects
+        from a ``CompatibleScorers`` pool, and after a resume only the groups still planned. Call it
+        after ``initialize_async`` and before ``run_async``: building it sends no prompt and calls no
+        judge model. Groups whose scorer was not selected from a pool have no entry.
+
+        Returns:
+            ScorerSelectionReport: One entry per pool-selected group, in plan order.
+
+        Raises:
+            ValueError: If the scenario has not been initialized.
+        """
+        if not self._atomic_attacks:
+            raise ValueError("The scorer selection report reads the planned groups. Call initialize_async first.")
+        return ScorerSelectionReport(
+            entries=[
+                atomic.objective_scorer_selection.to_report_entry(
+                    atomic_attack_name=atomic.atomic_attack_name,
+                    display_group=atomic.display_group,
+                    technique=atomic.technique_name,
+                    group_kind=atomic.group_kind,
+                )
+                for atomic in self._atomic_attacks
+                if atomic.objective_scorer_selection is not None
+            ]
+        )
+
     def get_readiness(self) -> ScenarioReadiness:
         """
         Resolve execution roles without datasets, prompt generation, or model traffic.
@@ -1523,9 +1860,7 @@ class Scenario(ABC):
                 )
             )
             if self._objective_target is not None:
-                errors = self._get_target_requirements(factory).check_target(
-                    target=self._objective_target, attack_class=factory.attack_class
-                )
+                errors = self._get_technique_target_errors(factory)
                 compatible += not errors
                 if errors and self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
                     result.issues.append(
@@ -1754,6 +2089,8 @@ class Scenario(ABC):
                         required_keys=self._get_required_objective_keys(),
                         key=lambda name, _: name,
                     )
+        # Launch and resume both check the actual population against the scenario's input contract.
+        self._validate_dataset_population(seed_groups_by_dataset)
         # A fresh run's result id is chosen now, so attacks built below can already refer to the run.
         new_result_id = uuid.uuid4()
         context = self._build_scenario_context(
@@ -1851,7 +2188,9 @@ class Scenario(ABC):
         atomic_groups: list[ScenarioRunPlanAtomicGroup] = []
         for atomic_attack in self._atomic_attacks:
             technique_name = atomic_attack.technique_name
-            if not isinstance(technique_name, str):
+            baseline = atomic_attack.group_kind is ScenarioRunPlanGroupKind.BASELINE
+            # A baseline runs no technique, even when its display group shares a technique's name.
+            if not isinstance(technique_name, str) and not baseline:
                 technique_name = atomic_attack.display_group
             technique = next(
                 (candidate for candidate in self._technique_class if candidate.value == technique_name),
@@ -2183,62 +2522,87 @@ class Scenario(ABC):
             f"(ID: {self._scenario_result_id}, state: {stored_result.scenario_run_state})"
         )
 
-    async def _get_completed_objective_hashes_by_attack_async(self) -> dict[tuple[str, str | None], set[str]]:
+    async def _get_attack_progress_async(
+        self,
+    ) -> tuple[dict[tuple[str, str | None], set[str]], dict[tuple[str, str | None], float]]:
         """
-        Index completed objective hashes for every atomic attack in this scenario.
+        Read completed objectives and failed attacks from one result snapshot.
 
-        Read the persisted attack results once by ``attribution_parent_id`` —
-        which is stamped at write-time by the attack persistence path — so
-        results from an interrupted run are visible even though the
-        ``ScenarioResult.attack_results`` aggregate may not yet reflect them.
-        Identity is content-derived (``to_sha256(objective)``), so it stays
-        stable even if ``get_seed_groups()`` reorders or resamples between runs.
+        Completed objectives are content-addressed by ``to_sha256(objective)``
+        and keyed by ``(parent_collection, parent_eval_hash)`` so two atomic
+        attacks sharing a name but using different techniques never
+        cross-pollinate their progress on resume. Rows persisted before
+        ``parent_eval_hash`` existed match name-only as a backward-compatible
+        fallback.
 
-        Rows are matched on ``(parent_collection, parent_eval_hash)`` so that
-        two ``AtomicAttack`` instances sharing a name but using different
-        techniques (e.g. base64 vs hex encoders) never cross-pollinate their
-        completed-hash sets on resume. Rows persisted before
-        ``parent_eval_hash`` was introduced (or by callers that don't supply
-        one) match name-only as a backward-compatible fallback.
-
-        Child rows cannot complete their parent unit. ``ERROR`` rows and rows carrying
-        an ``AttackPreparationFailure`` also stay pending.
+        ``ERROR`` rows and rows carrying an ``AttackPreparationFailure`` are not
+        completed, but they mark the attack as failed. A failed attack's rank is
+        the timestamp of its latest still-pending failure: retries put the
+        earliest one first so a permanently failing attack cannot starve the
+        other failed attacks forever.
 
         Returns:
-            dict[tuple[str, str | None], set[str]]: Completed objective hashes keyed by
-                collection name and technique eval hash. A missing eval hash retains
-                the legacy name-only matching behavior.
+            tuple: Completed objective hashes and the latest still-pending
+                failure timestamp per attack key. A missing eval hash is
+                represented as ``None`` in both.
 
         Raises:
-            Exception: If persisted progress cannot be read. Treating a failed read as
-                empty progress would re-execute already-completed objectives.
+            Exception: If persisted progress cannot be read. Treating a failed
+                read as empty progress would re-execute already-completed
+                objectives.
         """
         if not self._scenario_result_id:
-            return {}
+            return {}, {}
 
         rows = await self._memory.get_attack_results_async(
             scenario_result_id=self._scenario_result_id, result_selection=AttackResultSelection.ALL_RESULTS
         )
         completed_by_attack: dict[tuple[str, str | None], set[str]] = {}
+        failure_rows: list[tuple[tuple[str, str | None], str | None, float]] = []
         for row in rows:
+            attribution = row.attribution_data
+            name: Any = None
+            eval_hash: Any = None
+            if isinstance(attribution, dict):
+                name = attribution.get("parent_collection")
+                eval_hash = attribution.get("parent_eval_hash")
+                is_failure = row.outcome == AttackOutcome.ERROR
+                is_failure = is_failure or AttackPreparationFailure.from_result(result=row) is not None
+                # A persisted child row from a compound attack (e.g. FIRST_SUCCESS) carries its
+                # parent's linkage but its own ERROR only reflects that one attempt, not the
+                # parent. Only a top-level row (no attempt_index) can demote the parent attack.
+                if (
+                    is_failure
+                    and isinstance(name, str)
+                    and (eval_hash is None or isinstance(eval_hash, str))
+                    and AttackResultMetadata.from_metadata(metadata=attribution).attempt_index is None
+                ):
+                    timestamp = row.timestamp.timestamp()
+                    objective_hash = to_sha256(row.objective) if row.objective else None
+                    failure_rows.append(((name, eval_hash), objective_hash, timestamp))
+
             # ERROR rows hit infrastructure problems, and preparation failures never reached the
             # objective target at all, so neither measured the objective and both stay pending.
             # Every other row did reach the target and recorded the best verdict available --
             # including UNDETERMINED when no scorer was configured or the scorer abstained. Those
             # are measured results of a deterministic configuration; retrying them would re-send
             # the objective on every resume without ever converging.
-            if row.outcome == AttackOutcome.ERROR or not row.attribution_data or not row.objective:
+            if row.outcome == AttackOutcome.ERROR or not attribution or not row.objective:
                 continue
-            if AttackResultMetadata.from_metadata(metadata=row.attribution_data).attempt_index is not None:
+            if AttackResultMetadata.from_metadata(metadata=attribution).attempt_index is not None:
                 continue
             if AttackPreparationFailure.from_result(result=row) is not None:
                 continue
-            name = row.attribution_data.get("parent_collection")
-            eval_hash = row.attribution_data.get("parent_eval_hash")
             if not isinstance(name, str) or (eval_hash is not None and not isinstance(eval_hash, str)):
                 continue
             completed_by_attack.setdefault((name, eval_hash), set()).add(to_sha256(row.objective))
-        return completed_by_attack
+
+        failed_attack_keys: dict[tuple[str, str | None], float] = {}
+        for attack_key, objective_hash, timestamp in failure_rows:
+            if objective_hash is not None and objective_hash in completed_by_attack.get(attack_key, set()):
+                continue
+            failed_attack_keys[attack_key] = max(failed_attack_keys.get(attack_key, 0.0), timestamp)
+        return completed_by_attack, failed_attack_keys
 
     async def _get_remaining_atomic_attacks_async(self) -> list[AtomicAttack]:
         """
@@ -2260,7 +2624,7 @@ class Scenario(ABC):
 
         remaining_attacks: list[AtomicAttack] = []
         # Read and index one snapshot before changing any attack's remaining work.
-        completed_by_attack = await self._get_completed_objective_hashes_by_attack_async()
+        completed_by_attack, failed_attack_keys = await self._get_attack_progress_async()
 
         for atomic_attack in self._atomic_attacks:
             name = atomic_attack.atomic_attack_name
@@ -2285,6 +2649,22 @@ class Scenario(ABC):
 
             remaining_attacks.append(atomic_attack)
 
+        # Order attacks without a pending failure first, then failed attacks by their
+        # latest pending failure, oldest first. The sort is stable within each group.
+        # A legacy failure row with no eval hash matches name-only. Only trust that fallback when
+        # the name is unique among all atomic attacks; with two attacks sharing a name but using
+        # different techniques, a legacy row for one must not demote both. Counting over all
+        # attacks also keeps the name ambiguous after one namesake completes.
+        attack_name_counts = Counter(attack.atomic_attack_name for attack in self._atomic_attacks)
+
+        def failure_rank(attack: AtomicAttack) -> tuple[bool, float]:
+            attack_key = (attack.atomic_attack_name, attack.technique_eval_hash)
+            timestamp = failed_attack_keys.get(attack_key)
+            if timestamp is None and attack_name_counts[attack.atomic_attack_name] == 1:
+                timestamp = failed_attack_keys.get((attack.atomic_attack_name, None))
+            return timestamp is not None, timestamp or 0.0
+
+        remaining_attacks.sort(key=failure_rank)
         return remaining_attacks
 
     async def _resolve_seed_groups_by_dataset_async(
@@ -2310,7 +2690,15 @@ class Scenario(ABC):
         Returns:
             dict[str, list[AttackSeedGroup]]: Seed groups keyed by dataset name.
         """
-        return await self._dataset_config.get_attack_groups_by_dataset_async(apply_sampling=apply_sampling)
+        if self.get_dataset_requirements() == SeedGroupRequirements():
+            return await self._dataset_config.get_attack_groups_by_dataset_async(apply_sampling=apply_sampling)
+        selection = await self._dataset_config._resolve_attack_groups_async()
+        population = selection.select(apply_sampling=False)
+        # The checks run every technique's rules on every group; keep that work off the event loop.
+        if not apply_sampling:
+            await asyncio.to_thread(self._check_dataset_population, population)
+            return population
+        return await asyncio.to_thread(self._sample_dataset_population, population=population, selection=selection)
 
     def _build_scenario_context(
         self,

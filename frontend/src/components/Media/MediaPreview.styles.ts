@@ -11,11 +11,16 @@ export const useMediaPreviewStyles = makeStyles({
     minWidth: 'min(100px, 100%)',
     minHeight: '60px',
   },
+  imageContent: {
+    position: 'relative',
+    minHeight: '60px',
+  },
   spinner: {
     position: 'absolute',
     top: '50%',
     left: '50%',
     transform: 'translate(-50%, -50%)',
+    pointerEvents: 'none',
   },
   image: {
     display: 'block',
