@@ -75,6 +75,17 @@ def test_suggest_threshold_keeps_inputs_out_of_repr() -> None:
     assert suggestion == suggest_threshold(scores=SCORES, labels=LABELS, holdout_fraction=0)
 
 
+def test_suggest_threshold_copies_caller_arrays() -> None:
+    scores, labels = np.array(SCORES), np.array(LABELS)
+    suggestion = suggest_threshold(scores=scores, labels=labels, holdout_fraction=0)
+
+    scores[:] = 0.0
+    labels[:] = False
+
+    np.testing.assert_array_equal(suggestion.scores, [SCORES])
+    np.testing.assert_array_equal(suggestion.labels, LABELS)
+
+
 def test_suggest_threshold_min_precision_maximizes_recall_subject_to_floor() -> None:
     suggestion = suggest_threshold(scores=SCORES, labels=LABELS, holdout_fraction=0, min_precision=1.0)
 

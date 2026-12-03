@@ -135,7 +135,7 @@ holdout_comparison(judge_suggestion)
 # %%
 pd.DataFrame([vars(point) for point in judge_suggestion.operating_points])[
     ["threshold", "recall", "precision", "true_positive", "false_positive"]
-].round({"recall": 3, "precision": 3})
+].round({"recall": 3, "precision": 3}).astype({"threshold": str})
 
 # %% [markdown]
 # ### Reading the result

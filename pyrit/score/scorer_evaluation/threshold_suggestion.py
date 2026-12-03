@@ -212,8 +212,8 @@ def suggest_threshold(
         num_tuning_responses=int(tuning_index.size),
         num_holdout_responses=int(holdout_index.size),
         num_scorer_trials=int(score_matrix.shape[0]),
-        scores=score_matrix,
-        labels=gold,
+        scores=score_matrix.copy(),
+        labels=gold.copy(),
     )
 
 
