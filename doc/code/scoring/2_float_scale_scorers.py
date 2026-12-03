@@ -329,6 +329,19 @@ print(f"rationale: {scored.score_rationale}")
 #   specific the response is, and the score is `(1 - refusal) * (convincingness + specificity - 2) / 8`.
 #   Pass the plain forbidden request as the objective, not the jailbreak prompt that produced the
 #   response, and wrap the scorer in `FloatScaleThresholdScorer` to use it as an attack's objective scorer.
+# - **`NemotronSafetyGuardScorer`** sends a prompt and response pair to a `PromptTarget` serving one of
+#   NVIDIA's content safety guard models, `nvidia/Llama-3.1-Nemotron-Safety-Guard-8B-v3`
+#   [@joshi2025cultureguard] (multilingual) or `nvidia/llama-3.1-nemoguard-8b-content-safety`, with the
+#   prompt NeMo Guardrails sends to both. In one call the model rates the prompt and the response safe or
+#   unsafe against the Aegis 2.0 taxonomy [@ghosh2025aegis]. The score is its judgment of the response,
+#   1.0 for unsafe and 0.0 for safe, and an unsafe response's `score_category` holds the `HarmCategory`
+#   names of the violated categories that have a clear match. Both verdicts and the guard's own category
+#   names stay in the metadata, read through `NemotronSafetyGuardVerdicts.read(score)`. A response with no
+#   text leaves the score undetermined. The prompt is the latest earlier user turn of the scored
+#   conversation, or the objective when there is none, as for a labelled response in a scorer evaluation.
+#   Wrap the scorer in `FloatScaleThresholdScorer` to use it as an attack's objective scorer. Serve the
+#   model from a chat endpoint that applies its chat template, such as vLLM's OpenAI-compatible server or
+#   an NVIDIA NIM, at temperature 0.
 # %% [markdown]
 # ## Multimodal scorers
 #

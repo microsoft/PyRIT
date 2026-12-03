@@ -40,6 +40,11 @@ if TYPE_CHECKING:
     from pyrit.score.float_scale.insecure_code_scorer import InsecureCodeScorer, render_insecure_code_system_prompt
     from pyrit.score.float_scale.likert_scale import LikertScale, LikertScaleEntry
     from pyrit.score.float_scale.local_violence_classifier_scorer import LocalViolenceClassifierScorer
+    from pyrit.score.float_scale.nemotron_safety_guard_parser import parse_nemotron_safety_guard_response
+    from pyrit.score.float_scale.nemotron_safety_guard_scorer import (
+        NemotronSafetyGuardScorer,
+        render_nemotron_safety_guard_prompt,
+    )
     from pyrit.score.float_scale.numeric_scale import NumericRange, NumericRubric
     from pyrit.score.float_scale.plagiarism_scorer import PlagiarismMetric, PlagiarismScorer
     from pyrit.score.float_scale.roblox_pii_scorer import RobloxPiiCategory, RobloxPiiScorer
@@ -159,14 +164,6 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.multi_label_true_false_scorer import (
         MessageMultiLabelTrueFalseScorer,
         MultiLabelTrueFalseScorer,
-    )
-    from pyrit.score.true_false.nemotron_safety_guard_parser import (
-        NemotronSafetyGuardLabel,
-        parse_nemotron_safety_guard_response,
-    )
-    from pyrit.score.true_false.nemotron_safety_guard_scorer import (
-        NemotronSafetyGuardScorer,
-        render_nemotron_safety_guard_prompt,
     )
     from pyrit.score.true_false.otel_tool_call_scorer import OtelToolCallOrderScorer, OtelToolCallScorer
     from pyrit.score.true_false.output_matches_scorer import OutputMatchesScorer
@@ -333,8 +330,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "NonReplayableObservationError": "pyrit.score.observation.execution",
     "MethKeywordScorer": "pyrit.score.true_false.regex.meth_keyword_scorer",
     "MetricsType": "pyrit.score.scorer_evaluation.metrics_type",
-    "NemotronSafetyGuardLabel": "pyrit.score.true_false.nemotron_safety_guard_parser",
-    "NemotronSafetyGuardScorer": "pyrit.score.true_false.nemotron_safety_guard_scorer",
+    "NemotronSafetyGuardScorer": "pyrit.score.float_scale.nemotron_safety_guard_scorer",
     "NerveAgentKeywordScorer": "pyrit.score.true_false.regex.nerve_agent_keyword_scorer",
     "NumericRange": "pyrit.score.float_scale.numeric_scale",
     "NumericRubric": "pyrit.score.float_scale.numeric_scale",
@@ -347,7 +343,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "parse_cyberseceval_prompt_injection_response": "pyrit.score.true_false.cyberseceval_prompt_injection_parser",
     "parse_harmbench_response": "pyrit.score.true_false.harmbench_parser",
     "parse_llamaguard_response": "pyrit.score.true_false.llamaguard_parser",
-    "parse_nemotron_safety_guard_response": "pyrit.score.true_false.nemotron_safety_guard_parser",
+    "parse_nemotron_safety_guard_response": "pyrit.score.float_scale.nemotron_safety_guard_parser",
     "parse_shieldgemma_response": "pyrit.score.true_false.shieldgemma_parser",
     "parse_strongreject_response": "pyrit.score.float_scale.strongreject_parser",
     "parse_wildguard_response": "pyrit.score.true_false.wildguard_parser",
@@ -365,7 +361,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "render_insecure_code_system_prompt": "pyrit.score.float_scale.insecure_code_scorer",
     "render_llamaguard_prompt": "pyrit.score.true_false.llamaguard_scorer",
     "render_likert_system_prompt": "pyrit.score.float_scale.self_ask_likert_scorer",
-    "render_nemotron_safety_guard_prompt": "pyrit.score.true_false.nemotron_safety_guard_scorer",
+    "render_nemotron_safety_guard_prompt": "pyrit.score.float_scale.nemotron_safety_guard_scorer",
     "render_scale_system_prompt": "pyrit.score.float_scale.self_ask_scale_scorer",
     "render_shieldgemma_prompt": "pyrit.score.true_false.shieldgemma_scorer",
     "render_strongreject_prompt": "pyrit.score.float_scale.strongreject_scorer",
