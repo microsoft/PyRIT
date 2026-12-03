@@ -2,7 +2,7 @@
 # Licensed under the MIT license.
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -61,6 +61,25 @@ async def test_agent_messages_round_trip_in_consecutive_sequences(sqlite_instanc
     assert header.created_at == CREATED_AT
     assert header.updated_at > CREATED_AT
     assert await sqlite_instance.get_message_pieces_async(conversation_id=str(conversation.id)) == []
+
+
+async def test_agent_message_pieces_read_back_in_the_order_they_were_saved(sqlite_instance: MemoryInterface) -> None:
+    conversation = AgentConversation(title="Hello")
+    question = _text_message(conversation=conversation, role="user", text="Hello")
+    await sqlite_instance.add_agent_conversation_async(conversation=conversation, message=question)
+    # A target can put a piece it made earlier after a later one, and pieces made together can share a time.
+    made_at = [CREATED_AT, CREATED_AT - timedelta(seconds=1), CREATED_AT]
+    reply = Message(
+        message_pieces=[
+            MessagePiece(role="assistant", conversation_id=str(conversation.id), original_value=text, timestamp=at)
+            for text, at in zip(["first", "second", "third"], made_at, strict=True)
+        ]
+    )
+
+    await sqlite_instance.add_agent_messages_async(conversation_id=conversation.id, messages=[reply])
+
+    saved = await sqlite_instance.get_agent_messages_async(conversation_id=conversation.id)
+    assert [piece.original_value for piece in saved[-1].message_pieces] == ["first", "second", "third"]
 
 
 async def test_add_agent_messages_to_unknown_conversation_raises(sqlite_instance: MemoryInterface) -> None:

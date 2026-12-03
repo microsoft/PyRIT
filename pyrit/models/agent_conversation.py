@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated, ClassVar
@@ -77,13 +78,16 @@ class AgentTurnEnd:
     The saved record of an agent turn that ended without a reply.
 
     It is an assistant ``error`` piece with ``response_error="processing"``, as PyRIT saves a failed send. The
-    outcome is stored in ``prompt_metadata``.
+    outcome, and any scans the turn's agent started, are stored in ``prompt_metadata``.
     """
 
     METADATA_KEY: ClassVar[str] = "agent_turn_outcome"
+    SCANS_METADATA_KEY: ClassVar[str] = "agent_turn_scans"
 
     @classmethod
-    def build_message(cls, *, conversation_id: str, outcome: AgentTurnOutcome, text: str) -> Message:
+    def build_message(
+        cls, *, conversation_id: str, outcome: AgentTurnOutcome, text: str, scans: Sequence[str | None] = ()
+    ) -> Message:
         """
         Build the message that records how a turn ended.
 
@@ -91,6 +95,8 @@ class AgentTurnEnd:
             conversation_id (str): The agent conversation's ID.
             outcome (AgentTurnOutcome): How the turn ended.
             text (str): What to show the operator, such as the error for a failed turn.
+            scans (Sequence[str | None]): The scans the turn's agent started: each one's scenario result ID,
+                or None when a start's ID never arrived. Defaults to none.
 
         Returns:
             Message: A single-piece message, without a sequence until memory assigns one.
@@ -100,13 +106,16 @@ class AgentTurnEnd:
         """
         if not text.strip():
             raise ValueError("A turn end needs text to show.")
+        metadata: dict[str, object] = {cls.METADATA_KEY: outcome.value}
+        if scans:
+            metadata[cls.SCANS_METADATA_KEY] = list(scans)
         return MessagePiece(
             role="assistant",
             conversation_id=conversation_id,
             original_value=text,
             original_value_data_type="error",
             response_error="processing",
-            prompt_metadata={cls.METADATA_KEY: outcome.value},
+            prompt_metadata=metadata,
         ).to_message()
 
     @classmethod
@@ -125,3 +134,16 @@ class AgentTurnEnd:
         """
         stored = message.get_piece().prompt_metadata.get(cls.METADATA_KEY)
         return None if stored is None else AgentTurnOutcome(stored)
+
+    @classmethod
+    def get_scans(cls, message: Message) -> list[str | None]:
+        """
+        Read the scans a turn's agent started from its turn-end message.
+
+        Args:
+            message (Message): A turn-end message.
+
+        Returns:
+            list[str | None]: Each scan's scenario result ID, or None when a start's ID never arrived.
+        """
+        return list(message.get_piece().prompt_metadata.get(cls.SCANS_METADATA_KEY, []))

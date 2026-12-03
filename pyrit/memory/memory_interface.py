@@ -408,6 +408,10 @@ def _agent_message_entries(
     """
     Build agent message entries, numbering the messages consecutively from ``first_sequence``.
 
+    A piece whose timestamp isn't after the one before it in its message is moved to 1 microsecond after it, so
+    reads, which order a message's pieces by timestamp, keep their order, as ``_add_message_pieces_to_session``
+    does for PyRIT memory.
+
     Returns:
         list[AgentMessageEntry]: One entry per message piece.
 
@@ -419,9 +423,13 @@ def _agent_message_entries(
         message.validate()
         if message.get_piece().conversation_id != str(conversation_id):
             raise ValueError(f"Agent message belongs to conversation {message.get_piece().conversation_id}.")
+        previous: MessagePiece | None = None
         for piece in message.message_pieces:
             piece.sequence = sequence
+            if previous is not None and piece.timestamp <= previous.timestamp:
+                piece.timestamp = previous.timestamp + timedelta(microseconds=1)
             entries.append(AgentMessageEntry(piece))
+            previous = piece
     return entries
 
 

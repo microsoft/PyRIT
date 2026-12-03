@@ -35,12 +35,18 @@ async def read_finding_async(*, memory: MemoryInterface, finding: Finding) -> Fi
 
 
 class MockRestToolset:
-    """Stands in for ``RestToolset``: answers each offered operation with a fixed result and records every call."""
+    """
+    Stands in for ``RestToolset``: answers each offered operation with a fixed result and records every call.
+
+    With ``hold``, each call waits for it after being recorded, and sets ``entered``.
+    """
 
     def __init__(self, *, results: Mapping[str, object] | None = None, failing: Collection[str] = ()) -> None:
         self.results = dict(results or {})
         self.failing = set(failing)
         self.calls: list[tuple[str, dict[str, Any], str | None]] = []
+        self.entered = asyncio.Event()
+        self.hold: asyncio.Event | None = None
 
     @property
     def operations(self) -> list[RestOperation]:
@@ -62,6 +68,9 @@ class MockRestToolset:
         self, *, name: str, arguments: Mapping[str, Any], authorization: str | None
     ) -> tuple[str, bool]:
         self.calls.append((name, dict(arguments), authorization))
+        self.entered.set()
+        if self.hold is not None:
+            await self.hold.wait()
         return json.dumps(self.results[name]), name in self.failing
 
 

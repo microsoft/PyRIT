@@ -37,6 +37,7 @@ from pyrit.models import (
     Message,
     MessagePiece,
     ToolLoopStopReason,
+    construct_response_from_request,
 )
 from pyrit.prompt_target import FunctionTool, OpenAIChatTarget, OpenAIResponseTarget, PromptTarget, TextTarget
 from pyrit.prompt_target.common.tool_loop import ToolDispatchResult, make_tool_result_piece, tool_loop_error
@@ -193,6 +194,10 @@ async def test_turns_save_messages_in_order_and_send_the_saved_history(
 async def test_a_page_note_precedes_each_question_sent_with_a_page_reference(
     page_reference: PageReference, note: str, agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
 ) -> None:
+    # Chat Completions targets copy the question's metadata, its page reference included, onto their reply.
+    agent_target.respond = lambda request: [
+        construct_response_from_request(request=request, response_text_pieces=["Ok"])
+    ]
     service = AgentService()
 
     conversation, _ = await _start_async(service, "What went wrong here?", page_reference=page_reference)
@@ -207,11 +212,11 @@ async def test_a_page_note_precedes_each_question_sent_with_a_page_reference(
         system,
         ("user", note),
         question,
-        ("assistant", "Reply 1"),
+        ("assistant", "Ok"),
         ("user", "Thanks"),
     ]
     saved = await sqlite_instance.get_agent_messages_async(conversation_id=conversation.id)
-    assert _roles_and_text(saved) == [question, ("assistant", "Reply 1"), ("user", "Thanks"), ("assistant", "Reply 2")]
+    assert _roles_and_text(saved) == [question, ("assistant", "Ok"), ("user", "Thanks"), ("assistant", "Ok")]
 
 
 async def test_each_turn_sends_through_a_copy_that_uses_its_own_callers_tools(
@@ -362,11 +367,61 @@ async def test_scans_started_in_any_turn_carry_the_conversation_operator(
     assert [arguments["body"]["labels"] for _, arguments, _ in lookup_tools.calls] == [{"operator": "alice"}] * 2
 
 
-@pytest.mark.parametrize("ending", ["reply", "tool loop stop"])
-async def test_lookups_are_saved_in_order_and_replay_paired_on_the_next_turn(
-    ending: str, agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
+@pytest.mark.parametrize(
+    ("start", "shown", "notes"),
+    [
+        (
+            "started",
+            "You stopped the reply. Before it ended, the agent started scan s1.",
+            ["[Co-PyRIT: before that reply ended, the agent started scan s1.]"],
+        ),
+        ("refused", "You stopped the reply.", []),
+        (
+            "cut off",
+            "You stopped the reply. Before it ended, the agent may have started a scan; check Scan history.",
+            ["[Co-PyRIT: before that reply ended, the agent may have started a scan; check list_scenario_runs.]"],
+        ),
+    ],
+)
+async def test_a_turn_stopped_without_a_reply_keeps_the_scans_its_agent_started(
+    start: str,
+    shown: str,
+    notes: list[str],
+    agent_target: MockAgentTarget,
+    lookup_tools: MockRestToolset,
+    sqlite_instance: MemoryInterface,
 ) -> None:
-    agent_target.respond = _looks_up_targets_then(ending)
+    lookup_tools.results["start_scenario_run"] = {"scenario_result_id": "s1"}
+    if start == "refused":
+        lookup_tools.failing.add("start_scenario_run")
+    agent_target.calls = [("start_scenario_run", {"body": {"scenario_name": "airt.jailbreak"}})]
+    if start == "cut off":
+        lookup_tools.hold, started = asyncio.Event(), lookup_tools.entered
+    else:
+        agent_target.hold, started = asyncio.Event(), agent_target.entered
+    service = AgentService()
+    conversation, turn_id = await _start_async(service, "Yes, start it", toolset=lookup_tools)
+    await asyncio.wait_for(started.wait(), timeout=TEST_WATCHDOG_SECONDS)
+    await service.stop_turn_async(conversation_id=conversation.id, turn_id=turn_id, owner_principal=None)
+    agent_target.calls, agent_target.hold = [], None
+    await _continue_async(service, conversation.id, "Did it start?")
+    await _finish_turn_async(service, conversation.id)
+
+    saved = await sqlite_instance.get_agent_messages_async(conversation_id=conversation.id)
+    assert AgentTurnEnd.get_outcome(saved[1]) == AgentTurnOutcome.STOPPED
+    assert saved[1].get_value() == shown
+    assert _roles_and_text(agent_target.received[1][1:]) == [
+        ("user", "Yes, start it"),
+        ("user", AgentSendContext.TURN_END_NOTES[AgentTurnOutcome.STOPPED]),
+        *[("user", note) for note in notes],
+        ("user", "Did it start?"),
+    ]
+
+
+async def test_lookups_are_saved_in_order_and_replay_paired_on_the_next_turn(
+    agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
+) -> None:
+    agent_target.respond = _looks_up_targets_then("reply")
     service = AgentService()
     conversation, _ = await _start_async(service, "Which targets do I have?")
     await _finish_turn_async(service, conversation.id)
@@ -377,14 +432,70 @@ async def test_lookups_are_saved_in_order_and_replay_paired_on_the_next_turn(
 
     lookup = [("user", "text"), ("assistant", "function_call"), ("tool", "function_call_output")]
     saved = await sqlite_instance.get_agent_messages_async(conversation_id=conversation.id)
-    ended = ("assistant", "text") if ending == "reply" else ("assistant", "error")
-    assert _roles_and_types(saved) == [*lookup, ended, ("user", "text"), ("assistant", "text")]
-    # The loop's error response isn't replayed; the call and its output still are.
-    replayed = [("assistant", "text")] if ending == "reply" else []
+    assert _roles_and_types(saved) == [*lookup, ("assistant", "text"), ("user", "text"), ("assistant", "text")]
     history = agent_target.received[1]
-    assert _roles_and_types(history) == [("system", "text"), *lookup, *replayed, ("user", "text")]
+    assert _roles_and_types(history) == [("system", "text"), *lookup, ("assistant", "text"), ("user", "text")]
     call_ids = {json.loads(message.get_value())["call_id"] for message in history[2:4]}
     assert call_ids == {"call_1"}
+
+
+def _sends_invalid_tool_calls(request: MessagePiece) -> list[Message]:
+    """Respond as a tool loop does when the model's first response has calls it can't read."""
+    invalid = MessagePiece(
+        role="assistant",
+        conversation_id=request.conversation_id,
+        original_value=json.dumps(
+            {"type": "function_call", "call_id": "call_1", "name": "list_targets", "arguments": "{"}
+        ),
+        original_value_data_type="function_call",
+        response_error="processing",
+    )
+    stop = tool_loop_error(
+        request_piece=request, detail="Invalid tool calls.", reason=ToolLoopStopReason.INVALID_TOOL_CALLS
+    )
+    return [invalid.to_message(), stop]
+
+
+@pytest.mark.parametrize(
+    ("respond", "reason", "replayed"),
+    [
+        (
+            _looks_up_targets_then("tool loop stop"),
+            ToolLoopStopReason.MAX_TOOL_ROUNDS_EXHAUSTED,
+            [("assistant", "function_call"), ("tool", "function_call_output")],
+        ),
+        (_sends_invalid_tool_calls, ToolLoopStopReason.INVALID_TOOL_CALLS, []),
+    ],
+    ids=["rounds used up after a lookup", "invalid calls in the first round"],
+)
+async def test_a_reply_its_tool_loop_stops_ends_as_failed_and_the_next_turn_keeps_its_question(
+    respond: Callable[[MessagePiece], list[Message]],
+    reason: ToolLoopStopReason,
+    replayed: list[tuple[str, str]],
+    agent_target: MockAgentTarget,
+    sqlite_instance: MemoryInterface,
+) -> None:
+    agent_target.respond = respond
+    service = AgentService()
+    conversation, _ = await _start_async(service, "Which targets do I have?")
+    await _finish_turn_async(service, conversation.id)
+    listed = await service.list_conversations_async()
+    agent_target.respond = None
+
+    await _continue_async(service, conversation.id, "Thanks")
+    await _finish_turn_async(service, conversation.id)
+
+    saved = await sqlite_instance.get_agent_messages_async(conversation_id=conversation.id)
+    assert AgentTurnEnd.get_outcome(saved[-3]) == AgentTurnOutcome.FAILED
+    assert saved[-3].get_value() == AgentService.TOOL_LOOP_STOP_TEXT[reason]
+    assert [item.last_state for item in listed.items] == [AgentLastState.FAILED]
+    history = agent_target.received[1]
+    assert _roles_and_text([history[1], *history[-2:]]) == [
+        ("user", "Which targets do I have?"),
+        ("user", AgentSendContext.TURN_END_NOTES[AgentTurnOutcome.FAILED]),
+        ("user", "Thanks"),
+    ]
+    assert _roles_and_types(history[2:-2]) == replayed
 
 
 async def test_stop_after_a_lookup_saves_only_the_turn_end_and_the_next_turn_sends_the_stopped_note(
@@ -535,6 +646,54 @@ async def test_a_second_stop_while_the_first_is_saving_adds_no_second_turn_end(
     assert ended_when_second_stop_returned
 
 
+async def test_a_stop_after_the_reply_arrived_keeps_the_reply(
+    agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
+) -> None:
+    save_async = sqlite_instance.add_agent_messages_async
+    saving, release = asyncio.Event(), asyncio.Event()
+
+    async def held_save_async(**kwargs: Any) -> None:
+        saving.set()
+        await release.wait()
+        await save_async(**kwargs)
+
+    service = AgentService()
+    with patch.object(sqlite_instance, "add_agent_messages_async", held_save_async):
+        conversation, turn_id = await _start_async(service)
+        await asyncio.wait_for(saving.wait(), timeout=TEST_WATCHDOG_SECONDS)
+        turn = service.get_active_turn(conversation_id=conversation.id)
+        assert turn is not None
+        stop = asyncio.create_task(
+            service.stop_turn_async(conversation_id=conversation.id, turn_id=turn_id, owner_principal=None)
+        )
+        async with asyncio.timeout(TEST_WATCHDOG_SECONDS):
+            while turn.cancelled_as is None:
+                await asyncio.sleep(0)
+        release.set()
+        await asyncio.wait_for(stop, timeout=TEST_WATCHDOG_SECONDS)
+
+    saved = await sqlite_instance.get_agent_messages_async(conversation_id=conversation.id)
+    assert _roles_and_text(saved) == [("user", "Hello"), ("assistant", "Reply 1")]
+
+
+async def test_a_read_that_stops_waiting_leaves_the_turn_running(
+    agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
+) -> None:
+    agent_target.hold = asyncio.Event()
+    service = AgentService()
+    conversation, _ = await _start_async(service)
+    await asyncio.wait_for(agent_target.entered.wait(), timeout=TEST_WATCHDOG_SECONDS)
+
+    read = await service.get_conversation_async(conversation_id=conversation.id, caller_principal=None, wait_ms=50)
+    agent_target.hold.set()
+    await _finish_turn_async(service, conversation.id)
+
+    assert read is not None
+    assert read.active_turn is not None
+    saved = await sqlite_instance.get_agent_messages_async(conversation_id=conversation.id)
+    assert _roles_and_text(saved) == [("user", "Hello"), ("assistant", "Reply 1")]
+
+
 async def test_a_cancelled_stop_still_ends_the_turn_as_stopped(
     agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
 ) -> None:
@@ -587,7 +746,7 @@ async def test_a_failed_turn_saves_and_logs_its_cause(
         agent_target.hold = asyncio.Event()
     service = AgentService()
 
-    with patch.object(AgentService, "TURN_TIME_LIMIT_SECONDS", 0.05):
+    with patch.object(AgentService, "TURN_TIME_LIMIT_SECONDS", 0.05 if error is None else TEST_WATCHDOG_SECONDS):
         conversation, turn_id = await _start_async(service)
         await _finish_turn_async(service, conversation.id)
 

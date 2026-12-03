@@ -1000,7 +1000,9 @@ Agent conversations are saved in their own tables, never in attack memory. When 
 without a reply, because it was stopped, failed, hit the five-minute limit, or was
 interrupted, it is saved as an assistant error message with
 `prompt_metadata.agent_turn_outcome`. A failed turn's message names the error that ended
-it, and the backend logs it with its traceback.
+it, and the backend logs it with its traceback. If the target's tool loop stops early, after 10
+rounds of tool calls or on a malformed call, the calls it made are saved and the turn ends as
+failed.
 
 Each turn sends through a copy of its agent target whose tools are this server's
 [REST tools](#rest-tools), the operations the [MCP endpoint](#mcp) serves, called in-process with the
@@ -1011,7 +1013,9 @@ them back to the model. While a turn runs, `active_turn.lookups` lists the looku
 finished (`name`, the `arguments` it was called with, and `failed`); a turn that ends without a
 reply saves only its turn end, so its lookups aren't sent again. A scan the agent starts with
 `start_scenario_run` is labeled with the conversation's `operator`, which replaces any `operator`
-label the model passed.
+label the model passed. A turn end still records any scan the agent started: its scenario
+result ID is in `prompt_metadata.agent_turn_scans` (`null` if the start never returned) and in
+the turn end's text, and the next turn tells the model, so the scan isn't started twice.
 
 Each conversation runs one turn at a time, inside this backend process. Live runtime
 reinitialization waits for running turns, and shutdown saves them as interrupted. Nothing
