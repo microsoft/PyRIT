@@ -1,7 +1,6 @@
 import { buildParametersFromForm, getInitialFormValues } from '@/components/Parameters/parameterForm'
 import {
   buildScenarioConfig,
-  dynamicScenarioParameters,
   initialScenarioConfigState,
   uniqueTechniqueOptions,
   type BuildScenarioConfigResult,
@@ -9,9 +8,9 @@ import {
   type ScenarioConfigFormState,
 } from '@/components/Scenarios/scenarioConfigForm'
 import { withScanLevelLoading } from '@/components/Scenarios/datasetPresentation'
+import { scenarioDynamicParameters } from '@/components/Scenarios/scenarioLaunchRequest'
 import { untouchedPresetScenarioParams } from '@/components/Scenarios/scenarioPresetSeed'
 import type { RegisteredScenario, ScenarioPreset } from '@/types'
-import { validateRegistryName } from '@/utils/registryName'
 
 /**
  * Preset-specific form logic: the translation between a stored `ScenarioPreset`
@@ -26,8 +25,6 @@ import { validateRegistryName } from '@/utils/registryName'
  * deployment's current defaults into the document on the first unrelated edit.
  */
 
-export const validatePresetName = validateRegistryName
-
 /**
  * Parameters the preset stores that this editor renders no control for — a key the
  * scenario no longer declares, or one of the common parameters the launch form owns.
@@ -41,7 +38,7 @@ export function uneditableScenarioParams(
   if (!stored) {
     return {}
   }
-  const editable = new Set(dynamicScenarioParameters(scenario).map((parameter) => parameter.name))
+  const editable = new Set(scenarioDynamicParameters(scenario).map((parameter) => parameter.name))
   return Object.fromEntries(Object.entries(stored).filter(([name]) => !editable.has(name)))
 }
 
@@ -68,7 +65,7 @@ export function presetToConfigState(
       : preset.include_baseline ?? defaults.includeBaseline,
     datasets: preset.datasets ? withScanLevelLoading(preset.datasets) : defaults.datasets,
     scenarioParamValues: getInitialFormValues(
-      dynamicScenarioParameters(scenario),
+      scenarioDynamicParameters(scenario),
       preset.scenario_params ?? null,
     ),
   }
@@ -80,7 +77,7 @@ export function buildPresetScenarioConfig(
   state: ScenarioConfigFormState,
   previous: ScenarioPreset | null,
 ): BuildScenarioConfigResult {
-  const parameters = dynamicScenarioParameters(scenario)
+  const parameters = scenarioDynamicParameters(scenario)
   const untouched = untouchedPresetScenarioParams(
     previous?.scenario_params,
     parameters,
@@ -111,8 +108,6 @@ interface PresetIdentity {
   name: string
   scenarioName: string
   description: string
-  /** Whether the Scanner lists the preset as an entry of its own. */
-  showInScanner: boolean
 }
 
 interface PresetWriteContext {
@@ -129,7 +124,7 @@ interface ScenarioOwnedDefaults {
 
 /** What the scenario would resolve each field to on its own, i.e. what pinning nothing means. */
 function scenarioOwnedDefaults(scenario: RegisteredScenario): ScenarioOwnedDefaults {
-  const parameters = dynamicScenarioParameters(scenario)
+  const parameters = scenarioDynamicParameters(scenario)
   const built = parameters.length > 0
     ? buildParametersFromForm(parameters, getInitialFormValues(parameters))
     : null
@@ -183,7 +178,7 @@ function presetScenarioParams(
  * operator left at the scenario's default unset so the preset keeps tracking them.
  */
 export function configToPreset(
-  { name, scenarioName, description, showInScanner }: PresetIdentity,
+  { name, scenarioName, description }: PresetIdentity,
   config: ScenarioConfigFields,
   context: PresetWriteContext,
 ): ScenarioPreset {
@@ -195,9 +190,9 @@ export function configToPreset(
   if (trimmedDescription.length > 0) {
     preset.description = trimmedDescription
   }
-  // Listed is the default, so only a hidden preset writes the field, as the server stores it.
-  if (!showInScanner) {
-    preset.show_in_scanner = false
+  // The GUI no longer reads `show_in_scanner`, but an edit must not drop what the document stores.
+  if (previous?.show_in_scanner != null) {
+    preset.show_in_scanner = previous.show_in_scanner
   }
   // The server stamps `author` once, at create. Editing rebuilds the document from
   // form state, so without carrying it forward every edit would erase it.

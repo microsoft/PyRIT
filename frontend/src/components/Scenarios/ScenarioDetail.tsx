@@ -109,6 +109,7 @@ import {
   usesScenarioDatasets,
 } from './scenarioLaunchRequest'
 import ScenarioDatasetTable from './ScenarioDatasetTable'
+import { BACK_TO_LAUNCH_LABEL, launchBackPath, type ScenarioLaunchNavigationState } from './scenarioRunNavigation'
 import DatasetActions from './DatasetActions'
 import { fluentRef } from '@/utils/fluentRef'
 
@@ -182,11 +183,12 @@ interface ScenarioDetailStateFrameProps {
 
 function ScenarioDetailStateFrame({ children }: ScenarioDetailStateFrameProps) {
   const styles = useScenarioDetailStyles()
+  const location = useLocation()
   return (
     <section className={styles.root} data-testid="scenario-detail" aria-label="Scenario detail">
       <div className={styles.content}>
-        <Link to="/scanner/launch" className={styles.backLink}>
-          <ArrowLeftRegular /> Back to scanners
+        <Link to={launchBackPath(location.state as ScenarioLaunchNavigationState | null)} className={styles.backLink}>
+          <ArrowLeftRegular /> {BACK_TO_LAUNCH_LABEL}
         </Link>
         {children}
       </div>
@@ -746,7 +748,10 @@ function ScenarioLaunchForm({
       if (requestResult.ok) rememberScanTargets(targets, requestResult.request)
       if (!compatibleDatasetsOnly) datasetMetadata.reload()
       void navigate(scenarioRunRoutePath(summary.scenario_result_id), {
-        state: { scenarioName: scenario.scenario_name },
+        state: {
+          scenarioName: scenario.scenario_name,
+          launchSearch: (location.state as ScenarioLaunchNavigationState | null)?.launchSearch,
+        },
       })
     },
   })
@@ -896,8 +901,13 @@ function ScenarioLaunchForm({
       aria-labelledby="scenario-detail-title"
     >
       <div className={styles.content}>
-        <Link to={sourceRunId ? scenarioRunRoutePath(sourceRunId) : '/scanner/launch'} className={styles.backLink}>
-          <ArrowLeftRegular /> {sourceRunId ? 'Back to scan' : 'Back to scanners'}
+        <Link
+          to={sourceRunId
+            ? scenarioRunRoutePath(sourceRunId)
+            : launchBackPath(location.state as ScenarioLaunchNavigationState | null)}
+          className={styles.backLink}
+        >
+          <ArrowLeftRegular /> {sourceRunId ? 'Back to scan' : BACK_TO_LAUNCH_LABEL}
         </Link>
 
         <div className={styles.headerText}>

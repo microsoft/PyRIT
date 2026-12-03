@@ -4,6 +4,8 @@ import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
 import { deferred } from '@/test-utils/deferred'
+import { ThemeProvider } from '@/hooks/useTheme'
+import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { findRemovalConfirmation, pick } from '@/test-utils/findingDialog'
 import { CONTOSO_FINDING_FIELDS, DEFAULT_FINDING_FIELDS_FIXTURE } from '@/test-utils/findingFieldsFixtures'
 import type { FindingCreate, FindingFields, FindingListItem } from '@/types'
@@ -328,10 +330,12 @@ describe('FindingDialog', () => {
   it('a removed retired value is sent in remove_retired_keys, and Cancel restores it', async () => {
     const user = userEvent.setup()
     const onSave = jest.fn().mockResolvedValue(undefined)
-    render(<TestWrapper><EditHarness onSave={onSave} /></TestWrapper>)
-    // This bare page has no other Tabster user, so it can stay aria-hidden after the dialog closes; keep the opener.
-    const edit = screen.getByRole('button', { name: 'Edit Contoso finding' })
-    await user.click(edit)
+    render(
+      <UserPreferencesProvider accountKey="local">
+        <ThemeProvider><EditHarness onSave={onSave} /></ThemeProvider>
+      </UserPreferencesProvider>,
+    )
+    await user.click(screen.getByRole('button', { name: 'Edit Contoso finding' }))
 
     await confirmRemoval(user, 'description')
     expect(await screen.findByText('1 retired value is removed when you save.')).toBeInTheDocument()
@@ -340,7 +344,7 @@ describe('FindingDialog', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(onSave).not.toHaveBeenCalled()
 
-    await user.click(edit)
+    await user.click(await screen.findByRole('button', { name: 'Edit Contoso finding' }))
     expect(await screen.findByRole('button', { name: 'Remove retired value description' })).toBeInTheDocument()
     expect(screen.queryByText(/removed when you save/)).not.toBeInTheDocument()
     await confirmRemoval(user, 'description')
