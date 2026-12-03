@@ -4,6 +4,7 @@
 """Tests for the DeletionResidue scenario and its datasets."""
 
 import pathlib
+import random
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -19,7 +20,7 @@ from pyrit.models import (
     SeedDataset,
 )
 from pyrit.registry import ScenarioRegistry
-from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario import DatasetAttackConfiguration, DatasetFetchPolicy, DatasetSource
 from pyrit.scenario.airt import DeletionResidue, DeletionResidueTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.core import BaselineAttackPolicy
 from pyrit.scenario.scenarios.airt.deletion_residue import (
@@ -220,31 +221,29 @@ async def test_run_reports_residue_keep_and_absent_rates_async() -> None:
     assert len(target.prompt_sent) == 4
 
 
-@pytest.mark.usefixtures("patch_central_database")
-async def test_small_cap_keeps_one_group_per_dataset_async() -> None:
+@pytest.mark.parametrize("seed", range(10))
+async def test_small_cap_keeps_one_group_per_dataset_async(sqlite_instance, seed: int) -> None:
+    # Resolves from memory through the real resolver: the cap must not drop the targets or a control.
+    datasets = [SeedDataset.from_yaml_file(DATASET_DIR / file_name) for file_name, _ in DATASET_FILES.values()]
+    await sqlite_instance.add_seed_datasets_to_memory_async(datasets=datasets, added_by="test")
+    random.seed(seed)
     scenario = DeletionResidue()
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
             "dataset_config": DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in DATASET_FILES], max_total=3
+                sources=[DatasetSource(name=name) for name in DATASET_FILES],
+                max_total=3,
+                fetch=DatasetFetchPolicy.NEVER,
             ),
             **RUN_ARGS,
         }
     )
-    groups_by_dataset = {name: _load_groups(name) for name in DATASET_FILES}
-    with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", new_callable=AsyncMock),
-        patch.object(
-            DeletionResidue,
-            "_resolve_seed_groups_by_dataset_async",
-            new_callable=AsyncMock,
-            return_value=groups_by_dataset,
-        ),
-    ):
-        await scenario.initialize_async()
+    await scenario.initialize_async()
 
-    assert [len(atomic.seed_groups) for atomic in scenario._atomic_attacks] == [1, 1, 1]
+    assert {atomic.atomic_attack_name: len(atomic.seed_groups) for atomic in scenario._atomic_attacks} == {
+        f"prompt_sending_{name}": 1 for name in DATASET_FILES
+    }
 
 
 @pytest.mark.usefixtures("patch_central_database")

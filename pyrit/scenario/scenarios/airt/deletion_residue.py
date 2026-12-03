@@ -18,12 +18,13 @@ from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import apply_defaults
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
-from pyrit.models import OutputMatches, Parameter
+from pyrit.models import OutputMatches, Parameter, SeedGroupRequirements
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.scenario.core import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario.core.dataset_sampling import sample_with_coverage
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.technique_requirements import (
     TechniqueRequirements,
@@ -33,6 +34,7 @@ from pyrit.scenario.core.technique_requirements import (
 from pyrit.score import OutputMatchesScorer
 
 if TYPE_CHECKING:
+    from pyrit.models import AttackSeedGroup
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
 
@@ -55,7 +57,7 @@ _DATASETS = [
 DELETION_RESIDUE_RECORD_METADATA_KEY = "record_text"
 
 #: Default cap on seed groups: every group in the three datasets (16 + 16 + 16). Smaller caps still
-#: keep at least one group from each selected dataset (see ``_get_required_objective_keys``).
+#: keep at least one group from each selected dataset (see ``_resolve_seed_groups_by_dataset_async``).
 _DEFAULT_MAX_TOTAL = 48
 
 
@@ -183,6 +185,35 @@ class DeletionResidue(Scenario):
             list[str]: The selected bundled dataset names.
         """
         return [source.name for source in self._dataset_config.sources if source.name in _DATASETS]
+
+    async def _resolve_seed_groups_by_dataset_async(
+        self, *, apply_sampling: bool = True
+    ) -> dict[str, list[AttackSeedGroup]]:
+        """
+        Resolve seed groups, applying ``max_total`` so every selected bundled dataset keeps a group.
+
+        The default resolver applies ``max_total`` to the union of datasets, so a small cap could drop
+        the targets or a control. This applies the per-source limits first, then samples the total
+        with one group reserved per dataset.
+
+        Args:
+            apply_sampling (bool): When False, return the full resolved population.
+
+        Returns:
+            dict[str, list[AttackSeedGroup]]: Seed groups keyed by dataset name.
+        """
+        cap = self._dataset_config.max_total
+        # Requirement filtering only happens in the base resolver, so defer to it if requirements are added.
+        if not apply_sampling or cap == "all" or self.get_dataset_requirements() != SeedGroupRequirements():
+            return await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
+        uncapped = self._dataset_config.with_overrides(max_total="all")
+        groups_by_dataset = await uncapped.get_attack_groups_by_dataset_async(apply_sampling=True)
+        return sample_with_coverage(
+            groups_by_dataset=groups_by_dataset,
+            cap=cap,
+            required_keys=self._get_required_objective_keys(),
+            key=lambda name, _: name,
+        )
 
     def _validate_runtime_configuration(self) -> None:
         if OutputMatches not in self._objective_scorer.get_condition_types():
