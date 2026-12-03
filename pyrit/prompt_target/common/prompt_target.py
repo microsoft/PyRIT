@@ -483,8 +483,7 @@ class PromptTarget(Identifiable):
         Args:
             message (Message): The message to send.
             normalizer_overrides: Optional per-send target normalizer overrides.
-            send_context: Optional internal coordination contract for caller-owned
-                history selection and send lifecycle state.
+            send_context: Optional caller-owned history and send lifecycle; see ``TargetSendContext``.
 
         Returns:
             list[Message]: Response messages from the target.
@@ -874,8 +873,7 @@ class PromptTarget(Identifiable):
         Args:
             message (Message): The current message to append.
             normalizer_overrides: Optional per-send target normalizer overrides.
-            send_context: Optional internal coordination contract for caller-approved
-                persisted history.
+            send_context: Optional caller-owned history; see ``TargetSendContext``.
 
         Returns:
             list[Message]: The normalized conversation (possibly with system prompt squashed,
