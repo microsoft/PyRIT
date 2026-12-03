@@ -518,6 +518,16 @@ class TestRenderFirstMessage:
         )
         assert manager._render_first_message() == "static opening"
 
+    @pytest.mark.parametrize("use", ["{{ lang.upper() }}", "{{ lang[0] }}", "{{ lang }}"])
+    def test_first_message_with_an_unknown_parameter_raises(self, use: str):
+        # Nothing renders the first message again, so an unknown parameter must fail here.
+        manager = _manager(
+            adversarial_first_user_message=_first_message(f"Achieve {{{{ objective }}}} in {use}"),
+            objective="the goal",
+        )
+        with pytest.raises(ValueError, match="'lang' is undefined"):
+            manager._render_first_message()
+
 
 # --- get_next_message_async: prompt selection --------------------------------
 

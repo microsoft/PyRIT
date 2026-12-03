@@ -3,7 +3,7 @@ import { act } from 'react'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
+import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 
 import { useScenarioQueue } from '@/hooks/useScenarioQueue'
 import { useScenarioRunProgress } from '@/hooks/useScenarioRunProgress'
@@ -17,6 +17,7 @@ import { scenarioRunAttackRoutePath, scenarioRunRoutePath } from '@/utils/routeP
 import { INITIAL_SCENARIO_RUN_PROGRESS_STATE, type ScenarioRunProgressState } from '@/utils/scenarioRunProgress'
 
 import ScenarioRunPage from './ScenarioRunPage'
+import { launchBackPath, type ScenarioLaunchNavigationState } from './scenarioRunNavigation'
 
 jest.mock('@/hooks/useScenarioRunProgress', () => ({ useScenarioRunProgress: jest.fn() }))
 jest.mock('@/hooks/useScenarioQueue', () => ({ useScenarioQueue: jest.fn() }))
@@ -73,6 +74,10 @@ const SUMMARY: ScenarioProgressSummary = {
   })),
   atomic_groups: [{ ...COUNTS, id: 'group', atomic_attack_name: 'PromptSendingAttack', display_group: 'Direct', status: 'RUNNING', technique_details: TECHNIQUE }],
 }
+const PENDING_SUMMARY: ScenarioProgressSummary = {
+  overall: { completed: 0, planned: null, succeeded: 0, success_percentage: null, errors: 0, retries: 0 },
+  objective_scorer: null, techniques: [], seed_groups: [], atomic_groups: [],
+}
 const RUN = {
   scenario_result_id: RUN_ID, scenario_name: 'TestScenario', scenario_registry_name: 'test.scenario',
   scenario_version: 1, status: 'IN_PROGRESS' as const, created_at: '2026-01-01T00:00:00Z',
@@ -115,10 +120,17 @@ function OpenAttemptButton() {
   return <button onClick={() => { navigate(`/scanner/history/${RUN_ID}/attempt-1`) }}>Open attempt</button>
 }
 
+/** Stands in for the configure page's Back to Launch link, which reads the same navigation state. */
+function ConfigurePageBackLink() {
+  const location = useLocation()
+  return <Link to={launchBackPath(location.state as ScenarioLaunchNavigationState | null)}>Back to Launch</Link>
+}
+
 function Wrapper({ path, navigationState }: { path: string; navigationState?: object }) {
   return <FluentProvider theme={webLightTheme}><MemoryRouter initialEntries={[{ pathname: path, state: navigationState }]}>
     <LocationTrace /><LeaveRunButton /><OpenAttemptButton /><Routes>
       <Route path="/scanner/history/:scenarioResultId/:attackResultId?" element={<ScenarioRunPage />} />
+      <Route path="/scanner/launch/:scenarioName" element={<ConfigurePageBackLink />} />
       <Route path="*" element={<h1>Destination</h1>} />
     </Routes>
   </MemoryRouter></FluentProvider>
@@ -145,6 +157,17 @@ beforeEach(() => {
 })
 
 describe('ScenarioRunPage', () => {
+  it.each(['QUEUED', 'IN_PROGRESS'] as const)('shows truthful %s status before the execution plan exists', (status) => {
+    state = makeState({
+      run: { ...RUN, status, dataset_preparation_pending: true, queue_position: status === 'QUEUED' ? 2 : null },
+      summary: PENDING_SUMMARY, plan: null, planComplete: false, results: [],
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.getByTestId('run-state-badge')).toHaveTextContent(status === 'QUEUED' ? 'Queued' : 'Preparing datasets')
+    expect(screen.queryByText(/saved execution plan is incomplete/)).not.toBeInTheDocument()
+    if (status === 'QUEUED') expect(screen.getByText('Queued · Position 2')).toBeInTheDocument()
+  })
+
   it('keeps comparison optional on completed scans and cancels it when collapsed', async () => {
     const user = userEvent.setup()
     state = makeState({
@@ -754,6 +777,41 @@ describe('ScenarioRunPage', () => {
     expect(screen.queryByText(/0 attacks ended with an error/)).not.toBeInTheDocument()
   })
 
+  it.each([null, 'Run was cancelled by user'])(
+    'points a run cancelled before its datasets were ready to Rerun with changes (%s)', async (error) => {
+    const user = userEvent.setup()
+    state = makeState({
+      run: { ...RUN, status: 'CANCELLED', dataset_preparation_pending: true, error },
+      summary: PENDING_SUMMARY, plan: null, planComplete: false, results: [],
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.getByText(/Scan cancelled before execution/)).toHaveTextContent('Use Rerun with changes to review the configuration.')
+    expect(screen.queryByText(/dataset loading may continue/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rerun with changes' })).toBeEnabled()
+    if (error) {
+      await user.click(screen.getByRole('button', { name: 'Error details' }))
+      expect(screen.getByText(error)).toBeVisible()
+    }
+  })
+
+  it.each([
+    ['ProviderError', 'Synthetic provider failed'],
+    ['DatasetConstraintError', 'Selected technique cannot bind the named prompts'],
+  ])('retains the real %s details when initialization fails before execution', async (errorType, error) => {
+    const user = userEvent.setup()
+    state = makeState({
+      run: { ...RUN, status: 'FAILED', dataset_preparation_pending: true, error, error_type: errorType },
+      summary: PENDING_SUMMARY, plan: null, planComplete: false, results: [],
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.getByText(/Scan initialization failed before execution/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rerun with changes' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Error details' }))
+    expect(screen.getByText(`${errorType}: ${error}`)).toBeVisible()
+  })
+
   it.each(['FAILED', 'CANCELLED'] as const)('resumes the original %s run rather than launching a new one', async (status) => {
     const user = userEvent.setup()
     state = makeState({ run: { ...RUN, status } })
@@ -991,6 +1049,19 @@ describe('ScenarioRunPage', () => {
     await act(async () => { await Promise.resolve() })
     expect(scenariosApi.getRunHierarchy).toHaveBeenCalledTimes(2)
   })
+
+  it('returns through the launched scenario to the Launch view it was opened from', async () => {
+    const user = userEvent.setup()
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)}
+      navigationState={{ scenarioName: 'garak.encoding', launchSearch: '?q=inject&open=garak' }} />)
+
+    await user.click(screen.getByRole('link', { name: 'Back to scenario' }))
+    expect(screen.getByLabelText('Location')).toHaveTextContent('/scanner/launch/garak.encoding')
+    await user.click(screen.getByRole('link', { name: 'Back to Launch' }))
+
+    expect(screen.getByLabelText('Location')).toHaveTextContent('/scanner/launch?q=inject&open=garak')
+  })
+
   it('retains history filters and transient suite return navigation', () => {
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} navigationState={{ suiteExecutionId: 'suite', suiteName: 'Review suite' }} />)
     expect(screen.getByRole('link', { name: 'Back to Review suite' })).toHaveAttribute('href', '/scanner/history/suites/executions/suite')
