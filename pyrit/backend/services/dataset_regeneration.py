@@ -133,11 +133,8 @@ class DatasetRegenerationResolver:
         wanted = set(dataset_names)
         if not wanted:
             return {}
-        newest: dict[str, PromptGenerationRecord] = {}
-        # Records come newest first, so the first record per name is its newest.
-        for record in await self._memory.get_completed_prompt_generations_async():
-            if record.dataset_name in wanted:
-                newest.setdefault(record.dataset_name, record)
+        # The stored seeds come from the generation that completed last.
+        newest = await self._memory.get_newest_completed_prompt_generations_async(dataset_names=wanted)
         # One batched read, the same examples Edit & regenerate reads one dataset at a time.
         examples = await self._memory.get_newest_objective_examples_async(dataset_names=list(newest))
         candidates: list[tuple[PromptGenerationRecord, tuple[str, dict[str, Any]] | None]] = []

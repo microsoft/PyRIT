@@ -6,14 +6,14 @@
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import select, update
 from sqlalchemy.dialects import mssql
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pyrit.memory import SQLiteMemory
+from pyrit.memory import MemoryInterface, SQLiteMemory
 from pyrit.memory.dataset_lifecycle import DatasetNameConflictError, is_dataset_name_taken_async
 from pyrit.memory.memory_models import DatasetLifecycleEntry, PromptGenerationEntry
 from pyrit.models import (
@@ -98,9 +98,11 @@ async def test_list_is_newest_first_then_by_id(sqlite_instance: SQLiteMemory) ->
     assert [generation.id for generation in listed] == [*sorted(tied), older.id]
 
 
-async def test_completed_list_leaves_out_only_checkpoints_and_summaries(sqlite_instance: SQLiteMemory) -> None:
-    newer = _generation(
-        dataset_name="newer",
+async def test_newest_completed_generation_leaves_out_only_checkpoints_and_summaries(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    completed = _generation(
+        dataset_name="completed",
         status=PromptGenerationStatus.COMPLETED,
         execution_id=uuid.uuid4(),
         targets={"generation": "openai_chat", "research": "web_chat"},
@@ -118,12 +120,54 @@ async def test_completed_list_leaves_out_only_checkpoints_and_summaries(sqlite_i
         started_at=NOW + timedelta(seconds=1),
         completed_at=NOW + timedelta(seconds=2),
     )
-    older = _generation(dataset_name="older", status=PromptGenerationStatus.COMPLETED, created_at=NOW - timedelta(1))
-    await sqlite_instance.add_prompt_generations_async(generations=[older, newer, _generation(dataset_name="queued")])
+    await sqlite_instance.add_prompt_generations_async(generations=[completed, _generation(dataset_name="queued")])
 
-    completed = await sqlite_instance.get_completed_prompt_generations_async()
-    assert [generation.id for generation in completed] == [newer.id, older.id]
-    assert completed[0] == _changed(newer, checkpoint=None, summary=None)
+    newest = await sqlite_instance.get_newest_completed_prompt_generations_async(
+        dataset_names=["completed", "queued", "absent"]
+    )
+    assert newest == {"completed": _changed(completed, checkpoint=None, summary=None)}
+
+
+async def test_newest_completed_generation_is_the_one_that_completed_last(sqlite_instance: SQLiteMemory) -> None:
+    # A generation cancelled and retried after a newer one completed produced the stored seeds.
+    retried = _generation(
+        status=PromptGenerationStatus.COMPLETED,
+        targets={"generation": "retried_target"},
+        created_at=NOW - timedelta(hours=2),
+        completed_at=NOW,
+    )
+    created_later = _generation(
+        status=PromptGenerationStatus.COMPLETED,
+        targets={"generation": "other_target"},
+        created_at=NOW - timedelta(hours=1),
+        completed_at=NOW - timedelta(hours=1),
+    )
+    cancelled = _generation(status=PromptGenerationStatus.CANCELLED, created_at=NOW + timedelta(hours=1))
+    other = _generation(dataset_name="other", status=PromptGenerationStatus.COMPLETED, completed_at=NOW)
+    await sqlite_instance.add_prompt_generations_async(generations=[retried, created_later, cancelled, other])
+
+    newest = await sqlite_instance.get_newest_completed_prompt_generations_async(dataset_names=["generated", "other"])
+    assert {name: generation.id for name, generation in newest.items()} == {"generated": retried.id, "other": other.id}
+
+
+async def test_newest_completed_generations_read_names_in_batches(sqlite_instance: SQLiteMemory) -> None:
+    names = [f"generated_{index}" for index in range(3)]
+    await sqlite_instance.add_prompt_generations_async(
+        generations=[
+            _generation(dataset_name=name, status=PromptGenerationStatus.COMPLETED, completed_at=NOW) for name in names
+        ]
+    )
+    with patch.object(SQLiteMemory, "_MAX_BIND_VARS", 2):
+        newest = await sqlite_instance.get_newest_completed_prompt_generations_async(dataset_names=names)
+    assert sorted(newest) == names
+
+
+def test_newest_completed_generation_read_ranks_in_sql_server() -> None:
+    # The database keeps one row per name, so the read never loads every completed generation.
+    statement = MemoryInterface._newest_completed_prompt_generations_statement(dataset_names=["generated"])
+    compiled = str(statement.compile(dialect=mssql.dialect()))
+    assert "row_number() OVER (PARTITION BY [PromptGenerationEntries].dataset_name" in compiled
+    assert "ORDER BY [PromptGenerationEntries].completed_at DESC" in compiled
 
 
 async def test_reading_an_unknown_generation_returns_none(sqlite_instance: SQLiteMemory) -> None:

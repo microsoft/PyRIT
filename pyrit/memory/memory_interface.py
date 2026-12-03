@@ -1142,19 +1142,52 @@ class MemoryInterface(abc.ABC):
         async with await self.get_session_async() as session:
             return [entry.get_prompt_generation() for entry in (await session.scalars(statement)).all()]
 
-    async def get_completed_prompt_generations_async(self) -> list[PromptGenerationRecord]:
+    async def get_newest_completed_prompt_generations_async(
+        self, *, dataset_names: Collection[str]
+    ) -> dict[str, PromptGenerationRecord]:
         """
-        Read completed prompt generations, newest first, without their checkpoints or summaries.
+        Read the most recently completed prompt generation of each named dataset, without checkpoints or summaries.
 
-        A completed generation's request and targets are enough to run it again; leaving out the
-        checkpoints, which can be large, keeps the read small.
+        A dataset's stored seeds come from the generation that completed last, which isn't always the one
+        created last: a cancelled generation can be retried after a newer one completed. A completed
+        generation's request and targets are enough to run it again; leaving out the checkpoints, which can
+        be large, keeps the read small.
+
+        Args:
+            dataset_names (Collection[str]): The dataset names.
 
         Returns:
-            list[PromptGenerationRecord]: The completed generations, ordered as ``get_prompt_generations_async``
-                orders them. Every field is read except ``checkpoint`` and ``summary``, which are None.
+            dict[str, PromptGenerationRecord]: The generation of each name that has a completed one, keyed by
+                dataset name. Every field is read except ``checkpoint`` and ``summary``, which are None.
         """
+        names = list(dict.fromkeys(dataset_names))
+        generations: dict[str, PromptGenerationRecord] = {}
+        async with await self.get_session_async() as session:
+            for start in range(0, len(names), self._MAX_BIND_VARS):
+                statement = self._newest_completed_prompt_generations_statement(
+                    dataset_names=names[start : start + self._MAX_BIND_VARS]
+                )
+                for row in (await session.execute(statement)).all():
+                    generation = PromptGenerationRecord.model_validate(
+                        {**row._asdict(), "status": PromptGenerationStatus.COMPLETED}
+                    )
+                    generations[generation.dataset_name] = generation
+        return generations
+
+    @staticmethod
+    def _newest_completed_prompt_generations_statement(*, dataset_names: Sequence[str]) -> Select[*tuple[Any, ...]]:
         entry = PromptGenerationEntry
-        statement = (
+        ranked = (
+            select(
+                entry.id.label("id"),
+                func.row_number()
+                .over(partition_by=entry.dataset_name, order_by=(entry.completed_at.desc(), entry.id))
+                .label("rank"),
+            )
+            .where(entry.status == PromptGenerationStatus.COMPLETED.value, entry.dataset_name.in_(dataset_names))
+            .subquery()
+        )
+        return (
             select(
                 entry.id,
                 entry.generator,
@@ -1175,15 +1208,9 @@ class MemoryInterface(abc.ABC):
                 entry.started_at,
                 entry.completed_at,
             )
-            .where(entry.status == PromptGenerationStatus.COMPLETED.value)
-            .order_by(entry.created_at.desc(), entry.group_index, entry.id)
+            .join(ranked, ranked.c.id == entry.id)
+            .where(ranked.c.rank == 1)
         )
-        async with await self.get_session_async() as session:
-            rows = (await session.execute(statement)).all()
-        return [
-            PromptGenerationRecord.model_validate({**row._asdict(), "status": PromptGenerationStatus.COMPLETED})
-            for row in rows
-        ]
 
     async def get_prompt_generation_async(self, *, generation_id: uuid.UUID) -> PromptGenerationRecord | None:
         """
