@@ -2895,3 +2895,15 @@ class TestLabelsRoutes:
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {"source": "scenarios", "labels": {"operator": ["alice"]}}
         mock_memory.get_unique_scenario_labels_async.assert_called_once_with()
+
+    async def test_get_agent_conversation_label_options(self, client: TestClient) -> None:
+        """Test that agent conversation labels list the operators of saved agent conversations."""
+        with patch("pyrit.backend.routes.labels.CentralMemory") as mock_central_memory:
+            mock_memory = MagicMock(spec=MemoryInterface)
+            mock_memory.get_agent_conversation_operators_async = AsyncMock(return_value=["alice", "bob"])
+            mock_central_memory.get_memory_instance.return_value = mock_memory
+
+            response = client.get("/api/labels?source=agent_conversations")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json() == {"source": "agent_conversations", "labels": {"operator": ["alice", "bob"]}}

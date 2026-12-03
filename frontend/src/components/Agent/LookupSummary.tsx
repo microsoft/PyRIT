@@ -7,35 +7,22 @@ import type { AgentLookup } from '@/types'
 
 import { useLookupSummaryStyles } from './LookupSummary.styles'
 
-interface ActingTool {
-  /** Describes the calls that succeeded. */
-  readonly done: (count: number) => string
-  /** Describes the calls that failed. */
-  readonly tried: (count: number) => string
+const START_SCAN_TOOL = 'start_scenario_run'
+
+function scans(count: number): string {
+  return count === 1 ? 'a scan' : `${count} scans`
 }
 
-const ACTING_TOOLS: ReadonlyMap<string, ActingTool> = new Map([
-  ['start_scenario_run', {
-    done: (count: number) => (count === 1 ? 'started a scan' : `started ${count} scans`),
-    tried: (count: number) => (count === 1 ? 'tried to start a scan' : `tried to start ${count} scans`),
-  }],
-])
-
 function describeLookups(lookups: readonly AgentLookup[]): string {
-  const lookedUp = lookups.filter((lookup: AgentLookup) => !ACTING_TOOLS.has(lookup.name)).length
-  const done: string[] = []
-  const tried: string[] = []
-  for (const [name, describe] of ACTING_TOOLS) {
-    const calls = lookups.filter((lookup: AgentLookup) => lookup.name === name)
-    const failed = calls.filter((lookup: AgentLookup) => lookup.failed).length
-    if (calls.length > failed) done.push(describe.done(calls.length - failed))
-    if (failed > 0) tried.push(describe.tried(failed))
-  }
+  const starts = lookups.filter((lookup: AgentLookup) => lookup.name === START_SCAN_TOOL)
+  const lookedUp = lookups.length - starts.length
+  const failed = starts.filter((lookup: AgentLookup) => lookup.failed).length
+  const started = starts.length - failed
   const parts = [
     ...(lookedUp > 0 ? [`Looked up ${lookedUp} ${lookedUp === 1 ? 'thing' : 'things'}`] : []),
-    ...done,
-    ...tried,
-    ...(done.length === 0 ? ['nothing sent'] : []),
+    ...(started > 0 ? [`started ${scans(started)}`] : []),
+    ...(failed > 0 ? [`tried to start ${scans(failed)}`] : []),
+    ...(started === 0 ? ['nothing sent'] : []),
   ]
   const summary = parts.join(' · ')
   return summary.charAt(0).toUpperCase() + summary.slice(1)

@@ -158,6 +158,15 @@ describe('agentConversationItems', () => {
     ])
   })
 
+  it("should not show a tool the provider ran itself as reply text", () => {
+    const items = agentConversationItems([
+      message(0, 'user', text('Search the web')),
+      message(1, 'assistant', piece('tool_call', '{"type":"web_search_call","status":"completed"}'), text('Found it.')),
+    ], [], [])
+
+    expect(shown(items)).toEqual([['operator', 'Search the web'], ['reply', 'Found it.']])
+  })
+
   it('should keep turns without tool calls, turn ends, and target switches as before', () => {
     const items = agentConversationItems([
       message(0, 'user', text('Hello', sentTo('grok'))),

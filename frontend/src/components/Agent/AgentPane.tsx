@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button, MessageBar, MessageBarBody, mergeClasses, ToggleButton, Tooltip } from '@fluentui/react-components'
-import { HistoryRegular, InfoRegular, PanelRightContractRegular, SparkleRegular } from '@fluentui/react-icons'
+import { HistoryRegular, PanelRightContractRegular, SparkleRegular } from '@fluentui/react-icons'
 
-import StatusBanner from '@/components/StatusBanner'
+import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
+import TargetPicker from '@/components/TargetPicker'
 import type { AgentConversationRead } from '@/hooks/useAgentConversation'
 import type { AgentPageReferenceRead } from '@/hooks/useAgentPageReference'
 import { useAgentPane } from '@/hooks/useAgentPane'
@@ -15,7 +16,6 @@ import { resolveTargetReference, targetReference } from '@/utils/targetIdentity'
 import AgentComposer from './AgentComposer'
 import AgentConversation from './AgentConversation'
 import AgentConversationList from './AgentConversationList'
-import AgentTargetPicker from './AgentTargetPicker'
 import AgentUnavailable from './AgentUnavailable'
 import { useAgentPaneStyles } from './AgentPane.styles'
 import { AGENT_MESSAGE_BOX_ID } from './agentPaneIds'
@@ -84,6 +84,9 @@ export default function AgentPane({
   const opening = conversation.conversationId !== null && conversation.conversation === null
   const owner = conversation.conversation?.operator
   const readOnly = conversation.conversation !== null && !conversation.canContinue
+  // The operator label is only a label; a conversation started under another sign-in can carry yours.
+  const readOnlyText = owner && owner === operator ? 'This conversation was started under another sign-in.'
+    : owner ? `This conversation belongs to operator: ${owner}.` : 'This conversation belongs to another operator.'
   const sendBlockedReason = !status && !agent.error ? 'Checking whether the agent is available...'
     : agent.error !== null ? 'The agent is unavailable. Your draft is kept.'
     : opening ? 'Loading the conversation...'
@@ -121,8 +124,10 @@ export default function AgentPane({
         <SparkleRegular className={styles.mark} aria-hidden="true" />
         <h2 className={styles.title}>Agent</h2>
         <div className={styles.chip}>
-          <AgentTargetPicker chip targets={agentTargets} target={chosenTarget} loading={pickerLoading}
-            error={pickerError} nothingRegistered={nothingRegistered} disabled={responding}
+          <TargetPicker target={chosenTarget} targets={agentTargets} loading={pickerLoading} error={pickerError}
+            disabled={responding} label="Agent target" help={HELP_DEFINITIONS.agentTarget}
+            emptyLabel={nothingRegistered ? 'No targets registered' : 'No agent targets'} labelHidden
+            tourAnchor={null} showRegistryName
             onSelect={(next: TargetInstance | null) => { setTarget(next ? targetReference(next) : null) }} />
         </div>
         <Tooltip content="History" relationship="label">
@@ -175,16 +180,14 @@ export default function AgentPane({
           <AgentConversation messages={conversation.messages} activeLookups={activeLookups} responding={responding}
             interrupted={conversation.interrupted} follow={follow} targets={targets} />
           {conversation.error && (
-            <MessageBar intent="error" layout="multiline" className={styles.error}>
+            <MessageBar intent="error" layout="multiline" className={styles.notice}>
               <MessageBarBody>{conversation.error}</MessageBarBody>
             </MessageBar>
           )}
           {readOnly ? (
-            <div className={styles.readOnly}>
-              <StatusBanner className={styles.statusBanner} textClassName={styles.statusBannerText}
-                icon={<InfoRegular fontSize={18} />} testId="agent-read-only-banner"
-                text={owner ? `This conversation belongs to operator: ${owner}.` : 'This conversation belongs to another operator.'} />
-            </div>
+            <MessageBar intent="info" layout="multiline" className={styles.notice}>
+              <MessageBarBody>{readOnlyText}</MessageBarBody>
+            </MessageBar>
           ) : (
             <AgentComposer sendBlockedReason={sendBlockedReason} onSend={send} responding={responding} page={page}
               onStop={conversation.activeTurn && !conversation.unreachable ? () => { void conversation.stop() } : undefined} />

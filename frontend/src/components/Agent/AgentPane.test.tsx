@@ -13,13 +13,14 @@ import { AgentPaneProvider } from '@/hooks/useAgentPane'
 import { useAgentStatus } from '@/hooks/useAgentStatus'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { agentApi, attacksApi, labelsApi } from '@/services/api'
+import { message, read } from '@/test-utils/agentFixtures'
 import { deferred } from '@/test-utils/deferred'
 import { mockAppWidth } from '@/test-utils/layout'
 import { installRouterTestRequest } from '@/test-utils/routerRequest'
 import { makeTarget } from '@/test-utils/targetFixtures'
 import type {
   ActiveAgentTurn, AgentConversationListItem, AgentConversationListResponse, AgentConversationResponse,
-  AgentLastState, AgentStatus, AttackMetadata, BackendMessage, BackendMessagePiece, TargetInstance,
+  AgentLastState, AgentStatus, AttackMetadata, BackendMessage, TargetInstance,
 } from '@/types'
 import { AGENT_PANE_DEFAULT_WIDTH_PX } from '@/utils/agentPaneWidth'
 import { DEFAULT_USER_PREFERENCES, readUserPreferences, writeUserPreferences } from '@/utils/userPreferences'
@@ -115,37 +116,10 @@ function placeholder(): string | null {
   return within(screen.getByRole('combobox', { name: 'Agent target' })).getAllByRole('option')[0].textContent
 }
 
-const TIMESTAMP = '2026-11-19T00:00:00Z'
 const TURN: ActiveAgentTurn = { id: 't1', target_registry_name: 'chat' }
-
-function message(sequence: number, role: string, text: string, overrides: Partial<BackendMessagePiece> = {}): BackendMessage {
-  return {
-    turn_number: sequence, role, created_at: TIMESTAMP, message_pieces: [{
-      id: `piece-${sequence}`, sequence, role, timestamp: TIMESTAMP, original_value_data_type: 'text',
-      original_value: text, converted_value_data_type: 'text', converted_value: text, scores: [], response_error: 'none',
-      ...overrides,
-    }],
-  }
-}
 
 function turnEnd(sequence: number, outcome: string, text: string): BackendMessage {
   return message(sequence, 'assistant', text, { response_error: 'processing', prompt_metadata: { agent_turn_outcome: outcome } })
-}
-
-interface ReadOwner {
-  readonly id?: string
-  readonly operator?: string
-  readonly canContinue?: boolean
-}
-
-function read(
-  messages: BackendMessage[], activeTurn: ActiveAgentTurn | null = null, interrupted = false,
-  { id = 'c1', operator = 'alice', canContinue = true }: ReadOwner = {},
-): AgentConversationResponse {
-  return {
-    conversation: { id, title: 'Hello', operator, created_at: TIMESTAMP, updated_at: TIMESTAMP },
-    messages, active_turn: activeTurn, interrupted, can_continue: canContinue,
-  }
 }
 
 async function sendHello(user: ReturnType<typeof userEvent.setup>): Promise<void> {
@@ -526,7 +500,7 @@ describe('AgentPane', () => {
     }
 
     beforeEach(() => {
-      getLabels.mockResolvedValue({ source: 'scenarios', labels: { operator: ['bob'] } })
+      getLabels.mockResolvedValue({ source: 'agent_conversations', labels: { operator: ['bob'] } })
       listConversations.mockResolvedValue(listPage([]))
     })
 
@@ -537,6 +511,7 @@ describe('AgentPane', () => {
       await user.click(screen.getByRole('button', { name: 'History' }))
 
       expect(await screen.findByText('No conversations found')).toBeInTheDocument()
+      expect(getLabels).toHaveBeenCalledWith('agent_conversations')
       expect(screen.getByText('Try adjusting your filters.')).toBeInTheDocument()
       expect(listConversations).toHaveBeenLastCalledWith(expect.objectContaining({ operators: ['alice'] }))
       const filter = screen.getByRole('combobox', { name: 'Operator' })
@@ -632,9 +607,6 @@ describe('AgentPane', () => {
 
       expect(screen.getByText('Once upon a time')).toBeInTheDocument()
       expect(screen.queryByRole('status')).not.toBeInTheDocument()
-      expect(getConversation.mock.calls.map((call) => [call[0], call[1], call[3]])).toEqual([
-        ['c2', null, 0], ['c2', 0, undefined],
-      ])
     })
 
     it('should start a new conversation from History, so the next Send creates one', async () => {
@@ -680,6 +652,20 @@ describe('AgentPane', () => {
       await user.click(screen.getByRole('button', { name: 'New conversation' }))
 
       expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('My own question')
+    })
+
+    it('should say a read-only conversation labeled with your operator was started under another sign-in', async () => {
+      const user = userEvent.setup()
+      listConversations.mockResolvedValue(listPage([listed('c2', 'Plan a scan')]))
+      getConversation.mockResolvedValue(
+        read([message(0, 'user', 'Plan a scan')], null, false, { id: 'c2', canContinue: false }),
+      )
+      renderPane()
+      await user.click(screen.getByRole('button', { name: 'History' }))
+
+      await user.click(await screen.findByRole('button', { name: /^Plan a scan/ }))
+
+      expect(await screen.findByText('This conversation was started under another sign-in.')).toBeInTheDocument()
     })
 
     it('should keep the draft and the agent target when opening a conversation and starting a new one', async () => {

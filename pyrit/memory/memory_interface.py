@@ -2077,6 +2077,18 @@ class MemoryInterface(abc.ABC):
             )
         return [(conversation, last_messages.get(str(conversation.id))) for conversation in conversations]
 
+    async def get_agent_conversation_operators_async(self) -> list[str]:
+        """
+        Read the operator labels of saved agent conversations.
+
+        Returns:
+            list[str]: Each operator once, sorted.
+        """
+        header = AgentConversationEntry
+        statement = select(header.operator).where(header.operator.is_not(None)).distinct().order_by(header.operator)
+        async with await self.get_session_async() as session:
+            return [operator for operator in (await session.scalars(statement)).all() if operator is not None]
+
     def _uses_legacy_memory_override(self) -> bool:
         return any(
             not name.startswith("_")

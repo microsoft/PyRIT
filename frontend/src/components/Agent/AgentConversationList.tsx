@@ -67,7 +67,7 @@ export default function AgentConversationList({
 
   useEffect(() => {
     let ignore = false
-    labelsApi.getLabels('scenarios').then((response) => {
+    labelsApi.getLabels('agent_conversations').then((response) => {
       if (!ignore) setLabelOperators(response.labels.operator ?? [])
     }).catch((cause: unknown) => {
       if (!ignore) setOptionsError(toApiError(cause).detail)

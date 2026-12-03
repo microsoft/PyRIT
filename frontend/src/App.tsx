@@ -666,21 +666,39 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
     ? routeConversationId ?? readyAttack.mainConversationId
     : null
 
-  // Validate a deep-linked conversation id once per attack load. In-app
-  // conversation navigation is trusted (it targets conversations ChatWindow
-  // just created or listed), so only the initial URL is checked.
+  // Validate a deep-linked conversation id once per attack load. In-app navigation from ChatWindow is
+  // trusted (it targets conversations ChatWindow just created or listed and marks them known); any
+  // other conversation of the open attack, such as one an agent reply links to, is checked first.
   useEffect(() => {
     if (!readyAttack) return
-    if (validatedConversationForAttack.current === routeAttackKey) return
-    validatedConversationForAttack.current = routeAttackKey
-    if (routeConversationId) {
-      const isKnown =
-        routeConversationId === readyAttack.mainConversationId ||
-        readyAttack.knownConversationIds.includes(routeConversationId)
-      if (!isKnown && !findingEvidenceId) {
-        void navigate(attackRoutePath(readyAttack.id, scenarioResultId), { replace: true, state: location.state })
-      }
+    const isKnown = !routeConversationId
+      || routeConversationId === readyAttack.mainConversationId
+      || readyAttack.knownConversationIds.includes(routeConversationId)
+    const showMainConversation = (): void => {
+      void navigate(attackRoutePath(readyAttack.id, scenarioResultId), { replace: true, state: location.state })
     }
+    if (validatedConversationForAttack.current !== routeAttackKey) {
+      validatedConversationForAttack.current = routeAttackKey
+      if (!isKnown && !findingEvidenceId) showMainConversation()
+      return
+    }
+    if (isKnown || findingEvidenceId || !routeConversationId) return
+    let cancelled = false
+    attacksApi.getAttackMetadata(readyAttack.id, routeConversationId).then((attack: AttackMetadata) => {
+      if (cancelled) return
+      if (!attack.selected_conversation_valid) {
+        showMainConversation()
+        return
+      }
+      setLoadedAttack((current) => (
+        current?.id === readyAttack.id && !current.knownConversationIds.includes(routeConversationId)
+          ? { ...current, knownConversationIds: [...current.knownConversationIds, routeConversationId] }
+          : current
+      ))
+    }).catch(() => {
+      // A check that couldn't run leaves the conversation to ChatWindow, which reports its own load failure.
+    })
+    return () => { cancelled = true }
   }, [readyAttack, routeConversationId, routeAttackKey, navigate, scenarioResultId, findingEvidenceId, location.state])
 
   const handleNavigate = useCallback((view: ViewName) => {

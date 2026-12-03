@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import { act, renderHook, waitFor } from '@testing-library/react'
 
 import { agentApi } from '@/services/api'
+import { message, read } from '@/test-utils/agentFixtures'
 import { deferred } from '@/test-utils/deferred'
 import type {
   ActiveAgentTurn, AgentConversationResponse, AgentTurnStarted, BackendMessage, BackendMessagePiece,
@@ -20,7 +21,6 @@ jest.mock('@/services/api', () => ({
 }))
 
 const api = jest.mocked(agentApi)
-const TIMESTAMP = '2026-11-19T00:00:00Z'
 const TURN: ActiveAgentTurn = { id: 't1', target_registry_name: 'agent' }
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -41,20 +41,6 @@ function saveOpenConversation(conversationId: string): void {
 }
 
 const savedConversationId = (): string | null | undefined => readUserPreferences('local').agentPane?.conversationId
-
-const message = (sequence: number, role: string, text: string): BackendMessage => ({
-  turn_number: sequence, role, created_at: TIMESTAMP, message_pieces: [{
-    id: `piece-${sequence}`, sequence, role, timestamp: TIMESTAMP, original_value_data_type: 'text',
-    original_value: text, converted_value_data_type: 'text', converted_value: text, scores: [], response_error: 'none',
-  }],
-})
-
-const read = (
-  messages: BackendMessage[], activeTurn: ActiveAgentTurn | null = null, interrupted = false, id = 'c1',
-): AgentConversationResponse => ({
-  conversation: { id, title: 'Hello', operator: 'alice', created_at: TIMESTAMP, updated_at: TIMESTAMP },
-  messages, active_turn: activeTurn, interrupted, can_continue: true,
-})
 
 const roleAndText = (messages: BackendMessage[]): Array<[string, string]> =>
   messages.map((item: BackendMessage): [string, string] => [
@@ -174,6 +160,75 @@ describe('useAgentConversation', () => {
     expect(api.getConversation).not.toHaveBeenCalled()
   })
 
+  it('should say which field the backend refused when it rejects a message', async () => {
+    api.startConversation.mockRejectedValue({
+      isAxiosError: true,
+      response: {
+        status: 422,
+        data: {
+          detail: 'Request validation failed',
+          errors: [{ field: 'body.message', message: 'String should have at most 8000 characters' }],
+        },
+      },
+    })
+    const { result } = renderConversation()
+
+    await act(async () => { await result.current.send('x'.repeat(8001), 'agent') })
+
+    expect(result.current.error).toBe('Request validation failed: message: String should have at most 8000 characters')
+  })
+
+  it('should stop reading a conversation the backend refuses to read, and leave it so Send starts a new one', async () => {
+    jest.useFakeTimers()
+    saveOpenConversation('c1')
+    api.getConversation.mockRejectedValue({
+      isAxiosError: true, response: { status: 400, data: { detail: 'A saved message is invalid.' } },
+    })
+    const { result } = renderConversation()
+
+    await waitFor(() => expect(result.current.error).toBe('A saved message is invalid.'))
+    await act(async () => { await jest.runOnlyPendingTimersAsync() })
+
+    expect(api.getConversation).toHaveBeenCalledTimes(1)
+    expect(result.current.conversationId).toBeNull()
+    expect(savedConversationId()).toBeNull()
+  })
+
+  it.each([
+    ['another tab is replying', 409, 'Agent conversation c1 already has an active turn.'],
+    ['another operator owns it', 403, 'Only the operator who started this agent conversation can continue or stop it.'],
+  ])('should read the conversation again when Send is refused because %s', async (
+    _case: string, status: number, detail: string,
+  ) => {
+    saveOpenConversation('c1')
+    api.getConversation.mockResolvedValueOnce(read([message(0, 'user', 'Hello'), message(1, 'assistant', 'Hi')]))
+    const { result } = renderConversation()
+    await waitFor(() => expect(result.current.messages).toHaveLength(2))
+    api.startTurn.mockRejectedValue({ isAxiosError: true, response: { status, data: { detail } } })
+    api.getConversation.mockResolvedValueOnce(read([message(2, 'user', 'From the other tab')]))
+
+    await act(async () => { await result.current.send('Mine', 'agent') })
+
+    await waitFor(() => expect(result.current.messages).toHaveLength(3))
+    expect(result.current.error).toBe(detail)
+  })
+
+  it('should not start reading when a Send is accepted after it unmounts', async () => {
+    const acceptance = deferred<AgentTurnStarted>()
+    api.startConversation.mockReturnValue(acceptance.promise)
+    const { result, unmount } = renderConversation()
+    let sent: Promise<boolean> = Promise.resolve(false)
+    act(() => { sent = result.current.send('Hello', 'agent') })
+
+    unmount()
+    await act(async () => {
+      acceptance.resolve({ conversation_id: 'c1', turn_id: 't1' })
+      await sent
+    })
+
+    expect(api.getConversation).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['a proxy answers 502', { isAxiosError: true, response: { status: 502, data: '' } }, true],
     ['no response arrives', { isAxiosError: true, message: 'Network Error' }, true],
@@ -215,7 +270,7 @@ describe('useAgentConversation', () => {
   it('should drop a read of the conversation left that finishes after another is opened', async () => {
     const late = deferred<AgentConversationResponse>()
     api.getConversation.mockImplementation(async (conversationId: string) => (
-      conversationId === 'c1' ? late.promise : read([message(0, 'user', 'Other question')], null, false, 'c2')
+      conversationId === 'c1' ? late.promise : read([message(0, 'user', 'Other question')], null, false, { id: 'c2' })
     ))
     const { result } = renderConversation()
 
@@ -233,7 +288,7 @@ describe('useAgentConversation', () => {
   it('should keep the conversation opened while a Send for the one left was being accepted', async () => {
     const acceptance = deferred<AgentTurnStarted>()
     api.startConversation.mockReturnValue(acceptance.promise)
-    api.getConversation.mockResolvedValue(read([message(0, 'user', 'Other question')], null, false, 'c2'))
+    api.getConversation.mockResolvedValue(read([message(0, 'user', 'Other question')], null, false, { id: 'c2' }))
     const { result } = renderConversation()
 
     let accepted = false
@@ -340,7 +395,7 @@ describe('useAgentConversation', () => {
     saveOpenConversation('gone')
     const late = deferred<AgentConversationResponse>()
     api.getConversation.mockImplementation(async (conversationId: string) => (
-      conversationId === 'gone' ? late.promise : read([message(0, 'user', 'Other question')], null, false, 'c2')
+      conversationId === 'gone' ? late.promise : read([message(0, 'user', 'Other question')], null, false, { id: 'c2' })
     ))
     const { result } = renderConversation()
 

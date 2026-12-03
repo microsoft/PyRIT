@@ -195,6 +195,9 @@ jest.mock("./components/Layout/MainLayout", () => {
         <button onClick={() => navigate("/attack/history")} data-testid="nav-history">
           History
         </button>
+        <button onClick={() => navigate("/attack/chat/ar-1/conversations/conv-linked")}>
+          Open a reply's conversation link
+        </button>
         <button onClick={() => onNavigate("analytics")}>Analytics</button>
         <button onClick={() => onNavigate("scenarios")} data-testid="nav-scenarios">
           Scenarios
@@ -2170,6 +2173,29 @@ describe("App", () => {
     expect(screen.getByTestId("execution-read-only")).toHaveTextContent("true");
     expect(screen.getByTestId("last-response-id")).toHaveTextContent("last-response");
     expect(attacksApi.getAttack).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["shows it when it belongs to the attack", true, "conv-linked", "/attack/chat/ar-1/conversations/conv-linked"],
+    ["returns to the attack when it doesn't", false, "conv-main", "/attack/chat/ar-1"],
+  ])("checks a conversation of the open attack that a link opens in the app, and %s", async (
+    _case: string, valid: boolean, shown: string, path: string,
+  ) => {
+    const attack = {
+      attack_result_id: "ar-1", conversation_id: "conv-main", labels: {}, related_conversation_count: 1,
+      selected_conversation_id: "conv-main", selected_conversation_valid: true,
+    };
+    mockGetAttack
+      .mockResolvedValueOnce(attack)
+      .mockResolvedValueOnce({ ...attack, selected_conversation_id: "conv-linked", selected_conversation_valid: valid });
+    renderApp("/attack/chat/ar-1");
+    await waitFor(() => expect(screen.getByTestId("active-conversation-id")).toHaveTextContent("conv-main"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Open a reply's conversation link" }));
+
+    await waitFor(() => expect(mockGetAttack).toHaveBeenLastCalledWith("ar-1", "conv-linked"));
+    await waitFor(() => expect(screen.getByTestId("route-location")).toHaveTextContent(new RegExp(`^${path}$`)));
+    expect(screen.getByTestId("active-conversation-id")).toHaveTextContent(shown);
   });
 
   it("falls back to the main conversation when the deep-linked conversation is unknown", async () => {

@@ -7,7 +7,8 @@ const AGENT_TARGET_METADATA_KEY = 'agent_target_registry_name'
 const TOOL_EXECUTION_METADATA_KEY = 'pyrit_tool_execution'
 const TOOL_CALL_DATA_TYPE = 'function_call'
 const TOOL_RESULT_DATA_TYPE = 'function_call_output'
-const HIDDEN_DATA_TYPES: ReadonlySet<string> = new Set(['reasoning', TOOL_CALL_DATA_TYPE, TOOL_RESULT_DATA_TYPE])
+// A provider's own tool, such as a web search, is saved as a `tool_call` piece; it isn't reply text.
+const HIDDEN_DATA_TYPES: ReadonlySet<string> = new Set(['reasoning', 'tool_call', TOOL_CALL_DATA_TYPE, TOOL_RESULT_DATA_TYPE])
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

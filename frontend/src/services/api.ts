@@ -464,8 +464,7 @@ export const agentApi = {
     return response.data
   },
 
-  /** Reads messages after `after` (all when null), waiting up to a second for a running turn to end. */
-  /** Waits up to `waitMs` for a running turn to end before answering; 0 answers at once. */
+  /** Reads messages after `after` (all when null), waiting up to `waitMs` for a running turn to end; 0 answers at once. */
   getConversation: async (
     conversationId: string, after: number | null, signal?: AbortSignal, waitMs: number = PROGRESS_WAIT_MS,
   ): Promise<AgentConversationResponse> => {
@@ -771,7 +770,7 @@ export const scorersApi = {
 
 export const labelsApi = {
   getLabels: async (
-    source: 'attacks' | 'scenarios' = 'attacks',
+    source: 'attacks' | 'scenarios' | 'agent_conversations' = 'attacks',
     filters?: {
       operator?: string[]
       operation?: string[]

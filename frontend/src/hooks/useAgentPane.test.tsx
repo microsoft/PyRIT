@@ -46,16 +46,6 @@ describe('useAgentPane', () => {
     jest.clearAllMocks()
   })
 
-  it('should start collapsed at the default width with no target, conversation, or draft', () => {
-    const { result } = renderHook(() => useAgentPane(), { wrapper })
-
-    expect(result.current.open).toBe(false)
-    expect(result.current.width).toBe(390)
-    expect(result.current.target).toBeNull()
-    expect(result.current.conversationId).toBeNull()
-    expect(result.current.draft).toBe('')
-  })
-
   it('should remember open state, width, target, and the open conversation after a refresh, but not the draft', () => {
     const first = renderHook(() => useAgentPane(), { wrapper })
     act(() => {

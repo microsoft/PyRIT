@@ -61,27 +61,8 @@ export const useAgentPaneStyles = makeStyles({
   targetAction: {
     ...mobileTouchTarget,
   },
-  error: {
+  notice: {
     flexShrink: 0,
     margin: `0 ${tokens.spacingHorizontalM} ${tokens.spacingVerticalS}`,
-  },
-  readOnly: {
-    flexShrink: 0,
-    padding: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalM}`,
-    borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
-  },
-  statusBanner: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: tokens.spacingHorizontalS,
-    padding: `${tokens.spacingVerticalM} ${tokens.spacingHorizontalM}`,
-    backgroundColor: tokens.colorNeutralBackground3,
-    borderRadius: tokens.borderRadiusMedium,
-    border: `1px solid ${tokens.colorNeutralStroke1}`,
-  },
-  statusBannerText: {
-    minWidth: 0,
-    color: tokens.colorNeutralForeground2,
-    overflowWrap: 'anywhere',
   },
 })

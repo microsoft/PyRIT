@@ -82,6 +82,12 @@ async def test_agent_message_pieces_read_back_in_the_order_they_were_saved(sqlit
     assert [piece.original_value for piece in saved[-1].message_pieces] == ["first", "second", "third"]
 
 
+async def test_agent_conversation_operators_are_listed_once_each(sqlite_instance: MemoryInterface) -> None:
+    await _save_listed_async(sqlite_instance)
+
+    assert await sqlite_instance.get_agent_conversation_operators_async() == ["alice", "bob", "carol"]
+
+
 async def test_add_agent_messages_to_unknown_conversation_raises(sqlite_instance: MemoryInterface) -> None:
     conversation = AgentConversation(title="Never saved")
     with pytest.raises(LookupError, match=str(conversation.id)):

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { agentApi } from '@/services/api'
-import { toApiError } from '@/services/errors'
+import { apiErrorMessage, toApiError } from '@/services/errors'
 import type {
   ActiveAgentTurn,
   AgentConversationResponse,
@@ -51,14 +51,9 @@ export interface AgentConversationRead {
   readonly startNew: () => void
 }
 
-interface AgentConversationView {
-  readonly conversationId: string | null
-  readonly conversation: AgentConversationSummary | null
-  readonly messages: BackendMessage[]
-  readonly activeTurn: ActiveAgentTurn | null
-  readonly interrupted: boolean
-  readonly canContinue: boolean
-}
+type AgentConversationView = Pick<
+  AgentConversationRead, 'conversationId' | 'conversation' | 'messages' | 'activeTurn' | 'interrupted' | 'canContinue'
+>
 
 const EMPTY_VIEW: AgentConversationView = {
   conversationId: null, conversation: null, messages: [], activeTurn: null, interrupted: false, canContinue: true,
@@ -137,6 +132,12 @@ export function useAgentConversation(operator: string | null): AgentConversation
           return
         }
         const unreachable = failure.isNetworkError || UNREACHABLE_STATUSES.has(failure.status ?? 0)
+        // A backend that refused the read refuses it again, so the conversation is left and Send starts a new one.
+        if (!unreachable && failure.status != null && failure.status < 500) {
+          leave(EMPTY_VIEW)
+          setReadError({ detail: failure.detail, unreachable: false })
+          return
+        }
         setReadError({ detail: unreachable ? UNREACHABLE_TEXT : failure.detail, unreachable })
         await waitAsync(READ_RETRY_DELAY_MS, signal)
         continue
@@ -166,7 +167,11 @@ export function useAgentConversation(operator: string | null): AgentConversation
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the read sets state only once the backend answers
     if (restoredId !== null) startReading(restoredId, [])
-    return () => { reading.current?.abort() }
+    return () => {
+      // A Send answered after unmount is for a conversation the operator left, so it starts no read.
+      visit.current += 1
+      reading.current?.abort()
+    }
   }, [restoredId, startReading])
 
   const send = useCallback(async (
@@ -188,7 +193,13 @@ export function useAgentConversation(operator: string | null): AgentConversation
         ? await agentApi.startConversation(request)
         : await agentApi.startTurn(view.conversationId, request)
     } catch (cause: unknown) {
-      if (visit.current === sentDuring) setActionError(toApiError(cause).detail)
+      if (visit.current !== sentDuring) return false
+      const failure = toApiError(cause)
+      setActionError(apiErrorMessage(failure))
+      // Another tab's turn is running, or another operator owns the conversation; reading it again shows which.
+      if (view.conversationId !== null && (failure.status === 409 || failure.status === 403)) {
+        startReading(view.conversationId, view.messages)
+      }
       return false
     } finally {
       if (sending.current === sentDuring) sending.current = null
@@ -229,15 +240,10 @@ export function useAgentConversation(operator: string | null): AgentConversation
   const startNew = useCallback((): void => { leave(EMPTY_VIEW) }, [leave])
 
   return {
-    conversationId: view.conversationId,
-    conversation: view.conversation,
-    messages: view.messages,
-    activeTurn: view.activeTurn,
-    interrupted: view.interrupted,
+    ...view,
     starting,
     error: actionError ?? readError?.detail ?? null,
     unreachable: readError?.unreachable ?? false,
-    canContinue: view.canContinue,
     send,
     stop,
     open,

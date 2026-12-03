@@ -4,7 +4,6 @@ import { Button, Caption1, MessageBar, MessageBarBody, MessageBarActions, Popove
 import { SendRegular, DismissRegular, InfoRegular, CopyRegular, WarningRegular, SettingsRegular, ArrowSyncRegular } from '@fluentui/react-icons'
 
 import type { AttackTargetResolutionStatus, ChatSendOutcome, ConvertedFileChip, MessageAttachment, MultiSendOptions, PieceConversion, RequestGenerationDraft, TargetInstance, UndoLastSendAction } from '@/types'
-import StatusBanner from '@/components/StatusBanner'
 import { isTargetResolutionBlocking } from '@/utils/targetIdentity'
 import { useAttachmentUploads } from '@/hooks/useAttachmentUploads'
 
@@ -16,6 +15,33 @@ import GenerationSettings from './GenerationSettings'
 import { attachmentsFromFiles, PIECE_TYPE_TO_DATA_TYPE, withDraftIdentity } from './converterTypes'
 
 const DISABLED_WARNING_HOVER_DELAY_MS = 700
+
+interface StatusBannerProps {
+  icon: React.ReactElement
+  text: string
+  buttonText?: string
+  buttonIcon?: React.ReactElement
+  onButtonClick?: (() => void) | undefined
+  testId: string
+  className: string
+  textClassName: string
+  buttonTestId?: string
+  buttonClassName?: string
+}
+
+function StatusBanner({ icon, text, buttonText, buttonIcon, onButtonClick, testId, className, textClassName, buttonTestId, buttonClassName }: StatusBannerProps) {
+  return (
+    <div className={className} data-testid={testId}>
+      {icon}
+      <Text className={textClassName} size={300}>{text}</Text>
+      {onButtonClick && buttonText && (
+        <Button className={buttonClassName} appearance="primary"
+          {...(buttonIcon ? { icon: buttonIcon } : {})}
+          onClick={onButtonClick} data-testid={buttonTestId}>{buttonText}</Button>
+      )}
+    </div>
+  )
+}
 
 interface TargetResolutionBannerProps {
   status: AttackTargetResolutionStatus

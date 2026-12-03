@@ -16,8 +16,8 @@ const RESPONDING_HINT = 'Stop ends only this reply.'
 interface AgentComposerProps {
   /** Why the draft can't be sent now, shown under the message box; null when nothing blocks it. */
   readonly sendBlockedReason: string | null
-  /** Sends the draft. Send stays off without it. */
-  readonly onSend?: () => void
+  /** Sends the draft. */
+  readonly onSend: () => void
   /** While the agent replies, Stop replaces Send. */
   readonly responding?: boolean
   readonly onStop?: (() => void) | undefined
@@ -32,7 +32,7 @@ export default function AgentComposer({ sendBlockedReason, onSend, responding = 
   const { draft, setDraft } = useAgentPane()
   const messageBoxRef = useRef<HTMLTextAreaElement>(null)
   const draftEmpty = draft.trim() === ''
-  const canSend = !responding && Boolean(onSend) && sendBlockedReason === null && !draftEmpty
+  const canSend = !responding && sendBlockedReason === null && !draftEmpty
   const hint = responding ? RESPONDING_HINT
     : sendBlockedReason ?? (draftEmpty ? 'Type a message to send.' : 'Enter sends; Shift+Enter adds a line.')
 
@@ -44,7 +44,7 @@ export default function AgentComposer({ sendBlockedReason, onSend, responding = 
   }, [draft])
 
   const send = (): void => {
-    if (canSend) onSend?.()
+    if (canSend) onSend()
   }
 
   return (
