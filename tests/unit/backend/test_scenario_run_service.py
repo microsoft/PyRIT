@@ -6,6 +6,8 @@ Tests for ScenarioRunService.
 """
 
 import asyncio
+import base64
+import json
 import logging
 import threading
 import uuid
@@ -105,6 +107,7 @@ from unit.async_utils import (
     wait_for_completion_async,
     wait_for_event_async,
 )
+from unit.backend.mocks import count_served_scenario_deltas
 from unit.mocks import (
     MockPromptTarget,
     get_mock_target_identifier,
@@ -5647,7 +5650,11 @@ async def test_progress_page_starts_after_bookmark_when_results_share_timestamp(
     mock_memory.get_scenario_attack_result_deltas_async = AsyncMock(return_value=(deltas, False))
     service = ScenarioRunService()
     since = (
-        service._encode_progress_cursor(scenario_result_id=run_id, delta=make_delta(cursor_id))
+        service._encode_progress_cursor(
+            scenario_result_id=run_id,
+            delta=make_delta(cursor_id),
+            seen=sum(result_id <= cursor_id for result_id in result_ids),
+        )
         if cursor_id is not None
         else None
     )
@@ -5660,11 +5667,14 @@ async def test_progress_page_starts_after_bookmark_when_results_share_timestamp(
         str(uuid.UUID(int=result_id)) for result_id in expected_ids
     ]
     assert progress.has_more is has_more
+    assert progress.reset is False
     assert (progress.plan is not None) is (since is None)
     assert progress.summary.overall.completed == len(deltas)
     if expected_ids:
         assert progress.next_cursor == service._encode_progress_cursor(
-            scenario_result_id=run_id, delta=make_delta(expected_ids[-1])
+            scenario_result_id=run_id,
+            delta=make_delta(expected_ids[-1]),
+            seen=result_ids.index(expected_ids[-1]) + 1,
         )
     else:
         assert progress.next_cursor == since
@@ -5698,7 +5708,9 @@ async def test_progress_page_finds_bookmark_without_scanning_all_results(mock_me
         objective_scorer_identifier=None,
     )
     bookmark_index = result_count // 2
-    since = service._encode_progress_cursor(scenario_result_id=run_id, delta=deltas[bookmark_index])
+    since = service._encode_progress_cursor(
+        scenario_result_id=run_id, delta=deltas[bookmark_index], seen=bookmark_index + 1
+    )
     tracked_deltas = MagicMock(spec=tuple)
     tracked_deltas.__len__.return_value = len(snapshot.deltas)
     tracked_deltas.__iter__.side_effect = lambda: iter(snapshot.deltas)
@@ -5768,7 +5780,7 @@ async def test_get_progress_cache_only_maps_new_storage_rows(mock_memory) -> Non
             ([deltas[1]], False),
         ]
     )
-    service = ScenarioRunService()
+    service = ScenarioRunService(memory=count_served_scenario_deltas(mock_memory))
 
     first = await service.get_run_progress_async(
         scenario_result_id=str(header.id),
@@ -5859,7 +5871,7 @@ async def test_get_progress_cache_refreshes_identifier_enriched_after_insert(moc
             ([post_enrichment, appended], False),
         ]
     )
-    service = ScenarioRunService()
+    service = ScenarioRunService(memory=count_served_scenario_deltas(mock_memory))
 
     first = await service.get_run_progress_async(scenario_result_id=str(header.id), since=None, limit=25)
     second = await service.get_run_progress_async(scenario_result_id=str(header.id), since=None, limit=25)
@@ -6060,7 +6072,7 @@ async def test_get_progress_refreshes_enriched_rows_across_storage_pages(mock_me
 
     mock_memory.get_scenario_result_header_async = AsyncMock(return_value=header)
     mock_memory.get_scenario_attack_result_deltas_async = AsyncMock(side_effect=get_deltas)
-    service = ScenarioRunService()
+    service = ScenarioRunService(memory=count_served_scenario_deltas(mock_memory))
 
     first = await service.get_run_progress_async(scenario_result_id=run_id, since=None, limit=100)
 
@@ -6552,7 +6564,7 @@ def test_decode_progress_cursor_rejects_cross_run_cursor() -> None:
         execution_time_ms=10,
         timestamp=datetime(2025, 1, 1, tzinfo=UTC),
     )
-    cursor = ScenarioRunService._encode_progress_cursor(scenario_result_id="run-a", delta=delta)
+    cursor = ScenarioRunService._encode_progress_cursor(scenario_result_id="run-a", delta=delta, seen=1)
 
     with pytest.raises(ValueError, match="does not belong"):
         ScenarioRunService._decode_progress_cursor(since=cursor, scenario_result_id="run-b")
@@ -6561,3 +6573,154 @@ def test_decode_progress_cursor_rejects_cross_run_cursor() -> None:
 def test_decode_progress_cursor_rejects_malformed_cursor() -> None:
     with pytest.raises(ValueError, match="Malformed"):
         ScenarioRunService._decode_progress_cursor(since="not-a-cursor", scenario_result_id="run-a")
+
+
+@pytest.mark.parametrize("seen", [None, -1, True, "2"])
+def test_decode_progress_cursor_rejects_invalid_seen_count(seen: object) -> None:
+    payload: dict[str, object] = {
+        "v": 2,
+        "run": "run-a",
+        "timestamp": datetime(2025, 1, 1, tzinfo=UTC).isoformat(),
+        "attack_result_id": str(uuid.UUID(int=1)),
+    }
+    if seen is not None:
+        payload["seen"] = seen
+    cursor = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+
+    with pytest.raises(ValueError, match="Malformed"):
+        ScenarioRunService._decode_progress_cursor(since=cursor, scenario_result_id="run-a")
+
+
+def _make_progress_delta(*, result_id: int) -> ScenarioAttackResultDelta:
+    return ScenarioAttackResultDelta(
+        attack_result_id=str(uuid.UUID(int=result_id)),
+        conversation_id=f"conversation-{result_id}",
+        objective=f"objective-{result_id}",
+        outcome=AttackOutcome.SUCCESS,
+        execution_time_ms=0,
+        timestamp=datetime(2025, 1, 1, tzinfo=UTC) + timedelta(seconds=result_id),
+    )
+
+
+@pytest.mark.parametrize(
+    ("version", "seen"),
+    [
+        pytest.param(2, 1, id="fewer-held-than-stored"),
+        pytest.param(1, None, id="version-1-cursor"),
+    ],
+)
+async def test_get_run_progress_resets_stale_cursor_to_first_result(
+    *, mock_memory: MagicMock, version: int, seen: int | None
+) -> None:
+    header = make_scenario_result(attack_results={})
+    run_id = str(header.id)
+    deltas = [_make_progress_delta(result_id=result_id) for result_id in (1, 2, 3)]
+    mock_memory.get_scenario_result_header_async = AsyncMock(return_value=header)
+    mock_memory.get_scenario_attack_result_deltas_async = AsyncMock(return_value=(deltas, False))
+    mock_memory.get_scenario_attack_result_count_async = AsyncMock(return_value=len(deltas))
+    payload: dict[str, object] = {
+        "v": version,
+        "run": run_id,
+        "timestamp": deltas[1].timestamp.isoformat(),
+        "attack_result_id": deltas[1].attack_result_id,
+    }
+    if seen is not None:
+        payload["seen"] = seen
+    since = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+    service = ScenarioRunService()
+
+    progress = await service.get_run_progress_async(scenario_result_id=run_id, since=since, limit=2)
+
+    assert progress is not None
+    assert progress.reset is True
+    assert progress.plan is not None
+    assert [result.attack_result_id for result in progress.results] == [
+        deltas[0].attack_result_id,
+        deltas[1].attack_result_id,
+    ]
+    assert progress.has_more is True
+    assert progress.next_cursor == service._encode_progress_cursor(scenario_result_id=run_id, delta=deltas[1], seen=2)
+
+
+async def test_get_run_progress_resets_version_1_cursor_without_results(mock_memory: MagicMock) -> None:
+    header = make_scenario_result(attack_results={})
+    run_id = str(header.id)
+    mock_memory.get_scenario_result_header_async = AsyncMock(return_value=header)
+    mock_memory.get_scenario_attack_result_deltas_async = AsyncMock(return_value=([], False))
+    mock_memory.get_scenario_attack_result_count_async = AsyncMock(return_value=0)
+    delta = _make_progress_delta(result_id=1)
+    payload = {
+        "v": 1,
+        "run": run_id,
+        "timestamp": delta.timestamp.isoformat(),
+        "attack_result_id": delta.attack_result_id,
+    }
+    since = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+
+    progress = await ScenarioRunService().get_run_progress_async(scenario_result_id=run_id, since=since, limit=10)
+
+    assert progress is not None
+    assert progress.reset is True
+    assert progress.results == []
+    assert progress.next_cursor is None
+
+
+async def _store_progress_run_async(*, memory: SQLiteMemory) -> str:
+    run_id = uuid.uuid4()
+    await memory.add_scenario_results_to_memory_async(
+        scenario_results=[
+            make_scenario_result(
+                id=run_id,
+                objective_target_identifier=get_mock_target_identifier(),
+                attack_results={},
+                scenario_run_state=ScenarioRunState.IN_PROGRESS,
+            )
+        ]
+    )
+    return str(run_id)
+
+
+def _make_progress_attack_result(*, run_id: str, name: str, offset_ms: int) -> AttackResult:
+    return AttackResult(
+        conversation_id=str(uuid.uuid4()),
+        objective=f"objective {name}",
+        outcome=AttackOutcome.SUCCESS,
+        attribution_parent_id=run_id,
+        attribution_data={"parent_collection": name, "seed_group_id": "seed-0", "result_role": "target_facing"},
+        timestamp=datetime(2026, 11, 29, tzinfo=UTC) + timedelta(milliseconds=offset_ms),
+    )
+
+
+async def test_get_run_progress_delivers_result_committed_behind_cursor_async(sqlite_instance: SQLiteMemory) -> None:
+    run_id = await _store_progress_run_async(memory=sqlite_instance)
+    first = _make_progress_attack_result(run_id=run_id, name="baseline", offset_ms=0)
+    late = _make_progress_attack_result(run_id=run_id, name="base64", offset_ms=1_000)
+    last = _make_progress_attack_result(run_id=run_id, name="rot13", offset_ms=2_000)
+    service = ScenarioRunService(memory=sqlite_instance)
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[first, last])
+    live = await service.get_run_progress_from_storage_async(
+        scenario_result_id=run_id, since=None, limit=100, active_group_ids=[]
+    )
+    assert live is not None
+    assert [result.attack_result_id for result in live.results] == [first.attack_result_id, last.attack_result_id]
+
+    # A concurrent attack created this result before ``last`` but saved it after the poll.
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[late])
+    await sqlite_instance.update_scenario_run_state_async(
+        scenario_result_id=run_id, scenario_run_state=ScenarioRunState.COMPLETED
+    )
+    expected_ids = [first.attack_result_id, late.attack_result_id, last.attack_result_id]
+    fresh = await service.get_run_progress_from_storage_async(
+        scenario_result_id=run_id, since=None, limit=100, active_group_ids=[]
+    )
+    resumed = await service.get_run_progress_from_storage_async(
+        scenario_result_id=run_id, since=live.next_cursor, limit=100, active_group_ids=[]
+    )
+
+    assert fresh is not None
+    assert [result.attack_result_id for result in fresh.results] == expected_ids
+    assert fresh.summary.overall.completed == 3
+    assert resumed is not None
+    assert resumed.reset is True
+    assert resumed.plan == fresh.plan
+    assert [result.attack_result_id for result in resumed.results] == expected_ids

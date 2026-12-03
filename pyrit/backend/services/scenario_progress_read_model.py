@@ -190,12 +190,8 @@ class ScenarioProgressReadModel:
         """
         async with self._refresh_run_async(scenario_result_id=scenario_result_id):
             entry = self._get_cache_entry(scenario_result_id=scenario_result_id, plan=plan, terminal=terminal)
-            first_new_index = len(entry.results)
-            deltas_updated = await self._hydrate_new_deltas_async(
-                scenario_result_id=scenario_result_id,
-                entry=entry,
-                terminal=terminal,
-                max_deltas=max_deltas,
+            entry, first_new_index, deltas_updated = await self._refresh_cache_entry_async(
+                scenario_result_id=scenario_result_id, entry=entry, terminal=terminal, max_deltas=max_deltas
             )
             scorer_metrics = (
                 await asyncio.to_thread(
@@ -324,6 +320,55 @@ class ScenarioProgressReadModel:
             plan=summary_plan,
             has_more=entry.has_more,
         )
+
+    async def _refresh_cache_entry_async(
+        self, *, scenario_result_id: str, entry: _ProgressCacheEntry, terminal: bool, max_deltas: int | None
+    ) -> tuple[_ProgressCacheEntry, int, bool]:
+        """
+        Hydrate new deltas, rebuilding the entry once when storage holds rows the cursor skipped.
+
+        Returns:
+            tuple[_ProgressCacheEntry, int, bool]: The current entry, the first result index
+                to map, and whether any delta changed.
+        """
+        first_new_index = len(entry.results)
+        deltas_updated = await self._hydrate_new_deltas_async(
+            scenario_result_id=scenario_result_id, entry=entry, terminal=terminal, max_deltas=max_deltas
+        )
+        if await self._cache_matches_storage_async(scenario_result_id=scenario_result_id, entry=entry):
+            return entry, first_new_index, deltas_updated
+        entry = _ProgressCacheEntry(plan_signature=entry.plan_signature)
+        self._cache[scenario_result_id] = entry
+        await self._hydrate_new_deltas_async(
+            scenario_result_id=scenario_result_id, entry=entry, terminal=terminal, max_deltas=max_deltas
+        )
+        return entry, 0, True
+
+    async def _cache_matches_storage_async(self, *, scenario_result_id: str, entry: _ProgressCacheEntry) -> bool:
+        """
+        Check that storage holds no results behind the cache cursor that the cache never read.
+
+        Result timestamps record creation, so a concurrent attack can commit a row
+        ordered before a cursor that already passed it. Comparing the stored count
+        through the cursor with the cached count detects such late commits and deletions.
+
+        Returns:
+            bool: Whether the cached deltas match storage through the cursor.
+        """
+        if entry.cursor is None:
+            return True
+        stored_count = await self._memory.get_scenario_attack_result_count_async(
+            scenario_result_id=scenario_result_id, through=entry.cursor
+        )
+        if stored_count == len(entry.deltas):
+            return True
+        logger.info(
+            "Scenario run %s has %d stored results through the progress cursor but %d cached; rebuilding.",
+            scenario_result_id,
+            stored_count,
+            len(entry.deltas),
+        )
+        return False
 
     async def _hydrate_new_deltas_async(
         self,

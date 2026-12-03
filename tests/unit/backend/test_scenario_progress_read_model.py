@@ -74,6 +74,7 @@ from unit.async_utils import (
     wait_for_event_async,
     wait_for_worker_ready_async,
 )
+from unit.backend.mocks import count_served_scenario_deltas
 from unit.mocks import MockPromptTarget, get_mock_target_identifier, make_scenario_result
 
 
@@ -101,7 +102,9 @@ async def test_progress_preserves_real_dataset_seed_identifiers_async() -> None:
     delta = _make_delta(run_id=str(uuid.uuid4())).model_copy(update={"atomic_attack_identifier": identifier})
     memory = MagicMock(spec=MemoryInterface)
     memory.get_scenario_attack_result_deltas_async = AsyncMock(return_value=([delta], False))
-    snapshot = await _get_snapshot_async(read_model=ScenarioProgressReadModel(memory=memory), run_id="dataset-run")
+    snapshot = await _get_snapshot_async(
+        read_model=ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory)), run_id="dataset-run"
+    )
     assert snapshot.results[0].seed_identifiers[0].parameters["dataset_name"] == "saved_dataset"
     assert snapshot.results[0].seed_identifiers[0].parameters["value"] == "Review this response."
 
@@ -189,7 +192,7 @@ async def test_progress_reuses_metrics_until_file_changes_even_for_finished_runs
     )
     memory = MagicMock(spec=MemoryInterface)
     memory.get_scenario_attack_result_deltas_async = AsyncMock(return_value=([], False))
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
 
     async def read_progress_async(run_id: str = "run") -> ScenarioProgressSnapshot:
         return await read_model.get_snapshot_async(
@@ -340,7 +343,7 @@ async def test_progress_updates_scorer_identity_without_new_results(tmp_path: Pa
     )
     memory = MagicMock(spec=MemoryInterface)
     memory.get_scenario_attack_result_deltas_async = AsyncMock(return_value=([], False))
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
 
     with patch.object(progress_module, "SCORER_EVALS_PATH", tmp_path):
         snapshots = [
@@ -367,7 +370,7 @@ async def test_progress_updates_scorer_identity_without_new_results(tmp_path: Pa
 async def test_slow_metrics_read_does_not_block_other_progress_requests(cancel_request: bool) -> None:
     memory = MagicMock(spec=MemoryInterface)
     memory.get_scenario_attack_result_deltas_async = AsyncMock(return_value=([], False))
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
     loop = asyncio.get_running_loop()
     loop_thread_id = threading.get_ident()
     started = asyncio.Event()
@@ -424,7 +427,7 @@ async def test_slow_metrics_read_does_not_block_other_progress_requests(cancel_r
 async def test_progress_reports_metrics_file_permission_errors() -> None:
     memory = MagicMock(spec=MemoryInterface)
     memory.get_scenario_attack_result_deltas_async = AsyncMock(return_value=([], False))
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
     with patch.object(Path, "stat", side_effect=PermissionError("Cannot read scorer metrics")):
         with pytest.raises(PermissionError, match="Cannot read scorer metrics"):
             await read_model.get_snapshot_async(
@@ -452,7 +455,7 @@ async def test_get_snapshot_evicts_least_recently_used_run() -> None:
         return ([deltas[scenario_result_id]], False) if cursor is None else ([], False)
 
     memory.get_scenario_attack_result_deltas_async = AsyncMock(side_effect=get_deltas)
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
 
     with patch.object(ScenarioProgressReadModel, "_CACHE_MAX_RUNS", 2):
         first = await _get_snapshot_async(read_model=read_model, run_id="run-a")
@@ -485,7 +488,7 @@ async def test_interrupted_refresh_releases_lock_and_updates_partially_loaded_su
     first = _make_delta(run_id="run", index=0)
     second = _make_delta(run_id="run", index=1)
     memory.get_scenario_attack_result_deltas_async.return_value = ([first], False)
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
     initial = await _get_snapshot_async(read_model=read_model, run_id="run")
     assert initial.summary.overall.completed == 1
     blocked = asyncio.Event()
@@ -545,7 +548,7 @@ async def test_async_snapshots_share_cache_and_cursor() -> None:
         ([deltas[1]], False),
         ([deltas[2]], False),
     ]
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
 
     first = await _get_snapshot_async(read_model=read_model, run_id="shared")
     second = await _get_snapshot_async(read_model=read_model, run_id="shared")
@@ -577,7 +580,7 @@ async def test_cancelled_waiter_preserves_run_lock_without_blocking_other_runs()
         return ([_make_delta(run_id=scenario_result_id)], False) if cursor is None else ([], False)
 
     memory.get_scenario_attack_result_deltas_async.side_effect = get_deltas_async
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
     owner = asyncio.create_task(_get_snapshot_async(read_model=read_model, run_id="owner"))
 
     async def wait_for_snapshot_async(started: asyncio.Event) -> ScenarioProgressSnapshot:
@@ -680,7 +683,7 @@ async def test_owner_handoff_keeps_waiter_cache_under_pressure(owner_exit: str) 
         return [], False
 
     memory.get_scenario_attack_result_deltas_async = AsyncMock(side_effect=get_deltas_async)
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
 
     async def wait_for_snapshot_async(started: asyncio.Event) -> ScenarioProgressSnapshot:
         started.set()
@@ -761,7 +764,7 @@ async def test_owner_handoff_keeps_waiter_cache_under_pressure(owner_exit: str) 
 async def test_storage_error_releases_refresh_lock() -> None:
     memory = MagicMock(spec=MemoryInterface)
     memory.get_scenario_attack_result_deltas_async.side_effect = RuntimeError("storage failed")
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
 
     with pytest.raises(RuntimeError, match="storage failed"):
         await _get_snapshot_async(read_model=read_model, run_id="run")
@@ -782,7 +785,7 @@ async def test_snapshot_error_releases_refresh_ownership() -> None:
     memory = MagicMock(spec=MemoryInterface)
     delta = _make_delta(run_id="run")
     memory.get_scenario_attack_result_deltas_async = AsyncMock(side_effect=[([delta], False), ([], False)])
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
 
     with patch.object(read_model, "_build_snapshot", side_effect=RuntimeError("snapshot failed")):
         with pytest.raises(RuntimeError, match="snapshot failed"):
@@ -812,7 +815,7 @@ async def test_get_snapshot_protects_run_with_waiters_from_lru_eviction() -> Non
         return ([_make_delta(run_id=scenario_result_id)], False) if cursor is None else ([], False)
 
     memory.get_scenario_attack_result_deltas_async = AsyncMock(side_effect=get_deltas_async)
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
 
     async def wait_for_snapshot_async(started: asyncio.Event) -> ScenarioProgressSnapshot:
         started.set()
@@ -882,7 +885,7 @@ async def test_protected_cache_overflow_is_trimmed_when_callers_exit(first_exit:
         return [_make_delta(run_id=scenario_result_id)], False
 
     memory.get_scenario_attack_result_deltas_async = AsyncMock(side_effect=get_deltas_async)
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
     with patch.object(ScenarioProgressReadModel, "_CACHE_MAX_RUNS", 1):
         tasks = {
             run_id: asyncio.create_task(_get_snapshot_async(read_model=read_model, run_id=run_id)) for run_id in run_ids
@@ -937,7 +940,7 @@ async def test_get_snapshot_invalidates_cache_when_plan_changes_while_waiting() 
         return [delta], False
 
     memory.get_scenario_attack_result_deltas_async = AsyncMock(side_effect=get_deltas_async)
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
 
     def make_plan(group_id: str) -> ScenarioRunPlan:
         return ScenarioRunPlan(
@@ -1155,7 +1158,7 @@ async def test_get_snapshot_updates_summary_without_new_rows(
     memory.get_scenario_attack_result_deltas_async = AsyncMock(
         side_effect=[([deltas[0]], False), ([], False), ([], False)]
     )
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
 
     with patch.object(read_model, "_map_progress_delta", wraps=read_model._map_progress_delta) as map_delta:
         first = await read_model.get_snapshot_async(
@@ -1216,7 +1219,7 @@ async def test_get_snapshot_keeps_concurrent_runs_isolated() -> None:
         return ([_make_delta(run_id=scenario_result_id)], False) if cursor is None else ([], False)
 
     memory.get_scenario_attack_result_deltas_async = AsyncMock(side_effect=get_deltas)
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
     run_ids = [f"run-{index}" for index in range(8)]
 
     async def read_run_async(run_id: str) -> ScenarioProgressSnapshot:
@@ -1513,7 +1516,7 @@ class TestScenarioResultRoles:
         legacy_memory = MagicMock(spec=MemoryInterface)
         legacy_memory.get_scenario_attack_result_deltas_async = AsyncMock(return_value=(legacy_deltas, False))
 
-        legacy = await ScenarioProgressReadModel(memory=legacy_memory).get_snapshot_async(
+        legacy = await ScenarioProgressReadModel(memory=count_served_scenario_deltas(legacy_memory)).get_snapshot_async(
             scenario_result_id=run_id,
             plan=plan,
             plan_complete=True,
@@ -1612,7 +1615,7 @@ async def test_legacy_plan_groups_read_as_unknown_kind_async() -> None:
         "seed_groups": [{"id": "seed-0", "objective_sha256": "sha-legacy-0", "objective": "objective-legacy-0"}],
     }
 
-    with_plan = await ScenarioProgressReadModel(memory=memory).get_snapshot_async(
+    with_plan = await ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory)).get_snapshot_async(
         scenario_result_id="legacy",
         plan=ScenarioRunPlan.model_validate(stored_plan),
         plan_complete=True,
@@ -1620,7 +1623,9 @@ async def test_legacy_plan_groups_read_as_unknown_kind_async() -> None:
         terminal=True,
         objective_scorer_identifier=None,
     )
-    without_plan = await _get_snapshot_async(read_model=ScenarioProgressReadModel(memory=memory), run_id="legacy")
+    without_plan = await _get_snapshot_async(
+        read_model=ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory)), run_id="legacy"
+    )
 
     # A stored legacy plan is re-saved without gaining a kind, and progress reports it as unknown.
     resaved = ScenarioRunPlan.model_validate(stored_plan).model_dump(mode="json", exclude_none=True)
@@ -1674,7 +1679,7 @@ async def test_get_snapshot_replaces_and_reorders_reemitted_delta_async() -> Non
     memory.get_scenario_attack_result_deltas_async = AsyncMock(
         side_effect=[([before, delta, after], False), ([bumped], False), ([], False)]
     )
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
 
     first = await _get_snapshot_async(read_model=read_model, run_id="run-state")
     second = await _get_snapshot_async(read_model=read_model, run_id="run-state")
@@ -1715,7 +1720,7 @@ async def test_get_snapshot_orders_replacements_and_new_rows_across_pages_async(
             ([second_bumped], False),
         ]
     )
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
     await _get_snapshot_async(read_model=read_model, run_id="run-pages")
     snapshot = await _get_snapshot_async(read_model=read_model, run_id="run-pages")
 
@@ -1741,7 +1746,7 @@ async def test_get_snapshot_recovers_reordered_replacement_after_interrupted_ref
     memory.get_scenario_attack_result_deltas_async = AsyncMock(
         side_effect=[([first, second], False), ([bumped], True), error_type(), ([], False)]
     )
-    read_model = ScenarioProgressReadModel(memory=memory)
+    read_model = ScenarioProgressReadModel(memory=count_served_scenario_deltas(memory))
     initial = await _get_snapshot_async(read_model=read_model, run_id="run-interrupted")
 
     with pytest.raises(error_type):
