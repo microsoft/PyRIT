@@ -266,7 +266,7 @@ function parseValue(value: unknown): AttackAnalyticsValue {
   if (!isRecord(value)) throw new Error('Invalid filter value.')
   requireKeys(value, ['kind', 'value'])
   if ((value.kind === 'value' || value.kind === 'legacy_operation_name') &&
-    typeof value.value === 'string' && [...value.value].length <= 4096) {
+    typeof value.value === 'string' && Array.from(value.value).length <= 4096) {
     return { kind: value.kind, value: value.value }
   }
   if ((value.kind === 'missing' || value.kind === 'no_converters') && value.value === null) {
@@ -304,7 +304,7 @@ function parseFilter(value: unknown): AttackAnalyticsFilter {
     throw new Error('ALL matching and no-converters values apply only to converter filters.')
   }
   if ((dimension.name === 'operation' || dimension.name === 'operator') &&
-    values.some((item: AttackAnalyticsValue) => item.value !== null && [...item.value].length > 128)) {
+    values.some((item: AttackAnalyticsValue) => item.value !== null && Array.from(item.value).length > 128)) {
     throw new Error('Operation and operator values must not exceed 128 characters.')
   }
   return { dimension, values, match_mode: matchMode }

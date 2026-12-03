@@ -297,13 +297,13 @@ export default function SeedExampleDetail({
 
   // Stable across renders so the memoized members are not invalidated by a new callback.
   const copyText = useCallback((key: string, value: string): void => {
-    const write = navigator.clipboard?.writeText
-    if (!write) {
+    const clipboard = navigator.clipboard
+    if (!clipboard?.writeText) {
       setCopiedKey(null)
       setFailedKey(key)
       return
     }
-    write.call(navigator.clipboard, value).then(() => {
+    clipboard.writeText(value).then(() => {
       setCopiedKey(key)
       setFailedKey(null)
     }).catch(() => {

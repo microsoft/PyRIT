@@ -444,10 +444,22 @@ class ScenarioRunSizeEstimate(BaseModel):
 ScenarioDefaultRunSizeEstimate = ScenarioRunSizeEstimate
 
 
+class ScenarioModuleSummary(BaseModel):
+    """A built-in scenario package, such as ``garak``, that groups related scenarios."""
+
+    name: str = Field(..., description="Package name, which prefixes its scenario names (e.g., 'garak')")
+    display_name: str = Field(..., description="Human-readable package name (e.g., 'AI Red Team')")
+    description: str = Field("", description="One-line summary of the package's scenarios")
+
+
 class RegisteredScenario(BaseModel):
     """Summary of a registered scenario."""
 
     scenario_name: str = Field(..., description="Scenario name  (e.g., 'foundry.red_team_agent')")
+    module: str | None = Field(
+        None,
+        description="Built-in scenario package (e.g., 'foundry'); None for scenarios registered outside PyRIT",
+    )
     scenario_type: str = Field(..., description="Scenario type identifier (e.g., 'RedTeamAgentScenario')")
     scenario_version: int = Field(1, ge=1, description="Scenario definition version used for default metadata")
     supports_objective_scorer: bool = False
@@ -539,6 +551,9 @@ class RunScenarioRequest(_DatasetRequestModel, _ScenarioLaunchOptions):
 
     technique_override: TechniqueOverride | None = None
     objective_scorer: RegisteredComponentReference | None = None
+    prepare_in_background: bool = Field(
+        False, description="For a fresh run, save a preparing run first and load its datasets while it starts."
+    )
 
     scenario_name: _RequestName = Field(..., description="Scenario name (e.g., 'foundry.red_team_agent')")
     target_name: _RequestName | None = Field(
@@ -605,6 +620,7 @@ class ScenarioRunSummary(BaseModel):
     scenario_registry_name: str | None = Field(None, description="Requested scenario registry key when available")
     scenario_version: int = Field(0, ge=0, description="Version of the scenario")
     status: ScenarioRunState = Field(..., description="Current run status")
+    dataset_preparation_pending: bool = Field(False, description="The run has not yet finished preparing its datasets")
     created_at: datetime = Field(..., description="When the run was created")
     started_at: datetime | None = Field(None, description="When active scenario execution started")
     updated_at: datetime = Field(..., description="When the run status last changed")
@@ -666,6 +682,7 @@ class ScenarioRunListItem(BaseModel):
     scenario_registry_name: str | None = Field(None, description="Requested scenario registry key when available")
     scenario_version: int = Field(0, ge=0, description="Version of the scenario")
     status: ScenarioRunState = Field(..., description="Current run status")
+    dataset_preparation_pending: bool = Field(False, description="The run has not yet finished preparing its datasets")
     created_at: datetime = Field(..., description="When the run was created")
     started_at: datetime | None = Field(None, description="When active scenario execution started")
     updated_at: datetime = Field(..., description="When the run status last changed")

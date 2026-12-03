@@ -54,6 +54,7 @@ if TYPE_CHECKING:
         ScenarioDatasetSummary,
         ScenarioDefaultRunSizeEstimate,
         ScenarioLaunchConfiguration,
+        ScenarioModuleSummary,
         ScenarioPreset,
         ScenarioProducerCategoryCounts,
         ScenarioProducerCounts,
@@ -188,6 +189,7 @@ if TYPE_CHECKING:
         ScenarioDatasetSettings,
         ScenarioDatasetSourceSettings,
     )
+    from pyrit.models.scenario_dataset_preparation import ScenarioDatasetPreparation
     from pyrit.models.scenario_dataset_size_estimate import (
         AllAvailableDatasetSize,
         BoundedDatasetSize,
@@ -286,6 +288,7 @@ if TYPE_CHECKING:
         ProgramExecutionScorable,
         ProgramResult,
         Regex,
+        SatisfiesRubric,
         Scorable,
         ScorableUnion,
         Score,
@@ -507,6 +510,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScenarioDatasetRequest": "pyrit.models.scenario_dataset",
     "ScenarioDatasetSettings": "pyrit.models.scenario_dataset",
     "ScenarioDatasetSourceSettings": "pyrit.models.scenario_dataset",
+    "ScenarioDatasetPreparation": "pyrit.models.scenario_dataset_preparation",
     "DatasetLimitInput": "pyrit.models.scenario_dataset_size_estimate",
     "DatasetLimitState": "pyrit.models.scenario_dataset_size_estimate",
     "IndeterminateDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
@@ -631,6 +635,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "JsonSchemaDefinition": "pyrit.models.target",
     "ScorerTargetResponsePayload": "pyrit.models.score",
     "MatchesObjective": "pyrit.models.score",
+    "SatisfiesRubric": "pyrit.models.score",
     "MEDIA_PATH_DATA_TYPES": "pyrit.models.literals",
     "Message": "pyrit.models.messages.message",
     "MessagePiece": "pyrit.models.messages.message_piece",
@@ -697,6 +702,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScenarioPreset": "pyrit.models.catalog",
     "ResolveScenarioPresetRequest": "pyrit.models.catalog",
     "ScenarioLaunchConfiguration": "pyrit.models.catalog",
+    "ScenarioModuleSummary": "pyrit.models.catalog",
     "ScenarioSuite": "pyrit.models.catalog",
     "ScenarioSuiteEntry": "pyrit.models.catalog",
     "ScenarioProducerCategoryCounts": "pyrit.models.catalog",

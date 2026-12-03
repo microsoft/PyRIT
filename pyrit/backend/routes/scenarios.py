@@ -9,6 +9,7 @@ and managing scenario runs.
 
 Route structure:
     /api/scenarios/catalog       — scenario catalog (list + detail)
+    /api/scenarios/modules       — built-in scenario packages that group the catalog
     /api/scenarios/runs          — scenario execution lifecycle
 """
 
@@ -30,6 +31,7 @@ from pyrit.backend.models import (
     DatasetExampleSelectionProblemDetail,
     DatasetListResponse,
     ListRegisteredScenariosResponse,
+    ListScenarioModulesResponse,
     ProblemDetail,
     ScenarioRunListResponse,
 )
@@ -149,6 +151,17 @@ async def list_scenarios(  # pyrit-async-suffix-exempt
         cursor=cursor,
         include_estimates=include_estimates,
     )
+
+
+@router.get("/modules", response_model=ListScenarioModulesResponse)
+async def list_scenario_modules_async() -> ListScenarioModulesResponse:
+    """
+    List the built-in scenario packages, such as Garak, that group the catalog.
+
+    Returns:
+        ListScenarioModulesResponse: Each package's name, display name, and description.
+    """
+    return await run_in_threadpool(get_scenario_service().list_modules)
 
 
 @router.get(
@@ -310,8 +323,9 @@ async def start_scenario_run(  # pyrit-async-suffix-exempt
     Start a new scenario run as a background task.
 
     Initialization runs eagerly so configuration errors surface here, then the run
-    itself continues in the background. Returns a scenario_result_id that can be
-    polled for status.
+    itself continues in the background. With ``prepare_in_background``, a fresh run is
+    saved before its datasets load, and loads them in the background. Returns a
+    scenario_result_id that can be polled for status.
 
     Args:
         request: Scenario run configuration.
@@ -490,7 +504,11 @@ async def get_scenario_run(scenario_result_id: IdentifierStr) -> ScenarioRunSumm
 async def get_scenario_run_progress(  # pyrit-async-suffix-exempt
     *,
     scenario_result_id: IdentifierStr,
-    since: CursorStr | None = Query(None, description="Opaque ascending progress cursor"),
+    since: CursorStr | None = Query(
+        None,
+        description="Opaque ascending progress cursor. Once the run stops, a cursor issued while it ran "
+        "is answered from the first result, so merge results by attack_result_id.",
+    ),
     limit: int = Query(100, ge=1, le=500),
 ) -> ScenarioRunProgress:
     """
