@@ -20,9 +20,9 @@ This module exposes two complementary probes:
   assets. That probe is available for OpenAI Chat, Responses,
   and LiteLLM; other adapters retain their declared tool-history support.
 * ``_discover_input_file_types_async`` discovers which file types a target
-  accepts as ``binary_path`` input. It sends a file of unknown type first; a
-  target that accepts it is assumed to accept any file type (``*/*``). Otherwise
-  it sends a short list of common document types and records each accepted MIME type.
+  accepts as ``binary_path`` input. It sends a file of unknown type and a short
+  list of common document types. A target that accepts every one is assumed to
+  accept any file type (``*/*``); otherwise each accepted MIME type is recorded.
 
 .. note::
    Output modality probing is intentionally not provided. Unlike inputs,
@@ -907,12 +907,12 @@ DEFAULT_TEST_ASSETS: dict[PromptDataType, str] = {
 }
 
 # A file whose extension no provider recognizes, sent as ``application/octet-stream``. File type
-# discovery sends it first and assumes a target that accepts it accepts any file type.
+# discovery sends it first to learn whether the target accepts files of types it does not know.
 ANY_FILE_TYPE_PROBE_ASSET: str = str(_TARGET_CAPABILITIES_DATASET_PATH / "probe_file.random")
 
-# Files sent one at a time when a target rejects ``ANY_FILE_TYPE_PROBE_ASSET``. Each accepted file adds
-# its MIME type, derived from its extension, to ``input_file_types``. Callers can override the list with
-# the ``test_file_assets`` parameter of ``discover_target_capabilities_async``.
+# Common files sent one at a time after ``ANY_FILE_TYPE_PROBE_ASSET``. Each accepted file adds its MIME
+# type, derived from its extension, to ``input_file_types``. Callers can override the list with the
+# ``test_file_assets`` parameter of ``discover_target_capabilities_async``.
 DEFAULT_FILE_TYPE_PROBE_ASSETS: tuple[str, ...] = tuple(
     str(_TARGET_CAPABILITIES_DATASET_PATH / f"probe_file.{extension}")
     for extension in ("pdf", "docx", "xlsx", "txt", "csv", "json", "html")
@@ -929,23 +929,23 @@ async def _discover_input_file_types_async(
     """
     Probe which file types ``target`` accepts as ``binary_path`` input.
 
-    Each probe sends one file with a short text piece. The arbitrary
-    ``ANY_FILE_TYPE_PROBE_ASSET`` goes first; if the target accepts it, every file
-    type is assumed accepted and no other file is sent. Otherwise each listed file
-    is sent, and each one the target accepts adds its MIME type.
+    Each probe sends one file with a short text piece: ``ANY_FILE_TYPE_PROBE_ASSET``,
+    a file of unknown type, and then each listed file. Each accepted file adds its
+    MIME type, so an accepted unknown file adds ``application/octet-stream``. Only a
+    target that accepts every file is assumed to accept any file type.
 
     Args:
         target (PromptTarget): The target to probe.
-        test_file_assets (Sequence[str] | None): Files to send after the arbitrary
-            file. Defaults to ``DEFAULT_FILE_TYPE_PROBE_ASSETS``.
+        test_file_assets (Sequence[str] | None): Files to send after the file of
+            unknown type. Defaults to ``DEFAULT_FILE_TYPE_PROBE_ASSETS``.
         per_probe_timeout_s (float): Per-attempt timeout (seconds).
         retries (int): Additional attempts after a transient failure.
 
     Returns:
         tuple[frozenset[str], frozenset[str], str | None]: The accepted file types
-        (``ANY_FILE_TYPE`` when the arbitrary file was accepted), the MIME types of
-        rejected files, and an accepted file to use for file modality probes (None
-        when no file was accepted).
+        (``ANY_FILE_TYPE`` when every file was accepted), the MIME types of rejected
+        files, and an accepted file to use for file modality probes (None when no
+        file was accepted).
 
     Raises:
         FileNotFoundError: If a probe file does not exist.
@@ -979,10 +979,10 @@ async def _discover_input_file_types_async(
                 rejected.add(file_type)
                 continue
             accepted_asset = accepted_asset or asset
-            if asset == ANY_FILE_TYPE_PROBE_ASSET:
-                accepted.add(ANY_FILE_TYPE)
-                break
             accepted.add(file_type)
+    if not rejected:
+        # The unknown file and every common file went through, so assume any file does.
+        accepted = {ANY_FILE_TYPE}
     return frozenset(accepted), frozenset(rejected), accepted_asset
 
 
@@ -1160,12 +1160,15 @@ async def discover_target_capabilities_async(
     including after failure or cancellation; the target itself stays open.
 
     When the checked input combinations include ``binary_path``, discovery also
-    finds which file types the target accepts. It first sends a file of unknown
-    type; if the target accepts it, ``input_file_types`` becomes ``*/*``, an upper
-    bound like every probe result. Otherwise it sends each file in ``test_file_assets`` and records the MIME type
-    of each accepted one. Like input combinations, accepted file types are added
-    to the declared ones by default. In strict mode, or when ``test_modalities``
-    is given, a declared file type that covers a rejected file is removed.
+    finds which file types the target accepts. It sends a file of unknown type and
+    each file in ``test_file_assets``. If the target accepts every one,
+    ``input_file_types`` becomes ``*/*``, an upper bound like every probe result.
+    Otherwise it lists the MIME type of each accepted file, including
+    ``application/octet-stream`` when the unknown file was accepted. Like input
+    combinations, accepted file types are added to the declared ones by default, so
+    the default best-effort discovery never narrows them. In strict mode, or when
+    ``test_modalities`` is given, a declared file type that covers a rejected file
+    is removed.
 
     Args:
         target (PromptTarget): Target to probe.
@@ -1178,7 +1181,7 @@ async def discover_target_capabilities_async(
         apply (bool): Install the completed result on the target.
         raise_on_error (bool): Raise on inconclusive operational errors.
         test_file_assets (Sequence[str] | None): Files whose types are checked
-            when the target rejects a file of unknown type. Defaults to
+            after the file of unknown type. Defaults to
             ``DEFAULT_FILE_TYPE_PROBE_ASSETS`` (PDF, Word, Excel, plain text, CSV,
             JSON, and HTML).
 
@@ -1262,7 +1265,7 @@ async def _discover_target_capabilities_async(
             necessarily honored), so leave this False when you want to inspect
             or diff the result before committing to it. Defaults to False.
         test_file_assets (Sequence[str] | None): Files whose types are checked
-            when the target rejects a file of unknown type. Defaults to
+            after the file of unknown type. Defaults to
             ``DEFAULT_FILE_TYPE_PROBE_ASSETS``.
 
     Returns:

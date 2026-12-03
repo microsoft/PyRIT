@@ -161,14 +161,15 @@ print("Multi-turn check passed")
 # %% [markdown]
 # ### File types
 #
-# A target that accepts `binary_path` input declares which files it accepts in `input_file_types`: MIME
-# types such as `application/pdf`, families such as `text/*`, or `*/*` for any file. The default is `*/*`.
-# Providers differ, so `OpenAIChatTarget` declares only PDF, the one type every file-capable endpoint we
-# tested accepted. A file of an undeclared type raises a `ValueError` before the request is sent.
+# A target that accepts `binary_path` input lists the files it accepts in `input_file_types`: MIME types
+# such as `application/pdf`, families such as `text/*`, or `*/*` for any file. The default is `*/*`, so
+# `OpenAIChatTarget` sends every file and leaves the decision to the endpoint. Narrow the list when you
+# know what your endpoint accepts; a file of a type the target does not list then raises a `ValueError`
+# before the request is sent.
 #
 # A consumer that sends particular files lists their MIME types in `required_input_file_types`. Below, a
-# requirement for PDF and Word files fails against the PDF-only default and passes once the instance
-# declares Word files too (see section 4 for `custom_configuration`, and section 7 to discover the types).
+# requirement for PDF and Word files passes against the default and fails once the instance is narrowed
+# to PDF (see section 4 for `custom_configuration`, and section 7 to discover the types).
 
 # %%
 from pyrit.prompt_target import TargetConfiguration, TargetRequirements
@@ -176,21 +177,21 @@ from pyrit.prompt_target import TargetConfiguration, TargetRequirements
 word = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 document_requirements = TargetRequirements(required_input_file_types=frozenset({"application/pdf", word}))
 
-try:
-    document_requirements.validate(target=target)
-except ValueError as exc:
-    print(exc)
+document_requirements.validate(target=target)
+print("The default target, which accepts any file, satisfies the requirement\n")
 
-document_target = OpenAIChatTarget(
+pdf_target = OpenAIChatTarget(
     model_name="gpt-4o",
     endpoint="https://example.invalid/",
     api_key="sk-not-a-real-key",
     custom_configuration=TargetConfiguration(
-        capabilities=caps.model_copy(update={"input_file_types": frozenset({"application/pdf", word})})
+        capabilities=caps.model_copy(update={"input_file_types": frozenset({"application/pdf"})})
     ),
 )
-document_requirements.validate(target=document_target)
-print("\nThe target declaring Word files satisfies the requirement")
+try:
+    document_requirements.validate(target=pdf_target)
+except ValueError as exc:
+    print(exc)
 
 # %% [markdown]
 # ## 4. Override the configuration per instance
@@ -427,18 +428,18 @@ print(f"  input_file_types:              {sorted(queried.input_file_types)}")
 # ### Discovering file types
 #
 # When the checked input combinations include `binary_path`, discovery also finds which file types the
-# target accepts. It first sends a file with an unrecognized extension, which is sent as
-# `application/octet-stream`. A target that accepts it is assumed to accept any file, so
-# `input_file_types` becomes `*/*` and no other file is sent. The mocked target above accepts every
-# request, so it reports `*/*`. Like every probe result, this is an upper bound: a provider that accepts
-# unknown files may still reject or ignore some types. Otherwise discovery sends one small file of each
-# common type (PDF, Word, Excel, plain text, CSV, JSON, and HTML) and records each type the target
-# accepts. File combinations are then checked with an accepted file. To check other files, pass their
-# paths as `test_file_assets=`; each file's MIME type comes from its extension.
+# target accepts. It sends a file with an unrecognized extension, which is sent as
+# `application/octet-stream`, and then one small file of each common type (PDF, Word, Excel, plain text,
+# CSV, JSON, and HTML). Only a target that accepts every one is assumed to accept any file, so
+# `input_file_types` becomes `*/*`; the mocked target above accepts every request, so it reports `*/*`.
+# Otherwise discovery lists each accepted type, including `application/octet-stream` when the
+# unrecognized file was accepted. Like every probe result, this is an upper bound: a provider may accept
+# a file without reading it. File combinations are then checked with an accepted file. To check other
+# files, pass their paths as `test_file_assets=`; each file's MIME type comes from its extension.
 #
-# As with modalities, accepted types are added to the declared ones by default. With
-# `raise_on_error=True`, or when `test_modalities=` is given, discovery also removes a declared type
-# that covers a rejected file, such as `*/*` after the unrecognized file is rejected.
+# As with modalities, accepted types are added to the declared ones by default, so a default run never
+# narrows them. With `raise_on_error=True`, or when `test_modalities=` is given, discovery also removes a
+# declared type that covers a rejected file, such as `*/*` after any probe file is rejected.
 
 # %% [markdown]
 # ### Discovering undeclared modalities

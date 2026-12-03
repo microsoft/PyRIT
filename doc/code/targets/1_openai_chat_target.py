@@ -179,12 +179,9 @@ await output_attack_async(result)
 #
 # `OpenAIChatTarget` and `OpenAIResponseTarget` send `binary_path` pieces in user messages, such as the output of `PDFConverter`, to the model as native file inputs. The target reads the file through PyRIT's storage layer and sends it inline as base64 data, labeled with the MIME type of its extension. A file without a recognized extension is sent as `application/octet-stream`. A message can contain only a file, a file with text instructions, or more than one file.
 #
-# Which files a target accepts depends on the provider, the API, and the model. The Chat Completions format reaches OpenAI, Azure OpenAI, and OpenAI-compatible services that host other models, such as Llama or Mistral. In our tests, OpenAI's Chat Completions accepted only PDF files, Azure OpenAI also accepted text, JSON, HTML, Word, and Excel files, and other services ranged from accepting no files to accepting files of unknown type. Each target therefore declares the files it accepts in `capabilities.input_file_types`, as MIME types (`application/pdf`), families (`text/*`), or `*/*` for any file:
+# Which files a target accepts depends on the provider, the API, and the model. The Chat Completions format reaches OpenAI, Azure OpenAI, and OpenAI-compatible services that host other models, such as Llama or Mistral. In our tests, OpenAI's Chat Completions accepted only PDF files, Azure OpenAI also accepted text, JSON, HTML, Word, and Excel files, and other services ranged from accepting no files to accepting files of unknown type. A target lists the files it accepts in `capabilities.input_file_types`, as MIME types (`application/pdf`), families (`text/*`), or `*/*` for any file.
 #
-# - `OpenAIChatTarget` declares only `application/pdf`, the one type every file-capable endpoint we tested accepted.
-# - `OpenAIResponseTarget` declares PDF, Word, Excel, JSON, CSV, HTML, Markdown, and plain text files.
-#
-# A file of an undeclared type raises a `ValueError` before the request is sent. If your endpoint accepts other files, declare them with `custom_configuration`, or let `discover_target_capabilities_async` find them by sending small probe files. [Target Capabilities](./6_1_target_capabilities.ipynb) shows both.
+# Both targets default to `*/*`, so every file is sent and the endpoint decides. To have PyRIT reject other files before sending, narrow `input_file_types` with `custom_configuration`, or let `discover_target_capabilities_async` find the accepted types by sending small probe files. A file of a type the target does not list raises a `ValueError` before the request is sent. [Target Capabilities](./6_1_target_capabilities.ipynb) shows both.
 #
 # Size limits vary too. OpenAI allows up to 50 MB across all files in one request, and PDF page images need a model that accepts image inputs. See OpenAI's [file inputs guide](https://developers.openai.com/api/docs/guides/pdf-files) for the current limits.
 #

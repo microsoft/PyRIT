@@ -113,7 +113,8 @@ _TEXT_OUTPUT: frozenset[frozenset[PromptDataType]] = cast(
     frozenset({frozenset({"text"})}),
 )
 # Targets keep these only when their own default configuration declares binary_path input
-# (see PromptTarget.get_default_configuration).
+# (see PromptTarget.get_default_configuration). A profile may also set input_file_types when its
+# model's exact file types are known; otherwise the target's class default applies.
 _FILE_INPUT: frozenset[frozenset[PromptDataType]] = cast(
     "frozenset[frozenset[PromptDataType]]",
     frozenset({frozenset({"binary_path"}), frozenset({"text", "binary_path"})}),

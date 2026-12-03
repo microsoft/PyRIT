@@ -223,10 +223,23 @@ def test_validate_history_uses_converted_type_and_allows_incomplete_history(
     azure_openai_target.validate_history(history)
 
 
-@pytest.mark.parametrize(("file_name", "accepted"), [("report.pdf", True), ("report.docx", False), ("data", False)])
+@pytest.mark.parametrize(
+    ("file_types", "file_name", "accepted"),
+    [
+        (None, "report.docx", True),
+        (None, "data", True),
+        ({"application/pdf"}, "report.pdf", True),
+        ({"application/pdf"}, "report.docx", False),
+        ({"application/pdf"}, "data", False),
+    ],
+)
 def test_validate_history_checks_file_types(
-    *, azure_openai_target: OpenAIChatTarget, file_name: str, accepted: bool
+    *, azure_openai_target: OpenAIChatTarget, file_types: set[str] | None, file_name: str, accepted: bool
 ) -> None:
+    if file_types is not None:
+        azure_openai_target.apply_capabilities(
+            capabilities=azure_openai_target.capabilities.model_copy(update={"input_file_types": frozenset(file_types)})
+        )
     history = [
         MessagePiece(
             role="user",

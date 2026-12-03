@@ -46,7 +46,7 @@ from pyrit.models import (
     flatten_to_message_pieces,
 )
 from pyrit.prompt_normalizer import PromptNormalizer
-from pyrit.prompt_target import OpenAIResponseTarget, PromptTarget
+from pyrit.prompt_target import OpenAIResponseTarget, PromptTarget, TargetConfiguration
 from pyrit.prompt_target.common.tool_loop import ToolDispatchResult
 from pyrit.prompt_target.openai.openai_response_target import token_usage_from_responses
 from pyrit.score import SelfAskRefusalScorer, TrueFalseInverterScorer
@@ -2577,22 +2577,36 @@ async def test_build_input_for_multi_modal_async_missing_file_raises(target: Ope
         await target._build_input_for_multi_modal_async([message])
 
 
-def test_default_capabilities_accept_documents_but_not_unknown_files(target: OpenAIResponseTarget):
-    capabilities = target.capabilities
-    for file_type in (
-        "application/pdf",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "text/plain",
-        "text/csv",
-    ):
-        assert capabilities.accepts_input_file_type(file_type=file_type)
-    assert not capabilities.accepts_input_file_type(file_type="application/octet-stream")
+def test_default_capabilities_accept_any_file_type(target: OpenAIResponseTarget):
+    assert target.capabilities.input_file_types == frozenset({"*/*"})
 
 
-async def test_send_prompt_async_rejects_unknown_file_type_before_sending(target: OpenAIResponseTarget, tmp_path):
+async def test_send_prompt_async_sends_unknown_file_type_by_default(target: OpenAIResponseTarget, tmp_path):
     file_path = tmp_path / "payload.bin"
     file_path.write_bytes(b"data")
+    message = Message(message_pieces=[_text_piece(text="Read this"), _file_piece(path=str(file_path))])
+    target._async_client.responses.create = AsyncMock(  # type: ignore[method-assign]
+        return_value=create_mock_response()
+    )
+
+    await target.send_prompt_async(message=message)
+
+    sent_input = target._async_client.responses.create.call_args.kwargs["input"]
+    assert sent_input[-1]["content"][1]["file_data"].startswith("data:application/octet-stream;base64,")
+
+
+async def test_send_prompt_async_rejects_undeclared_file_type_before_sending(patch_central_database, tmp_path):
+    file_path = tmp_path / "payload.bin"
+    file_path.write_bytes(b"data")
+    capabilities = OpenAIResponseTarget._DEFAULT_CONFIGURATION.capabilities.model_copy(
+        update={"input_file_types": frozenset({"application/pdf"})}
+    )
+    target = OpenAIResponseTarget(
+        model_name="my-deployment",
+        endpoint="https://mock.azure.com/",
+        api_key="mock-api-key",
+        custom_configuration=TargetConfiguration(capabilities=capabilities),
+    )
     message = Message(message_pieces=[_text_piece(text="Read this"), _file_piece(path=str(file_path))])
     target._async_client.responses.create = AsyncMock()  # type: ignore[method-assign]
 

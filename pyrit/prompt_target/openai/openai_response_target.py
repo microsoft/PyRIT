@@ -179,21 +179,8 @@ class OpenAIResponseTarget(OpenAITarget):
                     frozenset(["reasoning"]),
                 }
             ),
-            # OpenAI and Azure OpenAI Responses both accepted these types in live requests. OpenAI documents
-            # more, such as presentations and code files; declare them through custom_configuration or detect
-            # them with discover_target_capabilities_async.
-            input_file_types=frozenset(
-                {
-                    "application/pdf",
-                    "application/json",
-                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    "text/csv",
-                    "text/html",
-                    "text/markdown",
-                    "text/plain",
-                }
-            ),
+            # input_file_types keeps its "*/*" default: accepted file types depend on the provider and model, so
+            # files are not rejected before the endpoint sees them.
         )
     )
     _response_adapter = ResponsesResponseAdapter()

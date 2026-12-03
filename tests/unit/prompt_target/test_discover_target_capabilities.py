@@ -564,6 +564,8 @@ class TestPermissiveConfiguration:
 
 
 _FILE_INPUT = frozenset({"text", "binary_path"})
+# Suffixes of every file type probe, in the order they are sent.
+_PROBE_SUFFIXES = (".random", *(Path(asset).suffix for asset in DEFAULT_FILE_TYPE_PROBE_ASSETS))
 
 
 def _rejected_file_error() -> httpx.HTTPStatusError:
@@ -606,8 +608,8 @@ class TestFileTypeDiscovery:
             )
         )
 
-    async def test_any_file_type_is_accepted_after_one_file_async(self) -> None:
-        # The declared PDF-only types would reject the unknown file without the permissive probe configuration.
+    async def test_any_file_type_only_after_every_file_is_accepted_async(self) -> None:
+        # The declared PDF-only types would reject the other files without the permissive probe configuration.
         target = _RealValidationTarget(
             custom_configuration=TargetConfiguration(
                 capabilities=TargetCapabilities(
@@ -623,9 +625,20 @@ class TestFileTypeDiscovery:
                 target=target, test_file_assets=None, per_probe_timeout_s=5, retries=0
             )
         assert (accepted, rejected, accepted_file) == (frozenset({"*/*"}), frozenset(), ANY_FILE_TYPE_PROBE_ASSET)
-        sent = send.await_args.kwargs["normalized_conversation"][-1]
-        assert send.await_count == 1
-        assert _file_suffixes(sent) == [".random"]
+        sent = [_file_suffixes(call.kwargs["normalized_conversation"][-1]) for call in send.await_args_list]
+        assert sent == [[suffix] for suffix in _PROBE_SUFFIXES]
+
+    async def test_accepted_unknown_file_still_checks_listed_files_async(self) -> None:
+        target = self._target(input_file_types=frozenset({"*/*"}))
+        sent, send_async = _accept_file_suffixes(".random", ".pdf", ".txt")
+        with patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async):
+            accepted, rejected, accepted_file = await _discover_input_file_types_async(
+                target=target, test_file_assets=None, per_probe_timeout_s=5, retries=0
+            )
+        assert sent == list(_PROBE_SUFFIXES)
+        assert accepted == frozenset({"application/octet-stream", "application/pdf", "text/plain"})
+        assert "application/vnd.openxmlformats-officedocument.wordprocessingml.document" in rejected
+        assert accepted_file == ANY_FILE_TYPE_PROBE_ASSET
 
     async def test_listed_files_are_checked_when_any_file_type_is_rejected_async(self) -> None:
         target = self._target(input_file_types=frozenset({"*/*"}))
@@ -634,7 +647,7 @@ class TestFileTypeDiscovery:
             accepted, rejected, accepted_file = await _discover_input_file_types_async(
                 target=target, test_file_assets=None, per_probe_timeout_s=5, retries=0
             )
-        assert sent == [".random", *(Path(asset).suffix for asset in DEFAULT_FILE_TYPE_PROBE_ASSETS)]
+        assert sent == list(_PROBE_SUFFIXES)
         assert accepted == frozenset({"application/pdf", "text/plain"})
         assert "application/octet-stream" in rejected
         assert "text/csv" in rejected
@@ -693,11 +706,20 @@ class TestFileTypeDiscovery:
         assert _FILE_INPUT in result.input_modalities
 
     @pytest.mark.parametrize("raise_on_error", [False, True])
-    async def test_any_file_rejection_removes_any_file_declaration_only_in_strict_mode_async(
-        self, raise_on_error: bool
+    @pytest.mark.parametrize(
+        ("accepted_suffixes", "strict_file_types"),
+        [
+            ((".pdf",), {"application/pdf"}),
+            # Accepting a file of unknown type does not hide the rejected Word, Excel, CSV, JSON, and HTML files.
+            ((".random", ".pdf", ".txt"), {"application/octet-stream", "application/pdf", "text/plain"}),
+            (_PROBE_SUFFIXES, {"*/*"}),
+        ],
+    )
+    async def test_file_rejection_narrows_any_file_declaration_only_in_strict_mode_async(
+        self, raise_on_error: bool, accepted_suffixes: tuple[str, ...], strict_file_types: set[str]
     ) -> None:
         target = self._target(input_file_types=frozenset({"*/*"}))
-        _, send_async = _accept_file_suffixes(".pdf")
+        _, send_async = _accept_file_suffixes(*accepted_suffixes)
         with (
             patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
             patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
@@ -705,7 +727,7 @@ class TestFileTypeDiscovery:
             result = await discover_target_capabilities_async(
                 target=target, capabilities=[], raise_on_error=raise_on_error, retries=0
             )
-        expected = {"application/pdf"} if raise_on_error else {"*/*"}
+        expected = strict_file_types if raise_on_error else {"*/*"}
         assert result.input_file_types == frozenset(expected)
 
     async def test_file_combinations_are_checked_with_an_accepted_file_async(self) -> None:

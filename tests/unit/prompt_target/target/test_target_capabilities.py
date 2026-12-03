@@ -681,6 +681,19 @@ class TestGetDefaultConfiguration:
 
         assert cls.get_default_configuration(model).capabilities.input_file_types == frozenset({"application/pdf"})
 
+    def test_known_profile_declaring_file_types_sets_them(self):
+        file_input = frozenset({frozenset({"text"}), frozenset({"text", "binary_path"})})
+        cls = self._make_target_class(
+            default_config=TargetConfiguration(capabilities=TargetCapabilities(input_modalities=file_input))
+        )
+        profile = TargetCapabilities(input_modalities=file_input, input_file_types=frozenset({"application/pdf"}))
+
+        with patch.dict("pyrit.prompt_target.common.target_capabilities._KNOWN_CAPABILITIES", {"pdf-model": profile}):
+            caps = cls.get_default_configuration("pdf-model").capabilities
+
+        assert caps.input_file_types == frozenset({"application/pdf"})
+        assert cls.get_default_configuration("gpt-4o").capabilities.input_file_types == frozenset({"*/*"})
+
     def test_returns_class_default_and_warns_when_model_is_unrecognized(self):
         custom_config = TargetConfiguration(capabilities=TargetCapabilities(supports_multi_turn=True))
         cls = self._make_target_class(default_config=custom_config)

@@ -2656,13 +2656,14 @@ def _target_with_file_types(file_types: set[str]) -> OpenAIChatTarget:
     )
 
 
-def test_default_capabilities_accept_only_pdf_files(target: OpenAIChatTarget):
-    assert target.capabilities.input_file_types == frozenset({"application/pdf"})
+def test_default_capabilities_accept_any_file_type(target: OpenAIChatTarget):
+    assert target.capabilities.input_file_types == frozenset({"*/*"})
 
 
-async def test_send_prompt_async_rejects_undeclared_file_type_before_sending(target: OpenAIChatTarget, tmp_path):
+async def test_send_prompt_async_rejects_undeclared_file_type_before_sending(patch_central_database, tmp_path):
     docx_path = tmp_path / "brief.docx"
     docx_path.write_bytes(b"data")
+    target = _target_with_file_types({"application/pdf"})
     message = Message(message_pieces=[_text_piece(text="Summarize this"), _pdf_piece(path=str(docx_path))])
     target._async_client.chat.completions.create = AsyncMock()  # type: ignore[method-assign]
 
@@ -2687,12 +2688,9 @@ async def test_send_prompt_async_sends_declared_file_type(patch_central_database
     assert sent_messages[-1]["content"][1]["file"]["file_data"].startswith(f"data:{DOCX_MIME_TYPE};base64,")
 
 
-async def test_send_prompt_async_any_file_type_sends_unknown_extension_as_octet_stream(
-    patch_central_database, tmp_path
-):
+async def test_send_prompt_async_sends_unknown_extension_as_octet_stream_by_default(target: OpenAIChatTarget, tmp_path):
     file_path = tmp_path / "payload.random"
     file_path.write_bytes(b"data")
-    target = _target_with_file_types({"*/*"})
     message = Message(message_pieces=[_text_piece(text="Read this"), _pdf_piece(path=str(file_path))])
     target._async_client.chat.completions.create = AsyncMock(  # type: ignore[method-assign]
         return_value=create_mock_completion(content="Read.")
@@ -2707,9 +2705,10 @@ async def test_send_prompt_async_any_file_type_sends_unknown_extension_as_octet_
     }
 
 
-def test_validate_request_rejects_undeclared_file_type_in_history(target: OpenAIChatTarget, tmp_path):
+def test_validate_request_rejects_undeclared_file_type_in_history(patch_central_database, tmp_path):
     csv_path = tmp_path / "data.csv"
     csv_path.write_bytes(b"a,b")
+    target = _target_with_file_types({"application/pdf"})
     conversation = [
         Message(message_pieces=[_text_piece(text="Read this"), _pdf_piece(path=str(csv_path))]),
         Message(message_pieces=[_text_piece(text="Done.", role="assistant")]),
@@ -2757,5 +2756,5 @@ async def test_known_underlying_model_accepts_and_serializes_pdf_with_text(
         "type": "file",
         "file": {"filename": "report.pdf", "file_data": PDF_DATA_URL},
     }
-    # Accepted file types follow the API's class default, not the model profile.
-    assert target.capabilities.input_file_types == frozenset({"application/pdf"})
+    # These profiles declare no file types, so the class default applies.
+    assert target.capabilities.input_file_types == frozenset({"*/*"})

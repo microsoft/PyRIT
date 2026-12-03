@@ -1328,8 +1328,9 @@ class PromptTarget(Identifiable):
         the class-level ``_DEFAULT_CONFIGURATION`` when the model is not recognized.
         Prefill request support always follows the adapter's class default, and file
         (``binary_path``) input from a model profile is kept only when the class default
-        declares it. Accepted file types also follow the class default, because they depend
-        on the API and provider rather than on the model alone.
+        declares it. Accepted file types come from the profile only when it declares them,
+        and otherwise from the class default, because they often depend on the API and
+        provider rather than on the model alone.
 
         Args:
             underlying_model (str | None): The underlying model name (e.g., "gpt-4o"),
@@ -1361,7 +1362,11 @@ class PromptTarget(Identifiable):
                                     )
                                     and (supports_file_input or "binary_path" not in combo)
                                 ),
-                                "input_file_types": cls._DEFAULT_CONFIGURATION.capabilities.input_file_types,
+                                "input_file_types": (
+                                    known.input_file_types
+                                    if "input_file_types" in known.model_fields_set
+                                    else cls._DEFAULT_CONFIGURATION.capabilities.input_file_types
+                                ),
                             }
                         )
                     )
