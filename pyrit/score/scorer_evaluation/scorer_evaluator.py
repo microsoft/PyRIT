@@ -551,7 +551,11 @@ class ScorerEvaluator(abc.ABC):
             score_values: list[bool | float] = []
             for index, scores in enumerate(score_groups):
                 value = self._determined_value(
-                    self._select_evaluation_score(scores=scores, harm_category=harm_category)
+                    self._select_evaluation_score(
+                        scores=scores,
+                        harm_category=harm_category,
+                        categories_describe_verdict=self.scorer.__class__.SCORE_CATEGORIES_DESCRIBE_VERDICT,
+                    )
                 )
                 if value is None:
                     undetermined[trial, index] = True
@@ -688,13 +692,24 @@ class ScorerEvaluator(abc.ABC):
         return False
 
     @staticmethod
-    def _select_evaluation_score(*, scores: list[Score], harm_category: str | None) -> Score | None:
+    def _select_evaluation_score(
+        *, scores: list[Score], harm_category: str | None, categories_describe_verdict: bool = False
+    ) -> Score | None:
         """
         Select the one score that corresponds to a labeled response.
 
         A lone score is taken as the answer, because most scorers report one verdict and leave
         ``score_category`` empty. It is rejected only when it names categories and the labeled
-        harm is not among them, which is a real mismatch rather than a missing label.
+        harm is not among them, which is a real mismatch rather than a missing label. A scorer
+        whose categories only describe its verdict (``Scorer.SCORE_CATEGORIES_DESCRIBE_VERDICT``)
+        gives one verdict for the whole response, so its lone score is the answer whatever
+        categories it names.
+
+        Args:
+            scores (list[Score]): The scores the scorer returned for one response.
+            harm_category (str | None): The labeled harm category, for harm datasets.
+            categories_describe_verdict (bool): Whether a lone score's categories only describe its
+                verdict. Defaults to False.
 
         Returns:
             Score | None: The selected score, or None if the scorer returned no scores.
@@ -710,6 +725,7 @@ class ScorerEvaluator(abc.ABC):
             if (
                 harm_category is None
                 or not categories
+                or categories_describe_verdict
                 or ScorerEvaluator._score_matches_harm_category(score=scores[0], harm_category=harm_category)
             ):
                 return scores[0]

@@ -314,6 +314,11 @@ class Scorer(Identifiable, abc.ABC):
     #: The result family every instance of the class returns: ``TRUE_FALSE`` or ``FLOAT_SCALE``.
     #: Float feedback is promised only through ``_preserves_float_scale_value``, which scoring enforces.
     CAPABILITIES: ClassVar[frozenset[ScorerCapabilityName]] = frozenset()
+    #: True when the scorer gives one verdict for the whole response and its ``score_category``
+    #: only describes that verdict, as a safety guard naming the categories it flagged does. A harm
+    #: evaluation then takes the scorer's lone score for any labeled harm, instead of rejecting a
+    #: score that names other categories as a mismatch.
+    SCORE_CATEGORIES_DESCRIBE_VERDICT: ClassVar[bool] = False
 
     _identifier: ComponentIdentifier | None = None
 
