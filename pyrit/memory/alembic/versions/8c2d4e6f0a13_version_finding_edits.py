@@ -5,7 +5,7 @@
 Add an optimistic concurrency version to finding edits.
 
 Revision ID: 8c2d4e6f0a13
-Revises: d43b1bcf9c56
+Revises: 5c6cb7e7554e
 """
 
 from collections.abc import Sequence
@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "8c2d4e6f0a13"
-down_revision: str | None = "d43b1bcf9c56"
+down_revision: str | None = "5c6cb7e7554e"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

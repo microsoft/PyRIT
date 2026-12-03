@@ -24,7 +24,7 @@ def test_finding_version_upgrade_preserves_existing_rows_and_downgrades() -> Non
             )
             config.attributes["connection"] = connection
             config.attributes["version_table"] = "pyrit_memory_alembic_version"
-            command.upgrade(config, "d43b1bcf9c56")
+            command.upgrade(config, "5c6cb7e7554e")
             connection.execute(
                 sa.text(
                     "INSERT INTO OperationEntries (id, name, name_key, created_at, description) "
@@ -44,7 +44,7 @@ def test_finding_version_upgrade_preserves_existing_rows_and_downgrades() -> Non
         check_schema_migrations(engine=engine)
         with engine.begin() as connection:
             config.attributes["connection"] = connection
-            command.downgrade(config, "d43b1bcf9c56")
+            command.downgrade(config, "5c6cb7e7554e")
             assert dict(connection.execute(sa.text('SELECT * FROM "FindingEntries"')).mappings().one()) == before
     finally:
         engine.dispose()
