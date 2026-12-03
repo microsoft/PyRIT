@@ -1033,10 +1033,9 @@ class TestExecute:
                         scenario_result_ids=[prepared.scenario._scenario_result_id],
                     )
                 )[0]
-                assert Execute.PREPENDED_CONVERSATION_HASH_KEY in stored.metadata
-                assert Execute.PREPENDED_CONVERSATION_HASH_KEY not in stored.scenario_identifier.params
+                assert "prepended_conversation_hash" not in stored.metadata
                 restored = service._restore_launch_request(stored=stored)
-                assert Execute.PREPENDED_CONVERSATION_HASH_KEY not in restored.scenario_params
+                assert set(restored.scenario_params) <= {parameter.name for parameter in Execute.supported_parameters()}
                 resumed = await service._prepare_run_async(request=restored)
                 assert resumed.scenario._scenario_result_id == prepared.scenario._scenario_result_id
                 await memory.add_message_to_memory_async(
@@ -1046,10 +1045,10 @@ class TestExecute:
                         conversation_id=history_id,
                     ).to_message()
                 )
-                with pytest.raises(
-                    ValueError, match="does not match the saved history|cannot resume: missing 1 planned seed group"
-                ):
-                    await service._prepare_run_async(request=restored)
+                edited = await service._prepare_run_async(request=restored)
+                assert edited.scenario._scenario_result_id == prepared.scenario._scenario_result_id
+                group = edited.scenario._atomic_attacks[0].seed_groups[0]
+                assert len(group.prepended_conversation) == 2
         finally:
             await service.close_async()
 
@@ -1211,29 +1210,39 @@ class TestExecute:
         with pytest.raises(ValueError, match="does not match the current .Execute. configuration"):
             await changed.initialize_async()
 
-    @pytest.mark.parametrize("change", ["append", "metadata"])
-    async def test_resume_rejects_changed_source_async(self, *, scorer: MagicMock, change: str) -> None:
+    @pytest.mark.parametrize("change", ["append", "metadata", "delete"])
+    async def test_resume_uses_planned_history_after_source_changes_async(
+        self, *, scorer: MagicMock, change: str
+    ) -> None:
         memory = CentralMemory.get_memory_instance()
         history_id = await _save_history_async(memory=memory, roles=["user", "assistant"])
         target = MockPromptTarget()
         original = _scenario(scorer=scorer, target=target, prepended_conversation_id=history_id)
         await original.initialize_async()
-        resumed = _scenario(
-            scorer=scorer, target=target, prepended_conversation_id=history_id, resume_id=original._scenario_result_id
-        )
-        await resumed.initialize_async()
+        planned = original._atomic_attacks[0].seed_groups[0]
         if change == "append":
             await memory.add_message_to_memory_async(
                 request=MessagePiece(role="user", original_value="new turn", conversation_id=history_id).to_message()
             )
-        else:
-            messages = await memory.get_conversation_messages_async(conversation_id=history_id)
-            messages[0].get_piece().prompt_metadata["custom"] = "new metadata"
+        elif change == "metadata":
             await memory.update_prompt_metadata_by_conversation_id_async(
                 conversation_id=history_id, prompt_metadata={"custom": "new metadata"}
             )
-        with pytest.raises(ValueError, match="does not match"):
-            await resumed.initialize_async()
+        else:
+            await memory.delete_conversation_pieces_after_sequence_async(conversation_id=history_id, sequence=-1)
+            assert not await memory.get_conversation_messages_async(conversation_id=history_id)
+        # Runs planned before the hash was removed still carry the key; resume ignores it.
+        await memory.update_scenario_metadata_fields_async(
+            scenario_result_id=original._scenario_result_id, fields={"prepended_conversation_hash": "stale"}
+        )
+        resumed = _scenario(
+            scorer=scorer, target=target, prepended_conversation_id=history_id, resume_id=original._scenario_result_id
+        )
+        await resumed.initialize_async()
+        group = resumed._atomic_attacks[0].seed_groups[0]
+        assert group.logical_id == planned.logical_id
+        assert [seed.value for seed in group.seeds] == [seed.value for seed in planned.seeds]
+        assert len(group.prepended_conversation) == 2
 
     def test_alias_and_dynamic_cache_reset(self) -> None:
         package = importlib.import_module("pyrit.scenario.technique")
