@@ -1470,6 +1470,16 @@ def test_mssql_scalar_facets_group_projected_keys_with_positional_bindings(dimen
     assert "GROUP BY facet_values.kind0, facet_values.value0" in sql
 
 
+@pytest.mark.parametrize("dimension", ["operation", "scenario", "attack_type", "objective_target"])
+def test_sqlite_scalar_facets_group_materialized_keys(dimension: str) -> None:
+    query = AttackAnalyticsFacetQuery(dimension=AttackAnalyticsDimension(name=dimension))
+    with patch("pyrit.memory.attack_analytics_query.sqlite3.sqlite_version_info", (3, 35, 0)):
+        statement = AttackAnalyticsQueryCompiler(dialect="sqlite", filters=query.filters).facet(query)
+    sql = str(statement.compile(dialect=sqlite.dialect()))
+    assert "facet_values AS MATERIALIZED" in sql
+    assert "GROUP BY facet_values.kind0, facet_values.value0" in sql
+
+
 @pytest.mark.parametrize(
     ("method", "names", "members"),
     [
