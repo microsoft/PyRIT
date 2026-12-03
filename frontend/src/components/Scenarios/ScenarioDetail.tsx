@@ -74,7 +74,8 @@ import ScenarioEstimateSection from './ScenarioEstimateSection'
 import ScenarioRunPreviewDialog from './ScenarioRunPreviewDialog'
 import ScenarioTechniqueSection from './ScenarioTechniqueSection'
 import {
-  datasetCanRefresh, datasetLoadingChoice, datasetTotalLimit, scenarioDatasetDefaults, scenarioDatasetOptions,
+  datasetCanRefresh, datasetLoadingChoice, datasetsNeedingImport, datasetTotalLimit, scenarioDatasetDefaults,
+  scenarioDatasetOptions,
 } from './datasetPresentation'
 import { formatCarriedParameterPreview } from './scenarioLaunchPresentation'
 import { normalizeScenarioMarkdown } from './scenarioMarkdown'
@@ -677,11 +678,11 @@ function ScenarioLaunchForm({
   const selectedDatasetSettings = (name: string) => effectiveDatasets.sources.find((source) => source.name === name)
     ?? datasetDefaults.sources.find((source) => source.name === name)
   // A load plans the whole selection, so one selected dataset that is missing and has no source fails it before
-  // anything is fetched. Nothing loads, and no Retry is offered, until that dataset is imported.
-  const selectionNeedsImport = selectedDatasetNames.some((name) => {
-    const metadata = datasetMetadata.items.find((item) => item.name === name)
-    return !metadata?.loaded && !datasetCanRefresh(metadata, selectedDatasetSettings(name))
-  })
+  // anything is fetched. Nothing loads, and no Retry is offered, until that dataset is imported; the table names it.
+  const selectionNeedsImport = datasetsNeedingImport(
+    selectedDatasetNames, datasetMetadata.items, selectedDatasetSettings,
+    !datasetMetadata.loading && datasetMetadata.error === null,
+  ).length > 0
   const autoLoadNames = compatibleDatasetsOnly || regeneratesDatasets || staleSelection || !runtime.ready
     || estimateRequest === null || datasetMetadata.loading || datasetMetadata.error !== null || selectionNeedsImport
     ? [] : selectedDatasetNames.filter((name) => {

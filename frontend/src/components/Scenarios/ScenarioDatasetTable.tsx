@@ -16,8 +16,8 @@ import type {
 
 import DatasetLimitControl from './DatasetLimitControl'
 import {
-  datasetCanRefresh, datasetChoices, datasetFacts, datasetLoadingChoice, datasetNameWithOrigin, datasetSize,
-  datasetTotalLimit, parseCaseLimit,
+  datasetCanRefresh, datasetChoices, datasetFacts, datasetLoadingChoice, datasetNameWithOrigin, datasetsNeedingImport,
+  datasetSize, datasetTotalLimit, parseCaseLimit,
 } from './datasetPresentation'
 import { useScenarioDatasetTableStyles } from './ScenarioDatasetTable.styles'
 import { fluentRef } from '@/utils/fluentRef'
@@ -87,10 +87,10 @@ export default function ScenarioDatasetTable({
   const metadataSelected = (key: string, value: string): boolean => selectedMetadata(key).includes(value)
   const settingsFor = (name: string) => effective.sources.find((source) => source.name === name)
     ?? defaults.sources.find((source) => source.name === name)
-  const requiresImport = !loading && !metadataError && selected.some((source) => {
-    const metadata = datasets.find((item) => item.name === source.name)
-    return !metadata?.loaded && !metadata?.provider_available && !settingsFor(source.name)?.configured_provider
-  })
+  const importNames = datasetsNeedingImport(
+    selected.map((source) => source.name), datasets, settingsFor, !loading && !metadataError,
+  )
+  const requiresImport = importNames.length > 0
   const updateDraft = (key: string, text: string | null): void => {
     setDrafts((previous) => (
       text === null
@@ -186,7 +186,7 @@ export default function ScenarioDatasetTable({
         {loadingSelected ? 'Loading datasets...' : 'Checking dataset details...'}
       </Text>}
       {!compatibleOnly && !allLoaded && selected.length > 0 && (requiresImport || metadataError) && <div className={styles.toolbar}>
-        {requiresImport && <Text size={200}>Import the missing datasets into PyRIT first.</Text>}
+        {requiresImport && <Text size={200}>{`Import ${importNames.join(', ')} into PyRIT first.`}</Text>}
         {metadataError && <Button className={styles.button} disabled={busy} onClick={onReload}>Retry checking datasets</Button>}
       </div>}
       {[...failedLoads].map(([error, names]) => <MessageBar key={`load:${error}`} intent="error">
@@ -225,18 +225,20 @@ export default function ScenarioDatasetTable({
             const rowLoading = loadingNames.includes(source.name)
             const size = !metadata && (loading || rowLoading)
               ? 'Loading...' : datasetSize(metadata, canLimit ? displayedCap : 'all')
-            // A fixed row that is loading reports it under its name; its size is not known yet.
-            const fixedSize = rowLoading && !metadata?.loaded ? '' : size
+            // A row that is loading reports it under its name; its size is not known yet, only its cap.
+            const pending = rowLoading && !metadata?.loaded
+            const fixedSize = pending ? '' : size
+            const limitText = pending && displayedCap === 'all' ? 'All available' : size
             return <TableRow key={source.name}>
               <TableCell><Text className={styles.datasetName} weight="semibold">
                 {datasetNameWithOrigin(source.name, metadata)}
               </Text>
               {/* Row states sit under the name, the one column that stays visible on a narrow screen. */}
-              {rowLoading && !metadata?.loaded && <Text block size={200} className={styles.loadingHint}>Loading...</Text>}
+              {pending && <Text block size={200} className={styles.loadingHint}>Loading...</Text>}
               {showLoadingChoice && loadingChoice === 'always' && metadata?.loaded && !canRefresh(source.name)
                 && <Text block size={200} className={styles.loadingHint}>Uses stored copy</Text>}</TableCell>
               <TableCell>{canLimit ? <DatasetLimitControl label={`${source.name} objective limit`}
-                showLabel={false} text={size} value={source.max_size} defaultValue={inherited}
+                showLabel={false} text={limitText} value={source.max_size} defaultValue={inherited}
                 draft={drafts[`source:${source.name}`]} disabled={busy}
                 hint={total === 'all' ? undefined : `Maximum objectives also limits the combined selection to ${total}.`}
                 onDraftChange={(text) => updateDraft(`source:${source.name}`, text)}

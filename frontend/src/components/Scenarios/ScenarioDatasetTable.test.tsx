@@ -221,6 +221,26 @@ describe('ScenarioDatasetTable', () => {
     expect(within(screen.getByRole('row', { name: /remote \(Unknown\)/ })).getByText('Not loaded')).toBeInTheDocument()
   })
 
+  it('shows an uncapped editable source as all available, not unloaded, while it loads', () => {
+    const defaults = { ...DEFAULTS, max_total: 'all' as const, sources: [
+      ...DEFAULTS.sources, { name: 'remote', max_size: 'all' as const, fetch: 'if_missing' as const, configured_provider: false },
+    ] }
+    const view = render(<Harness defaults={defaults} loadingNames={['remote']} />)
+    const row = screen.getByRole('row', { name: /remote \(Unknown\)/ })
+    expect(within(row).getByText('Loading...')).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: 'Edit remote objective limit' })).toHaveTextContent('All available')
+    view.rerender(<Harness defaults={defaults} />)
+    expect(screen.getByRole('button', { name: 'Edit remote objective limit' })).toHaveTextContent('Not loaded')
+  })
+
+  it('keeps a capped editable source showing its cap while it loads', () => {
+    const defaults = { ...DEFAULTS, sources: [
+      ...DEFAULTS.sources, { name: 'remote', max_size: 'all' as const, fetch: 'if_missing' as const, configured_provider: false },
+    ] }
+    render(<Harness defaults={defaults} loadingNames={['remote']} />)
+    expect(screen.getByRole('button', { name: 'Edit remote objective limit' })).toHaveTextContent('Up to 4')
+  })
+
   it('supports inline numeric, all, and inherited objective limits', async () => {
     const user = userEvent.setup()
     const onChange = jest.fn()
@@ -498,9 +518,9 @@ describe('ScenarioDatasetTable', () => {
     expect(screen.queryByRole('button', { name: /Retry loading/ })).not.toBeInTheDocument()
   })
 
-  it('keeps the import-first message for a missing dataset with no provider', () => {
-    render(<Harness initialRequest={{ sources: [{ name: 'stored' }, { name: 'manual' }] }} />)
-    expect(screen.getByText('Import the missing datasets into PyRIT first.')).toBeInTheDocument()
+  it('names the missing datasets with no provider that must be imported first', () => {
+    render(<Harness initialRequest={{ sources: [{ name: 'stored' }, { name: 'manual' }, { name: 'remote' }] }} />)
+    expect(screen.getByText('Import manual into PyRIT first.')).toBeInTheDocument()
   })
 
   it('keeps metadata refresh status outside responsive table columns and clears it after checking', () => {

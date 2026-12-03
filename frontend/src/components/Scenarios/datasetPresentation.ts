@@ -82,6 +82,22 @@ export function datasetCanRefresh(
   return Boolean(dataset?.provider_available || settings?.configured_provider)
 }
 
+/**
+ * The selected datasets a load can't fetch: not stored and with nothing to download them from. A load plans the
+ * whole selection, so any one of them fails it before anything is fetched. None are reported while the catalog
+ * listing is loading or has failed, because a dataset it doesn't list yet may still be stored.
+ */
+export function datasetsNeedingImport(
+  names: readonly string[], datasets: DatasetInfo[],
+  settingsFor: (name: string) => ScenarioDatasetSourceSettings | undefined, listingReady: boolean,
+): string[] {
+  if (!listingReady) return []
+  return names.filter((name) => {
+    const dataset = datasets.find((item) => item.name === name)
+    return !dataset?.loaded && !datasetCanRefresh(dataset, settingsFor(name))
+  })
+}
+
 export function parseCaseLimit(text: string): number | null {
   const value = text.trim()
   const number = Number(value)

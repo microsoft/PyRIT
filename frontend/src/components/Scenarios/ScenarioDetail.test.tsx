@@ -480,13 +480,28 @@ describe('ScenarioDetail', () => {
     // The load request plans the whole selection, which fails while local_only has no source.
     await user.click(within(datasets).getByRole('combobox', { name: 'Add dataset' }))
     await user.click(await screen.findByRole('option', { name: 'local_only (Unknown)' }))
-    expect(await within(datasets).findByText('Import the missing datasets into PyRIT first.')).toBeInTheDocument()
+    expect(await within(datasets).findByText('Import local_only into PyRIT first.')).toBeInTheDocument()
     expect(within(datasets).queryByRole('button', { name: /Retry loading/ })).not.toBeInTheDocument()
     await flushRenderedPromises()
     expect(scenariosApi.loadDatasets).toHaveBeenCalledTimes(1)
 
     await user.click(within(datasets).getByRole('button', { name: 'Remove local_only' }))
     expect(await within(datasets).findByRole('button', { name: 'Retry loading harmbench' })).toBeInTheDocument()
+  })
+
+  it('keeps a failed load Retry when the dataset listing then fails', async () => {
+    const user = userEvent.setup()
+    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValueOnce({ items: [MISSING_HARMBENCH] })
+      .mockRejectedValue(new Error('Listing offline.'))
+    jest.mocked(scenariosApi.loadDatasets).mockRejectedValueOnce(new Error('Provider offline.'))
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    const datasets = await screen.findByRole('region', { name: 'Datasets' })
+    await within(datasets).findByText("Couldn't load harmbench: Provider offline.")
+
+    await user.click(within(datasets).getByRole('combobox', { name: 'Add dataset' }))
+    expect(await within(datasets).findByRole('button', { name: 'Retry checking datasets' })).toBeInTheDocument()
+    expect(within(datasets).getByRole('button', { name: 'Retry loading harmbench' })).toBeInTheDocument()
+    expect(within(datasets).queryByText(/into PyRIT first/)).not.toBeInTheDocument()
   })
 
   it('does not load selected datasets that are already stored', async () => {
@@ -3874,7 +3889,7 @@ describe('ScenarioDetail', () => {
       expect(screen.getByRole('button', { name: 'Remove ds_a' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Remove ds_b' })).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Remove harmbench' })).not.toBeInTheDocument()
-      expect(await screen.findByText('Import the missing datasets into PyRIT first.')).toBeInTheDocument()
+      expect(await screen.findByText('Import missing_set into PyRIT first.')).toBeInTheDocument()
       await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
       await confirmRunPreview(user)
 
