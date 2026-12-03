@@ -150,11 +150,6 @@ export default function ScenarioDatasetTable({
   // Compatible choices are stored, so nothing loads automatically, but one can still refresh or be generated again.
   const showLoadingChoice = options.supports_overrides && selected.some((source) => canRefresh(source.name))
   const loadingChoice = datasetLoadingChoice(request, defaults)
-  const anyRegenerates = selected.some((source) => regenerates(source.name))
-  const anyDownloads = selected.some((source) => canRefresh(source.name) && !regenerates(source.name))
-  const refreshHint = !anyRegenerates ? 'Downloads a fresh copy when the scan starts.'
-    : anyDownloads ? 'Downloads or generates a fresh copy when the scan starts.'
-    : 'Generates a fresh copy with saved settings when the scan starts.'
   const loadingSelected = selected.some((source) => loadingNames.includes(source.name))
   // One message per distinct failure, so each Retry re-arms only the datasets that failed together. A dataset
   // stored since its load failed, such as by a later load of the whole selection, no longer needs a Retry.
@@ -327,7 +322,9 @@ export default function ScenarioDatasetTable({
                 indicator={{ className: styles.policyIndicator }} input={{ className: styles.policyInput }} />
             </RadioGroup>
             <Text id={`${loadingId}-hint`} size={200} className={styles.loadingHint}>
-              {loadingChoice === 'always' ? refreshHint : 'Uses stored datasets and loads missing ones.'}
+              {/* The row labels say which datasets are generated again rather than downloaded. */}
+              {loadingChoice === 'always' ? 'Gets a fresh copy when the scan starts.'
+                : 'Uses stored datasets and loads missing ones.'}
             </Text>
           </div>
         </div>

@@ -376,7 +376,7 @@ test('dataset loading sends one load per missing dataset and only the scan-level
   await expect(section.getByText('Uses stored datasets and loads missing ones.', { exact: true })).toBeVisible()
   await regenerate.check()
   await expect(regenerate).toBeChecked()
-  await expect(section.getByText('Downloads a fresh copy when the scan starts.', { exact: true })).toBeVisible()
+  await expect(section.getByText('Gets a fresh copy when the scan starts.', { exact: true })).toBeVisible()
   // Opening the picker reloads the catalog; nothing already tried loads again.
   await section.getByRole('combobox', { name: 'Add dataset' }).click()
   await page.getByRole('option', { name: 'generated_objectives (Generated)', exact: true }).click()
@@ -448,8 +448,7 @@ test('Regenerate generates a generated dataset again with its saved settings aft
   const row = section.getByRole('row').filter({ hasText: 'regenerable_objectives (Generated)' })
   await expect(row.getByText('Regenerates with saved settings', { exact: true })).toBeVisible()
   await expect(row.getByText('Uses stored copy')).toHaveCount(0)
-  await expect(section.getByText('Generates a fresh copy with saved settings when the scan starts.', { exact: true }))
-    .toBeVisible()
+  await expect(section.getByText('Gets a fresh copy when the scan starts.', { exact: true })).toBeVisible()
   await section.screenshot({ path: testInfo.outputPath('datasets-regenerate-generated.png') })
   await page.getByRole('button', { name: 'Launch scan', exact: true }).click()
   const preview = page.getByRole('dialog', { name: 'Run preview' })

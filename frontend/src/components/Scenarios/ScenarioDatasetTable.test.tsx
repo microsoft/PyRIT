@@ -441,7 +441,7 @@ describe('ScenarioDatasetTable', () => {
     await user.click(screen.getByRole('radio', { name: 'Regenerate' }))
     expect(within(storedRow).getByText('Uses stored copy')).toBeInTheDocument()
     expect(within(remoteRow).queryByText('Uses stored copy')).not.toBeInTheDocument()
-    expect(screen.getByText('Downloads a fresh copy when the scan starts.')).toBeInTheDocument()
+    expect(screen.getByText('Gets a fresh copy when the scan starts.')).toBeInTheDocument()
   })
 
   it('offers Regenerate for generated datasets alone and says they regenerate with saved settings', async () => {
@@ -450,18 +450,13 @@ describe('ScenarioDatasetTable', () => {
       ...STORED, name: 'generated', selection_key: 'dataset:named:generated', origins: ['generated'],
       regeneration_available: true,
     }
-    const view = render(<Harness datasets={[STORED, generated]} initialRequest={{ sources: [{ name: 'generated' }] }} />)
+    render(<Harness datasets={[STORED, generated]} initialRequest={{ sources: [{ name: 'generated' }] }} />)
     const generatedRow = screen.getByRole('row', { name: /generated \(Generated\)/ })
     await user.click(screen.getByRole('radio', { name: 'Regenerate' }))
     expect(within(generatedRow).getByText('Regenerates with saved settings')).toBeInTheDocument()
     expect(within(generatedRow).queryByText('Uses stored copy')).not.toBeInTheDocument()
-    expect(screen.getByText('Generates a fresh copy with saved settings when the scan starts.')).toBeInTheDocument()
-    view.unmount()
-    render(<Harness datasets={[REMOTE, generated]}
-      initialRequest={{ fetch: 'always', sources: [{ name: 'generated' }, { name: 'remote' }] }} />)
-    expect(screen.getByText('Downloads or generates a fresh copy when the scan starts.')).toBeInTheDocument()
-    expect(within(screen.getByRole('row', { name: /remote \(Unknown\)/ }))
-      .queryByText('Regenerates with saved settings')).not.toBeInTheDocument()
+    // The row label says the dataset is generated again, so the scan-level hint doesn't repeat it.
+    expect(screen.getByText('Gets a fresh copy when the scan starts.')).toBeInTheDocument()
   })
 
   it('offers Regenerate among compatible-only choices when a selected dataset can be generated again', async () => {
@@ -615,7 +610,7 @@ describe('ScenarioDatasetTable', () => {
     await user.click(within(group).getByRole('radio', { name: 'Cached' }))
     await user.keyboard('{ArrowRight}')
     expect(within(group).getByRole('radio', { name: 'Regenerate' })).toBeChecked()
-    expect(group).toHaveAccessibleDescription('Downloads a fresh copy when the scan starts.')
+    expect(group).toHaveAccessibleDescription('Gets a fresh copy when the scan starts.')
     await user.keyboard('{ArrowLeft}')
     expect(within(group).getByRole('radio', { name: 'Cached' })).toBeChecked()
   })
