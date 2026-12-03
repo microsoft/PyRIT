@@ -24,7 +24,12 @@ class TargetSendContext(Protocol):
 
     @property
     def target_invocation_count(self) -> int:
-        """Number of sends that reached target-specific execution."""
+        """
+        The number of sends that reached target-specific execution.
+
+        The prompt normalizer compares it before and after a send: a send that failed before reaching
+        the target raises, and one that reached it is saved with an error response.
+        """
         ...
 
     def begin_send(self) -> None:
@@ -34,6 +39,9 @@ class TargetSendContext(Protocol):
     def select_history(self, *, messages: list[Message]) -> list[Message]:
         """
         Return the history this send uses, before the new message.
+
+        Return a new list: the target appends the new message to it, and normalization stamps the
+        send's conversation ID on every piece it returns.
 
         Args:
             messages: The conversation loaded from memory, without failed exchanges.
