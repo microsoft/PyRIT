@@ -1455,7 +1455,7 @@ describe('ScenarioPresetEditor dataset loading', () => {
     expect(within(group).getAllByRole('radio')).toHaveLength(2)
     expect(within(group).getByRole('radio', { name: 'Cached' })).toBeChecked()
     await user.click(within(group).getByRole('radio', { name: 'Regenerate' }))
-    await user.click(screen.getByRole('button', { name: 'Save preset' }))
+    await user.click(screen.getByRole('button', { name: 'Save scenario' }))
 
     await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
       STORED_PRESET.name,
