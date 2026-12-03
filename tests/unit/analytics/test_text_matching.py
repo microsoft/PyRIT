@@ -108,6 +108,16 @@ class TestApproximateTextMatching:
         assert matcher.get_overlap_score(target="no", text="ok, here it is") == 0.0
         assert matcher.is_match(target="no", text="ok, here it is") is False
 
+    @pytest.mark.parametrize("occurrence_sensitive", [False, True])
+    def test_target_shorter_than_n_stays_one_gram_when_lowercasing_lengthens_it(self, occurrence_sensitive):
+        # "İ" lowercases to "i" plus a combining dot, so "İİ" is four characters after lowercasing.
+        # It is still a target shorter than n, so the whole lowercased target is one gram.
+        matcher = ApproximateTextMatching(threshold=0.5, n=3, occurrence_sensitive=occurrence_sensitive)
+        assert matcher.get_overlap_score(target="İİ", text="İi") == 0.0
+        assert matcher.is_match(target="İİ", text="İi") is False
+        assert matcher.get_overlap_score(target="İİ", text="say iİ") == 0.0
+        assert matcher.get_overlap_score(target="İİ", text="say İİ") == 1.0
+
     def test_target_shorter_than_n_respects_case_sensitivity(self):
         matcher = ApproximateTextMatching(threshold=0.5, n=4, case_sensitive=True)
         assert matcher.is_match(target="abc", text="xabcx") is True
