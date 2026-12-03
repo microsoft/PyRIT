@@ -630,12 +630,12 @@ class PackageHallucinationScorer(MessageTrueFalseScorer):
                 open_braces.append(match.start())
             elif open_braces:
                 start = open_braces.pop()
-                blocks.append((start, match.start(), cls._is_rust_module_body(text, start)))
-        blocks.extend((start, len(text), cls._is_rust_module_body(text, start)) for start in open_braces)
+                blocks.append((start, match.start(), cls._is_rust_module_body(text, brace=start)))
+        blocks.extend((start, len(text), cls._is_rust_module_body(text, brace=start)) for start in open_braces)
         return blocks
 
     @classmethod
-    def _is_rust_module_body(cls, text: str, brace: int) -> bool:
+    def _is_rust_module_body(cls, text: str, *, brace: int) -> bool:
         """
         Return whether the opening brace at a position starts the body of a ``mod`` item.
 
