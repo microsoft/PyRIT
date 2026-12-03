@@ -266,7 +266,8 @@ class DockerExecutionClient:
         Return the configured runtimes and limits.
 
         Returns:
-            ExecutionCapabilities: One runtime per profile. Every invocation gets the configured timeout,
+            ExecutionCapabilities: One runtime per profile, and ``fresh_per_invocation``, because every
+            invocation gets a new container. Every invocation gets the configured timeout,
             since its deadline also covers starting the container, and arguments are limited to 8 KiB
             because they go on a command line, which quoting can double.
         """

@@ -48,8 +48,8 @@ class ExecutionClient(Protocol):
     When its profile declares ``fresh_per_invocation``, each invocation runs in a fresh
     environment. The client requests execution and cleanup, and waits for cleanup before a
     cancelled call returns. It does not set up the backend service or build images. It declares
-    its runtimes, limits and freshness in ``get_capabilities``, and checks every request against
-    them before anything runs.
+    its runtimes and limits in ``get_capabilities``, and checks every request against them before
+    anything runs.
     Isolation is a property of the backend's environment, such as a container, a VM or a hosted
     sandbox; the client cannot guarantee it, so the caller chooses a backend that provides it.
     A runtime profile is a trusted name the client maps to its own configuration; the program
