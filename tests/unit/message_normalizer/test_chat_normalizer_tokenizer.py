@@ -2,7 +2,6 @@
 # Licensed under the MIT license.
 
 import textwrap
-from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
