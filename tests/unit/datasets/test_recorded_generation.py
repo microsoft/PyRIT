@@ -9,7 +9,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from unit.assert_mocks import make_assert_config, make_assert_generation_target, make_assert_result
@@ -79,7 +79,7 @@ async def _store_objectives_async(memory: SQLiteMemory, *, generations: list[Pro
     await memory.add_prompt_generations_async(generations=generations)
 
 
-def _answer_with(target: PromptTarget, *, prefix: str) -> AbstractContextManager[MagicMock]:
+def _answer_with(target: PromptTarget, *, prefix: str) -> AbstractContextManager[MagicMock | AsyncMock]:
     async def respond_async(*, normalized_conversation: list[Message]) -> list[Message]:
         request = normalized_conversation[-1].get_piece()
         count = json.loads(request.converted_value)["count"]
