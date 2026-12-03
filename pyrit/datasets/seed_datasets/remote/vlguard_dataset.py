@@ -17,7 +17,8 @@ from typing_extensions import override
 from pyrit.common.path import DB_DATA_PATH
 from pyrit.common.safe_extract import safe_extract_zip
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
-    _normalize_huggingface_token,
+    _HUGGINGFACE_TOKEN_NAME,
+    _normalize_credential,
     _RemoteDatasetLoader,
 )
 from pyrit.models import Modality, SeedDataset, SeedPrompt
@@ -373,7 +374,7 @@ class _VLGuardDataset(_RemoteDatasetLoader):
             return metadata, image_dir
 
         logger.info("Downloading VLGuard dataset from HuggingFace...")
-        token = _normalize_huggingface_token(self.token)
+        token = _normalize_credential(self.token, name=_HUGGINGFACE_TOKEN_NAME)
 
         def _download_sync() -> tuple[str, str]:
             json_file = hf_hub_download(

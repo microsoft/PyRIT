@@ -161,6 +161,27 @@ class TestPromptIntelDatasetFetch:
             with pytest.raises(ValueError, match="API key is required"):
                 await loader.fetch_dataset_async()
 
+    async def test_fetch_strips_api_key_whitespace(self, api_key, mock_promptintel_response):
+        loader = _PromptIntelDataset(api_key=f" {api_key}\n")
+        mock_resp = _make_mock_response(json_data=mock_promptintel_response)
+
+        with patch("requests.get", return_value=mock_resp) as mock_get:
+            await loader.fetch_dataset_async()
+
+        assert mock_get.call_args.kwargs["headers"]["Authorization"] == f"Bearer {api_key}"
+
+    async def test_fetch_rejects_invalid_api_key_without_the_value(self):
+        loader = _PromptIntelDataset(api_key="pi_SECRET marker")
+
+        with (
+            patch("requests.get") as mock_get,
+            pytest.raises(ValueError, match="PROMPTINTEL_API_KEY") as raised,
+        ):
+            await loader.fetch_dataset_async()
+
+        assert "pi_SECRET" not in str(raised.value)
+        mock_get.assert_not_called()
+
     async def test_fetch_dataset_returns_seed_dataset(self, api_key, mock_promptintel_response):
         loader = _PromptIntelDataset(api_key=api_key)
         mock_resp = _make_mock_response(json_data=mock_promptintel_response)

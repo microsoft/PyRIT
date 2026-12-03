@@ -10,6 +10,7 @@ import requests
 from typing_extensions import override
 
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
+    _normalize_credential,
     _RemoteDatasetLoader,
 )
 from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
@@ -131,10 +132,14 @@ class _PromptIntelDataset(_RemoteDatasetLoader):
             list[dict[str, Any]]: All fetched prompt records.
 
         Raises:
-            ValueError: If no API key is provided and PROMPTINTEL_API_KEY is not set.
+            ValueError: If no API key is provided and PROMPTINTEL_API_KEY is not set, or the key
+                contains characters that are not allowed in an HTTP header.
             ConnectionError: If the API request fails.
         """
-        api_key = self._api_key or os.environ.get("PROMPTINTEL_API_KEY")
+        api_key = _normalize_credential(
+            self._api_key or os.environ.get("PROMPTINTEL_API_KEY"),
+            name="The PromptIntel API key (PROMPTINTEL_API_KEY)",
+        )
         if not api_key:
             raise ValueError(
                 "PromptIntel API key is required. Provide it via the 'api_key' parameter "
