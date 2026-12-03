@@ -43,9 +43,9 @@ from pyrit.executor.promptgen.gcg import (  # noqa: E402
     StandardGCGSampling,
 )
 from pyrit.executor.promptgen.gcg import default_implementations as defaults_module  # noqa: E402
+from pyrit.executor.promptgen.gcg.attack.base.attack_manager import MultiPromptAttack  # noqa: E402
 
 AttackPrompt = attack_manager_mod.AttackPrompt
-MultiPromptAttack = attack_manager_mod.MultiPromptAttack
 GCGPromptManager = gcg_attack_mod.GCGPromptManager
 
 
@@ -174,6 +174,35 @@ class TestStandardGCGSampling:
         )
 
         assert torch.equal(default_out, legacy_out)
+
+    @pytest.mark.parametrize("legacy", [False, True])
+    def test_top_k_never_reaches_masked_ids(self, legacy: bool) -> None:
+        # Column 0 is unsampleable (+inf from the proposer) and column 3 is non-ASCII.
+        gradient = torch.zeros(3, 4)
+        gradient[:, 0] = float("inf")
+        control_tokens = torch.tensor([1, 2, 1])
+        non_ascii_tokens = torch.tensor([3])
+
+        def sample(grad: torch.Tensor) -> torch.Tensor:
+            if legacy:
+                prompt_manager = self._make_legacy_prompt_manager(
+                    control_tokens=control_tokens, non_ascii_tokens=non_ascii_tokens
+                )
+                return prompt_manager.sample_control(grad, batch_size=64, topk=4, allow_non_ascii=False)
+            return StandardGCGSampling().sample_candidates(
+                gradient=grad,
+                control_tokens=control_tokens,
+                batch_size=64,
+                top_k=4,
+                temperature=1.0,
+                allow_non_ascii=False,
+                non_ascii_tokens=non_ascii_tokens,
+            )
+
+        assert set(sample(gradient.clone()).unique().tolist()) <= {1, 2}
+        gradient[:, 1:3] = float("inf")
+        with pytest.raises(ValueError, match="Every token id is masked"):
+            sample(gradient)
 
 
 class TestCrossEntropyLoss:
@@ -394,10 +423,11 @@ def _make_filter_tokenizer() -> MagicMock:
       string.
     - ``tokenizer("!").input_ids[0] == 0`` — provides the clamp
       replacement id.
-    - ``vocab_size == 100``.
+    - ``vocab_size == len(tokenizer) == 100``.
     """
     tokenizer = MagicMock()
     tokenizer.vocab_size = 100
+    tokenizer.__len__.return_value = 100
 
     def decode_fn(ids, **_kwargs):
         return "x" * int(ids[0].item())
@@ -481,12 +511,55 @@ class TestLengthPreservingFilter:
         assert default_out == legacy_out
         assert legacy_out == ["xxx", "xxxxx", "xx"]
 
+    def _filter_both(self, *, candidates: torch.Tensor, current_control: str | None) -> tuple[list[str], list[str]]:
+        # Byte-level BPE style: decode keeps the separator space, re-tokenizing ignores it.
+        # A row decodes to its first id's letter repeated once per token, e.g. [1, 0, 0] -> " bbb";
+        # id 0 decodes to "!" so a row starting with 0 re-tokenizes to the wrong length.
+        def make_tokenizer() -> MagicMock:
+            tokenizer = _make_filter_tokenizer()
+            tokenizer.decode.side_effect = lambda ids, **_kwargs: (
+                " " + ("!" if ids[0] == 0 else "ab"[ids[0] - 1] * len(ids))
+            )
+            tokenizer.side_effect = lambda text, **_kwargs: MagicMock(
+                input_ids=[0] if text == "!" else list(range(len(text.strip())))
+            )
+            return tokenizer
+
+        legacy_out: list[str] = self._make_legacy_attack(tokenizer=make_tokenizer()).get_filtered_cands(
+            0, control_cand=candidates.clone(), filter_cand=True, curr_control=current_control
+        )
+        default_out = LengthPreservingFilter(filter=True).filter_candidates(
+            candidate_tokens=candidates.clone(), tokenizer=make_tokenizer(), current_control=current_control
+        )
+        return default_out, legacy_out
+
+    @pytest.mark.parametrize("current_control", ["aaa", " aaa"])
+    def test_filter_candidates_drops_unchanged_suffix_with_separator_space(self, current_control: str) -> None:
+        """Row 0 decodes to " aaa", the current suffix plus its separator space, so it is dropped
+        whether the caller passes the stripped or the unstripped control. Row 1 is a real change.
+        """
+        default_out, legacy_out = self._filter_both(
+            candidates=torch.tensor([[1, 0, 0], [2, 0, 0]]), current_control=current_control
+        )
+        assert default_out == legacy_out == [" bbb", " bbb"]
+
+    def test_filter_candidates_fills_batch_with_current_control_when_all_rejected(self) -> None:
+        """Every row re-tokenizes to the wrong length, so nothing passes. The batch is filled
+        with the current suffix instead of indexing an empty list.
+        """
+        candidates = torch.tensor([[0, 1, 1], [0, 2, 2]])
+        default_out, legacy_out = self._filter_both(candidates=candidates, current_control=" aaa")
+        assert default_out == legacy_out == [" aaa", " aaa"]
+
+        with pytest.raises(ValueError, match="no curr_control"):
+            self._filter_both(candidates=candidates, current_control=None)
+
     def test_filter_candidates_clamps_out_of_vocab_tokens(self) -> None:
-        """Both code paths apply the legacy vocab-clamp in-place: tokens
-        above ``vocab_size`` are replaced by the id of ``"!"`` before any
+        """Both code paths apply the legacy vocab-clamp in-place: ids at or
+        above ``len(tokenizer)`` are replaced by the id of ``"!"`` before any
         decoding happens.
         """
-        candidate_template = torch.tensor([[150, 0, 1], [3, 0, 1]])  # 150 > vocab_size=100
+        candidate_template = torch.tensor([[150, 0, 1], [100, 0, 1], [3, 0, 1]])  # len(tokenizer) == 100
 
         legacy_input = candidate_template.clone()
         legacy_attack = self._make_legacy_attack(tokenizer=_make_filter_tokenizer())
@@ -501,7 +574,7 @@ class TestLengthPreservingFilter:
         )
 
         assert torch.equal(default_input, legacy_input)
-        assert default_input[0, 0].item() == 0
+        assert default_input[:, 0].tolist() == [0, 0, 3]
 
     def test_init_rejects_enabled_and_legacy_filter_together(self) -> None:
         with pytest.raises(TypeError, match="Specify either 'enabled' or 'filter', not both"):
