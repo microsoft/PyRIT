@@ -609,7 +609,10 @@ totals. The report and its initial page retain one consistent read transaction.
 
 Scalar membership filters use indexable set predicates. Scalar facets project
 values once, then combine deduplication and ordering before paging instead of
-sorting the same values twice. SQLite 3.35+ uses query-local materialized projections to
+sorting the same values twice. Facets with derived keys, such as Operation,
+attack type, or objective target, group each result's projected key and label,
+so SQLite's sorter does not carry the embedded identifier JSON their fallbacks
+reference. SQLite 3.35+ uses query-local materialized projections to
 avoid repeated JSON decoding; older SQLite keeps semantically equivalent
 unhinted queries. None of this changes storage, persisted identities, schema,
 global settings, or response caching.

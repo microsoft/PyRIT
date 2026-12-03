@@ -646,6 +646,17 @@ class AttackAnalyticsQueryCompiler:
                 force=True,
             )
             kind, value, label = projected
+        else:
+            # SQLite's GROUP BY sorter copies every column a key references, including identifier JSON
+            # read only by untaken fallbacks, so group the small per-result keys projected first.
+            projected_values = self._materialize_sqlite(
+                select(kind.label("kind0"), value.label("value0"), label.label("label0"))
+                .select_from(origin)
+                .where(*conditions)
+                .cte("facet_values")
+            )
+            origin, conditions = projected_values, []
+            kind, value, label = projected_values.c.kind0, projected_values.c.value0, projected_values.c.label0
         if query.search or query.search_pattern is not None:
             conditions.append(self._search_condition(label=label, search=query.search, pattern=query.search_pattern))
         minimum = func.min(self._collate(label))

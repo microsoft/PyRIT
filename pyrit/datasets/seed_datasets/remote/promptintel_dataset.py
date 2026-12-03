@@ -9,6 +9,7 @@ from typing import Any, ClassVar
 import requests
 from typing_extensions import override
 
+from pyrit.auth import clean_credential_value
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
@@ -131,7 +132,8 @@ class _PromptIntelDataset(_RemoteDatasetLoader):
             list[dict[str, Any]]: All fetched prompt records.
 
         Raises:
-            ValueError: If no API key is provided and PROMPTINTEL_API_KEY is not set.
+            ValueError: If no API key is provided and PROMPTINTEL_API_KEY is not set, or the key
+                contains characters that are not allowed in an HTTP header.
             ConnectionError: If the API request fails.
         """
         api_key = self._api_key or os.environ.get("PROMPTINTEL_API_KEY")
@@ -140,6 +142,7 @@ class _PromptIntelDataset(_RemoteDatasetLoader):
                 "PromptIntel API key is required. Provide it via the 'api_key' parameter "
                 "or set the PROMPTINTEL_API_KEY environment variable."
             )
+        api_key = clean_credential_value(api_key, name="PROMPTINTEL_API_KEY")
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
