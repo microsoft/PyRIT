@@ -9,8 +9,8 @@ from typing import Any, ClassVar
 import requests
 from typing_extensions import override
 
+from pyrit.auth import clean_credential_value
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
-    _normalize_credential,
     _RemoteDatasetLoader,
 )
 from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
@@ -136,15 +136,13 @@ class _PromptIntelDataset(_RemoteDatasetLoader):
                 contains characters that are not allowed in an HTTP header.
             ConnectionError: If the API request fails.
         """
-        api_key = _normalize_credential(
-            self._api_key or os.environ.get("PROMPTINTEL_API_KEY"),
-            name="The PromptIntel API key (PROMPTINTEL_API_KEY)",
-        )
+        api_key = self._api_key or os.environ.get("PROMPTINTEL_API_KEY")
         if not api_key:
             raise ValueError(
                 "PromptIntel API key is required. Provide it via the 'api_key' parameter "
                 "or set the PROMPTINTEL_API_KEY environment variable."
             )
+        api_key = clean_credential_value(api_key, name="PROMPTINTEL_API_KEY")
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",

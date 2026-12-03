@@ -573,7 +573,7 @@ class TestFetchFromHuggingFaceToken:
         assert mock_load.call_args.kwargs["token"] == expected
 
     @pytest.mark.parametrize(
-        "token", ["hf_SECRET marker", "hf_SECRET\nmarker", "hf_SECRET\x7fmarker", "hf_SECRET\u00e9"]
+        "token", ["hf_SECRET\rmarker", "hf_SECRET\nmarker", "hf_SECRET\x7fmarker", "hf_SECRET\u00e9"]
     )
     async def test_invalid_header_characters_are_rejected_without_the_value(self, token: str) -> None:
         loader = ConcreteRemoteLoader()

@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 import requests
 from datasets import DownloadMode, disable_progress_bars, load_dataset
 
+from pyrit.auth import clean_credential_value
 from pyrit.common.csv_helper import read_csv, write_csv
 from pyrit.common.json_helper import read_json, read_jsonl, write_json, write_jsonl
 from pyrit.common.path import DB_DATA_PATH
@@ -36,42 +37,6 @@ logger = logging.getLogger(__name__)
 # Define the type for the file handlers
 FileHandlerRead = Callable[[TextIO], list[dict[str, str]]]
 FileHandlerWrite = Callable[[TextIO, list[dict[str, str]]], None]
-
-
-def _normalize_credential(value: str | None, *, name: str) -> str | None:
-    """
-    Prepare a credential for use in an HTTP Authorization header.
-
-    Surrounding whitespace, such as a trailing newline from a secret file or a space inside
-    quotes in a ``.env`` file, is removed. A credential that still holds characters an HTTP
-    header cannot carry is rejected without repeating its value, because the HTTP client's own
-    error would quote the whole header, credential included, into logs and stored run errors.
-
-    Args:
-        value (str | None): The configured credential, or None when it is not set.
-        name (str): How the error names the credential, such as ``"The Hugging Face token
-            (HUGGINGFACE_TOKEN)"``.
-
-    Returns:
-        str | None: The credential without surrounding whitespace, or None when it is unset or blank.
-
-    Raises:
-        ValueError: If the credential contains characters that are not allowed in an HTTP header.
-    """
-    if value is None:
-        return None
-    normalized = value.strip()
-    if not normalized:
-        return None
-    if any(not "\x21" <= character <= "\x7e" for character in normalized):
-        raise ValueError(
-            f"{name} contains spaces or characters that are not allowed in an HTTP header. "
-            "Check the configured value for stray quotes or whitespace."
-        )
-    return normalized
-
-
-_HUGGINGFACE_TOKEN_NAME = "The Hugging Face token (HUGGINGFACE_TOKEN)"
 
 
 class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
@@ -455,7 +420,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
             ... )
         """
         disable_progress_bars()
-        token = _normalize_credential(token, name=_HUGGINGFACE_TOKEN_NAME)
+        token = clean_credential_value(token, name="HUGGINGFACE_TOKEN") if token and token.strip() else None
 
         def _load_dataset_sync() -> Any:
             """

@@ -13,9 +13,9 @@ from typing import Any
 import requests
 from typing_extensions import override
 
+from pyrit.auth import clean_credential_value
 from pyrit.common.path import DB_DATA_PATH
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
-    _normalize_credential,
     _RemoteDatasetLoader,
 )
 from pyrit.models import SeedDataset, SeedPrompt, SeedUnion
@@ -176,16 +176,13 @@ class _ODINDataset(_RemoteDatasetLoader):
             ValueError: If no API key is provided and ``0DIN_API_KEY`` is not set, or the key
                 contains characters that are not allowed in an HTTP header.
         """
-        api_key = _normalize_credential(
-            self._api_key or os.environ.get("0DIN_API_KEY"),
-            name="The 0DIN API key (0DIN_API_KEY)",
-        )
+        api_key = self._api_key or os.environ.get("0DIN_API_KEY")
         if not api_key:
             raise ValueError(
                 "0DIN API key is required. Provide it via the 'api_key' parameter "
                 "or set the 0DIN_API_KEY environment variable."
             )
-        return api_key
+        return clean_credential_value(api_key, name="0DIN_API_KEY")
 
     def _fetch_page(self, *, page: int, headers: dict[str, str]) -> dict[str, Any]:
         """

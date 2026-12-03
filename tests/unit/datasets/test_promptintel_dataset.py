@@ -171,7 +171,7 @@ class TestPromptIntelDatasetFetch:
         assert mock_get.call_args.kwargs["headers"]["Authorization"] == f"Bearer {api_key}"
 
     async def test_fetch_rejects_invalid_api_key_without_the_value(self):
-        loader = _PromptIntelDataset(api_key="pi_SECRET marker")
+        loader = _PromptIntelDataset(api_key="pi_SECRET\rmarker")
 
         with (
             patch("requests.get") as mock_get,

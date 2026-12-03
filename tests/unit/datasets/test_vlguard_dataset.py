@@ -466,7 +466,7 @@ class TestVLGuardDataset:
         assert download.call_args.kwargs["token"] == "fake_token"
 
     async def test_download_rejects_invalid_token_without_the_value(self, tmp_path):
-        loader = _VLGuardDataset(token="hf_SECRET marker")
+        loader = _VLGuardDataset(token="hf_SECRET\rmarker")
 
         with (
             patch("pyrit.datasets.seed_datasets.remote.vlguard_dataset.DB_DATA_PATH", tmp_path),
