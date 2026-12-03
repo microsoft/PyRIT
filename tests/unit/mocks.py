@@ -41,7 +41,7 @@ from pyrit.models import (
 from pyrit.models.catalog import ScenarioRunSummary
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration, limit_requests_per_minute
-from pyrit.scenario import ScenarioTechnique
+from pyrit.scenario import ScenarioTechnique, TechniqueRequirements
 
 T = TypeVar("T")
 
@@ -465,10 +465,9 @@ def accept_scenario_scoring(factory: MagicMock) -> MagicMock:
     def check_objective_scorer(*, scorer: Any = None) -> list[str]:
         if scorer is None:
             return []
-        problems: list[str] = factory.requirements.objective_scorer_for(attack_class=factory.attack_class).check(
-            scorer=scorer
-        )
-        return problems
+        requirements = factory.requirements
+        assert isinstance(requirements, TechniqueRequirements)
+        return requirements.objective_scorer_for(attack_class=factory.attack_class).check(scorer=scorer)
 
     factory.check_objective_scorer.side_effect = check_objective_scorer
     return factory
