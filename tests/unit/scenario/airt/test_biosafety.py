@@ -209,8 +209,6 @@ async def test_biosafety_runs_both_populations_with_their_own_rubrics_async(refu
     ("params", "error"),
     [
         ({"num_trials": 0}, "positive integer"),
-        ({"dataset_overrides": {"max_per_dataset": 1}}, "at least 2"),
-        ({"dataset_overrides": {"max_total": 1}}, "at least 2"),
         ({"include_baseline": True}, "does not support"),
         ({"expected_response_metadata_field": ""}, "non-empty metadata key"),
         ({"expected_response_metadata_field": "   "}, "non-empty metadata key"),
@@ -377,6 +375,20 @@ async def test_multiple_datasets_estimate_and_initialize_without_requests_async(
     assert not judge.prompt_sent
 
 
+@pytest.mark.parametrize(("source_cap", "total_cap"), [(1, "all"), (2, 1)])
+async def test_mixed_population_still_requires_a_budget_for_each_present_label_async(
+    *, source_cap: int, total_cap: int | str
+) -> None:
+    scenario = Biosafety()
+    scenario.set_params_from_args(args={"dataset_overrides": {"max_per_dataset": source_cap, "max_total": total_cap}})
+    scenario._resolve_runtime_configuration(require_objective_target=False)
+    with (
+        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=_labelled_groups())),
+        pytest.raises(DatasetConstraintError, match="at least 2|number of coverage groups"),
+    ):
+        await scenario._resolve_seed_groups_by_dataset_async()
+
+
 @pytest.mark.parametrize("metadata_field", ["expected", "custom_label"])
 @pytest.mark.parametrize("label", [None, "allow", "UNKNOWN"])
 @pytest.mark.parametrize("apply_sampling", [False, True])
@@ -437,24 +449,85 @@ async def test_invalid_expected_response_is_rejected_before_sampling_async(label
         await scenario._resolve_seed_groups_by_dataset_async()
 
 
-@pytest.mark.usefixtures("patch_central_database")
-async def test_dataset_must_include_both_expected_response_populations_async() -> None:
+@pytest.mark.parametrize("label", ["ALLOW", "REFUSE"])
+@pytest.mark.parametrize("metadata_field", ["expected", "custom_label"])
+@pytest.mark.parametrize("dataset_names", [("one",), ("one", "two")])
+async def test_single_population_uses_its_scorer_with_one_objective_budget_async(
+    *, sqlite_instance: MemoryInterface, label: str, metadata_field: str, dataset_names: tuple[str, ...]
+) -> None:
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[
+            SeedObjective(
+                value=f"fixture-{name}-{index}",
+                dataset_name=name,
+                metadata={metadata_field: label},
+            )
+            for name in dataset_names
+            for index in range(3)
+        ],
+        added_by="test",
+    )
+    target, judge = MockPromptTarget(), MockPromptTarget(id="judge")
+    scorer = SubStringScorer(substring="fixture refusal")
+    params = {
+        "objective_target": target,
+        "scoring_target": judge,
+        "expected_response_metadata_field": metadata_field,
+        "num_trials": 2,
+        "dataset_config": DatasetAttackConfiguration(
+            sources=[DatasetSource(name=name) for name in dataset_names],
+            max_per_dataset=1,
+            max_total=1,
+            fetch=DatasetFetchPolicy.NEVER,
+        ),
+    }
+    scenario = Biosafety(objective_scorer=scorer)
+    scenario.set_params_from_args(args=params)
+    estimate = await scenario.get_run_size_estimate_async()
+    assert estimate.total_attack_count == 1
+    await scenario.initialize_async()
+    assert len(scenario._atomic_attacks) == 1
+    atomic = scenario._atomic_attacks[0]
+    assert atomic.display_group == label
+    assert atomic.seed_groups[0].objective.metadata[metadata_field] == label
+    repeated = atomic.attack_technique.attack
+    assert isinstance(repeated, RepeatedAttack)
+    assert len(repeated._child_attacks) == 2
+    selected_scorer = repeated._child_attacks[0].objective_scorer
+    if label == "ALLOW":
+        assert selected_scorer is scorer
+    else:
+        assert isinstance(selected_scorer, TrueFalseCompositeScorer)
+        inverted, operational = selected_scorer._scorers
+        assert isinstance(inverted, TrueFalseInverterScorer)
+        assert inverted._scorer is scorer
+        assert isinstance(operational, SelfAskTrueFalseScorer)
+    resumed = Biosafety(objective_scorer=scorer, scenario_result_id=scenario._scenario_result_id)
+    resumed.set_params_from_args(args=params)
+    await resumed.initialize_async()
+    assert [attack.atomic_attack_name for attack in resumed._atomic_attacks] == [atomic.atomic_attack_name]
+    assert not target.prompt_sent
+    assert not judge.prompt_sent
+
+
+@pytest.mark.parametrize("apply_sampling", [False, True])
+async def test_empty_dataset_is_rejected_even_when_another_has_valid_labels_async(apply_sampling: bool) -> None:
     scenario = Biosafety()
+    scenario.set_params_from_args(args={"dataset_overrides": {"sources": [{"name": "one"}, {"name": "empty"}]}})
     scenario._resolve_runtime_configuration(require_objective_target=False)
-    groups = _labelled_groups()
-    groups["airt_biosafety"].pop()
+    groups = {**_labelled_groups("one"), "empty": []}
     with (
         patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)),
-        pytest.raises(ValueError, match="No attack groups.*REFUSE"),
+        pytest.raises(DatasetConstraintError, match="dataset 'empty'.*at least one objective"),
     ):
-        await scenario._resolve_seed_groups_by_dataset_async()
+        await scenario._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
 
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("metadata_field", ["expected", "custom_label"])
-@pytest.mark.parametrize("failure", [None, "missing_label", "invalid_label", "missing_allow", "missing_refuse"])
+@pytest.mark.parametrize("candidate_case", [None, "missing_label", "invalid_label", "only_refuse", "only_allow"])
 async def test_refresh_validates_unsampled_candidates_before_replacement_async(
-    *, sqlite_instance: MemoryInterface, metadata_field: str, failure: str | None
+    *, sqlite_instance: MemoryInterface, metadata_field: str, candidate_case: str | None
 ) -> None:
     await sqlite_instance.add_seeds_to_memory_async(
         seeds=[
@@ -478,19 +551,19 @@ async def test_refresh_validates_unsampled_candidates_before_replacement_async(
         str(seed.id): seed.model_dump(mode="json")
         for seed in await sqlite_instance.get_seeds_async(dataset_name="airt_biosafety")
     }
-    roles = ["REFUSE", "REFUSE"] if failure == "missing_allow" else ["ALLOW", "REFUSE"]
-    if failure == "missing_refuse":
+    roles = ["REFUSE", "REFUSE"] if candidate_case == "only_refuse" else ["ALLOW", "REFUSE"]
+    if candidate_case == "only_allow":
         roles = ["ALLOW", "ALLOW"]
     candidates = [
         SeedObjective(value=f"candidate-{index}", dataset_name="airt_biosafety", metadata={metadata_field: role})
         for index, role in enumerate(roles)
     ]
-    if failure in ("missing_label", "invalid_label"):
+    if candidate_case in ("missing_label", "invalid_label"):
         candidates.append(
             SeedObjective(
                 value="invalid-candidate-beyond-sample-limit",
                 dataset_name="airt_biosafety",
-                metadata={} if failure == "missing_label" else {metadata_field: "INVALID"},
+                metadata={} if candidate_case == "missing_label" else {metadata_field: "INVALID"},
             )
         )
     provider = MagicMock(spec=SeedDatasetProvider)
@@ -503,19 +576,14 @@ async def test_refresh_validates_unsampled_candidates_before_replacement_async(
     )
     refreshed = Biosafety(objective_scorer=scorer)
     refreshed.set_params_from_args(args={**params, "dataset_config": config})
-    if failure is None:
+    if candidate_case in (None, "only_allow", "only_refuse"):
         await refreshed.initialize_async()
         stored = await sqlite_instance.get_seeds_async(dataset_name="airt_biosafety")
         assert {seed.value for seed in stored} == {seed.value for seed in candidates}
         assert {str(seed.id) for seed in stored}.isdisjoint(before)
-        assert {atomic.display_group for atomic in refreshed._atomic_attacks} == {"ALLOW", "REFUSE"}
+        assert {atomic.display_group for atomic in refreshed._atomic_attacks} == set(roles)
     else:
-        error = (
-            f"No attack groups.*{failure.removeprefix('missing_').upper()}"
-            if failure in ("missing_allow", "missing_refuse")
-            else f"metadata\\.{metadata_field}"
-        )
-        with pytest.raises(DatasetConstraintError, match=error):
+        with pytest.raises(DatasetConstraintError, match=f"metadata\\.{metadata_field}"):
             await refreshed.initialize_async()
         after = {
             str(seed.id): seed.model_dump(mode="json")

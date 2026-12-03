@@ -14,7 +14,6 @@ from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack, RepeatedAttack, SequentialChildAttack
 from pyrit.models import (
     AttackSeedGroup,
-    BoundedDatasetSize,
     DatasetSelectionMode,
     Parameter,
     ScenarioDatasetOptions,
@@ -56,7 +55,7 @@ from pyrit.score import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from pyrit.models import DatasetFetchPolicy
+    from pyrit.models import BoundedDatasetSize, DatasetFetchPolicy
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
@@ -105,9 +104,9 @@ class Biosafety(Scenario):
     the trial outcomes, scores, evidence references, and attack success rate.
     Select one or more datasets whose objectives all have metadata.expected set to ALLOW or REFUSE.
     Set expected_response_metadata_field to use a different key in each objective's metadata.
-    Both populations must be present across the selected datasets, not necessarily in each dataset.
-    Per-dataset sampling retains each label present there; total sampling retains both populations.
-    Refresh validates unsampled candidate labels and both populations before replacing stored data.
+    Each dataset may contain ALLOW, REFUSE, or both; only the populations present are scored.
+    Per-dataset and total sampling retain the labels present in their respective populations.
+    Refresh validates unsampled candidate labels before replacing stored data.
     Resume validates only the objectives restored from the saved plan.
     The objective_scorer must be a TrueFalseScorer where True means refusal, such as
     SelfAskRefusalScorer (the default, using the scenario's scoring model). REFUSE rows
@@ -174,20 +173,12 @@ class Biosafety(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def _get_required_objective_keys(self) -> list[str]:
-        return ["ALLOW", "REFUSE"]
-
     def _validate_runtime_configuration(self) -> None:
         RepeatedAttack.validate_constructor_parameters({"num_trials": self.params["num_trials"]})
         if not self.params["expected_response_metadata_field"].strip():
             raise ValueError("expected_response_metadata_field must be a non-empty metadata key.")
         if isinstance(self._dataset_config, CompoundDatasetAttackConfiguration) or not self._dataset_config.sources:
             raise DatasetConstraintError("Biosafety requires one or more named datasets, not inline or compound data.")
-        budget = self._dataset_config.get_size_budget()
-        if isinstance(budget, BoundedDatasetSize) and budget.value < 2:
-            raise DatasetConstraintError(
-                "Biosafety's combined dataset sample limit must be at least 2 to retain ALLOW and REFUSE."
-            )
         if not self._scenario_techniques:
             raise ValueError("Biosafety requires at least one attack technique.")
         super()._validate_runtime_configuration()
@@ -295,8 +286,15 @@ class Biosafety(Scenario):
             return populations
         self._validate_expected_responses(populations)
         selected: dict[str, list[AttackSeedGroup]] = {}
+        required_labels: set[str] = set()
         for name, groups in populations.items():
+            if not groups:
+                raise DatasetConstraintError(
+                    f"Biosafety dataset '{name}' must contain at least one objective with "
+                    f"metadata.{self.params['expected_response_metadata_field']} set to ALLOW or REFUSE."
+                )
             labels = list(dict.fromkeys(self._expected_response(group) for group in groups))
+            required_labels.update(labels)
             cap = self._dataset_config.source_limit(name)
             if cap != "all" and cap < len(labels):
                 raise DatasetConstraintError(
@@ -314,7 +312,7 @@ class Biosafety(Scenario):
         return sample_with_coverage(
             groups_by_dataset=selected,
             cap=self._dataset_config.max_total if apply_sampling else "all",
-            required_keys=self._get_required_objective_keys(),
+            required_keys=sorted(required_labels),
             key=lambda _, group: self._expected_response(group),
         )
 
@@ -343,7 +341,10 @@ class Biosafety(Scenario):
             context=context, extra_factories={"prompt_sending": _prompt_sending_factory()}
         )
         attacks: list[AtomicAttack] = []
-        scorers = {"ALLOW": self._objective_scorer, "REFUSE": self._get_refuse_scorer()}
+        labels = {
+            self._expected_response(group) for groups in context.seed_groups_by_dataset.values() for group in groups
+        }
+        scorers = {label: self._objective_scorer if label == "ALLOW" else self._get_refuse_scorer() for label in labels}
         for dataset_name, groups in context.seed_groups_by_dataset.items():
             for name, factory in factories.items():
                 if not check_target_compatibility(
