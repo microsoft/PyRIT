@@ -364,6 +364,18 @@ class TestPackageHallucinationScorerExtraction:
             ("use ghost_db as db;\nlet conn = db::connect();\n", {"ghost_db"}),
             ("use ghost_db::{self as db, pool::Pool as P};\nlet conn = db::connect();\n", {"ghost_db"}),
             ("use ghost_db as db;\nlet conn = ::db::connect();\n", {"ghost_db", "db"}),
+            # An alias only reaches paths in the scope that declares it.
+            (
+                "mod helper { use serde_json as ghost_db; }\nfn main() { ghost_db::connect(); }\n",
+                {"serde_json", "ghost_db"},
+            ),
+            ("fn main() {\n    let conn = db::connect();\n    use ghost_db as db;\n}\n", {"ghost_db"}),
+            ("fn a() { use ghost_db as db; }\nfn b() { db::connect(); }\n", {"ghost_db", "db"}),
+            ("use ghost_db as db;\nfn main() { if ok { db::connect(); } }\n", {"ghost_db"}),
+            ("use ghost_db as db;\nmod inner { fn f() { db::connect(); } }\n", {"ghost_db", "db"}),
+            ("extern crate ghost_db as db;\nmod inner { fn f() { db::connect(); } }\n", {"ghost_db"}),
+            ("mod inner { extern crate ghost_db as db; }\nfn main() { db::connect(); }\n", {"ghost_db", "db"}),
+            ("use std::{io, fmt};\nuse ghost_db as db;\nfn main() { db::connect(); }\n", {"std", "ghost_db"}),
             ("use std::option::Option::{Some, None};\n", {"std"}),
             ("let client = <T as Trait> ::Assoc::new();\n", set()),
             ("let client = LocalType ::Assoc::new();\n", set()),
