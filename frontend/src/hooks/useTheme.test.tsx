@@ -3,9 +3,18 @@
  * Licensed under the MIT license.
  */
 
-import { act, render, renderHook, screen } from '@testing-library/react'
+import { act, cleanup, render, renderHook, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import {
+  Button,
+  Dialog,
+  DialogActions,
+  DialogBody,
+  DialogSurface,
+  DialogTitle,
+} from '@fluentui/react-components'
 import type { ReactNode } from 'react'
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router'
 import { ThemeProvider, resolveTheme, useTheme } from './useTheme'
 import type { ThemeMode } from './useTheme'
 import { THEME_PRESETS } from '@/themes/themePresets'
@@ -331,6 +340,72 @@ describe('useTheme / ThemeProvider', () => {
       unmount()
       const { result: result2 } = renderHook(() => useTheme(), { wrapper })
       expect(result2.current.mode).toBe(mode)
+    },
+  )
+})
+
+interface ModalHideCase {
+  hide: string
+  heldMs: number
+  hidesPage: boolean
+}
+
+function LeaveDialog(): ReactNode {
+  const navigate = useNavigate()
+  return (
+    <Dialog open>
+      <DialogSurface>
+        <DialogBody>
+          <DialogTitle>Leave start page</DialogTitle>
+          <DialogActions>
+            <Button onClick={() => { void navigate('/next') }}>Continue</Button>
+          </DialogActions>
+        </DialogBody>
+      </DialogSurface>
+    </Dialog>
+  )
+}
+
+describe('ThemeProvider Tabster lifetime', () => {
+  beforeEach(() => {
+    jest.useFakeTimers()
+  })
+
+  afterEach(() => {
+    cleanup()
+    jest.runOnlyPendingTimers()
+    jest.useRealTimers()
+  })
+
+  it.each<ModalHideCase>([
+    { hide: 'applied', heldMs: 250, hidesPage: true },
+    { hide: 'pending', heldMs: 0, hidesPage: false },
+  ])(
+    'keeps the next route accessible when a dialog navigates with its page hide $hide',
+    async ({ heldMs, hidesPage }: ModalHideCase) => {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+      const { container } = render(
+        <MemoryRouter>
+          <Routes>
+            <Route path="/" element={<><h1>Start</h1><LeaveDialog /></>} />
+            <Route path="/next" element={<h1>Next</h1>} />
+          </Routes>
+        </MemoryRouter>,
+        { wrapper },
+      )
+      // Tabster hides the page behind an open dialog 250 ms after the dialog activates.
+      await act(async () => {
+        jest.advanceTimersByTime(heldMs)
+      })
+      expect(screen.getByText('Start').closest('[aria-hidden="true"]')).toBe(hidesPage ? container : null)
+
+      await user.click(screen.getByRole('button', { name: 'Continue' }))
+      await act(async () => {
+        jest.advanceTimersByTime(250)
+      })
+
+      const heading = screen.getByRole('heading', { level: 1, name: 'Next' })
+      expect(heading.closest('[aria-hidden="true"]')).toBeNull()
     },
   )
 })

@@ -294,7 +294,10 @@ ENV_TARGET_CONFIGS: list[TargetConfig] = [
         endpoint_var="MICROSOFT_DECISION_ENDPOINT",
         key_var="MICROSOFT_DECISION_KEY",
         default_endpoint="https://openrouter.ai/api",
-        extra_kwargs={"model_name": "openrouter/microsoft/microsoft-decision-1"},
+        extra_kwargs={
+            "model_name": "openrouter/microsoft/microsoft-decision-1",
+            "underlying_model": "microsoft-decision-1",
+        },
     ),
     TargetConfig(
         registry_name="ollama",

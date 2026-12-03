@@ -10,7 +10,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Generator, Iterator, 
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import urlencode
 
@@ -2959,7 +2959,7 @@ class TestAsyncMessageSend:
         message_send_service: MessageSendService,
         send_dependencies: tuple[MagicMock, AsyncMock],
     ) -> None:
-        started: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        started = cast("asyncio.Future[None]", asyncio.get_running_loop().create_future())
         release = asyncio.Event()
 
         async def hold_send_async(**_: Any) -> None:
