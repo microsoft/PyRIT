@@ -1412,6 +1412,69 @@ def test_mssql_array_group_keys_do_not_contain_subqueries_or_bare_bit_predicates
     assert "NOT LIKE '['" not in sql
 
 
+def test_mssql_array_expansions_only_pass_arrays_to_openjson() -> None:
+    # OPENJSON raises on a stored JSON null, so expansions must not receive raw columns.
+    query = AttackAnalyticsQuery(
+        filters=AttackAnalyticsFilters(
+            dimensions=[
+                AttackAnalyticsFilter(
+                    dimension=AttackAnalyticsDimension(name="targeted_harm_category"),
+                    values=[AttackAnalyticsValue(kind="missing"), AttackAnalyticsValue(value="privacy")],
+                )
+            ]
+        ),
+        group_by=AttackAnalyticsDimension(name="targeted_harm_category"),
+        compare_by=AttackAnalyticsDimension(name="objective_target"),
+    )
+    compiler = AttackAnalyticsQueryCompiler(dialect="mssql", filters=query.filters)
+    sql = str(
+        compiler.matrix(query).compile(
+            dialect=mssql.dialect(deprecate_large_types=True), compile_kwargs={"literal_binds": True}
+        )
+    )
+    assert "OPENJSON(CASE WHEN" in sql
+    assert not re.search(r"OPENJSON\([\w.]+\)", sql)
+
+
+def test_mssql_compact_profiles_avoid_membership_expansion() -> None:
+    query = AttackAnalyticsQuery(
+        group_by=AttackAnalyticsDimension(name="targeted_harm_category"),
+        compare_by=AttackAnalyticsDimension(name="attack_type"),
+    )
+    statement = AttackAnalyticsQueryCompiler(dialect="mssql", filters=query.filters).compact_profiles(
+        query=query, limit=10, max_value_length=5
+    )
+    assert statement is not None
+    sql = str(
+        statement.compile(dialect=mssql.dialect(deprecate_large_types=True), compile_kwargs={"literal_binds": True})
+    )
+    assert "OUTER APPLY OPENJSON" not in sql
+    assert "THEN 1 ELSE 0 END AS oversized" in sql
+    assert "LOWER(CAST([value] AS nvarchar(max)))" in sql
+    assert re.search(r"FROM OPENJSON\(CASE WHEN .*\)\) AS key0", sql)
+    assert "LOWER(analytics_profiles.source1) AS key1" in sql
+
+
+@pytest.mark.parametrize("compare_by", ["converter_type", "objective_target"])
+def test_mssql_compact_profiles_decline_unsupported_axes(compare_by: str) -> None:
+    query = AttackAnalyticsQuery(
+        group_by=AttackAnalyticsDimension(name="targeted_harm_category"),
+        compare_by=AttackAnalyticsDimension(name=compare_by),
+    )
+    compiler = AttackAnalyticsQueryCompiler(dialect="mssql", filters=query.filters)
+    assert compiler.compact_profiles(query=query, limit=10, max_value_length=5) is None
+
+
+def test_mssql_attack_type_compaction_checks_completeness_per_identifier() -> None:
+    # Per-result completeness parses each saved result's embedded identifier JSON.
+    query = AttackAnalyticsQuery(group_by=AttackAnalyticsDimension(name="attack_type"))
+    compiler = AttackAnalyticsQueryCompiler(dialect="mssql", filters=query.filters)
+    with patch.object(
+        AttackAnalyticsQueryCompiler, "_complete_identifier_source", side_effect=AssertionError("per-result check")
+    ):
+        compiler.groups(query).compile(dialect=mssql.dialect(deprecate_large_types=True))
+
+
 def test_mssql_compaction_keeps_exact_label_keys_before_membership_grouping() -> None:
     query = AttackAnalyticsQuery(
         group_by=AttackAnalyticsDimension(name="label", label_key="team"),
