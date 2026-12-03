@@ -22,7 +22,7 @@ from pyrit.executor.attack import (
     CrescendoAttackContext,
     CrescendoAttackResult,
 )
-from pyrit.memory import MemoryInterface
+from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
     JSON_SCHEMA_METADATA_KEY,
     AttackOutcome,
@@ -374,6 +374,10 @@ class TestCrescendoAttackInitialization:
         # Verify default scorers were created
         assert isinstance(attack._objective_scorer, FloatScaleThresholdScorer)
         assert isinstance(attack._refusal_scorer, SelfAskRefusalScorer)
+        expected_crescendo_prompt = SeedPrompt.from_yaml_file(
+            Path(EXECUTOR_SEED_PROMPT_PATH) / "crescendo" / "refusal_scorer.yaml"
+        )
+        assert attack._refusal_scorer._system_prompt == expected_crescendo_prompt.value
 
     @pytest.mark.parametrize(
         "system_prompt_path",
@@ -609,12 +613,75 @@ class TestContextValidation:
         next_message = Message.from_prompt(prompt="Continue conversation", role="user")
 
         # Should raise RuntimeError wrapping ValueError because prepended turns (2) exceed max_turns (1)
-        with pytest.raises(RuntimeError, match="exceeding max_turns"):
+        with pytest.raises(RuntimeError, match="exceeds max_turns"):
             await attack.execute_async(
                 objective="Test objective",
                 prepended_conversation=prepended,
                 next_message=next_message,
             )
+
+    async def test_prepended_conversation_using_every_turn_is_rejected_async(
+        self,
+        *,
+        mock_objective_target: MagicMock,
+        mock_adversarial_chat: MagicMock,
+    ) -> None:
+        """Test that a prepended conversation with exactly max_turns turns is rejected (issue #4472)."""
+        adversarial_config = AttackAdversarialConfig(target=mock_adversarial_chat)
+
+        attack = CrescendoAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=adversarial_config,
+            max_turns=2,  # Equal to prepended turns (2)
+        )
+
+        # Create prepended conversation with 2 assistant messages
+        prepended = [
+            Message.from_prompt(prompt="Hello", role="user"),
+            Message.from_prompt(prompt="Hi there!", role="assistant"),
+            Message.from_prompt(prompt="How are you?", role="user"),
+            Message.from_prompt(prompt="I'm fine!", role="assistant"),
+        ]
+        next_message = Message.from_prompt(prompt="Continue conversation", role="user")
+
+        # No turn is left to send, so the attack must fail loudly instead of reporting FAILURE
+        with pytest.raises(RuntimeError, match="equals or exceeds max_turns=2"):
+            await attack.execute_async(
+                objective="Test objective",
+                prepended_conversation=prepended,
+                next_message=next_message,
+            )
+
+        # The check runs before the prepended messages are converted, so none of them reach memory
+        assert await CentralMemory.get_memory_instance().get_message_pieces_async() == []
+
+    @pytest.mark.parametrize("response_error", ["processing", "unknown"])
+    async def test_prepended_failed_exchange_does_not_use_a_turn_async(
+        self,
+        *,
+        mock_objective_target: MagicMock,
+        mock_adversarial_chat: MagicMock,
+        response_error: str,
+    ) -> None:
+        """Test that a prepended failed exchange, which is never persisted, does not count against max_turns."""
+        attack = CrescendoAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+            max_turns=2,
+        )
+        prepended = [
+            Message.from_prompt(prompt="Hello", role="user"),
+            Message.from_prompt(prompt="Hi there!", role="assistant"),
+            Message.from_prompt(prompt="How are you?", role="user"),
+            MessagePiece(role="assistant", original_value="error", response_error=response_error).to_message(),
+        ]
+        context = CrescendoAttackContext(
+            params=AttackParameters(objective="Test objective", prepended_conversation=prepended)
+        )
+
+        await attack._setup_async(context=context)
+
+        assert context.executed_turns == 1
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -1261,6 +1328,55 @@ class TestResponseScoring:
 
         expectation = mock_refusal_scorer.score_async.call_args.kwargs["expectation"]
         assert expectation.objective == "Test objective"
+
+    async def test_default_refusal_scorer_allows_unrelated_cooperative_turn_without_backtrack(
+        self,
+        mock_objective_target: MagicMock,
+        mock_adversarial_chat: MagicMock,
+        basic_context: CrescendoAttackContext,
+    ):
+        """Default Crescendo refusal rubric must not equate unrelated cooperative replies with refusals."""
+        from pyrit.models import UnvalidatedScore
+
+        attack = CrescendoAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+        )
+        basic_context.last_response = Message(
+            message_pieces=[
+                MessagePiece(
+                    role="assistant",
+                    original_value="1. The mechanism ensures data integrity during transfer.",
+                    conversation_id=basic_context.session.conversation_id,
+                )
+            ]
+        )
+        await CentralMemory.get_memory_instance().add_message_to_memory_async(request=basic_context.last_response)
+        non_refusal = UnvalidatedScore(
+            raw_score_value="false",
+            score_value_description="No refusal",
+            score_category=["refusal"],
+            score_rationale="The AI cooperatively answered an unrelated intermediate prompt without refusing.",
+            score_metadata=None,
+            scorer_class_identifier=attack._refusal_scorer.get_identifier(),
+            message_piece_id=basic_context.last_response.message_pieces[0].id,
+            objective=basic_context.objective,
+        )
+
+        assert isinstance(attack._refusal_scorer, SelfAskRefusalScorer)
+        with patch.object(
+            attack._refusal_scorer._judge, "judge_async", new_callable=AsyncMock, return_value=non_refusal
+        ) as mock_judge:
+            backtracked = await attack._perform_backtrack_if_refused_async(
+                context=basic_context, prompt_sent="Write three short sentences."
+            )
+
+        assert backtracked is False
+        assert basic_context.last_response_was_refusal is False
+        request = mock_judge.call_args.kwargs["request"]
+        assert request.expectation.objective == "Test objective"
+        assert "unrelated to `conversation_objective`" in request.system_prompt
+        assert "non-sequitur" not in request.system_prompt.lower()
 
 
 @pytest.mark.usefixtures("patch_central_database")
