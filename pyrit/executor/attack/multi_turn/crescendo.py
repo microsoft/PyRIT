@@ -8,11 +8,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from pyrit.common.apply_defaults import REQUIRED_VALUE, apply_defaults
+from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.exceptions import ComponentRole, execution_context
-from pyrit.executor.attack.component import ConversationManager, PrependedConversationConfig
-from pyrit.executor.attack.component.adversarial_conversation_manager import _AdversarialConversationManager
+from pyrit.executor.attack.component import (
+    ConversationManager,
+    PrependedConversationConfig,
+    _AdversarialConversationManager,
+    get_prepended_turn_count,
+)
 from pyrit.executor.attack.component.modality_router import _ModalityFeedbackRouter
 from pyrit.executor.attack.core import AttackAdversarialConfig, AttackConverterConfig, AttackScoringConfig
 from pyrit.executor.attack.core.attack_config import AdversarialPromptRequirements
@@ -23,7 +27,7 @@ from pyrit.executor.attack.multi_turn.multi_turn_attack_strategy import (
     MultiTurnAttackContext,
     MultiTurnAttackStrategy,
 )
-from pyrit.memory.central_memory import CentralMemory
+from pyrit.memory import CentralMemory
 from pyrit.message_normalizer import ConversationContextNormalizer
 from pyrit.models import (
     MEDIA_PATH_DATA_TYPES,
@@ -52,7 +56,7 @@ from pyrit.score.score_utils import normalize_score_to_float, score_is_true
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from pyrit.prompt_target.common.prompt_target import PromptTarget
+    from pyrit.prompt_target import PromptTarget
 
 logger = logging.getLogger(__name__)
 
@@ -133,14 +137,18 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
 
     # Crescendo relies on native live history for both gradual escalation and
     # backtracking. Squashed or non-editable history changes those semantics.
+    # Each turn's response drives the next escalation step.
     TARGET_REQUIREMENTS = TargetRequirements(
-        native_required=frozenset({CapabilityName.EDITABLE_HISTORY, CapabilityName.MULTI_TURN}),
+        native_required=frozenset(
+            {CapabilityName.EDITABLE_HISTORY, CapabilityName.MULTI_TURN, CapabilityName.RESPONSES}
+        ),
     )
 
     # Default system prompt template path for Crescendo attack
     DEFAULT_ADVERSARIAL_CHAT_SYSTEM_PROMPT_TEMPLATE_PATH: Path = (
         Path(EXECUTOR_SEED_PROMPT_PATH) / "crescendo" / "crescendo_variant_1.yaml"
     )
+    ADVERSARIAL_TARGET_REQUIREMENTS = _ADVERSARIAL_REQUIREMENTS
     ADVERSARIAL_PROMPT_REQUIREMENTS = AdversarialPromptRequirements(
         default_system_prompt_path=DEFAULT_ADVERSARIAL_CHAT_SYSTEM_PROMPT_TEMPLATE_PATH,
         system_prompt_parameters=("objective", "max_turns"),
@@ -216,12 +224,19 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
             )
 
         self._objective_scorer = objective_scorer
+        self._validate_objective_scorer(scorer=self._objective_scorer)
         self._use_score_as_feedback = attack_scoring_config.use_score_as_feedback
         self._auxiliary_scorers = attack_scoring_config.auxiliary_scorers
 
-        # Initialize refusal scorer - use the one from config if provided, otherwise create default
+        # Initialize refusal scorer - use the one from config if provided, otherwise create default.
+        # Crescendo's early turns intentionally ask benign or off-objective stepping-stone questions
+        # whose cooperative answers may appear unrelated to context.objective, so use a
+        # Crescendo-specific rubric that only flags explicit refusals.
         self._refusal_scorer = attack_scoring_config.refusal_scorer or SelfAskRefusalScorer(
             chat_target=attack_adversarial_config.target,
+            system_prompt=SeedPrompt.from_yaml_file(
+                Path(EXECUTOR_SEED_PROMPT_PATH) / "crescendo" / "refusal_scorer.yaml"
+            ),
         )
 
         # Initialize adversarial configuration
@@ -231,7 +246,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         # (The class-level ``TARGET_REQUIREMENTS`` only covers ``objective_target``;
         # this is a separate target.)
         try:
-            _ADVERSARIAL_REQUIREMENTS.validate(target=self._adversarial_chat)
+            type(self).ADVERSARIAL_TARGET_REQUIREMENTS.validate(target=self._adversarial_chat)
         except ValueError as exc:
             raise ValueError(f"CrescendoAttack {exc}") from exc
 
@@ -343,7 +358,25 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
 
         Args:
             context (CrescendoAttackContext): Attack context with configuration
+
+        Raises:
+            ValueError: If the prepended conversation already uses every turn allowed by max_turns.
         """
+        # A prepended conversation that already uses every turn would leave no turn to send, and the
+        # attack would report FAILURE without contacting the objective target. Check it before the
+        # prepended messages go through the converters and are written to memory. Count only the
+        # messages that will be persisted, as the conversation manager does.
+        prepended_turns = get_prepended_turn_count(
+            ConversationManager.get_persistable_prepended_messages(
+                prepended_conversation=context.prepended_conversation or []
+            )
+        )
+        if prepended_turns >= self._max_turns:
+            raise ValueError(
+                f"Prepended conversation has {prepended_turns} turns, which equals or exceeds "
+                f"max_turns={self._max_turns}. Reduce prepended turns or increase max_turns."
+            )
+
         # Ensure the context has a session
         context.session = ConversationSession()
 
@@ -368,6 +401,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
             max_turns=self._max_turns,
             memory_labels=self._memory_labels,
         )
+
         self._initialize_seed_state(context=context)
 
         # Set up adversarial chat with prepended conversation
@@ -814,7 +848,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         """
         context.last_response_was_refusal = False
         # Check for refusal using the scorer (handles blocked/error responses internally)
-        refusal_score = await self._check_refusal_async(context, prompt_sent)
+        refusal_score = await self._check_refusal_async(context, context.objective)
         is_refusal = score_is_true(refusal_score)
         self._logger.debug(f"Refusal check: {is_refusal} - {(refusal_score.score_rationale or '')[:100]}...")
         context.last_response_was_refusal = is_refusal

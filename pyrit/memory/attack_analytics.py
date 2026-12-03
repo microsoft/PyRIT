@@ -121,6 +121,22 @@ class RawAnalyticsFacets:
     computed_at: datetime
 
 
+def _note_sqlite_error(error: OperationalError) -> None:
+    """
+    Attach the driver's structured SQLite result-code name to a propagated error.
+
+    A stale snapshot (``SQLITE_BUSY_SNAPSHOT``) reads the same "database is locked"
+    text as a plain lock. The note makes the distinction visible in the formatted
+    traceback without changing the exception type, message, or retry decision.
+    """
+    code = getattr(error.orig, "sqlite_errorcode", None)
+    name = getattr(error.orig, "sqlite_errorname", None)
+    if isinstance(code, int) and isinstance(name, str):
+        note = f"sqlite result code {code} ({name})"
+        if note not in getattr(error, "__notes__", []):
+            error.add_note(note)
+
+
 class AttackAnalyticsReader:
     """
     Read metadata without hydrating AttackResult object graphs or caching reports.
@@ -444,6 +460,7 @@ class AttackAnalyticsReader:
                 return result
             except OperationalError as error:
                 if getattr(error.orig, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
+                    _note_sqlite_error(error)
                     raise
                 control.check()
                 await asyncio.sleep(min(cls.SQLITE_BUSY_RETRY_DELAY, control.remaining))
@@ -571,9 +588,10 @@ class AttackAnalyticsReader:
                                 operation=lambda: connection.exec_driver_sql("BEGIN"), control=control
                             )
                 elif dialect == "mssql":
-                    old_timeout = getattr(driver, "timeout", None)
-                    if not isinstance(old_timeout, int):
+                    timeout = getattr(driver, "timeout", None)
+                    if not isinstance(timeout, int):
                         raise NotImplementedError("Azure SQL analytics requires an ODBC query-timeout property")
+                    old_timeout = timeout
                     await self._odbc_timeout_async(driver=driver, timeout=max(1, math.ceil(control.remaining)))
                 else:
                     raise NotImplementedError(f"Attack analytics does not support {dialect!r}")
@@ -584,6 +602,8 @@ class AttackAnalyticsReader:
             except OperationalError as error:
                 if control.expired:
                     raise AnalyticsTimeoutException from error
+                if dialect == "sqlite":
+                    _note_sqlite_error(error)
                 raise
             finally:
                 event.remove(sync_connection, "before_execute", before_statement)

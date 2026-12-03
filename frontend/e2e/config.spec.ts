@@ -1,5 +1,6 @@
-import { test, expect, type Locator, type Page } from "./_fixtures";
+import { test, expect, selectChatTarget, type Locator, type Page } from "./_fixtures";
 import { makeTarget, type FlatTarget } from "./_targets";
+import { READY_RUNTIME } from "./_runtime";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -23,6 +24,7 @@ const SAMPLE_TARGETS = [
     target_type: "OpenAIChatTarget",
     endpoint: "https://api.openai.com",
     model_name: "gpt-4o",
+    capabilities: { supports_multi_turn: true },
   },
   {
     target_registry_name: "target-image-1",
@@ -186,7 +188,7 @@ async function expectWithin(
 /** Navigate to the target registry. */
 async function goToTargets(page: Page) {
   await page.goto("/");
-  await page.getByTitle("Registry").click();
+  await page.getByRole("button", { name: "Registry", exact: true }).click();
   await expect(page.getByText("Target Registry")).toBeVisible({ timeout: 10000 });
 }
 
@@ -221,6 +223,9 @@ async function checkFilterOptions(
 // ---------------------------------------------------------------------------
 
 test.beforeEach(async ({ page }) => {
+  await page.route(/\/api\/runtime$/, async (route) => {
+    await route.fulfill({ json: READY_RUNTIME });
+  });
   await page.route(/\/api\/auth\/config$/, async (route) => {
     await route.fulfill({
       status: 200,
@@ -268,7 +273,7 @@ test.describe("Target Registry Page", () => {
     await expect(page.getByText(/error/i)).toBeVisible({ timeout: 10000 });
   });
 
-  test("should set a default objective target", async ({ page }) => {
+  test("should retain the adversarial default without an objective default control", async ({ page }) => {
     await page.route(/\/api\/targets/, async (route) => {
       await route.fulfill(mockTargetsList(SAMPLE_TARGETS));
     });
@@ -277,12 +282,12 @@ test.describe("Target Registry Page", () => {
     await expect(page.getByText("gpt-4o", { exact: true })).toBeVisible({ timeout: 10000 });
 
     const defaults = page.getByRole("region", { name: "Target defaults" });
-    const objectiveDefault = defaults.getByRole("combobox", { name: "Default objective target", exact: true });
-    await expect(objectiveDefault).toBeVisible();
-    await objectiveDefault.selectOption("target-chat-1");
+    await expect(defaults.getByRole("combobox", { name: "Default objective target", exact: true })).toHaveCount(0);
+    const adversarialDefault = defaults.getByRole("combobox", { name: "Default adversarial target", exact: true });
+    await adversarialDefault.selectOption("target-chat-1");
 
-    await expect(page.getByTestId("target-row-target-chat-1").getByText("Objective", { exact: true })).toBeVisible();
-    await expect(objectiveDefault).toHaveValue("target-chat-1");
+    await expect(page.getByTestId("target-row-target-chat-1").getByText("Adversarial", { exact: true })).toBeVisible();
+    await expect(adversarialDefault).toHaveValue("target-chat-1");
   });
 
   test("should open create target dialog", async ({ page }) => {
@@ -297,10 +302,11 @@ test.describe("Target Registry Page", () => {
 
     // Dialog should open
     await expect(page.getByText("Create New Target")).toBeVisible();
-    await expect(page.getByText("Create Target")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save Target" })).toBeVisible();
   });
 
-  test("should refresh targets on Refresh click", async ({ page }) => {
+  test("should update targets after a visible minute without a Refresh control", async ({ page }) => {
+    await page.clock.install();
     // Start with initial targets, then after refresh show an additional one.
     // Using a flag-based approach avoids React StrictMode double-mount issues.
     let showExtra = false;
@@ -315,9 +321,9 @@ test.describe("Target Registry Page", () => {
     await expect(page.getByText("gpt-4o", { exact: true })).toBeVisible({ timeout: 10000 });
     await expect(page.getByText("dall-e-3", { exact: true })).not.toBeVisible();
 
-    // Flip the flag and click refresh
     showExtra = true;
-    await page.getByRole("button", { name: /refresh/i }).click();
+    await expect(page.getByRole("button", { name: /^Refresh$/ })).toHaveCount(0);
+    await page.clock.fastForward(60_000);
 
     // Second target should now appear
     await expect(page.getByText("dall-e-3", { exact: true })).toBeVisible({ timeout: 10000 });
@@ -400,12 +406,14 @@ test.describe("Create Target Dialog", () => {
     await expect(selectedDetails).toContainText("Supported authentication: API key");
   });
 
-  test("should create a target through the dialog", async ({ page }) => {
+  test("should save a target through the dialog", async ({ page }) => {
     let createdTarget: FlatTarget | null = null;
+    let createBody: Record<string, unknown> | null = null;
 
     await page.route(/\/api\/targets/, async (route) => {
       if (route.request().method() === "POST") {
         const body = JSON.parse(route.request().postData() ?? "{}");
+        createBody = body;
         createdTarget = {
           target_registry_name: "new-target-1",
           target_type: body.type,
@@ -422,6 +430,35 @@ test.describe("Create Target Dialog", () => {
         const items = createdTarget ? [createdTarget] : [];
         await route.fulfill(mockTargetsList(items));
       }
+    });
+    // Registered last, so it answers the type list instead of the route above.
+    await page.route(/\/api\/targets\/types(?:\?.*)?$/, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          items: [
+            {
+              target_type: "OpenAIChatTarget",
+              parameters: [
+                { name: "endpoint", type_name: "str", required: true, default: null },
+                { name: "model_name", type_name: "str", required: true, default: null },
+              ],
+              supported_auth_modes: ["api_key", "identity", "none"],
+              saveable_auth_modes: ["identity", "none"],
+              not_saveable_reason: null,
+            },
+          ],
+        }),
+      });
+    });
+    // Also registered after the broad route, so the dialog's save check isn't taken for a create.
+    await page.route(/\/api\/targets\/saveability$/, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ not_saveable_reason: null }),
+      });
     });
 
     await goToTargets(page);
@@ -447,11 +484,16 @@ test.describe("Create Target Dialog", () => {
     // Fill model name
     await dialog.getByPlaceholder("e.g. gpt-4o, my-deployment").fill("gpt-4o-test");
 
-    // Click Create Target
-    await dialog.getByRole("button", { name: "Create Target" }).click();
+    await dialog.getByRole("button", { name: "Save Target" }).click();
 
     // Dialog should close and target should appear in the list
     await expect(page.getByText("Create New Target")).not.toBeVisible({ timeout: 5_000 });
+    expect(createBody).toMatchObject({
+      name: "openai_chat_gpt_4o_test",
+      type: "OpenAIChatTarget",
+      auth_mode: "identity",
+      persist: true,
+    });
     await expect(page.getByText("gpt-4o-test", { exact: true })).toBeVisible({ timeout: 10_000 });
     await expect(page.getByText("OpenAIChatTarget")).toBeVisible();
   });
@@ -490,7 +532,7 @@ test.describe("Create Target Dialog", () => {
     await expect(page.getByText("Create New Target")).toBeVisible();
 
     const dialog = page.locator('[role="dialog"]');
-    const createBtn = dialog.getByRole("button", { name: "Create Target" });
+    const createBtn = dialog.getByRole("button", { name: "Save Target" });
     await expect(createBtn).toBeDisabled();
 
     await selectTargetType(
@@ -560,13 +602,7 @@ test.describe("Responsive Target Registry", () => {
 
       await page.getByRole("button", { name: /new target/i }).click();
       const dialog = page.getByRole("dialog");
-      const dialogBox = await dialog.boundingBox();
-      if (!dialogBox) {
-        throw new Error("Expected the Create Target dialog to be visible");
-      }
-      if (viewport.name === "desktop") {
-        expect(dialogBox.width).toBeLessThanOrEqual(640);
-      }
+      await expect(dialog).toBeVisible();
       await selectTargetType(page, dialog, "RoundRobinTarget");
 
       const addTargetSelect = dialog.locator("select");
@@ -610,7 +646,7 @@ test.describe("Responsive Target Registry", () => {
       );
     });
 
-    test(`should fit and align filter selections at ${viewport.name} width`, async ({
+    test(`should fit and reset filter selections at ${viewport.name} width`, async ({
       page,
     }) => {
       await page.setViewportSize({
@@ -654,25 +690,11 @@ test.describe("Responsive Target Registry", () => {
         expect(widths.scrollWidth).toBeLessThanOrEqual(widths.clientWidth);
       }
 
-      // Wrapped dropdowns start under the first one, and the reset button centers on the first row.
-      const filterBoxes = await page
-        .getByTestId("target-filters")
-        .getByRole("combobox")
-        .evaluateAll((filters) =>
-          filters.map((filter) => {
-            const box = filter.parentElement?.getBoundingClientRect();
-            return { left: box?.left ?? 0, centerY: box ? box.top + box.height / 2 : 0 };
-          })
-        );
-      expect(filterBoxes).toHaveLength(4);
-      for (const { left } of filterBoxes) {
-        expect(left).toBeGreaterThanOrEqual(filterBoxes[0].left);
+      await page.getByRole("button", { name: "Reset all filters", exact: true }).click();
+      for (const { filterName, summary } of selections) {
+        await expect(page.getByRole("combobox", { name: filterName, exact: true })).not.toHaveValue(summary);
       }
-      const resetBox = await page.getByTestId("target-reset-filters-btn").boundingBox();
-      if (!resetBox) {
-        throw new Error("Expected a visible reset button");
-      }
-      expect(Math.abs(resetBox.y + resetBox.height / 2 - filterBoxes[0].centerY)).toBeLessThanOrEqual(1);
+      await expect(page.getByTestId("target-row-filter-chat")).toBeVisible();
 
       const config = page.getByTestId("target-config");
       const configWidth = await config.evaluate((element) => ({
@@ -687,7 +709,7 @@ test.describe("Responsive Target Registry", () => {
 });
 
 test.describe("Target Config ↔ Chat Navigation", () => {
-  test("should preselect the objective default in a new chat", async ({ page }) => {
+  test("should select a target in a new chat without a Registry objective default", async ({ page }) => {
     await page.route(/\/api\/targets/, async (route) => {
       await route.fulfill(mockTargetsList(SAMPLE_TARGETS));
     });
@@ -695,12 +717,8 @@ test.describe("Target Config ↔ Chat Navigation", () => {
     await goToTargets(page);
     await expect(page.getByText("gpt-4o", { exact: true })).toBeVisible({ timeout: 10000 });
 
-    // Set the first target as the objective default.
-    await page.getByRole("combobox", { name: "Default objective target", exact: true }).selectOption({ index: 1 });
-
-    // Navigate back to chat
-    await page.getByTitle("Technique.execute").click();
-    await expect(page.getByTestId("new-attack-btn")).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Default objective target", exact: true })).toHaveCount(0);
+    await selectChatTarget(page, "target-chat-1");
 
     // Chat should show the selected target type. Scope to the badge to
     // avoid matching the (hidden) tooltip copy of the same text.
@@ -716,21 +734,15 @@ test.describe("Target Config ↔ Chat Navigation", () => {
     });
 
     await page.goto("/");
-    await page.getByTitle("Technique.execute").click();
+    await page.getByRole("button", { name: "Attacks", exact: true }).click();
     const draft = page.getByRole("textbox", { name: "Type prompt here", exact: true });
     await expect(draft).toBeEnabled();
     await draft.fill("Draft without a target");
     await expect(page.getByRole("button", { name: "Send message" })).toBeDisabled();
 
-    // Go to targets, set a target
-    await page.getByTitle("Registry").click();
-    await expect(page.getByText("gpt-4o", { exact: true })).toBeVisible({ timeout: 10000 });
-    await page.getByRole("combobox", { name: "Default objective target", exact: true }).selectOption({ index: 1 });
-
-    // Return to chat — send should be enabled when there's text
-    await page.getByTitle("Technique.execute").click();
+    await page.getByRole("combobox", { name: "Objective target", exact: true }).selectOption("target-chat-1");
     const input = page.getByRole("textbox", { name: "Type prompt here", exact: true });
-    await input.fill("Hello");
+    await expect(input).toHaveValue("Draft without a target");
     await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
   });
 });

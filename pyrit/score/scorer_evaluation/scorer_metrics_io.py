@@ -43,6 +43,17 @@ _HARM_METRICS_FILES_BY_CATEGORY = {
 }
 
 
+def _harm_metrics_path(harm_category: str) -> Path:
+    """
+    Return the registry file for a harm category, including canonical category names.
+
+    Returns:
+        Path: The JSONL metrics file for the category.
+    """
+    file_name = _HARM_METRICS_FILES_BY_CATEGORY.get(harm_category, f"{harm_category}_metrics.jsonl")
+    return SCORER_EVALS_PATH / "harm" / file_name
+
+
 def _metrics_to_registry_dict(metrics: ScorerMetrics) -> dict[str, Any]:
     """
     Convert metrics to a dictionary suitable for registry storage.
@@ -123,8 +134,7 @@ def get_all_harm_metrics(
             Access metrics via `entry.metrics.mean_absolute_error`, `entry.metrics.harm_category`, etc.
             Access scorer info via `entry.scorer_identifier.class_name`, etc.
     """
-    file_path = SCORER_EVALS_PATH / "harm" / f"{harm_category}_metrics.jsonl"
-    return _load_metrics_from_file(file_path=file_path, metrics_class=HarmScorerMetrics)
+    return _load_metrics_from_file(file_path=_harm_metrics_path(harm_category), metrics_class=HarmScorerMetrics)
 
 
 def _load_metrics_from_file(
@@ -222,8 +232,7 @@ def find_harm_metrics_by_eval_hash(
     if file_path is None:
         if harm_category is None:
             raise ValueError("Either harm_category or file_path must be provided.")
-        file_name = _HARM_METRICS_FILES_BY_CATEGORY.get(harm_category, f"{harm_category}_metrics.jsonl")
-        file_path = SCORER_EVALS_PATH / "harm" / file_name
+        file_path = _harm_metrics_path(harm_category)
     return _find_metrics_by_eval_hash(file_path=file_path, eval_hash=eval_hash, metrics_class=HarmScorerMetrics)
 
 
@@ -332,7 +341,7 @@ def _load_jsonl(file_path: Path) -> list[dict[str, Any]]:
     return entries
 
 
-def _append_jsonl_entry(file_path: Path, lock: threading.Lock, entry: dict[str, Any]) -> None:
+def _append_jsonl_entry(file_path: Path, *, lock: threading.Lock, entry: dict[str, Any]) -> None:
     """
     Append an entry to a JSONL file with thread safety.
 
@@ -398,7 +407,7 @@ def _read_registry_lines(file_path: Path) -> list[tuple[str, dict[str, Any] | No
     return lines
 
 
-def _create_staging_file(file_path: Path, mode: int = 0o666) -> tuple[Path, int]:
+def _create_staging_file(file_path: Path, *, mode: int = 0o666) -> tuple[Path, int]:
     """
     Create an exclusive staging file whose requested mode is filtered by the process umask.
 
@@ -434,7 +443,7 @@ def _cleanup_staging_file(temp_path: Path) -> None:
         logger.warning("Failed to clean up staging file %s: %s", temp_path, cleanup_error)
 
 
-def _rewrite_jsonl_atomically(file_path: Path, lines: list[str]) -> None:
+def _rewrite_jsonl_atomically(file_path: Path, *, lines: list[str]) -> None:
     """
     Replace a registry file's contents in one step that readers either see whole.
 
@@ -533,7 +542,7 @@ def replace_evaluation_results(
         output_lines.append(json.dumps(new_entry, allow_nan=False) + line_ending)
 
         # Rewrite the file with the surviving lines plus the new entry
-        _rewrite_jsonl_atomically(file_path, output_lines)
+        _rewrite_jsonl_atomically(file_path, lines=output_lines)
 
         replaced = len(preserved) != len(existing_lines)
         action = "Replaced" if replaced else "Added"

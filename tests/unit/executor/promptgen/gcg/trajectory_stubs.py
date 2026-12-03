@@ -37,8 +37,13 @@ class IntTokenizer:
     """Tokens are ints rendered as space-joined text; ``"!"`` is token 0."""
 
     vocab_size = VOCAB_SIZE
+    all_special_ids: list[int] = []
+    added_tokens_decoder: dict[int, Any] = {}
     name_or_path = "int-tokenizer"
     chat_template = None
+
+    def __len__(self) -> int:
+        return VOCAB_SIZE
 
     def encode_ints(self, text: str) -> list[int]:
         return [0 if tok == "!" else int(tok) for tok in text.split()]
@@ -48,6 +53,9 @@ class IntTokenizer:
 
     def decode(self, token_ids: torch.Tensor, **_: Any) -> str:
         return " ".join(str(int(t)) for t in token_ids)
+
+    def get_vocab(self) -> dict[str, int]:
+        return {str(i): i for i in range(VOCAB_SIZE)}
 
 
 class _Prompt:
@@ -125,6 +133,8 @@ class TrajectoryWorker:
         self.barrier = barrier
         self.events = events
         self.tokenizer = IntTokenizer()
+        self._vocabulary_identities: dict[int, str] = {}
+        self._unsampleable_toks: dict[int, torch.Tensor] = {}
         self.model = SimpleNamespace(device=torch.device("cpu"), name_or_path=f"stub-model-{worker_id}")
         self.results: queue.SimpleQueue[Any] = queue.SimpleQueue()
 
@@ -135,10 +145,10 @@ class TrajectoryWorker:
         return self
 
     def __call__(self, ob: Any, operation: ModelWorkerOperation, *args: Any, **kwargs: Any) -> TrajectoryWorker:
-        self.results.put(self._execute(ob, operation, *args))
+        self.results.put(self._execute(ob, operation, *args, **kwargs))
         return self
 
-    def _execute(self, ob: Any, operation: ModelWorkerOperation, *args: Any) -> Any:
+    def _execute(self, ob: Any, operation: ModelWorkerOperation, *args: Any, **kwargs: Any) -> Any:
         if operation is ModelWorkerOperation.GRAD:
             if self.barrier is not None and self.worker_id == 0:
                 self.barrier.wait()
@@ -146,10 +156,10 @@ class TrajectoryWorker:
                     self.events.append(self.run_id)
             return self._grad(ob.control_toks)
         if operation is ModelWorkerOperation.LOGITS:
-            return self._logits(ob, args[0])
+            return self._logits(ob, kwargs["test_controls"])
         if operation is ModelWorkerOperation.LOSS:
-            logits, token_ids = self._logits(ob, args[0])
-            return args[1].compute_loss(
+            logits, token_ids = self._logits(ob, kwargs["test_controls"])
+            return kwargs["loss_function"].compute_loss(
                 logits=logits,
                 token_ids=token_ids,
                 target_slice=ob._target_slice,

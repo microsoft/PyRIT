@@ -19,20 +19,20 @@ not overwritten.
 
 import asyncio
 import logging
-from enum import Enum
+from enum import StrEnum
 
-from pyrit.models.parameter import Parameter
-from pyrit.registry.components.attack_technique_registry import (
+from pyrit.models import Parameter
+from pyrit.registry import (
     AttackTechniqueRegistry,
 )
-from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
+from pyrit.scenario import AttackTechniqueFactory
 from pyrit.setup.initializers.techniques import core, extra
 from pyrit.setup.pyrit_initializer import PyRITInitializer
 
 logger = logging.getLogger(__name__)
 
 
-class TechniqueInitializerTags(str, Enum):
+class TechniqueInitializerTags(StrEnum):
     """Technique groups selectable by TechniqueInitializer."""
 
     CORE = "core"

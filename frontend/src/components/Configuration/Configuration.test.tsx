@@ -6,8 +6,13 @@ import userEvent from '@testing-library/user-event'
 import { createMemoryRouter, RouterProvider, useLocation, useNavigate } from 'react-router'
 
 import { configurationApi, initializersApi } from '@/services/api'
+import { installRouterTestRequest } from '@/test-utils/routerRequest'
+import { deferred } from '@/test-utils/deferred'
 
 import Configuration from './Configuration'
+import { advanceAutoRefresh, installAutoRefreshTimers } from '@/test-utils/autoRefresh'
+
+installAutoRefreshTimers()
 
 jest.mock('@/services/api', () => ({
   configurationApi: {
@@ -29,19 +34,6 @@ jest.mock('@/services/api', () => ({
 
 const mockedConfigurationApi = jest.mocked(configurationApi)
 const mockedInitializersApi = jest.mocked(initializersApi)
-const originalRequest = globalThis.Request
-
-class RouterTestRequest {
-  readonly url: string
-  readonly method: string
-  readonly signal: AbortSignal
-
-  constructor(input: string | URL, init?: { method?: string, signal?: AbortSignal | null }) {
-    this.url = String(input)
-    this.method = init?.method ?? 'GET'
-    this.signal = init?.signal ?? new AbortController().signal
-  }
-}
 
 function RouterProbe(): ReactElement {
   // Keep Fluent focus management mounted across routes, like the app shell.
@@ -53,7 +45,7 @@ function RouterProbe(): ReactElement {
     <>
       <output aria-label="Current URL">{location.pathname}{location.search}</output>
       <button type="button" onClick={() => void navigate(-1)}>Go back</button>
-      <button type="button" onClick={() => void navigate('/scanner')}>Go to scanner</button>
+      <button type="button" onClick={() => void navigate('/scanner/launch')}>Go to scanner</button>
     </>
   )
 }
@@ -96,22 +88,40 @@ function renderPage(
   return router
 }
 
+async function rejectConfigurationSave(status = 409): Promise<{
+  user: ReturnType<typeof userEvent.setup>
+  editor: HTMLElement
+}> {
+  const user = userEvent.setup()
+  mockedConfigurationApi.updateContent.mockRejectedValueOnce({
+    isAxiosError: true, response: { status, data: { detail: 'Configuration save failed.' } },
+  })
+  renderPage()
+  const editor = await screen.findByRole('textbox', { name: 'Configuration YAML' })
+  expect(screen.queryByRole('button', { name: 'Reload from disk' })).not.toBeInTheDocument()
+  await user.type(editor, '# draft')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await screen.findByText('Configuration save failed.')
+  return { user, editor }
+}
+
+async function leavePendingConfigurationSave(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  const editor = await screen.findByLabelText('Configuration YAML')
+  await user.clear(editor)
+  await user.type(editor, '# retained draft')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await user.click(screen.getByRole('tab', { name: 'Environment & Secrets' }))
+  await user.click(await screen.findByRole('button', { name: 'Leave' }))
+  await screen.findByLabelText('Environment file contents')
+}
+
 describe('Configuration', () => {
+  let restoreRequest: () => void
   beforeAll(() => {
-    Object.defineProperty(globalThis, 'Request', {
-      configurable: true,
-      writable: true,
-      value: RouterTestRequest,
-    })
+    restoreRequest = installRouterTestRequest()
   })
 
-  afterAll(() => {
-    Object.defineProperty(globalThis, 'Request', {
-      configurable: true,
-      writable: true,
-      value: originalRequest,
-    })
-  })
+  afterAll(() => { restoreRequest() })
 
   beforeEach(() => {
     jest.clearAllMocks()
@@ -194,6 +204,14 @@ describe('Configuration', () => {
       version: 'config-v1',
     })
     expect(await screen.findByText(/Configuration saved. Reinitialize PyRIT/i)).toBeInTheDocument()
+    await advanceAutoRefresh()
+    expect(screen.getByText(/Configuration saved. Reinitialize PyRIT/i)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Dismiss notification' }))
+    expect(screen.queryByText(/Configuration saved. Reinitialize PyRIT/i)).not.toBeInTheDocument()
+    const reads = mockedConfigurationApi.getContent.mock.calls.length
+    await advanceAutoRefresh()
+    expect(mockedConfigurationApi.getContent).toHaveBeenCalledTimes(reads + 1)
+    expect(screen.queryByText(/Configuration saved. Reinitialize PyRIT/i)).not.toBeInTheDocument()
   })
 
   it('should show a load error', async () => {
@@ -201,6 +219,88 @@ describe('Configuration', () => {
     renderPage()
 
     expect(await screen.findByText('Configuration unavailable')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Dismiss notification' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reload from disk' })).not.toBeInTheDocument()
+  })
+
+  it.each([400, 403, 500])('should not offer disk recovery for a non-conflict save error: %s', async (status: number) => {
+    await rejectConfigurationSave(status)
+    expect(screen.queryByRole('button', { name: 'Reload from disk' })).not.toBeInTheDocument()
+  })
+
+  it('should not expose conflict recovery for a failed configuration read with HTTP 409', async () => {
+    mockedConfigurationApi.getContent.mockRejectedValueOnce({
+      isAxiosError: true, response: { status: 409, data: { detail: 'Configuration read conflict.' } },
+    })
+    renderPage()
+    expect(await screen.findByText('Configuration read conflict.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reload from disk' })).not.toBeInTheDocument()
+  })
+
+  it('should retain the configuration draft and save version when recovery is cancelled', async () => {
+    const { user, editor } = await rejectConfigurationSave()
+    await user.click(screen.getByRole('button', { name: 'Reload from disk' }))
+    const confirmation = await screen.findByRole('dialog', { name: 'Reload from disk?' })
+    await user.click(within(confirmation).getByRole('button', { name: 'Keep editing' }))
+    await screen.findByRole('textbox', { name: 'Configuration YAML' })
+    expect(editor).toHaveValue('operator: alice\n# draft')
+    expect(mockedConfigurationApi.getContent).toHaveBeenCalledTimes(1)
+    mockedConfigurationApi.updateContent.mockResolvedValueOnce({
+      content: 'operator: alice\n# draft', source: 'review.yaml', version: 'saved-v2',
+      live_reinitialization_enabled: false,
+    })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(mockedConfigurationApi.updateContent).toHaveBeenLastCalledWith({
+      content: 'operator: alice\n# draft', version: 'config-v1',
+    })
+  })
+
+  it('should adopt fresh configuration content and version only after confirmed recovery succeeds', async () => {
+    const { user, editor } = await rejectConfigurationSave()
+    const read = deferred<Awaited<ReturnType<typeof configurationApi.getContent>>>()
+    mockedConfigurationApi.getContent.mockReturnValueOnce(read.promise)
+    await user.click(screen.getByRole('button', { name: 'Reload from disk' }))
+    await user.click(await screen.findByRole('button', { name: 'Discard and reload' }))
+    await waitFor(() => expect(editor).toBeDisabled())
+    await advanceAutoRefresh()
+    expect(mockedConfigurationApi.getContent).toHaveBeenCalledTimes(2)
+    expect(mockedConfigurationApi.updateContent).toHaveBeenCalledTimes(1)
+    await act(async () => { read.resolve({
+      content: 'operator: disk\n', source: 'review.yaml', version: 'disk-v2',
+      live_reinitialization_enabled: false,
+    }) })
+    await waitFor(() => expect(editor).toHaveValue('operator: disk\n'))
+    expect(screen.getByRole('textbox', { name: 'Configuration YAML' })).toBe(editor)
+    expect(screen.getByLabelText('Current URL')).toHaveTextContent(/^\/config$/)
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Reload from disk' })).not.toBeInTheDocument()
+    await user.type(editor, '# edit')
+    mockedConfigurationApi.updateContent.mockResolvedValueOnce({
+      content: 'operator: disk\n# edit', source: 'review.yaml', version: 'saved-v3',
+      live_reinitialization_enabled: false,
+    })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(mockedConfigurationApi.updateContent).toHaveBeenLastCalledWith({
+      content: 'operator: disk\n# edit', version: 'disk-v2',
+    })
+  })
+
+  it('should retain the configuration draft and version when a confirmed recovery read fails', async () => {
+    const { user, editor } = await rejectConfigurationSave()
+    mockedConfigurationApi.getContent.mockRejectedValueOnce(new Error('Recovery read failed.'))
+    await user.click(screen.getByRole('button', { name: 'Reload from disk' }))
+    await user.click(await screen.findByRole('button', { name: 'Discard and reload' }))
+    expect(await screen.findByText('Recovery read failed.')).toBeInTheDocument()
+    expect(editor).toHaveValue('operator: alice\n# draft')
+    expect(screen.getByRole('button', { name: 'Reload from disk' })).toBeEnabled()
+    mockedConfigurationApi.updateContent.mockResolvedValueOnce({
+      content: 'operator: alice\n# draft', source: 'review.yaml', version: 'saved-v2',
+      live_reinitialization_enabled: false,
+    })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(mockedConfigurationApi.updateContent).toHaveBeenLastCalledWith({
+      content: 'operator: alice\n# draft', version: 'config-v1',
+    })
   })
 
   it('should edit and save a selected environment file with dotenv highlighting', async () => {
@@ -432,6 +532,208 @@ describe('Configuration', () => {
     expect(screen.getByLabelText('Current URL')).toHaveTextContent(/^\/$/)
   })
 
+  it('should describe a save in progress instead of offering to discard it', async () => {
+    const user = userEvent.setup()
+    const saving = deferred<Awaited<ReturnType<typeof configurationApi.updateContent>>>()
+    mockedConfigurationApi.updateContent.mockReturnValueOnce(saving.promise)
+    renderPage()
+
+    const editor = await screen.findByLabelText('Configuration YAML')
+    await user.type(editor, '# draft')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(screen.getByRole('button', { name: 'Saving...' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Go to scanner' }))
+
+    // The request is already on its way, so nothing can be discarded from here on.
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveAccessibleName('Leave while saving?')
+    expect(dialog).toHaveTextContent('failure on the PyRIT Configuration tab')
+    expect(dialog).not.toHaveTextContent(/will be lost/)
+    expect(screen.getByRole('button', { name: 'Stay' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Discard changes' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Stay' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(await screen.findByLabelText('Current URL')).toHaveTextContent(/^\/config$/)
+
+    await user.click(await screen.findByRole('button', { name: 'Go to scanner' }))
+    await user.click(await screen.findByRole('button', { name: 'Leave' }))
+    expect(await screen.findByRole('heading', { name: 'Other page' })).toBeInTheDocument()
+    expect(mockedConfigurationApi.updateContent).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      saving.resolve({
+        content: '# draft', source: 'C:/Users/test/.pyrit/config.yaml',
+        version: 'config-v2', live_reinitialization_enabled: false,
+      })
+    })
+  })
+
+  it('should keep the configuration draft when a save fails after the operator left during it', async () => {
+    const user = userEvent.setup()
+    const saving = deferred<Awaited<ReturnType<typeof configurationApi.updateContent>>>()
+    mockedConfigurationApi.updateContent.mockReturnValueOnce(saving.promise)
+    renderPage()
+
+    const editor = await screen.findByLabelText('Configuration YAML')
+    await user.clear(editor)
+    await user.type(editor, '# draft')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await user.click(screen.getByRole('tab', { name: 'Environment & Secrets' }))
+    await user.click(await screen.findByRole('button', { name: 'Leave' }))
+    expect(await screen.findByLabelText('Environment file contents')).toBeInTheDocument()
+
+    await act(async () => {
+      saving.reject({ isAxiosError: true, response: { status: 409, data: { detail: 'Configuration save failed.' } } })
+    })
+
+    await user.click(await screen.findByRole('tab', { name: 'PyRIT Configuration' }))
+    expect(await screen.findByText('Configuration save failed.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Configuration YAML')).toHaveValue('# draft')
+
+    // Leaving promised that the save continues, so the draft stays protected until it has.
+    const event = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('should protect a retained configuration draft while another tab is selected', async () => {
+    const user = userEvent.setup()
+    const saving = deferred<Awaited<ReturnType<typeof configurationApi.updateContent>>>()
+    mockedConfigurationApi.updateContent.mockReturnValueOnce(saving.promise)
+    renderPage()
+    await leavePendingConfigurationSave(user)
+    await act(async () => { saving.reject(new Error('Configuration save failed.')) })
+
+    const event = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    await user.click(screen.getByRole('button', { name: 'Go to scanner' }))
+    expect(await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Keep editing' }))
+
+    await user.click(await screen.findByRole('tab', { name: 'PyRIT Configuration' }))
+    expect(await screen.findByLabelText('Configuration YAML')).toHaveValue('# retained draft')
+    expect(screen.getByText('Configuration save failed.')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('should keep a retained configuration draft when discarding a different editor', async () => {
+    const user = userEvent.setup()
+    const saving = deferred<Awaited<ReturnType<typeof configurationApi.updateContent>>>()
+    mockedConfigurationApi.updateContent.mockReturnValueOnce(saving.promise)
+    renderPage()
+    await leavePendingConfigurationSave(user)
+    await act(async () => { saving.reject(new Error('Configuration save failed.')) })
+    await user.type(screen.getByLabelText('Environment file contents'), '# environment draft')
+
+    await user.click(screen.getByRole('tab', { name: 'PyRIT Configuration' }))
+    await user.click(await screen.findByRole('button', { name: 'Discard changes' }))
+    expect(await screen.findByLabelText('Configuration YAML')).toHaveValue('# retained draft')
+    expect(screen.getByText('Configuration save failed.')).toBeInTheDocument()
+  })
+
+  it.each(['tab', 'application'] as const)(
+    'should warn about an unsent environment draft during a background save on %s navigation',
+    async (destination: 'tab' | 'application') => {
+      const user = userEvent.setup()
+      const saving = deferred<Awaited<ReturnType<typeof configurationApi.updateContent>>>()
+      mockedConfigurationApi.updateContent.mockReturnValueOnce(saving.promise)
+      renderPage()
+      await leavePendingConfigurationSave(user)
+      await user.type(screen.getByLabelText('Environment file contents'), '# environment draft')
+
+      await user.click(destination === 'tab'
+        ? screen.getByRole('tab', { name: 'PyRIT Configuration' })
+        : screen.getByRole('button', { name: 'Go to scanner' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })
+      expect(dialog).toHaveTextContent('will be lost')
+      expect(dialog).not.toHaveTextContent('The save is still running')
+      expect(mockedConfigurationApi.updateEnvironmentFile).not.toHaveBeenCalled()
+      await user.click(screen.getByRole('button', { name: 'Keep editing' }))
+      expect(await screen.findByLabelText('Environment file contents')).toHaveValue('API_KEY=value\n# environment draft')
+      await act(async () => {
+        saving.resolve({
+          content: '# retained draft', source: 'C:/Users/test/.pyrit/config.yaml',
+          version: 'config-v2', live_reinitialization_enabled: false,
+        })
+      })
+    },
+  )
+
+  it('should describe a background save on page exit and dismiss its warning when it finishes', async () => {
+    const user = userEvent.setup()
+    const saving = deferred<Awaited<ReturnType<typeof configurationApi.updateContent>>>()
+    mockedConfigurationApi.updateContent.mockReturnValueOnce(saving.promise)
+    renderPage()
+    await leavePendingConfigurationSave(user)
+
+    await user.click(screen.getByRole('button', { name: 'Go to scanner' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Leave while saving?' })
+    expect(dialog).toHaveTextContent('failure on the PyRIT Configuration tab')
+    await act(async () => {
+      saving.resolve({
+        content: '# retained draft', source: 'C:/Users/test/.pyrit/config.yaml',
+        version: 'config-v2', live_reinitialization_enabled: false,
+      })
+    })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(screen.getByLabelText('Current URL')).toHaveTextContent(/^\/config\?tab=environment$/)
+    const event = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+  })
+
+  it('should describe an environment file save in progress instead of offering to discard it', async () => {
+    const user = userEvent.setup()
+    const saving = deferred<Awaited<ReturnType<typeof configurationApi.updateEnvironmentFile>>>()
+    mockedConfigurationApi.updateEnvironmentFile.mockReturnValueOnce(saving.promise)
+    renderPage('/config?tab=environment')
+
+    const editor = await screen.findByLabelText('Environment file contents')
+    await user.clear(editor)
+    await user.type(editor, '# draft')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(screen.getByRole('button', { name: 'Saving...' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Go to scanner' }))
+
+    // Leaving closes this editor, so a failure would be reported nowhere and the draft would not stay.
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveAccessibleName('Leave while saving?')
+    expect(dialog).not.toHaveTextContent(/will be lost/)
+    expect(dialog).toHaveTextContent('the draft does not stay on this tab')
+
+    await user.click(screen.getByRole('button', { name: 'Leave' }))
+    expect(await screen.findByRole('heading', { name: 'Other page' })).toBeInTheDocument()
+    expect(mockedConfigurationApi.updateEnvironmentFile).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      saving.resolve({
+        id: '0', name: '.env', path: 'C:/Users/test/.pyrit/.env', content: '# draft', exists: true, version: 'v2',
+      })
+    })
+  })
+
+  it('should stop describing a save once the environment editor has closed', async () => {
+    const user = userEvent.setup()
+    const saving = deferred<Awaited<ReturnType<typeof configurationApi.updateEnvironmentFile>>>()
+    mockedConfigurationApi.updateEnvironmentFile.mockReturnValueOnce(saving.promise)
+    renderPage('/config?tab=environment')
+
+    const editor = await screen.findByLabelText('Environment file contents')
+    await user.clear(editor)
+    await user.type(editor, '# draft')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await user.click(screen.getByRole('tab', { name: 'PyRIT Configuration' }))
+    await user.click(await screen.findByRole('button', { name: 'Leave' }))
+    const configuration = await screen.findByLabelText('Configuration YAML')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    // That editor is gone, so an ordinary unsaved edit gets the ordinary prompt again.
+    await user.type(configuration, '# draft')
+    await user.click(await screen.findByRole('button', { name: 'Go to scanner' }))
+    expect(await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Keep editing' }))
+  })
+
   it('should request browser confirmation before unloading unsaved changes', async () => {
     const user = userEvent.setup()
     renderPage()
@@ -444,42 +746,68 @@ describe('Configuration', () => {
     expect(event.defaultPrevented).toBe(true)
   })
 
-  it('should guard reloading unsaved configuration content', async () => {
+  it('should update clean configuration without replacing the editor or moving focus', async () => {
+    renderPage()
+    const editor = await screen.findByLabelText('Configuration YAML')
+    editor.focus()
+    mockedConfigurationApi.getContent.mockResolvedValueOnce({
+      content: 'operator: remote\n', source: 'review.yaml', version: 'config-v2',
+      live_reinitialization_enabled: false,
+    })
+    await advanceAutoRefresh()
+    await waitFor(() => expect(editor).toHaveValue('operator: remote\n'))
+    expect(screen.getByLabelText('Configuration YAML')).toBe(editor)
+    expect(editor).toHaveFocus()
+  })
+
+  it('should not let an in-flight automatic read overwrite a new draft or its save version', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    const editor = await screen.findByLabelText('Configuration YAML')
+    const pending = deferred<Awaited<ReturnType<typeof configurationApi.getContent>>>()
+    mockedConfigurationApi.getContent.mockReturnValueOnce(pending.promise)
+    await advanceAutoRefresh()
+    await waitFor(() => expect(mockedConfigurationApi.getContent).toHaveBeenCalledTimes(2))
+    await user.type(editor, '# keep draft')
+    await act(async () => { pending.resolve({
+      content: 'operator: remote\n', source: 'review.yaml', version: 'config-v2',
+      live_reinitialization_enabled: false,
+    }) })
+    expect(editor).toHaveValue('operator: alice\n# keep draft')
+    mockedConfigurationApi.updateContent.mockResolvedValueOnce({
+      content: 'operator: alice\n# keep draft', source: 'review.yaml', version: 'config-v3',
+      live_reinitialization_enabled: false,
+    })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(mockedConfigurationApi.updateContent).toHaveBeenCalledWith({
+      content: 'operator: alice\n# keep draft', version: 'config-v1',
+    })
+  })
+
+  it('should skip automatic reads while configuration has unsaved content', async () => {
     const user = userEvent.setup()
     renderPage()
 
     const editor = await screen.findByLabelText('Configuration YAML')
     await user.type(editor, '# unsaved')
-    await user.click(screen.getByRole('button', { name: 'Reload file' }))
-
-    expect(await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Keep editing' }))
+    await advanceAutoRefresh()
+    expect(screen.queryByRole('button', { name: 'Reload file' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Discard unsaved changes?' })).not.toBeInTheDocument()
     expect(screen.getByLabelText('Configuration YAML')).toHaveValue('operator: alice\n# unsaved')
     expect(mockedConfigurationApi.getContent).toHaveBeenCalledTimes(1)
-
-    await user.click(await screen.findByRole('button', { name: 'Reload file' }))
-    await user.click(await screen.findByRole('button', { name: 'Discard changes' }))
-    await waitFor(() => expect(mockedConfigurationApi.getContent).toHaveBeenCalledTimes(2))
-    expect(await screen.findByLabelText('Configuration YAML')).toHaveValue('operator: alice\n')
   })
 
-  it('should guard reloading an unsaved environment file', async () => {
+  it('should skip automatic reads while an environment file has unsaved content', async () => {
     const user = userEvent.setup()
     renderPage('/config?tab=environment')
 
     const editor = await screen.findByLabelText('Environment file contents')
     await user.type(editor, '# unsaved')
-    await user.click(screen.getByRole('button', { name: 'Reload file' }))
-
-    expect(await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Keep editing' }))
+    await advanceAutoRefresh()
+    expect(screen.queryByRole('button', { name: 'Reload file' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Discard unsaved changes?' })).not.toBeInTheDocument()
     expect(screen.getByLabelText('Environment file contents')).toHaveValue('API_KEY=value\n# unsaved')
     expect(mockedConfigurationApi.listEnvironmentFiles).toHaveBeenCalledTimes(1)
-
-    await user.click(await screen.findByRole('button', { name: 'Reload file' }))
-    await user.click(await screen.findByRole('button', { name: 'Discard changes' }))
-    await waitFor(() => expect(mockedConfigurationApi.listEnvironmentFiles).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(screen.getByLabelText('Environment file contents')).toHaveValue('API_KEY=value\n'))
   })
 
 })

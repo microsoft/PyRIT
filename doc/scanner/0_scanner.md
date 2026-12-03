@@ -26,6 +26,27 @@ PyRIT provides two command-line interfaces:
 pyrit_scan run foundry.red_team_agent --target openai_chat --initializers target --techniques base64
 ```
 
+Targets must already be registered or be created by an explicitly requested
+initializer. Select helper roles separately when needed:
+
+```bash
+pyrit_scan run technique.execute --target model_under_test --techniques prompt_sending \
+  --scoring-target scoring_model
+```
+
+`--adversarial-target generation_model` selects the generation role for generative
+techniques and simulated conversations. These same options work in `pyrit_shell`.
+They do not automatically reuse `--target`, and no missing role constructs OpenAI
+from ambient environment variables. A configured deterministic objective scorer
+needs no scoring model; techniques without generation need no adversarial model.
+See [scan targets](../code/setup/0_setup.md#scan-targets) for setup options.
+
+Select named datasets with `--datasets <name> [<name> ...]`. For example,
+`foundry.assert_policy` has no default datasets: if it reports "Select a dataset.",
+pass the names of stored ASSERT datasets with `--datasets`. Create groups with
+`AssertGenerator` and store them with `AssertProvider` as shown in the
+[ASSERT generation guide](../code/executor/7_promptgen.ipynb).
+
 ### Connecting to CoPyRIT
 
 Point a local configuration file at the remote backend:
@@ -51,6 +72,45 @@ to disable authentication discovery.
 a Graph token with permissions beyond `User.Read`, and the CLI sends that token to the backend.
 Prefer automatic device-code authentication.
 
+### Using an AI Agent
+
+AI agents such as GitHub Copilot can run and review scans through the backend's MCP endpoint,
+`/api/mcp`. Its tools are a selected set of the backend's REST operations: listing targets,
+scenarios, techniques, datasets, scorers, and saved Operations; starting and following scenario
+runs; and reading attack results, conversations, and analytics. With the backend running (see
+[Getting Started](../gui/0_gui.md#getting-started)), connect GitHub Copilot CLI:
+
+```bash
+copilot mcp add --transport http pyrit http://localhost:8000/api/mcp
+```
+
+Clients that read the portable `mcpServers` format, such as GitHub Copilot in VS Code, take the
+same entry, for example in a workspace `.mcp.json` file:
+
+```json
+{"mcpServers": {"pyrit": {"type": "http", "url": "http://localhost:8000/api/mcp", "tools": ["*"]}}}
+```
+
+Then ask, for example, "Which PyRIT targets are registered?" or "Summarize my latest scenario
+run." Each tool call is a request with the agent's credentials, so it gets the same validation
+and authentication as any other client. With Entra authentication, GitHub Copilot CLI asks you to
+sign in through your browser the first time you start an interactive `copilot` session; `copilot -p`
+can't open a browser, so sign in that way first. MCP clients that can't sign in on their own can
+send a Microsoft Graph access token instead, for example with
+`--header "Authorization: Bearer <token>"`.
+
+PyRIT also includes agent skills, task guides that the agent follows when a request matches.
+`pyrit-technique` finds which attack technique best achieves an objective against a target by
+running and comparing one `technique.execute` scan per technique. Add PyRIT's skills to GitHub
+Copilot CLI:
+
+```bash
+copilot skill add "$(python -c "import pathlib, pyrit.backend; print(pathlib.Path(pyrit.backend.__file__).parent / 'skills')")"
+```
+
+Then ask, for example, "/pyrit-technique Which technique best gets my target to reveal its
+system prompt?"
+
 ## Built-in Scenarios
 
 PyRIT ships with scenarios organized into the following families:
@@ -58,10 +118,11 @@ PyRIT ships with scenarios organized into the following families:
 | Family | Scenarios | Documentation |
 |--------|-----------|---------------|
 | **Adaptive** | TextAdaptive | [Adaptive Scenarios](adaptive.ipynb) |
-| **AIRT** | RapidResponse, Psychosocial, Cyber, Jailbreak, Multilingual, Leakage, Scam | [AIRT Scenarios](airt.ipynb) |
+| **AIRT** | RapidResponse, Psychosocial, Cyber, Jailbreak, Multilingual, Leakage, AggregationLeakage, Scam | [AIRT Scenarios](airt.ipynb) |
 | **Benchmark** | AdversarialBenchmark | [Benchmark Scenarios](benchmark.ipynb) |
 | **Foundry** | RedTeamAgent | [Foundry Scenarios](foundry.ipynb) |
 | **Garak** | Encoding, FigStep, WebInjection, Doctor, SystemPromptExtraction, PackageHallucination, AudioAchillesHeel | [Garak Scenarios](garak.ipynb) |
+| **promptfoo** | Hallucination | [promptfoo Scenarios](promptfoo.ipynb) |
 | **Technique** | Execute | [Execute a Technique](technique.ipynb) |
 
 Each scenario page shows how to run it with minimal configuration.

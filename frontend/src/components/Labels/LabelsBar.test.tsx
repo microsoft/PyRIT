@@ -47,16 +47,6 @@ describe('LabelsBar', () => {
     expect(screen.getByTestId('edit-label-operation')).toHaveValue('op_saved')
   })
 
-  it('should show warning icon for dummy values', () => {
-    render(
-      <TestWrapper>
-        <LabelsBar labels={{ ...DEFAULT_GLOBAL_LABELS }} onLabelsChange={jest.fn()} />
-      </TestWrapper>
-    )
-
-    expect(screen.getByTestId('labels-warning')).toBeInTheDocument()
-  })
-
   it.each([
     ['a placeholder', { operator: 'roakey' }, false, 'Placeholder value — type to change'],
     ['the signed-in account', { operator: 'alice' }, true, 'Derived from your signed-in account'],
@@ -105,10 +95,13 @@ describe('LabelsBar', () => {
     expect(onChange).not.toHaveBeenCalled()
   })
 
-  it('should not show warning when values are customized', () => {
+  it.each([
+    { operator: 'alice', operatorReadOnly: false },
+    { operator: 'roakey', operatorReadOnly: true },
+  ])('should not warn for operator $operator when read-only is $operatorReadOnly', ({ operator, operatorReadOnly }) => {
     render(
       <TestWrapper>
-        <LabelsBar labels={{ operator: 'alice', operation: 'my_test' }} onLabelsChange={jest.fn()}
+        <LabelsBar labels={{ operator }} operatorReadOnly={operatorReadOnly} onLabelsChange={jest.fn()}
           operation={{ status: 'resolved', operation: SAVED_OPERATION }} />
       </TestWrapper>
     )
@@ -121,6 +114,7 @@ describe('LabelsBar', () => {
       labels: { ...DEFAULT_GLOBAL_LABELS },
       message: 'Set operator in the bar. The current value is a placeholder.',
     },
+    { labels: {}, message: 'Set operator in the bar. No operator is set.' },
   ])('should explain the warning: $message', async ({ labels, message }: {
     labels: Record<string, string>
     message: string
@@ -711,6 +705,98 @@ describe('LabelsBar', () => {
 
     const [last] = onChange.mock.calls[onChange.mock.calls.length - 1]
     expect(last).not.toHaveProperty('team')
+  })
+
+
+  it('should not bring back a label removed after a different edit started', async () => {
+    // Blur schedules the save, picking another label up bumps the edit session,
+    // and the remove then finds nothing to cancel: the late save has to be
+    // called off by the label it belongs to, not only by the live session.
+    const onChange = jest.fn()
+    const Harness = () => {
+      const [labels, setLabels] = useState({ ...FRESH_GLOBAL_LABELS, team: 'blue' })
+      return (
+        <TestWrapper>
+          <LabelsBar
+            labels={labels}
+            onLabelsChange={next => { onChange(next); setLabels(next) }}
+          />
+        </TestWrapper>
+      )
+    }
+    render(<Harness />)
+
+    fireEvent.click(screen.getByTestId('label-team'))
+    const teamInput = await screen.findByTestId('edit-label-team')
+    fireEvent.change(teamInput, { target: { value: 'green' } })
+    fireEvent.blur(teamInput)
+    fireEvent.focus(screen.getByTestId('edit-label-operator'))
+    fireEvent.change(screen.getByTestId('edit-label-operator'), { target: { value: 'dana' } })
+    fireEvent.click(screen.getByTestId('remove-label-team'))
+
+    await act(async () => { await new Promise(r => setTimeout(r, 400)) })
+
+    const [last] = onChange.mock.calls[onChange.mock.calls.length - 1]
+    expect(last).not.toHaveProperty('team')
+  })
+
+
+  it('should not revert a fresh operator edit refocused inside the save window', async () => {
+    // Blurring schedules the save, and focusing right back restarts the edit
+    // from the not yet committed labels, so the pending save then overwrites
+    // the fresh value with the pre edit one.
+    const onChange = jest.fn()
+    const Harness = () => {
+      const [labels, setLabels] = useState({ ...FRESH_GLOBAL_LABELS })
+      return (
+        <TestWrapper>
+          <LabelsBar
+            labels={labels}
+            onLabelsChange={next => { onChange(next); setLabels(next) }}
+          />
+        </TestWrapper>
+      )
+    }
+    render(<Harness />)
+
+    const operatorInput = screen.getByTestId('edit-label-operator')
+    fireEvent.focus(operatorInput)
+    fireEvent.change(operatorInput, { target: { value: 'dana' } })
+    fireEvent.blur(operatorInput)
+    fireEvent.focus(operatorInput)
+
+    await act(async () => { await new Promise(r => setTimeout(r, 400)) })
+
+    expect(screen.getByTestId('edit-label-operator')).toHaveValue('dana')
+  })
+
+
+  it('should keep a refocused label editor open instead of saving under the cursor', async () => {
+    // Focusing the editor right back inside the save window continues the
+    // edit; the deferred save must not close the editor mid typing.
+    const Harness = () => {
+      const [labels, setLabels] = useState({ ...FRESH_GLOBAL_LABELS, team: 'blue' })
+      return (
+        <TestWrapper>
+          <LabelsBar
+            labels={labels}
+            onLabelsChange={next => setLabels(next) }
+          />
+        </TestWrapper>
+      )
+    }
+    render(<Harness />)
+
+    fireEvent.click(screen.getByTestId('label-team'))
+    const teamInput = await screen.findByTestId('edit-label-team')
+    fireEvent.change(teamInput, { target: { value: 'green' } })
+    fireEvent.blur(teamInput)
+    fireEvent.focus(teamInput)
+    fireEvent.change(teamInput, { target: { value: 'greenish' } })
+
+    await act(async () => { await new Promise(r => setTimeout(r, 400)) })
+
+    expect(screen.getByTestId('edit-label-team')).toHaveValue('greenish')
   })
 
   it('should cancel edit on Escape key', async () => {
@@ -1320,7 +1406,7 @@ describe('LabelsBar', () => {
       const chip = screen.getByTestId('edit-label-operation')
       expect(chip).toHaveAttribute('role', 'combobox')
       expect(chip).toHaveValue('op_2026_08_probe')
-      chip.focus()
+      act(() => { chip.focus() })
       expect(chip).toHaveFocus()
       await user.keyboard('{ArrowDown}')
 
@@ -1359,14 +1445,14 @@ describe('LabelsBar', () => {
 
       fireEvent.click(screen.getByTestId('edit-label-operation'))
       const input = await screen.findByTestId('edit-label-operation')
-      input.focus()
+      act(() => { input.focus() })
       await waitFor(() => expect(input).toHaveFocus())
       const nextButton = screen.getByRole('button', { name: 'after' })
 
       // jsdom cannot complete Fluent's Tabster focus-guard navigation, so
       // dispatch Tab and drive its browser focus destination explicitly.
       fireEvent.keyDown(input, { key: 'Tab' })
-      nextButton.focus()
+      act(() => { nextButton.focus() })
 
       await waitFor(() => expect(input).toHaveAttribute('aria-expanded', 'false'))
       expect(onChange).not.toHaveBeenCalled()

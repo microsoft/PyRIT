@@ -8,11 +8,9 @@ import pytest
 from httpx import Request as HttpxRequest
 from requests import Request as RequestsRequest
 
-from pyrit.memory import CentralMemory, SQLiteMemory
-from pyrit.memory.memory_interface import MemoryInterface
+from pyrit.memory import CentralMemory, MemoryInterface, SQLiteMemory
 from pyrit.models import ContentEntryScorable
-from pyrit.score import SSRFOutputScorer, TrueFalseCompositeScorer, TrueFalseInverterScorer
-from pyrit.score.true_false.true_false_score_aggregator import TrueFalseScoreAggregator
+from pyrit.score import SSRFOutputScorer, TrueFalseCompositeScorer, TrueFalseInverterScorer, TrueFalseScoreAggregator
 
 # Synthetic target/near-miss pairs for the SSRF slice of issue #3324.
 _NORMALIZED_URL_CASES: list[tuple[str, bool, str]] = [

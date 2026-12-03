@@ -19,7 +19,7 @@ they are not modeled on the typed identifier projections in
 
 from __future__ import annotations
 
-from enum import Enum
+from enum import StrEnum
 from typing import cast
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer
@@ -34,7 +34,7 @@ _DEFAULT_TEXT_MODALITIES: frozenset[frozenset[PromptDataType]] = cast(
 )
 
 
-class CapabilityName(str, Enum):
+class CapabilityName(StrEnum):
     """
     Canonical identifiers for target capabilities.
 
@@ -49,7 +49,11 @@ class CapabilityName(str, Enum):
     EDITABLE_HISTORY = "supports_editable_history"
     SYSTEM_PROMPT = "supports_system_prompt"
     STREAMING_AUDIO = "supports_streaming_audio"
+    PREFILL = "supports_prefill"
+    TEMPERATURE = "supports_temperature"
     WEB_SEARCH = "supports_web_search"
+    FUNCTION_TOOLS = "supports_function_tools"
+    RESPONSES = "supports_responses"
 
 
 class TargetCapabilities(BaseModel):
@@ -100,6 +104,12 @@ class TargetCapabilities(BaseModel):
     #: Whether the target natively supports system prompts.
     supports_system_prompt: bool = False
 
+    #: Whether the adapter can send the full conversation, including the objective and a
+    #: caller-supplied trailing assistant prefix. This describes request support, not a
+    #: guarantee that the model continues the prefix as intended or that an attack succeeds.
+    #: Deployments that reject this request shape can disable it through custom configuration.
+    supports_prefill: bool = False
+
     #: Whether the target supports the streaming audio API: opening a long-lived
     #: streaming session via ``open_streaming_session`` that pushes user audio chunks,
     #: delivers VAD-committed audio to the attack for converter work, swaps committed
@@ -107,8 +117,20 @@ class TargetCapabilities(BaseModel):
     #: ``BargeInAttack``.
     supports_streaming_audio: bool = False
 
+    #: Whether this adapter and model mode support request-local temperature overrides.
+    supports_temperature: bool = False
+
     #: Whether web search is configured and available to this target.
     supports_web_search: bool = False
+
+    #: Whether function tools are configured and advertised to this target's model. Targets that
+    #: run tools set this from their configured tools, tool providers, and declared function tools.
+    supports_function_tools: bool = False
+
+    #: Whether the target replies to the requests it receives. Write-only targets
+    #: (e.g., ``TextTarget``) deliver each request without replying, so a send that
+    #: returns no response is a successful delivery rather than a missing response.
+    supports_responses: bool = True
 
     #: The input modalities supported by the target, as combinations of data types
     #: (e.g., ``{{"text"}, {"image_path", "text"}}``). Serialized as a sorted list of

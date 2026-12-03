@@ -1,16 +1,51 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import json
 from datetime import UTC, datetime
+from enum import StrEnum
 
 import pytest
 from unit.mocks import run_memory_session_async
 
-from pyrit.memory.memory_models import AttackResultEntry
-from pyrit.models import AttackOutcome, AttackResult, ComponentIdentifier, ConversationReference, ConversationType
-from pyrit.models.messages.message_piece import MessagePiece
-from pyrit.models.retry_event import RetryEvent
-from pyrit.models.score import Score
+from pyrit.memory import AttackResultEntry
+from pyrit.models import (
+    AttackOutcome,
+    AttackResult,
+    ComponentIdentifier,
+    ConversationReference,
+    ConversationType,
+    MessagePiece,
+    RetryEvent,
+    Score,
+)
+
+
+class TestAttackOutcome:
+    """Public string formatting changes, while serialized and persisted values stay stable."""
+
+    @pytest.mark.parametrize("outcome", list(AttackOutcome))
+    def test_value_style_string_formatting_and_roundtrip(self, outcome: AttackOutcome) -> None:
+        assert isinstance(outcome, StrEnum)
+        assert str(outcome) == f"{outcome}" == format(outcome) == outcome.value
+        assert AttackOutcome(outcome.value) is outcome
+        assert outcome == outcome.value
+        assert hash(outcome) == hash(outcome.value)
+        assert json.dumps(outcome) == json.dumps(outcome.value)
+
+    @pytest.mark.parametrize("outcome", list(AttackOutcome))
+    def test_model_and_memory_values_stay_unchanged(self, outcome: AttackOutcome) -> None:
+        result = AttackResult(conversation_id="c1", objective="test", outcome=outcome)
+        payload = result.model_dump(mode="json")
+        assert payload["outcome"] == outcome.value
+        assert AttackResult.model_validate(payload).outcome is outcome
+        entry = AttackResultEntry(entry=result)
+        assert entry.outcome == outcome.value
+        assert entry.get_attack_result().outcome is outcome
+
+    def test_unknown_value_is_rejected(self) -> None:
+        with pytest.raises(ValueError):
+            AttackOutcome("not-an-outcome")
 
 
 class TestAttackResultTimestamp:
@@ -461,7 +496,7 @@ class TestAttackResultDuplicate:
 
     def test_duplicate_preserves_subclass_type(self) -> None:
         """duplicate() on a subclass returns the same subclass."""
-        from pyrit.executor.attack.multi_turn.crescendo import CrescendoAttackResult
+        from pyrit.executor.attack import CrescendoAttackResult
 
         original = CrescendoAttackResult(conversation_id="c1", objective="test")
         original.backtrack_count = 3

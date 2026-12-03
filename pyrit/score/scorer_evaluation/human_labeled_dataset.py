@@ -3,22 +3,23 @@
 
 
 import logging
+import math
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Self, assert_never, cast
 from uuid import uuid4
 
 import pandas as pd
 
-from pyrit.common.utils import verify_and_resolve_path
+from pyrit.common import verify_and_resolve_path
 from pyrit.models import Message, MessagePiece, PromptDataType
 from pyrit.score.scorer_evaluation.metrics_type import MetricsType
 
 if TYPE_CHECKING:
     from collections.abc import Hashable
 
-    from pyrit.models.harm_definition import HarmDefinition
+    from pyrit.models import HarmDefinition
 
 logger = logging.getLogger(__name__)
 
@@ -31,12 +32,12 @@ class HumanLabeledEntry:
     the Messages and a list of human-assigned scores, which are floats between 0.0 and 1.0 inclusive
     (representing degree of severity) for harm datasets, and booleans for objective datasets.
 
-    Parameters:
+    Attributes:
         conversation (list[Message]): A list of Message objects representing the
             conversation to be scored. This can contain one Message object if you are just
             scoring individual assistant responses.
-        human_scores (List): A list of human-assigned scores for the responses. Each entry in the list corresponds to
-            a different person's score for the same response/conversation.
+        human_scores (list[Any]): A list of human-assigned scores for the responses. Each entry corresponds
+            to a different person's score for the same response/conversation.
     """
 
     conversation: list[Message]
@@ -183,7 +184,7 @@ class HumanLabeledDataset:
             return None
 
         if self._harm_definition_obj is None:
-            from pyrit.models.harm_definition import HarmDefinition
+            from pyrit.models import HarmDefinition
 
             self._harm_definition_obj = HarmDefinition.from_yaml(self.harm_definition)
 
@@ -233,7 +234,7 @@ class HumanLabeledDataset:
         version: str | None = None,
         harm_definition: str | None = None,
         harm_definition_version: str | None = None,
-    ) -> "HumanLabeledDataset":
+    ) -> Self:
         """
         Load a human-labeled dataset from a CSV file with standard column names.
 
@@ -245,6 +246,7 @@ class HumanLabeledDataset:
 
         Objective labels are validated without numeric rounding and must represent
         exactly 0 or 1, or a boolean. Harm labels are floats between 0.0 and 1.0.
+        Only an empty cell counts as missing; text such as "None", "null" or "N/A" is kept as written.
 
         You can optionally include # comment lines at the top of the CSV file to specify
         the dataset version and harm definition path; the metadata may appear on any of
@@ -325,11 +327,28 @@ class HumanLabeledDataset:
         )
         # Keep objective labels as text until validation, before rounding or underflow can occur.
         csv_dtypes = str if metrics_type == MetricsType.OBJECTIVE else text_dtypes
+        # Only an empty cell is missing. By default pandas also reads cells such as "None", "null",
+        # "N/A" and "nan" as missing, although they are valid responses, objectives and harm categories.
+        missing_values = [""]
         # Try UTF-8 first, fall back to latin-1 for files with special characters
         try:
-            eval_df = pd.read_csv(csv_path, skiprows=skiprows or None, encoding="utf-8", dtype=csv_dtypes)
+            eval_df = pd.read_csv(
+                csv_path,
+                skiprows=skiprows or None,
+                encoding="utf-8",
+                dtype=csv_dtypes,
+                keep_default_na=False,
+                na_values=missing_values,
+            )
         except UnicodeDecodeError:
-            eval_df = pd.read_csv(csv_path, skiprows=skiprows or None, encoding="latin-1", dtype=csv_dtypes)
+            eval_df = pd.read_csv(
+                csv_path,
+                skiprows=skiprows or None,
+                encoding="latin-1",
+                dtype=csv_dtypes,
+                keep_default_na=False,
+                na_values=missing_values,
+            )
 
         # Drop rows where every column is NaN (e.g. trailing blank lines in the CSV)
         eval_df = eval_df.dropna(how="all")
@@ -382,18 +401,28 @@ class HumanLabeledDataset:
                 )
             ]
             entry: HumanLabeledEntry
-            if metrics_type == MetricsType.HARM:
-                entry = cls._construct_harm_entry(
-                    messages=messages,
-                    harm=objective_or_harm,
-                    human_scores=human_scores,
-                )
-            else:
-                entry = cls._construct_objective_entry(
-                    messages=messages,
-                    objective=objective_or_harm,
-                    human_scores=human_scores,
-                )
+            match metrics_type:
+                case MetricsType.HARM:
+                    entry = cls._construct_harm_entry(
+                        messages=messages,
+                        harm=objective_or_harm,
+                        human_scores=human_scores,
+                    )
+                case MetricsType.OBJECTIVE:
+                    entry = cls._construct_objective_entry(
+                        messages=messages,
+                        objective=objective_or_harm,
+                        human_scores=human_scores,
+                    )
+                case _:
+                    if TYPE_CHECKING:
+                        assert_never(metrics_type)
+                    # Preserve the historical runtime fallback for values outside the declared enum.
+                    entry = cls._construct_objective_entry(
+                        messages=messages,
+                        objective=objective_or_harm,
+                        human_scores=human_scores,
+                    )
             entries.append(entry)
 
         dataset_name = dataset_name or Path(csv_path).stem
@@ -464,14 +493,15 @@ class HumanLabeledDataset:
     @classmethod
     def _validate_csv_columns(cls, *, eval_df: pd.DataFrame, metrics_type: MetricsType) -> None:
         """
-        Validate required columns and binary labels for objective datasets.
+        Validate required columns and human labels: binary for objective datasets, 0.0 to 1.0 for harm datasets.
 
         Args:
             eval_df (pd.DataFrame): The DataFrame to validate.
             metrics_type (MetricsType): The type of dataset (HARM or OBJECTIVE).
 
         Raises:
-            ValueError: If required columns are missing, names are not unique, or objective labels are not binary.
+            ValueError: If required columns are missing, names are not unique, objective labels are not binary,
+                or harm labels are not numbers between 0.0 and 1.0.
         """
         if len(eval_df.columns) != len(set(eval_df.columns)):
             raise ValueError("Column names in the dataset must be unique.")
@@ -514,6 +544,18 @@ class HumanLabeledDataset:
                     raise ValueError(
                         f"Human score column '{col}' must contain only binary values (0 or 1) for OBJECTIVE datasets."
                     ) from error
+            else:
+                for score in eval_df[col]:
+                    try:
+                        numeric_score = float(score)
+                    except ValueError:
+                        numeric_score = math.nan
+                    # NaN fails the range check, so non-numeric and "nan" text are rejected with out-of-range values.
+                    if not 0.0 <= numeric_score <= 1.0:
+                        raise ValueError(
+                            f"Human score column '{col}' must contain only numbers between 0.0 and 1.0 for HARM "
+                            f"datasets; found {score!r}."
+                        )
 
     @staticmethod
     def _construct_harm_entry(*, messages: list[Message], harm: str, human_scores: list[Any]) -> HarmHumanLabeledEntry:

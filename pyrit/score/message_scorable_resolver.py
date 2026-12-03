@@ -5,8 +5,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from pyrit.common import print_deprecation_message
 from pyrit.common.async_compatibility import legacy_sync_override
-from pyrit.common.deprecation import print_deprecation_message
 from pyrit.models import (
     ContentEntryScorable,
     ContentScorable,
@@ -159,3 +159,13 @@ class MessageScorableResolver:
         )
         piece.not_in_memory = True
         return piece.to_message()
+
+
+class _AssistantContentMessageResolver(MessageScorableResolver):
+    """Treat role-free content as a model response without relabeling stored turns."""
+
+    @staticmethod
+    def _adapt_content(*, scorable: ContentScorable) -> Message:
+        message = MessageScorableResolver._adapt_content(scorable=scorable)
+        message.get_piece().role = "assistant"
+        return message

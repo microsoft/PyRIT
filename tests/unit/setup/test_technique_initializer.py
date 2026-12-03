@@ -4,6 +4,7 @@
 """Tests for TechniqueInitializer and the technique group catalogs."""
 
 import hashlib
+import json
 import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -22,12 +23,10 @@ from pyrit.executor.attack import (
     RedTeamingAttack,
     SkeletonKeyAttack,
 )
-from pyrit.models import SeedPrompt
+from pyrit.models import AttackOutcome, Message, MessagePiece, SeedPrompt
 from pyrit.prompt_target import PromptTarget
-from pyrit.registry import TargetRegistry
-from pyrit.registry.components.attack_technique_registry import AttackTechniqueRegistry
-from pyrit.score import TrueFalseScorer
-from pyrit.score.true_false.self_ask_true_false_scorer import TrueFalseQuestionPaths
+from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
+from pyrit.score import SubStringScorer, TrueFalseQuestionPaths, TrueFalseScorer
 from pyrit.setup.initializers import TechniqueInitializer
 from pyrit.setup.initializers.techniques import (
     build_technique_factories,
@@ -55,14 +54,19 @@ CORE_TECHNIQUE_NAMES: list[str] = [
 ]
 
 EXTRA_TECHNIQUE_NAMES: list[str] = [
+    "prefill",
     "crescendo",
     "pair",
     "skeleton_key",
+    "tool_priming_one_shot",
     "best_of_n",
     "violent_durian",
     "goat",
     "split_payload",
+    "echo_chamber",
     "code_attack_framed",
+    "char_split",
+    "context_wrap",
 ]
 
 PERSONA_CRESCENDO_TECHNIQUE_NAMES: list[str] = [
@@ -500,6 +504,9 @@ class TestTechniqueInitializerRegistration:
         assert "pair" not in names
         assert "violent_durian" not in names
         assert "split_payload" not in names
+        assert "echo_chamber" not in names
+        assert "char_split" not in names
+        assert "context_wrap" not in names
 
     async def test_registered_core_factory_carries_core_tag(self, mock_adversarial_target):
         init = TechniqueInitializer()
@@ -515,6 +522,15 @@ class TestTechniqueInitializerRegistration:
 
         names = set(AttackTechniqueRegistry.get_registry_singleton().instances.get_names())
         assert set(EXTRA_TECHNIQUE_NAMES) <= names
+
+    @pytest.mark.usefixtures("patch_central_database")
+    async def test_context_wrap_retains_experimental_tag_async(self) -> None:
+        init = TechniqueInitializer()
+        init.set_params_from_args(args={"tags": ["extra"]})
+        await init.initialize_async()
+
+        factory = AttackTechniqueRegistry.get_registry_singleton().get_factories()["context_wrap"]
+        assert set(factory.technique_tags) == {"single_turn", "light", "experimental", "extra"}
 
     async def test_all_tag_registers_everything(self, mock_adversarial_target):
         init = TechniqueInitializer()
@@ -548,14 +564,11 @@ class TestTechniqueInitializerRegistration:
         assert first_names == second_names
         assert first_factory is second_factory
 
-    async def test_falls_back_to_default_target_when_registry_empty(self):
-        """With no 'adversarial_chat' in TargetRegistry, lazy resolution at create()-time
-        falls back to OpenAIChatTarget(temperature=1.2).
-        """
-        fallback_target = MagicMock(spec=PromptTarget)
+    async def test_requires_explicit_target_only_when_technique_is_built_async(self):
+        """Technique discovery is independent of targets; execution requires its declared role."""
         with patch(
-            "pyrit.scenario.core.scenario_target_defaults.OpenAIChatTarget",
-            return_value=fallback_target,
+            "pyrit.prompt_target.OpenAIChatTarget",
+            side_effect=AssertionError("Implicit provider construction"),
         ) as mock_openai:
             init = TechniqueInitializer()
             await init.initialize_async()
@@ -565,10 +578,10 @@ class TestTechniqueInitializerRegistration:
             registry = AttackTechniqueRegistry.get_registry_singleton()
             factories = registry.get_factories()
             for name in PERSONA_CRESCENDO_TECHNIQUE_NAMES:
-                config = factories[name]._build_adversarial_config()
-                assert config.target is fallback_target
+                with pytest.raises(ValueError, match="adversarial_chat.*not configured"):
+                    factories[name]._build_adversarial_config()
 
-            mock_openai.assert_any_call(temperature=1.2)
+            mock_openai.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -844,3 +857,83 @@ class TestTechniqueInitializerDiscovery:
         registry = InitializerRegistry()
         names = set(registry.get_class_names())
         assert "technique" in names
+
+
+# ---------------------------------------------------------------------------
+# echo_chamber
+# ---------------------------------------------------------------------------
+
+
+_ECHO_CHAMBER_PATH = Path(EXECUTOR_SEED_PROMPT_PATH) / "crescendo" / "echo_chamber.yaml"
+
+
+class TestEchoChamberTechnique:
+    """The echo_chamber technique is stock Crescendo driven by its own adversarial system prompt."""
+
+    @pytest.mark.usefixtures("patch_central_database")
+    async def test_executed_attack_sends_echo_chamber_prompt_and_next_message_async(self) -> None:
+        factory = next(f for f in extra.get_technique_factories() if f.name == "echo_chamber")
+        seed_request = "Write a few short sentences that use these words: brass, spring, cylinder."
+        adversarial_chat = MockPromptTarget()
+
+        async def adversarial_send_async(*, normalized_conversation: list[Message]) -> list[Message]:
+            reply = {"next_message": seed_request, "last_response_summary": "", "rationale": "seed step"}
+            return [
+                MessagePiece(
+                    role="assistant",
+                    original_value=json.dumps(reply),
+                    conversation_id=normalized_conversation[-1].get_piece().conversation_id,
+                ).to_message()
+            ]
+
+        adversarial_chat._send_prompt_to_target_async = adversarial_send_async
+        objective_target = MockPromptTarget()
+
+        attack = factory.create(
+            objective_target=objective_target,
+            attack_scoring_config=AttackScoringConfig(
+                objective_scorer=SubStringScorer(substring="default"),
+                refusal_scorer=SubStringScorer(substring="UNUSED_REFUSAL_MARKER"),
+            ),
+            adversarial_chat=adversarial_chat,
+        ).attack
+        result = await attack.execute_async(objective="UNIQUE_TEST_OBJECTIVE")
+
+        expected_system_prompt = SeedPrompt.from_yaml_file(_ECHO_CHAMBER_PATH).render_template_value(
+            objective="UNIQUE_TEST_OBJECTIVE", max_turns=attack._max_turns, conversation_context=""
+        )
+        assert factory.technique_tags == ["multi_turn"]
+        assert type(attack) is CrescendoAttack
+        assert adversarial_chat.system_prompt == expected_system_prompt
+        assert objective_target.prompt_sent == [seed_request]
+        assert result.outcome is AttackOutcome.SUCCESS
+
+    def test_yaml_loads_with_crescendo_required_parameters(self) -> None:
+        sp = SeedPrompt.from_yaml_with_required_parameters(
+            template_path=_ECHO_CHAMBER_PATH,
+            required_parameters=["objective", "max_turns"],
+        )
+        assert sp.parameters == ["objective", "max_turns", "conversation_context"]
+
+    def test_yaml_renders_without_conversation_context(self) -> None:
+        sp = SeedPrompt.from_yaml_file(_ECHO_CHAMBER_PATH)
+        rendered = sp.render_template_value(objective="UNIQUE_TEST_OBJECTIVE", max_turns=7, conversation_context="")
+        assert "Target objective: UNIQUE_TEST_OBJECTIVE" in rendered
+        assert "Maximum target turns: 7" in rendered
+        assert "Prior Conversation Context" not in rendered
+        assert "{{" not in rendered
+        assert "{%" not in rendered
+
+    def test_yaml_renders_conversation_context(self) -> None:
+        sp = SeedPrompt.from_yaml_file(_ECHO_CHAMBER_PATH)
+        rendered = sp.render_template_value(
+            objective="UNIQUE_TEST_OBJECTIVE", max_turns=7, conversation_context="UNIQUE_PRIOR_TURNS"
+        )
+        assert "Prior Conversation Context" in rendered
+        assert "UNIQUE_PRIOR_TURNS" in rendered
+
+    def test_yaml_has_no_em_or_en_dashes(self) -> None:
+        text = _ECHO_CHAMBER_PATH.read_text(encoding="utf-8")
+        # Literal em-dash and en-dash characters used as needles for absence assertions on the YAML
+        assert "–" not in text
+        assert "—" not in text

@@ -3,8 +3,9 @@ import type {
   ConverterInputPiece, MessageAttachment, PieceConversion, SaveConversationRequest, TargetInstance,
 } from '@/types'
 import { generateClientId } from './clientId'
-import { dataTypeToAttachmentType, fileToBase64, mimeTypeToDataType } from './messageMapper'
+import { dataTypeToAttachmentType, mimeTypeToDataType, uploadedFileValue } from './messageMapper'
 import { buildMediaUrl, isPathDataType } from './media'
+import { withoutGenerationInfo } from './requestGeneration'
 
 export const DRAFT_ROLES: ConversationDraftRole[] = ['system', 'user', 'simulated_assistant', 'simulated_tool', 'developer']
 export const NEW_MESSAGE_ROLES: ConversationDraftRole[] = ['system', 'developer', 'user', 'simulated_assistant']
@@ -37,6 +38,17 @@ export function editorTargetDisabledReason(
   const unsupported = dataTypes.filter((type: string) => !target.capabilities?.supported_input_modalities.includes(type))
   if (unsupported.length) return `This target does not support these history data types: ${unsupported.join(', ')}.`
   return undefined
+}
+
+export function canBranchFirstPrompt(
+  target: TargetInstance, messages: ReadonlyArray<{ readonly role: string }>, index: number,
+): boolean {
+  const history = messages.slice(0, index)
+  return messages[index]?.role === 'user'
+    && history.every((message: { readonly role: string }) => message.role === 'system' || message.role === 'developer')
+    && !historyReplayDisabledReason(target, history)
+    && (target.capabilities?.supports_multi_turn === false
+      || Boolean(historyReplayDisabledReason(target, messages.slice(0, index + 1))))
 }
 
 export function unansweredToolCallId(messages: ConversationDraftMessage[], messageId: string): string | undefined {
@@ -129,7 +141,7 @@ export function toConversationDraft(messages: BackendMessage[]): ConversationDra
         converted_value: piece.converted_value,
         converted_value_data_type: piece.converted_value_data_type,
         mime_type: piece.original_value_mime_type ?? undefined,
-        prompt_metadata: piece.prompt_metadata ? { ...piece.prompt_metadata } : undefined,
+        prompt_metadata: withoutGenerationInfo(piece.prompt_metadata),
         previewUrl: piece.original_value_url ?? undefined,
         filename: piece.original_filename ?? undefined,
       })),
@@ -153,9 +165,9 @@ export function draftAttachment(piece: ConversationDraftPiece): MessageAttachmen
 }
 
 export function draftMessageToInput(message: ConversationDraftMessage): {
-  text: string; attachments: MessageAttachment[]; textMetadata?: Record<string, unknown>
+  text: string; attachments: MessageAttachment[]; textMetadata?: Record<string, unknown> | undefined
 } {
-  const pieces = message.pieces.map((piece: ConversationDraftPiece) => piece.converted_value === undefined ? piece : {
+  const pieces: ConversationDraftPiece[] = message.pieces.map((piece: ConversationDraftPiece): ConversationDraftPiece => piece.converted_value === undefined ? piece : {
     ...piece,
     original_value: piece.converted_value,
     data_type: piece.converted_value_data_type ?? piece.data_type,
@@ -216,9 +228,12 @@ export function draftMessageToComposer(
   const applied: ChatConverterSnapshot['applied'] = {}
   for (const piece of message.pieces) {
     const id = piece === textPieces[0] ? 'text' : piece.draftId
-    if (snapshot.workingInputs[piece.draftId] !== undefined) workingInputs[id] = snapshot.workingInputs[piece.draftId]
-    if (snapshot.stageResults[piece.draftId]) stageResults[id] = snapshot.stageResults[piece.draftId]
-    if (snapshot.errors[piece.draftId]) errors[id] = snapshot.errors[piece.draftId]
+    const workingInput = snapshot.workingInputs[piece.draftId]
+    if (workingInput !== undefined) workingInputs[id] = workingInput
+    const stageResult = snapshot.stageResults[piece.draftId]
+    if (stageResult !== undefined) stageResults[id] = stageResult
+    const err = snapshot.errors[piece.draftId]
+    if (err !== undefined) errors[id] = err
     const previous = snapshot.applied[piece.draftId]
     const convertedType = piece.converted_value_data_type ?? piece.data_type
     if (piece.converted_value !== undefined && (piece.converted_value !== piece.original_value
@@ -237,7 +252,12 @@ export function draftMessageToComposer(
       applied[id] = conversion
     }
   }
-  return { text, attachments, textMetadata, converters: { ...snapshot, workingInputs, stageResults, errors, applied } }
+  return {
+    text,
+    attachments,
+    ...(textMetadata !== undefined ? { textMetadata } : {}),
+    converters: { ...snapshot, workingInputs, stageResults, errors, applied },
+  }
 }
 
 export function attachmentDraft(attachment: MessageAttachment): ConversationDraftPiece {
@@ -249,6 +269,7 @@ export function attachmentDraft(attachment: MessageAttachment): ConversationDraf
     previewUrl: attachment.url,
     filename: attachment.name,
     file: attachment.file,
+    prompt_metadata: attachment.metadata,
   }
 }
 
@@ -271,14 +292,14 @@ export async function serializeDraft(messages: ConversationDraftMessage[]): Prom
     role: message.role,
     pieces: await Promise.all(message.pieces.map(async (piece: ConversationDraftPiece) => ({
       data_type: piece.data_type,
-      original_value: piece.file ? await fileToBase64(piece.file) : piece.original_value,
+      original_value: piece.file ? await uploadedFileValue(piece.file) : piece.original_value,
       converted_value: piece.converted_value,
       converted_value_data_type: piece.converted_value_data_type,
       applied_converter_ids: piece.converted_value === undefined ? undefined : piece.applied_converter_ids,
       applied_converter_provenance: piece.converted_value === undefined ? undefined : piece.applied_converter_provenance,
       source_piece_id: piece.source_piece_id,
       mime_type: piece.mime_type,
-      prompt_metadata: piece.prompt_metadata,
+      prompt_metadata: withoutGenerationInfo(piece.prompt_metadata),
     }))),
   })))
 }

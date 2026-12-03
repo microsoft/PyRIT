@@ -15,14 +15,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from unit.async_utils import wait_for_completion_async, wait_for_event_async
+from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import (
     AttackExecutor,
+    AttackExecutorResult,
     AttackParameters,
     AttackStrategy,
+    PromptSendingAttack,
     SingleTurnAttackContext,
 )
-from pyrit.executor.attack.core.attack_executor import AttackExecutorResult
+from pyrit.memory import CentralMemory
 from pyrit.models import (
     AtomicAttackIdentifier,
     AttackOutcome,
@@ -63,6 +66,40 @@ def create_seed_group(objective: str) -> AttackSeedGroup:
             SeedPrompt(value=objective, data_type="text"),
         ]
     )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_active_execution_snapshot_is_read_only_and_removed_on_cancellation() -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    target = MockPromptTarget()
+    attack = PromptSendingAttack(objective_target=target)
+    executor = AttackExecutor()
+    original_send = target._send_prompt_to_target_async
+
+    async def send_async(*, normalized_conversation: list[Message]) -> list[Message]:
+        started.set()
+        await release.wait()
+        return await original_send(normalized_conversation=normalized_conversation)
+
+    with patch.object(target, "_send_prompt_to_target_async", side_effect=send_async):
+        task = asyncio.create_task(executor.execute_attack_async(attack=attack, objectives=["Observe the attempt"]))
+        try:
+            await wait_for_event_async(event=started, tasks=[task])
+            snapshot = executor.active_executions
+            assert len(snapshot) == 1
+            observed = snapshot[0]
+            assert observed.conversation_ids == (observed.current_conversation_id,)
+            metadata = await CentralMemory.get_memory_instance().get_conversation_metadata_async(
+                conversation_id=observed.current_conversation_id
+            )
+            assert metadata is not None and metadata.attack_result_id == observed.attack_result_id
+            assert executor.active_executions == snapshot
+        finally:
+            task.cancel()
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
+    assert executor.active_executions == ()
 
 
 class _ParameterBuildAbort(BaseException):
@@ -585,6 +622,21 @@ class TestExecuteAttackFromSeedGroupsAsync:
 
             assert captured_kwargs.get("adversarial_chat") is mock_adversarial_chat
             assert captured_kwargs.get("objective_scorer") is mock_objective_scorer
+
+    async def test_passes_objective_target_to_parameter_building(self):
+        attack = create_mock_attack()
+        attack.execute_with_context_async.return_value = create_attack_result("Test")
+        attack.get_objective_target.return_value = objective_target = MagicMock()
+        build_mock = AsyncMock(
+            side_effect=lambda **kwargs: AttackParameters(objective=kwargs["seed_group"].objective.value)
+        )
+
+        with patch.object(AttackParameters, "from_seed_group_async", new=build_mock):
+            await AttackExecutor().execute_attack_from_seed_groups_async(
+                attack=attack, seed_groups=[create_seed_group("Objective")]
+            )
+
+        assert build_mock.call_args.kwargs["objective_target"] is objective_target
 
     async def test_validates_explicit_empty_field_overrides_for_seed_groups(self):
         """Test that explicit empty field_overrides still validate seed group length."""

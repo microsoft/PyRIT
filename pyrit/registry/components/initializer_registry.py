@@ -20,7 +20,9 @@ from __future__ import annotations
 import importlib.util
 import inspect
 import logging
+import sys
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -35,12 +37,15 @@ from pyrit.registry.registry_metadata import RegistryMetadata
 # (which triggers heavy imports from __init__.py)
 PYRIT_PATH = Path(__file__).parent.parent.parent.resolve()
 
+# Serializes the temporary sys.modules binding in _load_module_from_path across registry
+# instances and threads. Reentrant so a script may itself load another script.
+_MODULE_LOAD_LOCK = threading.RLock()
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from types import ModuleType
 
-    from pyrit.models import Parameter
-    from pyrit.models.identifiers.component_identifier import ComponentIdentifier
+    from pyrit.models import ComponentIdentifier, Parameter
     from pyrit.setup.pyrit_initializer import PyRITInitializer
 
 logger = logging.getLogger(__name__)
@@ -266,6 +271,11 @@ class InitializerRegistry(ParamBagRegistry["PyRITInitializer", InitializerMetada
         """
         Import a Python file as an anonymous module.
 
+        The source is compiled without inheriting this module's ``__future__`` flags, and the
+        module is visible in ``sys.modules`` only while it executes so class decorators such as
+        ``dataclass`` can resolve its namespace. Any prior ``sys.modules`` entry is restored.
+        Loads are serialized so overlapping loads cannot replace each other's binding.
+
         Args:
             file_path: Path to the ``.py`` file to import.
             module_name: The synthetic module name to load it under.
@@ -280,12 +290,25 @@ class InitializerRegistry(ParamBagRegistry["PyRITInitializer", InitializerMetada
         if not spec or not spec.loader:
             raise ValueError(f"Could not load initializer script: {file_path}")
         module = importlib.util.module_from_spec(spec)
-        exec(compile(file_path.read_text(encoding="utf-8"), str(file_path), "exec"), module.__dict__)
+        code = compile(file_path.read_text(encoding="utf-8"), str(file_path), "exec", dont_inherit=True)
+        with _MODULE_LOAD_LOCK:
+            previous_module = sys.modules.get(module_name)
+            sys.modules[module_name] = module
+            try:
+                exec(code, module.__dict__)
+            finally:
+                if previous_module is None:
+                    sys.modules.pop(module_name, None)
+                else:
+                    sys.modules[module_name] = previous_module
         return module
 
     @staticmethod
     def _module_defined_initializers(
-        *, module: ModuleType, base_class: type[PyRITInitializer]
+        *,
+        module: ModuleType,
+        base_class: type[PyRITInitializer],
+        strict: bool = False,
     ) -> list[type[PyRITInitializer]]:
         """
         Find concrete ``PyRITInitializer`` subclasses defined in *module*.
@@ -296,21 +319,39 @@ class InitializerRegistry(ParamBagRegistry["PyRITInitializer", InitializerMetada
         Args:
             module: The imported module to scan.
             base_class: The ``PyRITInitializer`` base class.
+            strict: Raise if an explicitly declared export cannot be loaded.
 
         Returns:
             list[type]: Concrete initializer classes defined in the module.
         """
-        return [
-            attr
-            for attr_name in dir(module)
+        static_members = dict(inspect.getmembers_static(module))
+        member_names = set(static_members)
+        declared_exports = vars(module).get("__all__", ())
+        if isinstance(declared_exports, (list, tuple)):
+            member_names.update(name for name in declared_exports if isinstance(name, str))
+
+        initializers: list[type[PyRITInitializer]] = []
+        for attr_name in sorted(member_names):
+            if attr_name in static_members:
+                attr = static_members[attr_name]
+            else:
+                try:
+                    attr = getattr(module, attr_name)
+                except Exception as error:
+                    if strict:
+                        raise
+                    logger.warning(f"Failed to load declared export '{attr_name}' from {module.__name__}: {error}")
+                    continue
             if (
-                inspect.isclass(attr := getattr(module, attr_name))
+                inspect.isclass(attr)
                 and issubclass(attr, base_class)
                 and attr is not base_class
                 and not inspect.isabstract(attr)
                 and attr.__module__ == module.__name__
-            )
-        ]
+            ):
+                initializers.append(attr)
+
+        return initializers
 
     def create_from_script_paths(
         self, *, script_paths: Sequence[str | Path], strict: bool = False
@@ -353,7 +394,11 @@ class InitializerRegistry(ParamBagRegistry["PyRITInitializer", InitializerMetada
                     file_path=script_path, module_name=f"init_script_{script_path.stem}"
                 )
                 file_instances: list[PyRITInitializer] = []
-                for init_cls in self._module_defined_initializers(module=module, base_class=PyRITInitializer):
+                for init_cls in self._module_defined_initializers(
+                    module=module,
+                    base_class=PyRITInitializer,
+                    strict=strict,
+                ):
                     try:
                         file_instances.append(init_cls())
                         logger.debug(f"Found and instantiated {init_cls.__name__} in {script_path.name}")
@@ -396,6 +441,7 @@ class InitializerRegistry(ParamBagRegistry["PyRITInitializer", InitializerMetada
             ValueError: If the source cannot be compiled, does not
                 define a concrete ``PyRITInitializer`` subclass, or
                 *name* collides with an existing entry.
+            DocumentStorageUnavailableError: If the script storage can't be written.
         """
         self._ensure_discovered()
 
@@ -405,11 +451,7 @@ class InitializerRegistry(ParamBagRegistry["PyRITInitializer", InitializerMetada
             raise ValueError(f"Initializer '{name}' is already registered. Unregister it first to replace it.")
 
         discovered = self._load_custom_initializer_class(name=name, script_content=script_content)
-        storage = self._get_custom_storage()
-        try:
-            storage.save_script(name=name, content=script_content)
-        except OSError as error:
-            raise ValueError(f"Failed to write initializer script: {error}") from error
+        self._get_custom_storage().save_script(name=name, content=script_content)
 
         self.register_class(discovered, name=name)
         logger.info(f"Registered custom initializer: {name} ({discovered.__name__})")
@@ -460,10 +502,12 @@ class InitializerRegistry(ParamBagRegistry["PyRITInitializer", InitializerMetada
         Raises:
             KeyError: If no stored custom initializer has the requested name.
             ValueError: If the name refers to a built-in initializer.
+            DocumentStorageUnavailableError: If the script storage can't be used.
         """
         self._ensure_discovered()
         storage = self._get_custom_storage()
-        stored_names = storage.list_scripts().keys()
+        # A script that can't be read or decoded is still deleted, so the API can clean it up.
+        stored_names = sorted(storage.list_script_names())
         if name not in stored_names:
             if name in self._builtin_names:
                 raise ValueError(f"Cannot remove built-in initializer '{name}'.")
@@ -500,7 +544,11 @@ class InitializerRegistry(ParamBagRegistry["PyRITInitializer", InitializerMetada
                 raise ValueError(f"Failed to write initializer script: {error}") from error
             try:
                 module = self._load_module_from_path(file_path=script_path, module_name=f"custom_initializer.{name}")
-                discovered_classes = self._module_defined_initializers(module=module, base_class=PyRITInitializer)
+                discovered_classes = self._module_defined_initializers(
+                    module=module,
+                    base_class=PyRITInitializer,
+                    strict=True,
+                )
             except Exception as error:
                 raise ValueError(f"Failed to load initializer script '{name}': {error}") from error
 

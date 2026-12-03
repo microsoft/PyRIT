@@ -6,15 +6,16 @@ Tests for the merged ``ConverterRegistry`` (buildable catalog + instance contain
 and its introspection helpers.
 """
 
+import re
 from pathlib import Path
 from typing import Literal
 
 import pytest
 
-from pyrit.common import REQUIRED_VALUE
-from pyrit.common.apply_defaults import reset_default_values, set_default_value
+from pyrit.common import REQUIRED_VALUE, reset_default_values, set_default_value
 from pyrit.common.brick_contract import get_constructor_owners
 from pyrit.converter import (
+    AdversarialPoetryConverter,
     ArabiziConverter,
     Base64Converter,
     CaesarConverter,
@@ -29,14 +30,14 @@ from pyrit.converter import (
     TranslationConverter,
     VariationConverter,
 )
-from pyrit.models import ComponentIdentifier, Message, MessagePiece, PromptDataType
-from pyrit.models.parameter import ComponentType
+from pyrit.models import ComponentIdentifier, ComponentType, Message, MessagePiece, PromptDataType
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
-from pyrit.registry.components import (
+from pyrit.registry import (
     ConverterMetadata,
     ConverterRegistry,
     TargetRegistry,
 )
+from pyrit.registry.instance_registry import SAVED_ENTRY_METADATA_KEY, record_saved_entry_refusals
 from pyrit.registry.resolution import derive_parameters
 
 
@@ -198,6 +199,17 @@ class TestConverterRegistryRegisterInstance:
         assert isinstance(converter, Base64Converter)
         assert registry.instances.get("base64") is converter
 
+    def test_create_named_instance_records_a_caught_clash_with_a_saved_entry(self, registry: ConverterRegistry):
+        saved = Base64Converter()
+        registry.instances.register(saved, name="base64", metadata={SAVED_ENTRY_METADATA_KEY: "converters"})
+
+        with record_saved_entry_refusals() as refusals:
+            with pytest.raises(ValueError, match="already exists"):
+                registry.create_named_instance(name="base64", type_name="Base64Converter")
+
+        assert refusals == [("converters", "base64")]
+        assert registry.instances.get("base64") is saved
+
     def test_create_named_instance_stores_registry_metadata(self, registry: ConverterRegistry):
         converter = registry.create_named_instance(
             name="base64",
@@ -227,6 +239,75 @@ class TestConverterRegistryRegisterInstance:
             name="caesar", type_name="CaesarConverter", params={"caesar_offset": "3"}, external_input=True
         )
         assert registry.instances.get("caesar") is converter
+
+    def test_create_named_instance_rejects_path_parameters_unless_allowed(self, registry: ConverterRegistry):
+        params = {"base_image": "input.png"}
+        with pytest.raises(ValueError, match="'base_image' of 'ImageOverlayConverter' names a server file"):
+            registry.create_named_instance(
+                name="overlay", type_name="ImageOverlayConverter", params=params, external_input=True
+            )
+        assert registry.instances.get("overlay") is None
+
+        converter = registry.create_named_instance(
+            name="overlay",
+            type_name="ImageOverlayConverter",
+            params=params,
+            external_input=True,
+            allowed_path_params=frozenset({"base_image"}),
+        )
+        assert registry.instances.get("overlay") is converter
+
+    def test_recreate_instance_rejects_path_overrides_unless_allowed(self, registry: ConverterRegistry):
+        source = registry.create_named_instance(
+            name="overlay", type_name="ImageOverlayConverter", params={"base_image": "input.png"}
+        )
+        params = {"base_image": "other.png"}
+        with pytest.raises(ValueError, match="'base_image' of 'ImageOverlayConverter' names a server file"):
+            registry.recreate_instance(source=source, params=params, external_input=True)
+
+        variant = registry.recreate_instance(
+            source=source, params=params, external_input=True, allowed_path_params=frozenset({"base_image"})
+        )
+        assert variant.get_identifier().params["base_image"] == "other.png"
+        assert source.get_identifier().params["base_image"] == "input.png"
+
+    @pytest.mark.parametrize("type_name", ["AzureSpeechTextToAudioConverter", "AzureSpeechAudioToTextConverter"])
+    @pytest.mark.parametrize(
+        "params",
+        [
+            {"azure_speech_region": "westus2"},
+            {"azure_speech_region": "eastus"},
+            {"azure_speech_key": "other-key"},
+            {"azure_speech_resource_id": "other-resource"},
+        ],
+    )
+    def test_recreate_instance_keeps_speech_connection_settings(
+        self, registry: ConverterRegistry, type_name: str, params: dict[str, str]
+    ):
+        source = registry.create_named_instance(
+            name="speech",
+            type_name=type_name,
+            params={"azure_speech_region": "eastus", "azure_speech_key": "source-key"},
+        )
+
+        with pytest.raises(ValueError, match=f"can't set {next(iter(params))}"):
+            registry.recreate_instance(source=source, params=params, external_input=True)
+
+    def test_recreate_instance_still_changes_other_speech_settings(self, registry: ConverterRegistry):
+        source = registry.create_named_instance(
+            name="speech",
+            type_name="AzureSpeechTextToAudioConverter",
+            params={"azure_speech_region": "eastus", "azure_speech_key": "source-key"},
+        )
+
+        copy = registry.recreate_instance(
+            source=source, params={"synthesis_voice_name": "en-US-JennyNeural"}, external_input=True
+        )
+        trusted = registry.recreate_instance(source=source, params={"azure_speech_region": "westus2"})
+
+        assert copy.get_identifier().params["synthesis_voice_name"] == "en-US-JennyNeural"
+        assert copy._azure_speech_region == "eastus"
+        assert trusted._azure_speech_region == "westus2"
 
     @pytest.mark.parametrize("name", ["preview", "types"])
     def test_create_named_instance_rejects_reserved_name(self, registry: ConverterRegistry, name: str):
@@ -335,6 +416,17 @@ class TestDiscovery:
 
     def test_does_not_register_base_class(self, registry: ConverterRegistry):
         assert "Converter" not in registry.get_class_names()
+
+    def test_does_not_register_private_byte_encoding_base(self, registry: ConverterRegistry):
+        # _ByteEncodingConverter is an implementation-only shared base: it must stay out of the
+        # buildable catalog while its named leaves remain discoverable. Regression for the base
+        # leaking in as a buildable converter type with its own persisted identity.
+        names = registry.get_class_names()
+        assert "_ByteEncodingConverter" not in names
+        assert "Base32Converter" in names
+        assert "Base64Converter" in names
+        with pytest.raises(KeyError):
+            registry.create_instance("_ByteEncodingConverter", encoding_func="b32encode")
 
     def test_keyed_by_exact_class_name(self, registry: ConverterRegistry):
         names = registry.get_class_names()
@@ -466,8 +558,44 @@ class TestClassMetadata:
         # catalog_visible is a presentation concern owned by the backend/frontend.
         assert not hasattr(self._metadata_for(registry, "Base64Converter"), "catalog_visible")
 
+    def test_multiline_parameters_come_from_converter(self, registry: ConverterRegistry) -> None:
+        meta = self._metadata_for(registry, "RolePlayToolCallConverter")
+        assert {p.name for p in meta.parameters if p.multiline} == {
+            "valid_call",
+            "action_desired",
+            "message_format",
+            "system_prompt",
+        }
+        assert all(p.model_dump()["multiline"] for p in meta.parameters if p.multiline)
+
+    def test_credential_parameters_are_sensitive(self, registry: ConverterRegistry) -> None:
+        credential_name_pattern = re.compile(
+            r"token|secret|password|credential|api_key|_key$|cookie|session_id", re.IGNORECASE
+        )
+        non_credential_parameter_names = frozenset(
+            {
+                "end_token",
+                "mask_token",
+                "preserve_tokens",
+                "start_token",
+                "token_insert_mode",
+                "token_to_repeat",
+                "tokenizer",
+            }
+        )
+
+        for meta in registry.get_all_registered_class_metadata():
+            for parameter in meta.parameters:
+                looks_like_credential = (
+                    credential_name_pattern.search(parameter.name)
+                    and parameter.name not in non_credential_parameter_names
+                )
+                if looks_like_credential:
+                    assert parameter.sensitive, f"{meta.class_name}.{parameter.name} looks like a credential"
+
     def test_is_llm_based_flag(self, registry: ConverterRegistry):
         llm_based = (
+            AdversarialPoetryConverter,
             LLMGenericTextConverter,
             NoiseConverter,
             PersuasionConverter,
@@ -562,18 +690,18 @@ class TestDeriveParameters:
     """Tests for the converter-parameter derivation into the ``Parameter`` contract."""
 
     def test_preserves_optional_annotation_and_scalar_display(self) -> None:
-        from pyrit.models.identifiers import ConverterIdentifier
+        from pyrit.models import ConverterIdentifier
 
         params = derive_parameters(cls=_UnionTargetConverter, identifier_type=ConverterIdentifier)
         offset_param = next(p for p in params if p.name == "offset")
         assert offset_param.param_type == int | None
-        assert offset_param.type_name == "int"
+        assert offset_param.type_name == "int | None"
         assert offset_param.coerce_value(None) is None
         assert offset_param.reference is None
         assert offset_param.is_string_coercible is True
 
     def test_target_becomes_reference(self) -> None:
-        from pyrit.models.identifiers import ConverterIdentifier
+        from pyrit.models import ConverterIdentifier
 
         params = derive_parameters(cls=_UnionTargetConverter, identifier_type=ConverterIdentifier)
         target_param = next(p for p in params if p.name == "converter_target")
@@ -620,7 +748,7 @@ class TestRegistrationGate:
         assert "Base64Converter" in names
 
     def test_every_converter_derives_a_contract(self, registry: ConverterRegistry) -> None:
-        from pyrit.models.identifiers import ConverterIdentifier
+        from pyrit.models import ConverterIdentifier
 
         for name in registry.get_class_names():
             cls = registry.get_class(name)
@@ -635,7 +763,7 @@ class TestRegistrationGate:
                     )
 
     def test_is_llm_based_matches_target_reference(self, registry: ConverterRegistry) -> None:
-        from pyrit.models.identifiers import ConverterIdentifier
+        from pyrit.models import ConverterIdentifier
 
         for meta in registry.get_all_registered_class_metadata():
             parameters = derive_parameters(
@@ -649,7 +777,7 @@ class TestRegistrationGate:
     def test_register_class_raises_for_unresolvable_reference(self, registry: ConverterRegistry) -> None:
         from unittest.mock import patch
 
-        from pyrit.models.parameter import Parameter, RegistryReference
+        from pyrit.models import Parameter, RegistryReference
 
         target_ref = Parameter(
             name="converter_target",

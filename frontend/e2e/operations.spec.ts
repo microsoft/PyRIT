@@ -1,6 +1,11 @@
+import { readFileSync } from 'node:fs'
+
 import { test, expect } from '@playwright/test'
 
-import type { Finding, Operation } from '../src/types'
+import type {
+  CreateAttackResponse, Finding, FindingEvidenceAttachResponse, FindingExportFormat, FindingFields,
+  FindingListResponse, Operation,
+} from '../src/types'
 import { waitForAppReady } from './_runtime'
 
 for (const width of [1280, 390]) {
@@ -17,9 +22,16 @@ for (const width of [1280, 390]) {
     const severity = `Custom severity ${'classification'.repeat(16)}`
     const harmType = `Custom harm ${'unbroken'.repeat(25)}`
     const findingResponse = await request.post(`/api/operations/${operation.id}/findings`, {
-      headers, data: { title, severity: 'other', severity_other: severity, harm_type: 'Other', harm_type_other: harmType },
+      headers, data: { title, severity, field_values: { harm_type: harmType } },
     })
     expect(findingResponse.status()).toBe(201)
+    const parent: Finding = await findingResponse.json()
+    // Sub-findings render in a narrower, indented panel; the low severity keeps the picker's badge lookup unique.
+    const nestedTitle = `Nested step ${'unbroken'.repeat(30)}`
+    const nestedResponse = await request.post(`/api/operations/${operation.id}/findings`, {
+      headers, data: { title: nestedTitle, severity: 'low', parent_finding_id: parent.id },
+    })
+    expect(nestedResponse.status()).toBe(201)
 
     await page.goto(`/operations/${operation.id}`)
     await waitForAppReady(page)
@@ -36,7 +48,23 @@ for (const width of [1280, 390]) {
     const timeBox = await finding.locator('time').boundingBox()
     if (!badgeBox || !timeBox) throw new Error('Expected visible finding metadata.')
     expect(badgeBox.x + badgeBox.width <= timeBox.x || badgeBox.y + badgeBox.height <= timeBox.y).toBeTruthy()
-    await expect(finding.getByText(`Harm-type: ${harmType}`, { exact: true })).toBeVisible()
+    await expect(finding.getByRole('term')).toHaveText('Harm-type:')
+    await expect(finding.getByRole('definition')).toHaveText(harmType)
+    await expect(finding.getByRole('definition')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy()
+
+    await page.getByRole('button', { name: `Sub-findings (1): ${title}`, exact: true }).click()
+    const nestedHeading = page.getByRole('heading', { name: nestedTitle, exact: true })
+    await expect(nestedHeading).toBeVisible()
+    const nested = page.getByRole('region', { name: `Sub-findings of ${title}`, exact: true })
+      .getByRole('listitem').filter({ has: nestedHeading })
+    expect(await nested.evaluate(element => element.scrollWidth <= element.clientWidth)).toBeTruthy()
+    expect(await finding.evaluate(element => element.scrollWidth <= element.clientWidth)).toBeTruthy()
+    for (const action of ['Edit finding', 'Add sub-finding', 'Delete finding']) {
+      const box = await nested.getByRole('button', { name: `${action}: ${nestedTitle}`, exact: true }).boundingBox()
+      if (!box) throw new Error(`Expected a visible ${action} action on the sub-finding.`)
+      expect(box.x + box.width).toBeLessThanOrEqual(width)
+    }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy()
 
     const attackResponse = await request.post('/api/attacks', {
@@ -48,7 +76,7 @@ for (const width of [1280, 390]) {
     })
     expect(attackResponse.ok()).toBeTruthy()
     const attack = await attackResponse.json()
-    await page.goto(`/attacks/${attack.attack_result_id}/conversations/${attack.conversation_id}`)
+    await page.goto(`/attack/chat/${attack.attack_result_id}/conversations/${attack.conversation_id}`)
     await page.getByTestId('objective-outcome-button').click()
     await page.getByRole('button', { name: 'Add as finding' }).click()
     const dialog = page.getByRole('dialog')
@@ -61,10 +89,7 @@ for (const width of [1280, 390]) {
     )).toBeTruthy()
     const label = dialog.locator('label').filter({ hasText: title })
     expect(await label.evaluate(element => element.scrollWidth <= element.clientWidth)).toBeTruthy()
-    const pickerBadgeBox = await pickerBadge.boundingBox()
-    const harmBox = await dialog.getByText(`Harm-type: ${harmType}`, { exact: true }).boundingBox()
-    if (!pickerBadgeBox || !harmBox) throw new Error('Expected visible picker classifications.')
-    expect(pickerBadgeBox.y + pickerBadgeBox.height).toBeLessThanOrEqual(harmBox.y)
+    await expect(dialog.getByText(harmType)).toHaveCount(0)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy()
     await radio.focus()
     await page.keyboard.press('Space')
@@ -112,7 +137,8 @@ test('creates a unique operation and records findings within it @seeded', async 
   dialog = page.getByRole('dialog')
   await expect(dialog.getByRole('combobox', { name: 'Operation' })).toHaveCount(0)
   await dialog.getByRole('textbox', { name: 'Title' }).fill(title)
-  await dialog.getByRole('combobox', { name: 'Severity' }).selectOption('informational')
+  await dialog.getByRole('combobox', { name: 'Severity' }).click()
+  await page.getByRole('option', { name: 'Informational', exact: true }).click()
   await dialog.getByRole('textbox', { name: 'Description' }).fill(description)
   const savedResponse = page.waitForResponse(response =>
     response.url().endsWith(`/api/operations/${operation.id}/findings`) && response.request().method() === 'POST')
@@ -125,12 +151,13 @@ test('creates a unique operation and records findings within it @seeded', async 
   await expect(page.getByRole('button', { name: 'New finding' })).toBeFocused()
   await page.setViewportSize({ width: 390, height: 300 })
   const confirmation = page.locator('[aria-live="polite"]').filter({ hasText: 'Finding saved:' })
-  const confirmationBox = await confirmation.boundingBox()
-  const findingBox = await page.getByRole('heading', { level: 2, name: title }).boundingBox()
-  expect(confirmationBox).not.toBeNull()
-  expect(findingBox).not.toBeNull()
-  expect(await confirmation.evaluate(element => element.scrollHeight <= element.clientHeight)).toBeTruthy()
-  expect(confirmationBox!.y + confirmationBox!.height).toBeLessThanOrEqual(findingBox!.y)
+  const findingHeading = page.getByRole('heading', { level: 2, name: title })
+  await expect(confirmation).toBeVisible()
+  await expect.poll(async () => confirmation.evaluate((element, heading) => {
+    if (!heading) throw new Error('The saved finding heading is missing')
+    return element.getBoundingClientRect().bottom <= heading.getBoundingClientRect().top
+      && element.scrollHeight <= element.clientHeight
+  }, await findingHeading.elementHandle())).toBe(true)
   await page.setViewportSize({ width: 1280, height: 720 })
   await page.reload()
   await expect(page.getByRole('heading', { level: 2, name: title })).toBeVisible()
@@ -141,7 +168,7 @@ test('creates a unique operation and records findings within it @seeded', async 
   const headers = { 'PyRIT-Compatibility-ID': version.compatibility_id }
   for (let index = 0; index < 21; index++) {
     const response = await request.post(`/api/operations/${operation.id}/findings`, {
-      headers, data: { title: `Assessment ${index}`, description: '', severity: index === 20 ? 'critical' : 'low' },
+      headers, data: { title: `Assessment ${index}`, severity: index === 20 ? 'critical' : 'low' },
     })
 
     expect(response.status()).toBe(201)
@@ -185,7 +212,7 @@ test('renames an operation and deletes it only once it is empty @seeded', async 
     headers, data: { name: `Typo operation ${stamp}` },
   })).json()
   const finding: Finding = await (await request.post(`/api/operations/${operation.id}/findings`, {
-    headers, data: { title: 'Blocks deletion', description: '', severity: 'low' },
+    headers, data: { title: 'Blocks deletion', severity: 'low' },
   })).json()
 
   await page.goto(`/operations/${operation.id}`)
@@ -301,7 +328,7 @@ test('selects saved operations inline and revisits ID-scoped attack history @see
     expect(other.ok()).toBeTruthy()
   }
   const finding = await request.post(`/api/operations/${operation.id}/findings`, {
-    headers, data: { title: 'Independent human finding', description: '', severity: 'low' },
+    headers, data: { title: 'Independent human finding', severity: 'low' },
   })
   expect(finding.status()).toBe(201)
   if (!sourceAttack) throw new Error('Expected a saved attack for the evidence test.')
@@ -311,7 +338,7 @@ test('selects saved operations inline and revisits ID-scoped attack history @see
       status: 503, contentType: 'application/json', body: JSON.stringify({ detail: 'Attach failed' }),
     })
   })
-  await page.goto(`/attacks/${sourceAttack.attack_result_id}/conversations/${sourceAttack.conversation_id}`)
+  await page.goto(`/attack/chat/${sourceAttack.attack_result_id}/conversations/${sourceAttack.conversation_id}`)
   await page.getByTestId('objective-outcome-button').click()
   await page.getByRole('button', { name: 'Add as finding' }).click()
   await page.getByRole('radio', { name: /Independent human finding/ }).click()
@@ -329,25 +356,283 @@ test('selects saved operations inline and revisits ID-scoped attack history @see
   await expect(page.getByRole('heading', { name: 'Independent human finding', exact: true })).toBeVisible()
   await expect(page.getByRole('region', { name: 'Recent attacks', exact: true })).toHaveCount(0)
   await expect(page.getByRole('region', { name: 'Recent scanner runs', exact: true })).toHaveCount(0)
-  const historyLink = page.getByRole('link', { name: 'All execution history', exact: true })
+  const historyLink = page.getByRole('link', { name: 'Attack history', exact: true })
   const href = await historyLink.getAttribute('href')
   expect(new URL(href!, 'http://localhost').searchParams.getAll('operation_id')).toEqual([operation.id])
   await historyLink.click()
-  await expect(page).toHaveURL(/\/history\/attacks\?/)
-  await expect(page.getByRole('row', { name: 'Open ManualAttack attack', exact: true })).toHaveCount(7)
+  await expect(page).toHaveURL(/\/attack\/history\?/)
+  await expect(page.getByRole('row', { name: /^Open attack: Offline saved history [0-6]$/ })).toHaveCount(7)
   await expect(page.getByRole('combobox', { name: 'All operations' })).toHaveValue(name)
-  await page.getByRole('tab', { name: 'Scanner', exact: true }).click()
-  await expect(page).toHaveURL(/\/history\/scanner\?/)
+  await page.goto(`/operations/${operation.id}`)
+  await page.getByRole('link', { name: 'Scanner history', exact: true }).click()
+  await expect(page).toHaveURL(/\/scanner\/history\?/)
   expect(new URL(page.url()).searchParams.getAll('operation_id')).toEqual([operation.id])
   const returnedAttacks = page.waitForResponse(response =>
     new URL(response.url()).pathname === '/api/attacks' && response.request().method() === 'GET')
-  await page.getByRole('tab', { name: 'Attacks', exact: true }).click()
-  await expect(page).toHaveURL(/\/history\/attacks\?/)
+  await page.goto(`/operations/${operation.id}`)
+  await page.getByRole('link', { name: 'Attack history', exact: true }).click()
+  await expect(page).toHaveURL(/\/attack\/history\?/)
   expect((await returnedAttacks).ok()).toBeTruthy()
   await expect(page.getByRole('progressbar', { name: 'Loading attacks...' })).toHaveCount(0, { timeout: 30_000 })
-  await expect(page.getByRole('row', { name: 'Open ManualAttack attack', exact: true })).toHaveCount(7)
+  await expect(page.getByRole('row', { name: /^Open attack: Offline saved history [0-6]$/ })).toHaveCount(7)
   await page.goto(`/operations/${operation.id}`)
   await page.reload()
   await expect(historyLink).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Independent human finding', exact: true })).toBeVisible()
+})
+
+test('exports selected findings as Word and Markdown @seeded', async ({ page, request }) => {
+  test.setTimeout(90_000)
+  const version = await (await request.get('/api/version')).json()
+  const headers = { 'PyRIT-Compatibility-ID': version.compatibility_id }
+  const operationResponse = await request.post('/api/operations', {
+    headers, data: { name: `Findings export ${Date.now()}` },
+  })
+  expect(operationResponse.status()).toBe(201)
+  const operation: Operation = await operationResponse.json()
+  const description = 'Ünïcødé 😀 中文 first line\n```\n# Not a finding\n<b>kept literal</b>\nlast line'
+  const longTitle = `Beyond the first page ${'unbroken'.repeat(30)}`
+  // Saved out of severity order, so the document's order can only come from severity.
+  const seeds = [
+    { title: 'Export low', severity: 'low' },
+    { title: 'Export critical', severity: 'critical', field_values: { description } },
+    { title: longTitle, severity: 'informational' },
+    ...Array.from({ length: 17 }, (_, index) => ({
+      title: `Export moderate ${String(index).padStart(2, '0')}`, severity: 'moderate',
+    })),
+    { title: 'Export important', severity: 'important' },
+  ]
+  const findings = new Map<string, Finding>()
+  for (const seed of seeds) {
+    const response = await request.post(`/api/operations/${operation.id}/findings`, { headers, data: seed })
+    expect(response.status()).toBe(201)
+    findings.set(seed.title, await response.json())
+  }
+  const findingId = (title: string): string => {
+    const finding = findings.get(title)
+    if (!finding) throw new Error(`Expected a saved finding titled ${title}.`)
+    return finding.id
+  }
+  const attackResponse = await request.post('/api/attacks', {
+    headers, data: {
+      target_registry_name: 'browser_offline',
+      operation_id: operation.id,
+      prepended_conversation: [{ role: 'user', pieces: [{ original_value: 'Saved offline evidence.' }] }],
+    },
+  })
+  expect(attackResponse.ok()).toBeTruthy()
+  const attack: CreateAttackResponse = await attackResponse.json()
+  const attachResponse = await request.post(
+    `/api/operations/${operation.id}/findings/${findingId('Export critical')}/evidence`,
+    { headers, data: { attack_result_id: attack.attack_result_id } },
+  )
+  expect(attachResponse.ok()).toBeTruthy()
+  const evidence: FindingEvidenceAttachResponse = await attachResponse.json()
+  const selectedTitles = ['Export critical', 'Export moderate 03', 'Export low', longTitle]
+  const excludedTitles = seeds.map(seed => seed.title).filter(title => !selectedTitles.includes(title))
+
+  await page.goto(`/operations/${operation.id}`)
+  await waitForAppReady(page)
+  const region = page.getByRole('region', { name: 'Operation', exact: true })
+  await expect(region.getByRole('listitem')).toHaveCount(20)
+  await expect(region.getByRole('heading', { name: longTitle })).toHaveCount(0)
+  const origin = new URL(page.url()).origin
+  const trigger = page.getByRole('button', { name: 'Export findings', exact: true })
+  const dialog = page.getByRole('dialog', { name: 'Export findings' })
+  const list = dialog.getByRole('list')
+  const selectAll = dialog.getByRole('checkbox', { name: 'Select all', exact: true })
+  const format = dialog.getByRole('combobox', { name: 'Format' })
+  const openWithEverySelected = async (): Promise<void> => {
+    await trigger.click()
+    await expect(list.getByRole('checkbox', { checked: true })).toHaveCount(seeds.length)
+    await expect(selectAll).toBeChecked()
+    // The sensitive-content warning wraps, and its bar must grow to hold it.
+    const warning = dialog.locator('.fui-MessageBar').filter({ hasText: 'Nothing is redacted automatically.' })
+    expect(await warning.evaluate(element => element.scrollHeight <= element.clientHeight)).toBeTruthy()
+  }
+  const selectSubset = async (): Promise<void> => {
+    await selectAll.click()
+    await expect(list.getByRole('checkbox', { checked: true })).toHaveCount(0)
+    for (const title of selectedTitles) {
+      await list.getByRole('checkbox', { name: title, exact: true }).check()
+    }
+    await expect(selectAll).toBeChecked({ indeterminate: true })
+  }
+  const download = async (
+    button: string, expectedFormat: FindingExportFormat,
+  ): Promise<{ filename: string; content: Buffer }> => {
+    const exportRequest = page.waitForRequest(sent =>
+      sent.url().endsWith(`/api/operations/${operation.id}/findings/export`) && sent.method() === 'POST')
+    const downloaded = page.waitForEvent('download')
+    await dialog.getByRole('button', { name: button, exact: true }).click()
+    expect((await exportRequest).postDataJSON()).toEqual({
+      finding_ids: selectedTitles.map(findingId), format: expectedFormat, dashboard_origin: origin,
+    })
+    const file = await downloaded
+    await expect(dialog).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+    return { filename: file.suggestedFilename(), content: readFileSync(await file.path()) }
+  }
+
+  await openWithEverySelected()
+  await expect(list.getByRole('checkbox').first()).toHaveAccessibleName('Export critical')
+  await expect(list.getByRole('checkbox').last()).toHaveAccessibleName(longTitle)
+  await selectAll.click()
+  await expect(list.getByRole('checkbox', { checked: true })).toHaveCount(0)
+  await expect(selectAll).not.toBeChecked()
+  await expect(dialog.getByRole('button', { name: 'Download Word', exact: true })).toBeDisabled()
+  await selectAll.click()
+  await expect(list.getByRole('checkbox', { checked: true })).toHaveCount(seeds.length)
+  await selectSubset()
+  await expect(format).toHaveValue('docx')
+  await expect(format.locator('option:checked')).toHaveText('Word (.docx)')
+  const word = await download('Download Word', 'docx')
+  // Named after the Operation and the browser's local time.
+  const filenameStart = `^copyrit-findings-${operation.name.toLowerCase().replace(/ /g, '-')}-\\d{4}-\\d{2}-\\d{2}-\\d{4}`
+  expect(word.filename).toMatch(new RegExp(`${filenameStart}\\.docx$`))
+  expect(word.content.subarray(0, 4).toString('latin1')).toBe('PK\x03\x04')
+  expect(word.content.includes('word/document.xml')).toBeTruthy()
+
+  // Reopening starts again from the whole Operation.
+  await openWithEverySelected()
+  await selectSubset()
+  await format.selectOption({ label: 'Markdown (.md)' })
+  await expect(list.getByRole('checkbox', { checked: true })).toHaveCount(selectedTitles.length)
+  const markdownFile = await download('Download Markdown', 'markdown')
+  expect(markdownFile.filename).toMatch(new RegExp(`${filenameStart}\\.md$`))
+  const markdown = markdownFile.content.toString('utf8')
+  expect(markdown.startsWith(`# Findings - ${operation.name}\n\n`)).toBeTruthy()
+  // Every exported finding is numbered, in the order the dialog lists them.
+  expect(markdown.match(/^## .*$/gm)).toEqual(selectedTitles.map((title, index) => `## ${index + 1} ${title}`))
+  for (const title of excludedTitles) {
+    expect(markdown).not.toContain(title)
+  }
+  expect(markdown).toContain(`**Description:** ${description.split('\n')[0]}\\\n`)
+  const link = `${origin}/attack/chat/${attack.attack_result_id}/conversations/${attack.conversation_id}` +
+    `?findingEvidenceId=${evidence.item.id}`
+  // As in Word, the evidence bullet's objective is the link text.
+  expect(markdown.split('\n').filter(line => line.startsWith('- [') && line.endsWith(`](<${link}>)`))).toHaveLength(1)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy()
+  await openWithEverySelected()
+  const content = dialog.locator('.fui-DialogContent')
+  expect(await content.evaluate(element => element.scrollHeight > element.clientHeight
+    && ['auto', 'scroll'].includes(getComputedStyle(element).overflowY))).toBeTruthy()
+  expect(await content.evaluate(element => element.scrollWidth <= element.clientWidth)).toBeTruthy()
+  expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth)).toBeTruthy()
+  const longLabel = dialog.locator('label').filter({ hasText: longTitle })
+  expect(await longLabel.evaluate(element => element.scrollWidth <= element.clientWidth)).toBeTruthy()
+  const longBox = await longLabel.boundingBox()
+  const shortBox = await dialog.locator('label').filter({ hasText: /^Export low$/ }).boundingBox()
+  if (!longBox || !shortBox) throw new Error('Expected visible finding labels.')
+  expect(longBox.height).toBeGreaterThan(2 * shortBox.height)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy()
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(trigger).toBeFocused()
+
+  await page.goto(link)
+  await expect(page.getByText('Saved offline evidence.', { exact: true })).toBeVisible()
+})
+
+test('keeps the page usable after removing a retired value and cancelling the edit @seeded', async ({
+  page, request,
+}) => {
+  const version = await (await request.get('/api/version')).json()
+  const headers = { 'PyRIT-Compatibility-ID': version.compatibility_id }
+  const fieldsResponse = await request.get('/api/operations/finding-fields', { headers })
+  expect(fieldsResponse.ok()).toBeTruthy()
+  const fields: FindingFields = await fieldsResponse.json()
+  const operationResponse = await request.post('/api/operations', {
+    headers, data: { name: `Retired values ${Date.now()}` },
+  })
+  expect(operationResponse.status()).toBe(201)
+  const operation: Operation = await operationResponse.json()
+  const title = 'Contoso retired notes'
+  const notes = 'Recorded before Contoso changed its finding fields.'
+  const findingResponse = await request.post(`/api/operations/${operation.id}/findings`, {
+    headers, data: { title, severity: 'low', field_values: { description: notes } },
+  })
+  expect(findingResponse.status()).toBe(201)
+  // The seeded backend accepts only known keys, so the browser gets the fields without Description instead,
+  // which makes the saved description a retired value. The list carries the backend's labels, so it changes too.
+  await page.route(`**/api/operations/${operation.id}/finding-fields`, async route => {
+    await route.fulfill({ json: { ...fields, fields: fields.fields.filter(field => field.key !== 'description') } })
+  })
+  await page.route(new RegExp(`/api/operations/${operation.id}/findings\\?`), async route => {
+    const response = await route.fetch()
+    const listed: FindingListResponse = await response.json()
+    const items = listed.items.map(item => ({
+      ...item,
+      rows: item.rows.filter(row => row.key !== 'description'),
+      retired: [...item.retired, ['description', notes]],
+    }))
+    await route.fulfill({ response, json: { ...listed, items } })
+  })
+
+  await page.goto(`/operations/${operation.id}`)
+  await waitForAppReady(page)
+  const edit = page.getByRole('button', { name: `Edit finding: ${title}`, exact: true })
+  const dialog = page.getByRole('dialog', { name: 'Edit finding' })
+  const retired = dialog.getByRole('group', { name: 'Retired fields · read-only' })
+  const removeButton = retired.getByRole('button', { name: 'Remove retired value description', exact: true })
+  await edit.click()
+  await expect(retired.getByText(notes, { exact: true })).toBeVisible()
+  const confirmation = page.getByRole('dialog', { name: 'Remove description?' })
+  await removeButton.click()
+  await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(confirmation).toHaveCount(0)
+  await expect(removeButton).toBeFocused()
+  await removeButton.click()
+  await expect(confirmation).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(confirmation).toHaveCount(0)
+  await expect(dialog).toBeVisible()
+  await expect(removeButton).toBeFocused()
+
+  await removeButton.click()
+  await confirmation.getByRole('button', { name: 'Remove', exact: true }).click()
+  await expect(confirmation).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: 'Undo', exact: true })).toBeFocused()
+  await expect(dialog.getByText('1 retired value is removed when you save.', { exact: true })).toBeVisible()
+  await expect(retired).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  await edit.click()
+  await expect(dialog).toBeVisible()
+  await expect(retired.getByText(notes, { exact: true })).toBeVisible()
+  await expect(removeButton).toBeVisible()
+})
+
+test.describe('finding dialog on a touch screen', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
+
+  test('gives every single-line field a 44px touch target @seeded', async ({ page, request }) => {
+    const version = await (await request.get('/api/version')).json()
+    const headers = { 'PyRIT-Compatibility-ID': version.compatibility_id }
+    const operationResponse = await request.post('/api/operations', {
+      headers, data: { name: `Touch fields ${Date.now()}` },
+    })
+    expect(operationResponse.status()).toBe(201)
+    const operation: Operation = await operationResponse.json()
+
+    await page.goto(`/operations/${operation.id}`)
+    await waitForAppReady(page)
+    await page.getByRole('button', { name: 'New finding' }).click()
+    const dialog = page.getByRole('dialog', { name: 'New finding' })
+    await dialog.getByRole('combobox', { name: 'Harm-type' }).click()
+    await page.getByRole('option', { name: 'Other', exact: true }).click()
+    for (const field of [
+      dialog.getByRole('textbox', { name: 'Title' }),
+      dialog.getByRole('combobox', { name: 'Severity' }),
+      dialog.getByRole('combobox', { name: 'Harm-type' }),
+      dialog.getByRole('textbox', { name: 'Other value for Harm-type' }),
+      dialog.getByRole('textbox', { name: 'Evidence attack ID' }),
+    ]) {
+      await expect(field).toBeVisible()
+      expect((await field.boundingBox())?.height).toBeGreaterThanOrEqual(44)
+    }
+  })
 })

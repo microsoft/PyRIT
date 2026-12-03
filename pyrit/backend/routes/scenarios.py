@@ -9,43 +9,117 @@ and managing scenario runs.
 
 Route structure:
     /api/scenarios/catalog       — scenario catalog (list + detail)
+    /api/scenarios/modules       — built-in scenario packages that group the catalog
     /api/scenarios/runs          — scenario execution lifecycle
 """
 
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from starlette.concurrency import run_in_threadpool
 
-from pyrit.analytics import PairedOutcomeStatistics, compute_paired_outcome_statistics
-from pyrit.backend.models.common import MAX_ITEMS, CursorStr, IdentifierStr, LabelFilterStr, ProblemDetail
-from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse
-from pyrit.backend.models.scenarios import (
+from pyrit.analytics import (
+    PairedOutcomeDetailPage,
+    PairedOutcomeStatistics,
+    PairedOutcomeTransition,
+    compute_paired_outcome_statistics,
+    get_paired_outcome_details,
+)
+from pyrit.backend.models import (
+    ConversationMessagesResponse,
+    DatasetListResponse,
     ListRegisteredScenariosResponse,
+    ListScenarioModulesResponse,
+    ProblemDetail,
     ScenarioRunListResponse,
 )
+from pyrit.backend.models.common import MAX_IDENTIFIER_LENGTH, MAX_ITEMS, CursorStr, IdentifierStr, LabelFilterStr
+from pyrit.backend.models.datasets import ScenarioDatasetLoadResponse
 from pyrit.backend.routes.common import parse_label_query_params
+from pyrit.backend.services import get_scenario_run_service, get_scenario_service
+from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.backend.services.scenario_run_service import (
     ScenarioRunConflictError,
     ScenarioRunNotFoundError,
-    get_scenario_run_service,
 )
-from pyrit.backend.services.scenario_service import get_scenario_service
-from pyrit.models import ScenarioQueueSnapshot, ScenarioResult, ScenarioRunProgress, ScenarioRunState
-from pyrit.models.catalog import (
-    RegisteredScenario,
-    RunScenarioRequest,
+from pyrit.models import (
+    ScenarioHierarchyNode,
+    ScenarioHierarchyProjection,
+    ScenarioQueueSnapshot,
+    ScenarioResult,
+    ScenarioRunProgress,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateRequest,
-    ScenarioRunSummary,
+    ScenarioRunState,
 )
+from pyrit.models.catalog import RegisteredScenario, RunScenarioRequest, ScenarioRunSummary
+from pyrit.models.scenario_readiness import ScenarioReadiness
 
 router = APIRouter(prefix="/scenarios", tags=["scenarios"])
+
+
+@router.get("/runs/{scenario_result_id}/launch-configuration", response_model=RunScenarioRequest)
+async def get_launch_configuration_async(scenario_result_id: IdentifierStr) -> RunScenarioRequest:
+    """
+    Read the saved configuration for a new launch without starting a run.
+
+    Returns:
+        RunScenarioRequest: Saved settings without an original result ID.
+    """
+    try:
+        request = await get_scenario_run_service().get_launch_configuration_async(scenario_result_id)
+    except (ScenarioRunConflictError, ValueError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    if request is None:
+        raise HTTPException(status_code=404, detail="Scenario run not found")
+    return request
+
+
+@router.get(
+    "/runs/{scenario_result_id}/conversations/{conversation_id}",
+    response_model=ConversationMessagesResponse,
+)
+async def get_scan_conversation_async(
+    *, scenario_result_id: IdentifierStr, conversation_id: IdentifierStr
+) -> ConversationMessagesResponse:
+    """
+    Read a saved conversation owned by this scan, including an in-flight attempt.
+
+    Returns:
+        ConversationMessagesResponse: Saved messages and the existing conversation score projection.
+    """
+    response = await get_scenario_run_service().get_conversation_async(
+        scenario_result_id=scenario_result_id, conversation_id=conversation_id
+    )
+    if response is None:
+        raise HTTPException(status_code=404, detail="Conversation does not belong to this scan")
+    return response
 
 
 # ============================================================================
 # Scenario Catalog
 # ============================================================================
+
+
+@router.post("/catalog/{scenario_name}/readiness", response_model=ScenarioReadiness)
+async def get_scenario_readiness_async(
+    *, scenario_name: IdentifierStr, request: ScenarioRunSizeEstimateRequest
+) -> ScenarioReadiness:
+    """
+    Resolve scan roles independently of run-size estimation or dataset preparation.
+
+    Returns:
+        ScenarioReadiness: Effective roles and configuration issues.
+    """
+    try:
+        return await run_in_threadpool(
+            ScenarioConfigurationResolver.resolve_readiness,
+            scenario_name=scenario_name,
+            request=request,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 @router.get(
@@ -72,6 +146,41 @@ async def list_scenarios(  # pyrit-async-suffix-exempt
         cursor=cursor,
         include_estimates=include_estimates,
     )
+
+
+@router.get("/modules", response_model=ListScenarioModulesResponse)
+async def list_scenario_modules_async() -> ListScenarioModulesResponse:
+    """
+    List the built-in scenario packages, such as Garak, that group the catalog.
+
+    Returns:
+        ListScenarioModulesResponse: Each package's name, display name, and description.
+    """
+    return await run_in_threadpool(get_scenario_service().list_modules)
+
+
+@router.get(
+    "/catalog/{scenario_name:path}/datasets",
+    response_model=DatasetListResponse,
+    responses={
+        400: {"model": ProblemDetail, "description": "Invalid scenario configuration"},
+        404: {"model": ProblemDetail, "description": "Scenario not found"},
+    },
+)
+async def list_compatible_scenario_datasets_async(scenario_name: IdentifierStr) -> DatasetListResponse:
+    """
+    List verified scenario-compatible choices without fetching providers or starting a scan.
+
+    Returns:
+        DatasetListResponse: Named datasets satisfying the scenario's data contract.
+    """
+    try:
+        result = await get_scenario_service().list_compatible_datasets_async(scenario_name=scenario_name)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Scenario '{scenario_name}' not found")
+    return result
 
 
 @router.get(
@@ -180,7 +289,10 @@ async def load_scenario_datasets_async(
     responses={
         400: {"model": ProblemDetail, "description": "Invalid request (bad scenario/target/technique)"},
         404: {"model": ProblemDetail, "description": "Saved run not found"},
-        409: {"model": ProblemDetail, "description": "Saved run cannot be resumed"},
+        409: {
+            "model": ProblemDetail,
+            "description": "Saved run cannot be resumed, or a launch script would replace a saved entry",
+        },
     },
 )
 async def start_scenario_run(  # pyrit-async-suffix-exempt
@@ -271,22 +383,30 @@ async def list_scenario_runs(  # pyrit-async-suffix-exempt
         max_length=MAX_ITEMS,
         description="Saved Operation IDs; repeated values are OR-matched. Legacy name-only runs never match.",
     ),
+    reference_id: uuid.UUID | None = Query(
+        None, description="Exact conversation, attack, finding, or scenario result ID"
+    ),
+    sort_by: Literal["created_at", "activity"] = Query(
+        "created_at", description="Sort by creation time or scenario activity time."
+    ),
     limit: int = Query(100, ge=1, le=100, description="Maximum items per page"),
     cursor: CursorStr | None = Query(None, description="Opaque descending history cursor"),
 ) -> ScenarioRunListResponse:
     """
-    List tracked scenario runs (most recent first).
+    List tracked scenario runs in descending creation or activity order.
 
     Args:
         scenario_names: Registered or persisted scenario names to match.
         run_statuses: Run states to match.
         label: Repeated key:value label filters.
         operation_id: Saved Operation IDs to match.
+        reference_id: Exact conversation, attack, finding, or scenario result ID.
+        sort_by: ``created_at`` (default) or scenario ``activity`` timestamp.
         limit: Maximum number of runs to return.
         cursor: Opaque cursor from the previous page.
 
     Returns:
-        ScenarioRunListResponse: Runs, most recent first.
+        ScenarioRunListResponse: Runs in descending order by the selected timestamp.
     """
     service = get_scenario_run_service()
     return await service.list_runs_async(
@@ -294,6 +414,8 @@ async def list_scenario_runs(  # pyrit-async-suffix-exempt
         statuses=run_statuses,
         labels=parse_label_query_params(label),
         operation_ids=operation_id,
+        reference_id=reference_id,
+        sort_by=sort_by,
         limit=limit,
         cursor=cursor,
     )
@@ -377,6 +499,81 @@ async def get_scenario_run_progress(  # pyrit-async-suffix-exempt
     return progress
 
 
+@router.get(
+    "/runs/{scenario_result_id}/hierarchy",
+    response_model=ScenarioHierarchyProjection,
+    responses={
+        400: {"model": ProblemDetail, "description": "Invalid hierarchy cursor"},
+        404: {"model": ProblemDetail, "description": "Run not found"},
+    },
+)
+async def get_scenario_run_hierarchy(  # pyrit-async-suffix-exempt
+    *,
+    scenario_result_id: IdentifierStr,
+    max_nodes: int = Query(1000, ge=1, le=5000, description="Maximum nodes to assemble in the hierarchy tree"),
+    cursor: CursorStr | None = Query(None, description="Opaque root-page continuation cursor"),
+) -> ScenarioHierarchyProjection:
+    """
+    Get the bounded result hierarchy projection for a scenario run.
+
+    Returns:
+        ScenarioHierarchyProjection: Bounded hierarchy projection connecting orchestration parents,
+        target-facing children, and generic read-only conversations.
+    """
+    service = get_scenario_run_service()
+    try:
+        hierarchy = await service.get_run_hierarchy_async(
+            scenario_result_id=scenario_result_id, max_nodes=max_nodes, cursor=cursor
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if hierarchy is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Scenario run '{scenario_result_id}' not found",
+        )
+    return hierarchy
+
+
+@router.get(
+    "/runs/{scenario_result_id}/hierarchy/nodes/{attack_result_id}",
+    response_model=ScenarioHierarchyNode,
+    responses={
+        400: {"model": ProblemDetail, "description": "Invalid child cursor"},
+        404: {"model": ProblemDetail, "description": "Node or run not found"},
+    },
+)
+async def get_scenario_run_hierarchy_node(  # pyrit-async-suffix-exempt
+    *,
+    scenario_result_id: IdentifierStr,
+    attack_result_id: IdentifierStr,
+    limit: int = Query(200, ge=1, le=500, description="Maximum ordered child references in this page"),
+    children_cursor: CursorStr | None = Query(None, description="Opaque ordered-child continuation cursor"),
+) -> ScenarioHierarchyNode:
+    """
+    Get single-node hierarchy details and generic conversation projections without full-run hydration.
+
+    Returns:
+        ScenarioHierarchyNode: The target node with resolved immediate children and conversations.
+    """
+    service = get_scenario_run_service()
+    try:
+        node = await service.get_run_hierarchy_node_async(
+            scenario_result_id=scenario_result_id,
+            attack_result_id=attack_result_id,
+            max_immediate_children=limit,
+            children_cursor=children_cursor,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if node is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Hierarchy node '{attack_result_id}' not found in scenario run '{scenario_result_id}'",
+        )
+    return node
+
+
 @router.post(
     "/runs/{scenario_result_id}/cancel",
     response_model=ScenarioRunSummary,
@@ -442,6 +639,45 @@ async def get_scenario_run_results(scenario_result_id: IdentifierStr) -> Scenari
 
 
 @router.get(
+    "/runs/{scenario_result_id}/paired-outcomes/details",
+    response_model=PairedOutcomeDetailPage,
+    responses={
+        400: {"model": ProblemDetail, "description": "Invalid selection, pairing evidence, or detail cursor"},
+        404: {"model": ProblemDetail, "description": "Run not found"},
+        409: {"model": ProblemDetail, "description": "Run not yet completed"},
+    },
+)
+async def get_paired_outcome_details_async(
+    *,
+    scenario_result_id: IdentifierStr,
+    baseline_group_id: IdentifierStr = Query(..., description="Saved baseline atomic group ID"),
+    attack_group_id: IdentifierStr = Query(..., description="Saved attack atomic group ID"),
+    transition: PairedOutcomeTransition = Query(..., description="Decided outcome transition"),
+    limit: int = Query(25, ge=1, le=100, description="Maximum matching pairs per page"),
+    cursor: CursorStr | None = Query(None, description="Opaque filter-bound detail cursor"),
+) -> PairedOutcomeDetailPage:
+    """
+    Load a bounded page of objective and conversation details for one transition.
+
+    Returns:
+        PairedOutcomeDetailPage: Pairs selected by the same SDK semantics as aggregate analytics.
+    """
+    result = await get_scenario_run_results(scenario_result_id=scenario_result_id)
+    try:
+        return await run_in_threadpool(
+            get_paired_outcome_details,
+            result,
+            baseline_group_id=baseline_group_id,
+            attack_group_id=attack_group_id,
+            transition=transition,
+            limit=limit,
+            cursor=cursor,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+
+
+@router.get(
     "/runs/{scenario_result_id}/paired-outcomes",
     response_model=PairedOutcomeStatistics,
     responses={
@@ -453,8 +689,8 @@ async def get_scenario_run_results(scenario_result_id: IdentifierStr) -> Scenari
 async def get_paired_outcomes_async(
     *,
     scenario_result_id: IdentifierStr,
-    baseline_group_id: IdentifierStr = Query(..., description="Saved baseline atomic group ID"),
-    attack_group_id: IdentifierStr = Query(..., description="Saved attack atomic group ID"),
+    baseline_group_id: str = Query(..., max_length=MAX_IDENTIFIER_LENGTH, description="Saved baseline atomic group ID"),
+    attack_group_id: str = Query(..., max_length=MAX_IDENTIFIER_LENGTH, description="Saved attack atomic group ID"),
 ) -> PairedOutcomeStatistics:
     """
     Compare explicitly selected groups using the SDK's effective outcome semantics.

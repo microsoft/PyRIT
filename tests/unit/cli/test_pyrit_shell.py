@@ -7,13 +7,14 @@ Unit tests for the pyrit_shell CLI module (thin REST client).
 
 import asyncio
 from datetime import UTC
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import pytest
 
-from pyrit.cli import pyrit_shell
+from pyrit.cli import _config_reader, pyrit_shell
 from pyrit.models import Parameter
 from unit.mocks import make_scenario_result
 
@@ -261,12 +262,6 @@ class TestPyRITShell:
         captured = capsys.readouterr()
         assert "Usage: scenario-history" in captured.out
 
-    def test_do_print_scenario_no_args(self, shell, capsys):
-        s, _ = shell
-        s.do_print_scenario("")
-        captured = capsys.readouterr()
-        assert "Usage" in captured.out
-
     def test_do_exit(self, shell):
         s, client = shell
         result = s.do_exit("")
@@ -384,6 +379,38 @@ class TestShellRunAsyncTimeout:
 class TestShellMain:
     """Tests for the shell main() entry point."""
 
+    @pytest.mark.parametrize("has_default_config", [False, True])
+    def test_main_missing_config_is_hard_error(
+        self, *, tmp_path: Path, capsys: pytest.CaptureFixture[str], has_default_config: bool
+    ) -> None:
+        default = tmp_path / "default.yaml"
+        if has_default_config:
+            default.write_text("server:\n  url: http://default:9000\n", encoding="utf-8")
+        missing = tmp_path / "missing.yaml"
+        with (
+            patch.object(_config_reader, "_DEFAULT_CONFIG_FILE", default),
+            patch.object(pyrit_shell.banner, "play_animation", return_value="") as mock_banner,
+            patch.object(pyrit_shell, "PyRITShell", autospec=True) as mock_shell_class,
+            patch(
+                "sys.argv",
+                [
+                    "pyrit_shell",
+                    "--config-file",
+                    str(missing),
+                    "--server-url",
+                    "http://127.0.0.1:8000",
+                    "--auth-mode",
+                    "none",
+                    "--start-server",
+                ],
+            ),
+        ):
+            assert pyrit_shell.main() == 1
+
+        assert f"Config file {missing} does not exist." in capsys.readouterr().err
+        mock_banner.assert_not_called()
+        mock_shell_class.assert_not_called()
+
     def test_main_parses_server_url(self):
         with (
             patch("pyrit.cli._banner.play_animation", return_value=""),
@@ -445,6 +472,7 @@ class TestShellMain:
             assert "boom" in captured.out
 
     def test_main_log_level_and_config_file(self, tmp_path):
+        (tmp_path / "conf.yaml").write_text("", encoding="utf-8")
         with (
             patch("pyrit.cli._banner.play_animation", return_value=""),
             patch("pyrit.cli.pyrit_shell.PyRITShell") as mock_shell_class,
@@ -931,8 +959,8 @@ class TestListErrors:
         assert "Error" in capsys.readouterr().out
 
 
-class TestPrintScenarioAndHelp:
-    def test_print_scenario_success(self, shell):
+class TestScenarioResultsAndHelp:
+    def test_scenario_results_empty_completed_run(self, shell):
         from pyrit.models import ScenarioRunState
 
         s, client = shell
@@ -945,14 +973,8 @@ class TestPrintScenarioAndHelp:
         )
         client.get_scenario_run_results_async = AsyncMock(return_value=empty_result)
         with patch("pyrit.cli._output.print_scenario_result_async", new_callable=AsyncMock) as mock_print:
-            s.do_print_scenario("rid-1")
+            s.do_scenario_results("rid-1")
         mock_print.assert_awaited_once()
-
-    def test_print_scenario_error(self, shell, capsys):
-        s, client = shell
-        client.get_scenario_run_results_async = AsyncMock(side_effect=RuntimeError("oops"))
-        s.do_print_scenario("rid-1")
-        assert "Error (RuntimeError): oops" in capsys.readouterr().out
 
     def test_scenario_history_read_timeout_is_not_blank(self, shell, capsys):
         """The run hints send users here, so a bare ReadTimeout must not print an empty error."""
@@ -1153,7 +1175,7 @@ def _attacks_scenario_result():
 
 
 class TestDoScenarioResults:
-    """Tests for the ``scenario-results`` command and its ``print-scenario`` alias."""
+    """Tests for the ``scenario-results`` command."""
 
     def test_no_args_prints_usage(self, shell, capsys):
         s, _ = shell
@@ -1247,17 +1269,6 @@ class TestDoScenarioResults:
         s, _ = shell
         s.do_scenario_results("rid-1 --format html")
         assert "Error" in capsys.readouterr().out
-
-    def test_print_scenario_alias_warns_and_delegates(self, shell, capsys):
-        s, client = shell
-        client.get_scenario_run_results_async = AsyncMock(return_value=_attacks_scenario_result())
-        with (
-            patch("pyrit.cli._output.print_scenario_result_async", new_callable=AsyncMock) as mock_print,
-            pytest.warns(DeprecationWarning, match="print-scenario is deprecated.*Use scenario-results"),
-        ):
-            s.do_print_scenario("rid-1")
-        assert "deprecated" in capsys.readouterr().out.lower()
-        mock_print.assert_awaited_once()
 
     def test_stop_server_close_client_swallows_errors(self, shell):
         s, client = shell

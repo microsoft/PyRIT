@@ -21,9 +21,10 @@ export function basenameFromValue(value: string, fallback: string): string {
   if (!value) return fallback
   if (value.startsWith('/api/media')) {
     const match = /[?&]path=([^&]+)/.exec(value)
-    if (match) {
+    const matchPath = match?.[1]
+    if (matchPath) {
       try {
-        const decoded = decodeURIComponent(match[1])
+        const decoded = decodeURIComponent(matchPath)
         const parts = decoded.split(/[/\\]/)
         return parts[parts.length - 1] || fallback
       } catch {
@@ -32,7 +33,7 @@ export function basenameFromValue(value: string, fallback: string): string {
     }
     return fallback
   }
-  const cleaned = value.split('?')[0]
+  const cleaned = value.split('?')[0] ?? ''
   const parts = cleaned.split(/[/\\]/)
   return parts[parts.length - 1] || fallback
 }
@@ -55,7 +56,7 @@ export interface MapMediaUrlInput {
   readonly dataType: string
   readonly value: string
   /** Display URL from the backend. A non-URL here means the file is missing. */
-  readonly valueUrl?: string | null
+  readonly valueUrl?: string | null | undefined
 }
 
 // Same inline allowlist as pyrit/backend/routes/media.py. SVG and HTML stay out.
@@ -211,7 +212,15 @@ export function mapMediaUrl({ dataType, value, valueUrl }: MapMediaUrlInput): Ma
   if (isBinary) return { status: 'unsupported', url: supportedDownloadUrl(url) }
 
   const classified = dataUriKind(url) ?? kindForExtension(extensionOf(url))
-  if (classified === 'unsupported') return { status: 'unsupported', url: supportedDownloadUrl(url) }
+  // The media route only renders allowlisted extensions inline, so an
+  // extensionless /api/media URL is served as an attachment and must not
+  // preview. Remote and blob URLs keep the unknown-kind preview: their
+  // server supplies the content type.
+  if (
+    classified === 'unsupported'
+    || !previewKind
+    || (classified === 'unknown' && url.startsWith('/api/media'))
+  ) return { status: 'unsupported', url: supportedDownloadUrl(url) }
   if (classified !== 'unknown' && classified !== previewKind) {
     return { status: 'unsupported', url: supportedDownloadUrl(url) }
   }

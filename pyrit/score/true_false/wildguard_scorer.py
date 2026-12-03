@@ -10,7 +10,6 @@ from typing import Any, ClassVar
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.models import (
     ComponentIdentifier,
-    ContentScorable,
     Message,
     MessagePiece,
     Score,
@@ -18,7 +17,7 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.prompt_target import PromptTarget, TargetRequirements
-from pyrit.score.message_scorable_resolver import MessageScorableResolver
+from pyrit.score.message_scorable_resolver import _AssistantContentMessageResolver
 from pyrit.score.observation.target_judge import JudgmentRequest, TargetJudge
 from pyrit.score.response_handler import CallableResponseHandler
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
@@ -35,10 +34,10 @@ _PROMPT_PARAMETERS = ("user_prompt", "response")
 
 # The user prompt belongs to the conversation, not to an individual piece, so it is resolved
 # once per scored message and handed to the pieces through this. Resolving inside
-# _score_piece_async instead would repeat the same lookup for every piece of the message. A
-# ContextVar rather than an attribute because pieces are scored under asyncio.gather, which
-# copies the context into each child task, so this stays correct if one scorer instance is
-# used for several messages at once.
+# _score_piece_with_expectation_async instead would repeat the same lookup for every piece of
+# the message. A ContextVar rather than an attribute because pieces are scored under
+# asyncio.gather, which copies the context into each child task, so this stays correct if one
+# scorer instance is used for several messages at once.
 _RESOLVED_USER_PROMPT: ContextVar[str | None] = ContextVar("wildguard_resolved_user_prompt", default=None)
 
 _MISSING_USER_PROMPT_MESSAGE = (
@@ -109,16 +108,6 @@ def render_wildguard_prompt(
     # SeedPrompt's Jinja rendering drops the trailing newline. WildGuard's official
     # generation prefix ends with one, so preserve it on the completion request.
     return rendered.model_copy(update={"value": rendered.value.rstrip("\n") + "\n"})
-
-
-class _WildGuardMessageResolver(MessageScorableResolver):
-    """Treat role-free content as a model response without relabeling stored turns."""
-
-    @staticmethod
-    def _adapt_content(*, scorable: ContentScorable) -> Message:
-        message = MessageScorableResolver._adapt_content(scorable=scorable)
-        message.get_piece().role = "assistant"
-        return message
 
 
 class WildGuardScorer(MessageTrueFalseScorer):
@@ -200,7 +189,7 @@ class WildGuardScorer(MessageTrueFalseScorer):
         super().__init__(
             validator=validator or self._DEFAULT_VALIDATOR,
             score_aggregator=score_aggregator,
-            message_resolver=_WildGuardMessageResolver(),
+            message_resolver=_AssistantContentMessageResolver(),
         )
 
     def _build_identifier(self) -> ComponentIdentifier:
@@ -218,7 +207,7 @@ class WildGuardScorer(MessageTrueFalseScorer):
         }
         return self._create_identifier(
             params=params,
-            score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:unresolved-attribute]
+            score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
             prompt_target=self._prompt_target.get_identifier(),
         )
 
@@ -275,7 +264,6 @@ class WildGuardScorer(MessageTrueFalseScorer):
         Raises:
             ValueError: If no user prompt is available.
         """
-        objective = expectation.objective if expectation else None
         response = message_piece.converted_value
         user_prompt = _RESOLVED_USER_PROMPT.get()
         if not user_prompt:

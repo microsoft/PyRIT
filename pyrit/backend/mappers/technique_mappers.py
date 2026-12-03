@@ -98,6 +98,7 @@ def technique_to_instance(*, name: str, factory: AttackTechniqueFactory) -> Tech
         tags=factory.technique_tags,
         uses_adversarial=factory.uses_adversarial,
         uses_default_adversarial_target=factory.uses_default_adversarial_target,
+        identifier=factory.get_identifier(),
         creation_statement=_format_creation_calls(factory),
     )
 
@@ -114,7 +115,9 @@ def technique_to_configuration(
     registry = AttackTechniqueRegistry.get_registry_singleton()
     metadata = AttackRegistry.get_registry_singleton().get_class_metadata(factory.attack_class)
     parameters = registry.get_editable_parameters(factory)
-    values = registry.get_editable_settings(factory)
+    # Copy into a plain dict: the projected settings are a TypedDict, and the
+    # editor response adds the "params" key on top of them.
+    values: dict[str, Any] = dict(registry.get_editable_settings(factory))
     effective = factory.get_effective_attack_kwargs()
     values["params"] = {
         parameter.name: project_parameter_value(
@@ -151,4 +154,5 @@ def technique_to_configuration(
         supplied_parameters=list(factory.get_effective_settings().attack_kwargs),
         read_only=readonly,
         supports_prepended_conversation=factory.supports_prepended_conversation,
+        supports_prompt=factory.supports_prompt,
     )

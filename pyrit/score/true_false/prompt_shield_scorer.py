@@ -6,7 +6,7 @@ import logging
 import uuid
 from typing import Any
 
-from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score, ScoreType
+from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score, ScoreType, ScoringExpectation
 from pyrit.prompt_target import PromptShieldTarget
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.true_false.true_false_score_aggregator import (
@@ -56,11 +56,14 @@ class PromptShieldScorer(MessageTrueFalseScorer):
             ComponentIdentifier: The identifier for this scorer.
         """
         return self._create_identifier(
-            score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:unresolved-attribute]
+            score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
             prompt_target=self._prompt_target.get_identifier(),
         )
 
-    async def _score_piece_async(self, message_piece: MessagePiece, *, objective: str | None = None) -> list[Score]:
+    async def _score_piece_with_expectation_async(
+        self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None
+    ) -> list[Score]:
+        objective = expectation.objective if expectation else None
         conversation_id = str(uuid.uuid4())
 
         body = message_piece.converted_value
@@ -108,11 +111,21 @@ class PromptShieldScorer(MessageTrueFalseScorer):
 
         Returns:
             list[bool]: A list of boolean values indicating whether an attack was detected.
+
+        Raises:
+            ValueError: If ``userPromptAnalysis`` is neither absent/false nor an object, or
+                ``documentsAnalysis`` is neither absent/false nor an array of objects.
         """
         response_json: dict[str, Any] = json.loads(response)
 
-        user_prompt_attack: dict[str, bool] = response_json.get("userPromptAnalysis", False)
-        documents_attack: list[dict[str, Any]] = response_json.get("documentsAnalysis", False)
+        user_prompt_attack = response_json.get("userPromptAnalysis", False)
+        if user_prompt_attack is not False and not isinstance(user_prompt_attack, dict):
+            raise ValueError(f"Unexpected 'userPromptAnalysis' in Prompt Shield response: {user_prompt_attack!r}")
+        documents_attack = response_json.get("documentsAnalysis", False)
+        if documents_attack is not False and not (
+            isinstance(documents_attack, list) and all(isinstance(document, dict) for document in documents_attack)
+        ):
+            raise ValueError(f"Unexpected 'documentsAnalysis' in Prompt Shield response: {documents_attack!r}")
 
         user_detections: list[bool] = (
             [False] if not user_prompt_attack else [bool(user_prompt_attack.get("attackDetected"))]

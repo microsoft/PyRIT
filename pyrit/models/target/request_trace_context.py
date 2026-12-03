@@ -3,7 +3,7 @@
 
 """The trace context emitted for one target request."""
 
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -18,7 +18,7 @@ class RequestTraceContext(BaseModel):
     traceparent: str = Field(pattern=r"^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$")
 
     @model_validator(mode="after")
-    def _validate_identifiers(self) -> "RequestTraceContext":
+    def _validate_identifiers(self) -> Self:
         if int(self.trace_id, 16) == 0 or int(self.traceparent.split("-")[2], 16) == 0:
             raise ValueError("Trace and span identifiers must be nonzero.")
         return self
@@ -33,12 +33,12 @@ class RequestTraceContext(BaseModel):
         return {self.METADATA_KEY: self.traceparent}
 
     @classmethod
-    def from_metadata(cls, metadata: dict[str, Any]) -> "RequestTraceContext | None":
+    def from_metadata(cls, metadata: dict[str, Any]) -> Self | None:
         """
         Read the request context, rejecting malformed stored metadata.
 
         Returns:
-            RequestTraceContext | None: The recorded context, or None if absent.
+            Self | None: The recorded context, or None if absent.
         """
         if cls.METADATA_KEY not in metadata:
             return None

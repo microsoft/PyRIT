@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from pyrit.models.catalog.scenario_suite import ScenarioSuite, StoredScenarioSuite
+from pyrit.models import ScenarioSuite, StoredScenarioSuite
 from pyrit.registry.file_document_storage import DocumentConflictError, FileDocumentStorage
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -21,14 +24,25 @@ logger = logging.getLogger(__name__)
 class ScenarioSuiteConflictError(DocumentConflictError):
     """A stored scenario suite changed after the caller read it."""
 
-    def __init__(self, *, name: str, expected_version: str | None, actual_version: str | None) -> None:
+    def __init__(
+        self, *, name: str, expected_version: str | None, actual_version: str | None, action: str = "saved"
+    ) -> None:
         """Initialize the error with the versions that failed to match."""
         super().__init__(
             name=name,
             expected_version=expected_version,
             actual_version=actual_version,
             label="Scenario suite",
+            action=action,
         )
+
+
+@dataclass(frozen=True)
+class ScenarioSuiteListing:
+    """Every stored suite that could be read, with the names of the stored suites that couldn't."""
+
+    suites: Mapping[str, StoredScenarioSuite] = field(default_factory=lambda: MappingProxyType({}))
+    unreadable: tuple[str, ...] = ()
 
 
 class ScenarioSuiteStorage(FileDocumentStorage):
@@ -81,12 +95,35 @@ class ScenarioSuiteStorage(FileDocumentStorage):
         Returns:
             dict[str, StoredScenarioSuite]: Stored suites keyed by name.
         """
+        return dict(self.list_suites_with_issues().suites)
+
+    def list_suites_with_issues(self) -> ScenarioSuiteListing:
+        """
+        Read every stored suite and name the stored suites that can't be used.
+
+        Unlike ``list_suites``, which leaves them out, this reports each suite that can't be read
+        or parsed, so a caller that must not overlook a suite can refuse to act on a partial view.
+        A file whose name breaks the naming rule is not reported, because no suite can be read or
+        launched from it.
+
+        Returns:
+            ScenarioSuiteListing: Readable suites keyed by name, and the sorted names of stored
+            suites that can't be read or parsed.
+
+        Raises:
+            DocumentStorageUnavailableError: If the folder or container can't be listed.
+        """
+        listing = self._list_documents_with_issues()
+        self._log_unusable_documents(listing)
+        unreadable = [issue.name for issue in listing.unreadable]
         suites: dict[str, StoredScenarioSuite] = {}
-        for name, content in self._list_documents().items():
+        for name, content in listing.documents.items():
             suite = self._parse_suite(name=name, content=content)
-            if suite is not None:
+            if suite is None:
+                unreadable.append(name)
+            else:
                 suites[suite.name] = StoredScenarioSuite(suite=suite, version=self._compute_version(content))
-        return suites
+        return ScenarioSuiteListing(suites=MappingProxyType(suites), unreadable=tuple(sorted(unreadable)))
 
     def load_suite(self, name: str) -> StoredScenarioSuite | None:
         """
@@ -129,25 +166,35 @@ class ScenarioSuiteStorage(FileDocumentStorage):
         version = self._save_document_conditional(name=suite.name, content=content, expected_version=expected_version)
         return StoredScenarioSuite(suite=suite, version=version)
 
-    def delete_suite(self, name: str) -> bool:
+    def delete_suite(self, name: str, *, expected_version: str | None = None) -> bool:
         """
         Delete one stored scenario suite.
 
+        Args:
+            name (str): The suite name.
+            expected_version (str | None): The version the caller read, or ``None`` to
+                delete whatever is stored. Defaults to ``None``.
+
         Returns:
             bool: True if a document was deleted, False if it was already absent.
+
+        Raises:
+            ScenarioSuiteConflictError: If the stored version does not match ``expected_version``.
         """
-        return self._delete_document(name)
+        return self._delete_document(name, expected_version=expected_version)
 
     def _conflict_error(
-        self, *, name: str, expected_version: str | None, actual_version: str | None
+        self, *, name: str, expected_version: str | None, actual_version: str | None, action: str = "saved"
     ) -> ScenarioSuiteConflictError:
         """
-        Report a refused write as a scenario suite conflict.
+        Report a refused write or delete as a scenario suite conflict.
 
         Returns:
             ScenarioSuiteConflictError: The error describing the version mismatch.
         """
-        return ScenarioSuiteConflictError(name=name, expected_version=expected_version, actual_version=actual_version)
+        return ScenarioSuiteConflictError(
+            name=name, expected_version=expected_version, actual_version=actual_version, action=action
+        )
 
     @staticmethod
     def _serialize_suite(suite: ScenarioSuite) -> bytes:

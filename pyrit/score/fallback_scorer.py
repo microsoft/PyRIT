@@ -2,12 +2,28 @@
 # Licensed under the MIT license.
 
 from abc import abstractmethod
-from typing import TYPE_CHECKING
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, cast
 
-from pyrit.models import ComponentIdentifier, MessageScorable, Scorable, Score, ScoringExpectation
+from pyrit.models import (
+    ComponentIdentifier,
+    FloatFeedback,
+    MessageScorable,
+    Scorable,
+    ScorableUnion,
+    Score,
+    ScorerCapabilityName,
+    ScoringExpectation,
+)
 from pyrit.score.observation.execution import _merge_observation_ids
-from pyrit.score.score_utils import ORIGINAL_FLOAT_VALUE_KEY
-from pyrit.score.scorer import Scorer
+from pyrit.score.scorer import (
+    Scorer,
+    SnapshotParticipation,
+    _child_snapshot_participation,
+    _participates_in_snapshot,
+    _set_snapshot_participation,
+    _validated_snapshot_participation,
+)
 
 if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
@@ -56,9 +72,97 @@ class _FallbackScorer(Scorer):
             sub_scorers=[self._scorer.get_identifier(), self._fallback_scorer.get_identifier()],
         )
 
+    def _preserves_float_scale_value(self) -> bool:
+        """
+        Promise float feedback only when both children do.
+
+        The wrapper keeps the selected child's value, so the promise holds whichever child decides.
+
+        Returns:
+            bool: Whether both the primary and the fallback guarantee the value.
+        """
+        return all(
+            child.capabilities.includes(capability=ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE)
+            for child in (self._scorer, self._fallback_scorer)
+        )
+
     def _get_child_scorers(self) -> tuple[Scorer, ...]:
         """Return both children for shared condition validation."""
         return (self._scorer, self._fallback_scorer)
+
+    async def _filter_matching_scores_by_snapshot_async(
+        self,
+        *,
+        scores: Sequence[Score],
+        scorable: Scorable,
+        expectation: ScoringExpectation | None,
+        used_observation_ids: dict[str, set[str]],
+        participation_by_score: dict[str, SnapshotParticipation | None],
+    ) -> list[Score]:
+        """
+        Validate snapshots only for the primary and fallback branches that produced a result.
+
+        Returns:
+            list[Score]: Candidates with fresh observations for every participating branch.
+        """
+        participation_by_score = {
+            str(score.id): _validated_snapshot_participation(
+                score=score,
+                child_count=2,
+                participation_by_score=participation_by_score,
+            )
+            for score in scores
+        }
+        primary_scores = [
+            score
+            for score in scores
+            if _participates_in_snapshot(score=score, child_index=0, participation_by_score=participation_by_score)
+        ]
+        primary_participation = {
+            str(score.id): _child_snapshot_participation(
+                score=score, child_index=0, participation_by_score=participation_by_score
+            )
+            for score in primary_scores
+        }
+        primary_matches = await self._scorer._filter_matching_scores_by_snapshot_async(
+            scores=primary_scores,
+            scorable=scorable,
+            expectation=self._scorer._select_expectation(expectation=expectation),
+            used_observation_ids=used_observation_ids,
+            participation_by_score=primary_participation,
+        )
+        primary_matches_ids = {str(score.id) for score in primary_matches}
+        fallback_scores = [
+            score
+            for score in primary_matches
+            if _participates_in_snapshot(score=score, child_index=1, participation_by_score=participation_by_score)
+        ]
+        fallback_ids: set[str] = set()
+        if fallback_scores:
+            fallback_expectation = self._fallback_scorer._select_expectation(expectation=expectation)
+            valid_fallback_matches = await self._fallback_scorer._filter_matching_scores_by_snapshot_async(
+                scores=fallback_scores,
+                scorable=scorable,
+                expectation=fallback_expectation,
+                used_observation_ids=used_observation_ids,
+                participation_by_score={
+                    str(score.id): _child_snapshot_participation(
+                        score=score, child_index=1, participation_by_score=participation_by_score
+                    )
+                    for score in fallback_scores
+                },
+            )
+            fallback_ids = {str(score.id) for score in valid_fallback_matches}
+
+        return [
+            score
+            for score in scores
+            if str(score.id) in primary_matches_ids
+            and (
+                not _participates_in_snapshot(score=score, child_index=1, participation_by_score=participation_by_score)
+                or str(score.id) in fallback_ids
+            )
+        ]
 
     async def _score_scorable_async(self, *, scorable: Scorable, expectation: ScoringExpectation | None) -> list[Score]:
         """
@@ -71,14 +175,21 @@ class _FallbackScorer(Scorer):
         if primary is None:
             return []
         if not primary.is_undetermined:
-            return [self._build_result(primary=primary)]
+            result = self._build_result(primary=primary, scorable=scorable)
+            _set_snapshot_participation(score=result, child_scores={0: primary})
+            return [result]
 
         fallback = await self._score_child_async(
             scorer=self._fallback_scorer, scorable=scorable, expectation=expectation
         )
         if fallback is not None:
             self._validate_comparable_results(primary=primary, fallback=fallback)
-        return [self._build_result(primary=primary, fallback=fallback, fallback_attempted=True)]
+        result = self._build_result(primary=primary, scorable=scorable, fallback=fallback, fallback_attempted=True)
+        child_scores = {0: primary}
+        if fallback is not None:
+            child_scores[1] = fallback
+        _set_snapshot_participation(score=result, child_scores=child_scores)
+        return [result]
 
     async def _score_child_async(
         self, *, scorer: Scorer, scorable: Scorable, expectation: ScoringExpectation | None
@@ -127,7 +238,7 @@ class _FallbackScorer(Scorer):
             raise ValueError("Fallback results must use the same scoring expectation.")
 
     def _build_result(
-        self, *, primary: Score, fallback: Score | None = None, fallback_attempted: bool = False
+        self, *, primary: Score, scorable: Scorable, fallback: Score | None = None, fallback_attempted: bool = False
     ) -> Score:
         """
         Create a wrapper result without modifying either child score.
@@ -141,8 +252,9 @@ class _FallbackScorer(Scorer):
         }
         metadata["resolved_by"] = "fallback" if fallback is not None else "primary"
         # Attacks rank true/false scores by this top-level key, so keep the selected child's value.
-        if selected.score_metadata and ORIGINAL_FLOAT_VALUE_KEY in selected.score_metadata:
-            metadata[ORIGINAL_FLOAT_VALUE_KEY] = selected.score_metadata[ORIGINAL_FLOAT_VALUE_KEY]
+        feedback = FloatFeedback.read(selected)
+        if feedback is not None:
+            metadata.update(feedback.to_metadata())
         rationale = primary.score_rationale
         if fallback_attempted:
             metadata["primary_rationale"] = primary.score_rationale or ""
@@ -161,8 +273,8 @@ class _FallbackScorer(Scorer):
             score_rationale=rationale,
             score_metadata=metadata,
             scorer_class_identifier=self.get_identifier(),
-            scorable=selected.scorable,
-            message_piece_id=selected.message_piece_id,
+            scorable=cast("ScorableUnion", scorable),
+            message_piece_id=self._piece_id_from_scorable(scorable),
             scored_expectation=selected.scored_expectation,
             observation_ids=_merge_observation_ids(scores=[primary, fallback] if fallback is not None else [primary]),
         )

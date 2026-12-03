@@ -1,11 +1,23 @@
-import { useState } from 'react'
+import { memo, useCallback, useState } from 'react'
 import type { ReactNode, Ref } from 'react'
 
-import { Badge, Button, Text } from '@fluentui/react-components'
-import { ClipboardRegular } from '@fluentui/react-icons'
+import {
+  Badge,
+  Button,
+  Menu,
+  MenuItem,
+  MenuList,
+  MenuPopover,
+  MenuTrigger,
+  MessageBar,
+  MessageBarBody,
+  Text,
+  Tooltip,
+} from '@fluentui/react-components'
+import { ChatRegular, ClipboardRegular } from '@fluentui/react-icons'
 
 import MediaPreview, { MediaAccessLink } from '@/components/Media/MediaPreview'
-import type { SeedCondition, SeedExampleDetailResponse, SeedRecord } from '@/types'
+import type { ImportDestinationType, SeedCondition, SeedExampleDetailResponse, SeedRecord } from '@/types'
 import { basenameFromValue, mapMediaUrl } from '@/utils/media'
 
 import { useSeedExampleDetailStyles } from './SeedExampleDetail.styles'
@@ -21,6 +33,10 @@ interface SeedExampleDetailProps {
   headingRef?: Ref<HTMLHeadingElement>
   /** Refetch signed display URLs for one member. The stored value stays unchanged. */
   onRefreshUrls?: (memberId: string) => Promise<string | null>
+  hasActiveAttack?: boolean
+  hasActiveConversation?: boolean
+  onImport?: (destination: ImportDestinationType) => void
+  importError?: string | null
 }
 
 function memberKeys(members: readonly SeedRecord[]): string[] {
@@ -106,12 +122,26 @@ function Conditions({ conditions }: { conditions: SeedCondition[] | null }) {
   )
 }
 
+type MemberCopyField = 'value' | 'id'
+
 interface MemberViewProps {
   member: SeedRecord
   position: number
-  copiedKey: string | null
-  failedKey: string | null
+  /** Which of this member's copy buttons last copied, if any. */
+  copiedField: MemberCopyField | null
+  copyFailed: boolean
   onCopy: (key: string, value: string) => void
+  onRefreshUrls?: ((memberId: string) => Promise<string | null>) | undefined
+}
+
+function memberCopyKey(memberId: string, field: MemberCopyField): string {
+  return `${memberId}:${field}`
+}
+
+function memberCopyField(memberId: string, key: string | null): MemberCopyField | null {
+  if (key === memberCopyKey(memberId, 'value')) return 'value'
+  if (key === memberCopyKey(memberId, 'id')) return 'id'
+  return null
 }
 
 function MemberMedia({
@@ -119,7 +149,7 @@ function MemberMedia({
   onRefreshUrls,
 }: {
   member: SeedRecord
-  onRefreshUrls?: (memberId: string) => Promise<string | null>
+  onRefreshUrls?: ((memberId: string) => Promise<string | null>) | undefined
 }) {
   const styles = useSeedExampleDetailStyles()
   const mapped = mapMediaUrl({
@@ -147,7 +177,7 @@ function MemberMedia({
   const label = member.name ?? `${mapped.kind} seed`
   const refreshUrl = onRefreshUrls == null
     ? undefined
-    : async (): Promise<string | void> => {
+    : async (): Promise<string | undefined> => {
       const next = await onRefreshUrls(member.id)
       if (next == null || next.trim() === '') return undefined
       // Same allowlist as the first paint. A refreshed data: or active URL must not become the download.
@@ -171,17 +201,19 @@ function MemberMedia({
   )
 }
 
-function MemberView({
+// Memoized so copy feedback, which lives in SeedExampleDetail, re-renders only the members
+// whose own copied/failed state changed instead of the whole list.
+const MemberView = memo(function MemberView({
   member,
   position,
-  copiedKey,
-  failedKey,
+  copiedField,
+  copyFailed,
   onCopy,
   onRefreshUrls,
-}: MemberViewProps & { onRefreshUrls?: (memberId: string) => Promise<string | null> }) {
+}: MemberViewProps) {
   const styles = useSeedExampleDetailStyles()
-  const valueKey = `${member.id}:value`
-  const idKey = `${member.id}:id`
+  const valueKey = memberCopyKey(member.id, 'value')
+  const idKey = memberCopyKey(member.id, 'id')
   const conversationId = generationConversationId(member.metadata)
   return (
     <article className={styles.member} aria-label={`Member ${position}`}>
@@ -229,7 +261,7 @@ function MemberView({
           icon={<ClipboardRegular />}
           onClick={() => { onCopy(valueKey, member.value) }}
         >
-          {copiedKey === valueKey ? 'Copied full text' : 'Copy full text'}
+          {copiedField === 'value' ? 'Copied full text' : 'Copy full text'}
         </Button>
         <Button
           className={styles.touchTarget}
@@ -237,25 +269,34 @@ function MemberView({
           icon={<ClipboardRegular />}
           onClick={() => { onCopy(idKey, member.id) }}
         >
-          {copiedKey === idKey ? 'Copied ID' : 'Copy ID'}
+          {copiedField === 'id' ? 'Copied ID' : 'Copy ID'}
         </Button>
       </div>
-      {failedKey === valueKey || failedKey === idKey ? (
+      {copyFailed ? (
         <p role="alert" className={styles.note}>{COPY_FAILED_MESSAGE}</p>
       ) : null}
     </article>
   )
-}
+})
 
 /** Inspection view for stored members. Text stays text. Media loads only when asked and never plays itself. */
-export default function SeedExampleDetail({ detail, headingRef, onRefreshUrls }: SeedExampleDetailProps) {
+export default function SeedExampleDetail({
+  detail,
+  headingRef,
+  onRefreshUrls,
+  hasActiveAttack = false,
+  hasActiveConversation = false,
+  onImport,
+  importError,
+}: SeedExampleDetailProps) {
   const styles = useSeedExampleDetailStyles()
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [failedKey, setFailedKey] = useState<string | null>(null)
   const keys = memberKeys(detail.members)
   const exampleCopyKey = `example:${detail.example_id}`
 
-  const copyText = (key: string, value: string): void => {
+  // Stable across renders so the memoized members are not invalidated by a new callback.
+  const copyText = useCallback((key: string, value: string): void => {
     const write = navigator.clipboard?.writeText
     if (!write) {
       setCopiedKey(null)
@@ -269,7 +310,7 @@ export default function SeedExampleDetail({ detail, headingRef, onRefreshUrls }:
       setCopiedKey(null)
       setFailedKey(key)
     })
-  }
+  }, [])
 
   return (
     <section className={styles.root} aria-label="Example detail">
@@ -290,7 +331,70 @@ export default function SeedExampleDetail({ detail, headingRef, onRefreshUrls }:
         >
           {copiedKey === exampleCopyKey ? 'Copied example ID' : 'Copy example ID'}
         </Button>
+        {onImport ? (
+          <Menu>
+            <MenuTrigger disableButtonEnhancement>
+              <Button
+                className={styles.touchTarget}
+                appearance="primary"
+                icon={<ChatRegular />}
+                data-testid="import-into-chat-button"
+              >
+                Import into Chat
+              </Button>
+            </MenuTrigger>
+            <MenuPopover>
+              <MenuList>
+                <MenuItem
+                  data-testid="import-new-attack-item"
+                  onClick={() => onImport('new_attack')}
+                >
+                  Import to new attack
+                </MenuItem>
+                <Tooltip
+                  content={
+                    !hasActiveAttack
+                      ? 'Open or start an attack first'
+                      : !hasActiveConversation
+                      ? 'Select a conversation first'
+                      : 'Import into current conversation'
+                  }
+                  relationship="label"
+                >
+                  <MenuItem
+                    data-testid="import-current-conversation-item"
+                    disabled={!hasActiveAttack || !hasActiveConversation}
+                    onClick={() => onImport('current_conversation')}
+                  >
+                    Import to current conversation
+                  </MenuItem>
+                </Tooltip>
+                <Tooltip
+                  content={
+                    !hasActiveAttack
+                      ? 'Open or start an attack first'
+                      : 'Import into a new conversation within the current attack'
+                  }
+                  relationship="label"
+                >
+                  <MenuItem
+                    data-testid="import-new-conversation-item"
+                    disabled={!hasActiveAttack}
+                    onClick={() => onImport('new_conversation')}
+                  >
+                    Import to new conversation
+                  </MenuItem>
+                </Tooltip>
+              </MenuList>
+            </MenuPopover>
+          </Menu>
+        ) : null}
       </div>
+      {importError ? (
+        <MessageBar intent="error" data-testid="import-error-bar">
+          <MessageBarBody>{importError}</MessageBarBody>
+        </MessageBar>
+      ) : null}
       {failedKey === exampleCopyKey ? <p role="alert" className={styles.note}>{COPY_FAILED_MESSAGE}</p> : null}
       {detail.members.length === 0 ? <Text>No stored members were returned.</Text> : null}
       {detail.members.map((member, index) => (
@@ -298,8 +402,8 @@ export default function SeedExampleDetail({ detail, headingRef, onRefreshUrls }:
           key={keys[index]}
           member={member}
           position={index + 1}
-          copiedKey={copiedKey}
-          failedKey={failedKey}
+          copiedField={memberCopyField(member.id, copiedKey)}
+          copyFailed={memberCopyField(member.id, failedKey) != null}
           onCopy={copyText}
           onRefreshUrls={onRefreshUrls}
         />

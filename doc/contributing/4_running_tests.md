@@ -38,6 +38,12 @@ server, including when the `litellm` or `all` extra is installed. Real adapter
 and outgoing-header checks run separately as
 [loopback integration tests](./6_integration_tests.md#litellm-loopback-integration-tests).
 
+Backend tests that use `sqlite_instance` dispose its async pools on each
+`TestClient` portal's owning event loop before that portal closes. Context-managed
+clients keep their pool throughout the application lifespan. Tests must still
+finish their background work before leaving the client or fixture; this cleanup
+does not suppress worker exceptions or replace production shutdown.
+
 ### CodeQL merge-group uploads
 
 CodeQL still analyzes all three languages on PRs, merge groups, main/release pushes,
@@ -108,11 +114,45 @@ Use `wait_for_event_async` to observe readiness and `wait_for_completion_async` 
 observe the outcome, including failures after readiness. Observation timeouts do
 not cancel owned work. Release gates before calling `settle_tasks_async` in `finally`.
 
+For held thread workers, release the gate in `finally` and use `drain_tasks_async`
+while patches and fixtures remain active. Unlike `settle_tasks_async`, this helper
+does not cancel worker-owning tasks when the observer is cancelled or its watchdog
+expires: cancelling `asyncio.to_thread` cannot stop the underlying thread. It waits
+through repeated observer cancellation and then propagates the original cancellation
+message. Watchdog expiry explicitly reports incomplete cleanup; it cannot force a
+worker that never returns to finish.
+
+Use `wait_for_event_async` to observe the readiness event and its owning task together,
+so failures before readiness are reported immediately. For a worker held behind a
+gate, check the owner is still pending after observation; call `task.result()` first
+if it has finished so its original exception is preserved. Keep the outer test timeout
+larger than the combined readiness and cleanup watchdogs, allowing `finally` to release
+and drain workers before mocks are removed.
+
 The discovery provider-state test and Copilot cancellation-test startup use the
 shared `TEST_WATCHDOG_SECONDS` backstop in `tests/unit/async_utils.py`. Discovery
 timeout coverage expires the real cancellation path only after the request starts.
 Event-controlled analytics expiry tests freeze both deadline clocks so floating-point
 rounding cannot turn a valid query budget into a failed assertion.
+
+For thread-backed concurrency tests, signal an `asyncio.Event` from the worker with
+`loop.call_soon_threadsafe(started.set)`. Do not observe readiness through
+`asyncio.to_thread(threading_event.wait)`: that observer can queue behind the very
+worker it is waiting for when the executor is full. Use
+`wait_for_worker_ready_async(started=started, operation=task)` from
+`tests/unit/async_utils.py` when the worker must remain held during concurrent
+assertions. It builds on `wait_for_event_async` but also rejects completion after
+the readiness signal, propagating worker failure/cancellation immediately.
+
+Cancelling a task wrapping `asyncio.to_thread` does not join its thread. Prefer
+releasing the worker and joining the owned operation with `drain_tasks_async`,
+which defers caller cancellation until the owned tasks finish. Inspect task results
+separately to assert operation outcomes. If the operation can finish on cancellation
+before its thread exits, also observe actual worker completion.
+Gate timeouts should raise on the shared `TEST_WATCHDOG_SECONDS` deadlock backstop,
+not silently release workers after a short elapsed time. Exercise these patterns
+with constrained executors, including a single worker, and failure/cancellation
+paths so readiness never depends on spare executor capacity.
 
 File-surface cancellation tests hold an in-flight read at an explicit checkpoint.
 Cancellation returns before that read is released; the worker may finish that chunk,
@@ -176,6 +216,21 @@ background accessibility.
      ```
 
 ## Running the other test tiers
+
+### SQL Server migration check
+
+The `SQL Server migrations` CI job uses disposable SQL Server 2022 Developer on
+GitHub-hosted Linux, without Azure credentials. On PRs and merge groups, it runs
+migrations on a fresh database to the **checked-out branch's Alembic head**, then
+checks schema agreement with models. It does not test data-dependent backfills.
+
+To run locally, install ODBC Driver 18 and the normal `uv sync` dependencies.
+Set `PYRIT_TEST_SQLSERVER_URL` to a disposable server's `mssql+pyodbc://.../master`
+SQL-authentication URL with permission to create/drop test databases:
+
+```bash
+uv run --frozen python -m build_scripts.check_sqlserver_migrations
+```
 
 ```{note}
 Avoid `pytest tests`. It collects the integration, end-to-end, and partner-integration tiers

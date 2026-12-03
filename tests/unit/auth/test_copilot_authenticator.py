@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pyrit.auth.copilot_authenticator import CopilotAuthenticator
+from pyrit.auth import CopilotAuthenticator
 
 
 @pytest.fixture
@@ -54,14 +54,12 @@ class TestCopilotAuthenticatorConstants:
         assert hasattr(CopilotAuthenticator, "EXPIRY_BUFFER_SECONDS")
         assert hasattr(CopilotAuthenticator, "DEFAULT_TOKEN_CAPTURE_TIMEOUT")
         assert hasattr(CopilotAuthenticator, "DEFAULT_ELEMENT_TIMEOUT_SECONDS")
-        assert hasattr(CopilotAuthenticator, "DEFAULT_NETWORK_RETRIES")
 
     def test_constant_values(self):
         assert CopilotAuthenticator.CACHE_FILE_NAME == "copilot_token_cache.bin"
         assert CopilotAuthenticator.EXPIRY_BUFFER_SECONDS == 300
         assert CopilotAuthenticator.DEFAULT_TOKEN_CAPTURE_TIMEOUT == 60
         assert CopilotAuthenticator.DEFAULT_ELEMENT_TIMEOUT_SECONDS == 10
-        assert CopilotAuthenticator.DEFAULT_NETWORK_RETRIES == 3
 
 
 class TestCopilotAuthenticatorInitialization:
@@ -82,7 +80,6 @@ class TestCopilotAuthenticatorInitialization:
             assert authenticator._maximized is True
             assert authenticator._elements_timeout == 10000
             assert authenticator._token_capture_timeout == 60
-            assert authenticator._network_retries == 3
             assert authenticator._fallback_to_plaintext is False
 
             assert isinstance(authenticator._token_fetch_lock, asyncio.Lock)
@@ -101,7 +98,6 @@ class TestCopilotAuthenticatorInitialization:
                 maximized=False,
                 timeout_for_elements_seconds=20,
                 token_capture_timeout_seconds=120,
-                network_retries=5,
                 fallback_to_plaintext=True,
             )
 
@@ -109,8 +105,13 @@ class TestCopilotAuthenticatorInitialization:
             assert authenticator._maximized is False
             assert authenticator._elements_timeout == 20000
             assert authenticator._token_capture_timeout == 120
-            assert authenticator._network_retries == 5
             assert authenticator._fallback_to_plaintext is True
+
+    def test_init_rejects_removed_network_retries(self, *, mock_env_vars: None) -> None:
+        """Test that the removed network_retries argument is an unknown keyword."""
+
+        with pytest.raises(TypeError, match="network_retries"):
+            CopilotAuthenticator(network_retries=1)  # type: ignore[call-arg]
 
     def test_init_missing_env_var_raises_error(self):
         """Test that missing a required environment variable raises ValueError."""

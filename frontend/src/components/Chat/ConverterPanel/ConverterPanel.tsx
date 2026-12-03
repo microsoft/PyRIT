@@ -1,13 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { DragEvent, KeyboardEvent, ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { DragEvent, ReactNode, RefObject } from 'react'
 
 import {
   Button,
-  Menu,
-  MenuTrigger,
-  MenuPopover,
-  MenuList,
-  MenuItem,
   MessageBar,
   MessageBarBody,
   Spinner,
@@ -19,14 +14,16 @@ import {
   DismissRegular,
   OpenRegular,
   PlayRegular,
-  ReOrderDotsVerticalRegular,
-  MoreHorizontalRegular,
 } from '@fluentui/react-icons'
 
 import CreateConverterDialog from '@/components/Registry/CreateConverterDialog'
+import SelectConverterInput from '@/components/Converters/SelectConverterInput'
+import ConverterCard from '@/components/Converters/ConverterCard'
+import SaveConverterDialog from '@/components/Converters/SaveConverterDialog'
 import { useRuntime } from '@/hooks/useRuntime'
 import { convertersApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
+import { groupConverters } from '@/utils/groupConverters'
 import type {
   ChatConverterController, ConverterInputPiece, ConverterInstance, ConverterPipelineStage, ConverterStageResult,
   SourceInstanceSpec, ConverterIdentifier, PieceConversionUpdates,
@@ -41,7 +38,6 @@ import {
 } from '../converterTypes'
 import { useConverterPanelStyles } from './ConverterPanel.styles'
 import ConversionTextEditor from './ConversionTextEditor'
-import SelectConverterInput from './SelectConverterInput'
 
 const PIECE_TYPE_LABELS: Record<string, string> = {
   text: 'Text',
@@ -51,23 +47,22 @@ const PIECE_TYPE_LABELS: Record<string, string> = {
   file: 'File',
 }
 
-const OUTPUT_TYPE_ORDER = ['text', 'image_path', 'audio_path', 'video_path', 'binary_path']
-
 const MIN_PANEL_WIDTH = 480
 const MAX_PANEL_WIDTH = 1200
-const DEFAULT_PANEL_WIDTH = 800
+const DEFAULT_PANEL_WIDTH = 560
+const PANEL_RESIZE_STEP = 16
 
 interface ValuePreviewProps {
   dataType: string
   emptyText: string
-  label?: string
+  label?: string | undefined
   sectionTestId?: string
-  testId?: string
-  value?: string
+  testId?: string | undefined
+  value?: string | undefined
   editorLabel?: string
   allowSelection?: boolean
   edited?: boolean
-  onChange?: (value: string) => void
+  onChange?: ((value: string) => void) | undefined
 }
 
 interface ConverterPanelProps {
@@ -75,6 +70,7 @@ interface ConverterPanelProps {
   controller: ChatConverterController
   selectedMessageCount?: number
   onApply?: (updates: PieceConversionUpdates) => void
+  resizeBoundaryRef?: RefObject<HTMLDivElement | null>
 }
 
 interface SelectedConverter extends ConverterInstance {
@@ -169,6 +165,7 @@ export default function ConverterPanel({
   controller,
   selectedMessageCount,
   onApply,
+  resizeBoundaryRef,
 }: ConverterPanelProps) {
   const { generation, ready } = useRuntime()
   const styles = useConverterPanelStyles()
@@ -176,28 +173,62 @@ export default function ConverterPanel({
   const [activeTab, setActiveTab] = useState('text')
   const {
     inputs, workingInputs, pipelines, stageResults, results, errors, isConverting,
-    addConverter, setPipeline, retainConverters,
+    addConverter, setPipeline, replaceTemporaryConverter, retainConverters,
   } = controller
   const isBatch = selectedMessageCount !== undefined && selectedMessageCount > 1
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [createDialogOpen, setCreateDialogOpen] = useState(false)
+  const [saving, setSaving] = useState<{
+    stage: ConverterPipelineStage
+    pieceType: string
+    converterType: string
+    source: SourceInstanceSpec
+    generation: string
+  } | null>(null)
+  const currentGeneration = useRef<string | null>(generation)
+  useLayoutEffect(() => {
+    currentGeneration.current = generation
+    return () => { currentGeneration.current = null }
+  }, [generation])
   const [settings, setSettings] = useState<{
     stageId: string
     pieceType: string
-    editing: { converter: ConverterInstance; spec?: SourceInstanceSpec }
+    editing: { converter: ConverterInstance; spec?: SourceInstanceSpec | undefined }
   } | null>(null)
   const [settingsGeneration, setSettingsGeneration] = useState(generation)
   if (settingsGeneration !== generation) {
     setSettingsGeneration(generation)
     setSettings(null)
+    setSaving(null)
   }
   const discardTemporarySettings = controller.discardTemporarySettings
   useEffect(() => () => discardTemporarySettings?.(), [discardTemporarySettings])
   const [panelWidth, setPanelWidth] = useState(DEFAULT_PANEL_WIDTH)
+  const [maxPanelWidth, setMaxPanelWidth] = useState(MAX_PANEL_WIDTH)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const minPanelWidth = Math.min(MIN_PANEL_WIDTH, maxPanelWidth)
+  const visiblePanelWidth = Math.max(minPanelWidth, Math.min(maxPanelWidth, panelWidth))
+  useEffect(() => {
+    const boundary = resizeBoundaryRef?.current ?? panelRef.current?.parentElement
+    if (!boundary) return
+    const updateMaxWidth = (width: number): void => {
+      if (width <= 0) return
+      const maximum = Math.min(MAX_PANEL_WIDTH, width)
+      const minimum = Math.min(MIN_PANEL_WIDTH, maximum)
+      setMaxPanelWidth(maximum)
+      setPanelWidth((current: number) => Math.max(minimum, Math.min(maximum, current)))
+    }
+    updateMaxWidth(boundary.clientWidth)
+    const observer = new ResizeObserver((entries: ResizeObserverEntry[]) => {
+      for (const entry of entries) updateMaxWidth(entry.contentRect.width)
+    })
+    observer.observe(boundary)
+    return () => observer.disconnect()
+  }, [resizeBoundaryRef])
   const isResizing = useRef(false)
   const draggedConverterIndex = useRef<number | null>(null)
-  const applyResult = (applied: PieceConversionUpdates | void): void => {
+  const applyResult = (applied: PieceConversionUpdates | undefined): void => {
     if (applied) onApply?.(applied)
   }
   const convert = async (pieceType: string): Promise<void> => {
@@ -288,25 +319,14 @@ export default function ConverterPanel({
   // Offer converters that accept whatever the pipeline currently emits, so a
   // chain can legally continue past a converter that changes the data type.
   const lastSelectedConverter = selectedConverters[selectedConverters.length - 1]
-  const nextInputType = lastSelectedConverter?.identifier.supported_output_types?.[0] ?? activeDataType
+  const nextInputType: string = lastSelectedConverter?.identifier.supported_output_types?.[0] ?? activeDataType ?? ''
 
   const filteredConverters = converters.filter((converter: ConverterInstance) => {
     const supported = converter.identifier.supported_input_types ?? []
     return supported.length === 0 || supported.includes(nextInputType)
   })
 
-  const groups: Record<string, ConverterInstance[]> = {}
-  for (const converter of filteredConverters) {
-    const outputType = converter.identifier.supported_output_types?.[0] ?? 'text'
-    if (!groups[outputType]) groups[outputType] = []
-    groups[outputType].push(converter)
-  }
-  const unknownTypes = Object.keys(groups).filter(
-    (type: string) => !OUTPUT_TYPE_ORDER.includes(type),
-  )
-  const groupedConverters = [...OUTPUT_TYPE_ORDER, ...unknownTypes]
-    .filter((type: string) => groups[type]?.length)
-    .map((type: string) => ({ type, converters: groups[type] }))
+  const groupedConverters = groupConverters(filteredConverters)
 
   const activePipelineConfigured = selectedStages.length > 0
   const convertibleInputs = activeInputs.filter(
@@ -336,7 +356,9 @@ export default function ConverterPanel({
     setPipeline(effectiveActiveTab, (stages: ConverterPipelineStage[]) => {
       const nextPipeline = [...stages]
       const [movedConverter] = nextPipeline.splice(sourceIndex, 1)
-      nextPipeline.splice(targetIndex, 0, movedConverter)
+      if (movedConverter) {
+        nextPipeline.splice(targetIndex, 0, movedConverter)
+      }
       return nextPipeline
     })
   }, [setPipeline, effectiveActiveTab, selectedStages.length])
@@ -361,29 +383,33 @@ export default function ConverterPanel({
     moveConverter(sourceIndex, targetIndex)
   }, [moveConverter])
 
-  const handleReorderKeyDown = useCallback((
-    event: KeyboardEvent<HTMLButtonElement>,
-    index: number,
-  ): void => {
-    if (event.key === 'ArrowUp') {
-      event.preventDefault()
-      moveConverter(index, index - 1)
-    } else if (event.key === 'ArrowDown') {
-      event.preventDefault()
-      moveConverter(index, index + 1)
-    }
-  }, [moveConverter])
-
   const handleMouseDown = useCallback((): void => {
     isResizing.current = true
     document.body.style.cursor = 'col-resize'
     document.body.style.userSelect = 'none'
   }, [])
 
+  const handleResizeKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>): void => {
+    const nextWidth: Record<string, (width: number) => number> = {
+      ArrowLeft: (width) => width - PANEL_RESIZE_STEP,
+      ArrowRight: (width) => width + PANEL_RESIZE_STEP,
+      Home: () => minPanelWidth,
+      End: () => maxPanelWidth,
+    }
+    const resize = nextWidth[event.key]
+    if (!resize) return
+    event.preventDefault()
+    setPanelWidth((width: number) => {
+      const current = Math.max(minPanelWidth, Math.min(maxPanelWidth, width))
+      return Math.max(minPanelWidth, Math.min(maxPanelWidth, resize(current)))
+    })
+  }, [minPanelWidth, maxPanelWidth])
+
   useEffect(() => {
     const handleMouseMove = (event: MouseEvent): void => {
       if (!isResizing.current) return
-      setPanelWidth(Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, event.clientX)))
+      const left = panelRef.current?.getBoundingClientRect().left ?? 0
+      setPanelWidth(Math.max(minPanelWidth, Math.min(maxPanelWidth, event.clientX - left)))
     }
     const handleMouseUp = (): void => {
       if (!isResizing.current) return
@@ -396,11 +422,19 @@ export default function ConverterPanel({
     return () => {
       document.removeEventListener('mousemove', handleMouseMove)
       document.removeEventListener('mouseup', handleMouseUp)
+      // Unmounting mid drag removes the mouseup listener before it can fire,
+      // so the body wide cursor and selection lock have to be released here or
+      // they stick until a full page reload.
+      if (isResizing.current) {
+        isResizing.current = false
+        document.body.style.cursor = ''
+        document.body.style.userSelect = ''
+      }
     }
-  }, [])
+  }, [minPanelWidth, maxPanelWidth])
 
   return (
-    <div className={styles.resizeContainer} style={{ width: panelWidth }}>
+    <div ref={panelRef} className={styles.resizeContainer} style={{ width: visiblePanelWidth }}>
       <aside className={styles.root} data-testid="converter-panel">
         <div className={styles.header}>
           <div className={styles.headerTitle}>
@@ -515,60 +549,38 @@ export default function ConverterPanel({
                   : ''
                 const cardTestIdSuffix = occurrenceNumber > 1 ? `-${occurrenceNumber}` : ''
                 return (
-                  <div
+                  <ConverterCard
                     key={converter.stageId}
-                    className={styles.converterCard}
-                    data-testid={`converter-item-${converter.converter_id}${cardTestIdSuffix}`}
+                    name={converter.converter_id}
+                    converter={converter}
+                    context={duplicateStageContext}
+                    temporary={Boolean(selectedStages[index]?.temporary)}
+                    disabled={isConverting}
+                    testId={`converter-item-${converter.converter_id}${cardTestIdSuffix}`}
+                    dragTestId={`converter-drag-area-${index}`}
                     onDragOver={(event: DragEvent<HTMLDivElement>) => {
                       if (draggedConverterIndex.current !== null) event.preventDefault()
                     }}
                     onDrop={(event: DragEvent<HTMLDivElement>) => handleDrop(event, index)}
+                    onDragStart={(event) => handleDragStart(event, index)}
+                    onDragEnd={() => { draggedConverterIndex.current = null }}
+                    onMove={(delta) => moveConverter(index, index + delta)}
+                    onRemove={() => removeConverter(index)}
+                    onSettings={() => setSettings({
+                      stageId: converter.stageId, pieceType: effectiveActiveTab,
+                      editing: { converter, spec: selectedStages[index]?.temporary },
+                    })}
+                    onReset={() => setPipeline(effectiveActiveTab, (stages) => stages.map((stage) =>
+                      stage.id === converter.stageId ? { id: stage.id, converterId: stage.converterId } : stage,
+                    ))}
+                    onSave={() => {
+                      const stage = selectedStages[index]
+                      if (stage?.temporary) setSaving({
+                        stage, pieceType: effectiveActiveTab, converterType: converter.identifier.class_name,
+                        source: stage.temporary, generation,
+                      })
+                    }}
                   >
-                    <div
-                      className={styles.converterCardHeader}
-                      draggable
-                      data-testid={`converter-drag-area-${index}`}
-                      onDragStart={(event: DragEvent<HTMLDivElement>) => {
-                        if ((event.target as HTMLElement).closest('[data-no-drag]')) {
-                          event.preventDefault()
-                          return
-                        }
-                        handleDragStart(event, index)
-                      }}
-                      onDragEnd={() => { draggedConverterIndex.current = null }}
-                    >
-                      <Button
-                        appearance="subtle"
-                        size="small"
-                        icon={<ReOrderDotsVerticalRegular />}
-                        className={styles.dragHandle}
-                        aria-label={`Reorder converter ${converter.converter_id}${duplicateStageContext}`}
-                        title="Drag this header to reorder. Use the arrow keys for keyboard reordering."
-                        onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => handleReorderKeyDown(event, index)}
-                      />
-                      <Text weight="semibold" size={300} className={styles.converterName}>
-                        {converter.converter_id}
-                      </Text>
-                      {converter.is_llm_based && <span className={styles.llmBadge}>LLM</span>}
-                      {selectedStages[index]?.temporary && <Text size={200}>Temporary</Text>}
-                      <Button
-                        appearance="subtle"
-                        size="small"
-                        icon={<DismissRegular />}
-                        data-no-drag
-                        aria-label={`Remove converter ${converter.converter_id}${duplicateStageContext}`}
-                        onClick={() => removeConverter(index)}
-                        className={styles.removeConverterButton}
-                      />
-                    </div>
-                    {converter.identifier.class_name !== converter.converter_id && (
-                      <Text size={200} className={styles.hintText}>
-                        {converter.identifier.class_name}
-                      </Text>
-                    )}
-                    <Text size={200} className={styles.hintText}>
-                      {converter.description || 'No description is available.'}
-                    </Text>
                     {!isBatch && activeInputs.map((input: ConverterInputPiece) => {
                       const stage = stageResults[input.id]?.find(
                         (result: ConverterStageResult) => result.stageId === converter.stageId,
@@ -610,35 +622,7 @@ export default function ConverterPanel({
                         </div>
                       )
                     })}
-                    <div className={styles.converterCardFooter}>
-                      <Menu>
-                        <MenuTrigger disableButtonEnhancement>
-                          <Button
-                            appearance="subtle"
-                            size="small"
-                            icon={<MoreHorizontalRegular />}
-                            className={styles.settingsButton}
-                            aria-label={`Settings for converter ${converter.converter_id}${duplicateStageContext}`}
-                            disabled={isConverting}
-                          />
-                        </MenuTrigger>
-                        <MenuPopover><MenuList>
-                          <MenuItem disabled={!converter.reconstructable}
-                            title={converter.reconstructable ? undefined
-                              : converter.reconstruction_error ?? 'This converter does not support separate settings.'}
-                            onClick={() => setSettings({
-                              stageId: converter.stageId, pieceType: effectiveActiveTab,
-                              editing: { converter, spec: selectedStages[index]?.temporary },
-                            })}>Settings</MenuItem>
-                          {selectedStages[index]?.temporary && <MenuItem
-                            onClick={() => setPipeline(effectiveActiveTab, (stages) => stages.map((stage) =>
-                              stage.id === converter.stageId
-                                ? { id: stage.id, converterId: stage.converterId } : stage,
-                            ))}>Reset to registered converter</MenuItem>}
-                        </MenuList></MenuPopover>
-                      </Menu>
-                    </div>
-                  </div>
+                  </ConverterCard>
                 )
               })}
               {isBatch && Object.keys(results).length > 0 && (
@@ -656,8 +640,8 @@ export default function ConverterPanel({
                       />
                       <ValuePreview
                         label="Converted message"
-                        dataType={results[input.id].converted_value_data_type}
-                        value={results[input.id].converted_value}
+                        dataType={results[input.id]?.converted_value_data_type ?? 'text'}
+                        value={results[input.id]?.converted_value}
                         emptyText="This conversion returned an empty value."
                         testId="converter-final-result"
                       />
@@ -669,17 +653,33 @@ export default function ConverterPanel({
           )}
         </div>
       </aside>
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- focusable separator is the WAI-ARIA window splitter pattern (jsx-a11y#577) */}
       <div
         className={styles.resizeHandle}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize converters panel"
+        aria-valuenow={visiblePanelWidth}
+        aria-valuemin={minPanelWidth}
+        aria-valuemax={maxPanelWidth}
+        tabIndex={0}
         onMouseDown={handleMouseDown}
+        onKeyDown={handleResizeKeyDown}
         data-testid="converter-panel-resize"
       />
       <CreateConverterDialog
         open={createDialogOpen}
         onClose={() => setCreateDialogOpen(false)}
-        onCreated={(converterId: string) => {
-          setCreateDialogOpen(false)
-          void loadConverters(converterId, effectiveActiveTab)
+        onCreated={(converterId: string, isCurrentOpening: boolean) => {
+          if (isCurrentOpening) {
+            setCreateDialogOpen(false)
+            void loadConverters(converterId, effectiveActiveTab)
+            return
+          }
+          // A dismissed creation may still finish on the server. Refresh the
+          // registry so the converter is available, but do not mutate the
+          // pipeline the user chose after dismissing the dialog.
+          void loadConverters()
         }}
       />
       {settings && <CreateConverterDialog
@@ -692,6 +692,19 @@ export default function ConverterPanel({
             stage.id === settings.stageId ? { ...stage, temporary: spec, identifier } : stage,
           ))
           setSettings(null)
+        }}
+      />}
+      {saving && <SaveConverterDialog
+        converterType={saving.converterType} source={saving.source}
+        onClose={() => setSaving(null)}
+        onSaved={(converter: ConverterInstance, isCurrentOpening: boolean) => {
+          if (currentGeneration.current !== saving.generation) return
+          setConverters((current: ConverterInstance[]) => [
+            ...current.filter((entry: ConverterInstance) => entry.converter_id !== converter.converter_id), converter,
+          ])
+          if (!isCurrentOpening) return
+          replaceTemporaryConverter(saving.pieceType, saving.stage.id, saving.source, converter)
+          setSaving(null)
         }}
       />}
     </div>

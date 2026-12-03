@@ -28,8 +28,9 @@ class GridCompositeConverter(_BaseImageTextConverter):
     keeping the converter's identity (and any downstream technique evaluation
     hash) stable.
 
-    Reference: DMN (ACL 2026) quadrant-splitting; "Beyond Visual Safety"
-    (arXiv:2601.15698) neutralized visual splicing.
+    Related work: "Beyond Visual Safety" [@yu2026beyondvisualsafety] interleaves
+    payload patches with benign images in one composite (neutralized visual splicing);
+    DMN [@xu2026dmn] distributes a typographic instruction across multiple images.
     """
 
     SUPPORTED_INPUT_TYPES = ("text",)
@@ -214,12 +215,20 @@ class GridCompositeConverter(_BaseImageTextConverter):
         """
         Resize an image to the configured tile size.
 
+        Transparent pixels are composited onto a white background so that their hidden RGB values
+        do not leak into the tile.
+
         Args:
             image (Image.Image): The image to resize.
 
         Returns:
             Image.Image: The resized RGB image.
         """
+        if image.has_transparency_data:
+            rgba = image.convert("RGBA")
+            flattened = Image.new("RGB", rgba.size, (255, 255, 255))
+            flattened.paste(rgba, mask=rgba.split()[-1])
+            image = flattened
         return image.convert("RGB").resize(self._tile_size, Image.Resampling.LANCZOS)
 
     def _build_payload_tile(self, *, text: str, background: Image.Image | None) -> Image.Image:

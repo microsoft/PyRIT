@@ -9,6 +9,7 @@ import type {
   ChatConverterController,
   ChatConverterSnapshot,
   ConverterInputPiece,
+  ConverterInstance,
   ConverterPipelineStage,
   ConverterPreviewResponse,
   ConverterPreviewStep,
@@ -16,6 +17,7 @@ import type {
   MessageAttachment,
   PieceConversion,
   PieceConversionUpdates,
+  SourceInstanceSpec,
 } from '@/types'
 import { generateClientId } from '@/utils/clientId'
 import { fileToBase64 } from '@/utils/messageMapper'
@@ -25,7 +27,7 @@ interface VersionedInput extends ConverterInputPiece {
 }
 
 interface ConversionState {
-  scopeKey?: string
+  scopeKey?: string | undefined
   generation: string
   sourceInputs: ConverterInputPiece[]
   inputs: VersionedInput[]
@@ -59,7 +61,7 @@ interface ConversionScope {
 }
 
 interface PieceConverterOptions {
-  initialSnapshot?: ChatConverterSnapshot
+  initialSnapshot?: ChatConverterSnapshot | undefined
   selectedIds?: ReadonlySet<string>
 }
 
@@ -98,9 +100,9 @@ function changePipeline(state: ConversionState, pieceType: string, stages: Conve
   let prefixLength = 0
   while (
     prefixLength < previous.length && prefixLength < stages.length
-    && previous[prefixLength].id === stages[prefixLength].id
-    && previous[prefixLength].converterId === stages[prefixLength].converterId
-    && previous[prefixLength].temporary === stages[prefixLength].temporary
+    && previous[prefixLength]?.id === stages[prefixLength]?.id
+    && previous[prefixLength]?.converterId === stages[prefixLength]?.converterId
+    && previous[prefixLength]?.temporary === stages[prefixLength]?.temporary
   ) prefixLength++
   if (prefixLength === previous.length && prefixLength === stages.length) return state
 
@@ -140,7 +142,7 @@ function completedResults(state: ConversionState): Record<string, ConverterPrevi
     }
     const last = stages[stages.length - 1]
     if (!last || stages.length !== pipeline.length || stages.some(
-      (stage: ConverterStageResult, index: number) => stage.stageId !== pipeline[index].id,
+      (stage: ConverterStageResult, index: number) => stage.stageId !== pipeline[index]?.id,
     )) continue
     results[input.id] = {
       original_value: input.value,
@@ -243,6 +245,30 @@ export function usePieceConverters(
     setPipeline(pieceType, (stages: ConverterPipelineStage[]) => [...stages, stage])
   }, [setPipeline])
 
+  const replaceTemporaryConverter = useCallback((
+    pieceType: string, stageId: string, source: SourceInstanceSpec, converter: ConverterInstance,
+  ): void => {
+    setState((current: ConversionState) => {
+      const stages = current.pipelines[pieceType] ?? []
+      const selected = stages.find((stage: ConverterPipelineStage) => stage.id === stageId && stage.temporary === source)
+      if (!selected) return current
+      const next = stages.map((stage: ConverterPipelineStage) => stage === selected
+        ? { id: stage.id, converterId: converter.converter_id } : stage)
+      if (converter.identifier.hash !== (selected.identifier?.hash ?? source.effective_hash)) {
+        return changePipeline(current, pieceType, next)
+      }
+      // Saving the same configuration changes future lookups, not past outputs or their signed provenance.
+      return {
+        ...current,
+        pipelines: { ...current.pipelines, [pieceType]: next },
+        pipelineRevisions: {
+          ...current.pipelineRevisions,
+          [pieceType]: (current.pipelineRevisions[pieceType] ?? 0) + 1,
+        },
+      }
+    })
+  }, [])
+
   const retainConverters = useCallback((availableIds: Set<string>): void => {
     setState((current: ConversionState) => {
       let next = current
@@ -270,7 +296,7 @@ export function usePieceConverters(
     })
   }, [])
 
-  const editInput = useCallback((pieceId: string, value: string): PieceConversionUpdates | void => {
+  const editInput = useCallback((pieceId: string, value: string): PieceConversionUpdates | undefined => {
     const update = (current: ConversionState): ConversionState => {
       const input = current.inputs.find((candidate: VersionedInput) => candidate.id === pieceId)
       if (!input || input.dataType !== 'text' || (current.workingInputs[pieceId] ?? input.value) === value) return current
@@ -295,7 +321,7 @@ export function usePieceConverters(
 
   const editStageOutput = useCallback((
     pieceId: string, stageId: string, value: string,
-  ): PieceConversionUpdates | void => {
+  ): PieceConversionUpdates | undefined => {
     const update = (current: ConversionState): ConversionState => {
       const stages = current.stageResults[pieceId] ?? []
       const index = stages.findIndex((stage: ConverterStageResult) => stage.stageId === stageId)
@@ -328,7 +354,7 @@ export function usePieceConverters(
     pieceId,
     afterStageId,
     includeIncomplete = false,
-  }: ConversionScope): Promise<PieceConversionUpdates | void> => {
+  }: ConversionScope): Promise<PieceConversionUpdates | undefined> => {
     if (state.activeRuns.length > 0 && state.activeRuns[state.activeRuns.length - 1] === state.runId) return
     const completed = completedResults(state)
     const selected = state.inputs.flatMap((input: VersionedInput): ConversionJob[] => {
@@ -346,8 +372,9 @@ export function usePieceConverters(
       )
       if (afterStageId !== undefined && boundary < 0) return []
       const start = boundary + 1
-      const value = boundary < 0 ? state.workingInputs[input.id] ?? input.value : previous[boundary].value
-      const dataType = boundary < 0 ? input.dataType : previous[boundary].generated.output_data_type
+      const prevBoundary = boundary >= 0 ? previous[boundary] : undefined
+      const value = prevBoundary ? prevBoundary.value : (state.workingInputs[input.id] ?? input.value)
+      const dataType = prevBoundary ? prevBoundary.generated.output_data_type : input.dataType
       if (start >= pipeline.length || (boundary < 0 && !value.trim() && !input.file)) return []
       return [{ input, pipeline, prefix: previous.slice(0, start), start, value, dataType }]
     })
@@ -392,10 +419,10 @@ export function usePieceConverters(
           } : {}),
         })
         if (response.steps.length !== remaining.length || response.steps.some(
-          (step: ConverterPreviewStep, index: number) => step.converter_id !== remaining[index].converterId,
+          (step: ConverterPreviewStep, index: number) => step.converter_id !== remaining[index]?.converterId,
         )) throw new Error('The conversion response does not match the requested stages.')
         const stages: ConverterStageResult[] = response.steps.map((step: ConverterPreviewStep, index: number) => ({
-          stageId: remaining[index].id, generated: step, value: step.output_value,
+          stageId: remaining[index]?.id ?? '', generated: step, value: step.output_value,
         }))
         return { input, pipelineRevision, stages: [...prefix, ...stages] }
       } catch (error) {
@@ -565,6 +592,7 @@ export function usePieceConverters(
     isConverting: state.isConverting,
     addConverter,
     setPipeline,
+    replaceTemporaryConverter,
     retainConverters,
     discardTemporarySettings,
     convert: (pieceType: string) => runConversion({ pieceType, includeIncomplete: true }),

@@ -8,47 +8,80 @@ Tests for backend converter service.
 import asyncio
 import base64
 import codecs
-from collections.abc import AsyncGenerator
+import json
+from collections.abc import AsyncGenerator, Iterator
+from functools import partial
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call, patch
 from urllib.parse import quote, urlencode
 
 import pytest
-from fastapi import HTTPException
+from azure.core.exceptions import AzureError
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 from PIL import Image
 from pydantic import ValidationError
 
 from pyrit import converter
 from pyrit.backend.main import app
-from pyrit.backend.models.converters import (
+from pyrit.backend.models import (
     ConverterPreviewRequest,
     CreateConverterRequest,
 )
 from pyrit.backend.routes import converters as converter_routes
-from pyrit.backend.services.converter_service import (
+from pyrit.backend.services import (
     ConverterService,
     get_converter_service,
 )
+from pyrit.backend.services.saved_entries import SavedEntryRemovalError
+from pyrit.backend.services.saved_entry_restore import build_saved_entry_async
+from pyrit.common import apply_defaults, reset_default_values, set_default_value
 from pyrit.converter import (
+    AzureSpeechTextToAudioConverter,
     Base64Converter,
     BinaryConverter,
     CaesarConverter,
+    ColloquialWordswapConverter,
     ImageCompressionConverter,
     QRCodeConverter,
     RepeatTokenConverter,
+    RolePlayToolCallConverter,
     ROT13Converter,
     SelectiveTextConverter,
     SuffixAppendConverter,
     TokenSelectionStrategy,
     TranslationConverter,
+    get_converter_modalities,
 )
-from pyrit.converter.converter import get_converter_modalities
 from pyrit.memory import AzureBlobStorageIO, CentralMemory, MemoryInterface
-from pyrit.models import ComponentIdentifier, PromptDataType
+from pyrit.models import ComponentIdentifier, PromptDataType, SeedPrompt
+from pyrit.models.catalog import (
+    ComponentRecipe,
+    RegistryEntryOrigin,
+    RegistryRecipeKind,
+    RegistryRestoreReport,
+    SavedEntryOwner,
+)
+from pyrit.models.component_spec import SourceInstanceSpec
 from pyrit.prompt_normalizer import PromptNormalizer
-from pyrit.registry.components import ConverterRegistry
+from pyrit.prompt_target import PromptTarget
+from pyrit.registry import (
+    ConverterRegistry,
+    NotSaveableError,
+    SavedEntryConflictError,
+    SavedEntryStorageError,
+    TargetRegistry,
+)
+from pyrit.registry.instance_registry import (
+    SAVED_ENTRY_METADATA_KEY,
+    RegistryNameTakenError,
+    registration_origin,
+)
+from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer
+from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockPromptTarget
 
 _TOKEN_BIJECTION_VOCAB = (
@@ -92,6 +125,10 @@ def _make_data_uri(*, mime_type: str, content: bytes) -> str:
     return f"data:{mime_type};base64,{base64.b64encode(content).decode('ascii')}"
 
 
+def _route_request() -> Request:
+    return Request({"type": "http", "app": FastAPI(), "method": "POST", "path": "/api/converters", "headers": []})
+
+
 @pytest.fixture(autouse=True)
 def reset_registry():
     """Reset the converter registry before each test."""
@@ -109,6 +146,154 @@ async def upload_service() -> AsyncGenerator[ConverterService, None]:
         await service.close_async()
 
 
+@pytest.mark.usefixtures("patch_central_database")
+class TestSaveSourceConverter:
+    async def test_source_can_be_resolved_after_rename(self, upload_service: ConverterService) -> None:
+        source = CaesarConverter(caesar_offset=1)
+        registry = upload_service._registry
+        registry.instances.register(source, name="renamed")
+        spec = SourceInstanceSpec(
+            source_name="old_name", source_hash=source.get_identifier().hash, params={"caesar_offset": 7}
+        )
+        saved = await upload_service.create_converter_async(
+            request=CreateConverterRequest(name="saved", type="CaesarConverter", source=spec)
+        )
+        assert saved.identifier.params["caesar_offset"] == 7
+        assert registry.instances.get("renamed") is source
+
+    async def test_save_retains_source_inputs_without_changing_source(self, upload_service: ConverterService) -> None:
+        target = MockPromptTarget()
+        source = TranslationConverter(converter_target=target, language="French", max_retries=7)
+        registry = upload_service._registry
+        registry.instances.register(source, name="translation")
+        spec = SourceInstanceSpec(
+            source_name="translation", source_hash=source.get_identifier().hash, params={"language": "Spanish"}
+        )
+        built = await upload_service.create_converter_async(
+            request=CreateConverterRequest(type="TranslationConverter", register=False, source=spec)
+        )
+        spec.effective_hash = built.identifier.hash
+        saved = await upload_service.create_converter_async(
+            request=CreateConverterRequest(name="saved", type="TranslationConverter", source=spec)
+        )
+        stored = registry.instances.get("saved")
+        assert stored is not source
+        assert stored.converter_target is target
+        assert stored.get_reconstruction_parameters()["max_retries"] == 7
+        assert saved.identifier.hash == built.identifier.hash
+        assert source.language == "french"
+        assert registry.instances.get("translation") is source
+        assert registry.instances.get_names() == ["saved", "translation"]
+
+    @pytest.mark.parametrize("failure", ["missing", "changed", "duplicate"])
+    async def test_invalid_source_save_registers_nothing(
+        self, *, upload_service: ConverterService, failure: str
+    ) -> None:
+        registry = upload_service._registry
+        source = CaesarConverter(caesar_offset=1)
+        registry.instances.register(source, name="source")
+        spec = SourceInstanceSpec(
+            source_name="source", source_hash=source.get_identifier().hash, params={"caesar_offset": 7}
+        )
+        name = "saved"
+        if failure == "missing":
+            registry.instances.unregister("source")
+        elif failure == "changed":
+            spec.source_hash = "changed"
+        elif failure == "duplicate":
+            name = "source"
+        before = registry.instances.get_names()
+        with pytest.raises(ValueError):
+            await upload_service.create_converter_async(
+                request=CreateConverterRequest(name=name, type="CaesarConverter", source=spec)
+            )
+        assert registry.instances.get_names() == before
+        assert source.get_identifier().params["caesar_offset"] == 1
+
+    def test_source_registration_rejects_two_parameter_forms(self) -> None:
+        with pytest.raises(ValidationError, match="Use source.params"):
+            CreateConverterRequest(
+                name="saved",
+                type="CaesarConverter",
+                params={"caesar_offset": 3},
+                source=SourceInstanceSpec(source_name="source", source_hash="hash", params={}),
+            )
+
+    @pytest.mark.parametrize("first_deleted", ["source", "saved"])
+    async def test_source_upload_remains_until_last_owner_is_deleted(
+        self, *, upload_service: ConverterService, first_deleted: str
+    ) -> None:
+        source = await upload_service.create_converter_async(
+            request=CreateConverterRequest(
+                name="source",
+                type="ImageOverlayConverter",
+                params={"base_image": _make_data_uri(mime_type="image/png", content=b"image")},
+            )
+        )
+        spec = SourceInstanceSpec(
+            source_name="source", source_hash=source.identifier.hash, params={}, effective_hash=source.identifier.hash
+        )
+        saved = await upload_service.create_converter_async(
+            request=CreateConverterRequest(name="saved", type="ImageOverlayConverter", source=spec)
+        )
+        path = Path(saved.identifier.model_dump()["base_image"])
+        assert saved.identifier.hash == source.identifier.hash
+        assert await upload_service.delete_converter_async(converter_id=first_deleted)
+        assert path.read_bytes() == b"image"
+        remaining = "saved" if first_deleted == "source" else "source"
+        assert await upload_service.delete_converter_async(converter_id=remaining)
+        assert not path.exists()
+
+    async def test_save_during_upload_deletion_does_not_register_a_broken_converter(
+        self, upload_service: ConverterService
+    ) -> None:
+        source = await upload_service.create_converter_async(
+            request=CreateConverterRequest(
+                name="source",
+                type="ImageOverlayConverter",
+                params={"base_image": _make_data_uri(mime_type="image/png", content=b"image")},
+            )
+        )
+        spec = SourceInstanceSpec(source_name="source", source_hash=source.identifier.hash, params={})
+        deleting = asyncio.Event()
+        built = asyncio.Event()
+        release = asyncio.Event()
+        remove = upload_service._remove_owned_artifacts_async
+        build = upload_service._build_instance_from_object
+
+        async def pause_deletion_async(*, paths: list[Path]) -> None:
+            deleting.set()
+            await asyncio.wait_for(release.wait(), timeout=TEST_WATCHDOG_SECONDS)
+            await remove(paths=paths)
+
+        def signal_build(
+            *, converter_id: str, converter_obj: object, origin: RegistryEntryOrigin | None = None
+        ) -> object:
+            result = build(converter_id=converter_id, converter_obj=converter_obj, origin=origin)
+            built.set()
+            return result
+
+        with (
+            patch.object(upload_service, "_remove_owned_artifacts_async", side_effect=pause_deletion_async),
+            patch.object(upload_service, "_build_instance_from_object", side_effect=signal_build),
+        ):
+            deletion = asyncio.create_task(upload_service.delete_converter_async(converter_id="source"))
+            await asyncio.wait_for(deleting.wait(), timeout=TEST_WATCHDOG_SECONDS)
+            save = asyncio.create_task(
+                upload_service.create_converter_async(
+                    request=CreateConverterRequest(name="saved", type="ImageOverlayConverter", source=spec)
+                )
+            )
+            try:
+                await asyncio.wait_for(built.wait(), timeout=TEST_WATCHDOG_SECONDS)
+            finally:
+                release.set()
+            assert await asyncio.wait_for(deletion, timeout=TEST_WATCHDOG_SECONDS)
+            with pytest.raises(ValueError, match="missing or ambiguous"):
+                await asyncio.wait_for(save, timeout=TEST_WATCHDOG_SECONDS)
+        assert upload_service._registry.instances.get_names() == []
+
+
 @pytest.mark.parametrize(
     "params",
     [
@@ -124,10 +309,27 @@ async def test_converter_input_errors_return_400_async(
     with patch.object(converter_routes, "get_converter_service", return_value=upload_service):
         with pytest.raises(HTTPException) as exc:
             await converter_routes.create_converter(
-                CreateConverterRequest(name="invalid_binary", type="BinaryConverter", params=params)
+                body=CreateConverterRequest(name="invalid_binary", type="BinaryConverter", params=params),
+                request=_route_request(),
             )
     assert exc.value.status_code == 400
     assert next(iter(params)) in exc.value.detail
+
+
+@pytest.mark.parametrize("converter_type", ["AzureSpeechTextToAudioConverter", "AzureSpeechAudioToTextConverter"])
+async def test_speech_converter_region_must_be_a_region_name_async(
+    upload_service: ConverterService, converter_type: str
+) -> None:
+    with patch.object(converter_routes, "get_converter_service", return_value=upload_service):
+        with pytest.raises(HTTPException) as exc:
+            await converter_routes.create_converter(
+                body=CreateConverterRequest(
+                    name="speech", type=converter_type, params={"azure_speech_region": "example.com#"}
+                ),
+                request=_route_request(),
+            )
+    assert exc.value.status_code == 400
+    assert "azure_speech_region must be an Azure region name" in exc.value.detail
 
 
 async def test_binary_creation_from_metadata_and_selection_async(upload_service: ConverterService) -> None:
@@ -136,14 +338,15 @@ async def test_binary_creation_from_metadata_and_selection_async(upload_service:
     bits = next(param for param in binary.parameters if param.name == "bits_per_char").model_dump(mode="json")
     with patch.object(converter_routes, "get_converter_service", return_value=upload_service):
         result = await converter_routes.create_converter(
-            CreateConverterRequest(
+            request=_route_request(),
+            body=CreateConverterRequest(
                 type="BinaryConverter",
                 name="selected_binary",
                 params={
                     "bits_per_char": bits["default"],
                     "word_selection_strategy": {"type": "indices", "parameters": {"indices": [1]}},
                 },
-            )
+            ),
         )
     instance = upload_service.get_converter_object(converter_id=result.converter_id)
     converted = await instance.convert_async(prompt="a b")
@@ -158,7 +361,9 @@ async def test_unexpected_constructor_type_error_returns_500_async(upload_servic
     upload_service._registry.register_class(BrokenBinary)
     with patch.object(converter_routes, "get_converter_service", return_value=upload_service):
         with pytest.raises(HTTPException) as exc:
-            await converter_routes.create_converter(CreateConverterRequest(name="broken_binary", type="BrokenBinary"))
+            await converter_routes.create_converter(
+                body=CreateConverterRequest(name="broken_binary", type="BrokenBinary"), request=_route_request()
+            )
     assert exc.value.status_code == 500
     assert "constructor bug" in exc.value.detail
 
@@ -201,6 +406,116 @@ class TestListConverters:
         assert result.items[0].identifier.supported_output_types == ["text"]
         assert result.items[0].identifier.params["param1"] == "value1"
         assert result.items[0].identifier.params["param2"] == 42
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_editing_preserves_target_and_non_identity_constructor_values_async(
+    upload_service: ConverterService,
+) -> None:
+    target = MockPromptTarget()
+    with patch.object(TargetRegistry, "get_registry_singleton", return_value=TargetRegistry()):
+        TargetRegistry.get_registry_singleton().instances.register(target, name="source_chat")
+        source = TranslationConverter(
+            converter_target=target, language="French", max_retries=8, max_wait_time_in_seconds=17
+        )
+        upload_service._registry.instances.register(source, name="translation")
+        instance = await upload_service.get_converter_async(converter_id="translation")
+        assert instance is not None
+        assert instance.reconstructable
+        assert instance.identifier.converter_target == target.get_identifier()
+        assert instance.identifier.params["language"] == "french"
+        assert "max_retries" not in instance.identifier.params
+        edited = upload_service._registry.recreate_instance(
+            source=source, params={"language": "Spanish"}, external_input=True
+        )
+        inputs = edited.get_reconstruction_parameters()
+        assert inputs["converter_target"] is target
+        assert inputs["max_retries"] == 8
+        assert inputs["max_wait_time_in_seconds"] == 17
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_role_play_editor_receives_full_system_prompt_async(upload_service: ConverterService) -> None:
+    target = MockPromptTarget()
+    with patch.object(TargetRegistry, "get_registry_singleton", return_value=TargetRegistry()):
+        TargetRegistry.get_registry_singleton().instances.register(target, name="source_chat")
+        source = RolePlayToolCallConverter(
+            converter_target=target,
+            valid_call="read spec",
+            action_desired="publish report",
+        )
+        upload_service._registry.instances.register(source, name="role_play")
+        instance = await upload_service.get_converter_async(converter_id="role_play")
+        assert instance is not None
+        assert instance.reconstructable
+        prompt = instance.identifier.params["system_prompt"]
+        assert isinstance(prompt, str)
+        assert "Return only the rewritten pipeline text." in prompt
+        assert "{{ objective }}" in prompt
+        types = await upload_service.list_converter_types_async()
+        entry = next(item for item in types.items if item.converter_type == "RolePlayToolCallConverter")
+        parameter = next(item for item in entry.parameters if item.name == "system_prompt")
+        assert parameter.type_name == "str"
+        assert parameter.multiline
+        assert parameter.default == prompt
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_speech_copies_keep_their_source_connection_async(upload_service: ConverterService) -> None:
+    source = AzureSpeechTextToAudioConverter(azure_speech_region="eastus", azure_speech_key="source-key")
+    upload_service._registry.instances.register(source, name="speech")
+    spec = SourceInstanceSpec(
+        source_name="speech", source_hash=source.get_identifier().hash, params={"azure_speech_region": "westus2"}
+    )
+
+    instance = await upload_service.get_converter_async(converter_id="speech")
+    assert instance is not None
+    assert {parameter.name for parameter in instance.parameters} >= {"synthesis_voice_name"}
+    assert not {parameter.name for parameter in instance.parameters} & source.COPY_LOCKED_PARAMETER_NAMES
+    with pytest.raises(ValueError, match="can't set azure_speech_region"):
+        await upload_service.create_converter_async(
+            request=CreateConverterRequest(type="AzureSpeechTextToAudioConverter", register=False, source=spec)
+        )
+    with pytest.raises(ValueError, match="can't set azure_speech_region"):
+        await upload_service.create_converter_async(
+            request=CreateConverterRequest(
+                type="AzureSpeechTextToAudioConverter", register=True, name="moved_speech", source=spec
+            )
+        )
+    assert upload_service._registry.instances.get("moved_speech") is None
+    # The preview runs the converter, so keep a regression from reaching the Speech service.
+    with (
+        patch.object(AzureSpeechTextToAudioConverter, "convert_async", new_callable=AsyncMock) as convert,
+        pytest.raises(ValueError, match="can't set azure_speech_region"),
+    ):
+        await upload_service.preview_conversion_async(
+            request=ConverterPreviewRequest(original_value="hello", converter_ids=["speech"], converter_specs=[spec])
+        )
+    convert.assert_not_called()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("custom", [False, True])
+async def test_translation_editor_receives_the_effective_prompt_without_changing_identity_async(
+    upload_service: ConverterService, custom: bool
+) -> None:
+    prompt = SeedPrompt(value="Translate to {{ language }}.", parameters=["language"]) if custom else None
+    kwargs = {"prompt_template": prompt} if custom else {}
+    source = TranslationConverter(converter_target=MockPromptTarget(), language="French", **kwargs)
+    identity = source.get_identifier()
+    upload_service._registry.instances.register(source, name="translation")
+    instance = await upload_service.get_converter_async(converter_id="translation")
+    assert instance is not None
+    parameter = next(parameter for parameter in instance.parameters if parameter.name == "prompt_template")
+    expected = prompt.value if prompt is not None else TranslationConverter.DEFAULT_PROMPT_TEMPLATE.value
+    assert parameter.default == expected
+    assert parameter.multiline
+    assert instance.identifier.hash == identity.hash
+    assert source.get_identifier() == identity
+    edited = upload_service._registry.recreate_instance(
+        source=source, params={"prompt_template": "New instructions for {{ language }}."}, external_input=True
+    )
+    assert edited.system_prompt == "New instructions for French."
 
 
 class TestListConverterTypes:
@@ -295,7 +610,7 @@ class TestListConverterTypes:
         assert metadata is not None
         registry_parameters = {parameter.name: parameter for parameter in metadata.parameters}
 
-        assert registry_parameters["font_color"].type_name == "tuple[int, int, int]"
+        assert registry_parameters["font_color"].type_name == "tuple[int, int, int] | None"
         assert not registry_parameters["font_color"].is_external_input
 
     async def test_types_describe_parameters_in_the_form_callers_send(self, upload_service: ConverterService) -> None:
@@ -317,7 +632,7 @@ class TestListConverterTypes:
         }
         for name in ("stopwords", "candidate_words"):
             assert serialized[("SATAMaskingConverter", name)] == {
-                "type_name": "list[str]",
+                "type_name": "list[str] | None",
                 "is_list": True,
                 "choices": None,
                 "default": None,
@@ -329,13 +644,13 @@ class TestListConverterTypes:
             for parameter in metadata.parameters
         }
         assert registry[("AddImageTextConverter", "font_size")] == "int | tuple[int, int]"
-        assert registry[("SATAMaskingConverter", "stopwords")] == "collections.abc.Collection[str]"
+        assert registry[("SATAMaskingConverter", "stopwords")] == "collections.abc.Collection[str] | None"
 
     @pytest.mark.parametrize(
         ("converter_type", "parameter_name", "type_name", "required", "is_list"),
         [
             ("SearchReplaceConverter", "replace", "str", True, False),
-            ("DenylistConverter", "denylist", "list[str]", False, True),
+            ("DenylistConverter", "denylist", "list[str] | None", False, True),
         ],
     )
     async def test_types_expose_structured_parameters(
@@ -571,6 +886,32 @@ class TestCreateConverter:
         with pytest.raises(ValueError, match="reserved"):
             await service.create_converter_async(request=request)
 
+    @pytest.mark.usefixtures("patch_central_database")
+    @pytest.mark.parametrize(
+        ("converter_type", "name_parameter", "file_text", "message"),
+        [
+            ("PersuasionConverter", "persuasion_technique", 'value: "A file"\n', "does not exist or is not supported"),
+            ("ImagePromptStyleConverter", "filter_name", "style_instructions: x\nvariations:\n  v1: d\n", "not found"),
+        ],
+    )
+    async def test_create_converter_refuses_a_template_name_that_names_a_file(
+        self, tmp_path: Path, converter_type: str, name_parameter: str, file_text: str, message: str
+    ) -> None:
+        (tmp_path / "other.yaml").write_text(file_text)
+        service = ConverterService()
+        request = CreateConverterRequest(
+            name="named_file",
+            type=converter_type,
+            params={"converter_target": "chat", name_parameter: str(tmp_path / "other")},
+        )
+
+        with patch.object(TargetRegistry, "get_registry_singleton", return_value=TargetRegistry()):
+            TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="chat")
+            with pytest.raises(ValueError, match=message):
+                await service.create_converter_async(request=request)
+
+        assert service.get_converter_object(converter_id="named_file") is None
+
 
 class TestDeleteConverter:
     """Tests for ConverterService.delete_converter_async."""
@@ -694,6 +1035,85 @@ class TestPersistDataUriParams:
         assert entry.metadata["owned_artifact_paths"] == []
         assert list(upload_service._upload_path.iterdir()) == []
         assert await upload_service.delete_converter_async(converter_id=response.converter_id)
+
+    @pytest.mark.usefixtures("patch_central_database")
+    async def test_variants_and_previews_accept_uploaded_path_overrides(self, upload_service: ConverterService) -> None:
+        source = ColloquialWordswapConverter(deterministic=True)
+        upload_service._registry.instances.register(source, name="wordswap")
+        spec = SourceInstanceSpec(
+            source_name="wordswap",
+            source_hash=source.get_identifier().hash,
+            params={"wordswap_path": _make_data_uri(mime_type="application/yaml", content=b"hello:\n  - wassup\n")},
+        )
+
+        variant = await upload_service.create_converter_async(
+            request=CreateConverterRequest(type="ColloquialWordswapConverter", register=False, source=spec)
+        )
+        preview = await upload_service.preview_conversion_async(
+            request=ConverterPreviewRequest(
+                original_value="hello there", converter_ids=["wordswap"], converter_specs=[spec]
+            )
+        )
+
+        assert variant.identifier.params["substitution_keys"] == ["hello"]
+        assert preview.converted_value == "wassup there"
+        assert list(upload_service._upload_path.iterdir()) == []
+
+    @pytest.mark.usefixtures("patch_central_database")
+    @pytest.mark.parametrize(
+        ("changes", "keeps_file"), [({}, True), ({"wordswap_path": None}, False), ({"wordswap_path": ""}, False)]
+    )
+    async def test_variants_and_previews_drop_the_sources_file_only_when_it_is_left_empty(
+        self, upload_service: ConverterService, tmp_path: Path, changes: dict[str, str | None], keeps_file: bool
+    ) -> None:
+        swaps = tmp_path / "swaps.yaml"
+        swaps.write_text("hello:\n  - wassup\n", encoding="utf-8")
+        source = ColloquialWordswapConverter(deterministic=True, wordswap_path=swaps)
+        upload_service._registry.instances.register(source, name="wordswap")
+        spec = SourceInstanceSpec(source_name="wordswap", source_hash=source.get_identifier().hash, params=changes)
+
+        variant = await upload_service.create_converter_async(
+            request=CreateConverterRequest(type="ColloquialWordswapConverter", register=False, source=spec)
+        )
+        preview = await upload_service.preview_conversion_async(
+            request=ConverterPreviewRequest(
+                original_value="hello there", converter_ids=["wordswap"], converter_specs=[spec]
+            )
+        )
+
+        assert variant.identifier.params.get("wordswap_path") == (str(swaps) if keeps_file else None)
+        assert preview.converted_value == ("wassup there" if keeps_file else "hello there")
+        assert source.get_identifier().params["wordswap_path"] == str(swaps)
+
+    @pytest.mark.usefixtures("patch_central_database")
+    async def test_variants_and_previews_reject_server_path_overrides(
+        self, upload_service: ConverterService, tmp_path: Path
+    ) -> None:
+        source = ColloquialWordswapConverter(deterministic=True)
+        upload_service._registry.instances.register(source, name="wordswap")
+        server_file = tmp_path / "server.yaml"
+        server_file.write_text("hello:\n  - leaked\n", encoding="utf-8")
+        spec = SourceInstanceSpec(
+            source_name="wordswap", source_hash=source.get_identifier().hash, params={"wordswap_path": str(server_file)}
+        )
+
+        with pytest.raises(ValueError, match="'wordswap_path' must be uploaded as a data URI"):
+            await upload_service.create_converter_async(
+                request=CreateConverterRequest(type="ColloquialWordswapConverter", register=False, source=spec)
+            )
+        with pytest.raises(ValueError, match="'wordswap_path' must be uploaded as a data URI"):
+            await upload_service.create_converter_async(
+                request=CreateConverterRequest(
+                    type="ColloquialWordswapConverter", register=True, name="saved_wordswap", source=spec
+                )
+            )
+        assert upload_service._registry.instances.get("saved_wordswap") is None
+        with pytest.raises(ValueError, match="'wordswap_path' must be uploaded as a data URI"):
+            await upload_service.preview_conversion_async(
+                request=ConverterPreviewRequest(
+                    original_value="hello", converter_ids=["wordswap"], converter_specs=[spec]
+                )
+            )
 
     @pytest.mark.parametrize("value", [r"C:\server\input.mp4", "input.mp4", "https://example.org/input.mp4", 123])
     async def test_path_or_str_rest_rejects_non_upload_non_blob_values(
@@ -1824,6 +2244,7 @@ def _try_instantiate_converter(converter_name: str):
         "PromptTemplateConverter": {"template": "Test {{ prompt }}"},
         "ImagePromptStyleConverter": {"filter_name": "gritty_documentary"},
         "VigenereConverter": {"key": "testvalue"},
+        "ColumnarTranspositionConverter": {"key": "testvalue"},
         "GridCompositeConverter": {"innocuous_images": ["a.png", "b.png", "c.png"]},
     }
 
@@ -1876,7 +2297,7 @@ def _try_instantiate_converter(converter_name: str):
             kwargs[pname] = Base64Converter()
         # TextSelectionStrategy — use a real concrete technique
         elif "TextSelectionStrategy" in ann_str:
-            from pyrit.converter.text_selection_strategy import AllWordsSelectionStrategy
+            from pyrit.converter import AllWordsSelectionStrategy
 
             kwargs[pname] = AllWordsSelectionStrategy()
         # Tokenizer protocol — use a representative vocab object
@@ -1884,7 +2305,7 @@ def _try_instantiate_converter(converter_name: str):
             kwargs[pname] = _MockTokenizerWithVocab()
         # TextJailBreak — use string template
         elif "TextJailBreak" in ann_str:
-            from pyrit.datasets.jailbreak.text_jailbreak import TextJailBreak
+            from pyrit.datasets import TextJailBreak
 
             kwargs[pname] = TextJailBreak(string_template="Test {{ prompt }}")
         # Path — use a temp JPEG file
@@ -2011,3 +2432,552 @@ class TestConverterParamsExtraction:
         # Verify type info is populated from identifier
         assert isinstance(result.identifier.supported_input_types, list)
         assert isinstance(result.identifier.supported_output_types, list)
+
+
+async def _restore(source: Path) -> RegistryRestoreReport:
+    """Restore the saved converters through the API's create, as startup does."""
+    get_converter_service.cache_clear()
+    build_async = partial(build_saved_entry_async, upload_directory=None)
+    return await RegistryRecipeRestorer(source=str(source)).restore_async(build_async=build_async)
+
+
+def _persist(name: str, converter_type: str, params: dict[str, Any] | None = None) -> CreateConverterRequest:
+    return CreateConverterRequest(name=name, type=converter_type, params=params or {}, persist=True)
+
+
+def _saved_converter(source: Path, name: str) -> dict[str, Any]:
+    return json.loads((source / "converters" / f"{name}.json").read_text())
+
+
+@pytest.fixture
+def startup_and_launch_targets(patch_central_database: MagicMock) -> Iterator[None]:
+    TargetRegistry.reset_registry_singleton()
+    targets = TargetRegistry.get_registry_singleton().instances
+    with registration_origin(RegistryEntryOrigin.CONFIGURATION):
+        targets.register(MockPromptTarget(), name="startup_chat")
+    targets.register(MockPromptTarget(), name="launch_chat")
+    yield
+    TargetRegistry.reset_registry_singleton()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestPersistConverter:
+    async def test_saves_a_converter_that_restore_rebuilds(
+        self, upload_service: ConverterService, tmp_path: Path
+    ) -> None:
+        owner = SavedEntryOwner(oid="00000000-0000-0000-0000-000000000001", name="Ada")
+
+        converter = await upload_service.create_converter_async(
+            request=_persist("caesar_converter", "CaesarConverter", {"caesar_offset": 5}),
+            owner=owner,
+            recipes_source=str(tmp_path),
+        )
+
+        assert converter.origin is RegistryEntryOrigin.SAVED
+        assert _saved_converter(tmp_path, "caesar_converter") == {
+            "schema_version": 1,
+            "class_module": "pyrit.converter.caesar_converter",
+            "class_name": "CaesarConverter",
+            "params": {"caesar_offset": 5},
+            "owner": {"oid": owner.oid, "name": "Ada"},
+        }
+        entry = upload_service._registry.instances.get_entry("caesar_converter")
+        assert entry is not None
+        assert entry.metadata == {SAVED_ENTRY_METADATA_KEY: "converters"}
+        saved_hash = entry.instance.get_identifier().hash
+        ConverterRegistry.reset_registry_singleton()
+        assert (await _restore(tmp_path)).failures == []
+        restored = ConverterRegistry.get_registry_singleton().instances.get("caesar_converter")
+        assert restored is not None
+        assert restored.get_identifier().hash == saved_hash
+
+    async def test_saves_without_an_owner_when_sign_in_is_off(
+        self, upload_service: ConverterService, tmp_path: Path
+    ) -> None:
+        await upload_service.create_converter_async(
+            request=_persist("base64_converter", "Base64Converter"), recipes_source=str(tmp_path)
+        )
+
+        assert "owner" not in _saved_converter(tmp_path, "base64_converter")
+
+    @pytest.mark.usefixtures("startup_and_launch_targets")
+    async def test_saves_a_converter_only_over_a_target_that_comes_back_after_a_restart(
+        self, upload_service: ConverterService, tmp_path: Path
+    ) -> None:
+        with pytest.raises(NotSaveableError) as refusal:
+            await upload_service.create_converter_async(
+                request=_persist(
+                    "launch_french", "TranslationConverter", {"converter_target": "launch_chat", "language": "French"}
+                ),
+                recipes_source=str(tmp_path),
+            )
+        startup_french = await upload_service.create_converter_async(
+            request=_persist(
+                "startup_french", "TranslationConverter", {"converter_target": "startup_chat", "language": "French"}
+            ),
+            recipes_source=str(tmp_path),
+        )
+
+        assert str(refusal.value) == (
+            "Uses temporary target 'launch_chat', which won't exist after a restart. "
+            "It can still be created without saving it."
+        )
+        assert upload_service._registry.instances.get("launch_french") is None
+        assert not (tmp_path / "converters" / "launch_french.json").exists()
+        assert startup_french.origin is RegistryEntryOrigin.SAVED
+        assert _saved_converter(tmp_path, "startup_french")["params"] == {
+            "converter_target": "startup_chat",
+            "language": "French",
+        }
+
+    @pytest.mark.parametrize("converter_type", ["AzureSpeechTextToAudioConverter", "AzureSpeechAudioToTextConverter"])
+    async def test_saves_a_converter_that_uses_this_servers_key(
+        self, upload_service: ConverterService, tmp_path: Path, converter_type: str
+    ) -> None:
+        with patch.dict("os.environ", {"AZURE_SPEECH_KEY": "server-speech-key"}):
+            converter = await upload_service.create_converter_async(
+                request=_persist("speech", converter_type, {"azure_speech_region": "eastus"}),
+                recipes_source=str(tmp_path),
+            )
+            ConverterRegistry.reset_registry_singleton()
+            report = await _restore(tmp_path)
+
+        assert converter.origin is RegistryEntryOrigin.SAVED
+        assert _saved_converter(tmp_path, "speech")["params"] == {"azure_speech_region": "eastus"}
+        assert "server-speech-key" not in (tmp_path / "converters" / "speech.json").read_text()
+        assert report.failures == []
+        assert ConverterRegistry.get_registry_singleton().instances.get("speech") is not None
+
+    @pytest.mark.parametrize("converter_type", ["AzureSpeechTextToAudioConverter", "AzureSpeechAudioToTextConverter"])
+    async def test_refuses_a_converter_that_would_save_a_key(
+        self, upload_service: ConverterService, tmp_path: Path, converter_type: str
+    ) -> None:
+        params = {"azure_speech_region": "eastus", "azure_speech_key": "typed-speech-key"}
+
+        with pytest.raises(NotSaveableError) as refusal:
+            await upload_service.create_converter_async(
+                request=_persist("speech", converter_type, params), recipes_source=str(tmp_path)
+            )
+
+        assert str(refusal.value) == (
+            "Saved entries can't hold credentials ('azure_speech_key'). It can still be created without saving it."
+        )
+        assert upload_service._registry.instances.get("speech") is None
+        assert not (tmp_path / "converters").exists()
+
+    @pytest.mark.parametrize(
+        "font_name",
+        [
+            _make_data_uri(mime_type="font/ttf", content=b"font"),
+            "https://contoso.blob.core.windows.net/results/fonts/font.ttf",
+        ],
+    )
+    async def test_refuses_an_uploaded_file_before_storing_it(
+        self, upload_service: ConverterService, tmp_path: Path, font_name: str | None
+    ) -> None:
+        request = _persist("banner", "AddTextImageConverter", {"text_to_add": "hello", "font_name": font_name})
+
+        with pytest.raises(NotSaveableError) as refusal:
+            await upload_service.create_converter_async(request=request, recipes_source=str(tmp_path))
+
+        assert str(refusal.value) == (
+            "Saved converters can't keep uploaded files yet ('font_name'). It can still be created without saving it."
+        )
+        assert list(upload_service._upload_path.iterdir()) == []
+        assert upload_service._registry.instances.get("banner") is None
+        assert not (tmp_path / "converters").exists()
+
+    @pytest.mark.parametrize(
+        ("converter_type", "parameter"),
+        [
+            ("AddImageTextConverter", "img_to_add"),
+            ("AddImageVideoConverter", "video_path"),
+            ("ImageOverlayConverter", "base_image"),
+            ("TransparencyAttackConverter", "benign_image_path"),
+        ],
+    )
+    @pytest.mark.parametrize("with_file", [True, False])
+    async def test_refuses_a_converter_type_that_needs_an_uploaded_file(
+        self, upload_service: ConverterService, tmp_path: Path, converter_type: str, parameter: str, with_file: bool
+    ) -> None:
+        params = {parameter: _make_data_uri(mime_type="image/png", content=b"image")} if with_file else {}
+
+        with pytest.raises(NotSaveableError) as refusal:
+            await upload_service.create_converter_async(
+                request=_persist("uploads", converter_type, params), recipes_source=str(tmp_path)
+            )
+
+        assert refusal.value.cause == "It needs an uploaded file, which saved converters can't keep yet."
+        assert str(refusal.value).endswith("It can still be created without saving it.")
+        assert list(upload_service._upload_path.iterdir()) == []
+        assert not (tmp_path / "converters").exists()
+
+    @pytest.mark.parametrize("left_out", [{}, {"font_name": None}, {"font_name": ""}])
+    async def test_saves_a_converter_whose_optional_file_is_left_out(
+        self, upload_service: ConverterService, tmp_path: Path, left_out: dict[str, str | None]
+    ) -> None:
+        await upload_service.create_converter_async(
+            request=_persist("banner", "AddTextImageConverter", {"text_to_add": "hello", **left_out}),
+            recipes_source=str(tmp_path),
+        )
+
+        assert _saved_converter(tmp_path, "banner")["params"] == {"text_to_add": "hello"}
+        ConverterRegistry.reset_registry_singleton()
+        assert (await _restore(tmp_path)).failures == []
+
+    @pytest.mark.parametrize(
+        ("persist", "origin"), [(True, RegistryEntryOrigin.SAVED), (False, RegistryEntryOrigin.TEMPORARY)]
+    )
+    @pytest.mark.parametrize("left_empty", [None, ""])
+    async def test_an_optional_file_left_empty_means_no_file_whether_or_not_it_is_saved(
+        self,
+        upload_service: ConverterService,
+        tmp_path: Path,
+        persist: bool,
+        origin: RegistryEntryOrigin,
+        left_empty: str | None,
+    ) -> None:
+        request = CreateConverterRequest(
+            name="banner",
+            type="AddTextImageConverter",
+            params={"text_to_add": "hello", "font_name": left_empty},
+            persist=persist,
+        )
+
+        converter = await upload_service.create_converter_async(request=request, recipes_source=str(tmp_path))
+
+        assert converter.origin is origin
+        assert converter.identifier.params.get("font_name") is None
+        assert list(upload_service._upload_path.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        ("persist", "refusal"),
+        [
+            (True, "It needs an uploaded file, which saved converters can't keep yet."),
+            (False, "Path parameter 'img_to_add' must be uploaded as a data URI"),
+        ],
+    )
+    async def test_a_required_file_left_empty_is_refused_whether_or_not_it_is_saved(
+        self, upload_service: ConverterService, tmp_path: Path, persist: bool, refusal: str
+    ) -> None:
+        request = CreateConverterRequest(
+            name="captioned", type="AddImageTextConverter", params={"img_to_add": ""}, persist=persist
+        )
+
+        with pytest.raises(ValueError, match=refusal):
+            await upload_service.create_converter_async(request=request, recipes_source=str(tmp_path))
+
+        assert upload_service._registry.instances.get("captioned") is None
+        assert not (tmp_path / "converters").exists()
+
+    async def test_a_taken_name_is_a_conflict_only_when_saving(
+        self, upload_service: ConverterService, tmp_path: Path
+    ) -> None:
+        await upload_service.create_converter_async(
+            request=CreateConverterRequest(name="base64_converter", type="Base64Converter")
+        )
+
+        with pytest.raises(SavedEntryConflictError, match="already"):
+            await upload_service.create_converter_async(
+                request=_persist("base64_converter", "Base64Converter"), recipes_source=str(tmp_path)
+            )
+        with pytest.raises(ValueError, match="already") as temporary_clash:
+            await upload_service.create_converter_async(
+                request=CreateConverterRequest(name="base64_converter", type="Base64Converter")
+            )
+
+        assert not isinstance(temporary_clash.value, SavedEntryConflictError)
+        assert not (tmp_path / "converters").exists()
+
+    async def test_a_reserved_name_is_refused_as_invalid_not_as_taken(
+        self, upload_service: ConverterService, tmp_path: Path
+    ) -> None:
+        with pytest.raises(ValueError, match="reserved") as refusal:
+            await upload_service.create_converter_async(
+                request=_persist("preview", "Base64Converter"), recipes_source=str(tmp_path)
+            )
+
+        assert not isinstance(refusal.value, (SavedEntryConflictError, NotSaveableError))
+        assert not (tmp_path / "converters").exists()
+
+    async def test_a_saved_file_with_the_name_is_a_conflict_that_leaves_the_file(
+        self, upload_service: ConverterService, tmp_path: Path
+    ) -> None:
+        storage = RegistryRecipeStorage(kind=RegistryRecipeKind.CONVERTERS, source=str(tmp_path))
+        storage.create_recipe(name="base64_converter", recipe=ComponentRecipe(class_module="m", class_name="X"))
+        before = (tmp_path / "converters" / "base64_converter.json").read_bytes()
+
+        with pytest.raises(SavedEntryConflictError, match="A saved converter named 'base64_converter' already exists."):
+            await upload_service.create_converter_async(
+                request=_persist("base64_converter", "Base64Converter"), recipes_source=str(tmp_path)
+            )
+
+        assert upload_service._registry.instances.get("base64_converter") is None
+        assert (tmp_path / "converters" / "base64_converter.json").read_bytes() == before
+
+    @pytest.mark.parametrize(
+        ("error", "reason"),
+        [
+            (PermissionError(13, "Permission denied", "/srv/recipes/converters/x.json"), "Permission denied"),
+            (OSError("disk full"), "OSError"),
+            (AzureError("unreachable"), "AzureError"),
+        ],
+    )
+    async def test_reports_storage_failures_as_unavailable(
+        self, upload_service: ConverterService, tmp_path: Path, error: Exception, reason: str
+    ) -> None:
+        with (
+            patch.object(RegistryRecipeStorage, "_save_local_conditional", side_effect=error),
+            patch("pyrit.registry.registry_recipe_save.logger") as log,
+            pytest.raises(SavedEntryStorageError, match="Saved converters can't be written right now."),
+        ):
+            await upload_service.create_converter_async(
+                request=_persist("base64_converter", "Base64Converter"), recipes_source=str(tmp_path)
+            )
+
+        assert upload_service._registry.instances.get("base64_converter") is None
+        assert log.error.call_args.args[0].startswith(
+            f"Saved converter 'base64_converter' couldn't be written to {tmp_path / 'converters'} "
+            f"({reason}). If the write reached storage anyway, the converter is restored at the next start.\n"
+        )
+
+    @pytest.mark.parametrize(
+        ("error", "raised"),
+        [
+            (RegistryNameTakenError("Instance 'base64_converter' already exists"), SavedEntryConflictError),
+            (ValueError("Instance name 'base64_converter' is reserved"), ValueError),
+            (RuntimeError("x"), RuntimeError),
+        ],
+    )
+    async def test_deletes_the_saved_file_when_the_converter_cant_be_registered(
+        self, upload_service: ConverterService, tmp_path: Path, error: Exception, raised: type[Exception]
+    ) -> None:
+        with (
+            patch.object(upload_service._registry.instances, "register", side_effect=error),
+            pytest.raises(raised) as refusal,
+        ):
+            await upload_service.create_converter_async(
+                request=_persist("base64_converter", "Base64Converter"), recipes_source=str(tmp_path)
+            )
+
+        assert type(refusal.value) is raised
+        assert not (tmp_path / "converters" / "base64_converter.json").exists()
+
+    async def test_two_saves_of_one_name_save_one_converter(
+        self, upload_service: ConverterService, tmp_path: Path
+    ) -> None:
+        results = await asyncio.gather(
+            upload_service.create_converter_async(
+                request=_persist("shift", "CaesarConverter", {"caesar_offset": 1}), recipes_source=str(tmp_path)
+            ),
+            upload_service.create_converter_async(
+                request=_persist("shift", "CaesarConverter", {"caesar_offset": 2}), recipes_source=str(tmp_path)
+            ),
+            return_exceptions=True,
+        )
+
+        assert sorted(type(result).__name__ for result in results) == ["ConverterInstance", "SavedEntryConflictError"]
+        registered = upload_service._registry.instances.get("shift")
+        assert registered is not None
+        assert (
+            _saved_converter(tmp_path, "shift")["params"]["caesar_offset"]
+            == registered.get_identifier().params["caesar_offset"]
+        )
+
+    async def test_refuses_to_remove_a_saved_converter(self, upload_service: ConverterService, tmp_path: Path) -> None:
+        await upload_service.create_converter_async(
+            request=_persist("base64_converter", "Base64Converter"), recipes_source=str(tmp_path)
+        )
+
+        with pytest.raises(SavedEntryRemovalError) as refusal:
+            await upload_service.delete_converter_async(converter_id="base64_converter")
+
+        assert str(refusal.value) == (
+            "Saved converter 'base64_converter' can't be removed yet, since it comes back from its saved file at "
+            "every start."
+        )
+        assert upload_service._registry.instances.get("base64_converter") is not None
+        assert (tmp_path / "converters" / "base64_converter.json").exists()
+
+    async def test_still_removes_converters_from_configuration_and_temporary_ones(
+        self, upload_service: ConverterService
+    ) -> None:
+        instances = upload_service._registry.instances
+        with registration_origin(RegistryEntryOrigin.CONFIGURATION):
+            instances.register(Base64Converter(), name="startup_base64")
+        await upload_service.create_converter_async(
+            request=CreateConverterRequest(name="launch_base64", type="Base64Converter")
+        )
+
+        assert await upload_service.delete_converter_async(converter_id="startup_base64")
+        assert await upload_service.delete_converter_async(converter_id="launch_base64")
+        assert instances.get_names() == []
+
+    async def test_list_get_and_create_tell_where_each_converter_comes_from(
+        self, upload_service: ConverterService, tmp_path: Path
+    ) -> None:
+        instances = upload_service._registry.instances
+        with registration_origin(RegistryEntryOrigin.CONFIGURATION):
+            instances.register(Base64Converter(), name="startup_base64")
+        saved = await upload_service.create_converter_async(
+            request=_persist("saved_base64", "Base64Converter"), recipes_source=str(tmp_path)
+        )
+        temporary = await upload_service.create_converter_async(
+            request=CreateConverterRequest(name="launch_base64", type="Base64Converter")
+        )
+
+        listed = await upload_service.list_converters_async()
+        fetched = [
+            await upload_service.get_converter_async(converter_id=name)
+            for name in ("startup_base64", "saved_base64", "launch_base64")
+        ]
+
+        expected = {
+            "startup_base64": RegistryEntryOrigin.CONFIGURATION,
+            "saved_base64": RegistryEntryOrigin.SAVED,
+            "launch_base64": RegistryEntryOrigin.TEMPORARY,
+        }
+        assert {item.converter_id: item.origin for item in listed.items} == expected
+        assert {item.converter_id: item.origin for item in fetched if item is not None} == expected
+        assert (saved.origin, temporary.origin) == (RegistryEntryOrigin.SAVED, RegistryEntryOrigin.TEMPORARY)
+
+
+@pytest.fixture
+def default_converter_target(startup_and_launch_targets: None) -> Iterator[None]:
+    yield
+    reset_default_values()
+
+
+@pytest.mark.usefixtures("patch_central_database", "default_converter_target")
+class TestPersistConverterWithADefaultTarget:
+    async def test_names_a_default_target_from_configuration_in_the_saved_file(
+        self, upload_service: ConverterService, tmp_path: Path
+    ) -> None:
+        startup_chat = TargetRegistry.get_registry_singleton().instances.get("startup_chat")
+        set_default_value(class_type=TranslationConverter, parameter_name="converter_target", value=startup_chat)
+
+        await upload_service.create_converter_async(
+            request=_persist("french", "TranslationConverter", {"language": "French"}), recipes_source=str(tmp_path)
+        )
+
+        assert _saved_converter(tmp_path, "french")["params"] == {
+            "language": "French",
+            "converter_target": "startup_chat",
+        }
+        reset_default_values()
+        ConverterRegistry.reset_registry_singleton()
+        assert (await _restore(tmp_path)).failures == []
+
+    async def test_names_a_default_target_by_a_name_that_lasts(
+        self, upload_service: ConverterService, tmp_path: Path
+    ) -> None:
+        targets = TargetRegistry.get_registry_singleton().instances
+        startup_chat = targets.get("startup_chat")
+        targets.register(startup_chat, name="a_launch_alias")
+        set_default_value(class_type=TranslationConverter, parameter_name="converter_target", value=startup_chat)
+
+        await upload_service.create_converter_async(
+            request=_persist("french", "TranslationConverter", {"language": "French"}), recipes_source=str(tmp_path)
+        )
+
+        assert _saved_converter(tmp_path, "french")["params"]["converter_target"] == "startup_chat"
+
+    @pytest.mark.parametrize("left_unset", [{}, {"converter_target": ""}, {"converter_target": None}])
+    async def test_saves_an_optional_target_left_unset_as_sent(
+        self, upload_service: ConverterService, tmp_path: Path, left_unset: dict[str, Any]
+    ) -> None:
+        await upload_service.create_converter_async(
+            request=_persist("puzzled", "PuzzledConverter", left_unset), recipes_source=str(tmp_path)
+        )
+
+        assert _saved_converter(tmp_path, "puzzled")["params"] == left_unset
+        ConverterRegistry.reset_registry_singleton()
+        assert (await _restore(tmp_path)).failures == []
+
+    @pytest.mark.parametrize("left_unset", [{}, {"converter_target": None}, {"converter_target": ""}])
+    async def test_refuses_a_default_target_that_is_gone_after_a_restart(
+        self, upload_service: ConverterService, tmp_path: Path, left_unset: dict[str, Any]
+    ) -> None:
+        launch_chat = TargetRegistry.get_registry_singleton().instances.get("launch_chat")
+        set_default_value(class_type=TranslationConverter, parameter_name="converter_target", value=launch_chat)
+
+        with pytest.raises(NotSaveableError) as refusal:
+            await upload_service.create_converter_async(
+                request=_persist("french", "TranslationConverter", {"language": "French", **left_unset}),
+                recipes_source=str(tmp_path),
+            )
+
+        assert str(refusal.value) == (
+            "Uses temporary target 'launch_chat', which won't exist after a restart. "
+            "It can still be created without saving it."
+        )
+        assert not (tmp_path / "converters").exists()
+
+    async def test_refuses_a_default_target_that_isnt_registered(
+        self, upload_service: ConverterService, tmp_path: Path
+    ) -> None:
+        set_default_value(class_type=TranslationConverter, parameter_name="converter_target", value=MockPromptTarget())
+
+        with pytest.raises(NotSaveableError) as refusal:
+            await upload_service.create_converter_async(
+                request=_persist("french", "TranslationConverter", {"language": "French"}), recipes_source=str(tmp_path)
+            )
+
+        assert str(refusal.value) == (
+            "'converter_target' is left to a default target that isn't registered, so it won't exist after a "
+            "restart. It can still be created without saving it."
+        )
+        assert not (tmp_path / "converters").exists()
+
+    async def test_keeps_a_target_the_converter_class_names_itself(
+        self, upload_service: ConverterService, tmp_path: Path
+    ) -> None:
+        own_target = _register_own_target_converter(upload_service)
+
+        try:
+            await upload_service.create_converter_async(
+                request=_persist("own_target", "OwnTargetTranslationConverter"), recipes_source=str(tmp_path)
+            )
+
+            assert _saved_converter(tmp_path, "own_target")["params"] == {}
+            saved = upload_service.get_converter_object(converter_id="own_target")
+            assert saved.converter_target is own_target
+        finally:
+            ConverterRegistry.reset_registry_singleton()
+
+    async def test_a_target_sent_as_null_still_takes_the_configured_default(
+        self, upload_service: ConverterService, tmp_path: Path
+    ) -> None:
+        _register_own_target_converter(upload_service)
+
+        try:
+            with pytest.raises(NotSaveableError) as refusal:
+                await upload_service.create_converter_async(
+                    request=_persist("own_target", "OwnTargetTranslationConverter", {"converter_target": None}),
+                    recipes_source=str(tmp_path),
+                )
+        finally:
+            ConverterRegistry.reset_registry_singleton()
+
+        assert str(refusal.value) == (
+            "Uses temporary target 'launch_chat', which won't exist after a restart. "
+            "It can still be created without saving it."
+        )
+
+
+def _register_own_target_converter(service: ConverterService) -> PromptTarget:
+    """Register a converter class whose constructor names its own target, with a Temporary target as the default."""
+    targets = TargetRegistry.get_registry_singleton().instances
+    own_target = targets.get("startup_chat")
+    assert own_target is not None
+
+    class OwnTargetTranslationConverter(TranslationConverter):
+        @apply_defaults
+        def __init__(self, *, converter_target: PromptTarget = own_target) -> None:
+            super().__init__(converter_target=converter_target, language="French")
+
+    service._registry.register_class(OwnTargetTranslationConverter)
+    set_default_value(
+        class_type=OwnTargetTranslationConverter, parameter_name="converter_target", value=targets.get("launch_chat")
+    )
+    return own_target

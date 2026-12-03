@@ -43,11 +43,6 @@ export const useScenarioCatalogStyles = makeStyles({
   subtitle: {
     color: tokens.colorNeutralForeground3,
   },
-  explanation: {
-    maxWidth: '75ch',
-    margin: `${tokens.spacingVerticalS} 0 0`,
-    color: tokens.colorNeutralForeground2,
-  },
   headerActions: {
     display: 'flex',
     flexWrap: 'wrap',
@@ -67,9 +62,6 @@ export const useScenarioCatalogStyles = makeStyles({
       minHeight: MINIMUM_TOUCH_TARGET_SIZE,
     },
   },
-  touchTarget: {
-    ...mobileTouchTarget,
-  },
   centeredState: {
     display: 'flex',
     flexDirection: 'column',
@@ -80,178 +72,40 @@ export const useScenarioCatalogStyles = makeStyles({
     textAlign: 'center',
     color: tokens.colorNeutralForeground3,
   },
-  tableContainer: {
-    minWidth: 0,
-    overflowX: 'auto',
-    border: `1px solid ${tokens.colorNeutralStroke2}`,
-    borderRadius: tokens.borderRadiusLarge,
-    backgroundColor: tokens.colorNeutralBackground1,
-    [NARROW_VIEWPORT_QUERY]: {
-      overflowX: 'visible',
-      border: 0,
-      borderRadius: 0,
-      backgroundColor: 'transparent',
-    },
-  },
-  table: {
-    width: '100%',
-    minWidth: '52rem',
-    tableLayout: 'fixed',
-    [NARROW_VIEWPORT_QUERY]: {
-      display: 'block',
-      minWidth: 0,
-    },
-  },
-  tableHeader: {
-    position: 'sticky',
-    top: 0,
-    zIndex: 1,
-    backgroundColor: tokens.colorNeutralBackground1,
-    [NARROW_VIEWPORT_QUERY]: {
-      position: 'absolute',
-      width: '1px',
-      height: '1px',
-      padding: 0,
-      margin: '-1px',
-      overflow: 'hidden',
-      clip: 'rect(0, 0, 0, 0)',
-      whiteSpace: 'nowrap',
-      border: 0,
-    },
-  },
-  tableHeaderCell: {
-    paddingTop: tokens.spacingVerticalL,
-    paddingRight: tokens.spacingHorizontalL,
-    paddingBottom: tokens.spacingVerticalL,
-    paddingLeft: tokens.spacingHorizontalL,
-  },
-  tableBody: {
-    [NARROW_VIEWPORT_QUERY]: {
-      display: 'block',
-    },
-  },
-  scenarioColumn: {
-    width: '40%',
-  },
-  sizeColumn: {
-    width: '20%',
-  },
-  techniqueColumn: {
-    width: '20%',
-  },
-  datasetColumn: {
-    width: '20%',
-  },
-  summaryRow: {
-    color: tokens.colorNeutralForeground1,
-    ':hover': {
-      backgroundColor: tokens.colorNeutralBackground1Hover,
-    },
-    [NARROW_VIEWPORT_QUERY]: {
-      display: 'grid',
-      gridTemplateRows: 'repeat(4, max-content)',
-      height: 'max-content',
-      width: '100%',
-      marginBottom: tokens.spacingVerticalM,
-      overflow: 'hidden',
-      border: `1px solid ${tokens.colorNeutralStroke2}`,
-      borderRadius: tokens.borderRadiusLarge,
-      backgroundColor: tokens.colorNeutralBackground1,
-    },
-  },
-  tableCell: {
-    verticalAlign: 'top',
-    overflowWrap: 'anywhere',
-    [NARROW_VIEWPORT_QUERY]: {
-      display: 'grid',
-      gridTemplateColumns: 'minmax(7rem, 35%) minmax(0, 1fr)',
-      gap: tokens.spacingHorizontalM,
-      height: 'auto',
-      width: 'auto',
-      padding: `${tokens.spacingVerticalL} ${tokens.spacingHorizontalM}`,
-      borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
-      ':last-child': {
-        borderBottom: 0,
-      },
-    },
-  },
-  tableCellPadding: {
-    paddingTop: tokens.spacingVerticalL,
-    paddingRight: tokens.spacingHorizontalL,
-    paddingBottom: tokens.spacingVerticalL,
-    paddingLeft: tokens.spacingHorizontalL,
-  },
-  mobileLabel: {
-    display: 'none',
-    color: tokens.colorNeutralForeground3,
-    [NARROW_VIEWPORT_QUERY]: {
-      display: 'block',
-    },
-  },
-  scenarioSummary: {
+  messages: {
     display: 'flex',
     flexDirection: 'column',
-    gap: tokens.spacingVerticalXXS,
-    minWidth: 0,
+    gap: tokens.spacingVerticalS,
+    marginBottom: tokens.spacingVerticalL,
   },
-  scenarioLink: {
-    display: 'inline-flex',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    color: tokens.colorBrandForegroundLink,
-    fontWeight: tokens.fontWeightSemibold,
-    textDecorationLine: 'none',
-    overflowWrap: 'anywhere',
-    ':hover': {
-      textDecorationLine: 'underline',
-    },
-    ':focus-visible': {
-      outline: `2px solid ${tokens.colorStrokeFocus2}`,
-      outlineOffset: '2px',
-    },
-    [TOUCH_INPUT_QUERY]: {
-      minHeight: MINIMUM_TOUCH_TARGET_SIZE,
-    },
-  },
-  purposePreview: {
+  errorDetail: {
+    display: 'block',
+    marginTop: tokens.spacingVerticalXS,
     color: tokens.colorNeutralForeground2,
-    fontSize: tokens.fontSizeBase200,
-    lineHeight: tokens.lineHeightBase300,
-    '& p': {
-      marginBottom: tokens.spacingVerticalXS,
-    },
-    '& ul, & ol': {
-      marginBottom: tokens.spacingVerticalXS,
-    },
-    '& h1, & h2, & h3, & h4, & h5, & h6': {
-      margin: `${tokens.spacingVerticalXS} 0`,
-      fontSize: tokens.fontSizeBase300,
-      lineHeight: tokens.lineHeightBase300,
-    },
+    overflowWrap: 'anywhere',
   },
-  purposePreviewCollapsed: {
-    maxHeight: '3.75rem',
-    overflow: 'hidden',
+  touchTarget: {
+    ...mobileTouchTarget,
   },
-  inlineSummaryCollapsed: {
-    maxHeight: '2.75rem',
-    overflow: 'hidden',
+  listActions: {
+    display: 'flex',
+    justifyContent: 'flex-end',
+    marginBottom: tokens.spacingVerticalS,
   },
-  descriptionToggle: {
-    alignSelf: 'flex-start',
-    minWidth: 0,
-    width: '2rem',
-    height: '2rem',
-    padding: 0,
-  },
-  compactStack: {
+  modules: {
     display: 'flex',
     flexDirection: 'column',
-    alignItems: 'flex-start',
-    gap: tokens.spacingVerticalXS,
-    minWidth: 0,
+    gap: tokens.spacingVerticalM,
   },
-  secondaryText: {
-    color: tokens.colorNeutralForeground3,
+  visuallyHidden: {
+    position: 'absolute',
+    width: '1px',
+    height: '1px',
+    margin: '-1px',
+    padding: 0,
+    overflow: 'hidden',
+    clip: 'rect(0, 0, 0, 0)',
+    whiteSpace: 'nowrap',
+    border: 0,
   },
 })

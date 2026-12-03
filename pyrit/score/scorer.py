@@ -9,9 +9,9 @@ import uuid
 from abc import abstractmethod
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, final, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeVar, cast, final, overload
 
-from pyrit.common.deprecation import print_deprecation_message
+from pyrit.common import print_deprecation_message
 from pyrit.common.task_utils import gather_with_cleanup_async
 from pyrit.exceptions import PyritException, execution_context, get_execution_context
 from pyrit.memory import CentralMemory, MemoryInterface
@@ -20,6 +20,7 @@ from pyrit.models import (
     ComponentIdentifier,
     Condition,
     ContentScorable,
+    FloatFeedback,
     Identifiable,
     MatchesObjective,
     Message,
@@ -28,22 +29,27 @@ from pyrit.models import (
     Scorable,
     ScorableUnion,
     Score,
+    ScorerCapabilities,
+    ScorerCapabilityName,
     ScorerEvaluationIdentifier,
     ScorerIdentifier,
     ScoreStatus,
     ScoreType,
     ScoringExpectation,
 )
+from pyrit.prompt_target import CHAT_TARGET_REQUIREMENTS, CapabilityName, TargetRequirements
 from pyrit.prompt_target.batch_helper import batch_task_async
-from pyrit.prompt_target.common.target_capabilities import CapabilityName
-from pyrit.prompt_target.common.target_requirements import CHAT_TARGET_REQUIREMENTS, TargetRequirements
+from pyrit.score.expectation_errors import (
+    AmbiguousConditionError,
+    MissingConditionError,
+    UnsupportedConditionError,
+)
 from pyrit.score.observation.execution import (
     NonReplayableObservationError,
     _collect_scores,
     _ObservationEvidence,
     _ObservationEvidenceResolver,
     _scoring_collection,
-    _scoring_expectation_context,
     _scoring_message_context,
     _scoring_scorable_context,
 )
@@ -63,7 +69,108 @@ logger = logging.getLogger(__name__)
 
 #: Release in which the message-shaped ``score_async`` parameters are removed.
 LEGACY_SCORE_ASYNC_REMOVED_IN = "2.0.0"
+SnapshotParticipation = dict[str, Any]
 ConditionT = TypeVar("ConditionT", bound=Condition)
+
+
+def _read_snapshot_participation(score: Score) -> SnapshotParticipation | None:
+    """
+    Read the same-input child participation tree stored on a wrapper result.
+
+    Returns:
+        The validated child tree, or ``None`` when it is absent or invalid.
+    """
+    raw: Any = score._snapshot_participation
+    return raw if _is_snapshot_participation(raw) else None
+
+
+def _keeps_float_feedback(score: Score) -> bool:
+    """
+    Report whether a stored result meets the float feedback promise.
+
+    Returns:
+        bool: True for undetermined or non-true/false results, and for complete ones with a usable value.
+    """
+    if score.score_type != "true_false" or score.is_undetermined:
+        return True
+    return FloatFeedback.read(score) is not None
+
+
+def _is_snapshot_participation(value: Any) -> bool:
+    """
+    Validate persisted participation metadata before using it to skip a freshness check.
+
+    Returns:
+        Whether the value is a valid participation tree.
+    """
+    return isinstance(value, dict) and all(
+        isinstance(index, str)
+        and index.isascii()
+        and index.isdecimal()
+        and (index == "0" or not index.startswith("0"))
+        and (child is None or _is_snapshot_participation(child))
+        for index, child in value.items()
+    )
+
+
+def _participates_in_snapshot(
+    *,
+    score: Score,
+    child_index: int,
+    participation_by_score: dict[str, SnapshotParticipation | None],
+) -> bool:
+    """Return whether a child participated, conservatively including unknown legacy branches."""
+    participation = participation_by_score.get(str(score.id))
+    return participation is None or str(child_index) in participation
+
+
+def _child_snapshot_participation(
+    *,
+    score: Score,
+    child_index: int,
+    participation_by_score: dict[str, SnapshotParticipation | None],
+) -> SnapshotParticipation | None:
+    """Return the nested participation tree for one child, if known."""
+    participation = participation_by_score.get(str(score.id))
+    return participation.get(str(child_index)) if participation is not None else None
+
+
+def _validated_snapshot_participation(
+    *,
+    score: Score,
+    child_count: int,
+    participation_by_score: dict[str, SnapshotParticipation | None],
+) -> SnapshotParticipation | None:
+    """
+    Treat incomplete or out-of-range participation data as unknown.
+
+    Returns:
+        The validated participation tree, or ``None`` when the tree is unknown.
+    """
+    participation = participation_by_score.get(str(score.id))
+    if participation is None or not participation:
+        return None
+    valid_indices = {str(index) for index in range(child_count)}
+    if any(index not in valid_indices for index in participation):
+        return None
+    return participation
+
+
+def _set_snapshot_participation(*, score: Score, child_scores: dict[int, Score]) -> None:
+    """Attach the exact same-input child branches that contributed to a wrapper score."""
+    score._snapshot_participation = {
+        str(index): _read_snapshot_participation(child) for index, child in sorted(child_scores.items())
+    }
+
+
+class LegacyScorerHookError(TypeError):
+    """
+    A scorer's protected hook cannot receive the typed criterion the scorer declares.
+
+    Legacy hooks receive only the objective. They keep working for objective-based and
+    constructor-configured scoring until 2.0, but a scorer that declares a typed condition
+    must implement an expectation-aware hook so the criterion reaches the code that matches it.
+    """
 
 
 class _SelfContainedJudgeTargetRequirements(TargetRequirements):
@@ -102,13 +209,34 @@ async def _legacy_score_scorable_async(
     )
     resolver = getattr(self, "_message_resolver", None) or MessageScorableResolver()
     message = await resolver.resolve_async(scorable=scorable, memory=self._memory)
-    legacy_score_async = self._score_async  # type: ignore[ty:unresolved-attribute]
+    legacy_score_async = self._score_async  # type: ignore[ty:missing-attribute]
     with _scoring_message_context(message):
-        scores: list[Score] = await legacy_score_async(
-            message,
-            objective=expectation.objective if expectation else None,
+        # The legacy hook contract returns list[Score]; the call is Any because the hook is read dynamically.
+        scores: list[Score] = cast(
+            "list[Score]",
+            await legacy_score_async(
+                message,
+                objective=expectation.objective if expectation else None,
+            ),
         )
     return scores
+
+
+def _reject_typed_legacy_condition(cls: type[Scorer]) -> None:
+    """
+    Reject a typed condition on a scorer whose only hooks receive the objective.
+
+    Raises:
+        LegacyScorerHookError: If the class declares a condition other than ``MatchesObjective``.
+    """
+    condition_type = cls.CONDITION_TYPE
+    if condition_type is not None and condition_type is not MatchesObjective:
+        raise LegacyScorerHookError(
+            f"{cls.__name__} declares {condition_type.__name__}, which the legacy objective-only "
+            "hooks cannot receive. Implement _score_scorable_async, or derive from MessageScorer and "
+            "implement _score_piece_with_expectation_async. Legacy hooks support objective-based "
+            "scoring only, until 2.0."
+        )
 
 
 def _adapt_legacy_message_scorer(cls: type) -> None:
@@ -119,7 +247,8 @@ def _adapt_legacy_message_scorer(cls: type) -> None:
     predates the split implements ``_score_async`` or only ``_score_piece_async`` instead, and
     would otherwise fail to instantiate because ``_score_scorable_async`` is abstract.
     ``ABCMeta`` recomputes ``__abstractmethods__`` after ``__init_subclass__``, so assigning
-    here is enough.
+    here is enough. The adapted scorer reads message evidence, so it also declares the message
+    scorable types unless it declares its own.
     """
     for base in cls.__mro__:
         if base is Scorer:
@@ -130,14 +259,16 @@ def _adapt_legacy_message_scorer(cls: type) -> None:
     def defines(name: str) -> bool:
         return any(name in base.__dict__ for base in cls.__mro__)
 
+    if not defines("_score_async") and not defines("_score_piece_async"):
+        return
+
+    from pyrit.score.message_scorer import MessageScorer
+
     if not defines("_score_async"):
-        if not defines("_score_piece_async"):
-            return
         # A leaf that only fans in at the piece level used to inherit the message pipeline
         # from its family base. That pipeline now lives on the message-capable family,
         # so lend the matching family implementation here.
         from pyrit.score.float_scale.float_scale_scorer import FloatScaleScorer, MessageFloatScaleScorer
-        from pyrit.score.message_scorer import MessageScorer
         from pyrit.score.true_false.true_false_scorer import MessageTrueFalseScorer, TrueFalseScorer
 
         if issubclass(cls, TrueFalseScorer):
@@ -147,13 +278,15 @@ def _adapt_legacy_message_scorer(cls: type) -> None:
         else:
             score_async = MessageScorer._score_async
 
-        cls._score_async = score_async  # type: ignore[ty:invalid-assignment, ty:unresolved-attribute]
+        cls._score_async = score_async  # type: ignore[ty:invalid-assignment, ty:missing-attribute]
         if not defines("_score_piece_with_expectation_async"):
-            cls._score_piece_with_expectation_async = MessageScorer._score_piece_with_expectation_async  # type: ignore[ty:invalid-assignment, ty:unresolved-attribute]
+            cls._score_piece_with_expectation_async = MessageScorer._score_piece_with_expectation_async  # type: ignore[ty:invalid-assignment, ty:missing-attribute]
         if not defines("_get_supported_pieces"):
-            cls._get_supported_pieces = MessageScorer._get_supported_pieces  # type: ignore[ty:invalid-assignment, ty:unresolved-attribute]
+            cls._get_supported_pieces = MessageScorer._get_supported_pieces  # type: ignore[ty:invalid-assignment, ty:missing-attribute]
 
-    cls._score_scorable_async = _legacy_score_scorable_async  # type: ignore[ty:invalid-assignment, ty:unresolved-attribute]
+    if not cls.SUPPORTED_SCORABLE_TYPES:  # type: ignore[ty:missing-attribute]
+        cls.SUPPORTED_SCORABLE_TYPES = MessageScorer.SUPPORTED_SCORABLE_TYPES  # type: ignore[ty:missing-attribute]
+    cls._score_scorable_async = _legacy_score_scorable_async  # type: ignore[ty:invalid-assignment, ty:missing-attribute]
 
 
 class Scorer(Identifiable, abc.ABC):
@@ -178,6 +311,9 @@ class Scorer(Identifiable, abc.ABC):
     #: Wrappers expose their children instead of declaring their own criterion.
     CONDITION_TYPE: ClassVar[type[Condition] | None] = None
     SUPPORTED_SCORABLE_TYPES: ClassVar[tuple[type[Scorable], ...]] = ()
+    #: The result family every instance of the class returns: ``TRUE_FALSE`` or ``FLOAT_SCALE``.
+    #: Float feedback is promised only through ``_preserves_float_scale_value``, which scoring enforces.
+    CAPABILITIES: ClassVar[frozenset[ScorerCapabilityName]] = frozenset()
 
     _identifier: ComponentIdentifier | None = None
 
@@ -188,11 +324,12 @@ class Scorer(Identifiable, abc.ABC):
         See ``.github/instructions/scorers.instructions.md`` for the contract.
 
         Raises:
-            TypeError: If a subclass declares invalid or independently derived condition capabilities.
+            TypeError: If a subclass declares invalid or independently derived condition capabilities,
+                or a ``CAPABILITIES`` set other than its result family.
         """
         super().__init_subclass__(**kwargs)
         # Local import to avoid a circular dependency at package init time.
-        from pyrit.common.brick_contract import enforce_keyword_only_init
+        from pyrit.common import enforce_keyword_only_init
 
         enforce_keyword_only_init(cls, base_name="Scorer")
         if any(
@@ -207,7 +344,29 @@ class Scorer(Identifiable, abc.ABC):
             "_get_child_scorers" in base.__dict__ for base in cls.__mro__ if base is not Scorer
         ):
             raise TypeError(f"{cls.__name__} wraps scorers and cannot declare its own CONDITION_TYPE.")
+        cls._check_result_family()
         _adapt_legacy_message_scorer(cls)
+
+    @classmethod
+    def _check_result_family(cls) -> None:
+        """
+        Require ``CAPABILITIES`` to name at most one result family, keeping any family a base declares.
+
+        Raises:
+            TypeError: If it names another guarantee, combines both families, or drops an inherited family.
+        """
+        families = frozenset({ScorerCapabilityName.TRUE_FALSE, ScorerCapabilityName.FLOAT_SCALE})
+        declared = frozenset(cls.CAPABILITIES)
+        if declared - families:
+            raise TypeError(
+                f"{cls.__name__}.CAPABILITIES may name only its result family. Override "
+                "_preserves_float_scale_value to promise float feedback, so scoring enforces the promise."
+            )
+        inherited = families & frozenset().union(*[getattr(base, "CAPABILITIES", ()) for base in cls.__mro__[1:]])
+        if len(declared | inherited) > 1:
+            raise TypeError(f"{cls.__name__} cannot return both true/false and float-scale results.")
+        if not inherited <= declared:
+            raise TypeError(f"{cls.__name__}.CAPABILITIES must keep the result family its base declares.")
 
     def __init__(
         self,
@@ -223,7 +382,13 @@ class Scorer(Identifiable, abc.ABC):
                 removed in 1.4.0. Does not store a target or create a judge.
             validator (ScorerPromptValidator | None): Deprecated. Message validation moved to
                 ``MessageScorer``; a value passed here is kept so pre-2.0 subclasses keep working.
+
+        Raises:
+            LegacyScorerHookError: If a pre-2.0 subclass declares a typed condition that its
+                objective-only hooks cannot receive.
         """
+        if type(self)._score_scorable_async is _legacy_score_scorable_async:
+            _reject_typed_legacy_condition(type(self))
         if validator is not None:
             print_deprecation_message(
                 old_item="Scorer.__init__(validator=...)",
@@ -307,6 +472,23 @@ class Scorer(Identifiable, abc.ABC):
             .intersection(*(child.get_supported_scorable_types() for child in children[1:]))
         )
 
+    def judges_side_effects(self) -> bool:
+        """
+        Check whether every leaf judges what the target did rather than what it said.
+
+        A leaf judges side effects when it accepts evidence that records them (e.g. a written
+        file or a tool trace); handed a message, it uses it only as an anchor for that evidence.
+        Such scorers can judge a target that never replies. A composite qualifies only when all
+        of its leaves do, though they may read different kinds of side effects.
+
+        Returns:
+            bool: True when every leaf judges side-effect evidence.
+        """
+        children = self._get_child_scorers()
+        if self.SUPPORTED_SCORABLE_TYPES or not children:
+            return any(scorable_type.RECORDS_SIDE_EFFECTS for scorable_type in self.get_supported_scorable_types())
+        return all(child.judges_side_effects() for child in children)
+
     def _get_child_scorers(self) -> tuple[Scorer, ...]:
         """Return the wrapped scorers, or an empty tuple for a leaf."""
         return ()
@@ -322,7 +504,8 @@ class Scorer(Identifiable, abc.ABC):
 
         Raises:
             TypeError: If the expectation is invalid or the requested type is not this leaf's criterion.
-            ValueError: If the condition is missing or duplicated.
+            MissingConditionError: If the condition is missing.
+            AmbiguousConditionError: If the condition is duplicated.
         """
         ScoringExpectation.validate_type(expectation)
         if condition_type is not self.condition_type:
@@ -333,12 +516,14 @@ class Scorer(Identifiable, abc.ABC):
             if isinstance(condition, condition_type)
         ]
         if not matches:
-            raise ValueError(
+            raise MissingConditionError(
                 f"{type(self).__name__} requires one {condition_type.__name__} condition. "
-                f"Supply it in ScoringExpectation.conditions; objective text alone does not supply this criterion."
+                f"Supply it in ScoringExpectation.conditions; objective text alone does not supply this criterion.",
+                scorer_name=type(self).__name__,
+                condition_names=(condition_type.__name__,),
             )
         if len(matches) > 1:
-            raise ValueError(
+            raise AmbiguousConditionError(
                 f"{type(self).__name__} received {len(matches)} {condition_type.__name__} conditions. "
                 "A leaf scorer requires exactly one condition of its declared type."
             )
@@ -349,12 +534,12 @@ class Scorer(Identifiable, abc.ABC):
         Reject criteria a legacy hook claims to match but cannot receive.
 
         Raises:
-            TypeError: If the hook cannot receive a matched non-objective condition.
+            LegacyScorerHookError: If the hook cannot receive a matched non-objective condition.
         """
         if expectation is not None and any(
             not isinstance(condition, MatchesObjective) for condition in expectation.conditions
         ):
-            raise TypeError(
+            raise LegacyScorerHookError(
                 f"{type(self).__name__} must accept and forward expectation for its matched typed conditions. "
                 f"Implement {replacement}."
             )
@@ -370,10 +555,10 @@ class Scorer(Identifiable, abc.ABC):
         Returns:
             PromptTarget | None: The chat target, or None if not applicable.
         """
-        prompt_target: PromptTarget | None = getattr(self, "_prompt_target", None)
-        return prompt_target
+        # Only scorers that hold a target define _prompt_target; absence means no target.
+        return cast("PromptTarget | None", getattr(self, "_prompt_target", None))
 
-    def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> Scorer:
+    def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> Self:
         """
         Return a scorer whose LLM-backed leaves use the given blocked-response policy.
 
@@ -413,22 +598,69 @@ class Scorer(Identifiable, abc.ABC):
     @property
     def scorer_type(self) -> ScoreType:
         """
-        The scorer type based on class hierarchy.
+        The scorer type, from the result family the scorer declares.
 
         Returns:
-            ScoreType: "true_false" for TrueFalseScorerBase subclasses,
-                      "float_scale" for FloatScaleScorerBase subclasses,
+            ScoreType: "true_false" for scorers declaring ``TRUE_FALSE``,
+                      "float_scale" for scorers declaring ``FLOAT_SCALE``,
                       "unknown" for other scorers.
         """
-        # Import here to avoid circular imports
-        from pyrit.score.float_scale.float_scale_scorer import FloatScaleScorer
-        from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
-
-        if isinstance(self, TrueFalseScorer):
+        if ScorerCapabilityName.TRUE_FALSE in self.CAPABILITIES:
             return "true_false"
-        if isinstance(self, FloatScaleScorer):
+        if ScorerCapabilityName.FLOAT_SCALE in self.CAPABILITIES:
             return "float_scale"
         return "unknown"
+
+    @property
+    def capabilities(self) -> ScorerCapabilities:
+        """
+        Describe what this configured scorer accepts and guarantees, without scoring.
+
+        The view is derived from the scorer's existing contracts (supported evidence types,
+        condition coverage, declared ``CAPABILITIES``) plus ``_preserves_float_scale_value``,
+        so it is never a second declaration that can drift. Building it constructs nothing
+        and calls no model.
+
+        Returns:
+            ScorerCapabilities: The derived capability view.
+        """
+        supported = set(self.CAPABILITIES)
+        if self._preserves_float_scale_value():
+            supported.add(ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE)
+        return ScorerCapabilities(
+            scorable_types=self.get_supported_scorable_types(),
+            condition_types=self.get_condition_types(),
+            supported=frozenset(supported),
+        )
+
+    def _validate_float_feedback(self, *, scores: Sequence[Score]) -> None:
+        """
+        Hold this scorer to its float feedback promise, when it makes one.
+
+        Args:
+            scores (Sequence[Score]): Results this scorer is about to return.
+
+        Raises:
+            InvalidFloatFeedbackError: If a complete true/false result lacks a finite value in ``[0, 1]``.
+        """
+        if not self._preserves_float_scale_value():
+            return
+        for score in scores:
+            if score.score_type == "true_false" and not score.is_undetermined:
+                FloatFeedback.require(score)
+
+    def _preserves_float_scale_value(self) -> bool:
+        """
+        Report whether every complete, applicable true/false result keeps its float value.
+
+        The default promises nothing. A scorer that guarantees a finite ``[0, 1]`` value for
+        the same criterion on each such result overrides this, so attacks that rank by
+        float feedback can require it.
+
+        Returns:
+            bool: Whether the output guarantee holds for this configured scorer.
+        """
+        return False
 
     @property
     def _memory(self) -> MemoryInterface:
@@ -504,16 +736,19 @@ class Scorer(Identifiable, abc.ABC):
             TypeError: If this scorer does not support this kind of scorable.
             ValueError: If conditions are unsupported, missing, or duplicated.
             PyritException: If scoring raises a PyRIT exception (re-raised with enhanced context).
+            LegacyScorerHookError: If a legacy hook cannot receive the typed criteria.
             RuntimeError: If scoring raises a non-PyRIT exception (wrapped with scorer context).
         """
         expectation = self.prepare_expectation(expectation=expectation)
         with _scoring_collection() as collector:
             try:
-                with _scoring_scorable_context(scorable), _scoring_expectation_context(expectation):
+                with _scoring_scorable_context(scorable):
                     scores = await self._score_scorable_async(scorable=scorable, expectation=expectation)
             except PyritException as e:
                 e.message = f"Error in scorer {self.__class__.__name__}: {e.message}"
                 e.args = (f"Status Code: {e.status_code}, Message: {e.message}",)
+                raise
+            except LegacyScorerHookError:
                 raise
             except Exception as e:
                 raise RuntimeError(f"Error in scorer {self.__class__.__name__}: {str(e)}") from e
@@ -721,8 +956,9 @@ class Scorer(Identifiable, abc.ABC):
 
         Raises:
             TypeError: If the expectation is not a ``ScoringExpectation``.
-            ValueError: If a condition is unsupported, a required condition is absent, or
-                more than one condition of the same supported type is present.
+            UnsupportedConditionError: If a condition is unsupported.
+            ValueError: If a required condition is absent, or more than one condition of the
+                same supported type is present.
         """
         ScoringExpectation.validate_type(expectation)
         condition_type = self.condition_type
@@ -735,8 +971,12 @@ class Scorer(Identifiable, abc.ABC):
             if not isinstance(condition, supported)
         ]
         if unmatched:
-            names = ", ".join(sorted({type(condition).__name__ for condition in unmatched}))
-            raise ValueError(f"{type(self).__name__} does not support condition(s): {names}.")
+            unmatched_names = tuple(sorted({type(condition).__name__ for condition in unmatched}))
+            raise UnsupportedConditionError(
+                f"{type(self).__name__} does not support condition(s): {', '.join(unmatched_names)}.",
+                scorer_name=type(self).__name__,
+                condition_names=unmatched_names,
+            )
         for child, selected in self._get_child_expectations(expectation=expectation):
             child._validate_expectation(expectation=selected)
 
@@ -755,11 +995,13 @@ class Scorer(Identifiable, abc.ABC):
 
         Raises:
             ValueError: If a wrapper reuses an intermediate result ID.
+            InvalidFloatFeedbackError: If this scorer promises float feedback and a result lacks it.
         """
         if not scores:
             return []
 
         self.validate_return_scores(scores=scores)
+        self._validate_float_feedback(scores=scores)
         intermediate_ids = {str(score.id) for score in intermediate_scores}
         if any(str(score.id) in intermediate_ids for score in scores):
             raise ValueError("A wrapper must create a new result instead of reusing an intermediate score ID.")
@@ -795,13 +1037,17 @@ class Scorer(Identifiable, abc.ABC):
 
         Returns:
             list[Score]: The validated child scores.
+
+        Raises:
+            InvalidFloatFeedbackError: If this scorer promises float feedback and a result lacks it.
         """
         self._validate_expectation(expectation=expectation)
-        with _scoring_scorable_context(scorable), _scoring_expectation_context(expectation):
+        with _scoring_scorable_context(scorable):
             scores = await self._score_scorable_async(scorable=scorable, expectation=expectation)
         self._stamp_scored_expectation(scores=scores, expectation=expectation)
         if scores:
             self.validate_return_scores(scores=scores)
+            self._validate_float_feedback(scores=scores)
             _collect_scores(scores)
         return scores
 
@@ -866,6 +1112,160 @@ class Scorer(Identifiable, abc.ABC):
                 score.observation_ids.append(observation.id)
         self._stamp_scored_expectation(scores=scores, expectation=expectation)
         return await self._validate_and_persist_scores_async(scores=scores)
+
+    async def find_matching_scores_async(
+        self,
+        *,
+        scores: Sequence[Score],
+        scorable: Scorable,
+        expectation: ScoringExpectation | None = None,
+    ) -> list[Score]:
+        """
+        Match stored scores, acquiring current evidence when the scorer requires a snapshot.
+
+        Returns:
+            Matching scores in newest-first order, including undetermined results.
+        """
+        prepared = self.prepare_expectation(expectation=expectation)
+        candidates = self.find_matching_scores(scores=scores, scorable=scorable, expectation=prepared)
+        if self._preserves_float_scale_value():
+            # A stored result without the promised value cannot stand in for a fresh one.
+            candidates = [score for score in candidates if _keeps_float_feedback(score)]
+        if not candidates:
+            return []
+        return await self._filter_matching_scores_by_snapshot_async(
+            scores=candidates,
+            scorable=scorable,
+            expectation=prepared,
+            used_observation_ids={str(score.id): set() for score in candidates},
+            participation_by_score={str(score.id): _read_snapshot_participation(score) for score in candidates},
+        )
+
+    async def _filter_matching_scores_by_snapshot_async(
+        self,
+        *,
+        scores: Sequence[Score],
+        scorable: Scorable,
+        expectation: ScoringExpectation | None,
+        used_observation_ids: dict[str, set[str]],
+        participation_by_score: dict[str, SnapshotParticipation | None],
+    ) -> list[Score]:
+        """
+        Filter identity matches whose required evidence snapshots are no longer current.
+
+        Leaf scorers without snapshot-dependent children keep the root identity match.
+        Same-input wrappers can recurse into their children while retaining the root scores.
+
+        Returns:
+            list[Score]: The candidates whose required snapshots remain current.
+        """
+        return list(scores)
+
+    async def _filter_matching_scores_by_children_async(
+        self,
+        *,
+        scores: Sequence[Score],
+        scorable: Scorable,
+        expectation: ScoringExpectation | None,
+        used_observation_ids: dict[str, set[str]],
+        participation_by_score: dict[str, SnapshotParticipation | None],
+    ) -> list[Score]:
+        """
+        Apply each same-input child's freshness contract to the root identity matches.
+
+        Child observations are consumed per root score so one linked snapshot cannot stand
+        in for multiple participating conversation-scoring branches.
+
+        Returns:
+            list[Score]: The candidates whose same-input children remain current.
+        """
+        candidates: list[Score] = list(scores)
+        child_expectations = self._get_child_expectations(expectation=expectation)
+        normalized_participation_by_score = {
+            str(score.id): _validated_snapshot_participation(
+                score=score,
+                child_count=len(child_expectations),
+                participation_by_score=participation_by_score,
+            )
+            for score in scores
+        }
+        participation_by_score = normalized_participation_by_score
+        for child_index, (child, child_expectation) in enumerate(child_expectations):
+            participating_scores = [
+                score
+                for score in candidates
+                if _participates_in_snapshot(
+                    score=score,
+                    child_index=child_index,
+                    participation_by_score=participation_by_score,
+                )
+            ]
+            if not participating_scores:
+                continue
+            child_participation = {
+                str(score.id): _child_snapshot_participation(
+                    score=score,
+                    child_index=child_index,
+                    participation_by_score=participation_by_score,
+                )
+                for score in participating_scores
+            }
+            fresh_scores = await child._filter_matching_scores_by_snapshot_async(
+                scores=participating_scores,
+                scorable=scorable,
+                expectation=child_expectation,
+                used_observation_ids=used_observation_ids,
+                participation_by_score=child_participation,
+            )
+            fresh_ids = {str(score.id) for score in fresh_scores}
+            participating_ids = {str(score.id) for score in participating_scores}
+            candidates = [
+                score for score in candidates if str(score.id) not in participating_ids or str(score.id) in fresh_ids
+            ]
+            if not candidates:
+                return []
+        return candidates
+
+    def find_matching_scores(
+        self,
+        *,
+        scores: Sequence[Score],
+        scorable: Scorable,
+        expectation: ScoringExpectation | None = None,
+    ) -> list[Score]:
+        """
+        Select stored results that this scorer configuration produced for the same evidence and input.
+
+        A result matches when it records this scorer's identity, names the same evidence as
+        ``scorable``, and was judged against the expectation that ``score_async`` prepares from
+        ``expectation``. Undetermined results also match. The scorer owns this identity and
+        expectation rule; the caller decides whether a match replaces a new evaluation and how
+        it is recorded.
+
+        Args:
+            scores (Sequence[Score]): Candidate results, such as the stored scores for the evidence.
+            scorable (Scorable): The evidence that a new evaluation would read.
+            expectation (ScoringExpectation | None): The input that a new evaluation would receive.
+                Defaults to None.
+
+        Returns:
+            list[Score]: The matching results, newest first.
+
+        Raises:
+            TypeError: If ``expectation`` is not a ``ScoringExpectation``.
+            ValueError: If this scorer cannot evaluate ``expectation``.
+        """
+        prepared = self.prepare_expectation(expectation=expectation)
+        identifier_hash = self.get_identifier().hash
+        matches = [
+            score
+            for score in scores
+            if score.scorer_class_identifier is not None
+            and score.scorer_class_identifier.hash == identifier_hash
+            and score.scored_expectation == prepared
+            and scorable.names_same_evidence(score.scorable)
+        ]
+        return sorted(matches, key=lambda score: (score.timestamp, str(score.id)), reverse=True)
 
     def _score_observation(
         self,
@@ -1246,7 +1646,7 @@ class Scorer(Identifiable, abc.ABC):
             **task_kwargs,
         )
 
-        # results is a list[list[Score]] and needs to be flattened
+        # Flatten the per-scorable score lists into one list
         return [score for sublist in results for score in sublist]
 
     async def score_image_batch_async(

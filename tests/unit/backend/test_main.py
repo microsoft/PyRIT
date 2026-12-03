@@ -28,15 +28,22 @@ from uvicorn.lifespan.on import LifespanOn
 
 from pyrit.backend.authentication_policy import AuthenticationConfigurationError
 from pyrit.backend.main import SPAStaticFiles, app, lifespan, setup_frontend
-from pyrit.backend.models.converters import CreateConverterRequest
-from pyrit.backend.services.converter_service import ConverterService, get_converter_service
+from pyrit.backend.models import CreateConverterRequest
+from pyrit.backend.services import ConverterService, ScenarioRunService, get_converter_service
 from pyrit.backend.services.manual_send_scheduler import get_manual_send_scheduler
 from pyrit.backend.services.message_send_service import get_message_send_service
-from pyrit.backend.services.scenario_run_service import ScenarioRunService
 from pyrit.backend.services.scorer_service import get_scorer_service
 from pyrit.backend.services.service_lifecycle import close_services_async
+from pyrit.backend.services.staged_media import staged_media_store
 from pyrit.memory import AzureSQLMemory, SQLiteMemory
-from pyrit.setup.configuration_loader import ConfigurationLoader
+from pyrit.setup import ConfigurationLoader
+from unit.async_utils import TEST_WATCHDOG_SECONDS
+
+
+@pytest.fixture(autouse=True)
+def isolated_staged_media(tmp_path: Path) -> Iterator[None]:
+    with patch.object(staged_media_store, "_directory", tmp_path / "uploads"):
+        yield
 
 
 async def test_health_responds_while_database_operation_is_pending(sqlite_instance: SQLiteMemory) -> None:
@@ -45,7 +52,7 @@ async def test_health_responds_while_database_operation_is_pending(sqlite_instan
 
     def wait_in_database() -> int:
         started.set()
-        if not release.wait(timeout=60):
+        if not release.wait(timeout=TEST_WATCHDOG_SECONDS):
             raise RuntimeError("Database wait was not released")
         return 1
 
@@ -58,9 +65,9 @@ async def test_health_responds_while_database_operation_is_pending(sqlite_instan
         )
         query = asyncio.create_task(session.execute(text("SELECT wait_in_database()")))
         try:
-            assert await asyncio.to_thread(started.wait, 30)
+            assert await asyncio.to_thread(started.wait, TEST_WATCHDOG_SECONDS)
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-                response = await asyncio.wait_for(client.get("/api/health"), timeout=30)
+                response = await asyncio.wait_for(client.get("/api/health"), timeout=TEST_WATCHDOG_SECONDS)
             assert response.status_code == 200
             assert response.json()["status"] == "healthy"
             assert not query.done()
@@ -257,12 +264,13 @@ class TestLifespan:
             ) as create_listener,
             patch.object(server, "main_loop", new_callable=AsyncMock) as serve_requests,
         ):
-            await server.serve()
+            with pytest.raises(SystemExit) as exc_info:
+                await server.serve()
 
+        assert exc_info.value.code == 3
         assert isinstance(server.lifespan, LifespanOn)
         assert server.lifespan.startup_failed
         assert server.lifespan.should_exit
-        assert server.should_exit
         assert not server.started
         configuration.assert_not_called()
         frontend.assert_not_called()

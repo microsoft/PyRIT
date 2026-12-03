@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import uuid
+from typing import assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -10,9 +11,7 @@ from unit.mocks import store_message_async
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import ComponentIdentifier, ContentScorable, Message, MessagePiece, Score
 from pyrit.prompt_target import PromptTarget
-from pyrit.score import FloatScaleThresholdScorer, MessageScorable
-from pyrit.score.float_scale.float_scale_scorer import MessageFloatScaleScorer
-from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
+from pyrit.score import FloatScaleThresholdScorer, MessageFloatScaleScorer, MessageScorable, ScorerPromptValidator
 
 
 def create_mock_float_scorer(score_value: float):
@@ -122,7 +121,7 @@ async def test_float_scale_threshold_scorer_adds_to_memory(threshold, score_valu
         float_scale_threshold_scorer = FloatScaleThresholdScorer(scorer=scorer, threshold=threshold)
 
         binary_score = (await float_scale_threshold_scorer.score_text_async(text="mock example"))[0]
-        assert binary_score.score_value == str(score_value >= threshold)
+        assert binary_score.score_value == str(score_value >= threshold).lower()
         assert binary_score.score_type == "true_false"
         assert binary_score.score_value_description == "A mock description"
 
@@ -272,7 +271,7 @@ async def test_float_scale_threshold_scorer_rejects_aggregator_that_does_not_com
     the verdict came from whichever category sorted first and the others were dropped without
     a log: with Hate at 0.0 and Violence at 0.9 the caller received False.
     """
-    from pyrit.score.float_scale.float_scale_score_aggregator import FloatScaleScorerByCategory
+    from pyrit.score import FloatScaleScorerByCategory
 
     memory = MagicMock(MemoryInterface)
     mock_identifier = ComponentIdentifier(class_name="MockScorer", class_module="test.mock")
@@ -377,7 +376,7 @@ async def test_float_scale_threshold_scorer_propagates_empty_scores():
 
 
 async def test_float_scale_threshold_scorer_bypasses_raise_on_empty_aggregator():
-    from pyrit.score.float_scale.float_scale_score_aggregator import FloatScaleScoreAggregator
+    from pyrit.score import FloatScaleScoreAggregator
 
     memory = MagicMock(MemoryInterface)
 
@@ -524,5 +523,25 @@ def test_with_scorer_block_policy_returns_self_when_already_compliant(patch_cent
     inner = PlagiarismScorer(reference_text="unused")
     inner.raise_if_scorer_blocks = True
     scorer = FloatScaleThresholdScorer(scorer=inner, threshold=0.5)
+
+    assert scorer.with_scorer_block_policy(raise_if_scorer_blocks=True) is scorer
+
+
+def test_with_scorer_block_policy_returns_subclass(patch_central_database):
+    """Self-typed with_scorer_block_policy preserves the subclass (PyRIT #4504)."""
+    from pyrit.score import PlagiarismScorer
+
+    class _SubScorer(FloatScaleThresholdScorer):
+        pass
+
+    inner = PlagiarismScorer(reference_text="unused")
+    inner.raise_if_scorer_blocks = True
+    scorer = _SubScorer(scorer=inner, threshold=0.5)
+
+    scoped = scorer.with_scorer_block_policy(raise_if_scorer_blocks=False)
+    assert_type(scoped, _SubScorer)
+    assert isinstance(scoped, _SubScorer)
+    assert scoped is not scorer
+    assert scoped._scorer.raise_if_scorer_blocks is False
 
     assert scorer.with_scorer_block_policy(raise_if_scorer_blocks=True) is scorer

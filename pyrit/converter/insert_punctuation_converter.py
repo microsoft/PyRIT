@@ -1,11 +1,15 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-import re
 import string
+
+import regex
 
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
+
+_WORD_START_PATTERN = r"[\p{L}\p{N}_]"
+_WORD_PATTERN = r"[\p{L}\p{N}_][\p{L}\p{N}\p{M}\p{Join_Control}_]*"
 
 
 class InsertPunctuationConverter(Converter):
@@ -113,10 +117,10 @@ class InsertPunctuationConverter(Converter):
                 f" Only single characters from {string.punctuation} are allowed."
             )
 
-        modified_prompt = self._insert_punctuation(prompt, punctuation_list)
+        modified_prompt = self._insert_punctuation(prompt, punctuation_list=punctuation_list)
         return ConverterResult(output_text=modified_prompt, output_type="text")
 
-    def _insert_punctuation(self, prompt: str, punctuation_list: list[str]) -> str:
+    def _insert_punctuation(self, prompt: str, *, punctuation_list: list[str]) -> str:
         """
         Insert punctuation into the prompt.
 
@@ -127,10 +131,12 @@ class InsertPunctuationConverter(Converter):
         Returns:
             str: The modified prompt with inserted punctuation from helper method.
         """
-        # Words list contains single spaces, single word without punctuations, single punctuations
-        words = re.findall(r"\w+|[^\w\s]|\s", prompt)
+        # Words list contains single spaces, single word without punctuations, single punctuations.
+        # A word starts with a letter, number, or underscore. Combining marks (accents, vowel signs)
+        # and zero-width joiners belong to the word they follow, so they are never split off.
+        words = regex.findall(rf"{_WORD_PATTERN}|\s|.", prompt, flags=regex.DOTALL)
         # Maintains indices for actual "words", i.e. letters and numbers not divided by punctuations
-        word_indices = [i for i in range(len(words)) if not re.match(r"\W", words[i])]
+        word_indices = [i for i in range(len(words)) if regex.match(_WORD_START_PATTERN, words[i])]
         # Calculate the number of insertions
         num_insertions = max(
             1, round(len(word_indices) * self._word_swap_ratio)
@@ -141,11 +147,21 @@ class InsertPunctuationConverter(Converter):
             return self._get_random_generator(stream="punctuation").choice(punctuation_list) + prompt
 
         if self._between_words:
-            return self._insert_between_words(words, word_indices, num_insertions, punctuation_list)
-        return self._insert_within_words(prompt, num_insertions, punctuation_list)
+            return self._insert_between_words(
+                words,
+                word_indices=word_indices,
+                num_insertions=num_insertions,
+                punctuation_list=punctuation_list,
+            )
+        return self._insert_within_words(prompt, num_insertions=num_insertions, punctuation_list=punctuation_list)
 
     def _insert_between_words(
-        self, words: list[str], word_indices: list[int], num_insertions: int, punctuation_list: list[str]
+        self,
+        words: list[str],
+        *,
+        word_indices: list[int],
+        num_insertions: int,
+        punctuation_list: list[str],
     ) -> str:
         """
         Insert punctuation between words in the prompt.
@@ -172,7 +188,7 @@ class InsertPunctuationConverter(Converter):
         # Join the words list and return a modified prompt
         return "".join(words).strip()
 
-    def _insert_within_words(self, prompt: str, num_insertions: int, punctuation_list: list[str]) -> str:
+    def _insert_within_words(self, prompt: str, *, num_insertions: int, punctuation_list: list[str]) -> str:
         """
         Insert punctuation at any indices in the prompt, can insert into a word.
 
@@ -187,11 +203,10 @@ class InsertPunctuationConverter(Converter):
         # List of chars in the prompt string
         prompt_list = list(prompt)
         rng = self._get_random_generator(stream="punctuation")
-        # Store random indices of prompt_list into insert_indices
-        # If the prompt has only 0 or 1 chars, insert at the end of the prompt
-        insert_indices = (
-            [1] if len(prompt_list) <= num_insertions else rng.sample(range(len(prompt_list) - 1), num_insertions)
-        )
+        # Store random indices of prompt_list into insert_indices. A list of n
+        # characters has n + 1 insertion points (before the first character
+        # through after the last), so every position stays reachable.
+        insert_indices = rng.sample(range(len(prompt_list) + 1), num_insertions)
 
         for index in insert_indices:
             # Insert into prompt_list at the insert_indices with random punctuation from the punctuation_list

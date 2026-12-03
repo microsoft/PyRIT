@@ -14,6 +14,7 @@ rather than by class name, so ``_discover``/``_get_registry_name`` are overridde
 
 from __future__ import annotations
 
+import importlib
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -21,23 +22,23 @@ from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.models import (
     ScenarioDatasetOptions,
     ScenarioDatasetSettings,
+    ScenarioIdentifier,
+    ScenarioModuleSummary,
     ScenarioRunSizeEstimate,
     ScenarioTechniqueSummary,
     class_name_to_snake_case,
 )
-from pyrit.models.identifiers.scenario_identifier import ScenarioIdentifier
 from pyrit.registry.components.attack_technique_registry import AttackTechniqueRegistry
 from pyrit.registry.registry import ParamBagRegistry
 from pyrit.registry.registry_metadata import RegistryMetadata
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from types import ModuleType
 
-    from pyrit.models import Parameter
-    from pyrit.models.identifiers.component_identifier import ComponentIdentifier
+    from pyrit.models import ComponentIdentifier, Parameter
+    from pyrit.scenario import ScenarioTechnique
     from pyrit.scenario.core import Scenario
-    from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,10 @@ class ScenarioMetadata(RegistryMetadata):
     """
 
     scenario_version: int = field(kw_only=True, default=1)
+    supports_objective_scorer: bool = field(kw_only=True, default=False)
+
+    # The built-in package that groups this scenario (e.g., "garak"); None outside pyrit.scenario.scenarios.
+    module: str | None = field(kw_only=True, default=None)
 
     # The default technique name (e.g., "single_turn")
     default_technique: str = field(kw_only=True)
@@ -69,6 +74,7 @@ class ScenarioMetadata(RegistryMetadata):
 
     # Descriptions and tags for each available concrete technique.
     technique_summaries: tuple[ScenarioTechniqueSummary, ...] = field(kw_only=True, default=())
+    default_objective_scorer_identifier: ComponentIdentifier | None = field(kw_only=True, default=None)
 
     # Aggregate techniques that combine multiple attack approaches.
     aggregate_techniques: tuple[str, ...] = field(kw_only=True)
@@ -175,6 +181,62 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
                 return relative
         return class_name_to_snake_case(cls.__name__, suffix="Scenario")
 
+    def _get_module_name(self, cls: type[Scenario]) -> str | None:
+        """
+        Name the built-in package that holds a scenario class.
+
+        Args:
+            cls (type[Scenario]): The scenario class.
+
+        Returns:
+            str | None: The package under ``pyrit.scenario.scenarios`` (e.g. ``"garak"``), or None
+                for a scenario defined anywhere else.
+        """
+        prefix = f"{self._DISCOVERY_PACKAGE}."
+        module = cls.__module__ or ""
+        if not module.startswith(prefix):
+            return None
+        package, separator, _ = module[len(prefix) :].partition(".")
+        return package if separator else None
+
+    def list_modules(self) -> list[ScenarioModuleSummary]:
+        """
+        List the built-in scenario packages that hold at least one registered scenario.
+
+        Each package names itself in a ``DISPLAY_NAME`` constant and describes its scenarios in the
+        first paragraph of its docstring.
+
+        Returns:
+            list[ScenarioModuleSummary]: The packages, sorted by display name.
+        """
+        names = {metadata.module for metadata in self.get_all_registered_class_metadata() if metadata.module}
+        summaries = [self._build_module_summary(name) for name in names]
+        return sorted(summaries, key=lambda summary: summary.display_name.casefold())
+
+    def _build_module_summary(self, name: str) -> ScenarioModuleSummary:
+        """
+        Describe one built-in scenario package from its ``DISPLAY_NAME`` and docstring.
+
+        Args:
+            name (str): The package name under ``pyrit.scenario.scenarios``.
+
+        Returns:
+            ScenarioModuleSummary: The package's name, display name, and description.
+
+        Raises:
+            TypeError: If the package does not declare a ``DISPLAY_NAME`` string. This is a packaging
+                defect, not an invalid argument, so the API reports it as a server error.
+        """
+        package = importlib.import_module(f"{self._DISCOVERY_PACKAGE}.{name}")
+        display_name = getattr(package, "DISPLAY_NAME", None)
+        if not isinstance(display_name, str) or not display_name:
+            raise TypeError(f"Scenario package '{package.__name__}' must declare a DISPLAY_NAME string.")
+        return ScenarioModuleSummary(
+            name=name,
+            display_name=display_name,
+            description=RegistryMetadata.summary_from_docstring(package),
+        )
+
     def _build_metadata(self, name: str, cls: type[Scenario]) -> ScenarioMetadata:
         """
         Build metadata for a Scenario class.
@@ -221,6 +283,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
                 name=technique.value,
                 description=technique.description,
                 tags=sorted(technique.tags),
+                identifier=technique.identifier,
             )
             for technique in technique_class.get_all_techniques()
         )
@@ -232,20 +295,23 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             )
             for aggregate in technique_class.get_aggregate_techniques()
         )
-        default_datasets = tuple(instance._default_dataset_config.dataset_names)
+        default_datasets = tuple(instance.get_default_dataset_names())
 
         return ScenarioMetadata(
             class_name=cls.__name__,
             class_module=cls.__module__,
             class_description=description,
             registry_name=name,
+            module=self._get_module_name(cls),
             scenario_version=instance._version,
+            supports_objective_scorer=self.supports_objective_scorer(cls),
             default_technique=default_technique_value,
             default_techniques=default_techniques,
             description_markdown=description_markdown,
             all_techniques=all_techniques,
             technique_class=technique_class,
             technique_summaries=technique_summaries,
+            default_objective_scorer_identifier=instance._objective_scorer_identifier,
             aggregate_techniques=aggregate_techniques,
             aggregate_technique_expansions=aggregate_technique_expansions,
             default_datasets=default_datasets,
@@ -264,6 +330,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         name: str,
         scenario_params: dict[str, Any] | None = None,
         target_is_configured: bool = False,
+        constructor_kwargs: dict[str, Any] | None = None,
         **estimate_kwargs: Any,
     ) -> ScenarioRunSizeEstimate:
         """
@@ -273,6 +340,7 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             name: Registered scenario name.
             scenario_params: Scenario-declared parameter values.
             target_is_configured: Whether the estimate has a concrete objective target.
+            constructor_kwargs: Explicit constructor inputs, such as a custom objective scorer.
             **estimate_kwargs: Common resolved values such as techniques, dataset
                 configuration, baseline choice, and an optional objective target.
 
@@ -280,7 +348,10 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
             ScenarioRunSizeEstimate: Structured configured-run estimate.
         """
         scenario = await run_legacy_sync_async(
-            self._create_and_configure, name, params={**(scenario_params or {}), **estimate_kwargs}
+            self._create_and_configure,
+            name,
+            params={**(scenario_params or {}), **estimate_kwargs},
+            constructor_kwargs=constructor_kwargs,
         )
         scenario.set_scenario_registry_name(scenario_registry_name=name)
         return await scenario.get_run_size_estimate_async(target_is_configured=target_is_configured)
@@ -292,6 +363,8 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         scenario_params: dict[str, Any] | None = None,
         scenario_result_id: str | None = None,
         initial_metadata: Mapping[str, Any] | None = None,
+        constructor_kwargs: dict[str, Any] | None = None,
+        configuration_metadata: Callable[[Scenario], Mapping[str, Any]] | None = None,
         **initialize_kwargs: Any,
     ) -> Scenario:
         """
@@ -325,13 +398,15 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
                 or ``None`` to start a fresh run.
             initial_metadata (Mapping[str, Any] | None): Caller-owned metadata to
                 persist atomically when a fresh scenario result is created.
+            constructor_kwargs (dict[str, Any] | None): Explicit constructor inputs for this run.
+            configuration_metadata: Validate resolved configuration and capture identities before initialization.
             **initialize_kwargs (Any): Common run-resolved parameters merged into the
                 param bag (notably ``objective_target``).
 
         Returns:
             Scenario: The fully initialized scenario, ready for ``run_async``.
         """
-        constructor_kwargs: dict[str, Any] = {}
+        constructor_kwargs = dict(constructor_kwargs or {})
         if scenario_result_id:
             constructor_kwargs["scenario_result_id"] = scenario_result_id
 
@@ -342,5 +417,20 @@ class ScenarioRegistry(ParamBagRegistry["Scenario", ScenarioMetadata]):
         scenario.set_scenario_registry_name(scenario_registry_name=name)
         if initial_metadata:
             scenario.set_initial_metadata(metadata=initial_metadata)
+        if configuration_metadata is not None:
+            metadata = await run_legacy_sync_async(configuration_metadata, scenario)
+            scenario.set_initial_metadata(metadata={**(initial_metadata or {}), **metadata})
         await scenario.initialize_async()
         return scenario
+
+    @staticmethod
+    def supports_objective_scorer(scenario_class: type[Scenario]) -> bool:
+        """
+        Check whether the constructor explicitly accepts an objective scorer.
+
+        Returns:
+            bool: Whether a scorer override can be passed to the constructor.
+        """
+        import inspect
+
+        return "objective_scorer" in inspect.signature(scenario_class.__init__).parameters

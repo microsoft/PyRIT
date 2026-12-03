@@ -9,18 +9,19 @@ import asyncio
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from pyrit.common import REQUIRED_VALUE, apply_defaults
-from pyrit.executor.attack import AttackScoringConfig
-from pyrit.executor.attack.component.conversation_manager import get_prepended_turn_count
-from pyrit.executor.attack.compound.sequential_attack import (
+from pyrit.executor.attack import (
+    AttackScoringConfig,
     SequenceCompletionPolicy,
     SequentialAttack,
     SequentialChildAttack,
 )
+from pyrit.executor.attack.component import get_prepended_turn_count
 from pyrit.models import (
     AtomicAttackEvaluationIdentifier,
     AtomicAttackIdentifier,
     AttackSeedGroup,
     BoundedDatasetSize,
+    Parameter,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateStatus,
@@ -28,7 +29,6 @@ from pyrit.models import (
     SeedPrompt,
     config_hash,
 )
-from pyrit.models.parameter import Parameter
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import (
@@ -97,12 +97,11 @@ class Execute(Scenario):
         """Initialize the scenario with an optional scorer and resume ID."""
         self._prepended_conversation_hash: str | None = None
         self._local_technique_hash: str | None = None
-        self._objective_scorer: TrueFalseScorer = objective_scorer or self._get_default_objective_scorer()
         super().__init__(
             version=self.VERSION,
             technique_class=_build_execute_technique(),
             default_dataset_config=DatasetAttackConfiguration(seed_groups=[], max_total="all"),
-            objective_scorer=self._objective_scorer,
+            objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,
         )
 
@@ -151,6 +150,13 @@ class Execute(Scenario):
                 default=[],
             ),
             Parameter(
+                name="prompt",
+                description="Optional message text to convert and send. The objective remains the scoring goal.",
+                param_type=str | None,
+                default=None,
+                multiline=True,
+            ),
+            Parameter(
                 name="retries_on_objective_failure",
                 description="Additional attempts after a non-success outcome; stop on success.",
                 param_type=int,
@@ -179,6 +185,9 @@ class Execute(Scenario):
         conversation_id = self.params.get("prepended_conversation_id")
         if conversation_id is not None and not conversation_id.strip():
             raise ValueError("prepended_conversation_id must not be blank")
+        prompt = self.params.get("prompt")
+        if prompt is not None and not prompt.strip():
+            raise ValueError("prompt must not be blank")
         factory = self.params.get("local_technique_factory")
         if factory is not None and (
             not isinstance(factory, AttackTechniqueFactory)
@@ -202,6 +211,15 @@ class Execute(Scenario):
             note=f"One objective. Up to {attempts} technique attempt(s) run inside one unit; baseline is not retried.",
         )
 
+    async def _prepare_resume_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
+        """
+        Re-read the prepended conversation, so resume refuses a conversation that changed.
+
+        Args:
+            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The stored planned population.
+        """
+        await self._resolve_seed_groups_by_dataset_async(apply_sampling=False)
+
     async def _resolve_seed_groups_by_dataset_async(
         self, *, apply_sampling: bool = True
     ) -> dict[str, list[AttackSeedGroup]]:
@@ -209,6 +227,16 @@ class Execute(Scenario):
         if not objective or not objective.strip():
             raise ValueError("technique.execute requires a non-blank objective")
         history = await self._read_history_seeds_async()
+        prompt = self.params.get("prompt")
+        if prompt is not None:
+            history.append(
+                SeedPrompt(
+                    value=prompt,
+                    data_type="text",
+                    role="user",
+                    sequence=max((seed.sequence for seed in history), default=-1) + 1,
+                )
+            )
         group = AttackSeedGroup(
             seeds=[SeedObjective(value=objective, harm_categories=self.params["harm_categories"]), *history]
         )
@@ -277,6 +305,14 @@ class Execute(Scenario):
             policy=context.incompatible_technique_policy,
         ):
             raise IncompatibleTechniqueError(f"Technique '{name}' is incompatible with the objective target")
+        missing = factory.check_objective_scorer(scorer=self._objective_scorer)
+        if missing:
+            raise IncompatibleTechniqueError(
+                f"Technique '{name}' is incompatible with the objective scorer:\n" + "\n".join(missing)
+            )
+        scoring_config = AttackScoringConfig(objective_scorer=self._objective_scorer)
+        if self.params.get("prompt") is not None and not factory.supports_prompt:
+            raise IncompatibleTechniqueError(f"Technique '{name}' cannot send a separate prompt")
         groups = await asyncio.to_thread(
             filter_seed_groups,
             seed_groups=context.seed_groups,
@@ -299,7 +335,7 @@ class Execute(Scenario):
         technique = await asyncio.to_thread(
             factory.create,
             objective_target=context.objective_target,
-            attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
+            attack_scoring_config=scoring_config,
             seed_group=prepared.seed_group,
             extra_request_converters=(
                 ConverterConfiguration.from_converters(converters=converters) if converters else None

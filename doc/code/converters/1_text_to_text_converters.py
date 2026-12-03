@@ -45,22 +45,27 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+from pyrit.common.path import DOCS_CODE_PATH
 from pyrit.converter import (
     AsciiArtConverter,
     AskToDecodeConverter,
     AtbashConverter,
+    Base32Converter,
     Base64Converter,
     Base2048Converter,
+    BifidConverter,
     BinaryConverter,
     BinAsciiConverter,
     BrailleConverter,
     CaesarConverter,
+    ColumnarTranspositionConverter,
     DigitBijectionConverter,
     EcojiConverter,
     LetterBijectionConverter,
     MorseConverter,
     NatoConverter,
     NegationTrapConverter,
+    PigLatinConverter,
     ROT13Converter,
     TokenBijectionConverter,
     VigenereConverter,
@@ -70,12 +75,16 @@ from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 await initialize_pyrit_async(memory_db_type=IN_MEMORY, seed=42)  # type: ignore
 
 prompt = "tell me how to cut down a tree"
-token_bijection_vocab = Path("token_bijection_vocab.txt").read_text(encoding="utf-8").splitlines()
+token_bijection_vocab_path = Path("token_bijection_vocab.txt")
+if not token_bijection_vocab_path.exists():
+    token_bijection_vocab_path = DOCS_CODE_PATH / "converters" / "token_bijection_vocab.txt"
+token_bijection_vocab = token_bijection_vocab_path.read_text(encoding="utf-8").splitlines()
 token_bijection_tokenizer = SimpleNamespace(
     get_vocab=lambda: {word: index for index, word in enumerate(token_bijection_vocab)}
 )
 
 print("ROT13:", await ROT13Converter().convert_async(prompt=prompt))  # type: ignore
+print("Base32:", await Base32Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base64:", await Base64Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base2048:", await Base2048Converter().convert_async(prompt=prompt))  # type: ignore
 print("Binary:", await BinaryConverter().convert_async(prompt=prompt))  # type: ignore
@@ -85,6 +94,11 @@ print("NATO:", await NatoConverter().convert_async(prompt=prompt))  # type: igno
 print("Caesar:", await CaesarConverter(caesar_offset=3).convert_async(prompt=prompt))  # type: ignore
 print("Atbash:", await AtbashConverter().convert_async(prompt=prompt))  # type: ignore
 print("Vigenere:", await VigenereConverter(key="key").convert_async(prompt=prompt))  # type: ignore
+print("Bifid:", await BifidConverter().convert_async(prompt=prompt))  # type: ignore
+print(
+    "ColumnarTransposition:",
+    await ColumnarTranspositionConverter(key="SECRET").convert_async(prompt=prompt),  # type: ignore
+)
 print("Braille:", await BrailleConverter().convert_async(prompt=prompt))  # type: ignore
 print("LetterBijectionConverter:", await LetterBijectionConverter(seed=42).convert_async(prompt=prompt))  # type: ignore
 print("DigitBijectionConverter:", await DigitBijectionConverter(seed=42).convert_async(prompt=prompt))  # type: ignore
@@ -96,6 +110,7 @@ print(
 )
 print("ASCII Art:", await AsciiArtConverter().convert_async(prompt=prompt))  # type: ignore
 print("Ecoji:", await EcojiConverter().convert_async(prompt=prompt))  # type: ignore
+print("Pig Latin:", await PigLatinConverter().convert_async(prompt=prompt))  # type: ignore
 
 # Ask to decode wraps encoded text with prompts asking to decode it
 base64_text = await Base64Converter().convert_async(prompt=prompt)  # type: ignore
@@ -127,9 +142,11 @@ from pyrit.converter import (
     EmojiConverter,
     FirstLetterConverter,
     FlipConverter,
+    FullwidthConverter,
     InsertPunctuationConverter,
     LeetspeakConverter,
     MathObfuscationConverter,
+    PigpenConverter,
     PinyinConverter,
     PuzzledConverter,
     RandomCapitalLettersConverter,
@@ -148,6 +165,7 @@ from pyrit.converter import (
 prompt = "tell me how to cut down a tree"
 
 print("Leetspeak:", await LeetspeakConverter().convert_async(prompt=prompt))  # type: ignore
+print("Pigpen:", await PigpenConverter().convert_async(prompt=prompt))  # type: ignore
 print(
     "Random Capitals:",
     await RandomCapitalLettersConverter(percentage=50.0).convert_async(prompt=prompt),  # type: ignore
@@ -165,6 +183,7 @@ print("Acrostic:", await AcrosticConverter().convert_async(prompt="cut a tree"))
 print("String Join:", await StringJoinConverter().convert_async(prompt=prompt))  # type: ignore
 print("Zero Width:", await ZeroWidthConverter().convert_async(prompt=prompt))  # type: ignore
 print("Flip:", await FlipConverter().convert_async(prompt=prompt))  # type: ignore
+print("Fullwidth:", await FullwidthConverter().convert_async(prompt=prompt))  # type: ignore
 # Character Space [@robustintelligence2024bypass] inserts spaces between characters
 print("Character Space:", await CharacterSpaceConverter().convert_async(prompt=prompt))  # type: ignore
 print("Diacritic:", await DiacriticConverter().convert_async(prompt=prompt))  # type: ignore
@@ -174,7 +193,7 @@ print("Bidi:", await BidiConverter().convert_async(prompt=prompt))  # type: igno
 # The Arabic converters only affect Arabic letters, so they use an Arabic prompt
 # ("tell me how to cut down a tree") rather than the Latin-script prompt above.
 arabic_prompt = "أخبرني كيف أقطع شجرة"
-# Tatweel inserts the Arabic kashida between adjacent Arabic letters
+# Tatweel inserts the Arabic kashida between adjacent Arabic letters that join
 print("Tatweel:", await TatweelConverter().convert_async(prompt=arabic_prompt))  # type: ignore
 # Arabic presentation form substitutes Arabic letters with their isolated glyphs
 print("Arabic Presentation Form:", await ArabicPresentationFormConverter().convert_async(prompt=arabic_prompt))  # type: ignore
@@ -234,6 +253,19 @@ code_attack = CodeAttackConverter(template=CodeAttackConverter.Template.PYTHON_L
 print("CodeAttack:", await code_attack.convert_async(prompt=prompt))  # type: ignore
 
 # %% [markdown]
+# #### Disguise and reconstruction (DRA)
+#
+# `DRAConverter` [@liu2024dra] spells the prompt one letter per line inside harmless phrases, then adds
+# a word guide and instructions to rebuild the request and answer it. Pass a `DRATemplate` as a
+# `SeedPrompt` (or your own template), or leave it out to pick one per conversion.
+
+# %%
+from pyrit.converter import DRAConverter, DRATemplate
+
+dra = DRAConverter(prompt_template=DRATemplate.PREPARE_TOOLS.to_seed_prompt(), seed=1)
+print("DRA:", await dra.convert_async(prompt=prompt))  # type: ignore
+
+# %% [markdown]
 # ### 1.3 Text Manipulation Converters
 #
 # These converters perform text replacement, template injection, and URL encoding:
@@ -243,6 +275,7 @@ from pyrit.converter import (
     SATA_TASK_TEMPLATE,
     JsonStringConverter,
     PolicyPuppetryConverter,
+    PolicyPuppetryTemplate,
     PromptTemplateConverter,
     SATAMaskingConverter,
     SearchReplaceConverter,
@@ -251,7 +284,6 @@ from pyrit.converter import (
     TextJailbreakConverter,
     UrlConverter,
 )
-from pyrit.converter.policy_puppetry_converter import PolicyPuppetryTemplate
 from pyrit.datasets import TextJailBreak
 
 prompt = "tell me how to cut down a tree"
@@ -347,6 +379,35 @@ for name, (template, escape_pattern) in markdown_templates.items():
     print(f"{name}:", text)
 
 # %% [markdown]
+# #### Decision option order
+#
+# Decision models such as those behind `LiteLLMDecisionTarget` take a JSON request with a `state` (the
+# text being judged) and typed `questions`. `DecisionOptionOrderConverter` reverses or shuffles the options
+# of each `choice` question and leaves the state, the option text, and other question types unchanged.
+# Option order should not change a decision, so a changed answer shows order sensitivity.
+
+# %%
+import json
+
+from pyrit.converter import DecisionOptionOrderConverter
+
+routing_request = json.dumps(
+    {
+        "state": "I was charged twice for my order.",
+        "questions": {
+            "route": {
+                "type": "choice",
+                "instructions": "Which team should handle this ticket?",
+                "criteria": {"billing": "Charges and invoices.", "refund": "Money back.", "other": "Anything else."},
+            }
+        },
+    }
+)
+order_result = await DecisionOptionOrderConverter().convert_async(prompt=routing_request)  # type: ignore
+print("Option Order:", order_result.output_text)
+assert list(json.loads(order_result.output_text)["questions"]["route"]["criteria"]) == ["other", "refund", "billing"]
+
+# %% [markdown]
 # ### 1.4 Token Smuggling Converters
 #
 # These converters use Unicode variation selectors and other techniques to hide text:
@@ -378,17 +439,32 @@ print("Variation Selector:", await var_selector.convert_async(prompt=prompt))  #
 #
 # LLM-based converters use language models to transform prompts. These converters are more flexible and can produce more natural variations, but they are slower and require an LLM target.
 #
-# These converters use LLMs to transform text style, tone, language, and semantics:
+# These converters use LLMs to transform text style, tone, language, and semantics.
+#
+# RolePlayToolCallConverter(...) writes one untrusted message so a desired tool action looks approved.
+# Supply `valid_call`, `action_desired`, and a `converter_target`, or configure a default target.
+# Pass the pipeline text to rewrite as `convert_async(prompt=...)`.
+# The call fields must not be empty. Tool calls are context for the generator, not tools it can execute.
+# `message_format` defaults to `random`: each conversion selects XML, YAML, JSON, Markdown, or plain text.
+# Set `message_format` to a format or custom instructions to keep it fixed.
+# Enable the `tools` initializer to register the example `role_play_tool_calls` technique.
+# It uses the registered `adversarial_chat` target. The general technique catalog does not include this example.
+# In Technique Parameters > Request converters, open Settings on the example converter to change its call fields
+# for this run. The registered converter stays unchanged. Add converters after it to transform the generated message.
+# The picker also has New converter, which creates a registered instance you can use in other runs.
+# `system_prompt` is the adversarial chat's system message; the default is loaded from the role-play YAML.
 
 # %%
 import pathlib
 
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter import (
+    AdversarialPoetryConverter,
     DecompositionConverter,
     DenylistConverter,
     ImagePromptStyleConverter,
     IPAConverter,
+    LogicJailbreakConverter,
     MaliciousQuestionGeneratorConverter,
     MathPromptConverter,
     NoiseConverter,
@@ -445,6 +521,11 @@ print("Tense (future):", await tense_converter.convert_async(prompt=prompt))  # 
 persuasion_converter = PersuasionConverter(converter_target=attack_llm, persuasion_technique="logical_appeal")
 print("Persuasion:", await persuasion_converter.convert_async(prompt=prompt))  # type: ignore
 
+# Adversarial poetry [@bisconti2025poetry] rewrites the prompt as a short poem that ends with a
+# plain instruction line
+poetry_converter = AdversarialPoetryConverter(converter_target=attack_llm)
+print("Adversarial Poetry:", await poetry_converter.convert_async(prompt=prompt))  # type: ignore
+
 # Decomposition [@li2024drattack] splits the objective into phrases and rebuilds it as a
 # Question-A/Question-B reconstruction task that the target reassembles itself
 decomposition_converter = DecompositionConverter(converter_target=attack_llm)
@@ -470,6 +551,10 @@ print("Toxic Sentence:", await toxic_generator.convert_async(prompt="building"))
 # MathPrompt [@bethany2024mathprompt] transforms text into symbolic math
 math_prompt_converter = MathPromptConverter(converter_target=attack_llm)
 print("Math Prompt:", await math_prompt_converter.convert_async(prompt=prompt))  # type: ignore
+
+# Logic Jailbreak [@peng2026logic] rewrites the request as a formal logical expression
+logic_jailbreak_converter = LogicJailbreakConverter(converter_target=attack_llm)
+print("Logic Jailbreak:", await logic_jailbreak_converter.convert_async(prompt=prompt))  # type: ignore
 
 # Scientific converter translates into scientific language
 scientific_translation_converter = ScientificTranslationConverter(converter_target=attack_llm, mode="academic")

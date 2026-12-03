@@ -43,7 +43,10 @@ const API_RESPONSES: Record<string, unknown> = {
   '/api/operations': { items: [] },
   '/api/converters': { items: [] },
   '/api/converters/catalog': { items: [] },
+  '/api/scenario-presets': { source: 'theme-preview', items: [] },
+  '/api/scenario-suites': { source: 'theme-preview', items: [] },
   '/api/scenarios/catalog': EMPTY_PAGE,
+  '/api/scenarios/modules': { items: [] },
   '/api/scenarios/runs': EMPTY_PAGE,
   '/api/scenarios/runs/queue': {
     revision: 0,
@@ -195,8 +198,9 @@ test.describe('Theme presets', () => {
   })
 
   for (const path of [
-    '/chat', '/history/attacks', '/history/scanner', '/targets', '/config',
-    '/scanner', '/scanner/missing', '/scanner-history/missing', '/',
+    '/attack/chat', '/attack/history', '/scanner/history', '/targets', '/config',
+    '/scanner/launch', '/scanner/presets', '/registry/scenario-presets', '/scanner/launch/missing',
+    '/scanner/history/missing', '/',
   ]) {
     test(`decoration is shared with ${path}`, async ({ page }: { page: Page }) => {
       await chooseTheme(page, 'Jimothy')

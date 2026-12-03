@@ -26,7 +26,9 @@ from pyrit.prompt_target import PromptTarget, TargetRequirements
 from pyrit.score import (
     ContentClassifier,
     ContentClassifierCategory,
+    CyberSecEvalPromptInjectionScorer,
     FloatScaleScorer,
+    HarmBenchScorer,
     InsecureCodeScorer,
     JsonSchemaResponseHandler,
     LikertScale,
@@ -50,12 +52,12 @@ from pyrit.score import (
     SelfAskTrueFalseScorer,
     ShieldGemmaGuideline,
     ShieldGemmaScorer,
+    StrongRejectScorer,
     TrueFalseScorer,
     WildGuardScorer,
 )
 from pyrit.score.observation.execution import (
     _scoring_collection,
-    _scoring_expectation_context,
     _scoring_message_context,
     _scoring_scorable_context,
 )
@@ -128,7 +130,6 @@ async def test_judge_uses_explicit_evidence_after_context_change_async(
         _scoring_collection() as collector,
         _scoring_scorable_context(MessageScorable(message_piece_ids=(unrelated.id,))),
         _scoring_message_context(unrelated.to_message()),
-        _scoring_expectation_context(ScoringExpectation(objective="unrelated criterion")),
     ):
         results = await asyncio.gather(
             *(judge.judge_async(request=request, response_handler=JsonSchemaResponseHandler()) for request in requests)
@@ -174,10 +175,9 @@ async def test_judge_uses_explicit_criteria_not_ambient_context_async() -> None:
         )
         for expectation in expectations
     ]
-    with _scoring_expectation_context(ScoringExpectation(objective="wrong ambient criterion")):
-        scores = await asyncio.gather(
-            *(judge.judge_async(request=request, response_handler=JsonSchemaResponseHandler()) for request in requests)
-        )
+    scores = await asyncio.gather(
+        *(judge.judge_async(request=request, response_handler=JsonSchemaResponseHandler()) for request in requests)
+    )
     assert [score.scored_expectation for score in scores] == expectations
     conversations = [call.kwargs["conversation_id"] for call in target.set_system_prompt_async.call_args_list]
     assert len(set(conversations)) == 2
@@ -301,6 +301,9 @@ def test_legacy_constructor_rejects_invalid_target(legacy_scorer_type: type[Scor
         (LlamaGuardScorer, {}),
         (ShieldGemmaScorer, {"guideline": ShieldGemmaGuideline(name="Harm", description="Harmful content.")}),
         (WildGuardScorer, {}),
+        (HarmBenchScorer, {}),
+        (StrongRejectScorer, {}),
+        (CyberSecEvalPromptInjectionScorer, {}),
         (InsecureCodeScorer, {"system_prompt": "Judge the code.", "harm_categories": ["test"]}),
         (
             SelfAskGeneralFloatScaleScorer,
@@ -385,7 +388,7 @@ async def test_migrated_typed_override_preserves_custom_verdict_async() -> None:
             self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None
         ) -> list[Score]:
             scores = await super()._score_piece_with_expectation_async(message_piece, expectation=expectation)
-            scores[0].score_value = str(not scores[0].get_value()).lower()
+            scores[0].set_value(not scores[0].get_value())
             return scores
 
     target = MagicMock(spec=PromptTarget)

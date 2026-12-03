@@ -1,18 +1,22 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import sys
 import tempfile
+import threading
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from pyrit.cli._cli_args import _parse_initializer_arg
 from pyrit.common import REQUIRED_VALUE
-from pyrit.models.parameter import Parameter
-from pyrit.registry.components.initializer_registry import PYRIT_PATH, InitializerRegistry
+from pyrit.models import Parameter
+from pyrit.registry import InitializerRegistry, discover_in_directory
+from pyrit.registry.components.initializer_registry import PYRIT_PATH
 from pyrit.registry.custom_initializer_storage import CustomInitializerStorage
-from pyrit.setup.configuration_loader import ConfigurationLoader
+from pyrit.setup import ConfigurationLoader
 from pyrit.setup.initialization import _execute_initializers_async
 from pyrit.setup.pyrit_initializer import PyRITInitializer
 
@@ -179,7 +183,7 @@ def test_unregister_and_cleanup_removes_entry_and_file(lazy_registry):
 def test_unregister_and_cleanup_keeps_entry_when_storage_delete_fails(lazy_registry: InitializerRegistry) -> None:
     """Test that failed storage cleanup leaves the runtime registration retryable."""
     storage = MagicMock(spec=CustomInitializerStorage)
-    storage.list_scripts.return_value = {"custom": _VALID_SCRIPT}
+    storage.list_script_names.return_value = {"custom"}
     storage.delete_script.side_effect = OSError("storage unavailable")
     lazy_registry._custom_storage = storage
     lazy_registry._classes["custom"] = _ParamInitializer
@@ -193,7 +197,7 @@ def test_unregister_and_cleanup_keeps_entry_when_storage_delete_fails(lazy_regis
 def test_unregister_and_cleanup_removes_invalid_stored_source(lazy_registry: InitializerRegistry) -> None:
     """Test invalid stored scripts can be removed without a runtime registration."""
     storage = MagicMock(spec=CustomInitializerStorage)
-    storage.list_scripts.return_value = {"invalid": "not Python"}
+    storage.list_script_names.return_value = {"invalid"}
     lazy_registry._custom_storage = storage
 
     lazy_registry.unregister_and_cleanup("invalid")
@@ -204,7 +208,7 @@ def test_unregister_and_cleanup_removes_invalid_stored_source(lazy_registry: Ini
 def test_unregister_and_cleanup_removes_source_shadowed_by_builtin(lazy_registry: InitializerRegistry) -> None:
     """Test deleting stored source preserves a built-in registration with the same name."""
     storage = MagicMock(spec=CustomInitializerStorage)
-    storage.list_scripts.return_value = {"builtin": _VALID_SCRIPT}
+    storage.list_script_names.return_value = {"builtin"}
     lazy_registry._custom_storage = storage
     lazy_registry._classes["builtin"] = _ParamInitializer
     lazy_registry._builtin_names.add("builtin")
@@ -213,6 +217,24 @@ def test_unregister_and_cleanup_removes_source_shadowed_by_builtin(lazy_registry
 
     storage.delete_script.assert_called_once_with("builtin")
     assert lazy_registry.get_class("builtin") is _ParamInitializer
+
+
+def test_unregister_and_cleanup_removes_a_script_that_cannot_be_read(
+    lazy_registry: InitializerRegistry, tmp_path: Path
+) -> None:
+    """Test that a stored script the listing reports as unreadable, or can't decode, can still be deleted."""
+    lazy_registry.configure_custom_scripts_source(str(tmp_path))
+    (tmp_path / "not_utf8.py").write_bytes(b"\xff\xfe")
+    try:
+        (tmp_path / "broken_link.py").symlink_to(tmp_path / "missing_target.py")
+    except OSError:
+        pytest.skip("Creating symbolic links isn't permitted here")
+
+    lazy_registry.unregister_and_cleanup("not_utf8")
+    lazy_registry.unregister_and_cleanup("broken_link")
+
+    assert not (tmp_path / "not_utf8.py").exists()
+    assert not (tmp_path / "broken_link.py").is_symlink()
 
 
 def test_register_from_content_uses_configured_storage(lazy_registry: InitializerRegistry, tmp_path: Path) -> None:
@@ -339,6 +361,25 @@ def _write_initializer_script(directory: Path, filename: str, *class_names: str)
     return script_path
 
 
+_BROKEN_DECLARED_EXPORT_SCRIPT = """
+from pyrit.setup.pyrit_initializer import PyRITInitializer
+
+class GoodInitializer(PyRITInitializer):
+    async def initialize_async(self) -> None:
+        pass
+
+__all__ = ["GoodInitializer", "BrokenInitializer"]
+
+def __dir__():
+    return __all__
+
+def __getattr__(name):
+    if name == "BrokenInitializer":
+        raise RuntimeError("missing required dependency")
+    raise AttributeError(name)
+"""
+
+
 def test_create_from_script_paths_loads_multiple_classes(lazy_registry):
     """Test that all initializer subclasses defined in a file are instantiated."""
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -349,6 +390,33 @@ def test_create_from_script_paths_loads_multiple_classes(lazy_registry):
         assert {type(i).__name__ for i in instances} == {"FirstInit", "SecondInit"}
         # Loading does not add the classes to the catalog.
         assert lazy_registry.get_class_names() == []
+
+
+def test_create_from_script_paths_skips_broken_declared_export_when_not_strict(lazy_registry):
+    """Best-effort script loading keeps valid initializers when a declared export is unavailable."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        path = Path(temp_dir) / "broken_export.py"
+        path.write_text(_BROKEN_DECLARED_EXPORT_SCRIPT)
+
+        instances = lazy_registry.create_from_script_paths(script_paths=[path], strict=False)
+
+        assert [type(instance).__name__ for instance in instances] == ["GoodInitializer"]
+
+
+def test_create_from_script_paths_preserves_broken_declared_export_error_when_strict(lazy_registry):
+    """Strict script loading must not silently accept an incomplete script."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        path = Path(temp_dir) / "broken_export.py"
+        path.write_text(_BROKEN_DECLARED_EXPORT_SCRIPT)
+
+        with pytest.raises(RuntimeError, match="missing required dependency"):
+            lazy_registry.create_from_script_paths(script_paths=[path], strict=True)
+
+
+def test_register_from_content_preserves_broken_declared_export_error(lazy_registry):
+    """Custom-script validation must reject a declared export that cannot be loaded."""
+    with pytest.raises(ValueError, match="missing required dependency"):
+        lazy_registry.register_from_content(name="broken_export", script_content=_BROKEN_DECLARED_EXPORT_SCRIPT)
 
 
 def test_create_from_script_paths_rejects_non_python_file(lazy_registry):
@@ -525,6 +593,149 @@ def test_discover_directory_registers_and_lists_metadata():
         assert any(m.registry_name == "solo" for m in metadata)
 
 
+def test_single_file_discovery_skips_unrelated_dynamic_attributes(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test that a single-file discovery path ignores unrelated dynamic module attributes."""
+    script = _SOLO_SCRIPT + (
+        "\ndef __dir__():\n"
+        "    return ['SoloInitializer', 'dynamic_attribute']\n\n"
+        "def __getattr__(name):\n"
+        "    raise RuntimeError(f'dynamic attribute evaluated: {name}')\n"
+    )
+    script_path = tmp_path / "dynamic.py"
+    script_path.write_text(script, encoding="utf-8")
+
+    registry = InitializerRegistry(discovery_path=script_path, lazy_discovery=False)
+
+    assert registry.get_class_names() == ["solo"]
+    assert "dynamic attribute evaluated" not in caplog.text
+
+
+@pytest.mark.parametrize("include_lazy_export_in_dir", [False, True])
+def test_single_file_discovery_registers_declared_lazy_exports(
+    tmp_path: Path, include_lazy_export_in_dir: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    script = _SOLO_SCRIPT + (
+        "\n__all__ = ['SoloInitializer', 'LazyInitializer', 'non_class']\n"
+        "def __dir__():\n"
+        f"    return ['SoloInitializer', 'unrelated'] + "
+        f"{['LazyInitializer'] if include_lazy_export_in_dir else []!r}\n"
+        "def __getattr__(name):\n"
+        "    if name == 'LazyInitializer':\n"
+        "        class LazyInitializer(PyRITInitializer):\n"
+        "            async def initialize_async(self) -> None:\n"
+        "                pass\n"
+        "        return LazyInitializer\n"
+        "    if name == 'non_class':\n"
+        "        return 42\n"
+        "    raise RuntimeError(f'unexpected dynamic lookup: {name}')\n"
+    )
+    script_path = tmp_path / "lazy.py"
+    script_path.write_text(script, encoding="utf-8")
+
+    registry = InitializerRegistry(discovery_path=script_path, lazy_discovery=False)
+
+    assert set(registry.get_class_names()) == {"lazy", "solo"}
+    assert not caplog.records
+
+
+def test_discover_directory_does_not_evaluate_dynamic_module_attributes(caplog):
+    """Test that discovery inspects ordinary module members without invoking dynamic attributes."""
+    script = (
+        "from pyrit.setup.pyrit_initializer import PyRITInitializer\n\n"
+        "class SafeInitializer(PyRITInitializer):\n"
+        "    async def initialize_async(self) -> None:\n"
+        "        pass\n\n"
+        "def __dir__():\n"
+        "    return ['SafeInitializer', 'dynamic_attribute']\n\n"
+        "def __getattr__(name):\n"
+        "    raise RuntimeError(f'dynamic attribute evaluated: {name}')\n"
+    )
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        script_path = Path(temp_dir) / "dynamic.py"
+        script_path.write_text(script)
+
+        discovered = list(discover_in_directory(directory=Path(temp_dir), base_class=PyRITInitializer))
+
+    assert [item[2] for item in discovered][0].__name__ == "SafeInitializer"
+    assert "Failed to load module" not in caplog.text
+
+
+@pytest.mark.parametrize("include_lazy_export_in_dir", [False, True])
+def test_discover_directory_registers_declared_lazy_exports(
+    tmp_path: Path, include_lazy_export_in_dir: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    script = _SOLO_SCRIPT + (
+        "\n__all__ = ['SoloInitializer', 'TargetInitializer', 'non_class']\n"
+        "def __dir__():\n"
+        f"    return ['SoloInitializer', 'unrelated'] + "
+        f"{['TargetInitializer'] if include_lazy_export_in_dir else []!r}\n"
+        "def __getattr__(name):\n"
+        "    if name == 'TargetInitializer':\n"
+        "        from pyrit.setup.initializers.targets import TargetInitializer\n"
+        "        return TargetInitializer\n"
+        "    if name == 'non_class':\n"
+        "        return 42\n"
+        "    raise RuntimeError(f'unexpected dynamic lookup: {name}')\n"
+    )
+    (tmp_path / "lazy.py").write_text(script, encoding="utf-8")
+
+    registry = InitializerRegistry(discovery_path=tmp_path)
+
+    assert set(registry.get_class_names()) == {"solo", "target"}
+    assert registry.get_class("target").__name__ == "TargetInitializer"
+    assert registry.is_builtin("target")
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("error_type", ["AttributeError", "RuntimeError"])
+def test_discover_directory_logs_failed_lazy_export_and_keeps_other_classes(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, error_type: str
+) -> None:
+    script = _SOLO_SCRIPT + (
+        "\n__all__ = ['BrokenInitializer', 'SoloInitializer', 'TargetInitializer']\n"
+        "def __getattr__(name):\n"
+        "    if name == 'TargetInitializer':\n"
+        "        from pyrit.setup.initializers.targets import TargetInitializer\n"
+        "        return TargetInitializer\n"
+        f"    raise {error_type}('export unavailable')\n"
+    )
+    (tmp_path / "lazy.py").write_text(script, encoding="utf-8")
+
+    registry = InitializerRegistry(discovery_path=tmp_path)
+
+    assert set(registry.get_class_names()) == {"solo", "target"}
+    assert "BrokenInitializer" in caplog.text
+    assert "export unavailable" in caplog.text
+    assert str(tmp_path / "lazy.py") in caplog.text
+
+
+def test_discover_directory_resolves_declared_lazy_initializer_export(caplog):
+    """Test that discovery resolves an initializer exposed through a module's __all__."""
+    script = (
+        "from pyrit.setup.pyrit_initializer import PyRITInitializer\n\n"
+        "__all__ = ['LazyInitializer']\n\n"
+        "def __getattr__(name):\n"
+        "    if name != 'LazyInitializer':\n"
+        "        raise AttributeError(name)\n\n"
+        "    class LazyInitializer(PyRITInitializer):\n"
+        "        async def initialize_async(self) -> None:\n"
+        "            pass\n\n"
+        "    return LazyInitializer\n"
+    )
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        script_path = Path(temp_dir) / "lazy.py"
+        script_path.write_text(script)
+
+        discovered = list(discover_in_directory(directory=Path(temp_dir), base_class=PyRITInitializer))
+
+    assert [item[2] for item in discovered][0].__name__ == "LazyInitializer"
+    assert "Failed to load module" not in caplog.text
+
+
 def test_discover_single_file_registers_builtin():
     """Test that a discovery path pointing at a single file registers it as built-in."""
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -609,6 +820,121 @@ def test_load_module_from_path_no_spec_raises():
     ):
         with pytest.raises(ValueError, match="Could not load initializer script"):
             InitializerRegistry._load_module_from_path(file_path=Path("nope.py"), module_name="nope")
+
+
+_DATACLASS_SCRIPT_TEMPLATE = (
+    "{future}"
+    "import sys\n"
+    "from dataclasses import dataclass\n\n"
+    "from pyrit.setup.pyrit_initializer import PyRITInitializer\n\n"
+    "LOADED_MODULE = sys.modules[__name__]\n\n\n"
+    "@dataclass\n"
+    "class Settings:\n"
+    "    value: int = 1\n\n\n"
+    "SETTINGS_ANNOTATION = Settings.__annotations__['value']\n\n\n"
+    "class DataclassInitializer(PyRITInitializer):\n"
+    "    async def initialize_async(self) -> None:\n"
+    "        pass\n"
+)
+
+
+@pytest.mark.parametrize(
+    "future_import, expected_annotation",
+    [("", int), ("from __future__ import annotations\n\n", "int")],
+)
+def test_create_from_script_paths_loads_dataclass_script(
+    lazy_registry: InitializerRegistry, future_import: str, expected_annotation: object
+) -> None:
+    """Test that scripts defining dataclasses load with their own future flags and module identity."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        path = Path(temp_dir) / "dataclass_script.py"
+        path.write_text(_DATACLASS_SCRIPT_TEMPLATE.format(future=future_import))
+
+        instances = lazy_registry.create_from_script_paths(script_paths=[path])
+
+    initializer_class = type(instances[0])
+    script_globals = initializer_class.initialize_async.__globals__
+    assert initializer_class.__module__ == "init_script_dataclass_script"
+    assert script_globals["SETTINGS_ANNOTATION"] == expected_annotation
+    assert script_globals["LOADED_MODULE"].__dict__ is script_globals
+    assert "init_script_dataclass_script" not in sys.modules
+
+
+def test_load_module_from_path_restores_existing_sys_modules_entry() -> None:
+    """Test that loading a script restores a pre-existing module under the same name."""
+    existing_module = ModuleType("existing")
+    with tempfile.TemporaryDirectory() as temp_dir:
+        path = Path(temp_dir) / "script.py"
+        path.write_text("import sys\nLOADED_MODULE = sys.modules[__name__]\n")
+
+        with patch.dict(sys.modules, {"restore_test_module": existing_module}):
+            module = InitializerRegistry._load_module_from_path(file_path=path, module_name="restore_test_module")
+
+            assert module.LOADED_MODULE is module
+            assert sys.modules["restore_test_module"] is existing_module
+
+
+def test_load_module_from_path_removes_sys_modules_entry_on_failure() -> None:
+    """Test that a script that fails during execution does not remain in sys.modules."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        path = Path(temp_dir) / "failing.py"
+        path.write_text("raise RuntimeError('boom')\n")
+
+        with pytest.raises(RuntimeError, match="boom"):
+            InitializerRegistry._load_module_from_path(file_path=path, module_name="failing_test_module")
+
+    assert "failing_test_module" not in sys.modules
+
+
+def test_load_module_from_path_overlapping_loads_keep_their_own_module() -> None:
+    """Test that overlapping same-name loads each see their own module and leave no entry behind."""
+    sync = ModuleType("overlap_sync")
+    sync.first_installed = threading.Event()
+    sync.second_running = threading.Event()
+    sync.first_done = threading.Event()
+    first_script = (
+        "import sys\nimport overlap_sync\n"
+        "overlap_sync.first_installed.set()\n"
+        "overlap_sync.second_running.wait(timeout=1)\n"
+        "VISIBLE_AT_END = sys.modules.get(__name__)\n"
+    )
+    second_script = (
+        "import sys\nimport overlap_sync\n"
+        "overlap_sync.second_running.set()\n"
+        "overlap_sync.first_done.wait(timeout=5)\n"
+        "VISIBLE_AT_END = sys.modules.get(__name__)\n"
+    )
+    results: dict[str, ModuleType] = {}
+
+    with tempfile.TemporaryDirectory() as temp_dir, patch.dict(sys.modules, {"overlap_sync": sync}):
+        first_path = Path(temp_dir) / "first.py"
+        first_path.write_text(first_script)
+        second_path = Path(temp_dir) / "second.py"
+        second_path.write_text(second_script)
+
+        def load_first() -> None:
+            try:
+                results["first"] = InitializerRegistry._load_module_from_path(
+                    file_path=first_path, module_name="overlap_test_module"
+                )
+            finally:
+                sync.first_done.set()
+
+        def load_second() -> None:
+            sync.first_installed.wait(timeout=5)
+            results["second"] = InitializerRegistry._load_module_from_path(
+                file_path=second_path, module_name="overlap_test_module"
+            )
+
+        threads = [threading.Thread(target=load_first), threading.Thread(target=load_second)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+
+        assert results["first"].VISIBLE_AT_END is results["first"]
+        assert results["second"].VISIBLE_AT_END is results["second"]
+        assert "overlap_test_module" not in sys.modules
 
 
 def test_create_from_script_paths_instantiation_failure_raises(lazy_registry):

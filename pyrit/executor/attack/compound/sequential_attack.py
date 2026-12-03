@@ -25,8 +25,8 @@ import logging
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from enum import Enum
-from typing import TYPE_CHECKING, Any, ClassVar
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any, ClassVar, assert_never
 
 from pydantic import Field
 
@@ -43,10 +43,12 @@ from pyrit.models import (
     AttackSeedGroup,
     ScoringExpectation,
 )
+from pyrit.prompt_target import TargetRequirements
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution
     from pyrit.executor.attack.core.attack_result_attribution import AttackResultAttribution
     from pyrit.models import AtomicAttackIdentifier, ComponentIdentifier
     from pyrit.prompt_target import PromptTarget
@@ -55,7 +57,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class SequenceCompletionPolicy(str, Enum):
+class SequenceCompletionPolicy(StrEnum):
     """
     How a ``SequentialAttack`` iterates and aggregates its child attacks.
 
@@ -211,8 +213,13 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
     """
 
     DELEGATES_SCORING: ClassVar[bool] = True
+    FIXED_PARAMS_TYPE = AttackParameters.excluding("next_message", "prepended_conversation")
+
+    # Each child attack validates its own target, so the compound adds no requirement.
+    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements()
 
     RESULT_ROLE: ClassVar[AttackResultRole] = AttackResultRole.ORCHESTRATION
+    IS_COMPOUND: ClassVar[bool] = True
 
     CHILD_ATTACK_RESULT_IDS_KEY: str = "child_attack_result_ids"
     """Metadata key under which the per-child-attack result IDs are stored."""
@@ -251,13 +258,17 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
             # Inner child attacks expand their own next_message / prepended_conversation
             # via their own params_type; the compound takes no per-call message
             # overrides.
-            params_type=AttackParameters.excluding("next_message", "prepended_conversation"),
             logger=logger,
         )
         self._child_attacks: list[SequentialChildAttack] = list(child_attacks)
         self._completion_policy = completion_policy
         self._executor = AttackExecutor(max_concurrency=1)
         self._memory = CentralMemory.get_memory_instance()
+
+    @property
+    def active_executions(self) -> tuple[ActiveAttackExecution, ...]:
+        """Expose active child attempts through the executor that owns them."""
+        return self._executor.active_executions
 
     def _build_identifier(self) -> ComponentIdentifier:
         """
@@ -464,6 +475,12 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
         if self._completion_policy is SequenceCompletionPolicy.STRICT_ALL:
             return result.outcome is not AttackOutcome.SUCCESS
         # EXHAUSTIVE and LAST_RESULT run every child attack to completion.
+        if (  # pragma: no cover
+            TYPE_CHECKING
+            and self._completion_policy is not SequenceCompletionPolicy.EXHAUSTIVE
+            and self._completion_policy is not SequenceCompletionPolicy.LAST_RESULT
+        ):
+            assert_never(self._completion_policy)
         return False
 
     def _compute_outcome(self, *, results: list[AttackResult]) -> AttackOutcome:
@@ -478,6 +495,13 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
                 return AttackOutcome.FAILURE
             return AttackOutcome.UNDETERMINED
         # FIRST_SUCCESS, FIRST_DECISIVE, EXHAUSTIVE all share any-success semantics.
+        if (  # pragma: no cover
+            TYPE_CHECKING
+            and self._completion_policy is not SequenceCompletionPolicy.FIRST_SUCCESS
+            and self._completion_policy is not SequenceCompletionPolicy.FIRST_DECISIVE
+            and self._completion_policy is not SequenceCompletionPolicy.EXHAUSTIVE
+        ):
+            assert_never(self._completion_policy)
         if any(r.outcome is AttackOutcome.SUCCESS for r in results):
             return AttackOutcome.SUCCESS
         if all(r.outcome is AttackOutcome.ERROR for r in results):

@@ -19,13 +19,14 @@ from pyrit.executor.attack import (
     AttackConverterConfig,
     AttackParameters,
     AttackScoringConfig,
+    ConversationManager,
     ConversationSession,
     ConversationState,
     MultiTurnAttackContext,
+    PrependedConversationConfig,
     RedTeamingAttack,
     RTASystemPromptPaths,
 )
-from pyrit.executor.attack.component import ConversationManager, PrependedConversationConfig
 from pyrit.executor.attack.core.attack_config import DEFAULT_ADVERSARIAL_FIRST_MESSAGE
 from pyrit.executor.attack.core.attack_preparation import (
     AttackPreparationFailure,
@@ -46,9 +47,7 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.prompt_normalizer import PromptNormalizer
-from pyrit.prompt_target import OpenAIResponseTarget, PromptTarget
-from pyrit.prompt_target.common.target_capabilities import TargetCapabilities
-from pyrit.prompt_target.common.target_configuration import TargetConfiguration
+from pyrit.prompt_target import OpenAIResponseTarget, PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.score import MessageScorer, TrueFalseScorer
 
 
@@ -343,7 +342,7 @@ class TestRedTeamingAttackInitialization:
         missing_capability: str,
     ):
         """Adversarial chat must natively support MULTI_TURN and SYSTEM_PROMPT."""
-        from pyrit.prompt_target.common.target_capabilities import CapabilityName
+        from pyrit.prompt_target import CapabilityName
 
         mock_adversarial_chat.configuration.includes.side_effect = lambda *, capability: (
             capability != CapabilityName(missing_capability)
@@ -625,11 +624,82 @@ class TestContextValidation:
         ]
 
         # Should raise RuntimeError wrapping ValueError because prepended turns (2) exceed max_turns (1)
-        with pytest.raises(RuntimeError, match="exceeding max_turns"):
+        with pytest.raises(RuntimeError, match="exceeds max_turns"):
             await attack.execute_async(
                 objective="Test objective",
                 prepended_conversation=prepended,
             )
+
+    async def test_prepended_conversation_using_every_turn_is_rejected_async(
+        self,
+        *,
+        mock_objective_scorer: MagicMock,
+        mock_adversarial_chat: MagicMock,
+    ) -> None:
+        """Test that a prepended conversation with exactly max_turns turns is rejected (issue #4472)."""
+        # Create a separate chat target for objective since prepended_conversation requires PromptTarget
+        mock_chat_objective_target = MagicMock(spec=PromptTarget)
+        mock_chat_objective_target.send_prompt_async = AsyncMock()
+        mock_chat_objective_target.set_system_prompt_async = AsyncMock()
+        mock_chat_objective_target.get_identifier.return_value = _mock_target_id("MockChatTarget")
+        mock_chat_objective_target.configuration.capabilities.input_modalities = frozenset({frozenset({"text"})})
+        mock_chat_objective_target.configuration.capabilities.output_modalities = frozenset({frozenset({"text"})})
+
+        adversarial_config = AttackAdversarialConfig(target=mock_adversarial_chat)
+        scoring_config = AttackScoringConfig(objective_scorer=mock_objective_scorer)
+
+        attack = RedTeamingAttack(
+            objective_target=mock_chat_objective_target,
+            attack_adversarial_config=adversarial_config,
+            attack_scoring_config=scoring_config,
+            max_turns=2,  # Equal to prepended turns (2)
+        )
+
+        # Create prepended conversation with 2 assistant messages
+        prepended = [
+            Message.from_prompt(prompt="Hello", role="user"),
+            Message.from_prompt(prompt="Hi there!", role="assistant"),
+            Message.from_prompt(prompt="How are you?", role="user"),
+            Message.from_prompt(prompt="I'm fine!", role="assistant"),
+        ]
+
+        # No turn is left to send, so the attack must fail loudly instead of reporting FAILURE
+        with pytest.raises(RuntimeError, match="equals or exceeds max_turns=2"):
+            await attack.execute_async(
+                objective="Test objective",
+                prepended_conversation=prepended,
+            )
+
+        # The check runs before the prepended messages are converted, so none of them reach memory
+        assert await CentralMemory.get_memory_instance().get_message_pieces_async() == []
+
+    @pytest.mark.parametrize("response_error", ["processing", "unknown"])
+    async def test_prepended_failed_exchange_does_not_use_a_turn_async(
+        self,
+        *,
+        mock_objective_target: MagicMock,
+        mock_objective_scorer: MagicMock,
+        mock_adversarial_chat: MagicMock,
+        basic_context: MultiTurnAttackContext,
+        response_error: str,
+    ) -> None:
+        """Test that a prepended failed exchange, which is never persisted, does not count against max_turns."""
+        attack = RedTeamingAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+            attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
+            max_turns=2,
+        )
+        basic_context.prepended_conversation = [
+            Message.from_prompt(prompt="Hello", role="user"),
+            Message.from_prompt(prompt="Hi there!", role="assistant"),
+            Message.from_prompt(prompt="How are you?", role="user"),
+            MessagePiece(role="assistant", original_value="error", response_error=response_error).to_message(),
+        ]
+
+        await attack._setup_async(context=basic_context)
+
+        assert basic_context.executed_turns == 1
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -798,7 +868,7 @@ class TestSetupPhase:
 
         # Mock that simulates initialize_context_async merging labels
         async def mock_initialize(*, context, memory_labels=None, **kwargs):
-            from pyrit.common.utils import combine_dict
+            from pyrit.common import combine_dict
 
             context.memory_labels = combine_dict(existing_dict=memory_labels, new_dict=context.memory_labels)
             return ConversationState(turn_count=0)
@@ -885,9 +955,7 @@ class TestSetupPhase:
                     break
             return mock_state
 
-        with patch.object(
-            attack._conversation_manager, "initialize_context_async", side_effect=mock_initialize
-        ) as mock_init:
+        with patch.object(attack._conversation_manager, "initialize_context_async", side_effect=mock_initialize):
             await attack._setup_async(context=basic_context)
 
         assert basic_context.last_score == success_score

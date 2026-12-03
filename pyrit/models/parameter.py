@@ -10,7 +10,7 @@ import types
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from enum import Enum
+from enum import Enum, StrEnum
 from pathlib import Path
 from typing import Any, Literal, Union, get_args, get_origin
 
@@ -26,7 +26,7 @@ from pydantic import (
     model_validator,
 )
 
-from pyrit.common.apply_defaults import REQUIRED_VALUE
+from pyrit.common import REQUIRED_VALUE
 
 _SUPPORTED_SCALAR_TYPES: tuple[type, ...] = (str, int, float, bool, Path)
 _SCALAR_NAME_TO_TYPE: dict[str, type | types.UnionType] = {
@@ -39,23 +39,24 @@ _SCALAR_NAME_TO_TYPE: dict[str, type | types.UnionType] = {
 }
 
 
-class ComponentType(str, Enum):
+class ComponentType(StrEnum):
     """
     The component family a registry reference resolves to.
 
     Each member maps one-to-one to a registry singleton that resolves references
     of that family by name (``TARGET`` → ``TargetRegistry``, ``CONVERTER`` →
     ``ConverterRegistry``, ``SCORER`` → ``ScorerRegistry``, ``SCENARIO`` →
-    ``ScenarioRegistry``).
+    ``ScenarioRegistry``, ``SOURCE`` → ``SourceRegistry``).
     """
 
     TARGET = "target"
     CONVERTER = "converter"
     SCORER = "scorer"
     SCENARIO = "scenario"
+    SOURCE = "source"
 
 
-class ParameterDestination(str, Enum):
+class ParameterDestination(StrEnum):
     """Where a declarative parameter is consumed at build time."""
 
     CONSTRUCTOR = "constructor"
@@ -95,8 +96,8 @@ class Parameter(BaseModel):
     value's live Python type and its allowed set (a ``Literal[...]`` or ``Enum``
     *is* the allowed set) and drives ``coerce_value`` / ``validate``; it is **not**
     serialized. Serialization instead projects the type into the display fields
-    ``type_name``, ``choices``, ``is_list``, ``sensitive``, ``multiline``, and
-    ``identity_conflicting`` (plus ``required`` from the ``REQUIRED_VALUE``
+    ``type_name``, ``choices``, ``is_list``, ``sensitive``, ``multiline``,
+    ``identity_conflicting``, and ``copy_locked`` (plus ``required`` from the ``REQUIRED_VALUE``
     sentinel), so a consumer can rebuild a usable contract from the registry
     without the live type travelling on the wire.
 
@@ -149,6 +150,13 @@ class Parameter(BaseModel):
         default=False,
         description="Whether this parameter must be omitted when identity-based authentication is selected.",
     )
+    copy_locked: bool = Field(
+        default=False,
+        description=(
+            "Whether a private copy keeps its source's value, because the parameter chooses where requests go "
+            "or how they authenticate."
+        ),
+    )
     destination: ParameterDestination = Field(
         default=ParameterDestination.CONSTRUCTOR,
         exclude=True,
@@ -169,27 +177,29 @@ class Parameter(BaseModel):
     @classmethod
     def _reconstruct_param_type_from_wire(cls, data: Any) -> Any:
         """
-        Rebuild the live ``param_type`` when validating from a serialized payload.
+        Restore live parameter metadata from a serialized payload.
 
         Serialization drops the live ``param_type`` and projects it onto the
         display fields ``type_name`` / ``choices`` / ``is_list``. A client that
         deserializes the wire form (e.g. the CLI consuming the REST catalog) has
         those fields but no live type; this reconstructs a coercion-capable
         ``param_type`` from them so the round-tripped ``Parameter`` can still
-        coerce and validate values. In-process construction (which already
-        supplies a live ``param_type``, or supplies neither) is left untouched.
+        coerce and validate values. The wire form also distinguishes a required
+        default from an optional null default using the ``required`` flag.
 
         Returns:
-            Any: The input unchanged, or a copy with ``param_type`` reconstructed
-                from the serialized display fields.
+            Any: The input unchanged, or a copy with live metadata restored.
         """
         if not isinstance(data, dict):
             return data
         needs_param_type = data.get("param_type") is None and "type_name" in data
         needs_reference = data.get("reference") is None and data.get("reference_type") is not None
-        if not needs_param_type and not needs_reference:
+        needs_required_default = data.get("required") is True and data.get("default") is None
+        if not (needs_param_type or needs_reference or needs_required_default):
             return data
         data = dict(data)
+        if needs_required_default:
+            data["default"] = REQUIRED_VALUE
         if needs_param_type:
             data["param_type"] = _param_type_from_display(
                 type_name=data.get("type_name"),
@@ -207,14 +217,15 @@ class Parameter(BaseModel):
     def _display_type(self) -> Any:
         """Wire type, where registry references are supplied as names."""
         if self.reference is None:
-            return _unwrap_optional(self.param_type)
+            return self.param_type
         annotation = _unwrap_optional(self.reference.annotation)
-        return list[str] if get_origin(annotation) is list else str
+        display_type = list[str] if get_origin(annotation) is list else str
+        return display_type | None if type(None) in get_args(self.reference.annotation) else display_type
 
     @computed_field
     @property
     def type_name(self) -> str:
-        """Display name of the parameter's type (e.g. ``'int'``, ``'str'``, ``'list[str]'``, ``'any'``)."""
+        """Wire type name, retaining nullability (e.g. ``'int | None'`` or ``'list[str] | None'``)."""
         return _render_type_name(self._display_type)
 
     @computed_field
@@ -228,13 +239,13 @@ class Parameter(BaseModel):
     def choices(self) -> list[str] | None:
         """Allowed values for a constrained scalar (``Literal`` / ``Enum``), or None when unconstrained."""
         members = display_choices(self._display_type)
-        return [str(member) for member in members] if members is not None else None
+        return [str(member) for member in members if member is not None] if members is not None else None
 
     @computed_field
     @property
     def is_list(self) -> bool:
         """True when the parameter accepts a list of values (e.g. ``list[str]``)."""
-        return get_origin(self._display_type) is list
+        return get_origin(_unwrap_optional(self._display_type)) is list
 
     @property
     def is_path(self) -> bool:
@@ -245,6 +256,27 @@ class Parameter(BaseModel):
     def is_path_or_str(self) -> bool:
         """Whether this parameter accepts paths or strings without URL normalization."""
         return self.reference is None and _is_path_or_str(self.param_type)
+
+    @property
+    def mentions_path(self) -> bool:
+        """Whether a value of this parameter can name a file or folder on the server."""
+        return self.reference is None and _mentions_path(self.param_type)
+
+    def is_allowed_external_input(self, *, allowed_path_params: frozenset[str] = frozenset()) -> bool:
+        """
+        Return whether an external caller may set this parameter.
+
+        A parameter that can name a file or folder on the server is allowed only when
+        it is in ``allowed_path_params``.
+
+        Args:
+            allowed_path_params (frozenset[str]): Path parameters the caller has made safe.
+                Defaults to none.
+
+        Returns:
+            bool: True for an external input that names no server path, or whose path is allowed.
+        """
+        return self.is_external_input and (not self.mentions_path or self.name in allowed_path_params)
 
     @computed_field
     @property
@@ -273,6 +305,16 @@ class Parameter(BaseModel):
         return _render_default_value(value)
 
     @property
+    def is_seed_prompt(self) -> bool:
+        """Whether the declared value is a SeedPrompt, optionally nullable."""
+        annotation = _unwrap_optional(self.param_type)
+        if not isinstance(annotation, type) or annotation.__name__ != "SeedPrompt":
+            return False
+        from pyrit.models.seeds.seed_prompt import SeedPrompt
+
+        return annotation is SeedPrompt
+
+    @property
     def is_string_coercible(self) -> bool:
         """
         Whether a single string token can be coerced to this parameter's value.
@@ -287,7 +329,7 @@ class Parameter(BaseModel):
         """
         if self.reference is not None or self.opaque:
             return False
-        return _is_scalar_param_type(_unwrap_optional(self.param_type))
+        return _is_scalar_param_type(_unwrap_optional(self.param_type)) or self.is_seed_prompt
 
     @property
     def is_external_input(self) -> bool:
@@ -301,6 +343,7 @@ class Parameter(BaseModel):
         alternative, as for ``api_key: str | Callable[...]`` or
         ``font_size: int | tuple[int, int]``; the other alternatives are for in-process
         callers. Other parameters take Python objects from in-process callers only.
+        ``SeedPrompt`` parameters accept prompt text at this boundary.
 
         Returns:
             bool: True when external callers may supply this parameter.
@@ -309,6 +352,8 @@ class Parameter(BaseModel):
             return True
         if self.opaque:
             return False
+        if self.is_seed_prompt:
+            return True
         param_type = _unwrap_optional(self.param_type)
         if _is_scalar_param_type(param_type):
             return True
@@ -330,12 +375,21 @@ class Parameter(BaseModel):
         catalog description changes, and registry metadata keeps the full annotation. A default the
         described form cannot hold is left out, so callers omit the value and the constructor
         default applies.
+        ``SeedPrompt`` values are described as multiline text, including loaded defaults.
 
         Returns:
             Parameter: This parameter, or a copy whose ``param_type`` is the external form.
         """
         if self.reference is not None or self.variants is not None or self.opaque:
             return self
+        if self.is_seed_prompt:
+            return self.model_copy(
+                update={
+                    "param_type": str | None if type(None) in get_args(self.param_type) else str,
+                    "multiline": True,
+                    "default": self.default.value if hasattr(self.default, "value") else self.default,
+                }
+            )
         external_type = _external_input_type(self.param_type)
         if external_type == self.param_type:
             return self
@@ -372,10 +426,12 @@ class Parameter(BaseModel):
             return False
         if self.reference is not None or self.variants is not None:
             return True
+        if self.is_seed_prompt:
+            return True
         annotation = _unwrap_optional(self.param_type)
         if get_origin(annotation) is list:
-            annotation = get_args(annotation)[0] if get_args(annotation) else None
-        return annotation in (str, int, float, bool) or bool(self.choices)
+            annotation = _unwrap_optional(get_args(annotation)[0]) if get_args(annotation) else None
+        return annotation in (str, int, float, bool) or get_origin(annotation) is Literal or bool(self.choices)
 
     def validate_json_value(self, value: Any) -> Any:
         """
@@ -392,6 +448,9 @@ class Parameter(BaseModel):
         """
         if not self.is_json_input:
             raise ValueError(f"Parameter '{self.name}' requires a Python value; it is not supported through REST")
+        if self.is_seed_prompt:
+            annotation = str | None if type(None) in get_args(self.param_type) else str
+            return TypeAdapter(annotation).validate_python(value, strict=True)
         TypeAdapter(JsonValue).validate_python(value, strict=True)
         if self.variants is not None:
             return value
@@ -416,6 +475,14 @@ class Parameter(BaseModel):
         """
         if self.reference is not None or self.variants is not None or not self.is_json_input:
             raise ValueError(f"Parameter '{self.name}' has no lossless scalar JSON projection")
+        if self.is_seed_prompt:
+            from pyrit.models.seeds.seed_prompt import SeedPrompt
+
+            if value is None:
+                return None
+            if not isinstance(value, SeedPrompt):
+                raise ValueError(f"Parameter '{self.name}' expects a SeedPrompt")
+            return value.value
         if isinstance(value, Enum):
             value = value.value
         if isinstance(value, list):
@@ -457,6 +524,16 @@ class Parameter(BaseModel):
             return _coerce_list(param_name=self.name, param_type=param_type, raw_value=raw_value)
         if _is_scalar_param_type(param_type):
             return _coerce_simple_value(param_name=self.name, annotation=param_type, raw_value=raw_value)
+        if self.is_seed_prompt:
+            from pyrit.models.seeds.seed_prompt import SeedPrompt
+
+            if isinstance(raw_value, SeedPrompt):
+                return raw_value
+            if not isinstance(raw_value, str):
+                raise ValueError(f"Parameter '{self.name}' expects prompt text or a SeedPrompt")
+            prompt = SeedPrompt(value=raw_value, data_type="text", is_jinja_template=True)
+            prompt.parameters = prompt.get_template_parameter_names()
+            return prompt
         return raw_value
 
     def validate_value(self, value: Any) -> None:
@@ -477,7 +554,7 @@ class Parameter(BaseModel):
             except ValidationError as exc:
                 raise ValueError(f"Parameter '{self.name}' expects {self.type_name}: {exc}") from exc
 
-    def validate(self) -> None:  # type: ignore[ty:invalid-method-override]
+    def validate(self) -> None:  # type: ignore[ty:incompatible-method-override]
         """
         Reject a declaration with an unsupported ``param_type``.
 
@@ -493,12 +570,12 @@ class Parameter(BaseModel):
         if self.reference is not None or self.opaque or self.variants is not None:
             return
         param_type = _unwrap_optional(self.param_type)
-        if param_type is None or _is_scalar_param_type(param_type):
+        if param_type is None or _is_scalar_param_type(param_type) or self.is_seed_prompt:
             return
         if get_origin(param_type) is list:
             type_args = get_args(param_type)
             element_type = type_args[0] if type_args else str
-            if _is_scalar_param_type(element_type):
+            if _is_scalar_param_type(_unwrap_optional(element_type)):
                 return
         if self.default is not None:
             return
@@ -570,6 +647,7 @@ def _is_non_path_json_type(annotation: Any) -> bool:
     if get_origin(annotation) in (list, Collection, Sequence):
         type_args = get_args(annotation)
         annotation = type_args[0] if len(type_args) == 1 else None
+    annotation = _unwrap_optional(annotation)
     return _is_scalar_param_type(annotation) and annotation is not Path and not _is_path_or_str(annotation)
 
 
@@ -626,6 +704,8 @@ def _coerce_simple_value(*, param_name: str, annotation: Any, raw_value: Any) ->
         ValueError: If the value is not a valid member of a ``Literal``/``Enum`` or
             cannot be coerced to the annotated scalar type.
     """
+    if raw_value is None and type(None) in get_args(annotation):
+        return None
     annotation = _unwrap_optional(annotation)
     if _is_path_or_str(annotation):
         if isinstance(raw_value, (Path, str)):
@@ -660,7 +740,10 @@ def _coerce_literal(*, param_name: str, annotation: Any, raw_value: Any) -> Any:
     """
     allowed = get_args(annotation)
     for member in allowed:
-        if str(raw_value) == str(member):
+        if type(raw_value) is type(member) and raw_value == member:
+            return member
+    for member in allowed:
+        if raw_value is not None and member is not None and str(raw_value) == str(member):
             return member
     raise ValueError(f"Parameter '{param_name}' expected one of {[str(a) for a in allowed]}, got {raw_value!r}.")
 
@@ -750,7 +833,7 @@ def _coerce_list(*, param_name: str, param_type: Any, raw_value: Any) -> list[An
     type_args = get_args(param_type)
     element_type = type_args[0] if type_args else str
 
-    if _is_scalar_param_type(element_type):
+    if _is_scalar_param_type(_unwrap_optional(element_type)):
         return [
             _coerce_simple_value(param_name=param_name, annotation=element_type, raw_value=item) for item in raw_value
         ]
@@ -780,6 +863,7 @@ def _param_type_from_display(*, type_name: str | None, choices: list[str] | None
     display base scalar name back to a concrete scalar type, rebuilds a
     constrained set as ``Literal[...]`` from ``choices`` (typed by the base
     scalar), and wraps the element type in ``list[...]`` for a list parameter.
+    `` | None`` is decoded at its declared level, including inside a list.
     The unconstrained ``"any"`` (or an absent name) maps back to ``None``.
 
     Args:
@@ -793,14 +877,24 @@ def _param_type_from_display(*, type_name: str | None, choices: list[str] | None
     """
     if not type_name or type_name == "any":
         return None
-    base_name = type_name.removeprefix("list[").rstrip("]") if is_list else type_name
-    base_type = _SCALAR_NAME_TO_TYPE.get(base_name, str)
+    if type_name.endswith(" | None"):
+        annotation = _param_type_from_display(
+            type_name=type_name.removesuffix(" | None"), choices=choices, is_list=is_list
+        )
+        return annotation | None if annotation is not None else None
+    if is_list:
+        element_name = type_name[5:-1] if type_name.startswith("list[") and type_name.endswith("]") else type_name
+        element_type = _param_type_from_display(type_name=element_name, choices=choices, is_list=False)
+        return list[element_type]  # ty: ignore[invalid-type-form]
+    if type_name == "None":
+        return Literal[None]
+    base_type = _SCALAR_NAME_TO_TYPE.get(type_name, str)
     if choices:
         coerced = tuple(_coerce_simple_value(param_name="", annotation=base_type, raw_value=c) for c in choices)
         element_type: Any = Literal[coerced]  # ty: ignore[invalid-type-form]
     else:
         element_type = base_type
-    return list[element_type] if is_list else element_type  # ty: ignore[invalid-type-form]
+    return element_type
 
 
 def _render_type_name(param_type: Any) -> str:
@@ -810,8 +904,8 @@ def _render_type_name(param_type: Any) -> str:
     A constrained scalar (``Literal[...]``) renders as its base scalar name so the
     display + round-trip works; the allowed members travel via ``choices``. A
     ``list[...]`` renders as ``list[<element>]`` and ``None`` renders as ``"any"``.
-    ``Optional[X]`` / ``X | None`` is unwrapped to ``X`` first, matching ``choices``
-    and coercion, so the base scalar name surfaces (e.g. ``Optional[int]`` → ``"int"``).
+    Nullable types retain `` | None`` at their declared level. ``None`` members of
+    a ``Literal`` are represented in the type name rather than as string choices.
 
     Args:
         param_type (Any): The parameter type (None, builtin, ``Literal``, or a
@@ -822,24 +916,27 @@ def _render_type_name(param_type: Any) -> str:
     """
     if param_type is None:
         return "any"
-    param_type = _unwrap_optional(param_type)
+    unwrapped = _unwrap_optional(param_type)
+    if unwrapped != param_type:
+        name = _render_type_name(unwrapped)
+        return name if name == "None" or name.endswith(" | None") else f"{name} | None"
     if _is_path_or_str(param_type):
-        return "Path | str"
+        return "Path | str | None" if type(None) in get_args(param_type) else "Path | str"
     if get_origin(param_type) is Literal:
         args = get_args(param_type)
-        literal_type_name: str = type(args[0]).__name__ if args else "str"
-        return literal_type_name
+        members = [member for member in args if member is not None]
+        if not members:
+            return "None"
+        member: object = members[0]
+        name = type(member).__name__
+        return f"{name} | None" if None in args else name
     if get_origin(param_type) is list:
         type_args = get_args(param_type)
-        element_type = _unwrap_optional(type_args[0]) if type_args else str
-        if get_origin(element_type) is Literal:
-            element_args = get_args(element_type)
-            element_name = type(element_args[0]).__name__ if element_args else "str"
-            return f"list[{element_name}]"
+        element_type = type_args[0] if type_args else str
         if isinstance(element_type, type) and issubclass(element_type, Enum):
             member = next(iter(element_type), None)
             return f"list[{type(member.value).__name__ if member is not None else 'str'}]"
-        if _is_scalar_param_type(element_type):
+        if _is_scalar_param_type(_unwrap_optional(element_type)):
             return f"list[{_render_type_name(element_type)}]"
     # Detect parameterized generics (list[str], dict[str, int], ...) reliably across Python
     # versions: get_origin returns the unparameterized type for GenericAlias, None otherwise.

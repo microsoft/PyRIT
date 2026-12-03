@@ -2,19 +2,21 @@
 # Licensed under the MIT license.
 
 import copy
-from typing import TYPE_CHECKING, cast
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Self, cast
 
 if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
 
 from pyrit.models import (
     ComponentIdentifier,
+    FloatFeedback,
     Scorable,
+    ScorableUnion,
     Score,
     ScoringExpectation,
 )
-from pyrit.score.score_utils import ORIGINAL_FLOAT_VALUE_KEY
-from pyrit.score.scorer import Scorer
+from pyrit.score.scorer import Scorer, SnapshotParticipation, _set_snapshot_participation
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
 
@@ -48,7 +50,7 @@ class TrueFalseInverterScorer(TrueFalseScorer):
             ComponentIdentifier: The identifier for this scorer.
         """
         return self._create_identifier(
-            score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:unresolved-attribute]
+            score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
             sub_scorers=[self._scorer.get_identifier()],
         )
 
@@ -61,7 +63,7 @@ class TrueFalseInverterScorer(TrueFalseScorer):
         """
         return self._scorer.get_chat_target()
 
-    def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> Scorer:
+    def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> Self:
         """
         Apply the policy to the wrapped scorer.
 
@@ -72,9 +74,7 @@ class TrueFalseInverterScorer(TrueFalseScorer):
             Scorer: ``self`` when the wrapped scorer is unchanged, otherwise a copy wrapping
             the updated scorer.
         """
-        scoped_inner = cast(
-            "TrueFalseScorer", self._scorer.with_scorer_block_policy(raise_if_scorer_blocks=raise_if_scorer_blocks)
-        )
+        scoped_inner = self._scorer.with_scorer_block_policy(raise_if_scorer_blocks=raise_if_scorer_blocks)
         if scoped_inner is self._scorer:
             return self
         scoped = copy.copy(self)
@@ -84,6 +84,29 @@ class TrueFalseInverterScorer(TrueFalseScorer):
     def _get_child_scorers(self) -> tuple[Scorer, ...]:
         """Return the scorer whose verdict is inverted."""
         return (self._scorer,)
+
+    async def _filter_matching_scores_by_snapshot_async(
+        self,
+        *,
+        scores: Sequence[Score],
+        scorable: Scorable,
+        expectation: ScoringExpectation | None,
+        used_observation_ids: dict[str, set[str]],
+        participation_by_score: dict[str, SnapshotParticipation | None],
+    ) -> list[Score]:
+        """
+        Validate the wrapped scorer's snapshot without changing the inverted result.
+
+        Returns:
+            list[Score]: The candidates linked to the wrapped scorer's current snapshot.
+        """
+        return await self._filter_matching_scores_by_children_async(
+            scores=scores,
+            scorable=scorable,
+            expectation=expectation,
+            used_observation_ids=used_observation_ids,
+            participation_by_score=participation_by_score,
+        )
 
     async def _score_scorable_async(
         self,
@@ -107,7 +130,12 @@ class TrueFalseInverterScorer(TrueFalseScorer):
         )
         if not scores:
             return []
-        return self._invert(scores)
+        inverted = self._invert(scores)
+        for result, child_score in zip(inverted, scores, strict=True):
+            result.scorable = cast("ScorableUnion", scorable)
+            result.message_piece_id = self._piece_id_from_scorable(scorable)
+            _set_snapshot_participation(score=result, child_scores={0: child_score})
+        return inverted
 
     def _invert(self, scores: list[Score]) -> list[Score]:
         """
@@ -127,13 +155,11 @@ class TrueFalseInverterScorer(TrueFalseScorer):
                 f"Inverted score from {scorer_type} is undetermined\n{inv_score.score_rationale}"
             )
         else:
-            inv_score.score_value = str(True) if not inv_score.get_value() else str(False)
+            inv_score.set_value(not inv_score.get_value())
             # The wrapped threshold score's float describes the uninverted verdict, and
             # normalize_score_to_float would prefer it over this one.
-            if inv_score.score_metadata and ORIGINAL_FLOAT_VALUE_KEY in inv_score.score_metadata:
-                inv_score.score_metadata = {
-                    k: v for k, v in inv_score.score_metadata.items() if k != ORIGINAL_FLOAT_VALUE_KEY
-                }
+            if inv_score.score_metadata:
+                inv_score.score_metadata = FloatFeedback.remove_from(inv_score.score_metadata)
             inv_score.score_value_description = "Inverted score: " + str(inv_score.score_value_description)
             inv_score.score_rationale = (
                 f"Inverted score from {scorer_type} result: {inv_score.score_value}\n{inv_score.score_rationale}"

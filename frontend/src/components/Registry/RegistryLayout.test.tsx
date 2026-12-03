@@ -1,3 +1,5 @@
+import { lazy } from 'react'
+import type { ReactElement } from 'react'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
@@ -21,10 +23,8 @@ function renderLayout(initialPath = '/registry/targets') {
             <Route path="converters" element={<div>Converter registry content</div>} />
             <Route path="techniques" element={<div>Technique registry content</div>} />
             <Route path="scenario-presets" element={<div>Preset library content</div>} />
-            <Route path="scenario-presets/new" element={<div>Preset editor content</div>} />
+            <Route path="scenario-presets/:presetName/edit" element={<div>Scenario editor content</div>} />
             <Route path="scorers" element={<div>Scorer registry content</div>} />
-            <Route path="scenario-suites" element={<div>Suite library content</div>} />
-            <Route path="scenario-suites/new" element={<div>Suite editor content</div>} />
           </Route>
         </Routes>
       </MemoryRouter>
@@ -33,14 +33,82 @@ function renderLayout(initialPath = '/registry/targets') {
 }
 
 describe('RegistryLayout', () => {
-  it('shows target, converter, preset, and suite registry tabs', () => {
+  it('keeps the tabs in place while a tab is still loading', async () => {
+    let resolveTab: (module: { default: () => ReactElement }) => void = () => {}
+    const LoadingTab = lazy(() => new Promise<{ default: () => ReactElement }>((resolve) => { resolveTab = resolve }))
+    render(
+      <FluentProvider theme={webLightTheme}>
+        <MemoryRouter initialEntries={['/registry/converters']}>
+          <Routes>
+            <Route path="/registry" element={<RegistryLayout />}>
+              <Route path="converters" element={<LoadingTab />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </FluentProvider>,
+    )
+
+    expect(screen.getByRole('tab', { name: 'Converters' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByText('Loading...')).toBeInTheDocument()
+
+    resolveTab({ default: () => <div>Converter registry content</div> })
+
+    expect(await screen.findByText('Converter registry content')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Converters' })).toBeInTheDocument()
+  })
+
+  it('keeps the tabs when a tab fails to load and clears the error on another tab', async () => {
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+    const user = userEvent.setup()
+    const FailingTab = () => { throw new Error('Failed to fetch dynamically imported module') }
+    render(
+      <FluentProvider theme={webLightTheme}>
+        <MemoryRouter initialEntries={['/registry/converters']}>
+          <Routes>
+            <Route path="/registry" element={<RegistryLayout />}>
+              <Route path="targets" element={<div>Target registry content</div>} />
+              <Route path="converters" element={<FailingTab />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </FluentProvider>,
+    )
+
+    expect(screen.getByTestId('error-boundary-fallback')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Converters' })).toHaveAttribute('aria-selected', 'true')
+
+    await user.click(screen.getByRole('tab', { name: 'Targets' }))
+
+    expect(screen.queryByTestId('error-boundary-fallback')).not.toBeInTheDocument()
+    expect(screen.getByText('Target registry content')).toBeInTheDocument()
+    consoleSpy.mockRestore()
+  })
+
+  it('shows target, converter, and scenario preset registry tabs', () => {
     renderLayout()
 
     expect(screen.getByRole('tab', { name: 'Targets' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('tab', { name: 'Converters' })).toHaveAttribute('aria-selected', 'false')
     expect(screen.getByRole('tab', { name: 'Scenario presets' })).toHaveAttribute('aria-selected', 'false')
-    expect(screen.getByRole('tab', { name: 'Suites' })).toHaveAttribute('aria-selected', 'false')
     expect(screen.getByText('Target registry content')).toBeInTheDocument()
+  })
+
+  it('lists presets under one Scenario presets tab', () => {
+    renderLayout()
+
+    expect(screen.queryByRole('tab', { name: 'Suites' })).not.toBeInTheDocument()
+    expect(screen.getAllByRole('tab')).toEqual(
+      ['Targets', 'Converters', 'Scorers', 'Techniques', 'Scenario presets'].map(
+        (name: string) => screen.getByRole('tab', { name }),
+      ),
+    )
+  })
+
+  it('selects the Targets tab on the bare registry route', () => {
+    renderLayout('/registry')
+
+    expect(screen.getByRole('tab', { name: 'Targets' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: 'Scenario presets' })).toHaveAttribute('aria-selected', 'false')
   })
 
   it('navigates between registry sections', async () => {
@@ -66,28 +134,11 @@ describe('RegistryLayout', () => {
     expect(screen.getByText('Preset library content')).toBeInTheDocument()
   })
 
-  it('keeps the preset tab selected on a nested preset route', () => {
-    renderLayout('/registry/scenario-presets/new')
+  it('keeps the Scenario presets tab selected while editing one of its scenarios', () => {
+    renderLayout('/registry/scenario-presets/nightly_probe/edit')
 
     expect(screen.getByRole('tab', { name: 'Scenario presets' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByText('Preset editor content')).toBeInTheDocument()
-  })
-
-  it('opens the suite library and keeps the tab selected on nested routes', async () => {
-    const user = userEvent.setup()
-    renderLayout()
-
-    await user.click(screen.getByRole('tab', { name: 'Suites' }))
-
-    expect(screen.getByRole('tab', { name: 'Suites' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByText('Suite library content')).toBeInTheDocument()
-  })
-
-  it('keeps the suite tab selected on the new-suite route', () => {
-    renderLayout('/registry/scenario-suites/new')
-
-    expect(screen.getByRole('tab', { name: 'Suites' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByText('Suite editor content')).toBeInTheDocument()
+    expect(screen.getByText('Scenario editor content')).toBeInTheDocument()
   })
 
   it('supports the Techniques direct URL and browser history', async () => {

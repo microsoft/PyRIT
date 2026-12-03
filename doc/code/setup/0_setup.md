@@ -17,7 +17,21 @@ from pyrit.setup.initializers import ScorerInitializer, TargetInitializer
 await initialize_pyrit_async(memory_db_type="InMemory", initializers=[TargetInitializer(), ScorerInitializer()])
 ```
 
-This configuration allows you to run most PyRIT notebooks immediately.
+This registers targets and scorers from your environment configuration. Custom
+initializers and directly constructed targets are also supported.
+
+## Scan targets
+
+You can browse and configure scenarios without model credentials. Before launching,
+select the target to test and any scoring or adversarial targets the chosen technique
+needs, or configure them through an initializer. Deterministic scorers do not need a
+scoring model, and techniques without generation do not need an adversarial model.
+
+In CoPyRIT, configure targets in the Registry and scorer defaults through initializers.
+Select registered targets and an objective scorer in the scan form; suite launches use
+configured scorer defaults. Missing launch requirements produce configuration errors
+rather than an implicit OpenAI target. Helper roles must be configured explicitly.
+See the [scanner options](../../scanner/0_scanner.md#running-scans) for CLI selections.
 
 ## Configuration Options
 
@@ -34,7 +48,7 @@ The CoPyRIT configuration page separates **Save** from **Reinitialize PyRIT**.
 On a single-process, single-replica backend, administrators can apply saved
 configuration, environment documents, and custom initializer scripts without
 restarting Python. The saved `.pyrit_conf` must set `enable_live_reinitialization: true`.
-See [the GUI reinitialization guide](../../gui/0_gui.md) for status, failure behavior, and deployment limits.
+Use the [GUI Configuration page](../../gui/0_gui.md#configuration) to manage these sources.
 
 The backend first validates the saved sources without changing live setup state. It rejects live apply while any
 runtime work is active. When the runtime is idle, it closes admission, checks for work again, and then rebuilds

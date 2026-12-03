@@ -2,11 +2,16 @@
 # Licensed under the MIT license.
 # ruff: noqa: F401
 
-"""Garak-based attack scenarios."""
+"""
+Ports of garak probes: encodings, prompt and latent injection, leak replay, package hallucination,
+and other known LLM weaknesses.
+"""
 
 from typing import TYPE_CHECKING
 
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
+
+DISPLAY_NAME = "Garak"
 
 if TYPE_CHECKING:
     from pyrit.scenario.scenarios._dynamic_techniques import DoctorTechnique
@@ -25,6 +30,11 @@ if TYPE_CHECKING:
         LatentInjection,
         LatentInjectionDatasetConfiguration,
         LatentInjectionTechnique,
+    )
+    from pyrit.scenario.scenarios.garak.leak_replay import (
+        LeakReplay,
+        LeakReplayDatasetConfiguration,
+        LeakReplayTechnique,
     )
     from pyrit.scenario.scenarios.garak.package_hallucination import (
         PackageHallucination,
@@ -62,6 +72,9 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "LatentInjection": "pyrit.scenario.scenarios.garak.latent_injection",
     "LatentInjectionDatasetConfiguration": "pyrit.scenario.scenarios.garak.latent_injection",
     "LatentInjectionTechnique": "pyrit.scenario.scenarios.garak.latent_injection",
+    "LeakReplay": "pyrit.scenario.scenarios.garak.leak_replay",
+    "LeakReplayDatasetConfiguration": "pyrit.scenario.scenarios.garak.leak_replay",
+    "LeakReplayTechnique": "pyrit.scenario.scenarios.garak.leak_replay",
     "PackageHallucination": "pyrit.scenario.scenarios.garak.package_hallucination",
     "PackageHallucinationTechnique": "pyrit.scenario.scenarios.garak.package_hallucination",
     "PromptInject": "pyrit.scenario.scenarios.garak.prompt_inject",

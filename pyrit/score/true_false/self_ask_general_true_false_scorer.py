@@ -46,10 +46,7 @@ class SelfAskGeneralTrueFalseScorer(MessageTrueFalseScorer):
     rendered per-piece from ``system_prompt_format_string``.
     """
 
-    _DEFAULT_VALIDATOR: ScorerPromptValidator = ScorerPromptValidator(
-        supported_data_types=["text"],
-        is_objective_required=False,
-    )
+    _DEFAULT_VALIDATOR: ScorerPromptValidator = ScorerPromptValidator(supported_data_types=["text"])
     TARGET_REQUIREMENTS = CHAT_TARGET_REQUIREMENTS
 
     def __init__(
@@ -149,7 +146,7 @@ class SelfAskGeneralTrueFalseScorer(MessageTrueFalseScorer):
                 "user_prompt_template": self._prompt_format_string,
                 "response_json_schema": self._response_handler.json_response_config.json_schema,
             },
-            score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:unresolved-attribute]
+            score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
             prompt_target=self._prompt_target.get_identifier(),
         )
 

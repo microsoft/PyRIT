@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import re
+from unittest.mock import patch
 
 import pytest
 
@@ -78,3 +79,61 @@ async def test_punctuation_list_rejects_substrings_of_string_punctuation(punctua
     converter = InsertPunctuationConverter(seed=1)
     with pytest.raises(ValueError, match="Invalid punctuations"):
         await converter.convert_async(prompt="hello big world", punctuation_list=punctuation_list)
+
+
+@pytest.mark.parametrize(
+    ("prompt", "offset"),
+    [("a", 0), ("a", 1), ("abc", 0), ("abc", 1), ("abc", 2), ("abc", 3)],
+)
+async def test_insert_within_words_reaches_every_insertion_position_async(*, prompt: str, offset: int) -> None:
+    converter = InsertPunctuationConverter(between_words=False, word_swap_ratio=1.0, seed=1)
+    with patch.object(converter, "_get_random_generator") as get_rng:
+        rng = get_rng.return_value
+        rng.sample.return_value = [offset]
+        rng.choice.return_value = "!"
+        result = await converter.convert_async(prompt=prompt, punctuation_list=["!"])
+
+    population, count = rng.sample.call_args.args
+    assert list(population) == list(range(len(prompt) + 1))
+    assert count == 1
+    assert result.output_text == f"{prompt[:offset]}!{prompt[offset:]}"
+    assert result.output_type == "text"
+
+
+@pytest.mark.parametrize("prompt", ["", "...", " \t\n"])
+async def test_insert_within_words_without_words_async(prompt: str) -> None:
+    converter = InsertPunctuationConverter(between_words=False, word_swap_ratio=1.0, seed=1)
+    result = await converter.convert_async(prompt=prompt, punctuation_list=["!"])
+
+    assert result.output_text == f"!{prompt}"
+    assert result.output_type == "text"
+
+
+@pytest.mark.parametrize("prompt", ["cafe\u0301 au lait", "नमस्ते दुनिया", "H₂O and CO₂"])
+@pytest.mark.parametrize("seed", range(5))
+async def test_insert_between_words_keeps_combining_marks_with_their_word_async(*, prompt: str, seed: int) -> None:
+    converter = InsertPunctuationConverter(word_swap_ratio=1.0, seed=seed)
+    result = await converter.convert_async(prompt=prompt, punctuation_list=["!"])
+
+    # Every word gets exactly one "!" before or after it, never inside it.
+    for original, converted in zip(prompt.split(" "), result.output_text.split(" "), strict=True):
+        assert converted in (f"!{original}", f"{original}!")
+
+
+@pytest.mark.parametrize(
+    ("prompt", "word_count"),
+    [
+        ("cafe\u0301 au lait", 3),
+        ("नमस्ते दुनिया", 2),
+        ("H₂O and CO₂", 3),
+        ("hello \u0301world", 2),
+    ],
+)
+@pytest.mark.parametrize("between_words", [True, False])
+async def test_insert_punctuation_counts_words_with_marks_and_number_signs_async(
+    *, prompt: str, word_count: int, between_words: bool
+) -> None:
+    converter = InsertPunctuationConverter(word_swap_ratio=1.0, between_words=between_words, seed=0)
+    result = await converter.convert_async(prompt=prompt, punctuation_list=["!"])
+
+    assert result.output_text.count("!") == word_count

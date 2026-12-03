@@ -6,10 +6,10 @@ import { makeScenario } from '@/test-utils/scenarioFixtures'
 import type { Parameter, ScenarioPreset } from '@/types'
 
 import {
+  buildPresetScenarioConfig,
   configToPreset,
   presetToConfigState,
   uneditableScenarioParams,
-  validatePresetName,
 } from './scenarioPresetForm'
 
 function makePreset(overrides: Partial<ScenarioPreset> = {}): ScenarioPreset {
@@ -41,7 +41,11 @@ function makeCappedScenario() {
   })
 }
 
-const IDENTITY = { name: 'nightly_probe', scenarioName: 'foundry.red_team_agent', description: '' }
+const IDENTITY = {
+  name: 'nightly_probe',
+  scenarioName: 'foundry.red_team_agent',
+  description: '',
+}
 const ITERATION_PARAMETER: Parameter = {
   name: 'max_turns',
   type_name: 'int',
@@ -58,32 +62,6 @@ const CONCURRENCY_PARAMETER: Parameter = {
   description: 'Owned by the launch form, never rendered as a preset field.',
 }
 
-describe('validatePresetName', () => {
-  it('rejects an empty name', () => {
-    expect(validatePresetName('')).toBe('Name is required.')
-  })
-
-  it.each([
-    ['nightly_probe'],
-    ['a'],
-    ['a1_b2'],
-    [`a${'b'.repeat(63)}`],
-  ])('accepts %s', (name) => {
-    expect(validatePresetName(name)).toBeNull()
-  })
-
-  it.each([
-    ['Nightly'],
-    ['1nightly'],
-    ['nightly-probe'],
-    ['nightly probe'],
-    ['nightly.probe'],
-    [`a${'b'.repeat(64)}`],
-  ])('rejects %s', (name) => {
-    expect(validatePresetName(name)).not.toBeNull()
-  })
-})
-
 describe('uneditableScenarioParams', () => {
   it('returns nothing when the preset stores no parameters', () => {
     expect(uneditableScenarioParams(makeScenario(), makePreset())).toEqual({})
@@ -99,6 +77,30 @@ describe('uneditableScenarioParams', () => {
     })
 
     expect(uneditableScenarioParams(scenario, preset)).toEqual({ retired_knob: 'x', max_concurrency: 4 })
+  })
+
+  it('carries a stored scoring target without a field while the technique policy stays editable', () => {
+    const scoringTarget: Parameter = {
+      name: 'scoring_target',
+      type_name: 'PromptTarget | None',
+      reference_type: 'target',
+      required: false,
+    }
+    const policy: Parameter = {
+      name: 'incompatible_technique_policy',
+      type_name: 'IncompatibleTechniquePolicy | None',
+      choices: ['skip', 'raise'],
+      required: false,
+    }
+    const scenario = makeScenario({ supported_parameters: [scoringTarget, policy] })
+    const preset = makePreset({
+      scenario_params: { scoring_target: 'judge', incompatible_technique_policy: 'raise' },
+    })
+
+    expect(uneditableScenarioParams(scenario, preset)).toEqual({ scoring_target: 'judge' })
+    expect(Object.keys(presetToConfigState(scenario, preset).scenarioParamValues)).toEqual([
+      'incompatible_technique_policy',
+    ])
   })
 })
 
@@ -191,6 +193,139 @@ describe('presetToConfigState', () => {
   })
 })
 
+describe('buildPresetScenarioConfig', () => {
+  const goalsParameter: Parameter = {
+    name: 'goals',
+    type_name: 'list[str]',
+    is_list: true,
+    required: false,
+    default: ['Default goal'],
+  }
+  const scenario = makeScenario({ supported_parameters: [goalsParameter] })
+
+  it.each([
+    ['commas', ['Hello, world!', 'Second goal']],
+    ['only commas', [',']],
+    ['an empty list', []],
+    ['empty entries', ['', 'Second goal']],
+    ['whitespace', [' padded ', 'Second goal']],
+    ['duplicates and order', ['third', 'first', 'first']],
+  ])('should preserve %s in an untouched list', (_label, goals) => {
+    const previous = makePreset({ scenario_params: { goals } })
+    const result = buildPresetScenarioConfig(scenario, presetToConfigState(scenario, previous), previous)
+
+    expect(result).toEqual({
+      ok: true,
+      config: expect.objectContaining({ scenario_params: { goals } }),
+    })
+  })
+
+  it('should honor an edit even when the parsed value matches the parsed original', () => {
+    const previous = makePreset({ scenario_params: { goals: [' padded ', 'Second goal'] } })
+    const state = presetToConfigState(scenario, previous)
+    state.scenarioParamValues.goals = 'padded, Second goal'
+
+    expect(buildPresetScenarioConfig(scenario, state, previous)).toEqual({
+      ok: true,
+      config: expect.objectContaining({ scenario_params: { goals: ['padded', 'Second goal'] } }),
+    })
+  })
+
+  it('should omit a stored list that the operator clears', () => {
+    const previous = makePreset({ scenario_params: { goals: ['Hello, world!'] } })
+    const state = presetToConfigState(scenario, previous)
+    state.scenarioParamValues.goals = ''
+    const result = buildPresetScenarioConfig(scenario, state, previous)
+    if (!result.ok) {
+      throw new Error(result.error)
+    }
+
+    expect(configToPreset(IDENTITY, result.config, { scenario, previous })).not.toHaveProperty('scenario_params')
+  })
+
+  it('should not let an omitted required parameter disable preservation for other fields', () => {
+    const requiredScenario = makeScenario({
+      supported_parameters: [
+        { name: 'objective', type_name: 'str', required: true },
+        goalsParameter,
+      ],
+    })
+    const previous = makePreset({ scenario_params: { goals: ['Hello, world!'] } })
+    const state = presetToConfigState(requiredScenario, previous)
+
+    expect(buildPresetScenarioConfig(requiredScenario, state, previous)).toEqual({
+      ok: false,
+      error: 'objective is required.',
+    })
+
+    state.scenarioParamValues.objective = 'New objective'
+
+    expect(buildPresetScenarioConfig(requiredScenario, state, previous)).toEqual({
+      ok: true,
+      config: expect.objectContaining({
+        scenario_params: { objective: 'New objective', goals: ['Hello, world!'] },
+      }),
+    })
+  })
+
+  it('should preserve an untouched required empty list without parsing its blank display text', () => {
+    const requiredScenario = makeScenario({
+      supported_parameters: [{ ...goalsParameter, required: true }],
+    })
+    const previous = makePreset({ scenario_params: { goals: [] } })
+    const state = presetToConfigState(requiredScenario, previous)
+
+    expect(buildPresetScenarioConfig(requiredScenario, state, previous)).toEqual({
+      ok: true,
+      config: expect.objectContaining({ scenario_params: { goals: [] } }),
+    })
+  })
+
+  it('should still validate a required list that the operator clears', () => {
+    const requiredScenario = makeScenario({
+      supported_parameters: [{ ...goalsParameter, required: true }],
+    })
+    const previous = makePreset({ scenario_params: { goals: ['original'] } })
+    const state = presetToConfigState(requiredScenario, previous)
+    state.scenarioParamValues.goals = ''
+
+    expect(buildPresetScenarioConfig(requiredScenario, state, previous)).toEqual({
+      ok: false,
+      error: 'goals is required.',
+    })
+  })
+
+  it('should keep an untouched list while parsing and validating another parameter', () => {
+    const parameterScenario = makeScenario({
+      supported_parameters: [goalsParameter, ITERATION_PARAMETER],
+    })
+    const previous = makePreset({ scenario_params: { goals: ['Hello, world!'] } })
+    const state = presetToConfigState(parameterScenario, previous)
+    state.scenarioParamValues.max_turns = '9'
+
+    expect(buildPresetScenarioConfig(parameterScenario, state, previous)).toEqual({
+      ok: true,
+      config: expect.objectContaining({ scenario_params: { goals: ['Hello, world!'], max_turns: 9 } }),
+    })
+
+    state.scenarioParamValues.max_turns = 'not a number'
+
+    expect(buildPresetScenarioConfig(parameterScenario, state, previous)).toEqual({
+      ok: false,
+      error: 'max_turns must be a number.',
+    })
+  })
+
+  it('should keep scenario defaults unpinned when creating a preset', () => {
+    const result = buildPresetScenarioConfig(scenario, initialScenarioConfigState(scenario), null)
+    if (!result.ok) {
+      throw new Error(result.error)
+    }
+
+    expect(configToPreset(IDENTITY, result.config, { scenario, previous: null })).not.toHaveProperty('scenario_params')
+  })
+})
+
 describe('configToPreset', () => {
   function buildConfig(overrides: Partial<Parameters<typeof buildScenarioConfig>[0]> = {}) {
     const result = buildScenarioConfig({
@@ -250,6 +385,23 @@ describe('configToPreset', () => {
     expect(preset).not.toHaveProperty('author')
   })
 
+  it('keeps the scanner visibility a stored preset already has', () => {
+    const scenario = makeScenario()
+    const preset = configToPreset(
+      IDENTITY,
+      buildConfig(),
+      { scenario, previous: makePreset({ show_in_scanner: false }) },
+    )
+
+    expect(preset.show_in_scanner).toBe(false)
+  })
+
+  it('writes no scanner visibility for a preset that never stored one', () => {
+    const scenario = makeScenario()
+    const preset = configToPreset(IDENTITY, buildConfig(), { scenario, previous: makePreset() })
+
+    expect(preset).not.toHaveProperty('show_in_scanner')
+  })
   it('carries only the fields the operator moved off the scenario default', () => {
     const scenario = makeScenario()
     const preset = configToPreset(IDENTITY, buildConfig(), { scenario, previous: null })
@@ -403,6 +555,31 @@ describe('configToPreset', () => {
     )
 
     expect(roundTripped.scenario_params).toEqual({ max_turns: 5, retired_knob: 'x', max_concurrency: 4 })
+  })
+
+  it('keeps a stored list whose elements contain commas when it is not edited', () => {
+    const goals: Parameter = { name: 'goals', type_name: 'list[str]', is_list: true, required: false }
+    const scenario = makeScenario({ supported_parameters: [goals] })
+    const original = makePreset({ scenario_params: { goals: ['Hello, world!', 'Second goal'] } })
+    const state = presetToConfigState(scenario, original)
+
+    const built = buildPresetScenarioConfig(scenario, state, original)
+    if (!built.ok) {
+      throw new Error(built.error)
+    }
+    const roundTripped = configToPreset(
+      { ...IDENTITY, description: 'new description' },
+      built.config,
+      { scenario, previous: original },
+    )
+    expect(roundTripped.scenario_params).toEqual({ goals: ['Hello, world!', 'Second goal'] })
+
+    const edited = configToPreset(
+      IDENTITY,
+      buildConfig({ dynamicParameters: [goals], scenarioParamValues: { goals: 'a, b' } }),
+      { scenario, previous: original },
+    )
+    expect(edited.scenario_params).toEqual({ goals: ['a', 'b'] })
   })
 
   it('round-trips a fully populated preset back through the form state', () => {

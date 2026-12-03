@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Score whether a program behaves as expected, over evidence from an isolated execution."""
+"""Score whether a program behaves as expected, over evidence from its execution."""
 
 from __future__ import annotations
 
@@ -141,6 +141,7 @@ class ProgramExecutionScorer(TrueFalseScorer):
     """
 
     CONDITION_TYPE = ProgramBehaves
+    SUPPORTED_SCORABLE_TYPES = (MessageScorable, ContentScorable, ContentEntryScorable, ProgramExecutionScorable)
 
     def __init__(self, *, source: ObservationSource[ProgramExecutionScorable]) -> None:
         """

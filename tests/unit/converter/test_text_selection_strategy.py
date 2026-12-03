@@ -6,8 +6,7 @@ import re
 
 import pytest
 
-from pyrit.converter.text_selection_strategy import (
-    DEFAULT_CONTENT_STOPWORDS,
+from pyrit.converter import (
     AllWordsSelectionStrategy,
     ContentWordSelectionStrategy,
     IndexSelectionStrategy,
@@ -22,6 +21,9 @@ from pyrit.converter.text_selection_strategy import (
     WordPositionSelectionStrategy,
     WordProportionSelectionStrategy,
     WordRegexSelectionStrategy,
+)
+from pyrit.converter.text_selection_strategy import (
+    DEFAULT_CONTENT_STOPWORDS,
 )
 
 
@@ -117,6 +119,20 @@ class TestKeywordSelectionStrategy:
         strategy = KeywordSelectionStrategy(keyword="SECRET", case_sensitive=False)
         result = strategy.select_range(text="The secret is here")
         assert result == (4, 10)
+
+    def test_select_range_case_insensitive_matching_keeps_original_indices(self):
+        """A character whose lowercase form expands (dotted capital I) must not
+        shift the selected range: the index has to come from the original text."""
+        strategy = KeywordSelectionStrategy(keyword="secret", case_sensitive=False)
+        text = "İsecret"
+        start, end = strategy.select_range(text=text)
+        assert text[start:end] == "secret"
+
+        strategy_ctx = KeywordSelectionStrategy(
+            keyword="secret", case_sensitive=False, context_before=2, context_after=1
+        )
+        start, end = strategy_ctx.select_range(text=text)
+        assert text[start:end] == "İsecret"
 
     def test_select_range_case_sensitive_no_match(self):
         strategy = KeywordSelectionStrategy(keyword="SECRET", case_sensitive=True)
@@ -595,6 +611,38 @@ class TestContentWordSelectionStrategy:
         words = ["the", "device."]
         result = strategy.select_words(words=words)
         assert result == [1]
+
+    @pytest.mark.parametrize(
+        "token",
+        ["“the”", "«the»", "‘the’", "¿the?", "the…", "「the」", "—the"],
+    )
+    def test_select_words_strips_unicode_punctuation_before_stopword_check(self, token):
+        strategy = ContentWordSelectionStrategy(max_words=2, skip_first=0)
+        words = [token, "device"]
+        result = strategy.select_words(words=words)
+        assert result == [1]
+
+    @pytest.mark.parametrize(
+        "token",
+        ['"bomb"', "“bomb”", "«bomb»", "¡bomb!", "bomb…", "「bomb」", "(bomb)。"],
+    )
+    def test_select_words_candidate_allowlist_strips_unicode_punctuation(self, token):
+        strategy = ContentWordSelectionStrategy(max_words=2, skip_first=0, candidate_words=["bomb"])
+        words = ["build", "a", token]
+        result = strategy.select_words(words=words)
+        assert result == [2]
+
+    def test_select_words_keeps_inner_unicode_punctuation(self):
+        strategy = ContentWordSelectionStrategy(max_words=1, skip_first=0, candidate_words=["don’t"])
+        words = ["“don’t”"]
+        result = strategy.select_words(words=words)
+        assert result == [0]
+
+    def test_select_words_unicode_punctuation_only_token_is_not_content(self):
+        strategy = ContentWordSelectionStrategy(max_words=2, skip_first=0, min_word_length=0)
+        words = ["—", "…", "¿?", "device"]
+        result = strategy.select_words(words=words)
+        assert result == [3]
 
     def test_select_words_candidate_allowlist(self):
         strategy = ContentWordSelectionStrategy(max_words=2, skip_first=0, candidate_words=["bomb", "device"])

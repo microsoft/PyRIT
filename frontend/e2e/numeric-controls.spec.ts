@@ -74,6 +74,7 @@ async function mockNumericControlApis(page: Page): Promise<void> {
         items: [makeTarget({ target_registry_name: 'mock-target' })],
         pagination: { limit: 200, has_more: false },
       },
+      '/api/targets/saveability': { not_saveable_reason: null },
       '/api/targets/types': {
         items: [
           {
@@ -96,7 +97,9 @@ async function mockNumericControlApis(page: Page): Promise<void> {
       '/api/labels': { source: 'attacks', labels: {} },
       '/api/scorers': { items: [], pagination: { has_more: false } },
       '/api/datasets': { items: datasetItems },
+      '/api/prompt-generators': { items: [] },
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}`]: SCENARIO,
+      [`/api/scenarios/catalog/${SCENARIO.scenario_name}/datasets`]: { items: datasetItems },
       [`/api/scenarios/catalog/${SCENARIO.scenario_name}/estimate`]: SCENARIO.default_run_size,
     }
     if (path.endsWith('/datasets/load')) {
@@ -170,7 +173,7 @@ test.beforeEach(async ({ page }) => {
 
 for (const clickDuration of [0, 200, 600]) {
   test(`scenario steppers apply one step for a ${clickDuration}ms click and arrow key`, async ({ page }) => {
-    await page.goto(`/scanner/${SCENARIO.scenario_name}`)
+    await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
 
     for (const [label, initial] of [['Max retries', 0], ['Max concurrency', 10]] as const) {
       const input = page.getByRole('spinbutton', { name: label, exact: true })
@@ -189,7 +192,7 @@ for (const clickDuration of [0, 200, 600]) {
 }
 
 test('scenario steppers commit typed values before stepping and clamp at existing bounds', async ({ page }) => {
-  await page.goto(`/scanner/${SCENARIO.scenario_name}`)
+  await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
 
   for (const [label, min, max] of [['Max retries', 0, 20], ['Max concurrency', 1, 100]] as const) {
     const input = page.getByRole('spinbutton', { name: label, exact: true })
@@ -220,14 +223,14 @@ test('scenario steppers commit typed values before stepping and clamp at existin
 })
 
 test('native shared dynamic parameter controls step once', async ({ page }) => {
-  await page.goto(`/scanner/${SCENARIO.scenario_name}`)
+  await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
   await expectNativeSteps(page.getByRole('spinbutton', { name: 'iterations', exact: true }), 2)
   // The existing dynamic float input has native step=1 with a fractional base.
   await expectNativeSteps(page.getByRole('spinbutton', { name: 'temperature', exact: true }), 0.5)
 })
 
 test('dataset sources and explicit loading are separate from Parameters', async ({ page }, testInfo) => {
-  await page.goto(`/scanner/${SCENARIO.scenario_name}`)
+  await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
   const section = page.getByRole('region', { name: 'Datasets', exact: true })
   await expect(section.getByRole('table', { name: 'Selected datasets' })).toBeVisible()
   await expect(section.getByRole('columnheader', { name: 'Size' })).toBeVisible()
@@ -252,7 +255,8 @@ test('dataset sources and explicit loading are separate from Parameters', async 
   await section.getByRole('button', { name: 'Edit Maximum objectives' }).click()
   await total.fill('0')
   await total.press('Escape')
-  await section.getByRole('button', { name: 'Reset datasets' }).click()
+  // Reset clears only source and per-dataset edits, so a total-only edit doesn't offer it.
+  await expect(section.getByRole('button', { name: 'Reset datasets' })).toHaveCount(0)
   await expect(section.getByRole('alert')).toContainText('Maximum objectives must be a positive integer')
   await expect(page.getByRole('button', { name: 'Launch scan', exact: true })).toBeDisabled()
   await section.screenshot({ path: testInfo.outputPath('datasets-invalid.png') })
@@ -289,11 +293,11 @@ test('native Azure ML advanced controls retain steps and reset to default guidan
 })
 
 test('dataset rows add immediately, edit in place, share filters, and reset without loading', async ({ page }) => {
-  await page.goto(`/scanner/${SCENARIO.scenario_name}`)
+  await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
   const section = page.getByRole('region', { name: 'Datasets', exact: true })
   await section.getByRole('combobox', { name: 'Add dataset' }).click()
-  await page.getByRole('option', { name: 'custom_objectives (user)', exact: true }).click()
-  await expect(section.getByText('custom_objectives (user)', { exact: true })).toBeVisible()
+  await page.getByRole('option', { name: 'custom_objectives (User)', exact: true }).click()
+  await expect(section.getByText('custom_objectives (User)', { exact: true })).toBeVisible()
   await section.getByRole('button', { name: 'Remove harmbench' }).click()
   await expect(section.getByRole('button', { name: 'Load datasets' })).toHaveCount(0)
   await section.getByRole('button', { name: 'Edit custom_objectives objective limit' }).click()
@@ -303,16 +307,17 @@ test('dataset rows add immediately, edit in place, share filters, and reset with
   await section.getByRole('button', { name: 'Filter data type Image' }).click()
   await expect(section.getByRole('button', { name: 'Filter data type Text' })).toHaveAttribute('aria-pressed', 'true')
   await expect(section.getByRole('link', { name: 'Browse datasets' })).toHaveAttribute('href', '/datasets')
+  await expect(section.getByRole('link', { name: 'Browse datasets' })).toHaveAttribute('target', '_blank')
   await expect(section.getByText('Filters:', { exact: true })).toHaveCount(0)
   await section.getByRole('button', { name: 'Reset datasets' }).click()
-  await expect(section.getByText('harmbench (unknown)', { exact: true })).toBeVisible()
+  await expect(section.getByText('harmbench (Unknown)', { exact: true })).toBeVisible()
   await expect(section.getByRole('button', { name: 'Load datasets' })).toBeVisible()
   await expect(section.getByRole('button', { name: 'Remove type filter text' })).toHaveCount(0)
 })
 
 for (const [label, fetch] of [['Stored only', 'never'], ['Load missing', 'if_missing']] as const) {
   test(`dataset manual loading preserves the ${fetch} launch policy`, async ({ page }) => {
-    await page.goto(`/scanner/${SCENARIO.scenario_name}`)
+    await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
     const section = page.getByRole('region', { name: 'Datasets', exact: true })
     const policy = section.getByRole('radio', { name: label, exact: true })
     await expect(section.getByRole('radio', { name: 'Load missing', exact: true })).toBeChecked()
@@ -340,11 +345,11 @@ test('dataset refresh requires preview confirmation and warns before replacing u
       json: { detail: 'Mock launch stopped after checking the refresh request.' },
     })
   })
-  await page.goto(`/scanner/${SCENARIO.scenario_name}`)
+  await page.goto(`/scanner/launch/${SCENARIO.scenario_name}`)
   await page.getByRole('combobox', { name: 'Objective Target', exact: true }).selectOption('mock-target')
   const section = page.getByRole('region', { name: 'Datasets', exact: true })
   await section.getByRole('combobox', { name: 'Add dataset' }).click()
-  await page.getByRole('option', { name: 'custom_objectives (user)', exact: true }).click()
+  await page.getByRole('option', { name: 'custom_objectives (User)', exact: true }).click()
   await section.getByRole('button', { name: 'Remove harmbench' }).click()
   await section.getByRole('radio', { name: 'Refresh', exact: true }).check()
   await expect(section.getByRole('radio', { name: 'Refresh', exact: true })).toBeChecked()

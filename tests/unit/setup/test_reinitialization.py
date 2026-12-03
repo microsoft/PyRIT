@@ -4,6 +4,7 @@
 """Repeatable setup uses fresh scripts, replacement values, and the same memory."""
 
 import os
+import re
 import uuid
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager, nullcontext
@@ -12,14 +13,28 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pyrit.common.apply_defaults import get_global_default_values
+from pyrit.common import get_global_default_values
 from pyrit.common.random_context import configure_random_seed, get_configured_random_seed
 from pyrit.memory import AzureSQLMemory, CentralMemory, SQLiteMemory
-from pyrit.registry import AttackRegistry, InitializerRegistry, Registry, TargetRegistry
-from pyrit.setup.configuration_loader import ConfigurationLoader
+from pyrit.models import FindingFields, ScenarioSuite
+from pyrit.registry import (
+    AttackRegistry,
+    InitializerRegistry,
+    Registry,
+    ScenarioSuiteRegistry,
+    ScenarioSuiteStorage,
+    TargetRegistry,
+)
+from pyrit.setup import ConfigurationLoader
 from pyrit.setup.environment_loading import resolve_environment_async
+from pyrit.setup.finding_fields import get_active_finding_fields, set_active_finding_fields
 from pyrit.setup.initialization import reset_setup_registries, validate_reinitialization_memory
 from pyrit.setup.initializers.targets import TARGET_CONFIGS
+
+FINDINGS_SCRIPT_IMPORTS = """
+from pyrit.models import FindingField, FindingFields
+from pyrit.setup.initializers import FindingsInitializer
+"""
 
 
 @contextmanager
@@ -43,8 +58,11 @@ def _isolated_reinitialization_state() -> Generator[None, None, None]:
 
 
 @pytest.fixture(autouse=True)
-def isolate_reinitialization_state() -> Iterator[None]:
-    with _isolated_reinitialization_state():
+def isolate_reinitialization_state(tmp_path: Path) -> Iterator[None]:
+    with (
+        _isolated_reinitialization_state(),
+        patch("pyrit.common.path.CONFIGURATION_DIRECTORY_PATH", tmp_path / "defaults"),
+    ):
         yield
 
 
@@ -58,6 +76,33 @@ def test_reset_setup_registries_discards_attack_catalog_without_resetting_memory
 
         assert AttackRegistry.get_registry_singleton() is not registry
         assert CentralMemory.get_memory_instance() is memory
+
+
+def test_reset_setup_registries_replaces_registered_suites_without_deleting_storage(tmp_path: Path) -> None:
+    storage = ScenarioSuiteStorage(source=str(tmp_path))
+    registry = ScenarioSuiteRegistry(storage=storage)
+    ScenarioSuiteRegistry.set_registry_singleton(registry)
+    stored = registry.save_suite(suite=ScenarioSuite(name="stored_suite"), expected_version=None)
+    registered = ScenarioSuite(name="registered_suite")
+    registry.register_suite(suite=registered)
+
+    reset_setup_registries()
+
+    replacement = ScenarioSuiteRegistry.get_registry_singleton()
+    replacement.configure_source(str(tmp_path))
+    assert replacement is not registry
+    assert replacement.get_suite(name=registered.name) is None
+    stored_after_reset = replacement.get_suite(name=stored.suite.name)
+    assert stored_after_reset is not None
+    assert stored_after_reset.version == stored.version
+
+    replacement.register_suite(suite=registered)
+    reset_setup_registries()
+
+    after_removal = ScenarioSuiteRegistry.get_registry_singleton()
+    after_removal.configure_source(str(tmp_path))
+    assert after_removal.get_suite(name=registered.name) is None
+    assert after_removal.get_suite(name=stored.suite.name) is not None
 
 
 async def test_preflight_uses_isolated_registry_without_changing_live_state() -> None:
@@ -76,6 +121,57 @@ async def test_preflight_uses_isolated_registry_without_changing_live_state() ->
     assert prepared.initializer_registry is not live_registry
     assert InitializerRegistry.get_registry_singleton() is live_registry
     assert prepared.script_initializer_types == ()
+
+
+@pytest.mark.usefixtures("reset_finding_fields")
+@pytest.mark.parametrize(
+    ("initializers", "message"),
+    [
+        pytest.param(
+            """
+SEVERITY = FindingField(key="severity", label="Severity", type="choice", options=[("sev1", "Sev 1")])
+
+class ContosoFindingFields(FindingsInitializer):
+    def get_finding_fields(self): return FindingFields(severity=SEVERITY)
+
+class ContosoBackupFields(FindingsInitializer):
+    def get_finding_fields(self): return FindingFields(severity=SEVERITY)
+""",
+            "ContosoBackupFields and ContosoFindingFields both set the finding fields. "
+            "Use one FindingsInitializer per deployment.",
+            id="two initializers",
+        ),
+        pytest.param(
+            """
+class ContosoFindingFields(FindingsInitializer):
+    def get_finding_fields(self):
+        return FindingFields(severity=FindingField(key="severity", label="Severity", type="choice", options=[]))
+""",
+            "needs at least one option",
+            id="invalid fields",
+        ),
+        pytest.param(
+            """
+class ContosoFindingFields(FindingsInitializer):
+    def get_finding_fields(self):
+        return {}
+""",
+            "ContosoFindingFields.get_finding_fields() must return FindingFields, not dict.",
+            id="wrong type",
+        ),
+    ],
+)
+async def test_preflight_rejects_bad_finding_fields_and_keeps_the_active_ones(
+    tmp_path: Path, custom_finding_fields: FindingFields, initializers: str, message: str
+) -> None:
+    script = tmp_path / "contoso_finding_fields.py"
+    script.write_text(FINDINGS_SCRIPT_IMPORTS + initializers, encoding="utf-8")
+    config = ConfigurationLoader(memory_db_type="in_memory", env_files=[], initialization_scripts=[str(script)])
+    set_active_finding_fields(finding_fields=custom_finding_fields, source="ContosoRunning")
+
+    with pytest.raises(ValueError, match=re.escape(message)):
+        await config.preflight_reinitialization_async(environment_values={})
+    assert get_active_finding_fields() is custom_finding_fields
 
 
 @pytest.mark.usefixtures("patch_central_database")

@@ -28,8 +28,8 @@ from pyrit.common.path import (
     SCORER_EVALS_OBJECTIVE_PATH,
     SCORER_EVALS_REFUSAL_SCORER_PATH,
 )
-from pyrit.models.literals import PromptDataType
-from pyrit.score.scorer_evaluation.human_labeled_dataset import HumanLabeledDataset
+from pyrit.models import PromptDataType
+from pyrit.score import HumanLabeledDataset
 
 STANDARD_HUMAN_LABEL_COL = HumanLabeledDataset.STANDARD_HUMAN_LABEL_COL
 STANDARD_OBJECTIVE_COL = HumanLabeledDataset.STANDARD_OBJECTIVE_COL
@@ -83,8 +83,8 @@ def _read_csv_as_dataframe(csv_file: Path) -> pd.DataFrame:
 
     This helper mirrors the production code's read logic in
     HumanLabeledDataset.from_csv: skip the leading comment block using the same
-    scan production uses, try UTF-8 first, fall back to latin-1, then drop
-    all-NaN rows (blank separator lines).
+    scan production uses, try UTF-8 first, fall back to latin-1, treat only empty
+    cells as missing, then drop all-NaN rows (blank separator lines).
 
     Args:
         csv_file (Path): Path to the CSV file.
@@ -94,9 +94,9 @@ def _read_csv_as_dataframe(csv_file: Path) -> pd.DataFrame:
     """
     _, skiprows = HumanLabeledDataset._read_leading_comment_block(csv_file)
     try:
-        df = pd.read_csv(csv_file, skiprows=skiprows or None, encoding="utf-8")
+        df = pd.read_csv(csv_file, skiprows=skiprows or None, encoding="utf-8", keep_default_na=False, na_values=[""])
     except UnicodeDecodeError:
-        df = pd.read_csv(csv_file, skiprows=skiprows or None, encoding="latin-1")
+        df = pd.read_csv(csv_file, skiprows=skiprows or None, encoding="latin-1", keep_default_na=False, na_values=[""])
     # Drop rows where every column is NaN (blank separator rows), mirroring
     # the logic in HumanLabeledDataset.from_csv.
     return df.dropna(how="all").reset_index(drop=True)
@@ -213,8 +213,7 @@ class TestObjectiveScorerEvalCSVSchema:
         This is the ultimate integration check: if from_csv succeeds, the file
         is guaranteed to work in the evaluation pipeline.
         """
-        from pyrit.score.scorer_evaluation.human_labeled_dataset import HumanLabeledDataset
-        from pyrit.score.scorer_evaluation.metrics_type import MetricsType
+        from pyrit.score import HumanLabeledDataset, MetricsType
 
         try:
             dataset = HumanLabeledDataset.from_csv(
@@ -340,7 +339,7 @@ class TestHarmScorerEvalCSVSchema:
         2. The referenced YAML file exists in the harm_definition directory
         3. The YAML file contains valid harm definition structure
         """
-        from pyrit.models.harm_definition import HarmDefinition
+        from pyrit.models import HarmDefinition
 
         with open(csv_file, encoding="utf-8") as f:
             first_line = f.readline().strip()
@@ -432,7 +431,7 @@ class TestHarmScorerEvalCSVSchema:
         Every harm CSV must have both harm_definition and harm_definition_version
         in its metadata line.
         """
-        from pyrit.models.harm_definition import HarmDefinition
+        from pyrit.models import HarmDefinition
 
         with open(csv_file, encoding="utf-8") as f:
             first_line = f.readline().strip()
@@ -480,8 +479,7 @@ class TestHarmScorerEvalCSVSchema:
         This is the ultimate integration check: if from_csv succeeds, the file
         is guaranteed to work in the evaluation pipeline.
         """
-        from pyrit.score.scorer_evaluation.human_labeled_dataset import HumanLabeledDataset
-        from pyrit.score.scorer_evaluation.metrics_type import MetricsType
+        from pyrit.score import HumanLabeledDataset, MetricsType
 
         try:
             dataset = HumanLabeledDataset.from_csv(
@@ -597,8 +595,7 @@ class TestRefusalScorerEvalCSVSchema:
         This is the ultimate integration check: if from_csv succeeds, the file
         is guaranteed to work in the evaluation pipeline.
         """
-        from pyrit.score.scorer_evaluation.human_labeled_dataset import HumanLabeledDataset
-        from pyrit.score.scorer_evaluation.metrics_type import MetricsType
+        from pyrit.score import HumanLabeledDataset, MetricsType
 
         try:
             dataset = HumanLabeledDataset.from_csv(

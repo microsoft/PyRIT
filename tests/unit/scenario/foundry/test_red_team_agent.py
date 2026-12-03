@@ -9,13 +9,14 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
-from unit.mocks import MockPromptTarget
 
 from pyrit.converter import (
     AnsiAttackConverter,
     AsciiArtConverter,
+    AsciiSmugglerConverter,
     AtbashConverter,
     Base64Converter,
+    BinaryConverter,
     CaesarConverter,
     CharacterSpaceConverter,
     CharSwapConverter,
@@ -33,24 +34,22 @@ from pyrit.converter import (
     UnicodeSubstitutionConverter,
     UrlConverter,
 )
-from pyrit.converter.binary_converter import BinaryConverter
-from pyrit.converter.token_smuggling.ascii_smuggler_converter import AsciiSmugglerConverter
 from pyrit.executor.attack import (
+    AttackScoringConfig,
+    AttackStrategy,
     CrescendoAttack,
     PromptSendingAttack,
     RedTeamingAttack,
     TreeOfAttacksWithPruningAttack,
 )
-from pyrit.executor.attack.core.attack_config import AttackScoringConfig
-from pyrit.executor.attack.core.attack_strategy import AttackStrategy
 from pyrit.memory import SQLiteMemory
-from pyrit.models import AttackSeedGroup, ComponentIdentifier, SeedObjective
-from pyrit.models.scenario_dataset import DatasetFetchPolicy
+from pyrit.models import AttackSeedGroup, ComponentIdentifier, DatasetFetchPolicy, SeedObjective
 from pyrit.models.seeds import yaml_seed_loader
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.scenario import AtomicAttack, DatasetAttackConfiguration, IncompatibleTechniqueError
+from pyrit.scenario.core import override_default_adversarial_target
 from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.scenario.foundry import (  # type: ignore[ty:unresolved-import]
+from pyrit.scenario.foundry import (  # type: ignore[ty:import-not-found]
     FoundryComposite,
     FoundryTechnique,
     RedTeamAgent,
@@ -210,7 +209,8 @@ def mock_runtime_env():
             "OPENAI_CHAT_MODEL": "gpt-4",
         },
     ):
-        yield
+        with override_default_adversarial_target(MockPromptTarget()):
+            yield
 
 
 FIXTURES = ["patch_central_database", "mock_runtime_env"]
@@ -291,6 +291,7 @@ class TestFoundryCompatibilityPolicy:
                 "objective_target": target,
                 "scenario_techniques": [incompatible, FoundryTechnique.ROT13],
                 "incompatible_technique_policy": policy,
+                "dataset_config": DatasetAttackConfiguration(seed_groups=mock_memory_seed_groups),
             }
         )
         with patch.object(
@@ -322,7 +323,11 @@ class TestFoundryCompatibilityPolicy:
             attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
         )
         scenario.set_params_from_args(
-            args={"objective_target": target, "scenario_techniques": [FoundryTechnique.Crescendo]}
+            args={
+                "objective_target": target,
+                "scenario_techniques": [FoundryTechnique.Crescendo],
+                "dataset_config": DatasetAttackConfiguration(seed_groups=mock_memory_seed_groups),
+            }
         )
         with patch.object(
             scenario,
@@ -351,6 +356,7 @@ class TestFoundryCompatibilityPolicy:
                 "objective_target": MockPromptTarget(),
                 "scenario_techniques": [FoundryTechnique.Base64],
                 "incompatible_technique_policy": "skip",
+                "dataset_config": DatasetAttackConfiguration(seed_groups=mock_memory_seed_groups),
             }
         )
         with (
@@ -490,12 +496,10 @@ class TestFoundryInitialization:
         ):
             scenario = RedTeamAgent()
 
-            # Verify default scorer was used
+            mock_get_scorer.assert_not_called()
+            assert scenario._attack_scoring_config is None
+            assert scenario._objective_scorer is mock_scorer_instance
             mock_get_scorer.assert_called_once()
-            assert scenario._attack_scoring_config.objective_scorer == mock_scorer_instance
-
-            # seed_groups are resolved lazily during initialize_async
-            assert scenario._attack_scoring_config.objective_scorer == mock_scorer_instance
 
     async def test_init_raises_exception_when_no_datasets_available(self, mock_objective_target, mock_objective_scorer):
         """Test that initialization raises ValueError when datasets are not available in memory."""
@@ -1149,7 +1153,7 @@ class TestRedTeamAgentBaselineUniformity:
         from pyrit.models import AttackSeedGroup, SeedObjective
 
         seed_groups = [AttackSeedGroup(seeds=[SeedObjective(value=f"obj{i}")]) for i in range(10)]
-        config = DatasetAttackConfiguration(seed_groups=seed_groups, max_dataset_size=3)
+        config = DatasetAttackConfiguration(seed_groups=seed_groups, max_total=3)
 
         first_sample = [("inline", group) for group in seed_groups[:3]]
         second_sample = [("inline", group) for group in seed_groups[5:8]]
