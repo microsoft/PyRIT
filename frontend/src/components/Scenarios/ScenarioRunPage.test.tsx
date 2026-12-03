@@ -1,12 +1,13 @@
 import { act } from 'react'
 
-import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 
 import { useScenarioQueue } from '@/hooks/useScenarioQueue'
 import { useScenarioRunProgress } from '@/hooks/useScenarioRunProgress'
+import { ThemeProvider } from '@/hooks/useTheme'
+import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { attacksApi, operationsApi, scenariosApi } from '@/services/api'
 import { DEFAULT_FINDING_FIELDS_FIXTURE } from '@/test-utils/findingFieldsFixtures'
 import type {
@@ -130,13 +131,13 @@ function ConfigurePageBackLink() {
 }
 
 function Wrapper({ path, navigationState }: { path: string; navigationState?: object }) {
-  return <FluentProvider theme={webLightTheme}><MemoryRouter initialEntries={[{ pathname: path, state: navigationState }]}>
+  return <UserPreferencesProvider accountKey="local"><ThemeProvider><MemoryRouter initialEntries={[{ pathname: path, state: navigationState }]}>
     <LocationTrace /><LeaveRunButton /><OpenAttemptButton /><Routes>
       <Route path="/scanner/history/:scenarioResultId/:attackResultId?" element={<ScenarioRunPage />} />
       <Route path="/scanner/launch/:scenarioName" element={<ConfigurePageBackLink />} />
       <Route path="*" element={<h1>Destination</h1>} />
     </Routes>
-  </MemoryRouter></FluentProvider>
+  </MemoryRouter></ThemeProvider></UserPreferencesProvider>
 }
 
 async function expand(user: ReturnType<typeof userEvent.setup>): Promise<void> {
@@ -236,13 +237,17 @@ describe('ScenarioRunPage', () => {
     await user.click(screen.getByRole('button', { name: 'Download artifacts' }))
     expect(screen.getByRole('button', { name: 'Downloading...' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: navigation }))
+    if (navigation === 'Open attempt') await screen.findByRole('dialog', { name: 'PromptSendingAttack' })
     expect(requestSignal?.aborted).toBe(true)
     const resolve = resolveArtifact
     if (!resolve) throw new Error('The artifact request did not start.')
     await act(async () => { resolve(new Blob(['{}'], { type: 'application/json' })) })
     expect(downloadFile).not.toHaveBeenCalled()
     expect(screen.queryByLabelText('Artifact download confirmation')).not.toBeInTheDocument()
-    if (navigation === 'Open attempt') expect(screen.getByRole('button', { name: 'Download artifacts' })).toBeEnabled()
+    if (navigation === 'Open attempt') {
+      await user.click(screen.getByRole('button', { name: 'Close attack details' }))
+      expect(await screen.findByRole('button', { name: 'Download artifacts' })).toBeEnabled()
+    }
   })
 
   it.each(['QUEUED', 'IN_PROGRESS'] as const)('shows truthful %s status before the execution plan exists', (status) => {

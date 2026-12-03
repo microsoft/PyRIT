@@ -1,7 +1,7 @@
 import type { OutcomeStatistics, ScenarioSeedGroupProgress } from '@/types'
 
 import {
-  formatAttemptTiming, formatRetries, formatSeedGroupSuccess, formatTimestamp, objectivePreview,
+  formatAttemptTiming, formatSeedGroupSuccess, formatTimestamp, objectivePreview,
 } from './attackAttemptFormatting'
 
 const LONE_SURROGATE_REGEX = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
@@ -107,19 +107,13 @@ describe('objectivePreview', () => {
   })
 })
 
-describe('formatRetries', () => {
-  it('says when there were no retries and pluralizes the rest', () => {
-    expect(formatRetries(0)).toBe('No retries')
-    expect(formatRetries(1)).toBe('1 retry')
-    expect(formatRetries(3)).toBe('3 retries')
-  })
-})
-
 describe('formatAttemptTiming', () => {
-  it('joins duration, retries, and timestamp on one line', () => {
+  it('omits zero retries and joins positive retries with duration and timestamp', () => {
     const timestamp = '2026-01-01T00:04:30Z'
     expect(formatAttemptTiming({ execution_time_ms: 270_000, total_retries: 0, timestamp }))
-      .toBe(`4m 30s · No retries · ${formatTimestamp(timestamp)}`)
+      .toBe(`4m 30s · ${formatTimestamp(timestamp)}`)
+    expect(formatAttemptTiming({ execution_time_ms: 5_000, total_retries: 1, timestamp }))
+      .toBe(`5s · 1 retry · ${formatTimestamp(timestamp)}`)
     expect(formatAttemptTiming({ execution_time_ms: 5_000, total_retries: 2, timestamp }))
       .toBe(`5s · 2 retries · ${formatTimestamp(timestamp)}`)
   })
