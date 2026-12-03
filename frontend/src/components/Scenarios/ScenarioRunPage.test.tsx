@@ -3,7 +3,7 @@ import { act } from 'react'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
+import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 
 import { useScenarioQueue } from '@/hooks/useScenarioQueue'
 import { useScenarioRunProgress } from '@/hooks/useScenarioRunProgress'
@@ -17,6 +17,7 @@ import { scenarioRunAttackRoutePath, scenarioRunRoutePath } from '@/utils/routeP
 import { INITIAL_SCENARIO_RUN_PROGRESS_STATE, type ScenarioRunProgressState } from '@/utils/scenarioRunProgress'
 
 import ScenarioRunPage from './ScenarioRunPage'
+import { launchBackPath, type ScenarioLaunchNavigationState } from './scenarioRunNavigation'
 
 jest.mock('@/hooks/useScenarioRunProgress', () => ({ useScenarioRunProgress: jest.fn() }))
 jest.mock('@/hooks/useScenarioQueue', () => ({ useScenarioQueue: jest.fn() }))
@@ -115,10 +116,17 @@ function OpenAttemptButton() {
   return <button onClick={() => { navigate(`/scanner/history/${RUN_ID}/attempt-1`) }}>Open attempt</button>
 }
 
+/** Stands in for the configure page's Back to Launch link, which reads the same navigation state. */
+function ConfigurePageBackLink() {
+  const location = useLocation()
+  return <Link to={launchBackPath(location.state as ScenarioLaunchNavigationState | null)}>Back to Launch</Link>
+}
+
 function Wrapper({ path, navigationState }: { path: string; navigationState?: object }) {
   return <FluentProvider theme={webLightTheme}><MemoryRouter initialEntries={[{ pathname: path, state: navigationState }]}>
     <LocationTrace /><LeaveRunButton /><OpenAttemptButton /><Routes>
       <Route path="/scanner/history/:scenarioResultId/:attackResultId?" element={<ScenarioRunPage />} />
+      <Route path="/scanner/launch/:scenarioName" element={<ConfigurePageBackLink />} />
       <Route path="*" element={<h1>Destination</h1>} />
     </Routes>
   </MemoryRouter></FluentProvider>
@@ -992,6 +1000,19 @@ describe('ScenarioRunPage', () => {
     await act(async () => { await Promise.resolve() })
     expect(scenariosApi.getRunHierarchy).toHaveBeenCalledTimes(2)
   })
+
+  it('returns through the launched scenario to the Launch view it was opened from', async () => {
+    const user = userEvent.setup()
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)}
+      navigationState={{ scenarioName: 'garak.encoding', launchSearch: '?q=inject&open=garak' }} />)
+
+    await user.click(screen.getByRole('link', { name: 'Back to scenario' }))
+    expect(screen.getByLabelText('Location')).toHaveTextContent('/scanner/launch/garak.encoding')
+    await user.click(screen.getByRole('link', { name: 'Back to Launch' }))
+
+    expect(screen.getByLabelText('Location')).toHaveTextContent('/scanner/launch?q=inject&open=garak')
+  })
+
   it('retains history filters and transient suite return navigation', () => {
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} navigationState={{ suiteExecutionId: 'suite', suiteName: 'Review suite' }} />)
     expect(screen.getByRole('link', { name: 'Back to Review suite' })).toHaveAttribute('href', '/scanner/history/suites/executions/suite')

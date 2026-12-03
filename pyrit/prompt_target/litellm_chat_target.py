@@ -274,6 +274,7 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
     # Fallback only. The real per-instance configuration is normally derived from LiteLLM's
     # model metadata at construction time (see ``_derive_capabilities_from_litellm``).
     _SUPPORTS_TOOL_CALL_HISTORY = True
+    _SUPPORTS_CHAT_CAPABILITY_PROBES = True
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
             supports_multi_turn=True,
