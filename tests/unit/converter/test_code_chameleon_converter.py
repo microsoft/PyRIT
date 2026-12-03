@@ -266,7 +266,7 @@ async def test_codechameleon_converter_decryption_execution_async(
         ("solo", {"value": "solo", "left": None, "right": None}),
     ],
 )
-def test_codechameleon_converter_binary_tree_handles_short_sentences(sentence: str, expected: dict | None) -> None:
+def test_codechameleon_converter_binary_tree_handles_short_sentences(*, sentence: str, expected: dict | None) -> None:
     converter = CodeChameleonConverter(encrypt_type="binary_tree")
     assert json.loads(converter._encrypt_binary_tree(sentence)) == expected
 
