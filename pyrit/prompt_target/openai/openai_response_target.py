@@ -71,6 +71,7 @@ from pyrit.prompt_target.common.utils import (
     nested_tools,
     validate_temperature,
     validate_top_p,
+    without_tool_settings,
 )
 from pyrit.prompt_target.openai._response_adapter import ResponsesResponseAdapter
 from pyrit.prompt_target.openai._response_adapter import token_usage_from_responses as token_usage_from_responses
@@ -148,6 +149,7 @@ class OpenAIResponseTarget(OpenAITarget):
     """
 
     _SUPPORTS_TOOL_CALL_HISTORY = True
+    _SUPPORTS_CHAT_CAPABILITY_PROBES = True
     RUNS_TOOLS_LOCALLY = True
     _SUPPORTED_GENERATION_CAPABILITIES: ClassVar[frozenset[CapabilityName]] = frozenset({CapabilityName.TEMPERATURE})
     _WEB_SEARCH_TOOL_TYPES = frozenset({"web_search", "web_search_preview"})
@@ -401,6 +403,19 @@ class OpenAIResponseTarget(OpenAITarget):
             bool: True if tools, tool providers or custom functions are configured.
         """
         return bool(self._direct_tools or self._tool_providers or self._custom_functions)
+
+    def _capability_probe_attributes(self) -> dict[str, Any]:
+        """
+        Keep configured tools out of capability probes.
+
+        Returns:
+            dict[str, Any]: Passthrough parameters without tool settings, with local tool execution off.
+        """
+        return {
+            "_extra_body_parameters": without_tool_settings(self._extra_body_parameters),
+            "_execute_tools": False,
+            "_suppress_tools": True,
+        }
 
     def _set_openai_env_configuration_vars(self) -> None:
         self.model_name_environment_variable = "OPENAI_RESPONSES_MODEL"
