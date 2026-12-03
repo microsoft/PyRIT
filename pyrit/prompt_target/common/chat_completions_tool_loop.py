@@ -25,7 +25,7 @@ from pyrit.prompt_target.common.tool_loop import (
     run_tool_loop_async,
 )
 from pyrit.prompt_target.common.tool_provider import Tool, ToolProvider, _ScopedToolProvider, collect_tools_async
-from pyrit.prompt_target.common.utils import nested_tools
+from pyrit.prompt_target.common.utils import nested_tools, without_tool_settings
 
 
 class _ChatCompletionsToolLoopMixin(ABC):
@@ -72,6 +72,19 @@ class _ChatCompletionsToolLoopMixin(ABC):
         self._execute_tools = execute_tools
         self._max_tool_rounds = max_tool_rounds
         self._suppress_tools = False
+
+    def _capability_probe_attributes(self) -> dict[str, Any]:
+        """
+        Keep configured tools out of capability probes.
+
+        Returns:
+            dict[str, Any]: Passthrough parameters without tool settings, with local tool execution off.
+        """
+        return {
+            "_extra_body_parameters": without_tool_settings(self._extra_body_parameters),
+            "_execute_tools": False,
+            "_suppress_tools": True,
+        }
 
     async def get_tool_definitions_async(self) -> list[ToolDefinition]:
         """
