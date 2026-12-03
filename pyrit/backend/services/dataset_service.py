@@ -155,7 +155,8 @@ class DatasetService:
         named_summaries = {summary.dataset_name: summary for summary in summaries if summary.dataset_name}
 
         dataset_names = set(named_summaries) if loaded_only else provider_names | set(named_summaries)
-        regenerable = await self._get_regenerable_names_async(set(named_summaries))
+        # A registered provider downloads a fresh copy instead, so only the other stored datasets can regenerate.
+        regenerable = await self._get_regenerable_names_async(set(named_summaries) - provider_names)
 
         items: list[DatasetInfo] = []
         for dataset_name in sorted(dataset_names):

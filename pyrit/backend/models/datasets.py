@@ -37,7 +37,8 @@ class DatasetInfo(BaseModel):
         False,
         description=(
             "Whether a scan that regenerates its datasets generates this stored dataset again with the settings "
-            "of the generation that made it"
+            "of the generation that made it. False when a registered provider downloads it instead; a provider "
+            "a scenario configures also takes precedence, which only the scan knows"
         ),
     )
     provider: DatasetProviderInfo | None = Field(

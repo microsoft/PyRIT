@@ -598,3 +598,17 @@ async def test_catalog_reports_which_stored_datasets_can_generate_again(
     regeneration = {item.name: item.regeneration_available for item in listing.items}
     assert regeneration == {DATASET: reason is None, "uploaded": False}
     assert generation.calls == 1
+
+
+async def test_catalog_does_not_offer_regeneration_for_a_dataset_a_registered_provider_downloads(
+    *, generation: _Generation, sqlite_instance: SQLiteMemory
+) -> None:
+    # A generation may use a provider's name; under always the provider downloads it and nothing generates it.
+    with (
+        _registered_targets(generation_target=generation.target),
+        patch.object(SeedDatasetProvider, "get_all_dataset_descriptors_async", return_value={DATASET: None}),
+    ):
+        listing = await DatasetService().list_datasets_async()
+
+    (item,) = listing.items
+    assert (item.name, item.provider_available, item.regeneration_available) == (DATASET, True, False)
