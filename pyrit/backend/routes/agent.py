@@ -15,8 +15,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import Field
 
-from pyrit.backend.mcp_server import MCPEndpoint
-from pyrit.backend.middleware.auth import AuthenticatedUser, caller_principal, current_user_alias
+from pyrit.backend.middleware.auth import caller_principal, current_user_alias
 from pyrit.backend.models import ProblemDetail
 from pyrit.backend.models.agent import (
     AgentConversationListResponse,
@@ -26,8 +25,8 @@ from pyrit.backend.models.agent import (
     AgentTurnStarted,
 )
 from pyrit.backend.models.common import MAX_ITEMS, CursorStr
+from pyrit.backend.rest_tools import RestToolset
 from pyrit.backend.services.agent_service import (
-    AgentToolAccess,
     AgentTurnActiveError,
     AgentTurnEndNotSavedError,
     get_agent_service,
@@ -40,7 +39,6 @@ router = APIRouter(prefix="/agent", tags=["agent"])
 _BAD_REQUEST = {"model": ProblemDetail, "description": "Blank message or a target that can't act as the agent"}
 _NOT_OWNER = {"model": ProblemDetail, "description": "Another operator's conversation"}
 _NOT_FOUND = {"model": ProblemDetail, "description": "Conversation not found"}
-_MCP_NOT_RUNNING = "The MCP endpoint that serves the agent's tools isn't running."
 
 
 def _operator_label(*, request: Request, operator: str | None) -> str | None:
@@ -50,48 +48,22 @@ def _operator_label(*, request: Request, operator: str | None) -> str | None:
     Returns:
         str | None: With sign-in, the caller's alias; without, the body's operator label.
     """
-    if isinstance(getattr(request.state, "user", None), AuthenticatedUser):
-        return current_user_alias(request) or None
+    alias = current_user_alias(request)
+    if alias is not None:
+        return alias or None
     return (operator or "").strip() or None
 
 
-def _tool_access(request: Request) -> AgentToolAccess:
-    """
-    Return how the request's turn reaches this server's MCP tools as the caller.
-
-    The address is the one the request arrived on, so it works wherever the server listens.
-
-    Returns:
-        AgentToolAccess: The MCP endpoint's URL, and the caller's Authorization header when it sent one.
-    """
-    host, port = request.scope["server"]
-    address = f"[{host}]" if ":" in host else host
-    if port is not None:
-        address = f"{address}:{port}"
-    authorization = request.headers.get("authorization")
-    return AgentToolAccess(
-        url=f"http://{address}{MCPEndpoint.PATH}",
-        headers={} if authorization is None else {"Authorization": authorization},
-    )
-
-
 @router.get("/status", response_model=AgentStatusResponse)
-async def get_agent_status_async(request: Request) -> AgentStatusResponse:
+async def get_agent_status_async() -> AgentStatusResponse:
     """
-    Report whether agent conversations can run, and which registered targets can act as the agent.
+    Report which registered targets can act as the agent.
 
     Returns:
-        AgentStatusResponse: Readiness and each registered target's eligibility.
+        AgentStatusResponse: Each registered target's eligibility.
     """
-    eligible, excluded = AgentTargetService().check_registered_targets()
-    endpoint = getattr(request.app.state, "mcp_endpoint", None)
-    tools_served = isinstance(endpoint, MCPEndpoint) and endpoint.is_running
-    return AgentStatusResponse(
-        available=tools_served,
-        unavailable_reason=None if tools_served else _MCP_NOT_RUNNING,
-        eligible_target_names=eligible,
-        excluded_targets=excluded,
-    )
+    eligible, excluded = AgentTargetService.check_registered_targets()
+    return AgentStatusResponse(eligible_target_names=eligible, excluded_targets=excluded)
 
 
 @router.post(
@@ -112,7 +84,8 @@ async def start_agent_conversation_async(*, body: AgentTurnRequest, request: Req
         target_registry_name=body.agent_target_registry_name,
         operator=_operator_label(request=request, operator=body.operator),
         owner_principal=caller_principal(request),
-        tool_access=_tool_access(request),
+        toolset=RestToolset(app=request.app),
+        authorization=request.headers.get("authorization"),
         page_reference=body.page_reference,
     )
     return AgentTurnStarted(conversation_id=conversation.id, turn_id=turn_id)
@@ -169,7 +142,8 @@ async def start_agent_turn_async(
             text=body.message,
             target_registry_name=body.agent_target_registry_name,
             owner_principal=caller_principal(request),
-            tool_access=_tool_access(request),
+            toolset=RestToolset(app=request.app),
+            authorization=request.headers.get("authorization"),
             page_reference=body.page_reference,
         )
     except AgentTurnActiveError as exc:

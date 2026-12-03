@@ -904,18 +904,16 @@ describe("App", () => {
 
   it("keeps the agent status while the Agent pane collapses and reopens", async () => {
     const user = userEvent.setup();
-    jest.mocked(agentApi.getStatus).mockResolvedValueOnce({
-      available: false, unavailable_reason: "The agent isn't ready.", eligible_target_names: [], excluded_targets: [],
-    });
+    jest.mocked(agentApi.getStatus).mockRejectedValueOnce(new Error("The agent status couldn't be read."));
     renderApp();
     const toggle = screen.getByRole("button", { name: "Toggle agent pane" });
 
     await user.click(toggle);
-    expect(await screen.findByText("The agent isn't ready.")).toBeInTheDocument();
+    expect(await screen.findByText("The agent status couldn't be read.")).toBeInTheDocument();
     await user.click(toggle);
     await user.click(toggle);
 
-    expect(screen.getByText("The agent isn't ready.")).toBeInTheDocument();
+    expect(screen.getByText("The agent status couldn't be read.")).toBeInTheDocument();
     expect(agentApi.getStatus).toHaveBeenCalledTimes(1);
   });
 

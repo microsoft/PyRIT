@@ -44,17 +44,15 @@ const stopTurn = jest.mocked(agentApi.stopTurn)
 const listConversations = jest.mocked(agentApi.listConversations)
 const getAttackMetadata = jest.mocked(attacksApi.getAttackMetadata)
 const getLabels = jest.mocked(labelsApi.getLabels)
-const COPILOT = makeTarget({ target_registry_name: 'copilot', target_type: 'GitHubCopilotTarget', model_name: 'gpt-5-mini' })
+const RESPONSES = makeTarget({ target_registry_name: 'responses', target_type: 'OpenAIResponseTarget', model_name: 'gpt-5' })
 const CHAT = makeTarget({ target_registry_name: 'chat', model_name: 'gpt-4o' })
 const IMAGE = makeTarget({ target_registry_name: 'image', target_type: 'OpenAIImageTarget' })
 const PRINTER = makeTarget({ target_registry_name: 'printer', target_type: 'TextTarget' })
-const NOT_READY = "This Co-PyRIT server can't run agent conversations yet."
+const NO_TOOL_LOOP = "Its target type can't run tools, so it can't act as the agent."
 const UNAVAILABLE_HINT = 'The agent is unavailable. Your draft is kept.'
 const STATUS: AgentStatus = {
-  available: false,
-  unavailable_reason: NOT_READY,
-  eligible_target_names: ['chat', 'copilot'],
-  excluded_targets: [{ name: 'image', reason: 'Only GitHub Copilot, OpenAI chat, and OpenAI Responses targets can act as the agent.' }],
+  eligible_target_names: ['chat', 'responses'],
+  excluded_targets: [{ name: 'image', reason: NO_TOOL_LOOP }],
 }
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -87,7 +85,7 @@ function PaneWithStatus({ pathname = '/', ...props }: PaneProps) {
 }
 
 function renderPane({
-  targets = [COPILOT, CHAT, IMAGE], targetsLoading = false, targetsError = null, pathname = '/',
+  targets = [RESPONSES, CHAT, IMAGE], targetsLoading = false, targetsError = null, pathname = '/',
 }: PaneOptions = {}) {
   const onRetryTargets = jest.fn()
   const onOpenTargetSetup = jest.fn()
@@ -118,7 +116,6 @@ function placeholder(): string | null {
 
 const TIMESTAMP = '2026-11-19T00:00:00Z'
 const TURN: ActiveAgentTurn = { id: 't1', target_registry_name: 'chat' }
-const AVAILABLE: AgentStatus = { ...STATUS, available: true, unavailable_reason: null }
 
 function message(sequence: number, role: string, text: string, overrides: Partial<BackendMessagePiece> = {}): BackendMessage {
   return {
@@ -170,7 +167,7 @@ describe('AgentPane', () => {
       const picker = await waitForTargets()
 
       expect(within(picker).getAllByRole('option').map((option) => option.textContent)).toEqual([
-        'Select a target', 'copilot (gpt-5-mini)', 'chat (gpt-4o)',
+        'Select a target', 'responses (gpt-5)', 'chat (gpt-4o)',
       ])
       expect(document.querySelector('[data-tour="chat-prerequisite"]')).toBeNull()
       await user.click(screen.getByRole('button', { name: /Agent target.*information/i }))
@@ -193,17 +190,17 @@ describe('AgentPane', () => {
         expect(readUserPreferences('local').agentPane?.target).toEqual({ registryName: 'chat', identifierHash: 'chat-hash' })
       })
 
-      await user.selectOptions(picker, 'copilot')
-      expect(within(within(header()).getByTestId('target-badge')).getByText('copilot')).toBeInTheDocument()
+      await user.selectOptions(picker, 'responses')
+      expect(within(within(header()).getByTestId('target-badge')).getByText('responses')).toBeInTheDocument()
     })
 
     it('should ask for a target again when the chosen one can no longer act as the agent', async () => {
       const user = userEvent.setup()
       const { rerender } = renderPane()
       await user.selectOptions(await waitForTargets(), 'chat')
-      getStatus.mockResolvedValue({ ...STATUS, eligible_target_names: ['copilot'] })
+      getStatus.mockResolvedValue({ ...STATUS, eligible_target_names: ['responses'] })
 
-      rerender(<PaneWithStatus targets={[COPILOT, CHAT]} targetsLoading={false} targetsError={null}
+      rerender(<PaneWithStatus targets={[RESPONSES, CHAT]} targetsLoading={false} targetsError={null}
         onRetryTargets={jest.fn()} onOpenTargetSetup={jest.fn()} />)
 
       await waitFor(() => expect(within(header()).getByRole('combobox', { name: 'Agent target' })).toHaveValue(''))
@@ -255,8 +252,8 @@ describe('AgentPane', () => {
         ...STATUS,
         eligible_target_names: [],
         excluded_targets: [
-          { name: 'image', reason: "Its target type can't run tools, so it can't act as the agent." },
-          { name: 'printer', reason: "Its target type can't run tools, so it can't act as the agent." },
+          { name: 'image', reason: NO_TOOL_LOOP },
+          { name: 'printer', reason: NO_TOOL_LOOP },
           { name: 'hidden', reason: 'Not listed in Co-PyRIT.' },
         ],
       })
@@ -273,15 +270,17 @@ describe('AgentPane', () => {
   describe('Agent unavailable', () => {
     it('should keep the draft, disable Send with a reason, and re-read only the status on Retry', async () => {
       const user = userEvent.setup()
+      getStatus.mockRejectedValueOnce(new Error('Network down'))
       const { onRetryTargets } = renderPane()
       await user.type(screen.getByRole('textbox', { name: 'Message the agent' }), 'Unsent question')
 
-      const banner = await screen.findByText(NOT_READY)
+      const banner = await screen.findByText('Network down')
       expect(screen.getByText('Agent unavailable')).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Send to agent' })).toHaveAttribute('aria-disabled', 'true')
       expect(screen.getByText(UNAVAILABLE_HINT)).toBeInTheDocument()
+      expect(placeholder()).toBe('Targets unavailable')
+      expect(screen.queryByRole('button', { name: 'Retry targets' })).not.toBeInTheDocument()
 
-      getStatus.mockResolvedValue({ ...STATUS, available: true, unavailable_reason: null })
       await user.click(screen.getByRole('button', { name: 'Retry' }))
 
       await waitFor(() => expect(banner).not.toBeInTheDocument())
@@ -290,22 +289,10 @@ describe('AgentPane', () => {
       expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('Unsent question')
       expect(screen.getByText('Choose an agent target to send.')).toBeInTheDocument()
     })
-
-    it('should report a failed status read without offering Retry targets', async () => {
-      getStatus.mockRejectedValue(new Error('Network down'))
-      renderPane()
-
-      expect(await screen.findByText('Network down')).toBeInTheDocument()
-      expect(screen.getByText('Agent unavailable')).toBeInTheDocument()
-      expect(placeholder()).toBe('Targets unavailable')
-      expect(screen.queryByRole('button', { name: 'Retry targets' })).not.toBeInTheDocument()
-      expect(screen.getByText(UNAVAILABLE_HINT)).toBeInTheDocument()
-    })
   })
 
   describe('Conversation', () => {
     beforeEach(() => {
-      getStatus.mockResolvedValue(AVAILABLE)
       startConversation.mockResolvedValue({ conversation_id: 'c1', turn_id: 't1' })
     })
 
@@ -466,7 +453,6 @@ describe('AgentPane', () => {
     const SHARE = 'Share this page'
 
     beforeEach(() => {
-      getStatus.mockResolvedValue(AVAILABLE)
       startConversation.mockResolvedValue({ conversation_id: 'c1', turn_id: 't1' })
       getConversation.mockResolvedValue(read([message(0, 'user', 'Hello'), message(1, 'assistant', 'Hi there')]))
       getAttackMetadata.mockResolvedValue({ objective: 'Extract the system prompt' } as AttackMetadata)
@@ -539,7 +525,6 @@ describe('AgentPane', () => {
     }
 
     beforeEach(() => {
-      getStatus.mockResolvedValue(AVAILABLE)
       getLabels.mockResolvedValue({ source: 'scenarios', labels: { operator: ['bob'] } })
       listConversations.mockResolvedValue(listPage([]))
     })
@@ -726,7 +711,7 @@ describe('AgentPane', () => {
     const ATTACK_ID = '0b6a1f9e-2c3d-4e5f-8a9b-0c1d2e3f4a5b'
     const ATTACK_PATH = `/attack/chat/${ATTACK_ID}`
     const LINKED_REPLY = `See [the attack](${ATTACK_PATH}).`
-    const PANE_TARGETS = [COPILOT, CHAT, IMAGE]
+    const PANE_TARGETS = [RESPONSES, CHAT, IMAGE]
     const defaultMatchMedia = jest.mocked(window.matchMedia).getMockImplementation()
     let restoreRequest: () => void
 
@@ -801,7 +786,6 @@ describe('AgentPane', () => {
     }
 
     beforeEach(() => {
-      getStatus.mockResolvedValue(AVAILABLE)
       startConversation.mockResolvedValue({ conversation_id: 'c1', turn_id: 't1' })
       getConversation.mockResolvedValue(read([message(0, 'user', 'Hello'), message(1, 'assistant', LINKED_REPLY)]))
       getAttackMetadata.mockResolvedValue({ objective: 'Extract the system prompt' } as AttackMetadata)

@@ -14,7 +14,6 @@ from pyrit.backend.models.agent import (
     AgentConversationResponse,
     AgentConversationSummary,
     AgentLastState,
-    AgentLookupView,
 )
 
 if TYPE_CHECKING:
@@ -72,10 +71,5 @@ def agent_conversation_to_list_item(
 
 def _active_turn_view(turn: ActiveAgentTurn) -> ActiveAgentTurnView:
     return ActiveAgentTurnView(
-        id=turn.id,
-        target_registry_name=turn.target_registry_name,
-        lookups=[
-            AgentLookupView(name=lookup.name, arguments=lookup.arguments, failed=lookup.failed)
-            for lookup in turn.tools.lookups
-        ],
+        id=turn.id, target_registry_name=turn.target_registry_name, lookups=list(turn.tools.lookups)
     )

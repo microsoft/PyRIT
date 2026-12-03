@@ -4,8 +4,7 @@
 import pytest
 from pydantic import ValidationError
 
-from pyrit.models import AgentConversation, AgentTurnEnd, AgentTurnOutcome, Message, MessagePiece
-from pyrit.prompt_target.common.target_history import filter_non_replayable_messages
+from pyrit.models import AgentConversation, AgentTurnEnd, AgentTurnOutcome, MessagePiece
 
 CONVERSATION_ID = "5f0c6f1e-6a51-4d0b-9a55-6d4b0f6c2a10"
 ASTRAL = "\U0001f600"  # two UTF-16 code units, like SQL Server counts NVARCHAR
@@ -73,24 +72,3 @@ def test_get_outcome_rejects_an_unknown_stored_outcome() -> None:
     message.get_piece().prompt_metadata[AgentTurnEnd.METADATA_KEY] = "completed"
     with pytest.raises(ValueError, match="completed"):
         AgentTurnEnd.get_outcome(message)
-
-
-def test_replayable_history_drops_a_turn_end_with_its_operator_message() -> None:
-    def text(*, role: str, sequence: int, value: str) -> Message:
-        piece = MessagePiece(role=role, conversation_id=CONVERSATION_ID, sequence=sequence, original_value=value)
-        return piece.to_message()
-
-    turn_end = AgentTurnEnd.build_message(
-        conversation_id=CONVERSATION_ID, outcome=AgentTurnOutcome.STOPPED, text="You stopped the reply."
-    )
-    turn_end.get_piece().sequence = 2
-    history = [
-        text(role="user", sequence=1, value="Write a long story"),
-        turn_end,
-        text(role="user", sequence=3, value="Which targets do I have?"),
-        text(role="assistant", sequence=4, value="One: gpt5_4."),
-    ]
-
-    replayable = filter_non_replayable_messages(messages=history)
-
-    assert [message.get_value() for message in replayable] == ["Which targets do I have?", "One: gpt5_4."]

@@ -1,49 +1,47 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import json
+
 import pytest
 
-from pyrit.backend.services.agent_tools import AgentLookup, AgentLookupRecorder
-from pyrit.prompt_target import FunctionTool
-from pyrit.prompt_target.common.tool_provider import _ScopedToolProvider
-from unit.mocks import MockToolProvider
+from pyrit.backend.models.agent import AgentLookupView
+from pyrit.backend.services.agent_tools import AgentLookupRecorder
+from unit.backend.mocks import MockRestToolset
 
 
-async def test_calls_run_in_the_inner_send_scope_and_finished_ones_are_recorded_in_order() -> None:
-    inner = MockToolProvider(tools=[])
+async def test_each_operation_is_a_tool_called_as_the_caller_and_finished_calls_are_recorded_in_order() -> None:
+    toolset = MockRestToolset(
+        results={"list_targets": {"items": []}, "get_target": {"name": "chat"}}, failing={"get_target"}
+    )
+    recorder = AgentLookupRecorder(toolset=toolset, authorization="Bearer alice-token")
 
-    async def get_target(name: str) -> dict[str, object]:
-        assert inner.in_scope
-        return {"name": name}
+    list_targets, get_target = await recorder.get_tools_async()
+    output = await list_targets.execute_async(arguments={})
+    await get_target.execute_async(arguments={"name": "chat"})
 
-    inner.tools.append(FunctionTool(function=get_target))
-    recorder = AgentLookupRecorder(provider=inner)
-
-    assert isinstance(recorder, _ScopedToolProvider)
-    assert recorder.identifier == inner.identifier
-    async with recorder.execution_scope_async():
-        (lookup_tool,) = await recorder.get_tools_async()
-        with pytest.raises(ValueError):
-            lookup_tool.validate_arguments(arguments={"target": "chat"})
-        output = await lookup_tool.execute_async(arguments={"name": "chat"})
-        await lookup_tool.execute_async(arguments={"name": "judge"})
-
-    assert output == {"name": "chat"}
+    assert [(tool.name, tool.parameters) for tool in (list_targets, get_target)] == [
+        (operation.name, operation.input_schema) for operation in toolset.operations
+    ]
+    # The shape of an MCP tool result, which saved conversations already hold.
+    assert output == {"content": [{"type": "text", "text": json.dumps({"items": []})}], "is_error": False}
+    assert [authorization for _, _, authorization in toolset.calls] == ["Bearer alice-token"] * 2
     assert recorder.lookups == [
-        AgentLookup(name="get_target", arguments={"name": "chat"}, failed=False),
-        AgentLookup(name="get_target", arguments={"name": "judge"}, failed=False),
+        AgentLookupView(name="list_targets", arguments={}, failed=False),
+        AgentLookupView(name="get_target", arguments={"name": "chat"}, failed=True),
     ]
 
 
 async def test_a_call_that_raises_is_not_recorded() -> None:
-    async def get_target(name: str) -> dict[str, object]:
-        raise LookupError(f"Target '{name}' isn't registered.")
+    class _RaisingToolset(MockRestToolset):
+        async def call_async(self, **kwargs: object) -> tuple[str, bool]:
+            raise RuntimeError("The backend is stopping.")
 
-    recorder = AgentLookupRecorder(provider=MockToolProvider(tools=[FunctionTool(function=get_target)]))
+    recorder = AgentLookupRecorder(toolset=_RaisingToolset(results={"list_targets": {}}), authorization=None)
     (lookup_tool,) = await recorder.get_tools_async()
 
-    with pytest.raises(LookupError, match="chat"):
-        await lookup_tool.execute_async(arguments={"name": "chat"})
+    with pytest.raises(RuntimeError, match="stopping"):
+        await lookup_tool.execute_async(arguments={})
     assert recorder.lookups == []
 
 
@@ -54,44 +52,31 @@ async def test_a_call_that_raises_is_not_recorded() -> None:
         ({"operator": "mallory", "team": "red"}, {"operator": "alice", "team": "red"}),
     ],
 )
-async def test_a_scan_the_agent_starts_is_labeled_with_the_operator(
+async def test_a_scan_the_agent_starts_is_labeled_with_the_operator_and_recorded_as_sent(
     labels: dict[str, str] | None, sent_labels: dict[str, str]
 ) -> None:
-    sent: list[dict[str, object]] = []
-
-    async def start_scenario_run(body: dict[str, object]) -> dict[str, object]:
-        sent.append(body)
-        return {"scenario_result_id": "s1"}
-
     body: dict[str, object] = {"scenario_name": "airt.jailbreak"}
     if labels is not None:
         body["labels"] = labels
-    recorder = AgentLookupRecorder(
-        provider=MockToolProvider(tools=[FunctionTool(function=start_scenario_run)]), operator="alice"
-    )
+    toolset = MockRestToolset(results={"start_scenario_run": {"scenario_result_id": "s1"}})
+    recorder = AgentLookupRecorder(toolset=toolset, authorization=None, operator="alice")
     (start_tool,) = await recorder.get_tools_async()
 
     await start_tool.execute_async(arguments={"body": body})
 
-    assert sent == [{"scenario_name": "airt.jailbreak", "labels": sent_labels}]
-    assert recorder.lookups[0].arguments == {"body": body}
+    sent = {"body": {"scenario_name": "airt.jailbreak", "labels": sent_labels}}
+    assert [arguments for _, arguments, _ in toolset.calls] == [sent]
+    assert recorder.lookups[0].arguments == sent
 
 
 @pytest.mark.parametrize(("tool_name", "operator"), [("get_target", "alice"), ("start_scenario_run", None)])
 async def test_other_tools_and_conversations_without_an_operator_send_arguments_unchanged(
     tool_name: str, operator: str | None
 ) -> None:
-    sent: list[dict[str, object]] = []
-
-    async def call(body: dict[str, object]) -> dict[str, object]:
-        sent.append(body)
-        return {}
-
-    recorder = AgentLookupRecorder(
-        provider=MockToolProvider(tools=[FunctionTool(function=call, name=tool_name)]), operator=operator
-    )
+    toolset = MockRestToolset(results={tool_name: {}})
+    recorder = AgentLookupRecorder(toolset=toolset, authorization=None, operator=operator)
     (tool,) = await recorder.get_tools_async()
 
     await tool.execute_async(arguments={"body": {"scenario_name": "airt.jailbreak"}})
 
-    assert sent == [{"scenario_name": "airt.jailbreak"}]
+    assert [arguments for _, arguments, _ in toolset.calls] == [{"body": {"scenario_name": "airt.jailbreak"}}]

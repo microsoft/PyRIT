@@ -452,10 +452,8 @@ export interface ExcludedAgentTarget {
   readonly reason: string
 }
 
-/** Whether agent conversations can run, and which registered targets can act as the agent. */
+/** Which registered targets can act as the agent. */
 export interface AgentStatus {
-  readonly available: boolean
-  readonly unavailable_reason: string | null
   readonly eligible_target_names: string[]
   readonly excluded_targets: ExcludedAgentTarget[]
 }

@@ -27,6 +27,7 @@ from pyrit.prompt_target import (
     TargetConfiguration,
     TextTarget,
     Tool,
+    ToolProvider,
 )
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
 from pyrit.registry import TargetRegistry
@@ -45,9 +46,19 @@ def reset_registry() -> Iterator[None]:
 
 
 class _ToolLoopTarget(MockPromptTarget):
-    """Any target class whose constructor takes the bounded tool loop's parameters."""
+    """Any target class that runs tools locally and takes every setting an agent turn's copy overrides."""
 
-    def __init__(self, *, tools: Sequence[Tool] | None = None, max_tool_rounds: int = 10) -> None:
+    RUNS_TOOLS_LOCALLY = True
+
+    def __init__(
+        self,
+        *,
+        tools: Sequence[Tool] | None = None,
+        tool_providers: Sequence[ToolProvider] | None = None,
+        execute_tools: bool = True,
+        max_tool_rounds: int = 10,
+        extra_body_parameters: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(
             custom_configuration=TargetConfiguration(
                 capabilities=TargetCapabilities(
@@ -68,6 +79,29 @@ class _ForwardingToolLoopTarget(_ToolLoopTarget):
     @forward_init_parameters
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
+
+
+class _RemoteToolsTarget(_ToolLoopTarget):
+    """Takes the tool loop's parameters but returns tool calls to its caller instead of running them."""
+
+    RUNS_TOOLS_LOCALLY = False
+
+
+class _NoToolProvidersTarget(MockPromptTarget):
+    """Runs tools locally but can't be given the agent's tool providers."""
+
+    RUNS_TOOLS_LOCALLY = True
+
+    def __init__(self, *, tools: Sequence[Tool] | None = None, max_tool_rounds: int = 10) -> None:
+        super().__init__(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(
+                    supports_multi_turn=True,
+                    supports_system_prompt=True,
+                    input_modalities=_TEXT | TOOL_CALL_INPUT_MODALITIES,
+                )
+            )
+        )
 
 
 def _copilot_target() -> GitHubCopilotTarget:
@@ -115,7 +149,7 @@ class TestAgentTargetExclusionReason:
         ],
     )
     def test_eligible_targets_have_no_reason(self, make_target: Callable[[], PromptTarget]) -> None:
-        assert AgentTargetService().get_exclusion_reason(target=make_target()) is None
+        assert AgentTargetService.get_exclusion_reason(target=make_target()) is None
 
     @pytest.mark.parametrize(
         "make_target",
@@ -123,11 +157,13 @@ class TestAgentTargetExclusionReason:
             lambda: OpenAICompletionTarget(model_name="davinci-002", endpoint=_ENDPOINT, api_key=_API_KEY),
             _copilot_target,
             TextTarget,
+            _RemoteToolsTarget,
+            _NoToolProvidersTarget,
         ],
-        ids=["openai completion", "copilot", "text"],
+        ids=["openai completion", "copilot", "text", "returns tool calls to its caller", "no tool providers"],
     )
     def test_targets_without_a_tool_loop_are_excluded(self, make_target: Callable[[], PromptTarget]) -> None:
-        reason = AgentTargetService().get_exclusion_reason(target=make_target())
+        reason = AgentTargetService.get_exclusion_reason(target=make_target())
 
         assert reason == AgentTargetService.NO_TOOL_LOOP_REASON
 
@@ -145,7 +181,7 @@ class TestAgentTargetExclusionReason:
         ],
     )
     def test_detected_model_names_each_missing_capability(self, missing: dict[str, bool], expected: str) -> None:
-        reason = AgentTargetService().get_exclusion_reason(target=_detected_target(**missing))
+        reason = AgentTargetService.get_exclusion_reason(target=_detected_target(**missing))
 
         assert reason == f"Its model isn't known to support {expected}. Run Auto-detect capabilities."
 
@@ -154,7 +190,7 @@ class TestAgentTargetExclusionReason:
             model_name="gpt-5", endpoint=_ENDPOINT, api_key=_API_KEY, extra_body_parameters={"temperature": 0.1}
         )
 
-        reason = AgentTargetService().get_exclusion_reason(target=target)
+        reason = AgentTargetService.get_exclusion_reason(target=target)
 
         assert reason == (
             "It can't be copied for the agent: "
@@ -170,7 +206,7 @@ class TestAgentTargetExclusionReason:
                 httpx_client_kwargs={"http_client": client},
             )
 
-            reason = AgentTargetService().get_exclusion_reason(target=target)
+            reason = AgentTargetService.get_exclusion_reason(target=target)
 
         assert reason is not None
         assert reason.startswith("It can't be copied for the agent: OpenAIResponseTarget cannot be recreated")
@@ -192,7 +228,7 @@ class TestCheckRegisteredTargets:
         )
         registry.instances.register(_detected_target(tool_calls=False), name="deployment")
 
-        eligible, excluded = AgentTargetService().check_registered_targets()
+        eligible, excluded = AgentTargetService.check_registered_targets()
 
         assert eligible == ["chat", "responses"]
         assert excluded == [

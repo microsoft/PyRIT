@@ -8,7 +8,7 @@ import shutil
 import tempfile
 import uuid
 from collections.abc import AsyncGenerator, Callable, MutableSequence, Sequence
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
 from unittest.mock import MagicMock, patch
@@ -53,7 +53,6 @@ from pyrit.prompt_target import (
 )
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
 from pyrit.prompt_target.common.tool_loop import ToolDispatchResult, make_tool_result_piece
-from pyrit.prompt_target.common.tool_provider import _ScopedToolProvider
 from pyrit.scenario import ScenarioTechnique, TechniqueRequirements
 
 T = TypeVar("T")
@@ -586,44 +585,25 @@ class MockPromptTarget(PromptTarget):
         """
 
 
-class MockToolProvider:
-    """A tool provider whose send scope is observable: ``in_scope`` is True while one is open."""
-
-    def __init__(self, *, tools: Sequence[Tool]) -> None:
-        self.tools = list(tools)
-        self.in_scope = False
-
-    @property
-    def identifier(self) -> dict[str, object]:
-        return {"type": "MockToolProvider"}
-
-    async def get_tools_async(self) -> list[Tool]:
-        return list(self.tools)
-
-    @asynccontextmanager
-    async def execution_scope_async(self) -> AsyncGenerator[None, None]:
-        self.in_scope = True
-        try:
-            yield
-        finally:
-            self.in_scope = False
-
-
 class MockAgentTarget(MockPromptTarget):
     """
     An eligible agent target that records each conversation it receives and can hold, fail, or script its reply.
 
     A copy made by the registry records into, and replies as, the target it was copied from. With ``calls``, a
     send runs them through its tool providers before it holds, then replies after their calls and results, as a
-    tool loop does.
+    tool loop does. Each copy records itself in ``released`` when it's released.
     """
+
+    RUNS_TOOLS_LOCALLY = True
 
     def __init__(
         self,
         *,
         tools: Sequence[Tool] | None = None,
         tool_providers: Sequence[ToolProvider] | None = None,
+        execute_tools: bool = True,
         max_tool_rounds: int = 10,
+        extra_body_parameters: dict[str, Any] | None = None,
         model_name: str = "",
         underlying_model: str | None = None,
     ) -> None:
@@ -648,6 +628,7 @@ class MockAgentTarget(MockPromptTarget):
         self.error: Exception | None = None
         self.respond: Callable[[MessagePiece], list[Message]] | None = None
         self.calls: list[tuple[str, dict[str, object]]] = []
+        self.released: list[MockAgentTarget] = []
         self._source = self
 
     def get_reconstruction_parameters(self) -> dict[str, object]:
@@ -658,20 +639,18 @@ class MockAgentTarget(MockPromptTarget):
         if isinstance(source, MockAgentTarget):
             self._source = source._source
 
+    async def cleanup_target_async(self) -> None:
+        self._source.released.append(self)
+
     async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
         source = self._source
         source.senders.append(self)
         source.received.append(normalized_conversation)
         request = normalized_conversation[-1].get_piece()
-        async with AsyncExitStack() as scopes:
-            # Only a send with calls opens its providers, so other sends never reach a real MCP server.
-            for provider in self.tool_providers if source.calls else []:
-                if isinstance(provider, _ScopedToolProvider):
-                    await scopes.enter_async_context(provider.execution_scope_async())
-            lookups = await self._run_calls_async(calls=source.calls, request=request)
-            source.entered.set()
-            if source.hold is not None:
-                await source.hold.wait()
+        lookups = await self._run_calls_async(calls=source.calls, request=request)
+        source.entered.set()
+        if source.hold is not None:
+            await source.hold.wait()
         if source.error is not None:
             raise source.error
         if source.respond is not None:

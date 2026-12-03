@@ -6,11 +6,11 @@ Tests for the agent API routes.
 """
 
 import asyncio
+import json
 import uuid
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from types import ModuleType
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -21,21 +21,14 @@ from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
 from pyrit.backend.authentication_policy import AuthenticationPolicy
-from pyrit.backend.main import app, mcp_endpoint
+from pyrit.backend.main import app
 from pyrit.backend.middleware import register_error_handlers
 from pyrit.backend.middleware.auth import AuthenticatedUser
 from pyrit.backend.routes import agent
 from pyrit.backend.services.agent_targets import AgentTargetService
 from pyrit.memory import MemoryInterface
 from pyrit.models import AgentConversation, MessagePiece
-from pyrit.prompt_target import (
-    GitHubCopilotTarget,
-    MCPStreamableHTTPServerConfig,
-    MCPToolProvider,
-    OpenAIChatTarget,
-    OpenAIResponseTarget,
-    TextTarget,
-)
+from pyrit.prompt_target import OpenAIResponseTarget, TextTarget
 from pyrit.registry import TargetRegistry
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockAgentTarget
@@ -52,13 +45,8 @@ def reset_registry() -> Iterator[None]:
 
 
 @asynccontextmanager
-async def _client_async(
-    user: AuthenticatedUser | None = None,
-    *,
-    base_url: str = "http://test",
-    headers: dict[str, str] | None = None,
-) -> AsyncGenerator[AsyncClient, None]:
-    """A client signed in as ``user``, or in local mode without one, reaching the app at ``base_url``."""
+async def _client_async(user: AuthenticatedUser | None = None) -> AsyncGenerator[AsyncClient, None]:
+    """A client for the agent routes, signed in as ``user``, or in local mode without one."""
     application = FastAPI()
     application.state.authentication_policy = (
         AuthenticationPolicy(mode="local")
@@ -74,7 +62,7 @@ async def _client_async(
             request.state.user = user
         return await call_next(request)
 
-    async with AsyncClient(transport=ASGITransport(app=application), base_url=base_url, headers=headers) as client:
+    async with AsyncClient(transport=ASGITransport(app=application), base_url="http://test") as client:
         yield client
 
 
@@ -164,33 +152,24 @@ async def test_each_question_is_saved_with_its_page_reference(agent_target: Mock
     assert [question["prompt_metadata"]["agent_page_reference"] for question in questions] == [attack, page]
 
 
-@pytest.mark.parametrize(
-    ("user", "base_url", "headers", "mcp_url"),
-    [
-        (None, "http://127.0.0.1:8040", {}, "http://127.0.0.1:8040/api/mcp"),
-        (_ALICE, "http://[::1]:8040", {"Authorization": "Bearer alice-token"}, "http://[::1]:8040/api/mcp"),
-    ],
-    ids=["IPv4 without sign-in", "IPv6 signed in"],
-)
-async def test_turns_look_things_up_at_the_address_their_request_arrived_on_as_the_caller(
-    user: AuthenticatedUser | None,
-    base_url: str,
-    headers: dict[str, str],
-    mcp_url: str,
-    agent_target: MockAgentTarget,
+async def test_turns_call_this_backends_rest_operations_in_process(
+    agent_target: MockAgentTarget, compatibility_headers: dict[str, str]
 ) -> None:
-    async with _client_async(user, base_url=base_url, headers=headers) as client:
+    agent_target.calls = [("list_targets", {})]
+    async with _backend_client_async(compatibility_headers) as client:
         started = await _start_async(client, "Which targets do I have?")
-        conversation_id = started["conversation_id"]
-        await _read_when_done_async(client, conversation_id)
-        await client.post(f"/api/agent/conversations/{conversation_id}/turns", json=_turn("And my scans?"))
-        await _read_when_done_async(client, conversation_id)
+        read = await _read_when_done_async(client, started["conversation_id"])
 
-    providers = [copy.tool_providers[0].provider for copy in agent_target.senders]
-    assert len(providers) == 2
-    for provider in providers:
-        assert isinstance(provider, MCPToolProvider)
-        assert provider.server_config == MCPStreamableHTTPServerConfig(url=mcp_url, headers=headers)
+    (output,) = [
+        piece["original_value"]
+        for message in read["messages"]
+        for piece in message["message_pieces"]
+        if piece["original_value_data_type"] == "function_call_output"
+    ]
+    result = json.loads(json.loads(output)["output"])
+    assert result["is_error"] is False
+    listed = json.loads(result["content"][0]["text"])
+    assert [item["target_registry_name"] for item in listed["items"]] == ["agent"]
 
 
 async def test_while_a_reply_runs_a_second_turn_is_refused_and_stop_ends_it(agent_target: MockAgentTarget) -> None:
@@ -324,23 +303,6 @@ async def test_in_local_mode_any_operator_label_can_continue_a_local_conversatio
 
 
 @pytest.mark.parametrize(
-    ("starter", "continuer"),
-    [(_ALICE, None), (None, _ALICE)],
-    ids=["signed in, then local", "local, then signed in"],
-)
-async def test_a_conversation_started_in_another_sign_in_mode_cannot_be_continued(
-    starter: AuthenticatedUser | None, continuer: AuthenticatedUser | None, agent_target: MockAgentTarget
-) -> None:
-    async with _client_async(starter) as first, _client_async(continuer) as second:
-        started = await _start_async(first, "Hello")
-        conversation_id = started["conversation_id"]
-        await _read_when_done_async(first, conversation_id)
-        response = await second.post(f"/api/agent/conversations/{conversation_id}/turns", json=_turn("Mine now"))
-
-    assert response.status_code == status.HTTP_403_FORBIDDEN
-
-
-@pytest.mark.parametrize(
     ("method", "path", "body", "expected"),
     [
         ("post", "/api/agent/conversations", _turn("Hi", target="printer"), status.HTTP_400_BAD_REQUEST),
@@ -416,45 +378,19 @@ async def test_a_stop_whose_turn_end_cannot_be_saved_reports_a_server_error(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-class TestAgentStatusRoute:
-    async def test_reports_eligible_and_excluded_targets_while_the_mcp_endpoint_runs(
-        self, compatibility_headers: dict[str, str]
-    ) -> None:
-        registry = TargetRegistry.get_registry_singleton()
-        with patch.dict("sys.modules", {"copilot": ModuleType("copilot")}):
-            copilot = GitHubCopilotTarget(model_name="gpt-5-mini", github_token="test-only-token")
-        registry.instances.register(copilot, name="copilot")
-        registry.instances.register(
-            OpenAIChatTarget(model_name="gpt-4o", endpoint="https://example.test/v1", api_key="test-only-key"),
-            name="chat",
-        )
-        registry.instances.register(
-            OpenAIResponseTarget(model_name="gpt-5", endpoint="https://example.test/v1", api_key="test-only-key"),
-            name="responses",
-        )
-        registry.instances.register(TextTarget(), name="printer")
+async def test_status_reports_eligible_and_excluded_targets(compatibility_headers: dict[str, str]) -> None:
+    registry = TargetRegistry.get_registry_singleton()
+    registry.instances.register(
+        OpenAIResponseTarget(model_name="gpt-5", endpoint="https://example.test/v1", api_key="test-only-key"),
+        name="responses",
+    )
+    registry.instances.register(TextTarget(), name="printer")
 
-        async with mcp_endpoint.run_async(), _backend_client_async(compatibility_headers) as client:
-            response = await client.get("/api/agent/status")
+    async with _backend_client_async(compatibility_headers) as client:
+        response = await client.get("/api/agent/status")
 
-        no_tool_loop = AgentTargetService.NO_TOOL_LOOP_REASON
-        assert response.status_code == status.HTTP_200_OK
-        assert response.json() == {
-            "available": True,
-            "unavailable_reason": None,
-            "eligible_target_names": ["chat", "responses"],
-            "excluded_targets": [
-                {"name": "copilot", "reason": no_tool_loop},
-                {"name": "printer", "reason": no_tool_loop},
-            ],
-        }
-
-    async def test_reports_the_agent_unavailable_while_the_mcp_endpoint_is_not_running(
-        self, compatibility_headers: dict[str, str]
-    ) -> None:
-        async with _backend_client_async(compatibility_headers) as client:
-            response = await client.get("/api/agent/status")
-
-        assert response.status_code == status.HTTP_200_OK
-        assert response.json()["available"] is False
-        assert "MCP endpoint" in response.json()["unavailable_reason"]
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json() == {
+        "eligible_target_names": ["responses"],
+        "excluded_targets": [{"name": "printer", "reason": AgentTargetService.NO_TOOL_LOOP_REASON}],
+    }

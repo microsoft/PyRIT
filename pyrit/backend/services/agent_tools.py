@@ -1,96 +1,82 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Wraps an agent turn's tools: records the calls that finish, and labels the scans it starts with the operator."""
+"""The agent's tools: this backend's REST operations, called in-process as the turn's caller and recorded."""
 
-from contextlib import AbstractAsyncContextManager, nullcontext
-from dataclasses import dataclass
+from typing import Any
 
-from pyrit.prompt_target import Tool, ToolProvider
-from pyrit.prompt_target.common.tool_provider import _ScopedToolProvider
-
-_START_SCAN_TOOL = "start_scenario_run"
-
-
-@dataclass(frozen=True)
-class AgentLookup:
-    """A tool call that finished."""
-
-    name: str
-    arguments: dict[str, object]
-    # Whether the tool reported an error in its MCP result's ``is_error``.
-    failed: bool
+from pyrit.backend.models.agent import AgentLookupView
+from pyrit.backend.rest_tools import RestOperation, RestToolset
+from pyrit.prompt_target import Tool
 
 
 class AgentLookupRecorder:
     """
-    A tool provider that offers another provider's tools and records each call that finishes, in order.
+    A tool provider that offers a REST toolset's operations as tools, called with the turn caller's credentials,
+    and records each call that finishes, in order.
 
     A scan the agent starts is labeled with the conversation's operator, as scans started from Co-PyRIT are.
     """
 
-    def __init__(self, *, provider: ToolProvider, operator: str | None = None) -> None:
+    START_SCAN_TOOL = "start_scenario_run"
+
+    def __init__(self, *, toolset: RestToolset, authorization: str | None, operator: str | None = None) -> None:
         """
         Initialize the recorder with nothing recorded.
 
         Args:
-            provider (ToolProvider): The provider whose tools are offered.
+            toolset (RestToolset): The REST operations offered as tools.
+            authorization (str | None): The caller's Authorization header, sent with every call.
             operator (str | None): The operator label put on scans the agent starts; None leaves them as the
                 agent sends them.
         """
-        self.provider = provider
-        self.operator = operator
-        self.lookups: list[AgentLookup] = []
+        self._toolset = toolset
+        self._authorization = authorization
+        self._operator = operator
+        self.lookups: list[AgentLookupView] = []
 
     @property
     def identifier(self) -> dict[str, object]:
-        """The wrapped provider's identifier."""
-        return self.provider.identifier
+        """The provider's identifier, without the caller's credentials."""
+        return {"type": type(self).__name__}
 
     async def get_tools_async(self) -> list[Tool]:
         """
-        Return the wrapped provider's tools, each recording its finished calls.
+        Return one tool per offered operation.
 
         Returns:
-            list[Tool]: The recording tools, in the wrapped provider's order.
+            list[Tool]: The tools, in the toolset's order.
         """
-        return [
-            _RecordedTool(tool=tool, lookups=self.lookups, operator=self.operator)
-            for tool in await self.provider.get_tools_async()
-        ]
+        return [_RestTool(operation=operation, recorder=self) for operation in self._toolset.operations]
 
-    def execution_scope_async(self) -> AbstractAsyncContextManager[None]:
+    async def call_tool_async(self, *, name: str, arguments: dict[str, Any]) -> dict[str, object]:
         """
-        Open the wrapped provider's send scope, if it has one.
+        Call an operation as the caller and record it once it finishes.
+
+        Args:
+            name (str): The operation's tool name.
+            arguments (dict[str, Any]): The model's arguments.
 
         Returns:
-            AbstractAsyncContextManager[None]: The wrapped provider's scope, or one that does nothing.
+            dict[str, object]: The result in the shape of an MCP tool result, as saved conversations hold it.
         """
-        if isinstance(self.provider, _ScopedToolProvider):
-            return self.provider.execution_scope_async()
-        return nullcontext()
+        if name == self.START_SCAN_TOOL and self._operator is not None:
+            arguments = _with_operator_label(arguments, operator=self._operator)
+        text, failed = await self._toolset.call_async(name=name, arguments=arguments, authorization=self._authorization)
+        self.lookups.append(AgentLookupView(name=name, arguments=arguments, failed=failed))
+        return {"content": [{"type": "text", "text": text}], "is_error": failed}
 
 
-class _RecordedTool(Tool):
-    def __init__(self, *, tool: Tool, lookups: list[AgentLookup], operator: str | None) -> None:
-        super().__init__(name=tool.name, description=tool.description, parameters=tool.parameters, strict=tool.strict)
-        self._tool = tool
-        self._lookups = lookups
-        self._operator = operator if tool.name == _START_SCAN_TOOL else None
-
-    def validate_arguments(self, *, arguments: dict[str, object]) -> None:
-        self._tool.validate_arguments(arguments=arguments)
+class _RestTool(Tool):
+    def __init__(self, *, operation: RestOperation, recorder: AgentLookupRecorder) -> None:
+        super().__init__(name=operation.name, description=operation.description, parameters=operation.input_schema)
+        self._recorder = recorder
 
     async def execute_async(self, *, arguments: dict[str, object]) -> object:
-        sent = arguments if self._operator is None else _with_operator_label(arguments, operator=self._operator)
-        # A call that raises or is cancelled isn't recorded.
-        output = await self._tool.execute_async(arguments=sent)
-        failed = isinstance(output, dict) and output.get("is_error") is True
-        self._lookups.append(AgentLookup(name=self.name, arguments=arguments, failed=failed))
-        return output
+        return await self._recorder.call_tool_async(name=self.name, arguments=arguments)
 
 
-def _with_operator_label(arguments: dict[str, object], *, operator: str) -> dict[str, object]:
+def _with_operator_label(arguments: dict[str, Any], *, operator: str) -> dict[str, Any]:
     body = arguments.get("body")
     if not isinstance(body, dict):
         return arguments

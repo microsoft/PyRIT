@@ -46,8 +46,7 @@ beside the page when there's room and opens over it in narrow windows. A message
 you type stays while you move between pages; after a refresh, the pane reopens if
 you left it open and returns to the conversation you had open, still following a
 reply in progress, but unsent text is cleared. The **Agent target** list shows only
-registered targets that can act as the agent, and a banner explains when this
-server can't run agent conversations. Send a message to get a reply from the agent
+registered targets that can act as the agent. Send a message to get a reply from the agent
 target; while it replies, **Stop** ends only that reply, and the target can't be
 changed until the reply ends. The agent looks up Co-PyRIT data as you, and starts a
 scan only after describing it and getting your confirmation; the scan carries your operator

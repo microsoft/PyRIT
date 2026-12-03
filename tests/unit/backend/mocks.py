@@ -4,12 +4,15 @@
 """Shared attack and finding helpers for backend service tests."""
 
 import asyncio
-from collections.abc import AsyncGenerator
+import json
+from collections.abc import AsyncGenerator, Collection, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import MagicMock
 
 from pyrit.backend.models.message_sends import MessageSendState, MessageSendStatus
+from pyrit.backend.rest_tools import RestOperation
 from pyrit.backend.services.message_send_service import MessageSendService
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
@@ -29,6 +32,37 @@ async def read_finding_async(*, memory: MemoryInterface, finding: Finding) -> Fi
     stored = await memory.get_finding_async(operation_id=finding.operation_id, finding_id=finding.id)
     assert stored is not None
     return stored
+
+
+class MockRestToolset:
+    """Stands in for ``RestToolset``: answers each offered operation with a fixed result and records every call."""
+
+    def __init__(self, *, results: Mapping[str, object] | None = None, failing: Collection[str] = ()) -> None:
+        self.results = dict(results or {})
+        self.failing = set(failing)
+        self.calls: list[tuple[str, dict[str, Any], str | None]] = []
+
+    @property
+    def operations(self) -> list[RestOperation]:
+        return [
+            RestOperation(
+                name=name,
+                method="get",
+                path=f"/api/{name}",
+                description=f"Call {name}.",
+                path_parameters=(),
+                query_parameters=(),
+                has_body=False,
+                input_schema={"type": "object", "properties": {}},
+            )
+            for name in self.results
+        ]
+
+    async def call_async(
+        self, *, name: str, arguments: Mapping[str, Any], authorization: str | None
+    ) -> tuple[str, bool]:
+        self.calls.append((name, dict(arguments), authorization))
+        return json.dumps(self.results[name]), name in self.failing
 
 
 async def _settle_send_async(

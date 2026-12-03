@@ -958,13 +958,11 @@ Stop these test-owned servers after the run.
 ### Agent conversations
 
 The Agent pane talks to the agent through these endpoints. A registered target can act as
-the agent if its type can run tools, as `OpenAIResponseTarget` can. Its model must also be
+the agent if its type runs tool calls itself, as `OpenAIResponseTarget` does. Its model must also be
 known to support tool calls, system prompts, and multi-turn conversations, and the backend
 must be able to copy it. The status endpoint lists each target that can't, with the reason.
 
-- `GET /api/agent/status` - Whether the agent is available, which targets can act as the
-  agent, and why the others can't. The agent is unavailable while the [MCP endpoint](#mcp)
-  isn't running.
+- `GET /api/agent/status` - Which targets can act as the agent, and why the others can't.
 - `POST /api/agent/conversations` - Start a conversation with its first message. The body
   takes `message` (at most 8,000 characters), `agent_target_registry_name`, `operator`, and
   an optional `page_reference`, saved as the message's `prompt_metadata.agent_page_reference`
@@ -972,7 +970,8 @@ must be able to copy it. The status endpoint lists each target that can't, with 
   attack result ID, `{"kind": "scan", "id"}` with a scenario result ID, or
   `{"kind": "page", "name"}` with a page name of at most 40 letters and spaces.
   Returns **202** with `conversation_id` and `turn_id` before the reply arrives, or **400**
-  for a blank message or a target that can't act as the agent.
+  for a blank message or a target that can't act as the agent, including one whose settings
+  rule out a copy for the turn (such as `n` above 1), with nothing saved.
 - `POST /api/agent/conversations/{id}/turns` - Send the next message, with the same body.
   Returns **202**, or **409** while a reply is still running.
 - `GET /api/agent/conversations?operator=&limit=&cursor=` - Saved conversations, most recently
@@ -1004,14 +1003,15 @@ interrupted, it is saved as an assistant error message with
 it, and the backend logs it with its traceback.
 
 Each turn sends through a copy of its agent target whose tools are this server's
-[MCP tools](#mcp), reached at the address the request arrived on and called with the
-caller's `Authorization` header, so lookups see what the caller can. The model's tool calls
+[REST tools](#rest-tools), the operations the [MCP endpoint](#mcp) serves, called in-process with the
+caller's `Authorization` header, so lookups see what the caller can. The copy runs those tools
+itself and keeps none of the target's own tools or tool settings. The model's tool calls
 and their results are saved as messages in the conversation, in order, and later turns send
 them back to the model. While a turn runs, `active_turn.lookups` lists the lookups it has
-finished (`name`, `arguments`, and `failed`); a turn that ends without a reply saves only its
-turn end, so its lookups aren't sent again. A scan the agent starts with `start_scenario_run`
-is labeled with the conversation's `operator`, which replaces any `operator` label the model
-passed.
+finished (`name`, the `arguments` it was called with, and `failed`); a turn that ends without a
+reply saves only its turn end, so its lookups aren't sent again. A scan the agent starts with
+`start_scenario_run` is labeled with the conversation's `operator`, which replaces any `operator`
+label the model passed.
 
 Each conversation runs one turn at a time, inside this backend process. Live runtime
 reinitialization waits for running turns, and shutdown saves them as interrupted. Nothing

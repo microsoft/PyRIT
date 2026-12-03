@@ -82,17 +82,16 @@ export default function AgentPane({
     : []
   const chosenTarget = resolveTargetReference(target, agentTargets)
   const pickerLoading = targetsLoading || (!status && !agent.error)
-  const pickerError = targetsError ?? (status ? null : agent.error)
+  const pickerError = targetsError ?? agent.error
   const nothingRegistered = targets.length === 0
   const noAgentTargets = !pickerLoading && !pickerError && agentTargets.length === 0
   const listedNames = new Set(targets.map((item: TargetInstance) => item.target_registry_name))
   const excludedCount = status?.excluded_targets.filter((item: ExcludedAgentTarget) => listedNames.has(item.name)).length ?? 0
-  const unavailableReason = status ? (status.available ? null : status.unavailable_reason ?? '') : agent.error
   const opening = conversation.conversationId !== null && conversation.conversation === null
   const owner = conversation.conversation?.operator
   const readOnly = conversation.conversation !== null && !conversation.canContinue
   const sendBlockedReason = !status && !agent.error ? 'Checking whether the agent is available...'
-    : unavailableReason !== null ? 'The agent is unavailable. Your draft is kept.'
+    : agent.error !== null ? 'The agent is unavailable. Your draft is kept.'
     : opening ? 'Loading the conversation...'
     : !chosenTarget ? 'Choose an agent target to send.'
     : null
@@ -160,8 +159,8 @@ export default function AgentPane({
           onOpen={openConversation} onNew={startNewConversation} />
       ) : (
         <>
-          {unavailableReason !== null && (
-            <AgentUnavailable reason={unavailableReason} checking={agent.loading} onRetry={agent.retry} />
+          {agent.error !== null && (
+            <AgentUnavailable reason={agent.error} checking={agent.loading} onRetry={agent.retry} />
           )}
           {(targetsError || noAgentTargets) && (
             <div className={styles.targetBlock}>

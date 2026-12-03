@@ -4,13 +4,17 @@
 """
 Agent target eligibility.
 
-Decides which registered targets can act as the agent: those whose class runs PyRIT's bounded
-tool loop. The agent status uses this rule, and agent turns use the same rule.
+Decides which registered targets can act as the agent: those whose class runs tool calls locally and takes
+every setting a turn's copy overrides. The agent status uses this rule, and agent turns use the same rule
+and the same overrides.
 """
 
+from collections.abc import Sequence
+
 from pyrit.backend.models.agent import ExcludedAgentTarget
-from pyrit.prompt_target import PromptTarget
+from pyrit.prompt_target import PromptTarget, ToolProvider
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
+from pyrit.prompt_target.common.utils import without_tool_settings
 from pyrit.registry import TargetRegistry
 
 
@@ -20,17 +24,19 @@ class AgentTargetService:
     NO_TOOL_LOOP_REASON: str = "Its target type can't run tools, so it can't act as the agent."
     MISSING_CAPABILITIES_REASON: str = "Its model isn't known to support {capabilities}. Run Auto-detect capabilities."
     COPY_REASON: str = "It can't be copied for the agent: {refusal}"
+    # The constructor settings each turn's copy overrides.
+    COPY_PARAMETERS: frozenset[str] = frozenset(
+        {"tools", "tool_providers", "execute_tools", "max_tool_rounds", "extra_body_parameters"}
+    )
 
-    def __init__(self) -> None:
-        """Initialize the service with the target registry."""
-        self._registry = TargetRegistry.get_registry_singleton()
-
-    def get_exclusion_reason(self, *, target: PromptTarget) -> str | None:
+    @classmethod
+    def get_exclusion_reason(cls, *, target: PromptTarget) -> str | None:
         """
         Explain why a target can't act as the agent.
 
-        A target can when its class runs PyRIT's bounded tool loop, its model is known to support
-        tool calls, system prompts, and multi-turn conversations, and the registry can copy it.
+        A target can when its class runs tool calls locally and takes every setting a turn's copy
+        overrides, its model is known to support tool calls, system prompts, and multi-turn
+        conversations, and the registry can copy it.
 
         Args:
             target: The registered target to check.
@@ -38,18 +44,19 @@ class AgentTargetService:
         Returns:
             str | None: The reason shown to the operator, or None when the target can act as the agent.
         """
-        if not self._runs_tool_loop(target=target):
-            return self.NO_TOOL_LOOP_REASON
-        missing = self._missing_capabilities(target=target)
+        if not cls._runs_tool_loop(target=target):
+            return cls.NO_TOOL_LOOP_REASON
+        missing = cls._missing_capabilities(target=target)
         if missing:
-            return self.MISSING_CAPABILITIES_REASON.format(capabilities=self._join_with_or(missing))
+            return cls.MISSING_CAPABILITIES_REASON.format(capabilities=cls._join_with_or(missing))
         try:
-            self._registry.get_reconstruction_parameters(target)
+            TargetRegistry.get_registry_singleton().get_reconstruction_parameters(target)
         except ValueError as exc:
-            return self.COPY_REASON.format(refusal=exc)
+            return cls.COPY_REASON.format(refusal=exc)
         return None
 
-    def check_registered_targets(self) -> tuple[list[str], list[ExcludedAgentTarget]]:
+    @classmethod
+    def check_registered_targets(cls) -> tuple[list[str], list[ExcludedAgentTarget]]:
         """
         Split the registered targets into those that can act as the agent and those that can't.
 
@@ -59,42 +66,59 @@ class AgentTargetService:
         """
         eligible: list[str] = []
         excluded: list[ExcludedAgentTarget] = []
-        for entry in self._registry.instances.get_all_instances():
-            reason = self.get_exclusion_reason(target=entry.instance)
+        for entry in TargetRegistry.get_registry_singleton().instances.get_all_instances():
+            reason = cls.get_exclusion_reason(target=entry.instance)
             if reason is None:
                 eligible.append(entry.name)
             else:
                 excluded.append(ExcludedAgentTarget(name=entry.name, reason=reason))
         return eligible, excluded
 
-    def _runs_tool_loop(self, *, target: PromptTarget) -> bool:
+    @staticmethod
+    def get_copy_parameters(
+        *, target: PromptTarget, tool_providers: Sequence[ToolProvider], max_tool_rounds: int
+    ) -> dict[str, object]:
         """
-        Tell whether the target's class runs PyRIT's bounded tool loop.
+        Return the constructor overrides for a turn's copy of an agent target.
 
-        Targets with the loop take both ``tools`` and ``max_tool_rounds`` when constructed. The
-        registry's constructor metadata is used, as for New Target, so a subclass that passes them
-        on to its base, as ``ClaudeChatTarget`` does, counts too.
+        The copy runs only the given providers' tools, locally: none of the target's own tools, tool
+        settings, or callbacks carry over.
 
         Args:
-            target: The target to check.
+            target: The agent target to copy.
+            tool_providers: The providers whose tools the copy offers.
+            max_tool_rounds: The most rounds of tool calls in one send.
 
         Returns:
-            bool: Whether the target can run the agent's tools.
+            dict[str, object]: The overrides to pass to ``TargetRegistry.recreate_instance``.
+
+        Raises:
+            ValueError: If the registry refuses to copy the target.
         """
-        parameters = {parameter.name for parameter in self._registry.get_class_metadata(type(target)).parameters}
-        return {"tools", "max_tool_rounds"} <= parameters
+        source = TargetRegistry.get_registry_singleton().get_reconstruction_parameters(target)
+        source_body = source.get("extra_body_parameters")
+        params: dict[str, object] = {
+            "tools": None,
+            "tool_providers": list(tool_providers),
+            "execute_tools": True,
+            "max_tool_rounds": max_tool_rounds,
+            "extra_body_parameters": without_tool_settings(source_body if isinstance(source_body, dict) else None)
+            or None,
+        }
+        if "custom_functions" in source:
+            params["custom_functions"] = None
+        return params
+
+    @classmethod
+    def _runs_tool_loop(cls, *, target: PromptTarget) -> bool:
+        if not type(target).RUNS_TOOLS_LOCALLY:
+            return False
+        # Constructor metadata, as for New Target, so a subclass that forwards these to its base counts too.
+        metadata = TargetRegistry.get_registry_singleton().get_class_metadata(type(target))
+        return {parameter.name for parameter in metadata.parameters} >= cls.COPY_PARAMETERS
 
     @staticmethod
     def _missing_capabilities(*, target: PromptTarget) -> list[str]:
-        """
-        Name the capabilities the agent needs that the target's model isn't known to have.
-
-        Args:
-            target: The target to check.
-
-        Returns:
-            list[str]: The missing capabilities, in a fixed order; empty when none are missing.
-        """
         capabilities = target.capabilities
         return [
             name
@@ -108,15 +132,6 @@ class AgentTargetService:
 
     @staticmethod
     def _join_with_or(items: list[str]) -> str:
-        """
-        Join names as prose: "a", "a or b", or "a, b, or c".
-
-        Args:
-            items: At least one name.
-
-        Returns:
-            str: The joined names.
-        """
         if len(items) <= 2:
             return " or ".join(items)
         return f"{', '.join(items[:-1])}, or {items[-1]}"

@@ -177,7 +177,6 @@ app.include_router(version.router, tags=["version"])
 # path needs no trailing slash and is matched before the bundled frontend's catch-all mount.
 mcp_endpoint = MCPEndpoint(toolset=RestToolset(app=app), allowed_origins=_cors_origins)
 app.router.routes.append(Route(MCPEndpoint.PATH, endpoint=mcp_endpoint, name="mcp"))
-app.state.mcp_endpoint = mcp_endpoint
 
 
 class SPAStaticFiles(StaticFiles):

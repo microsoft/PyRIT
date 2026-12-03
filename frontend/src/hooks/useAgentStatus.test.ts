@@ -14,12 +14,7 @@ jest.mock('@/hooks/useRuntime', () => ({ useRuntime: jest.fn() }))
 
 const getStatus = jest.mocked(agentApi.getStatus)
 const runtime = jest.mocked(useRuntime)
-const STATUS: AgentStatus = {
-  available: false,
-  unavailable_reason: "This Co-PyRIT server can't run agent conversations yet.",
-  eligible_target_names: ['copilot'],
-  excluded_targets: [],
-}
+const STATUS: AgentStatus = { eligible_target_names: ['responses'], excluded_targets: [] }
 
 describe('useAgentStatus', () => {
   beforeEach(() => {
@@ -58,7 +53,7 @@ describe('useAgentStatus', () => {
   })
 
   it('should read again when the runtime generation or the target list changes', async () => {
-    const targets = [makeTarget({ target_registry_name: 'copilot' })]
+    const targets = [makeTarget({ target_registry_name: 'responses' })]
     const { result, rerender } = renderHook(useAgentStatus, { initialProps: targets })
     await waitFor(() => expect(result.current.loading).toBe(false))
     rerender(targets)

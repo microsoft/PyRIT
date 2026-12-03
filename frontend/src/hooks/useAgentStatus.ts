@@ -14,7 +14,7 @@ export interface AgentStatusRead {
 }
 
 /**
- * Reads whether the agent can run and which targets can act as it. Reads again on Retry,
+ * Reads which registered targets can act as the agent. Reads again on Retry,
  * when the runtime is replaced, and when the registered targets change.
  */
 export function useAgentStatus(targets: TargetInstance[]): AgentStatusRead {

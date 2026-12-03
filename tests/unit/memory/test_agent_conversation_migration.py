@@ -11,7 +11,7 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
-PREVIOUS_REVISION = "d43b1bcf9c56"
+PREVIOUS_REVISION = "5c6cb7e7554e"
 REVISION = "ffd3cf3adbd9"
 TABLES = {"AgentConversationEntries", "AgentMessageEntries"}
 

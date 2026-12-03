@@ -5,15 +5,16 @@
 Agent turns through a target's own tool loop.
 
 Each turn sends the operator's message through a copy of the turn's agent target whose tools are
-this backend's MCP tools, called with the caller's sign-in. A send context supplies the history
-from the agent tables, so agent conversations never enter PyRIT memory. Turns run as background
-tasks, one per conversation at a time.
+this backend's REST tools, called in-process with the caller's sign-in. A send context supplies the
+history from the agent tables, so agent conversations never enter PyRIT memory. Turns run as
+background tasks, one per conversation at a time.
 """
 
 import asyncio
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import ClassVar
@@ -33,7 +34,7 @@ from pyrit.backend.services.component_lifecycle import construct_component_async
 from pyrit.common.pagination import decode_keyset_cursor, encode_keyset_cursor, fingerprint_filters
 from pyrit.memory import CentralMemory
 from pyrit.models import AgentConversation, AgentTurnEnd, AgentTurnOutcome, Message, MessagePiece, TargetIdentifier
-from pyrit.prompt_target import MCPStreamableHTTPServerConfig, MCPToolProvider, PromptTarget
+from pyrit.prompt_target import PromptTarget, TargetSendContext
 from pyrit.prompt_target.common.target_history import filter_non_replayable_messages
 from pyrit.registry import TargetRegistry
 
@@ -108,7 +109,7 @@ def make_agent_title(text: str) -> str:
 
 
 def _describe_error(error: BaseException) -> str:
-    # The MCP client's task group wraps whatever failed in a send; the operator needs what failed.
+    # A failure inside a task group arrives wrapped in a group; the operator needs what failed.
     if isinstance(error, BaseExceptionGroup):
         return "; ".join(_describe_error(inner) for inner in error.exceptions)
     return str(error) or type(error).__name__
@@ -122,15 +123,7 @@ class AgentTurnEndNotSavedError(RuntimeError):
     """A stopped or interrupted turn ended, but its reply or turn end couldn't be saved."""
 
 
-@dataclass(frozen=True)
-class AgentToolAccess:
-    """Where a turn's tools are served, and the headers that call them as the turn's caller."""
-
-    url: str
-    headers: dict[str, str] = field(default_factory=dict)
-
-
-class AgentSendContext:
+class AgentSendContext(TargetSendContext):
     """A send context that supplies an agent turn's history from the agent tables."""
 
     # Sent after an operator message that got no reply, in place of its turn end, so the model knows
@@ -236,6 +229,8 @@ class ActiveAgentTurn:
     conversation_id: uuid.UUID
     target_registry_name: str
     tools: AgentLookupRecorder
+    # This turn's copy of its agent target, released when the turn ends.
+    target: PromptTarget
     # The model call. Stop and shutdown cancel only this, so the turn's task always saves its record.
     reply: "asyncio.Task[list[Message]]" = field(init=False)
     task: "asyncio.Task[None]" = field(init=False)
@@ -246,7 +241,6 @@ class AgentService:
     """Runs agent turns through a tool-using copy of each turn's agent target, one active turn per conversation."""
 
     TARGET_METADATA_KEY = "agent_target_registry_name"
-    TOOL_SERVER_NAME = "copyrit"
     MAX_TOOL_ROUNDS = 10
     TURN_TIME_LIMIT_SECONDS: float = 300
     TIME_LIMIT_TEXT = "The reply took longer than 5 minutes and was stopped."
@@ -289,7 +283,8 @@ class AgentService:
         target_registry_name: str,
         operator: str | None,
         owner_principal: str | None,
-        tool_access: AgentToolAccess,
+        toolset: RestToolset,
+        authorization: str | None,
         page_reference: PageReference | None = None,
     ) -> tuple[AgentConversation, uuid.UUID]:
         """
@@ -300,14 +295,15 @@ class AgentService:
             target_registry_name (str): Registry name of the turn's agent target.
             operator (str | None): The operator label the conversation shows.
             owner_principal (str | None): The caller principal that owns the conversation.
-            tool_access (AgentToolAccess): Where the turn's tools are served, and the caller's headers for them.
+            toolset (RestToolset): This backend's REST operations, the turn's tools.
+            authorization (str | None): The caller's Authorization header, which the tools are called with.
             page_reference (PageReference | None): The page the operator is viewing, saved with the message.
 
         Returns:
             tuple[AgentConversation, uuid.UUID]: The conversation and the turn's ID.
 
         Raises:
-            ValueError: If the message is blank or the target can't act as the agent.
+            ValueError: If the message is blank, or the target can't act as the agent or be copied for the turn.
         """
         target = self._get_agent_target(text=text, target_registry_name=target_registry_name)
         conversation = AgentConversation(
@@ -316,20 +312,22 @@ class AgentService:
         question = self._operator_message(
             conversation_id=conversation.id, text=text, target_name=target_registry_name, page_reference=page_reference
         )
+        tools = AgentLookupRecorder(toolset=toolset, authorization=authorization, operator=operator)
         self._reserve_turn(conversation_id=conversation.id)
         try:
-            await CentralMemory.get_memory_instance().add_agent_conversation_async(
-                conversation=conversation, message=question
-            )
-            turn_id = self._run(
-                conversation_id=conversation.id,
-                target_registry_name=target_registry_name,
-                target=target,
-                tool_access=tool_access,
-                question=question,
-                history=[],
-                operator=operator,
-            )
+            async with self._turn_copy_async(target=target, tools=tools) as turn_target:
+                await CentralMemory.get_memory_instance().add_agent_conversation_async(
+                    conversation=conversation, message=question
+                )
+                turn_id = self._run(
+                    conversation_id=conversation.id,
+                    target_registry_name=target_registry_name,
+                    target=target,
+                    turn_target=turn_target,
+                    tools=tools,
+                    question=question,
+                    history=[],
+                )
         finally:
             self._starting.discard(conversation.id)
         return conversation, turn_id
@@ -341,7 +339,8 @@ class AgentService:
         text: str,
         target_registry_name: str,
         owner_principal: str | None,
-        tool_access: AgentToolAccess,
+        toolset: RestToolset,
+        authorization: str | None,
         page_reference: PageReference | None = None,
     ) -> uuid.UUID:
         """
@@ -352,7 +351,8 @@ class AgentService:
             text (str): The operator's message.
             target_registry_name (str): Registry name of the turn's agent target.
             owner_principal (str | None): The caller principal.
-            tool_access (AgentToolAccess): Where the turn's tools are served, and the caller's headers for them.
+            toolset (RestToolset): This backend's REST operations, the turn's tools.
+            authorization (str | None): The caller's Authorization header, which the tools are called with.
             page_reference (PageReference | None): The page the operator is viewing, saved with the message.
 
         Returns:
@@ -361,7 +361,7 @@ class AgentService:
         Raises:
             LookupError: If the conversation does not exist.
             PermissionError: If another operator owns the conversation.
-            ValueError: If the message is blank or the target can't act as the agent.
+            ValueError: If the message is blank, or the target can't act as the agent or be copied for the turn.
             AgentTurnActiveError: If the conversation already has an active turn.
         """
         memory = CentralMemory.get_memory_instance()
@@ -372,19 +372,21 @@ class AgentService:
         question = self._operator_message(
             conversation_id=conversation_id, text=text, target_name=target_registry_name, page_reference=page_reference
         )
+        tools = AgentLookupRecorder(toolset=toolset, authorization=authorization, operator=conversation.operator)
         self._reserve_turn(conversation_id=conversation_id)
         try:
-            history = await memory.get_agent_messages_async(conversation_id=conversation_id)
-            await memory.add_agent_messages_async(conversation_id=conversation_id, messages=[question])
-            return self._run(
-                conversation_id=conversation_id,
-                target_registry_name=target_registry_name,
-                target=target,
-                tool_access=tool_access,
-                question=question,
-                history=history,
-                operator=conversation.operator,
-            )
+            async with self._turn_copy_async(target=target, tools=tools) as turn_target:
+                history = await memory.get_agent_messages_async(conversation_id=conversation_id)
+                await memory.add_agent_messages_async(conversation_id=conversation_id, messages=[question])
+                return self._run(
+                    conversation_id=conversation_id,
+                    target_registry_name=target_registry_name,
+                    target=target,
+                    turn_target=turn_target,
+                    tools=tools,
+                    question=question,
+                    history=history,
+                )
         finally:
             self._starting.discard(conversation_id)
 
@@ -529,7 +531,7 @@ class AgentService:
         target = TargetRegistry.get_registry_singleton().instances.get(target_registry_name)
         if target is None:
             raise ValueError(f"Target '{target_registry_name}' isn't registered.")
-        reason = AgentTargetService().get_exclusion_reason(target=target)
+        reason = AgentTargetService.get_exclusion_reason(target=target)
         if reason is not None:
             raise ValueError(f"Target '{target_registry_name}' can't act as the agent. {reason}")
         return target
@@ -549,28 +551,45 @@ class AgentService:
             raise AgentTurnActiveError(f"Agent conversation {conversation_id} already has an active turn.")
         self._starting.add(conversation_id)
 
+    @asynccontextmanager
+    async def _turn_copy_async(
+        self, *, target: PromptTarget, tools: AgentLookupRecorder
+    ) -> AsyncGenerator[PromptTarget, None]:
+        # Built before the operator's message is saved, so a target that can't be copied saves nothing.
+        params = AgentTargetService.get_copy_parameters(
+            target=target, tool_providers=[tools], max_tool_rounds=self.MAX_TOOL_ROUNDS
+        )
+        turn_target = await construct_component_async(
+            TargetRegistry.get_registry_singleton().recreate_instance, source=target, params=params
+        )
+        try:
+            yield turn_target
+        except BaseException:
+            # The turn didn't start, so its end won't release the copy.
+            try:
+                await release_component_async(turn_target)
+            except Exception:
+                # Why the turn didn't start matters more than a copy whose clients can't be closed.
+                logger.exception("Releasing an agent turn's target copy failed")
+            raise
+
     def _run(
         self,
         *,
         conversation_id: uuid.UUID,
         target_registry_name: str,
         target: PromptTarget,
-        tool_access: AgentToolAccess,
+        turn_target: PromptTarget,
+        tools: AgentLookupRecorder,
         question: Message,
         history: list[Message],
-        operator: str | None,
     ) -> uuid.UUID:
         turn = ActiveAgentTurn(
             id=uuid.uuid4(),
             conversation_id=conversation_id,
             target_registry_name=target_registry_name,
-            tools=AgentLookupRecorder(
-                provider=MCPToolProvider(
-                    server_name=self.TOOL_SERVER_NAME,
-                    server_config=MCPStreamableHTTPServerConfig(url=tool_access.url, headers=tool_access.headers),
-                ),
-                operator=operator,
-            ),
+            tools=tools,
+            target=turn_target,
         )
         context = AgentSendContext(
             conversation_id=conversation_id,
@@ -579,9 +598,7 @@ class AgentService:
             system_prompt=make_agent_system_prompt(target_name=target_registry_name, target=target),
         )
         # Both tasks exist before the turn is listed, so Stop always has a model call to cancel.
-        turn.reply = asyncio.create_task(
-            self._send_async(target=target, tools=turn.tools, question=question, context=context)
-        )
+        turn.reply = asyncio.create_task(self._send_async(target=turn_target, question=question, context=context))
         turn.task = asyncio.create_task(self._finish_turn_async(turn=turn))
         self._turns[conversation_id] = turn
         return turn.id
@@ -601,23 +618,9 @@ class AgentService:
             cause = errors[0] if len(errors) == 1 else ExceptionGroup("Saving agent turn ends failed.", errors)
             raise AgentTurnEndNotSavedError(f"A turn ended, but its record couldn't be saved: {cause}") from cause
 
-    async def _send_async(
-        self, *, target: PromptTarget, tools: AgentLookupRecorder, question: Message, context: AgentSendContext
-    ) -> list[Message]:
-        turn_target = await construct_component_async(
-            TargetRegistry.get_registry_singleton().recreate_instance,
-            source=target,
-            params={"tool_providers": [tools], "max_tool_rounds": self.MAX_TOOL_ROUNDS},
-        )
-        try:
-            async with asyncio.timeout(self.TURN_TIME_LIMIT_SECONDS):
-                return await turn_target.send_prompt_async(message=question, send_context=context)
-        finally:
-            try:
-                await release_component_async(turn_target)
-            except Exception:
-                # The reply, or why it ended, still counts when the copy's clients can't be closed.
-                logger.exception("Releasing an agent turn's target copy failed")
+    async def _send_async(self, *, target: PromptTarget, question: Message, context: AgentSendContext) -> list[Message]:
+        async with asyncio.timeout(self.TURN_TIME_LIMIT_SECONDS):
+            return await target.send_prompt_async(message=question, send_context=context)
 
     async def _finish_turn_async(self, *, turn: ActiveAgentTurn) -> None:
         await asyncio.wait([turn.reply])
@@ -637,8 +640,14 @@ class AgentService:
                 except Exception as error:
                     await self._save_failure_async(turn=turn, error=error, text=_describe_error(error))
         finally:
-            # Removed only after the record is saved, so readers never see a turn end without one.
-            del self._turns[turn.conversation_id]
+            try:
+                await release_component_async(turn.target)
+            except Exception:
+                # The reply, or why it ended, still counts when the copy's clients can't be closed.
+                logger.exception("Releasing an agent turn's target copy failed")
+            finally:
+                # Removed only after the record is saved, so readers never see a turn end without one.
+                del self._turns[turn.conversation_id]
 
     async def _save_failure_async(self, *, turn: ActiveAgentTurn, error: BaseException, text: str) -> None:
         # Logged before saving, so the cause is kept even when the turn end can't be saved.
