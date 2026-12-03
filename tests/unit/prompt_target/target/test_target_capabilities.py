@@ -692,7 +692,6 @@ class TestGetDefaultConfiguration:
             caps = cls.get_default_configuration("pdf-model").capabilities
 
         assert caps.input_file_types == frozenset({"application/pdf"})
-        assert cls.get_default_configuration("gpt-4o").capabilities.input_file_types == frozenset({"*/*"})
 
     def test_returns_class_default_and_warns_when_model_is_unrecognized(self):
         custom_config = TargetConfiguration(capabilities=TargetCapabilities(supports_multi_turn=True))

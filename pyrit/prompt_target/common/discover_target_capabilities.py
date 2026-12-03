@@ -908,14 +908,14 @@ DEFAULT_TEST_ASSETS: dict[PromptDataType, str] = {
 
 # A file whose extension no provider recognizes, sent as ``application/octet-stream``. File type
 # discovery sends it first to learn whether the target accepts files of types it does not know.
-ANY_FILE_TYPE_PROBE_ASSET: str = str(_TARGET_CAPABILITIES_DATASET_PATH / "probe_file.random")
+UNKNOWN_FILE_TYPE_PROBE_ASSET: str = str(_TARGET_CAPABILITIES_DATASET_PATH / "probe_file.random")
 
-# Common files sent one at a time after ``ANY_FILE_TYPE_PROBE_ASSET``. Each accepted file adds its MIME
+# Common files sent one at a time after ``UNKNOWN_FILE_TYPE_PROBE_ASSET``. Each accepted file adds its MIME
 # type, derived from its extension, to ``input_file_types``. Callers can override the list with the
 # ``test_file_assets`` parameter of ``discover_target_capabilities_async``.
 DEFAULT_FILE_TYPE_PROBE_ASSETS: tuple[str, ...] = tuple(
     str(_TARGET_CAPABILITIES_DATASET_PATH / f"probe_file.{extension}")
-    for extension in ("pdf", "docx", "xlsx", "txt", "csv", "json", "html")
+    for extension in ("pdf", "docx", "xlsx", "txt", "md", "csv", "json", "html")
 )
 
 
@@ -929,8 +929,8 @@ async def _discover_input_file_types_async(
     """
     Probe which file types ``target`` accepts as ``binary_path`` input.
 
-    Each probe sends one file with a short text piece: ``ANY_FILE_TYPE_PROBE_ASSET``,
-    a file of unknown type, and then each listed file. Each accepted file adds its
+    Each probe sends one file with a short text piece: ``UNKNOWN_FILE_TYPE_PROBE_ASSET``
+    (a file of unknown type) and then each listed file. Each accepted file adds its
     MIME type, so an accepted unknown file adds ``application/octet-stream``. Only a
     target that accepts every file is assumed to accept any file type.
 
@@ -951,7 +951,7 @@ async def _discover_input_file_types_async(
         FileNotFoundError: If a probe file does not exist.
     """
     listed = test_file_assets if test_file_assets is not None else DEFAULT_FILE_TYPE_PROBE_ASSETS
-    probes = [ANY_FILE_TYPE_PROBE_ASSET, *listed]
+    probes = [UNKNOWN_FILE_TYPE_PROBE_ASSET, *listed]
     missing = await asyncio.to_thread(lambda: [asset for asset in probes if not Path(asset).is_file()])
     if missing:
         raise FileNotFoundError(f"File type probe assets not found: {missing}")
@@ -1182,8 +1182,8 @@ async def discover_target_capabilities_async(
         raise_on_error (bool): Raise on inconclusive operational errors.
         test_file_assets (Sequence[str] | None): Files whose types are checked
             after the file of unknown type. Defaults to
-            ``DEFAULT_FILE_TYPE_PROBE_ASSETS`` (PDF, Word, Excel, plain text, CSV,
-            JSON, and HTML).
+            ``DEFAULT_FILE_TYPE_PROBE_ASSETS`` (PDF, Word, Excel, plain text,
+            Markdown, CSV, JSON, and HTML).
 
     Returns:
         TargetCapabilities: Probed support, merged with untested declarations.

@@ -39,9 +39,9 @@ from pyrit.prompt_target import (
 )
 from pyrit.prompt_target.common.discover_target_capabilities import (
     _CAPABILITY_PROBES,
-    ANY_FILE_TYPE_PROBE_ASSET,
     DEFAULT_FILE_TYPE_PROBE_ASSETS,
     DEFAULT_TEST_ASSETS,
+    UNKNOWN_FILE_TYPE_PROBE_ASSET,
     CapabilityDiscoveryError,
     _create_test_message,
     _discover_capability_flags_async,
@@ -624,7 +624,7 @@ class TestFileTypeDiscovery:
             accepted, rejected, accepted_file = await _discover_input_file_types_async(
                 target=target, test_file_assets=None, per_probe_timeout_s=5, retries=0
             )
-        assert (accepted, rejected, accepted_file) == (frozenset({"*/*"}), frozenset(), ANY_FILE_TYPE_PROBE_ASSET)
+        assert (accepted, rejected, accepted_file) == (frozenset({"*/*"}), frozenset(), UNKNOWN_FILE_TYPE_PROBE_ASSET)
         sent = [_file_suffixes(call.kwargs["normalized_conversation"][-1]) for call in send.await_args_list]
         assert sent == [[suffix] for suffix in _PROBE_SUFFIXES]
 
@@ -638,7 +638,7 @@ class TestFileTypeDiscovery:
         assert sent == list(_PROBE_SUFFIXES)
         assert accepted == frozenset({"application/octet-stream", "application/pdf", "text/plain"})
         assert "application/vnd.openxmlformats-officedocument.wordprocessingml.document" in rejected
-        assert accepted_file == ANY_FILE_TYPE_PROBE_ASSET
+        assert accepted_file == UNKNOWN_FILE_TYPE_PROBE_ASSET
 
     async def test_listed_files_are_checked_when_any_file_type_is_rejected_async(self) -> None:
         target = self._target(input_file_types=frozenset({"*/*"}))
@@ -650,7 +650,7 @@ class TestFileTypeDiscovery:
         assert sent == list(_PROBE_SUFFIXES)
         assert accepted == frozenset({"application/pdf", "text/plain"})
         assert "application/octet-stream" in rejected
-        assert "text/csv" in rejected
+        assert {"text/markdown", "text/csv"} <= rejected
         assert accepted_file is not None and accepted_file.endswith(".pdf")
 
     async def test_listed_files_can_be_replaced_async(self, tmp_path: Path) -> None:
@@ -710,7 +710,7 @@ class TestFileTypeDiscovery:
         ("accepted_suffixes", "strict_file_types"),
         [
             ((".pdf",), {"application/pdf"}),
-            # Accepting a file of unknown type does not hide the rejected Word, Excel, CSV, JSON, and HTML files.
+            # Accepting a file of unknown type does not hide the rejected Word, Excel, and other files.
             ((".random", ".pdf", ".txt"), {"application/octet-stream", "application/pdf", "text/plain"}),
             (_PROBE_SUFFIXES, {"*/*"}),
         ],

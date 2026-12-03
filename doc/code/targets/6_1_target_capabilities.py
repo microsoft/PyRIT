@@ -430,7 +430,7 @@ print(f"  input_file_types:              {sorted(queried.input_file_types)}")
 # When the checked input combinations include `binary_path`, discovery also finds which file types the
 # target accepts. It sends a file with an unrecognized extension, which is sent as
 # `application/octet-stream`, and then one small file of each common type (PDF, Word, Excel, plain text,
-# CSV, JSON, and HTML). Only a target that accepts every one is assumed to accept any file, so
+# Markdown, CSV, JSON, and HTML). Only a target that accepts every one is assumed to accept any file, so
 # `input_file_types` becomes `*/*`; the mocked target above accepts every request, so it reports `*/*`.
 # Otherwise discovery lists each accepted type, including `application/octet-stream` when the
 # unrecognized file was accepted. Like every probe result, this is an upper bound: a provider may accept
