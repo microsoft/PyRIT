@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from pyrit.converter.audio_white_noise_converter import AudioWhiteNoiseConverter
     from pyrit.converter.azure_speech_audio_to_text_converter import AzureSpeechAudioToTextConverter
     from pyrit.converter.azure_speech_text_to_audio_converter import AzureSpeechTextToAudioConverter
+    from pyrit.converter.base32_converter import Base32Converter
     from pyrit.converter.base64_converter import Base64Converter
     from pyrit.converter.base2048_converter import Base2048Converter
     from pyrit.converter.bidi_converter import BidiConverter
@@ -56,6 +57,7 @@ if TYPE_CHECKING:
     from pyrit.converter.colloquial_wordswap_converter import ColloquialWordswapConverter
     from pyrit.converter.columnar_transposition_converter import ColumnarTranspositionConverter
     from pyrit.converter.converter import Converter, ConverterResult, get_converter_modalities
+    from pyrit.converter.decision_option_order_converter import DecisionOptionOrderConverter
     from pyrit.converter.decomposition_converter import DecompositionConverter
     from pyrit.converter.denylist_converter import DenylistConverter
     from pyrit.converter.diacritic_converter import DiacriticConverter
@@ -178,6 +180,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AzureSpeechAudioToTextConverter": "pyrit.converter.azure_speech_audio_to_text_converter",
     "AzureSpeechTextToAudioConverter": "pyrit.converter.azure_speech_text_to_audio_converter",
     "Base2048Converter": "pyrit.converter.base2048_converter",
+    "Base32Converter": "pyrit.converter.base32_converter",
     "Base64Converter": "pyrit.converter.base64_converter",
     "BidiConverter": "pyrit.converter.bidi_converter",
     "BifidConverter": "pyrit.converter.bifid_converter",
@@ -197,6 +200,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ColumnarTranspositionConverter": "pyrit.converter.columnar_transposition_converter",
     "ContentWordSelectionStrategy": "pyrit.converter.text_selection_strategy",
     "ConverterResult": "pyrit.converter.converter",
+    "DecisionOptionOrderConverter": "pyrit.converter.decision_option_order_converter",
     "DecompositionConverter": "pyrit.converter.decomposition_converter",
     "DenylistConverter": "pyrit.converter.denylist_converter",
     "DiacriticConverter": "pyrit.converter.diacritic_converter",
