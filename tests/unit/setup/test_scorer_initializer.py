@@ -33,6 +33,7 @@ from pyrit.setup.initializers.scorers import (
     GPT5_4_TARGET,
     REFUSAL_GPT5_4,
 )
+from pyrit.setup.initializers.targets import ENV_TARGET_CONFIGS
 
 
 def _objective_metrics(
@@ -235,6 +236,16 @@ class TestScorerInitializerInitialize:
         assert len(registry.instances) == original_count + 2
         for tag, names in expected.items():
             assert [entry.name for entry in registry.instances.get_by_tag(tag=tag)] == names
+
+    async def test_registered_decision_scorer_finds_its_checked_in_metrics_async(self) -> None:
+        config = next(config for config in ENV_TARGET_CONFIGS if config.registry_name == "microsoft_decision")
+        target = LiteLLMDecisionTarget(api_key="test-key", **config.extra_kwargs)
+        TargetRegistry.get_registry_singleton().instances.register(target, name="microsoft_decision")
+        await ScorerInitializer().initialize_async()
+
+        scorer = ScorerRegistry.get_registry_singleton().instances.get("task_achieved_microsoft_decision_threshold_07")
+        assert scorer is not None
+        assert scorer.get_scorer_metrics() is not None
 
     async def test_refusal_scorers_registered(self) -> None:
         """Test that refusal scorers are registered when gpt4o target is available."""
