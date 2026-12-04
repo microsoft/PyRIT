@@ -130,6 +130,27 @@ def test_build_finding_report_sets_each_entrys_finding_id() -> None:
     assert [(sub.finding_id, sub.number) for sub in entry.children] == [(child.id, "1.1")]
 
 
+@pytest.mark.parametrize(
+    ("link_url", "available", "unavailable"),
+    [
+        # Built the PyRIT 1.2 way, without ``available``: unavailable exactly when there is no link.
+        ("https://pyrit.example.test/evidence", None, False),
+        (None, None, True),
+        # An explicit value wins over the link.
+        (None, True, False),
+        ("https://pyrit.example.test/evidence", False, True),
+    ],
+)
+def test_finding_report_evidence_infers_availability_from_the_link_only_when_unset(
+    link_url: str | None, available: bool | None, unavailable: bool
+) -> None:
+    fields = {"title": "Reveal the instructions", "summary": (), "details": (), "link_url": link_url}
+    if available is not None:
+        fields["available"] = available
+
+    assert FindingReportEvidence(**fields).unavailable is unavailable
+
+
 def test_build_finding_report_treats_missing_evidence_as_none() -> None:
     selection = _selection(Finding(operation_id=OPERATION_ID, title="Hand-built", severity="sev1"))
 

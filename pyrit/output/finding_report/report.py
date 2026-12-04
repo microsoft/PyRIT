@@ -64,17 +64,21 @@ class FindingReportEvidence:
 
     The ``summary`` fields share one line, and each of the ``details`` has its own. ``available`` is whether the
     attack result exists and its conversation has messages, whether or not the report links to it.
+    ``build_finding_report`` always sets it. ``None`` infers it from ``link_url``, as before: evidence without a link
+    is unavailable.
     """
 
     title: str
     summary: tuple[FindingReportField, ...]
     details: tuple[FindingReportField, ...]
     link_url: str | None
-    available: bool
+    available: bool | None = None
 
     @property
     def unavailable(self) -> bool:
         """Whether the evidence's attack result or its conversation is gone."""
+        if self.available is None:
+            return self.link_url is None
         return not self.available
 
 
