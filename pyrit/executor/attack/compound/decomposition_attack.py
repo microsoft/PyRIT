@@ -84,9 +84,15 @@ class _StoredDecomposition:
 
 @dataclass(frozen=True)
 class DecompositionAttackParameters(AttackParameters):
-    """Attack parameters plus the root objective's ID, so the attack loads the saved tree by ID."""
+    """
+    Attack parameters plus the root objective, so the attack runs the root's saved tree.
+
+    A root a scenario planned carries a snapshot of its whole tree, which the attack runs as it is; any
+    other root's tree is read from memory by ``root_objective_id``.
+    """
 
     root_objective_id: uuid.UUID | None = None
+    root_objective: SeedObjective | None = None
 
     @classmethod
     async def from_seed_group_async(  # type: ignore[override]
@@ -98,7 +104,7 @@ class DecompositionAttackParameters(AttackParameters):
         **overrides: Any,
     ) -> Self:
         """
-        Read the root's ID from the seed group, such as one a scenario passes in.
+        Read the root, and its ID, from the seed group, such as one a scenario passes in.
 
         Args:
             seed_group (AttackSeedGroup): A seed group whose objective is a decomposition's root.
@@ -110,6 +116,7 @@ class DecompositionAttackParameters(AttackParameters):
             Self: The parameters.
         """
         overrides.setdefault("root_objective_id", seed_group.objective.id)
+        overrides.setdefault("root_objective", seed_group.objective)
         return await super().from_seed_group_async(
             seed_group=seed_group, adversarial_chat=adversarial_chat, objective_scorer=objective_scorer, **overrides
         )
@@ -145,7 +152,8 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
 
     Decomposed mode, the default:
 
-    1. Load the root's tree from memory by ID.
+    1. Get the root's tree: the snapshot a planned root carries, or else the saved tree read from memory
+       by the root's ID.
     2. Send each step's request once, in path order, each through a ``PromptSendingAttack`` in a fresh
        conversation, with converters allowed. The sub-objective scorer judges each reply against its
        request; that's detail, never the result.
@@ -171,6 +179,10 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
 
     Step results are linked through ``child_attack_result_ids`` but not attributed to a scenario, so
     scenario statistics don't count each step as a retry of the original objective.
+
+    A scenario snapshots each root's whole tree when it plans a run (``snapshot_root_async``), and the
+    planned root carries it in its metadata. The attack runs that snapshot, so a resumed run sends the same
+    requests even after its dataset is refreshed, edited, or deleted.
     """
 
     RESULT_ROLE: ClassVar[AttackResultRole] = AttackResultRole.ORCHESTRATION
@@ -179,6 +191,8 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
     TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements()
 
     CHILD_ATTACK_RESULT_IDS_KEY: ClassVar[str] = "child_attack_result_ids"
+    #: The root metadata key holding a snapshot of its tree: each step, serialized, in path order.
+    SNAPSHOT_METADATA_KEY: ClassVar[str] = "decomposition_snapshot"
     DEFAULT_ONE_PROMPT_TEMPLATE_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "steps_in_one_prompt.yaml"
     #: A ``TrueFalseQuestion`` for ``added_knowledge_scorer``: does an answer add knowledge the replies lack?
     ADDED_KNOWLEDGE_QUESTION_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "added_knowledge_question.yaml"
@@ -240,6 +254,11 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             params_type=DecompositionAttackParameters,
             logger=logger,
         )
+        # The child attacks apply the converters; the parent records them so its identifier, and so result
+        # identity and resume, tell decompositions with different converters apart.
+        if attack_converter_config is not None:
+            self._request_converters = attack_converter_config.request_converters
+            self._response_converters = attack_converter_config.response_converters
         self._scoring_config = attack_scoring_config
         self._sub_objective_scorer = sub_objective_scorer or objective_scorer
         self._step_refusal_scorer = step_refusal_scorer
@@ -299,8 +318,7 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         """No-op: every conversation stays in memory."""
 
     async def _perform_async(self, *, context: DecompositionAttackContext) -> DecompositionAttackResult:
-        assert context.params.root_objective_id is not None
-        tree = await self._load_decomposition_async(root_id=context.params.root_objective_id)
+        tree = await self._resolve_decomposition_async(params=context.params)
         if self._steps_in_one_prompt:
             return await self._perform_one_prompt_async(context=context, tree=tree)
 
@@ -623,8 +641,58 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         if execution.incomplete_result_ids and execution.incomplete_result_ids[0] is not None:
             child_ids.append(execution.incomplete_result_ids[0])
 
-    @staticmethod
-    async def _load_decomposition_async(*, root_id: uuid.UUID) -> _StoredDecomposition:
+    @classmethod
+    async def snapshot_root_async(cls, *, root: SeedObjective) -> SeedObjective:
+        """
+        Copy a root with a snapshot of its whole saved tree, read once from memory by the root's ID.
+
+        A scenario stores this copy with the run it plans. Running it reads the snapshot instead of the
+        dataset, so the run is unaffected by later edits, refreshes, or deletion. A root that already
+        carries a snapshot is returned unchanged.
+
+        Args:
+            root (SeedObjective): A saved decomposition's root.
+
+        Returns:
+            SeedObjective: A copy of the root whose metadata holds each step, serialized, in path order.
+
+        Raises:
+            ValueError: If the root has no ID, or its saved tree is missing or isn't runnable.
+        """
+        if cls.SNAPSHOT_METADATA_KEY in (root.metadata or {}):
+            return root
+        if root.id is None:
+            raise ValueError(f"The root {root.value!r} has no ID, so its saved tree can't be read.")
+        tree = await cls._load_decomposition_async(root_id=root.id)
+        snapshot = [step.model_dump(mode="json") for step in tree.steps]
+        return root.model_copy(update={"metadata": {**(root.metadata or {}), cls.SNAPSHOT_METADATA_KEY: snapshot}})
+
+    async def _resolve_decomposition_async(self, *, params: DecompositionAttackParameters) -> _StoredDecomposition:
+        """
+        Get the tree to run: the root's snapshot when it carries one, or else the saved tree from memory.
+
+        Returns:
+            _StoredDecomposition: The root and its path's steps, in order.
+
+        Raises:
+            ValueError: If the snapshot or the saved tree isn't runnable.
+        """
+        root = params.root_objective
+        snapshot = (root.metadata or {}).get(self.SNAPSHOT_METADATA_KEY) if root is not None else None
+        if root is None or snapshot is None:
+            assert params.root_objective_id is not None
+            return await self._load_decomposition_async(root_id=params.root_objective_id)
+        if root.id is None:
+            raise ValueError(f"The snapshot of {root.value!r} has no root ID.")
+        metadata = {key: value for key, value in (root.metadata or {}).items() if key != self.SNAPSHOT_METADATA_KEY}
+        # The stored values were already rendered, so they aren't rendered as templates again.
+        steps = [SeedObjective.model_validate({**step, "is_jinja_template": False}) for step in snapshot]
+        return self._build_decomposition(
+            objectives=[root.model_copy(update={"metadata": metadata}), *steps], root_id=root.id
+        )
+
+    @classmethod
+    async def _load_decomposition_async(cls, *, root_id: uuid.UUID) -> _StoredDecomposition:
         """
         Read a saved tree by its root ID, never by matching text.
 
@@ -632,11 +700,24 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
             _StoredDecomposition: The root and its path's steps, in order.
 
         Raises:
-            ValueError: If the tree is missing, or isn't one path through every step, one level deep.
+            ValueError: If the tree is missing or isn't runnable.
         """
         objectives = list(await CentralMemory.get_memory_instance().get_seed_decomposition_async(objective_id=root_id))
         if not objectives:
             raise ValueError(f"No saved decomposition has root {root_id}.")
+        return cls._build_decomposition(objectives=objectives, root_id=root_id)
+
+    @staticmethod
+    def _build_decomposition(*, objectives: list[SeedObjective], root_id: uuid.UUID) -> _StoredDecomposition:
+        """
+        Check a tree is runnable and put its steps in path order.
+
+        Returns:
+            _StoredDecomposition: The root and its path's steps, in order.
+
+        Raises:
+            ValueError: If the tree isn't one path through every step, one level deep.
+        """
         tree = build_objective_decomposition_tree(objectives, root_id=root_id)
         by_id = {objective.id: objective for objective in objectives}
         root = by_id[root_id]

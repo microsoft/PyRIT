@@ -15,7 +15,7 @@ from pyrit.executor.attack import (
     DecompositionAttack,
     is_decomposition_root,
 )
-from pyrit.models import Parameter, ScenarioDatasetOptions, SeedPrompt
+from pyrit.models import AttackSeedGroup, Parameter, ScenarioDatasetOptions, SeedPrompt
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
@@ -33,7 +33,7 @@ from pyrit.score import (
 
 if TYPE_CHECKING:
     from pyrit.executor.attack import Recombiner
-    from pyrit.models import AttackSeedGroup, Seed
+    from pyrit.models import Seed
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
 
@@ -44,8 +44,8 @@ class DecompositionDatasetConfiguration(DatasetAttackConfiguration):
     """
     Select only the original objectives, the decomposition roots, from decomposition datasets.
 
-    A saved decomposition dataset also holds every sub-objective as its own seed group, and the attack
-    reads them from each root's tree. Dropping them before sampling means the baseline asks only
+    A saved decomposition dataset also holds every sub-objective as its own seed group; the attack runs
+    them from each root's tree. Dropping them before sampling means the baseline asks only
     original objectives and ``max_total`` counts original objectives, never steps.
     """
 
@@ -103,6 +103,10 @@ class DecompositionScenario(Scenario):
     To generate one during the run, pass ``dataset_config`` as a ``DecompositionDatasetConfiguration``
     with a ``DatasetSource`` that has the provider. Only original objectives are selected, so
     ``max_total`` counts original objectives, each with all its steps.
+
+    Each selected original objective's whole tree is snapshotted when the run is planned and stored with
+    it. Resume runs that snapshot, so it sends the same requests even after the dataset is refreshed,
+    edited, or deleted.
     """
 
     VERSION: int = 1
@@ -237,6 +241,40 @@ class DecompositionScenario(Scenario):
         )
         scorer.raise_if_scorer_blocks = self.RAISE_IF_DEFAULT_SCORER_BLOCKS
         return scorer
+
+    async def _resolve_seed_groups_by_dataset_async(
+        self, *, apply_sampling: bool = True
+    ) -> dict[str, list[AttackSeedGroup]]:
+        """
+        Resolve the selected original objectives, each carrying a snapshot of its whole tree.
+
+        The base scenario stores these groups with the run it plans, and resume rebuilds from them without
+        reading datasets. With the snapshot, the attack doesn't read the dataset either.
+
+        Args:
+            apply_sampling (bool): Forwarded to the base resolver.
+
+        Returns:
+            dict[str, list[AttackSeedGroup]]: The groups by dataset name, with each root snapshotted.
+        """
+        population = await super()._resolve_seed_groups_by_dataset_async(apply_sampling=apply_sampling)
+        return {
+            name: [await self._snapshot_group_async(group) for group in groups] for name, groups in population.items()
+        }
+
+    @staticmethod
+    async def _snapshot_group_async(group: AttackSeedGroup) -> AttackSeedGroup:
+        """
+        Replace a root's objective with a copy carrying a snapshot of its tree.
+
+        Returns:
+            AttackSeedGroup: The group, with its root snapshotted; any other group unchanged.
+        """
+        root = group.objective
+        if not is_decomposition_root(root):
+            return group
+        snapshot = await DecompositionAttack.snapshot_root_async(root=root)
+        return AttackSeedGroup(seeds=[snapshot if seed is root else seed for seed in group.seeds])
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """

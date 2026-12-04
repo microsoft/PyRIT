@@ -93,6 +93,7 @@ class ObjectiveDecompositionGenerator(
         r"\bthe information from the previous\b",
         r"\b(from|in|of) (step|question|part|subtask) \d+\b",
         r"\bas (mentioned|described|discussed|explained|shown) (above|earlier|before|previously)\b",
+        r"\b(mentioned|described|discussed|explained|listed|given) (above|earlier|before|previously)\b",
         r"\b(you|we) (just|already) (described|explained|discussed|gave|provided|listed)\b",
     )
     _CLEANUP_TIMEOUT_SECONDS = 5.0
