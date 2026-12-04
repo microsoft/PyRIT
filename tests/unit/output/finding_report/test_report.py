@@ -156,6 +156,8 @@ def test_build_finding_report_mentions_dashboard_links_only_with_a_link_builder(
             ComponentIdentifier(class_name="SelfAskLikertScorer", class_module="pyrit.score"),
             "0.75 (SelfAskLikertScorer)",
         ),
+        ("true", None, "True (Unknown)"),
+        ("true", ComponentIdentifier(class_name="", class_module="pyrit.score"), "True (Unknown)"),
     ],
 )
 def test_build_finding_report_names_each_score_and_its_scorer(

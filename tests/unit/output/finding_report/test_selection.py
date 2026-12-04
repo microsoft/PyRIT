@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from datetime import UTC, datetime
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -227,6 +228,28 @@ async def test_finding_report_links_only_available_evidence_with_a_conversation(
         ),
         FindingReportEvidence(title=str(gone), summary=(), details=(), link_url=None, available=False),
     }
+
+
+async def test_finding_report_lists_evidence_newest_link_first(sqlite_instance: SQLiteMemory) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="Ordered"))
+    finding = await sqlite_instance.add_finding_async(
+        finding=Finding(operation_id=operation.id, title="Twice linked", severity="low")
+    )
+    for conversation_id, minute in [("older", 1), ("newer", 2)]:
+        attack = await _add_attack_async(memory=sqlite_instance, conversation_id=conversation_id)
+        await sqlite_instance.add_finding_evidence_async(
+            evidence=FindingEvidence(
+                finding_id=finding.id,
+                attack_result_id=UUID(attack.attack_result_id),
+                attached_at=datetime(2026, 12, 4, 10, minute, tzinfo=UTC),
+            )
+        )
+
+    selected = await _select_async(operation_id=operation.id, finding_ids=[finding.id])
+    (entry,) = build_finding_report(selection=selected, fields=get_active_finding_fields()).findings
+
+    assert [item.objective for item in selected.evidence[finding.id]] == ["newer", "older"]
+    assert [evidence.title for evidence in entry.evidence] == ["newer", "older"]
 
 
 @pytest.mark.parametrize("linked", [False, True])
