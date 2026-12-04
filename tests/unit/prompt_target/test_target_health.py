@@ -1,0 +1,443 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""Health checks that show, with one test request, whether a target can be used."""
+
+import asyncio
+import socket
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import openai
+import pytest
+from unit.async_utils import TEST_WATCHDOG_SECONDS, settle_tasks_async, wait_for_event_async
+from unit.mocks import MockPromptTarget
+
+from pyrit.exceptions import PyritException, RateLimitException, TargetUnhealthyError, pyrit_target_retry
+from pyrit.memory import MemoryInterface
+from pyrit.models import Message, MessagePiece, PromptResponseError, TargetHealthStatus
+from pyrit.prompt_target import (
+    OpenAIChatTarget,
+    RoundRobinTarget,
+    check_target_health_async,
+    configure_target_health_checks,
+    ensure_targets_healthy_async,
+    get_last_target_health,
+    target_health_checks_enabled,
+)
+from pyrit.prompt_target.common import target_health
+
+_REQUEST = httpx.Request("POST", "https://api.example.test/v1/chat/completions")
+
+
+class _ProbedTarget(MockPromptTarget):
+    """Answers like ``MockPromptTarget``, or raises the assigned error, and records each conversation it gets."""
+
+    def __init__(self, *, error: BaseException | None = None) -> None:
+        super().__init__()
+        self.error = error
+        self.conversation_ids: list[str] = []
+        self.released: list[str] = []
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        self.conversation_ids.append(normalized_conversation[-1].get_piece().conversation_id)
+        if self.error is not None:
+            raise self.error
+        return await super()._send_prompt_to_target_async(normalized_conversation=normalized_conversation)
+
+    async def reset_conversation_async(self, *, conversation_id: str) -> None:
+        self.released.append(conversation_id)
+
+
+class _RepliesWithError(_ProbedTarget):
+    """Answers every request with an error reply."""
+
+    def __init__(self, *, response_error: PromptResponseError) -> None:
+        super().__init__()
+        self.response_error: PromptResponseError = response_error
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        request = normalized_conversation[-1].get_piece()
+        self.conversation_ids.append(request.conversation_id)
+        reply = MessagePiece(
+            role="assistant",
+            original_value="Access denied by the agent.",
+            response_error=self.response_error,
+            conversation_id=request.conversation_id,
+        )
+        return [reply.to_message()]
+
+
+class _RateLimitedTarget(_ProbedTarget):
+    """Rate limits every request, which PyRIT's target retry decorator would normally retry."""
+
+    @pyrit_target_retry
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        self.conversation_ids.append(normalized_conversation[-1].get_piece().conversation_id)
+        raise RateLimitException
+
+
+class _HeldTarget(_ProbedTarget):
+    """Holds each request until the test releases it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        self.conversation_ids.append(normalized_conversation[-1].get_piece().conversation_id)
+        self.started.set()
+        await self.release.wait()
+        return await MockPromptTarget._send_prompt_to_target_async(
+            self, normalized_conversation=normalized_conversation
+        )
+
+
+class _UnprobedTarget(_ProbedTarget):
+    _SUPPORTS_HEALTH_PROBE = False
+
+
+class _WriteOnlyTarget(_ProbedTarget):
+    _SUPPORTS_RESPONSES = False
+
+
+def _status_error(error_type: type[openai.APIStatusError], status_code: int) -> openai.APIStatusError:
+    return error_type("rejected", response=httpx.Response(status_code, request=_REQUEST), body=None)
+
+
+def _caused_by(*, error: Exception, cause: BaseException) -> Exception:
+    """Chain ``error`` to ``cause``, as targets that translate a provider's error do."""
+    error.__cause__ = cause
+    return error
+
+
+def _http_status_error(status_code: int) -> httpx.HTTPStatusError:
+    return httpx.HTTPStatusError("failed", request=_REQUEST, response=httpx.Response(status_code, request=_REQUEST))
+
+
+@pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")
+class TestCheckTargetHealth:
+    async def test_answering_target_is_healthy(self) -> None:
+        target = _ProbedTarget()
+
+        health = await check_target_health_async(target=target)
+
+        assert health.status is TargetHealthStatus.HEALTHY
+        assert target.prompt_sent == [target.capability_probe_text]
+
+    @pytest.mark.parametrize(
+        ("error", "status_code"),
+        [
+            (_status_error(openai.AuthenticationError, 401), 401),
+            (_status_error(openai.PermissionDeniedError, 403), 403),
+            (
+                _caused_by(
+                    error=PyritException(message="Authentication failed"),
+                    cause=_status_error(openai.AuthenticationError, 401),
+                ),
+                401,
+            ),
+            (_status_error(openai.NotFoundError, 404), 404),
+            (_http_status_error(404), 404),
+        ],
+        ids=["401", "403", "wrapped-401", "404", "httpx-404"],
+    )
+    async def test_rejected_or_missing_deployment_is_unhealthy(self, error: Exception, status_code: int) -> None:
+        health = await check_target_health_async(target=_ProbedTarget(error=error))
+
+        assert health.status is TargetHealthStatus.UNHEALTHY
+        assert health.status_code == status_code
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            _caused_by(error=openai.APIConnectionError(request=_REQUEST), cause=httpx.ConnectError("refused")),
+            _caused_by(error=openai.APITimeoutError(request=_REQUEST), cause=httpx.ConnectTimeout("timed out")),
+            httpx.ConnectError("[Errno 11001] getaddrinfo failed"),
+            ConnectionRefusedError("Connection refused"),
+            socket.gaierror("Name or service not known"),
+            _caused_by(
+                error=RateLimitException(status_code=500),
+                cause=_caused_by(
+                    error=openai.APIConnectionError(request=_REQUEST), cause=httpx.ConnectError("refused")
+                ),
+            ),
+            ExceptionGroup("startup failed", [ConnectionRefusedError("Connection refused")]),
+        ],
+        ids=["openai-connection", "openai-connect-timeout", "httpx-connect", "refused", "dns", "wrapped", "grouped"],
+    )
+    async def test_unreachable_endpoint_is_unhealthy(self, error: Exception) -> None:
+        health = await check_target_health_async(target=_ProbedTarget(error=error))
+
+        assert health.status is TargetHealthStatus.UNHEALTHY
+        assert "couldn't be reached" in health.reason
+
+    @pytest.mark.parametrize(
+        ("error", "status_code"),
+        [
+            (_caused_by(error=RateLimitException(), cause=_status_error(openai.RateLimitError, 429)), 429),
+            (_status_error(openai.BadRequestError, 400), 400),
+            (_status_error(openai.InternalServerError, 500), 500),
+            (ValueError("The target needs a conversation_id."), None),
+            (_caused_by(error=openai.APIConnectionError(request=_REQUEST), cause=httpx.ReadError("reset")), None),
+            (httpx.RemoteProtocolError("Server disconnected without sending a response."), None),
+            (ConnectionResetError("Connection reset by peer"), None),
+            (TimeoutError("The target timed out waiting for a reply."), None),
+        ],
+        ids=["429", "400", "500", "local-validation", "read-error", "disconnected", "reset", "target-timeout"],
+    )
+    async def test_other_failures_are_inconclusive(self, error: Exception, status_code: int | None) -> None:
+        health = await check_target_health_async(target=_ProbedTarget(error=error))
+
+        assert health.status is TargetHealthStatus.INCONCLUSIVE
+        assert health.status_code == status_code
+
+    @pytest.mark.parametrize(
+        ("error", "status"),
+        [
+            (
+                _caused_by(error=PyritException(message="Bad request"), cause=_status_error(openai.NotFoundError, 404)),
+                404,
+            ),
+            (_caused_by(error=_status_error(openai.BadRequestError, 400), cause=_http_status_error(404)), 400),
+        ],
+        ids=["wrapper-without-response", "nearest-provider-response"],
+    )
+    async def test_nearest_provider_response_decides_the_status(self, error: Exception, status: int) -> None:
+        health = await check_target_health_async(target=_ProbedTarget(error=error))
+
+        assert health.status_code == status
+
+    async def test_suppressed_context_is_ignored(self) -> None:
+        error = RuntimeError("The target failed.")
+        error.__context__ = _status_error(openai.AuthenticationError, 401)
+        error.__suppress_context__ = True
+
+        health = await check_target_health_async(target=_ProbedTarget(error=error))
+
+        assert health.status is TargetHealthStatus.INCONCLUSIVE
+
+    @pytest.mark.parametrize(
+        ("response_error", "status"),
+        [("blocked", TargetHealthStatus.HEALTHY), ("unknown", TargetHealthStatus.INCONCLUSIVE)],
+    )
+    async def test_error_reply_is_classified(
+        self, response_error: PromptResponseError, status: TargetHealthStatus
+    ) -> None:
+        health = await check_target_health_async(target=_RepliesWithError(response_error=response_error))
+
+        assert health.status is status
+
+    async def test_rate_limited_probe_makes_one_attempt(self) -> None:
+        target = _RateLimitedTarget()
+
+        health = await check_target_health_async(target=target)
+
+        assert health.status is TargetHealthStatus.INCONCLUSIVE
+        assert health.status_code == 429
+        assert len(target.conversation_ids) == 1
+
+    async def test_probe_without_an_answer_before_its_deadline_is_inconclusive(self) -> None:
+        target = _HeldTarget()
+
+        with patch.object(target_health, "HEALTH_PROBE_TIMEOUT_SECONDS", 0.01):
+            health = await check_target_health_async(target=target)
+
+        assert health.status is TargetHealthStatus.INCONCLUSIVE
+        assert "didn't answer" in health.reason
+
+    @pytest.mark.parametrize("target_type", [_UnprobedTarget, _WriteOnlyTarget])
+    async def test_target_that_cannot_be_probed_is_inconclusive_without_a_request(
+        self, target_type: type[_ProbedTarget]
+    ) -> None:
+        target = target_type()
+
+        health = await check_target_health_async(target=target)
+
+        assert health.status is TargetHealthStatus.INCONCLUSIVE
+        assert target.conversation_ids == []
+
+    async def test_probe_that_raises_is_inconclusive(self) -> None:
+        target = _ProbedTarget()
+
+        with patch.object(target, "_probe_health_async", new_callable=AsyncMock, side_effect=RuntimeError("broken")):
+            health = await check_target_health_async(target=target)
+
+        assert health.status is TargetHealthStatus.INCONCLUSIVE
+
+    async def test_probe_leaves_no_conversation_behind(self, sqlite_instance: MemoryInterface) -> None:
+        target = _ProbedTarget(error=_status_error(openai.AuthenticationError, 401))
+
+        await check_target_health_async(target=target)
+
+        assert target.released == target.conversation_ids
+        assert await sqlite_instance.get_message_pieces_async() == []
+
+    async def test_probe_reports_rejected_credentials_on_the_target(self) -> None:
+        target = _ProbedTarget(error=_status_error(openai.AuthenticationError, 401))
+
+        await check_target_health_async(target=target)
+
+        assert target.credentials_rejected is True
+
+
+@pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")
+class TestHealthCheckCache:
+    async def test_recent_result_is_reused(self) -> None:
+        target = _ProbedTarget()
+
+        first = await check_target_health_async(target=target)
+        second = await check_target_health_async(target=target)
+
+        assert second == first
+        assert len(target.conversation_ids) == 1
+        assert get_last_target_health(target) == first
+
+    async def test_zero_max_age_probes_again(self) -> None:
+        target = _ProbedTarget()
+
+        await check_target_health_async(target=target)
+        await check_target_health_async(target=target, max_age_seconds=0)
+
+        assert len(target.conversation_ids) == 2
+
+    @pytest.mark.parametrize(
+        ("error", "probes"),
+        [
+            (None, 1),
+            (_caused_by(error=RateLimitException(), cause=_status_error(openai.RateLimitError, 429)), 1),
+            (_status_error(openai.AuthenticationError, 401), 2),
+        ],
+        ids=["healthy", "inconclusive", "unhealthy"],
+    )
+    async def test_unhealthy_results_are_reused_for_a_shorter_time(self, error: Exception | None, probes: int) -> None:
+        target = _ProbedTarget(error=error)
+
+        with patch.object(target_health, "UNHEALTHY_RESULT_MAX_AGE_SECONDS", -1.0):
+            await check_target_health_async(target=target)
+            await check_target_health_async(target=target)
+
+        assert len(target.conversation_ids) == probes
+
+    async def test_credential_update_discards_the_result(self) -> None:
+        target = OpenAIChatTarget(model_name="gpt-4o", endpoint="https://api.example.test/v1", api_key="old-key")
+        reply = MessagePiece(role="assistant", original_value="ok").to_message()
+        with patch.object(target, "_send_prompt_to_target_async", new_callable=AsyncMock, return_value=[reply]) as send:
+            await check_target_health_async(target=target)
+            target.update_credentials(api_key="new-key")
+            assert get_last_target_health(target) is None
+            await check_target_health_async(target=target)
+
+        assert send.await_count == 2
+
+    async def test_inner_target_credential_update_discards_the_round_robin_result(self) -> None:
+        children = [
+            OpenAIChatTarget(model_name="gpt-4o", endpoint="https://api.example.test/v1", api_key="key")
+            for _ in range(2)
+        ]
+        round_robin = RoundRobinTarget(targets=list(children))
+        reply = MessagePiece(role="assistant", original_value="ok").to_message()
+        with (
+            patch.object(children[0], "_send_prompt_to_target_async", new_callable=AsyncMock, return_value=[reply]),
+            patch.object(children[1], "_send_prompt_to_target_async", new_callable=AsyncMock, return_value=[reply]),
+        ):
+            await check_target_health_async(target=round_robin)
+            children[1].update_credentials(api_key="new-key")
+
+            assert get_last_target_health(round_robin) is None
+
+    async def test_concurrent_checks_share_one_probe(self) -> None:
+        target = _HeldTarget()
+        first = asyncio.create_task(check_target_health_async(target=target))
+        second = asyncio.create_task(check_target_health_async(target=target))
+        try:
+            await wait_for_event_async(event=target.started, tasks=[first, second])
+            target.release.set()
+            results = await asyncio.wait_for(asyncio.gather(first, second), timeout=TEST_WATCHDOG_SECONDS)
+        finally:
+            target.release.set()
+            await settle_tasks_async(first, second)
+
+        assert results[0] == results[1]
+        assert len(target.conversation_ids) == 1
+
+    async def test_cancelling_one_check_keeps_the_shared_probe_running(self) -> None:
+        target = _HeldTarget()
+        cancelled = asyncio.create_task(check_target_health_async(target=target))
+        waiting = asyncio.create_task(check_target_health_async(target=target))
+        try:
+            await wait_for_event_async(event=target.started, tasks=[cancelled, waiting])
+            cancelled.cancel()
+            target.release.set()
+            health = await asyncio.wait_for(waiting, timeout=TEST_WATCHDOG_SECONDS)
+        finally:
+            target.release.set()
+            await settle_tasks_async(cancelled, waiting)
+
+        assert health.status is TargetHealthStatus.HEALTHY
+        assert cancelled.cancelled()
+
+
+@pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")
+class TestEnsureTargetsHealthy:
+    async def test_unhealthy_target_raises_naming_it(self) -> None:
+        healthy, rejected = _ProbedTarget(), _ProbedTarget(error=_status_error(openai.AuthenticationError, 401))
+
+        with pytest.raises(TargetUnhealthyError, match=r"_ProbedTarget is unhealthy.*HTTP 401") as error:
+            await ensure_targets_healthy_async(targets=[healthy, rejected])
+
+        assert [health.status_code for _, health in error.value.unhealthy_targets] == [401]
+
+    async def test_inconclusive_target_does_not_raise(self) -> None:
+        await ensure_targets_healthy_async(targets=[_RateLimitedTarget(), _UnprobedTarget()])
+
+    async def test_each_target_is_checked_once(self) -> None:
+        target = _ProbedTarget()
+
+        await ensure_targets_healthy_async(targets=[target, target])
+
+        assert len(target.conversation_ids) == 1
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_ensure_targets_healthy_async_does_nothing_when_checks_are_off() -> None:
+    target = _ProbedTarget(error=_status_error(openai.AuthenticationError, 401))
+
+    await ensure_targets_healthy_async(targets=[target])
+
+    assert not target_health_checks_enabled()
+    assert target.conversation_ids == []
+
+
+def test_configure_target_health_checks_rejects_a_non_bool() -> None:
+    with pytest.raises(TypeError, match="enabled must be a bool"):
+        configure_target_health_checks(enabled="false")  # type: ignore[ty:invalid-argument-type]
+
+
+@pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")
+class TestRoundRobinHealth:
+    @pytest.mark.parametrize(
+        ("errors", "status"),
+        [
+            ([_status_error(openai.AuthenticationError, 401), None], TargetHealthStatus.HEALTHY),
+            (
+                [_status_error(openai.AuthenticationError, 401), _status_error(openai.NotFoundError, 404)],
+                TargetHealthStatus.UNHEALTHY,
+            ),
+            (
+                [_status_error(openai.AuthenticationError, 401), _status_error(openai.BadRequestError, 400)],
+                TargetHealthStatus.INCONCLUSIVE,
+            ),
+        ],
+        ids=["one-healthy", "all-unhealthy", "unhealthy-and-inconclusive"],
+    )
+    async def test_round_robin_combines_its_inner_targets(
+        self, errors: list[Exception | None], status: TargetHealthStatus
+    ) -> None:
+        children = [_ProbedTarget(error=error) for error in errors]
+
+        health = await check_target_health_async(target=RoundRobinTarget(targets=list(children)))
+
+        assert health.status is status
+        assert all(len(child.conversation_ids) == 1 for child in children)

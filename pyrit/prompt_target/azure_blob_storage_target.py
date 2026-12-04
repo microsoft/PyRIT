@@ -61,6 +61,8 @@ class AzureBlobStorageTarget(PromptTarget):
 
     # The returned blob URL is a delivery receipt, not a reply, so it is never scored as one.
     _SUPPORTS_RESPONSES: ClassVar[bool] = False
+    # A test request would write a blob.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = False
 
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(

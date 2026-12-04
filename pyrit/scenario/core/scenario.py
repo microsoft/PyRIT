@@ -25,7 +25,7 @@ from tqdm.auto import tqdm
 
 from pyrit.common import default_values, get_global_default_values, print_deprecation_message
 from pyrit.common.utils import to_sha256
-from pyrit.exceptions import ScenarioPartialFailureException, ScenarioRunInProgressException
+from pyrit.exceptions import ScenarioPartialFailureException, ScenarioRunInProgressException, TargetUnhealthyError
 from pyrit.exceptions.exceptions_helpers import summarize_exception
 from pyrit.executor.attack import AttackContext, AttackExecutor, AttackExecutorResult
 from pyrit.executor.attack.core.attack_executor import ActiveAttackExecution, _observe_interrupted_executions
@@ -85,7 +85,12 @@ from pyrit.models.scenario_readiness import (
     ScenarioReadiness,
     ScenarioRoleBinding,
 )
-from pyrit.prompt_target import PromptTarget, TargetRequirements
+from pyrit.prompt_target import (
+    PromptTarget,
+    TargetRequirements,
+    ensure_targets_healthy_async,
+    target_health_checks_enabled,
+)
 from pyrit.registry import ScorerRegistry
 from pyrit.registry.resolution import resolve_declared_params, resolve_reference_value
 from pyrit.scenario.core._technique_resolution import (
@@ -2862,6 +2867,11 @@ class Scenario(ABC):
         the specified number of times. Each retry will resume from where it left off,
         skipping completed objectives.
 
+        Every target the remaining atomic attacks use (their objective, adversarial, and scorer targets) is
+        health checked before any atomic attack starts, reusing a recent result, and checked again before each
+        retry. An unhealthy target fails the run instead of spending its attempts (see
+        ``ensure_targets_healthy_async``).
+
         Returns:
             ScenarioResult: Contains scenario identifier and aggregated list of all
                 attack results from all atomic attacks.
@@ -2873,6 +2883,7 @@ class Scenario(ABC):
             ValueError: If the scenario has no atomic attacks configured. If your scenario
                 requires initialization, call await scenario.initialize() first.
             ScenarioPartialFailureException: If an atomic attack only partially completes.
+            TargetUnhealthyError: If a target the run uses can't be used, before the run starts or before a retry.
             RuntimeError: If the scenario fails for any other reason while executing.
 
         Example:
@@ -2906,6 +2917,7 @@ class Scenario(ABC):
         try:
             with override_default_adversarial_target(self._resolved_adversarial_target):
                 await self._prepare_run_async()
+                await self._ensure_targets_healthy_async(scenario_result_id=scenario_result_id, refresh=False)
 
             # Implement retry logic
             last_exception = None
@@ -2944,6 +2956,11 @@ class Scenario(ABC):
                             f"Retrying... ({remaining_retries} retries remaining)",
                             exc_info=True,
                         )
+                        # A target that stopped working ends the run here instead of failing every retry.
+                        with override_default_adversarial_target(self._resolved_adversarial_target):
+                            await self._ensure_targets_healthy_async(
+                                scenario_result_id=scenario_result_id, refresh=True
+                            )
                         # Continue to next iteration for retry
                         continue
                     # No more retries, log final failure
@@ -2965,6 +2982,35 @@ class Scenario(ABC):
 
     async def _prepare_run_async(self) -> None:  # noqa: B027
         """Run subclass pre-work while this process owns the run."""
+
+    async def _ensure_targets_healthy_async(self, *, scenario_result_id: str, refresh: bool) -> None:
+        """
+        Check every target the remaining atomic attacks use, and fail the run if one can't be used.
+
+        A run with nothing left to do sends nothing.
+
+        Args:
+            scenario_result_id (str): The run to mark failed.
+            refresh (bool): Whether to probe again instead of reusing recent results, as before a retry.
+
+        Raises:
+            TargetUnhealthyError: If a target is unhealthy. The run is marked failed first.
+        """
+        if not target_health_checks_enabled():
+            return
+        remaining_attacks = await self._get_remaining_atomic_attacks_async()
+        targets = [
+            target
+            for atomic_attack in remaining_attacks
+            if atomic_attack.seed_groups
+            for target in atomic_attack.get_targets()
+        ]
+        try:
+            await ensure_targets_healthy_async(targets=targets, max_age_seconds=0 if refresh else None)
+        except TargetUnhealthyError as error:
+            logger.error(f"Scenario '{self._name}' stopped because a target it uses can't be used: {error}")
+            await self._mark_scenario_failed_async(scenario_result_id=scenario_result_id, error=error)
+            raise
 
     async def _execute_scenario_async(self) -> ScenarioResult:
         """

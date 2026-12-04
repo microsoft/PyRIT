@@ -270,6 +270,17 @@ class SequentialAttack(AttackStrategy[AttackContext[AttackParameters], Sequentia
         """Expose active child attempts through the executor that owns them."""
         return self._executor.active_executions
 
+    def get_targets(self) -> list[PromptTarget]:
+        """
+        Get every target this attack and its child attacks send to.
+
+        Returns:
+            list[PromptTarget]: The distinct targets, this attack's own first.
+        """
+        targets = super().get_targets()
+        targets.extend(target for child in self._child_attacks for target in child.strategy.get_targets())
+        return list({id(target): target for target in targets}.values())
+
     def _build_identifier(self) -> ComponentIdentifier:
         """
         Include explicitly packaged child configurations and the completion policy.

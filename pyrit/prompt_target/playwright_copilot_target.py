@@ -8,7 +8,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlparse
 
 from pyrit.memory import data_serializer_factory
@@ -61,6 +61,9 @@ class PlaywrightCopilotTarget(PromptTarget):
         page (Page): The Playwright page object to use for interaction.
         copilot_type (CopilotType): The type of Copilot interface (Consumer or M365).
     """
+
+    # A test request would type into the live Copilot page and send it.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = False
 
     # Constants for timeouts and retry logic
     MAX_WAIT_TIME_SECONDS: int = 300

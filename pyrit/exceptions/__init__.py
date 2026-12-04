@@ -25,12 +25,14 @@ if TYPE_CHECKING:
         ScenarioPartialFailureException,
         ScenarioRunInProgressException,
         ScorerLLMResponseBlockedException,
+        TargetUnhealthyError,
         get_retry_max_num_attempts,
         handle_bad_request_exception,
         pyrit_custom_result_retry,
         pyrit_json_retry,
         pyrit_placeholder_retry,
         pyrit_target_retry,
+        retry_attempt_limit,
     )
     from pyrit.exceptions.exception_context import (
         ComponentRole,
@@ -79,11 +81,13 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "RateLimitException": "pyrit.exceptions.exception_classes",
     "remove_markdown_json": "pyrit.exceptions.exceptions_helpers",
     "RetryCollector": "pyrit.exceptions.retry_collector",
+    "retry_attempt_limit": "pyrit.exceptions.exception_classes",
     "ScenarioPartialFailureException": "pyrit.exceptions.exception_classes",
     "ScenarioRunInProgressException": "pyrit.exceptions.exception_classes",
     "ScorerLLMResponseBlockedException": "pyrit.exceptions.exception_classes",
     "set_execution_context": "pyrit.exceptions.exception_context",
     "set_retry_collector": "pyrit.exceptions.retry_collector",
+    "TargetUnhealthyError": "pyrit.exceptions.exception_classes",
     "execution_context": "pyrit.exceptions.exception_context",
 }
 

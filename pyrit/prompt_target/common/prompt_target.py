@@ -26,6 +26,8 @@ from pyrit.models import (
     RequestGenerationConfig,
     RequestGenerationInfo,
     RequestTraceContext,
+    TargetHealth,
+    TargetHealthStatus,
     TargetIdentifier,
     ToolCaptureCoverage,
     ToolDefinition,
@@ -149,6 +151,10 @@ class PromptTarget(Identifiable):
     # Whether capability discovery's chat probes (system prompt, multi-turn, JSON, tool history)
     # reach the provider as chat features. Targets that send a structured request instead keep False.
     _SUPPORTS_CHAT_CAPABILITY_PROBES: ClassVar[bool] = False
+    # Whether a health check may send this target a test request. Targets whose requests are expensive or have
+    # side effects (media generation, browser or websocket sessions, agents, storage writes), or that report
+    # provider errors as ordinary replies, set False unless they override ``_probe_health_async`` with a cheap check.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = True
     #: Whether this target runs its configured tools' calls itself and returns their results, so it can
     #: stand in for a tool-using target in a simulated conversation.
     RUNS_TOOLS_LOCALLY: ClassVar[bool] = False
@@ -1198,6 +1204,30 @@ class PromptTarget(Identifiable):
             dict[str, Any]: Values for this target's task-local attributes; empty when it has no tool settings.
         """
         return {}
+
+    async def _probe_health_async(self) -> TargetHealth:
+        """
+        Check with one cheap request whether this target can be used.
+
+        Health checks call this when they have no recent result for the target. The default sends
+        ``capability_probe_text`` as a single text message, or reports an inconclusive result when
+        ``_SUPPORTS_HEALTH_PROBE`` is False. Override it to check a target another way, such as one whose requests
+        are expensive.
+
+        Returns:
+            TargetHealth: Unhealthy only when the provider rejected the credentials, has no such model or
+                deployment, or couldn't be reached.
+        """
+        if not self._SUPPORTS_HEALTH_PROBE:
+            return TargetHealth(
+                status=TargetHealthStatus.INCONCLUSIVE,
+                reason=f"{type(self).__name__} isn't health checked, since a test request could be expensive or "
+                "have side effects.",
+            )
+        # Local import to avoid a circular dependency: the health check module imports this one.
+        from pyrit.prompt_target.common.target_health import _send_health_probe_async
+
+        return await _send_health_probe_async(target=self)
 
     @contextmanager
     def _probe_scope(

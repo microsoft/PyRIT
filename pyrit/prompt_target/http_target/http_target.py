@@ -68,6 +68,8 @@ class HTTPTarget(PromptTarget):
     """
 
     not_saveable_reason: ClassVar[str | None] = "Its raw HTTP request can carry credentials."
+    # The endpoint's HTTP errors come back as ordinary replies, so a test request can't show them.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = False
 
     _CREDENTIAL_HEADERS: ClassVar[frozenset[str]] = frozenset(
         {

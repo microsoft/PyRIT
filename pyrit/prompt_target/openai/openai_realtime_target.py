@@ -152,6 +152,8 @@ class RealtimeTarget(OpenAITarget):
     and https://platform.openai.com/docs/guides/realtime-websocket
     """
 
+    # A test request would open a websocket session and generate audio.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = False
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
             supports_multi_turn=True,

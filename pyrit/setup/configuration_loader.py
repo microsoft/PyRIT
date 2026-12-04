@@ -149,6 +149,9 @@ class ConfigurationLoader(YamlLoadable):
         registry_recipes_source: Local directory or Azure Blob container URI, optionally
             followed by a blob prefix, used to persist saved targets, converters, scorers, and techniques.
         silent: Whether to suppress initialization messages.
+        target_health_checks: Whether scenarios, attacks, and targets created through the backend API check
+            their targets with a test request before using them. False turns the checks off, for example for
+            offline runs or mocked targets. Unset leaves the process's setting unchanged; checks are on by default.
         seed: Optional root seed for deterministic converter operations.
         operator: Name for the current operator, e.g. a team or username.
         operation: Name for the current operation.
@@ -194,6 +197,7 @@ class ConfigurationLoader(YamlLoadable):
     env_akv_ref: list[str] | None = None
     env_akv_strict: bool = True
     silent: bool = False
+    target_health_checks: bool | None = None
     seed: int | None = None
     operator: str | None = None
     operation: str | None = None
@@ -229,6 +233,8 @@ class ConfigurationLoader(YamlLoadable):
         validate_env_akv_strict(env_akv_strict=self.env_akv_strict)
         if not isinstance(self.enable_live_reinitialization, bool):
             raise TypeError("enable_live_reinitialization must be a bool.")
+        if self.target_health_checks is not None and not isinstance(self.target_health_checks, bool):
+            raise TypeError("target_health_checks must be a bool.")
         self._validate_allow_custom_initializers()
         self._normalize_memory_db_type()
         self._normalize_initializers()
@@ -841,6 +847,7 @@ class ConfigurationLoader(YamlLoadable):
             raise RuntimeError("Live reinitialization requires initialized memory.")
         reset_setup_registries()
         InitializerRegistry.set_registry_singleton(prepared.initializer_registry)
+        self._apply_target_health_checks()
         await reinitialize_pyrit_async(
             memory=memory,
             initializer_factory=lambda: self._construct_prepared_initializers(prepared=prepared),
@@ -931,6 +938,7 @@ class ConfigurationLoader(YamlLoadable):
         # Map snake_case memory_db_type to internal constant
         internal_memory_db_type = self._MEMORY_DB_TYPE_MAP[self.memory_db_type]
 
+        self._apply_target_health_checks()
         await initialize_pyrit_async(
             memory_db_type=internal_memory_db_type,
             initialization_scripts=resolved_scripts,
@@ -949,6 +957,13 @@ class ConfigurationLoader(YamlLoadable):
 
         ScenarioPresetRegistry.get_registry_singleton().configure_source(self.scenario_presets_source)
         ScenarioSuiteRegistry.get_registry_singleton().configure_source(self.scenario_suites_source)
+
+    def _apply_target_health_checks(self) -> None:
+        """Turn target health checks on or off for the process when the configuration sets them."""
+        from pyrit.prompt_target import configure_target_health_checks
+
+        if self.target_health_checks is not None:
+            configure_target_health_checks(enabled=self.target_health_checks)
 
 
 async def initialize_from_config_async(

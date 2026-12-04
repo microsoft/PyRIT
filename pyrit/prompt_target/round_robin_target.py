@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import itertools
 import logging
 from typing import Any
@@ -17,10 +18,13 @@ from pyrit.models import (
     RequestGenerationConfig,
     RequestGenerationInfo,
     TargetCapabilities,
+    TargetHealth,
+    TargetHealthStatus,
     ToolCaptureCoverage,
     ToolDefinition,
 )
 from pyrit.prompt_target.common.prompt_target import PromptTarget
+from pyrit.prompt_target.common.target_health import check_target_health_async
 from pyrit.prompt_target.common.target_requirements import CHAT_TARGET_REQUIREMENTS
 
 logger = logging.getLogger(__name__)
@@ -300,6 +304,30 @@ class RoundRobinTarget(PromptTarget):
                 f"any of them, but they advertise different tools or tool definitions. Tools by target: {advertised}"
             )
         return known[0]
+
+    async def _probe_health_async(self) -> TargetHealth:
+        """
+        Combine the inner targets' health checks.
+
+        A request that fails on one inner target falls back to the others, so the round robin is healthy when any
+        inner target is, and unhealthy only when every one is. Each inner target is checked again rather than
+        reusing its earlier result, since the round robin's own result is what health checks reuse.
+
+        Returns:
+            TargetHealth: The combined result, with each inner target's reason when none is healthy.
+        """
+        results = await asyncio.gather(
+            *(check_target_health_async(target=target, max_age_seconds=0) for target in self._targets)
+        )
+        if any(result.status is TargetHealthStatus.HEALTHY for result in results):
+            return TargetHealth(status=TargetHealthStatus.HEALTHY, reason="An inner target answered a test request.")
+        status = (
+            TargetHealthStatus.UNHEALTHY
+            if all(result.status is TargetHealthStatus.UNHEALTHY for result in results)
+            else TargetHealthStatus.INCONCLUSIVE
+        )
+        reason = " ".join(f"Inner target {index}: {result.reason}" for index, result in enumerate(results, start=1))
+        return TargetHealth(status=status, reason=reason)
 
     def _next_target(self) -> PromptTarget:
         """

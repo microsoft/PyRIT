@@ -54,7 +54,12 @@ from pyrit.models import (
     TargetIdentifier,
     UndeterminedScoreError,
 )
-from pyrit.prompt_target import CapabilityName, TargetRequirements
+from pyrit.prompt_target import (
+    CapabilityName,
+    TargetRequirements,
+    ensure_targets_healthy_async,
+    target_health_checks_enabled,
+)
 from pyrit.score import AttemptObserver, ScorerRequirements
 
 if TYPE_CHECKING:
@@ -1111,9 +1116,37 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
         """
         return self._request_converters
 
+    def get_targets(self) -> list[PromptTarget]:
+        """
+        Get every target this attack sends to.
+
+        These are the objective target, the adversarial chat, and the chat targets of the objective, refusal, and
+        auxiliary scorers. Compound attacks add the targets of their child attacks.
+
+        Returns:
+            list[PromptTarget]: The distinct targets, the objective target first.
+        """
+        targets = [self.get_objective_target()]
+        adversarial_config = self.get_attack_adversarial_config()
+        if adversarial_config is not None and getattr(adversarial_config, "target", None) is not None:
+            targets.append(adversarial_config.target)
+        scoring_config = self.get_attack_scoring_config()
+        if scoring_config is not None:
+            scorers = [
+                scoring_config.objective_scorer,
+                scoring_config.refusal_scorer,
+                *scoring_config.auxiliary_scorers,
+            ]
+            targets.extend(target for scorer in scorers if scorer is not None for target in scorer.get_chat_targets())
+        return list({id(target): target for target in targets}.values())
+
     async def execute_with_context_async(self, *, context: AttackStrategyContextT) -> AttackStrategyResultT:
         """
         Execute an attack and persist its completed result after teardown.
+
+        Before the attack sends anything, every target it uses is health checked (see
+        ``ensure_targets_healthy_async``). A recent result is reused, so executing many objectives, or attacks inside
+        a scenario that already checked its targets, doesn't probe again.
 
         Args:
             context (AttackStrategyContextT): The attack execution context.
@@ -1123,6 +1156,8 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
 
         Raises:
             ExceptionGroup: If attack execution and recording its error result both fail.
+            TargetUnhealthyError: If a target the attack uses can't be used. No result is recorded, so the
+                objective stays pending.
         """
         context._error_result_persistence_error = None
         context._error_result_metadata.clear()
@@ -1131,6 +1166,8 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
         context._current_objective_conversation_id = None
         await self._resolve_operation_async(context=context)
         self._validate_scoring_expectation(context=context)
+        if target_health_checks_enabled():
+            await ensure_targets_healthy_async(targets=self.get_targets())
         context._error_result_identifier_builder = lambda: AtomicAttackIdentifier.build(
             attack_identifier=self.get_identifier()
         )

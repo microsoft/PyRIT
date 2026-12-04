@@ -336,6 +336,15 @@ MyCustomScenario()
 # `--keep-fresh` only replaces expiring `ant` tokens, and it stops when the target is gone or another target took its name, for example after the backend restarts.
 
 # %% [markdown]
+# ## Checking a Target
+#
+# Before a scan uses its targets, the backend sends each one a test request. If the provider rejects a target's credentials, has no such model or deployment, or can't be reached, the scan fails with `TargetUnhealthyError` before it starts any attack, and the error names the target. `check-target` runs the same check on request, prints the result, and exits with 1 when the target is unhealthy. `list-targets` shows each target's latest result.
+#
+# ```shell
+# pyrit_scan check-target openai_chat
+# ```
+
+# %% [markdown]
 # ## Stopping the Backend Server
 #
 # When you're done, stop the local backend that we started at the top of the notebook.

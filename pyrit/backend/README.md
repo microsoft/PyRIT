@@ -72,6 +72,8 @@ its database collation.
   the target's own constructor checks don't run, so null doesn't mean the create succeeds: a round robin with one
   member gets null here and a 400 from create
 - `PUT /api/targets/{id}/credentials` - Update the API key or request headers of a target that allows it
+- `POST /api/targets/{id}/check-health` - Send the target one test request now and return it with the result in
+  `health` (see Target health below). An unknown target returns 404
 - `POST /api/targets/{id}/detect-capabilities` - Run live capability checks and
   apply the result to the registered target. Send `{"expected_hash": "<identifier hash>"}`.
   Detection probes the registered target with task-local probe settings, so
@@ -142,6 +144,22 @@ constructor. A class that moves within PyRIT still restores. Renaming or removin
 changes the saved format: such a change raises `schema_version` and adds a migration for older files, with a test that
 restores one. A file that still doesn't match fails to restore with the reason, and the backend stays not ready until
 the file is fixed or deleted, so nothing runs without the saved target.
+
+#### Target health
+
+A target created through `POST /api/targets` is sent one test request once it's registered, and the response reports
+the result in `health`. Saved targets restored at startup and targets from configuration aren't checked then.
+Registration doesn't refuse an unhealthy target, since its credentials can be fixed in place with
+`PUT /api/targets/{id}/credentials` or `pyrit_scan set-target-credential`. `health` has a `status` (`healthy`;
+`unhealthy` when the provider rejected the credentials, has no such model or deployment, or couldn't be reached; or
+`inconclusive`), a one-sentence `reason`, the provider's `status_code` when there was one, and `checked_at`. Target
+responses report the latest result for the target's current credentials, or `null`.
+`POST /api/targets/{id}/check-health` checks again on request.
+
+A scenario run checks the targets its remaining attacks use before any attack starts, and again before each retry. An
+unhealthy target fails the run with `error_type` `TargetUnhealthyError` instead of spending its retries. Set
+`target_health_checks: false` in the server's configuration to turn these automatic checks off, for example for offline
+runs; `check-health` still sends its request.
 
 #### Private targets
 

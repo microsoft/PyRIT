@@ -159,6 +159,11 @@ print(f"Scenario completed after {result.number_tries} attempt(s)")
 print(f"Total results: {len(result.attack_results)}")
 
 # %% [markdown]
+# ### Target Health Checks
+#
+# Retries help with transient failures, not with a target that can't be used. Before any atomic attack starts, and again before each retry, the scenario sends each target it uses one test request. If the provider rejects a target's credentials, has no such model or deployment, or can't be reached, the run fails with `TargetUnhealthyError` instead of spending its retries. Rate limits and other inconclusive results never stop a run. See [target health checks](../targets/0_prompt_targets.md#target-health-checks).
+
+# %% [markdown]
 #
 # ### Configuring max_retries
 #

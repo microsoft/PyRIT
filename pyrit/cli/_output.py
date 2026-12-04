@@ -249,8 +249,26 @@ def print_target_list(*, items: list[TargetInstance]) -> None:
                 "    Credentials rejected by the provider on the last request; this target doesn't allow "
                 "credential updates, so ask whoever set it up"
             )
+        if tgt.health is not None:
+            print(f"    Health: {tgt.health.status.value}. {tgt.health.reason}")
     print("\n" + "=" * 80)
     print(f"\nTotal targets: {len(items)}")
+
+
+def print_target_health(*, target: TargetInstance) -> None:
+    """
+    Print the result of a target's health check.
+
+    Args:
+        target: The target from ``POST /api/targets/{name}/check-health``.
+    """
+    name = target.target_registry_name
+    if target.health is None:
+        print(f"Target '{name}' has no health check result.")
+        return
+    print(f"Target '{name}' is {target.health.status.value}. {target.health.reason}")
+    if target.credentials_rejected and target.allow_credential_updates:
+        print(f"Update its credentials with 'pyrit_scan set-target-credential {name}'.")
 
 
 # ---------------------------------------------------------------------------
@@ -421,6 +439,13 @@ def print_scenario_run_summary(*, run: ScenarioRunSummary) -> None:
 
     if run.error:
         print(f"  Error:          {run.error}")
+
+    if run.error_type == "TargetUnhealthyError":
+        print(
+            "  Hint:           A target this scan uses can't be used, so the scan stopped instead of failing every "
+            "objective. Check a target with 'pyrit_scan check-target <name>', and replace a rejected key with "
+            "'pyrit_scan set-target-credential <name>'."
+        )
 
     if run.techniques_used:
         print(f"  Techniques:     {', '.join(run.techniques_used)}")

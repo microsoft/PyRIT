@@ -1544,3 +1544,25 @@ class TestAtomicAttackAdaptation:
         assert result.targeted_harm_categories == ["context"]
         assert (result.outcome is AttackOutcome.ERROR) is (failure_mode != "success")
         assert source.model_dump() == original
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestAtomicAttackTargets:
+    def test_get_targets_leaves_out_an_unused_simulation_chat(self, sample_seed_groups) -> None:
+        target = MockPromptTarget()
+        atomic = AtomicAttack(
+            attack_technique=AttackTechnique(attack=PromptSendingAttack(objective_target=target)),
+            seed_groups=sample_seed_groups,
+            atomic_attack_name="direct",
+            adversarial_chat=_adversarial_chat(),
+        )
+
+        assert atomic.get_targets() == [target]
+
+    def test_get_targets_adds_the_chat_that_simulates_conversations(self) -> None:
+        target, adversarial_chat = MockPromptTarget(), _adversarial_chat()
+        atomic = _simulated_conversation_atomic_attack(
+            attack=PromptSendingAttack(objective_target=target), adversarial_chat=adversarial_chat
+        )
+
+        assert atomic.get_targets() == [target, adversarial_chat]

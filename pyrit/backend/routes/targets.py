@@ -80,6 +80,31 @@ async def detect_capabilities_async(
         ) from exc
 
 
+@router.post(
+    "/{target_registry_name}/check-health",
+    response_model=TargetInstance,
+    responses={
+        404: {"model": ProblemDetail, "description": "Target not found"},
+    },
+)
+async def check_health_async(target_registry_name: IdentifierStr) -> TargetInstance:
+    """
+    Check a registered target with one test request now, and return it with the result.
+
+    The result is the target's ``health``: healthy when the target answered; unhealthy when the provider rejected
+    its credentials, has no such model or deployment, or couldn't be reached; inconclusive otherwise. An unhealthy
+    target is still returned with 200. The request is sent even when health checks are turned off for runs, and can
+    incur charges.
+
+    Returns:
+        TargetInstance: The target with its new health.
+    """
+    target = await get_target_service().check_health_async(target_registry_name=target_registry_name)
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Target '{target_registry_name}' not found")
+    return target
+
+
 def _target_upload_directory(request: Request) -> str | None:
     """
     Return the folder the server lets API-created targets upload files from.
@@ -212,7 +237,9 @@ async def create_target(
     target is shared unless ``private`` is true or it is built on the caller's private
     targets; supplying credentials doesn't make it private. A private target's credentials
     can be updated later by its creator, a shared target's only when
-    ``allow_credential_updates`` is true.
+    ``allow_credential_updates`` is true. A registered target is sent one test request,
+    unless health checks are turned off, and the response reports the result in ``health``
+    without refusing the target, so rejected credentials can still be fixed in place.
 
     Returns:
         TargetInstance | UnregisteredTarget | JSONResponse: A named instance or an unregistered descriptor,
@@ -227,6 +254,7 @@ async def create_target(
             is_admin=has_admin_access(request),
             owner=saved_entry_owner_from_request(request) if body.persist else None,
             recipes_source=getattr(request.app.state, "registry_recipes_source", None),
+            check_health=True,
         )
     except NotSaveableError as e:
         return not_saveable_response(error=e, request=request)

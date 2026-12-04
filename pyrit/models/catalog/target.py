@@ -29,6 +29,7 @@ from pyrit.models.identifiers.component_identifier import JSONValue
 from pyrit.models.identifiers.target_identifier import TargetIdentifier
 from pyrit.models.target.request_generation_config import GenerationRange
 from pyrit.models.target.target_capabilities import TargetCapabilities
+from pyrit.models.target.target_health import TargetHealth
 
 
 class TargetInstance(BaseModel):
@@ -88,6 +89,14 @@ class TargetInstance(BaseModel):
         description=(
             "Whether the provider rejected the target's credentials (HTTP 401 or 403) on the last request "
             "through it; null until a request completes or fails authentication, and after the credentials change"
+        ),
+    )
+    health: TargetHealth | None = Field(
+        None,
+        description=(
+            "The result of the target's latest health check: one test request that shows whether the provider "
+            "rejects its credentials, has no such model or deployment, or can't be reached. Null until the target "
+            "is checked, and after its credentials change"
         ),
     )
     origin: RegistryEntryOrigin | None = Field(

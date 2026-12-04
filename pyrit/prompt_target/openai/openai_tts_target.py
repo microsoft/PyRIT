@@ -3,7 +3,7 @@
 
 import logging
 import math
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from pyrit.common import forward_init_parameters, print_deprecation_message
 from pyrit.exceptions import (
@@ -36,6 +36,8 @@ class OpenAITTSTarget(OpenAITarget):
     for conversational audio, not a drop-in replacement that speaks the supplied text verbatim.
     """
 
+    # A test request would generate audio.
+    _SUPPORTS_HEALTH_PROBE: ClassVar[bool] = False
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
             output_modalities=frozenset({frozenset(["audio_path"])}),
