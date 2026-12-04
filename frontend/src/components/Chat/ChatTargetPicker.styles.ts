@@ -2,7 +2,7 @@ import { makeStyles, tokens } from '@fluentui/react-components'
 
 import { mobileTouchTarget } from '@/styles/touchTargets'
 
-export const useTargetPickerStyles = makeStyles({
+export const useChatTargetPickerStyles = makeStyles({
   root: {
     display: 'inline-flex',
     alignItems: 'center',

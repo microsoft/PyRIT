@@ -1,6 +1,18 @@
-import type { ActiveAgentTurn, AgentConversationResponse, BackendMessage, BackendMessagePiece } from '@/types'
+import type {
+  ActiveAgentTurn, AgentConversationResponse, AgentPanePreferences, BackendMessage, BackendMessagePiece,
+} from '@/types'
+import { AGENT_PANE_DEFAULT_WIDTH_PX } from '@/utils/agentPaneWidth'
+import { DEFAULT_USER_PREFERENCES, writeUserPreferences } from '@/utils/userPreferences'
 
 const SAVED_AT = '2026-11-19T00:00:00Z'
+
+/** Saves the local account's Agent pane settings, as a refresh finds them. */
+export function saveAgentPane(agentPane: Partial<AgentPanePreferences>): void {
+  writeUserPreferences('local', {
+    ...DEFAULT_USER_PREFERENCES,
+    agentPane: { open: false, width: AGENT_PANE_DEFAULT_WIDTH_PX, target: null, conversationId: null, ...agentPane },
+  })
+}
 
 /** A saved agent message with one text piece; `overrides` change the piece. */
 export function message(

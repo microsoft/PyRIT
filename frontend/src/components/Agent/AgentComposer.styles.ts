@@ -17,6 +17,39 @@ export const useAgentComposerStyles = makeStyles({
     minWidth: 0,
     marginBottom: tokens.spacingVerticalS,
   },
+  chip: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalXS,
+    boxSizing: 'border-box',
+    maxWidth: '100%',
+    paddingLeft: tokens.spacingHorizontalS,
+    border: `1px solid ${tokens.colorNeutralStroke2}`,
+    borderRadius: tokens.borderRadiusMedium,
+    backgroundColor: tokens.colorNeutralBackground3,
+    color: tokens.colorNeutralForeground2,
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+  },
+  chipIcon: {
+    display: 'inline-flex',
+    flexShrink: 0,
+    fontSize: tokens.fontSizeBase400,
+  },
+  chipLabel: {
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  remove: {
+    flexShrink: 0,
+    minWidth: 'auto',
+    ...mobileTouchTarget,
+  },
+  share: {
+    ...mobileTouchTargetHeight,
+  },
   messageBox: {
     boxSizing: 'border-box',
     width: '100%',
@@ -48,8 +81,6 @@ export const useAgentComposerStyles = makeStyles({
   hint: {
     flex: 1,
     minWidth: 0,
-    fontSize: tokens.fontSizeBase200,
-    lineHeight: tokens.lineHeightBase200,
     color: tokens.colorNeutralForeground3,
   },
   send: {

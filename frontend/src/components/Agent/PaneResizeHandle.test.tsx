@@ -108,15 +108,22 @@ describe('PaneResizeHandle', () => {
     expect(handle()).toHaveAttribute('aria-valuenow', '520')
   })
 
-  it('should step through Narrow, Default, and Wide on each click, then wrap', async () => {
+  it.each([
+    [600, 520],
+    [450, 450],
+  ])('should step through Narrow, Default, and Wide on each click, then wrap, within a %ipx limit', async (
+    max: number, wide: number,
+  ) => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
-    render(<Harness />)
+    const onResize = jest.fn()
+    render(<Harness max={max} onResize={onResize} />)
 
     await user.click(handle())
     expect(handle()).toHaveAttribute('aria-valuenow', '390')
     await finishClick()
-    expect(handle()).toHaveAttribute('aria-valuenow', '520')
-    expect(screen.getByRole('status')).toHaveTextContent('Wide · 520px')
+    expect(onResize).toHaveBeenLastCalledWith(520)
+    expect(handle()).toHaveAttribute('aria-valuenow', String(wide))
+    expect(screen.getByRole('status')).toHaveTextContent(`Wide · ${wide}px`)
 
     await user.click(handle())
     await finishClick()
@@ -127,22 +134,6 @@ describe('PaneResizeHandle', () => {
     await finishClick()
     expect(handle()).toHaveAttribute('aria-valuenow', '390')
     expect(screen.getByRole('status')).toHaveTextContent('Default · 390px')
-  })
-
-  it('should announce the width a step can reach when space is short', async () => {
-    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
-    const onResize = jest.fn()
-    render(<Harness max={450} onResize={onResize} />)
-
-    await user.click(handle())
-    await finishClick()
-    expect(onResize).toHaveBeenLastCalledWith(520)
-    expect(handle()).toHaveAttribute('aria-valuenow', '450')
-    expect(screen.getByRole('status')).toHaveTextContent('Wide · 450px')
-
-    await user.click(handle())
-    await finishClick()
-    expect(screen.getByRole('status')).toHaveTextContent('Narrow · 300px')
   })
 
   it('should reset to Default on a double-click without stepping first', async () => {

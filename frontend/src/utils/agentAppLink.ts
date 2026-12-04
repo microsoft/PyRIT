@@ -29,7 +29,7 @@ function matchesRoute(segments: readonly string[], route: readonly RouteSegment[
  * a dot segment, backslash, or character the parser drops refuses the link rather than resolving
  * to another path. A trailing slash is allowed; a query or fragment is dropped.
  */
-export function agentAppLink(href: string, origin: string): string | null {
+export function agentAppLink(href: string, origin: string = window.location.origin): string | null {
   let url: URL
   try {
     url = new URL(href, origin)

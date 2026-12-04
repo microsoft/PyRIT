@@ -21,13 +21,11 @@ const DOUBLE_CLICK_WAIT_MS = 300
 const HINT = 'Drag to resize · Click: next width · Double-click: reset · Enter steps, arrows fine-tune'
 
 interface PaneResizeHandleProps {
-  /** The width the pane is drawn at. */
   readonly width: number
   readonly min: number
   readonly max: number
   /** The width to draw during a drag, or null when the drag ends. */
   readonly onPreview: (width: number | null) => void
-  /** Saves a new width. */
   readonly onResize: (width: number) => void
 }
 
@@ -39,10 +37,7 @@ interface Drag {
   width: number
 }
 
-/**
- * The Agent pane's leading edge. Drag it to resize; click to step through Narrow, Default, and
- * Wide; double-click to reset; Enter or Space steps and the arrow keys move 16px.
- */
+/** The Agent pane's leading edge, a window splitter that does what `HINT` says. */
 export default function PaneResizeHandle({ width, min, max, onPreview, onResize }: PaneResizeHandleProps) {
   const styles = usePaneResizeHandleStyles()
   const [announcement, setAnnouncement] = useState('')

@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { Button, MessageBar, MessageBarBody, mergeClasses, Spinner, Text } from '@fluentui/react-components'
 import { AddRegular, ArrowSyncRegular } from '@fluentui/react-icons'
 
-import MultiFilter from '@/components/MultiFilter'
+import SearchableMultiCombobox from '@/components/SearchableMultiCombobox'
 import { agentApi, labelsApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type { AgentConversationListItem, AgentConversationListResponse, AgentLastState } from '@/types'
@@ -43,16 +43,12 @@ interface AgentConversationListProps {
   readonly onOperatorsChange: (operators: string[]) => void
   /** The labels bar's operator, always offered by the filter. */
   readonly currentOperator: string | null
-  /** The open conversation, which is highlighted. */
   readonly openConversationId: string | null
   readonly onOpen: (conversationId: string) => void
   readonly onNew: () => void
 }
 
-/**
- * The Agent pane's History: New conversation, an operator filter, then saved conversations,
- * most recently updated first, with more loaded on demand.
- */
+/** The Agent pane's History: saved conversations, most recently updated first, with more loaded on demand. */
 export default function AgentConversationList({
   operators, onOperatorsChange, currentOperator, openConversationId, onOpen, onNew,
 }: AgentConversationListProps) {
@@ -111,11 +107,11 @@ export default function AgentConversationList({
       <li key={item.id}>
         <button type="button" className={mergeClasses(styles.item, open && styles.itemOpen)}
           aria-current={open ? 'true' : undefined} onClick={() => { onOpen(item.id) }}>
-          <span className={styles.title}>{item.title}</span>
-          <span className={styles.details}>
+          <Text className={styles.title}>{item.title}</Text>
+          <Text size={200} className={styles.details}>
             <span>{formatDate(item.updated_at)}</span>
             {item.last_state && <span>{LAST_STATE_LABELS[item.last_state]}</span>}
-          </span>
+          </Text>
         </button>
       </li>
     )
@@ -125,8 +121,10 @@ export default function AgentConversationList({
     <div className={styles.root}>
       <div className={styles.controls}>
         <Button icon={<AddRegular />} className={styles.newConversation} onClick={onNew}>New conversation</Button>
-        <MultiFilter label="Operator" placeholder="All operators" selected={operators} options={operatorOptions}
-          onSelect={onOperatorsChange} testId="agent-operator-filter" className={styles.filter} />
+        <SearchableMultiCombobox ariaLabel="Operator"
+          placeholder={operators.length > 0 ? 'Search operators' : 'All operators'} selectedOptions={operators}
+          options={operatorOptions.map((value: string) => ({ value, label: value }))} onSelect={onOperatorsChange}
+          testId="agent-operator-filter" className={styles.filter} />
         {optionsError && <MessageBar intent="warning"><MessageBarBody>{optionsError}</MessageBarBody></MessageBar>}
       </div>
       <div className={styles.body}>

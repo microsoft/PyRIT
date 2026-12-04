@@ -1,3 +1,4 @@
+import type { ViewName } from '@/components/Sidebar/Navigation'
 import type { AgentPageReference } from '@/types'
 
 import { pageReferenceFromPath } from './pageReference'
@@ -7,41 +8,35 @@ const SCAN_ID = '2d8c3b1a-4e5f-4a71-8cbd-2e3f4a5b6c7d'
 
 describe('pageReferenceFromPath', () => {
   it.each([
-    ['an attack', `/attack/chat/${ATTACK_ID}`, { kind: 'attack', id: ATTACK_ID }],
-    ["an attack's conversation", `/attack/chat/${ATTACK_ID}/conversations/conversation-1`, { kind: 'attack', id: ATTACK_ID }],
-    ['a scan', `/scanner/history/${SCAN_ID}`, { kind: 'scan', id: SCAN_ID }],
-    ["a scan's attack as the attack", `/scanner/history/${SCAN_ID}/${ATTACK_ID}`, { kind: 'attack', id: ATTACK_ID }],
-  ])('should refer to %s by its ID', (_case: string, pathname: string, reference: AgentPageReference) => {
-    expect(pageReferenceFromPath(pathname)).toEqual(reference)
+    ['an attack', `/attack/chat/${ATTACK_ID}`, 'chat', { kind: 'attack', id: ATTACK_ID }],
+    ["an attack's conversation", `/attack/chat/${ATTACK_ID}/conversations/conversation-1`, 'chat', { kind: 'attack', id: ATTACK_ID }],
+    ['a scan', `/scanner/history/${SCAN_ID}`, 'scenarios', { kind: 'scan', id: SCAN_ID }],
+    ["a scan's attack as the attack", `/scanner/history/${SCAN_ID}/${ATTACK_ID}`, 'scenarios', { kind: 'attack', id: ATTACK_ID }],
+  ])('should refer to %s by its ID', (_case: string, pathname: string, view: ViewName, reference: AgentPageReference) => {
+    expect(pageReferenceFromPath(pathname, view)).toEqual(reference)
   })
 
   it.each([
-    ['/', 'Home'],
-    ['/attack/chat', 'Attacks'],
-    ['/attack/history', 'Attacks'],
-    ['/scanner', 'Scanner'],
-    ['/scanner/launch/garak.encoding', 'Scanner'],
-    ['/scanner/history', 'Scanner'],
-    ['/scanner/history/suites/executions/execution-1', 'Scanner'],
-    ['/analytics', 'Analytics'],
-    ['/operations/operation-1', 'Operations'],
-    ['/datasets/generate/new', 'Datasets'],
-    ['/registry/converters', 'Registry'],
-    ['/config', 'Configuration'],
-  ])('should refer to %s by its navigation label', (pathname: string, name: string) => {
-    expect(pageReferenceFromPath(pathname)).toEqual({ kind: 'page', name })
+    ['home', 'Home'],
+    ['chat', 'Attacks'],
+    ['scenarios', 'Scanner'],
+    ['analytics', 'Analytics'],
+    ['operations', 'Operations'],
+    ['datasets', 'Datasets'],
+    ['registry', 'Registry'],
+    ['configuration', 'Configuration'],
+  ])('should refer to the %s view by its navigation label', (view: ViewName, name: string) => {
+    expect(pageReferenceFromPath('/page', view)).toEqual({ kind: 'page', name })
   })
 
   it.each([
-    ['/attack/chat/not-an-id', 'Attacks'],
-    ['/attack/chat/not-an-id/conversations/conversation-1', 'Attacks'],
-    ['/scanner/history/not-an-id', 'Scanner'],
-    [`/scanner/history/${SCAN_ID}/not-an-id`, 'Scanner'],
-  ])('should refer to %s by its page when the ID is not a UUID', (pathname: string, name: string) => {
-    expect(pageReferenceFromPath(pathname)).toEqual({ kind: 'page', name })
-  })
-
-  it.each(['/nowhere', '/attack'])('should refer to nothing at %s, which no page matches', (pathname: string) => {
-    expect(pageReferenceFromPath(pathname)).toBeNull()
+    ['/attack/chat/not-an-id', 'chat', 'Attacks'],
+    ['/attack/chat/not-an-id/conversations/conversation-1', 'chat', 'Attacks'],
+    ['/scanner/history/not-an-id', 'scenarios', 'Scanner'],
+    [`/scanner/history/${SCAN_ID}/not-an-id`, 'scenarios', 'Scanner'],
+  ])('should refer to %s, whose ID is not a UUID, by the page App shows there', (
+    pathname: string, view: ViewName, name: string,
+  ) => {
+    expect(pageReferenceFromPath(pathname, view)).toEqual({ kind: 'page', name })
   })
 })

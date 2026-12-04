@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
-import { InlineDrawer, OverlayDrawer } from '@fluentui/react-components'
+import { Drawer } from '@fluentui/react-components'
 import { useLocation } from 'react-router'
 
 import { ErrorBoundary } from '@/components/ErrorBoundary'
@@ -61,32 +61,22 @@ export default function AgentPaneDrawer({ workspaceRef, returnFocusRef, children
   // Until the workspace is measured, an overlay would cover the whole window and then move into the workspace.
   if (overlay && !workspace) return null
 
-  const drawerProps = {
-    id: AGENT_PANE_ID,
-    'aria-label': 'Agent conversation',
-    open,
-    position: 'end' as const,
-    className: styles.drawer,
-    style: { width: paneWidth },
-  }
-  const contents = (
-    <>
+  return (
+    <Drawer
+      id={AGENT_PANE_ID}
+      as="aside"
+      aria-label="Agent conversation"
+      type={overlay ? 'overlay' : 'inline'}
+      mountNode={workspace?.element}
+      position="end"
+      separator
+      open={open}
+      onOpenChange={(_event: unknown, data: { open: boolean }) => { setOpen(data.open) }}
+      className={styles.drawer}
+      style={{ width: paneWidth }}
+    >
       <PaneResizeHandle width={paneWidth} min={bounds.min} max={bounds.max} onPreview={setDragWidth} onResize={setWidth} />
       <ErrorBoundary variant="section">{children}</ErrorBoundary>
-    </>
-  )
-
-  return overlay && workspace ? (
-    <OverlayDrawer
-      {...drawerProps}
-      mountNode={workspace.element}
-      onOpenChange={(_event: unknown, data: { open: boolean }) => { setOpen(data.open) }}
-    >
-      {contents}
-    </OverlayDrawer>
-  ) : (
-    <InlineDrawer {...drawerProps} as="aside" separator>
-      {contents}
-    </InlineDrawer>
+    </Drawer>
   )
 }

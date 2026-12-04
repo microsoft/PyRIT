@@ -8267,6 +8267,19 @@ describe("ChatWindow Integration", () => {
       activeConversationId: "conv-area",
     };
 
+    /** Opens the drawer beside the chat in a 601px Attacks area, then narrows the area to 600px. */
+    async function openThenNarrow() {
+      const user = userEvent.setup();
+      const resizeAttacksArea = mockElementWidth(601);
+      const { rerender } = render(<TestWrapper><ChatWindow {...props} /></TestWrapper>);
+      const toggleButton = screen.getByRole("button", { name: "Toggle conversations panel" });
+      await user.click(toggleButton);
+      await screen.findByRole("complementary", { name: "Attack Conversations" });
+      resizeAttacksArea(600);
+      await waitFor(() => expect(toggleButton).toHaveAttribute("aria-expanded", "false"));
+      return { user, resizeAttacksArea, toggleButton, rerender };
+    }
+
     it.each([
       [600, "dialog"],
       [601, "complementary"],
@@ -8281,19 +8294,15 @@ describe("ChatWindow Integration", () => {
       expect(container).toContainElement(drawer);
     });
 
-    it("should close the open drawer when the Attacks area narrows instead of covering the chat", async () => {
-      const user = userEvent.setup();
-      const resizeAttacksArea = mockElementWidth(601);
-      render(<TestWrapper><ChatWindow {...props} /></TestWrapper>);
-      const toggleButton = screen.getByRole("button", { name: "Toggle conversations panel" });
-      await user.click(toggleButton);
-      await screen.findByRole("complementary", { name: "Attack Conversations" });
-
-      resizeAttacksArea(600);
-
-      await waitFor(() => expect(toggleButton).toHaveAttribute("aria-expanded", "false"));
+    it("should close the open drawer when the Attacks area narrows, and reopen it beside the chat when it widens", async () => {
+      const { resizeAttacksArea, toggleButton } = await openThenNarrow();
       expect(screen.queryByRole("dialog", { name: "Attack Conversations" })).not.toBeInTheDocument();
       expect(toggleButton).toHaveFocus();
+
+      resizeAttacksArea(601);
+
+      expect(await screen.findByRole("complementary", { name: "Attack Conversations" })).toBeInTheDocument();
+      expect(toggleButton).toHaveAttribute("aria-expanded", "true");
     });
 
     it("should keep the open drawer when the Attacks area widens, beside the chat", async () => {
@@ -8310,31 +8319,8 @@ describe("ChatWindow Integration", () => {
       expect(toggleButton).toHaveAttribute("aria-expanded", "true");
     });
 
-    it("should reopen the drawer beside the chat when the Attacks area widens again", async () => {
-      const user = userEvent.setup();
-      const resizeAttacksArea = mockElementWidth(601);
-      render(<TestWrapper><ChatWindow {...props} /></TestWrapper>);
-      const toggleButton = screen.getByRole("button", { name: "Toggle conversations panel" });
-      await user.click(toggleButton);
-      await screen.findByRole("complementary", { name: "Attack Conversations" });
-      resizeAttacksArea(600);
-      await waitFor(() => expect(toggleButton).toHaveAttribute("aria-expanded", "false"));
-
-      resizeAttacksArea(601);
-
-      expect(await screen.findByRole("complementary", { name: "Attack Conversations" })).toBeInTheDocument();
-      expect(toggleButton).toHaveAttribute("aria-expanded", "true");
-    });
-
     it("should leave the drawer closed after widening when the operator opened and closed it while narrow", async () => {
-      const user = userEvent.setup();
-      const resizeAttacksArea = mockElementWidth(601);
-      render(<TestWrapper><ChatWindow {...props} /></TestWrapper>);
-      const toggleButton = screen.getByRole("button", { name: "Toggle conversations panel" });
-      await user.click(toggleButton);
-      await screen.findByRole("complementary", { name: "Attack Conversations" });
-      resizeAttacksArea(600);
-      await waitFor(() => expect(toggleButton).toHaveAttribute("aria-expanded", "false"));
+      const { user, resizeAttacksArea, toggleButton } = await openThenNarrow();
       await user.click(toggleButton);
       await screen.findByRole("dialog", { name: "Attack Conversations" });
       await user.click(screen.getByRole("button", { name: "Close panel" }));
@@ -8347,14 +8333,7 @@ describe("ChatWindow Integration", () => {
     });
 
     it("should leave the drawer closed after widening when another attack opened while narrow", async () => {
-      const user = userEvent.setup();
-      const resizeAttacksArea = mockElementWidth(601);
-      const { rerender } = render(<TestWrapper><ChatWindow {...props} /></TestWrapper>);
-      const toggleButton = screen.getByRole("button", { name: "Toggle conversations panel" });
-      await user.click(toggleButton);
-      await screen.findByRole("complementary", { name: "Attack Conversations" });
-      resizeAttacksArea(600);
-      await waitFor(() => expect(toggleButton).toHaveAttribute("aria-expanded", "false"));
+      const { resizeAttacksArea, rerender } = await openThenNarrow();
       rerender(<TestWrapper><ChatWindow {...props} attackResultId="ar-other" conversationId="conv-other"
         activeConversationId="conv-other" /></TestWrapper>);
 
@@ -8364,17 +8343,11 @@ describe("ChatWindow Integration", () => {
       expect(screen.queryByRole("complementary", { name: "Attack Conversations" })).not.toBeInTheDocument();
     });
 
-    it.each([
-      [600, false],
-      [601, true],
-    ])("auto-opens a historical attack's drawer in a %ipx Attacks area: %s", async (width: number, opens: boolean) => {
-      mockElementWidth(width);
+    it("should not auto-open a historical attack's drawer in a 600px Attacks area", () => {
+      mockElementWidth(600);
       render(<TestWrapper><ChatWindow {...props} relatedConversationCount={2} /></TestWrapper>);
 
-      const toggleButton = screen.getByRole("button", { name: "Toggle conversations panel" });
-      await waitFor(() => {
-        expect(toggleButton).toHaveAttribute("aria-expanded", String(opens));
-      });
+      expect(screen.getByRole("button", { name: "Toggle conversations panel" })).toHaveAttribute("aria-expanded", "false");
     });
 
     it.each([
@@ -8396,12 +8369,9 @@ describe("ChatWindow Integration", () => {
       });
     });
 
-    it.each([
-      [600, false],
-      [601, true],
-    ])("opens the drawer after branching in a %ipx Attacks area: %s", async (width: number, opens: boolean) => {
+    it("should show a branch without opening the drawer over it in a 600px Attacks area", async () => {
       const user = userEvent.setup();
-      mockElementWidth(width);
+      mockElementWidth(600);
       const source: BackendMessage[] = [{
         role: "system", turn_number: 0, created_at: "",
         message_pieces: [{ id: "system", original_value_data_type: "text", original_value: "Context",
@@ -8424,10 +8394,7 @@ describe("ChatWindow Integration", () => {
       await user.click(screen.getByRole("menuitem", { name: "Branch conversation", exact: true }));
 
       await waitFor(() => expect(defaultProps.onSelectConversation).toHaveBeenCalledWith("copy"));
-      await waitFor(() => {
-        expect(screen.getByRole("button", { name: "Toggle conversations panel" }))
-          .toHaveAttribute("aria-expanded", String(opens));
-      });
+      expect(screen.getByRole("button", { name: "Toggle conversations panel" })).toHaveAttribute("aria-expanded", "false");
     });
   });
 

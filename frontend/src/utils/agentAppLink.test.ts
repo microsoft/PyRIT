@@ -14,16 +14,11 @@ describe('agentAppLink', () => {
     ['a scan', `/scanner/history/${SCAN_ID}`],
     ['an attack in a scan', `/scanner/history/${SCAN_ID}/${ATTACK_ID}`],
     ['an operation', `/operations/${OPERATION_ID}`],
-  ])('should open %s in the app', (_case: string, path: string) => {
-    expect(agentAppLink(path, ORIGIN)).toBe(path)
-  })
-
-  it.each([
-    ['a trailing slash', `/attack/chat/${ATTACK_ID}/`, `/attack/chat/${ATTACK_ID}`],
-    ['a query and fragment', `/scanner/history/${SCAN_ID}?tab=attacks#top`, `/scanner/history/${SCAN_ID}`],
+    ['an attack with a trailing slash', `/attack/chat/${ATTACK_ID}/`, `/attack/chat/${ATTACK_ID}`],
+    ['a scan with a query and fragment', `/scanner/history/${SCAN_ID}?tab=attacks#top`, `/scanner/history/${SCAN_ID}`],
     ['an absolute URL on the app origin', `${ORIGIN}/operations/${OPERATION_ID}`, `/operations/${OPERATION_ID}`],
-    ['an uppercase UUID', `/operations/${OPERATION_ID.toUpperCase()}`, `/operations/${OPERATION_ID.toUpperCase()}`],
-  ])('should accept %s', (_case: string, href: string, path: string) => {
+    ['an uppercase UUID', `/operations/${OPERATION_ID.toUpperCase()}`],
+  ])('should open %s in the app', (_case: string, href: string, path: string = href) => {
     expect(agentAppLink(href, ORIGIN)).toBe(path)
   })
 
@@ -39,6 +34,22 @@ describe('agentAppLink', () => {
     ['data:', 'data:text/html,<p>hi</p>'],
     ['an empty href', ''],
     ['a path relative to the page', `attack/chat/${ATTACK_ID}`],
+    ['an attack ID that is not a UUID', '/attack/chat/attack-1'],
+    ['a scan ID that is not a UUID', '/scanner/history/scan-1'],
+    ['an attack in a scan whose ID is not a UUID', `/scanner/history/${SCAN_ID}/attack-1`],
+    ['an operation ID that is not a UUID', '/operations/1'],
+    ['a UUID with a suffix', `/operations/${OPERATION_ID}x`],
+    ['a conversation ID with a space', `/attack/chat/${ATTACK_ID}/conversations/a b`],
+    ['a percent-encoded UUID character', `/operations/${OPERATION_ID.slice(0, -1)}%30`],
+    ['a dot-dot segment that resolves to an allowed route', `/config/../attack/chat/${ATTACK_ID}`],
+    ['a dot-dot conversation that resolves to its attack', `/attack/chat/${ATTACK_ID}/conversations/..`],
+    ['an encoded dot-dot conversation', `/attack/chat/${ATTACK_ID}/conversations/%2e%2e`],
+    ['a dot segment', `/operations/./${OPERATION_ID}`],
+    ['a dot conversation', `/attack/chat/${ATTACK_ID}/conversations/.`],
+    ['an encoded slash in an ID', `/attack/chat/${ATTACK_ID}%2Fconversations%2F${CONVERSATION_ID}`],
+    ['an encoded slash in a conversation ID', `/attack/chat/${ATTACK_ID}/conversations/a%2Fb`],
+    ['backslashes the parser reads as slashes', `/attack\\chat\\${ATTACK_ID}`],
+    ['a tab the parser removes', `/oper\tations/${OPERATION_ID}`],
   ])('should refuse %s', (_case: string, href: string) => {
     expect(agentAppLink(href, ORIGIN)).toBeNull()
   })
@@ -53,31 +64,5 @@ describe('agentAppLink', () => {
     `/operations/${OPERATION_ID}//`,
   ])('should refuse the other app route %s', (path: string) => {
     expect(agentAppLink(path, ORIGIN)).toBeNull()
-  })
-
-  it.each([
-    ['an attack ID that is not a UUID', '/attack/chat/attack-1'],
-    ['a scan ID that is not a UUID', '/scanner/history/scan-1'],
-    ['an attack in a scan whose ID is not a UUID', `/scanner/history/${SCAN_ID}/attack-1`],
-    ['an operation ID that is not a UUID', '/operations/1'],
-    ['a UUID with a suffix', `/operations/${OPERATION_ID}x`],
-    ['a conversation ID with a space', `/attack/chat/${ATTACK_ID}/conversations/a b`],
-    ['a percent-encoded UUID character', `/operations/${OPERATION_ID.slice(0, -1)}%30`],
-  ])('should refuse %s', (_case: string, path: string) => {
-    expect(agentAppLink(path, ORIGIN)).toBeNull()
-  })
-
-  it.each([
-    ['a dot-dot segment that resolves to an allowed route', `/config/../attack/chat/${ATTACK_ID}`],
-    ['a dot-dot conversation that resolves to its attack', `/attack/chat/${ATTACK_ID}/conversations/..`],
-    ['an encoded dot-dot conversation', `/attack/chat/${ATTACK_ID}/conversations/%2e%2e`],
-    ['a dot segment', `/operations/./${OPERATION_ID}`],
-    ['a dot conversation', `/attack/chat/${ATTACK_ID}/conversations/.`],
-    ['an encoded slash in an ID', `/attack/chat/${ATTACK_ID}%2Fconversations%2F${CONVERSATION_ID}`],
-    ['an encoded slash in a conversation ID', `/attack/chat/${ATTACK_ID}/conversations/a%2Fb`],
-    ['backslashes the parser reads as slashes', `/attack\\chat\\${ATTACK_ID}`],
-    ['a tab the parser removes', `/oper\tations/${OPERATION_ID}`],
-  ])('should refuse %s', (_case: string, href: string) => {
-    expect(agentAppLink(href, ORIGIN)).toBeNull()
   })
 })

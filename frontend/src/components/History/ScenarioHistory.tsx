@@ -3,11 +3,13 @@ import { type MouseEvent, useCallback, useEffect, useRef, useState } from 'react
 import {
   Badge,
   Button,
+  Combobox,
   Field,
   Input,
   MessageBar,
   MessageBarBody,
   mergeClasses,
+  Option,
   Spinner,
   Table,
   TableBody,
@@ -37,7 +39,6 @@ import type {
   FilterOption, ScenarioQueueSnapshot, ScenarioRunListItem, ScenarioRunState, ScenarioRunSummary,
 } from '@/types'
 import { fetchAllPages } from '@/utils/fetchAllPages'
-import MultiFilter from '@/components/MultiFilter'
 import SearchableMultiCombobox from '@/components/SearchableMultiCombobox'
 import { scenarioRunRoutePath, UUID_PATTERN } from '@/utils/routeParams'
 
@@ -70,6 +71,41 @@ interface ScenarioHistoryProps {
   onOpenRun: (scenarioResultId: string) => void
   onNavigate: (view: ViewName) => void
   showTitle?: boolean
+}
+
+interface MultiFilterProps {
+  label: string
+  placeholder: string
+  selected: string[]
+  options: readonly string[]
+  onSelect: (values: string[]) => void
+  testId: string
+  className: string
+}
+
+function MultiFilter({
+  label,
+  placeholder,
+  selected,
+  options,
+  onSelect,
+  testId,
+  className,
+}: MultiFilterProps) {
+  return (
+    <Combobox
+      aria-label={label}
+      className={className}
+      placeholder={placeholder}
+      multiselect
+      selectedOptions={selected}
+      value={selected.length === 0 ? '' : selected.length === 1 ? (selected[0] ?? '') : `${selected[0] ?? ''} (+${selected.length - 1})`}
+      onOptionSelect={(_event, data) => onSelect(data.selectedOptions)}
+      data-testid={testId}
+    >
+      {options.map((option) => <Option key={option} value={option}>{formatState(option)}</Option>)}
+    </Combobox>
+  )
 }
 
 export default function ScenarioHistory({
@@ -322,7 +358,6 @@ export default function ScenarioHistory({
             onSelect={(values) => setFilter('scenarioNames', values)}
             testId="scenario-filter"
             className={styles.filterDropdown}
-            formatOption={formatState}
           />
           <MultiFilter
             label="Run status"
@@ -332,7 +367,6 @@ export default function ScenarioHistory({
             onSelect={(values) => setFilter('statuses', values as ScenarioRunState[])}
             testId="scenario-status-filter"
             className={styles.filterDropdown}
-            formatOption={formatState}
           />
           <MultiFilter
             label="Operator"
@@ -342,7 +376,6 @@ export default function ScenarioHistory({
             onSelect={(values) => setFilter('operator', values)}
             testId="scenario-operator-filter"
             className={styles.filterDropdown}
-            formatOption={formatState}
           />
           <SearchableMultiCombobox
             ariaLabel="Operation"
@@ -361,7 +394,6 @@ export default function ScenarioHistory({
             onSelect={(values) => setFilter('otherLabels', values)}
             testId="scenario-label-filter"
             className={styles.filterDropdown}
-            formatOption={formatState}
           />
           <form
             role="search"

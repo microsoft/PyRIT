@@ -1,8 +1,6 @@
 import React from 'react'
 import { render, screen } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 
 import MarkdownContent from './MarkdownContent'
 
@@ -11,6 +9,7 @@ function TestWrapper({ children }: { children: React.ReactNode }) {
 }
 
 const RAW_IMAGE_HTML = ['<', 'img src=x onerror="alert(1)">'].join('')
+const appLink = (href: string): string | null => (href === '/attack/chat/a1' ? href : null)
 
 describe('MarkdownContent', () => {
   it('renders bold text as a <strong> element', () => {
@@ -95,71 +94,20 @@ describe('MarkdownContent', () => {
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
   })
 
-  it('opens an app path in a new tab when no in-app link resolver is given', () => {
+  // AgentPane.test.tsx's "Links in replies" covers the same-tab links the Agent pane opens.
+  it.each([
+    ['an app path without an in-app link resolver', '[attack](/attack/chat/a1)', undefined],
+    ['every link the resolver refuses', '[docs](https://example.com) and [config](/config)', appLink],
+    ['an inline image even when the resolver maps its URL', '![attack](/attack/chat/a1)', appLink],
+  ])('keeps %s a new-tab link', (_case: string, content: string, resolver?: (href: string) => string | null) => {
     render(
       <TestWrapper>
-        <MarkdownContent content="[attack](/attack/chat/a1)" />
+        <MarkdownContent content={content} appLink={resolver} />
       </TestWrapper>,
     )
-    const link = screen.getByRole('link', { name: 'attack' })
-    expect(link).toHaveAttribute('href', '/attack/chat/a1')
-    expect(link).toHaveAttribute('target', '_blank')
-    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
-  })
-
-  describe('with an in-app link resolver', () => {
-    const appLink = (href: string): string | null => (
-      href === '/attack/chat/a1' || href === 'http://localhost/attack/chat/a1' ? '/attack/chat/a1' : null
-    )
-
-    function renderWithRouter(content: string) {
-      render(
-        <MemoryRouter initialEntries={['/']}>
-          <Routes>
-            <Route path="*" element={<Page content={content} />} />
-          </Routes>
-        </MemoryRouter>,
-        { wrapper: TestWrapper },
-      )
-    }
-
-    function Page({ content }: { content: string }) {
-      return (
-        <>
-          <main>{useLocation().pathname}</main>
-          <MarkdownContent content={content} appLink={appLink} />
-        </>
-      )
-    }
-
-    it('renders a link the resolver maps as a same-tab router link to its path', async () => {
-      const user = userEvent.setup()
-      renderWithRouter('[attack](http://localhost/attack/chat/a1)')
-
-      const link = screen.getByRole('link', { name: 'attack' })
-      expect(link).toHaveAttribute('href', '/attack/chat/a1')
-      expect(link).not.toHaveAttribute('target')
-      await user.click(link)
-
-      expect(screen.getByRole('main')).toHaveTextContent('/attack/chat/a1')
-    })
-
-    it('keeps every link the resolver refuses a new-tab link', () => {
-      renderWithRouter('[docs](https://example.com) and [config](/config)')
-
-      for (const name of ['docs', 'config']) {
-        const link = screen.getByRole('link', { name })
-        expect(link).toHaveAttribute('target', '_blank')
-        expect(link).toHaveAttribute('rel', 'noopener noreferrer')
-      }
-    })
-
-    it('keeps an inline image a new-tab link even when its URL is an app path', () => {
-      renderWithRouter('![attack](/attack/chat/a1)')
-
-      const link = screen.getByRole('link', { name: 'attack' })
+    for (const link of screen.getAllByRole('link')) {
       expect(link).toHaveAttribute('target', '_blank')
       expect(link).toHaveAttribute('rel', 'noopener noreferrer')
-    })
+    }
   })
 })

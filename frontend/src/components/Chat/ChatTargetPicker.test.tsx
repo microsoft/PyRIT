@@ -6,7 +6,7 @@ import userEvent from '@testing-library/user-event'
 
 import { makeTarget } from '@/test-utils/targetFixtures'
 
-import TargetPicker from './TargetPicker'
+import ChatTargetPicker from './ChatTargetPicker'
 
 function TestWrapper({ children }: { children: ReactNode }) {
   return <FluentProvider theme={webLightTheme}>{children}</FluentProvider>
@@ -23,12 +23,12 @@ const defaultProps = {
   onSelect: jest.fn(),
 }
 
-describe('TargetPicker', () => {
+describe('ChatTargetPicker', () => {
   beforeEach(() => jest.clearAllMocks())
 
   it('keeps the badge and provides a keyboard-focusable target selector', async () => {
     const user = userEvent.setup()
-    render(<TargetPicker {...defaultProps} />, { wrapper: TestWrapper })
+    render(<ChatTargetPicker {...defaultProps} />, { wrapper: TestWrapper })
     const selector = screen.getByRole('combobox', { name: 'Objective target' })
 
     expect(screen.getByTestId('target-badge')).toHaveTextContent('model')
@@ -44,7 +44,7 @@ describe('TargetPicker', () => {
 
   it('links the visible label to the select and preserves normal label-click focus', async () => {
     const user = userEvent.setup()
-    render(<TargetPicker {...defaultProps} />, { wrapper: TestWrapper })
+    render(<ChatTargetPicker {...defaultProps} />, { wrapper: TestWrapper })
     const selector = screen.getByRole('combobox', { name: 'Objective target' })
 
     expect(screen.getByLabelText('Objective target', { selector: 'select' })).toBe(selector)
@@ -55,14 +55,14 @@ describe('TargetPicker', () => {
 
   it('offers targets in the same place when no target is selected', async () => {
     const user = userEvent.setup()
-    const { rerender } = render(<TargetPicker {...defaultProps} target={null} />, { wrapper: TestWrapper })
+    const { rerender } = render(<ChatTargetPicker {...defaultProps} target={null} />, { wrapper: TestWrapper })
     const selector = screen.getByRole('combobox', { name: 'Objective target' })
 
     expect(selector).toHaveValue('')
     await user.tab()
     await user.selectOptions(selector, 'objective')
     expect(defaultProps.onSelect).toHaveBeenCalledWith(target)
-    rerender(<TargetPicker {...defaultProps} />)
+    rerender(<ChatTargetPicker {...defaultProps} />)
     expect(screen.getByRole('combobox', { name: 'Objective target' })).toHaveFocus()
     expect(screen.getByRole('combobox', { name: 'Objective target' })).toHaveValue('objective')
   })
@@ -73,9 +73,9 @@ describe('TargetPicker', () => {
     { error: 'Registry unavailable' },
     { targets: [] },
   ])('blocks selection when the registry or composer is unavailable: %o', (
-    overrides: Partial<ComponentProps<typeof TargetPicker>>,
+    overrides: Partial<ComponentProps<typeof ChatTargetPicker>>,
   ) => {
-    render(<TargetPicker {...defaultProps} {...overrides} />, { wrapper: TestWrapper })
+    render(<ChatTargetPicker {...defaultProps} {...overrides} />, { wrapper: TestWrapper })
     expect(screen.getByRole('combobox', { name: 'Objective target' })).toBeDisabled()
   })
 })

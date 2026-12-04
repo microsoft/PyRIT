@@ -22,40 +22,32 @@ interface MarkdownContentProps {
   appLink?: (href: string) => string | null
 }
 
-// Render every link in a new tab unless `appLink` maps it to an app path. `rel="noopener noreferrer"`
-// prevents the opened page from reaching back through `window.opener` (reverse tabnabbing). A
-// mapped link is a router link to the path `appLink` returned, never to the source's href, so the
-// resolver alone decides which pages open in the same tab. We do not spread arbitrary props onto
-// either link so no unexpected attributes from the parsed source can leak through.
+// Render every link in a new tab. `rel="noopener noreferrer"` prevents the
+// opened page from reaching back through `window.opener` (reverse tabnabbing).
+// We do not spread arbitrary props onto the anchor so no unexpected attributes
+// from the parsed source can leak through.
 //
-// Inline images (`![alt](url)`) are rendered as a click-through new-tab LINK rather than
-// an auto-loading image element, even when `appLink` would map their URL. Because the content is
-// untrusted (model-generated), auto-loading would fetch a model-controlled URL on render — a
-// tracking-pixel / internal-probe vector that silently leaks the operator's IP, a view timestamp,
+// Inline images (`![alt](url)`) are rendered as a click-through LINK rather than
+// an auto-loading image element. Because the content is untrusted (model-generated),
+// auto-loading would fetch a model-controlled URL on render — a tracking-pixel /
+// internal-probe vector that silently leaks the operator's IP, a view timestamp,
 // and any query-encoded data. A link preserves the operator's ability to open
 // the image deliberately. (The `src`/`href` is already URL-sanitized by
 // react-markdown, so `javascript:` and other dangerous URIs are stripped.)
-function markdownComponents(appLink: MarkdownContentProps['appLink']): Components {
-  return {
-    a: ({ href, children }) => {
-      const path = href && appLink ? appLink(href) : null
-      return path === null ? (
-        <a href={href} target="_blank" rel="noopener noreferrer">
-          {children}
-        </a>
-      ) : (
-        <Link to={path}>{children}</Link>
-      )
-    },
-    img: ({ src, alt }) => {
-      const href = typeof src === 'string' ? src : undefined
-      return (
-        <a href={href} target="_blank" rel="noopener noreferrer">
-          {alt || href}
-        </a>
-      )
-    },
-  }
+const MARKDOWN_COMPONENTS: Components = {
+  a: ({ href, children }) => (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  ),
+  img: ({ src, alt }) => {
+    const href = typeof src === 'string' ? src : undefined
+    return (
+      <a href={href} target="_blank" rel="noopener noreferrer">
+        {alt || href}
+      </a>
+    )
+  },
 }
 
 // Hoisted so the same array identity is reused across renders.
@@ -77,7 +69,17 @@ const REMARK_PLUGINS = [remarkGfm]
  */
 function MarkdownContent({ content, testId, className, appLink }: MarkdownContentProps) {
   const styles = useMarkdownContentStyles()
-  const components = useMemo(() => markdownComponents(appLink), [appLink])
+  // A link `appLink` maps is a router link to the path it returned, never to the source's href, so `appLink`
+  // alone decides which links open in this tab. Images stay new-tab links.
+  const components = useMemo((): Components => (appLink === undefined ? MARKDOWN_COMPONENTS : {
+    ...MARKDOWN_COMPONENTS,
+    a: ({ href, children }) => {
+      const path = href ? appLink(href) : null
+      return path === null
+        ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+        : <Link to={path}>{children}</Link>
+    },
+  }), [appLink])
 
   return (
     <div className={mergeClasses(styles.root, className)} data-testid={testId}>

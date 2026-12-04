@@ -14,7 +14,6 @@ interface AgentPaneSpace {
   readonly overlay: boolean
 }
 
-/** The narrowest and widest the pane can be drawn in the given space. */
 export interface AgentPaneWidthBounds {
   readonly min: number
   readonly max: number

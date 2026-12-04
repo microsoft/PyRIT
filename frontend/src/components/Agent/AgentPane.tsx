@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { Button, MessageBar, MessageBarBody, mergeClasses, ToggleButton, Tooltip } from '@fluentui/react-components'
+import {
+  Button, MessageBar, MessageBarActions, MessageBarBody, MessageBarTitle, mergeClasses, Text, ToggleButton, Tooltip,
+} from '@fluentui/react-components'
 import { HistoryRegular, PanelRightContractRegular, SparkleRegular } from '@fluentui/react-icons'
 
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
-import TargetPicker from '@/components/TargetPicker'
+import ChatTargetPicker from '@/components/Chat/ChatTargetPicker'
 import type { AgentConversationRead } from '@/hooks/useAgentConversation'
 import type { AgentPageReferenceRead } from '@/hooks/useAgentPageReference'
 import { useAgentPane } from '@/hooks/useAgentPane'
@@ -16,7 +18,6 @@ import { resolveTargetReference, targetReference } from '@/utils/targetIdentity'
 import AgentComposer from './AgentComposer'
 import AgentConversation from './AgentConversation'
 import AgentConversationList from './AgentConversationList'
-import AgentUnavailable from './AgentUnavailable'
 import { useAgentPaneStyles } from './AgentPane.styles'
 import { AGENT_MESSAGE_BOX_ID } from './agentPaneIds'
 import { fluentRef } from '@/utils/fluentRef'
@@ -24,7 +25,6 @@ import { fluentRef } from '@/utils/fluentRef'
 const NO_LOOKUPS: readonly AgentLookup[] = []
 
 interface AgentPaneProps {
-  /** Registered targets Co-PyRIT lists. */
   readonly targets: TargetInstance[]
   readonly targetsLoading: boolean
   readonly targetsError: string | null
@@ -40,10 +40,7 @@ interface AgentPaneProps {
   readonly operator: string | null
 }
 
-/**
- * The Agent pane's contents: its header with the agent target and History, then the conversation
- * area and the message box, or History's list of past conversations in their place.
- */
+/** The Agent pane's contents: its header, then the conversation and message box, or History in their place. */
 export default function AgentPane({
   targets, targetsLoading, targetsError, onRetryTargets, onOpenTargetSetup, agent, conversation, page, operator,
 }: AgentPaneProps) {
@@ -124,7 +121,7 @@ export default function AgentPane({
         <SparkleRegular className={styles.mark} aria-hidden="true" />
         <h2 className={styles.title}>Agent</h2>
         <div className={styles.chip}>
-          <TargetPicker target={chosenTarget} targets={agentTargets} loading={pickerLoading} error={pickerError}
+          <ChatTargetPicker target={chosenTarget} targets={agentTargets} loading={pickerLoading} error={pickerError}
             disabled={responding} label="Agent target" help={HELP_DEFINITIONS.agentTarget}
             emptyLabel={nothingRegistered ? 'No targets registered' : 'No agent targets'} labelHidden
             tourAnchor={null} showRegistryName
@@ -159,7 +156,15 @@ export default function AgentPane({
       ) : (
         <>
           {agent.error !== null && (
-            <AgentUnavailable reason={agent.error} checking={agent.loading} onRetry={agent.retry} />
+            <MessageBar intent="info" layout="multiline" className={styles.unavailable}>
+              <MessageBarBody>
+                <MessageBarTitle>Agent unavailable</MessageBarTitle>
+                {agent.error}
+              </MessageBarBody>
+              <MessageBarActions>
+                <Button className={styles.targetAction} disabled={agent.loading} onClick={agent.retry}>Retry</Button>
+              </MessageBarActions>
+            </MessageBar>
           )}
           {(targetsError || noAgentTargets) && (
             <div className={styles.targetBlock}>
@@ -168,9 +173,9 @@ export default function AgentPane({
               ) : (
                 <>
                   {excludedCount > 0 && (
-                    <p className={styles.excluded}>
+                    <Text as="p" size={200} className={styles.excluded}>
                       {excludedCount} {excludedCount === 1 ? "target can't" : "targets can't"} act as the agent.
-                    </p>
+                    </Text>
                   )}
                   <Button className={styles.targetAction} onClick={onOpenTargetSetup}>Register a target</Button>
                 </>

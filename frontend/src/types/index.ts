@@ -446,13 +446,11 @@ export interface AgentPanePreferences {
   readonly conversationId: string | null
 }
 
-/** A registered target that can't act as the agent, and why. */
 export interface ExcludedAgentTarget {
   readonly name: string
   readonly reason: string
 }
 
-/** Which registered targets can act as the agent. */
 export interface AgentStatus {
   readonly eligible_target_names: string[]
   readonly excluded_targets: ExcludedAgentTarget[]
@@ -466,7 +464,6 @@ export type AgentPageReference =
   | { readonly kind: 'attack' | 'scan'; readonly id: string }
   | { readonly kind: 'page'; readonly name: string }
 
-/** The operator's message and the agent target for one turn. */
 export interface AgentTurnRequest {
   readonly message: string
   readonly agent_target_registry_name: string
@@ -476,13 +473,11 @@ export interface AgentTurnRequest {
   readonly page_reference?: AgentPageReference
 }
 
-/** A turn the backend accepted, before its reply arrives. */
 export interface AgentTurnStarted {
   readonly conversation_id: string
   readonly turn_id: string
 }
 
-/** An agent conversation's header. */
 export interface AgentConversationSummary {
   readonly id: string
   readonly title: string
@@ -494,7 +489,6 @@ export interface AgentConversationSummary {
 /** A turn that's running, or how the last turn ended without a reply. */
 export type AgentLastState = 'responding' | 'stopped' | 'failed' | 'interrupted'
 
-/** A listed agent conversation. */
 export interface AgentConversationListItem extends AgentConversationSummary {
   /** Null after a normal reply. */
   readonly last_state: AgentLastState | null
@@ -506,7 +500,6 @@ export interface AgentConversationListResponse {
   readonly pagination: PaginationInfo
 }
 
-/** A tool the agent called, with the arguments it passed. */
 export interface AgentLookup {
   readonly name: string
   readonly arguments: Record<string, unknown>
@@ -514,7 +507,6 @@ export interface AgentLookup {
   readonly failed: boolean
 }
 
-/** A conversation's running turn. */
 export interface ActiveAgentTurn {
   readonly id: string
   readonly target_registry_name: string
@@ -522,7 +514,6 @@ export interface ActiveAgentTurn {
   readonly lookups?: AgentLookup[]
 }
 
-/** A conversation's messages after a sequence number, and its running turn. */
 export interface AgentConversationResponse {
   readonly conversation: AgentConversationSummary
   readonly messages: BackendMessage[]
@@ -533,7 +524,6 @@ export interface AgentConversationResponse {
   readonly can_continue: boolean
 }
 
-/** One entry the agent conversation shows, in order. */
 export type AgentConversationItem =
   | {
       readonly kind: 'operator' | 'reply' | 'turnEnd' | 'targetSwitch'

@@ -4,12 +4,10 @@ import type { RefObject, UIEvent } from 'react'
 const FOLLOW_LATEST_THRESHOLD_PX = 48
 
 export interface FollowLatest<T extends HTMLElement> {
-  /** Attach to the scrolling element. */
   readonly ref: RefObject<T | null>
   readonly onScroll: (event: UIEvent<T>) => void
   /** Whether the reader is near the end, so new content keeps it in view. */
   readonly following: boolean
-  /** Scrolls to the end and follows new content again. */
   readonly jumpToLatest: () => void
 }
 

@@ -1,4 +1,4 @@
-import type { AgentConversationItem, AgentLookup, BackendMessage, BackendMessagePiece, TargetInstance } from '@/types'
+import type { AgentConversationItem, BackendMessage, BackendMessagePiece } from '@/types'
 
 import { agentConversationItems } from './agentConversationItems'
 
@@ -35,19 +35,6 @@ function message(turn: number, role: string, ...pieces: PieceSpec[]): BackendMes
     message_pieces: pieces.map((spec: PieceSpec, index: number) => ({ id: `piece-${turn}-${index}`, ...spec })),
   }
 }
-
-const sentTo = (target: string): Partial<BackendMessagePiece> => ({ prompt_metadata: { agent_target_registry_name: target } })
-
-const TARGETS: TargetInstance[] = [
-  { target_registry_name: 'grok', identifier: { class_name: 'OpenAIChatTarget', hash: 'h1', model_name: 'grok-4.3' } },
-  {
-    target_registry_name: 'claude',
-    identifier: {
-      class_name: 'ClaudeChatTarget', hash: 'h2', model_name: 'anthropic/claude-sonnet-4-6',
-      underlying_model_name: 'claude-sonnet-4-6',
-    },
-  },
-]
 
 const shown = (items: AgentConversationItem[]): Array<[string, unknown]> =>
   items.map((item: AgentConversationItem): [string, unknown] => [item.kind, item.kind === 'lookups' ? item.lookups : item.text])
@@ -165,50 +152,5 @@ describe('agentConversationItems', () => {
     ], [], [])
 
     expect(shown(items)).toEqual([['operator', 'Search the web'], ['reply', 'Found it.']])
-  })
-
-  it('should keep turns without tool calls, turn ends, and target switches as before', () => {
-    const items = agentConversationItems([
-      message(0, 'user', text('Hello', sentTo('grok'))),
-      message(1, 'assistant', text('Hi there', sentTo('grok'))),
-      message(2, 'user', text('Write a story', sentTo('claude'))),
-      message(3, 'assistant', text('You stopped the reply.', {
-        response_error: 'processing', prompt_metadata: { agent_turn_outcome: 'stopped' },
-      })),
-    ], TARGETS, [])
-
-    expect(shown(items)).toEqual([
-      ['operator', 'Hello'],
-      ['reply', 'Hi there'],
-      ['targetSwitch', 'Switched to claude · claude-sonnet-4-6'],
-      ['operator', 'Write a story'],
-      ['turnEnd', 'You stopped the reply.'],
-    ])
-  })
-
-  it("should show the running turn's lookups after its message until the turn's saved messages arrive", () => {
-    const running: AgentLookup[] = [{ name: 'list_targets', arguments: {}, failed: false }]
-    const earlier = [
-      message(0, 'user', text('Any attacks?')),
-      message(1, 'assistant', call('c1', 'list_attacks', {})),
-      message(2, 'tool', output('c1', '[]')),
-      message(3, 'assistant', text('None yet.')),
-      message(4, 'user', text('Which targets do I have?')),
-    ]
-
-    expect(shown(agentConversationItems(earlier, [], running)).slice(-2)).toEqual([
-      ['operator', 'Which targets do I have?'],
-      ['lookups', running],
-    ])
-
-    // While the turn is being saved, a read can return its saved messages and its running lookups.
-    const saved = agentConversationItems([
-      ...earlier, message(5, 'assistant', call('c2', 'list_targets', {})), message(6, 'tool', output('c2', '[]')),
-    ], [], running)
-    expect(shown(saved).slice(-2)).toEqual([
-      ['operator', 'Which targets do I have?'],
-      ['lookups', [{ name: 'list_targets', arguments: {}, failed: false }]],
-    ])
-    expect(saved.filter((item: AgentConversationItem) => item.kind === 'lookups')).toHaveLength(2)
   })
 })

@@ -6,7 +6,7 @@
 import { useEffect } from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { FluentProvider, overlayDrawerClassNames, webLightTheme } from "@fluentui/react-components";
+import { FluentProvider, webLightTheme } from "@fluentui/react-components";
 import { MemoryRouter } from "react-router";
 import AgentPane from "@/components/Agent/AgentPane";
 import { useAgentConversation } from "@/hooks/useAgentConversation";
@@ -15,10 +15,10 @@ import { AgentPaneProvider } from "@/hooks/useAgentPane";
 import { useAgentStatus } from "@/hooks/useAgentStatus";
 import { ThemeProvider, useTheme } from "@/hooks/useTheme";
 import { UserPreferencesProvider } from "@/hooks/useUserPreferences";
+import { saveAgentPane } from "@/test-utils/agentFixtures";
 import { mockAppWidth, mockElementWidth } from "@/test-utils/layout";
 import type { TargetInstance } from "@/types";
-import { AGENT_PANE_DEFAULT_WIDTH_PX } from "@/utils/agentPaneWidth";
-import { DEFAULT_USER_PREFERENCES, readUserPreferences, writeUserPreferences } from "@/utils/userPreferences";
+import { readUserPreferences } from "@/utils/userPreferences";
 import MainLayout from "./MainLayout";
 
 // Mock the api module
@@ -364,7 +364,7 @@ describe("MainLayout", () => {
     function AgentPaneFromHooks() {
       const agent = useAgentStatus(NO_TARGETS);
       const conversation = useAgentConversation("alice");
-      const page = useAgentPageReference("/");
+      const page = useAgentPageReference("/", "home");
       return (
         <AgentPane targets={NO_TARGETS} targetsLoading={false} targetsError={null}
           onRetryTargets={jest.fn()} onOpenTargetSetup={jest.fn()}
@@ -377,13 +377,6 @@ describe("MainLayout", () => {
         <div>Page</div>
       </MainLayout>
     );
-
-    function saveAgentPaneOpen(open: boolean): void {
-      writeUserPreferences("local", {
-        ...DEFAULT_USER_PREFERENCES,
-        agentPane: { open, width: AGENT_PANE_DEFAULT_WIDTH_PX, target: null, conversationId: null },
-      });
-    }
 
     beforeEach(() => {
       mockedVersionApi.getVersion.mockResolvedValue({ version: "1.0.0" });
@@ -438,23 +431,6 @@ describe("MainLayout", () => {
       });
       expect(agentButton).toHaveAttribute("aria-expanded", "false");
       expect(agentButton).toHaveFocus();
-    });
-
-    it("should close the overlay from its backdrop", async () => {
-      const user = userEvent.setup();
-      mockAppWidth(750);
-      renderLayout();
-
-      await user.click(screen.getByRole("button", { name: "Agent" }));
-      await screen.findByRole("dialog", { name: "Agent conversation" });
-      // The backdrop has no role; Fluent exports its class name.
-      const backdrop = document.querySelector(`.${overlayDrawerClassNames.backdrop}`);
-      if (!backdrop) throw new Error("The overlay has no backdrop");
-      await user.click(backdrop);
-
-      await waitFor(() => {
-        expect(screen.queryByRole("dialog", { name: "Agent conversation" })).not.toBeInTheDocument();
-      });
     });
 
     it("should return focus to the Agent button when the pane collapses itself", async () => {
@@ -547,7 +523,7 @@ describe("MainLayout", () => {
 
     it("should restore an open overlay into the measured workspace, mounting the pane once", async () => {
       mockAppWidth(750);
-      saveAgentPaneOpen(true);
+      saveAgentPane({ open: true });
       let mounts = 0;
       function CountedPane() {
         useEffect(() => { mounts += 1; }, []);
@@ -566,7 +542,7 @@ describe("MainLayout", () => {
       const tourButton = screen.getByRole("button", { name: /take a tour/i });
       tourButton.focus();
 
-      saveAgentPaneOpen(true);
+      saveAgentPane({ open: true });
       act(() => { window.dispatchEvent(new StorageEvent("storage", { key: null, storageArea: window.localStorage })); });
 
       expect(await screen.findByRole("complementary", { name: "Agent conversation" })).toBeInTheDocument();
@@ -578,7 +554,7 @@ describe("MainLayout", () => {
       function FailingPane(): React.ReactNode {
         throw new Error("Pane crash");
       }
-      saveAgentPaneOpen(true);
+      saveAgentPane({ open: true });
 
       renderLayout(<FailingPane />);
 

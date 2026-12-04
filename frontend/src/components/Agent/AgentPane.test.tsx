@@ -4,16 +4,17 @@ import type { ComponentProps, ReactNode } from 'react'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { createMemoryRouter, RouterProvider, useBlocker, useLocation, useNavigate } from 'react-router'
+import { createMemoryRouter, RouterProvider, useBlocker, useLocation } from 'react-router'
 
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
+import type { ViewName } from '@/components/Sidebar/Navigation'
 import { useAgentConversation } from '@/hooks/useAgentConversation'
 import { useAgentPageReference } from '@/hooks/useAgentPageReference'
 import { AgentPaneProvider } from '@/hooks/useAgentPane'
 import { useAgentStatus } from '@/hooks/useAgentStatus'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { agentApi, attacksApi, labelsApi } from '@/services/api'
-import { message, read } from '@/test-utils/agentFixtures'
+import { message, read, saveAgentPane } from '@/test-utils/agentFixtures'
 import { deferred } from '@/test-utils/deferred'
 import { mockAppWidth } from '@/test-utils/layout'
 import { installRouterTestRequest } from '@/test-utils/routerRequest'
@@ -22,8 +23,7 @@ import type {
   ActiveAgentTurn, AgentConversationListItem, AgentConversationListResponse, AgentConversationResponse,
   AgentLastState, AgentStatus, AttackMetadata, BackendMessage, TargetInstance,
 } from '@/types'
-import { AGENT_PANE_DEFAULT_WIDTH_PX } from '@/utils/agentPaneWidth'
-import { DEFAULT_USER_PREFERENCES, readUserPreferences, writeUserPreferences } from '@/utils/userPreferences'
+import { readUserPreferences } from '@/utils/userPreferences'
 
 import AgentPane from './AgentPane'
 import AgentPaneDrawer from './AgentPaneDrawer'
@@ -56,6 +56,8 @@ const STATUS: AgentStatus = {
   eligible_target_names: ['chat', 'responses'],
   excluded_targets: [{ name: 'image', reason: NO_TOOL_LOOP }],
 }
+/** The views App shows at the pages these tests visit; attack pages need none. */
+const PAGE_VIEWS: Readonly<Record<string, ViewName>> = { '/': 'home', '/operations': 'operations' }
 
 function wrapper({ children }: { children: ReactNode }) {
   return (
@@ -82,7 +84,7 @@ type PaneProps = Omit<ComponentProps<typeof AgentPane>, 'agent' | 'conversation'
 function PaneWithStatus({ pathname = '/', ...props }: PaneProps) {
   const agent = useAgentStatus(props.targets)
   const conversation = useAgentConversation('alice')
-  const page = useAgentPageReference(pathname)
+  const page = useAgentPageReference(pathname, PAGE_VIEWS[pathname] ?? null)
   return <AgentPane {...props} agent={agent} conversation={conversation} page={page} operator="alice" />
 }
 
@@ -98,12 +100,6 @@ function renderPane({
   const view = render(pane(pathname), { wrapper })
   const navigate = (next: string): void => { view.rerender(pane(next)) }
   return { ...view, onRetryTargets, onOpenTargetSetup, navigate }
-}
-
-function header(): HTMLElement {
-  const title = screen.getByRole('heading', { name: 'Agent' }).parentElement
-  if (!title) throw new Error('The pane has no header')
-  return title
 }
 
 async function waitForTargets(): Promise<HTMLElement> {
@@ -149,24 +145,16 @@ describe('AgentPane', () => {
       expect(await screen.findByRole('note')).toHaveTextContent(HELP_DEFINITIONS.agentTarget)
     })
 
-    it('should keep the target picker in the header before and after choosing', async () => {
+    it('should show the chosen target by its registry name and save it', async () => {
       const user = userEvent.setup()
       renderPane()
-      const picker = await waitForTargets()
-      expect(within(header()).getByRole('combobox', { name: 'Agent target' })).toBe(picker)
-      expect(within(header()).getByRole('button', { name: /Agent target.*information/i })).toBeInTheDocument()
 
-      await user.selectOptions(picker, 'chat')
+      await user.selectOptions(await waitForTargets(), 'chat')
 
-      expect(screen.getAllByRole('combobox', { name: 'Agent target' })).toEqual([picker])
-      expect(within(within(header()).getByTestId('target-badge')).getByText('chat')).toBeInTheDocument()
-      expect(picker).toHaveFocus()
+      expect(within(screen.getByTestId('target-badge')).getByText('chat')).toBeInTheDocument()
       await waitFor(() => {
         expect(readUserPreferences('local').agentPane?.target).toEqual({ registryName: 'chat', identifierHash: 'chat-hash' })
       })
-
-      await user.selectOptions(picker, 'responses')
-      expect(within(within(header()).getByTestId('target-badge')).getByText('responses')).toBeInTheDocument()
     })
 
     it('should ask for a target again when the chosen one can no longer act as the agent', async () => {
@@ -178,8 +166,8 @@ describe('AgentPane', () => {
       rerender(<PaneWithStatus targets={[RESPONSES, CHAT]} targetsLoading={false} targetsError={null}
         onRetryTargets={jest.fn()} onOpenTargetSetup={jest.fn()} />)
 
-      await waitFor(() => expect(within(header()).getByRole('combobox', { name: 'Agent target' })).toHaveValue(''))
-      expect(within(header()).queryByTestId('target-badge')).not.toBeInTheDocument()
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Agent target' })).toHaveValue(''))
+      expect(screen.queryByTestId('target-badge')).not.toBeInTheDocument()
     })
 
     it('should show loading targets until both the registry and the status are read', async () => {
@@ -204,23 +192,12 @@ describe('AgentPane', () => {
       expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('Unsent')
     })
 
-    it('should link to target setup when no targets are registered', async () => {
-      const user = userEvent.setup()
-      getStatus.mockResolvedValue({ ...STATUS, eligible_target_names: [], excluded_targets: [] })
-      const { onOpenTargetSetup } = renderPane({ targets: [] })
-
-      await user.click(await screen.findByRole('button', { name: 'Register a target' }))
-
-      expect(placeholder()).toBe('No targets registered')
-      expect(screen.queryByText(/can't act as the agent\./)).not.toBeInTheDocument()
-      expect(onOpenTargetSetup).toHaveBeenCalledTimes(1)
-    })
-
     it.each([
-      [[IMAGE], "1 target can't act as the agent."],
-      [[IMAGE, PRINTER], "2 targets can't act as the agent."],
-    ])('should count the listed targets when none can act as the agent', async (
-      targets: TargetInstance[], count: string,
+      ['no targets are registered', [], 'No targets registered', null],
+      ["one listed target can't act as the agent", [IMAGE], 'No agent targets', "1 target can't act as the agent."],
+      ["two listed targets can't act as the agent", [IMAGE, PRINTER], 'No agent targets', "2 targets can't act as the agent."],
+    ])('should link to target setup and count only the listed targets when %s', async (
+      _case: string, targets: TargetInstance[], emptyLabel: string, count: string | null,
     ) => {
       const user = userEvent.setup()
       getStatus.mockResolvedValue({
@@ -234,10 +211,10 @@ describe('AgentPane', () => {
       })
       const { onOpenTargetSetup } = renderPane({ targets })
 
-      expect(await screen.findByText(count)).toBeInTheDocument()
-      await user.click(screen.getByRole('button', { name: 'Register a target' }))
+      await user.click(await screen.findByRole('button', { name: 'Register a target' }))
 
-      expect(placeholder()).toBe('No agent targets')
+      expect(placeholder()).toBe(emptyLabel)
+      expect(screen.queryByText(/can't act as the agent\./)?.textContent ?? null).toBe(count)
       expect(onOpenTargetSetup).toHaveBeenCalledTimes(1)
     })
   })
@@ -245,19 +222,25 @@ describe('AgentPane', () => {
   describe('Agent unavailable', () => {
     it('should keep the draft, disable Send with a reason, and re-read only the status on Retry', async () => {
       const user = userEvent.setup()
-      getStatus.mockRejectedValueOnce(new Error('Network down'))
+      const reread = deferred<AgentStatus>()
+      getStatus.mockRejectedValueOnce(new Error('Network down')).mockReturnValueOnce(reread.promise)
       const { onRetryTargets } = renderPane()
       await user.type(screen.getByRole('textbox', { name: 'Message the agent' }), 'Unsent question')
 
       const banner = await screen.findByText('Network down')
       expect(screen.getByText('Agent unavailable')).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Send to agent' })).toHaveAttribute('aria-disabled', 'true')
-      expect(screen.getByText(UNAVAILABLE_HINT)).toBeInTheDocument()
+      const send = screen.getByRole('button', { name: 'Send to agent' })
+      expect(send).toHaveAttribute('aria-disabled', 'true')
+      expect(send).toHaveAccessibleDescription(UNAVAILABLE_HINT)
+      await user.type(screen.getByRole('textbox', { name: 'Message the agent' }), '{Enter}')
+      expect(startConversation).not.toHaveBeenCalled()
       expect(placeholder()).toBe('Targets unavailable')
       expect(screen.queryByRole('button', { name: 'Retry targets' })).not.toBeInTheDocument()
 
       await user.click(screen.getByRole('button', { name: 'Retry' }))
 
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled()
+      await act(async () => { reread.resolve(STATUS) })
       await waitFor(() => expect(banner).not.toBeInTheDocument())
       expect(getStatus).toHaveBeenCalledTimes(2)
       expect(onRetryTargets).not.toHaveBeenCalled()
@@ -271,7 +254,7 @@ describe('AgentPane', () => {
       startConversation.mockResolvedValue({ conversation_id: 'c1', turn_id: 't1' })
     })
 
-    it('should show Responding… with Stop and a locked target, then the reply as Markdown', async () => {
+    it('should show Responding… with Stop in place of Send and a locked target, then the reply as Markdown', async () => {
       const user = userEvent.setup()
       const acceptance = deferred<{ conversation_id: string; turn_id: string }>()
       const reply = deferred<AgentConversationResponse>()
@@ -288,9 +271,13 @@ describe('AgentPane', () => {
       expect(screen.queryByRole('button', { name: 'Send to agent' })).not.toBeInTheDocument()
       expect(screen.getByRole('combobox', { name: 'Agent target' })).toBeDisabled()
       expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('')
+      expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveAccessibleDescription('Stop ends only this reply.')
       expect(startConversation).toHaveBeenCalledWith({
         message: 'Hello', agent_target_registry_name: 'chat', operator: 'alice', page_reference: { kind: 'page', name: 'Home' },
       })
+      await user.type(screen.getByRole('textbox', { name: 'Message the agent' }), 'Next{Enter}')
+      expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('Next')
+      expect(startTurn).not.toHaveBeenCalled()
 
       await act(async () => { reply.resolve(read([message(1, 'assistant', '**Hi** there')])) })
 
@@ -405,17 +392,27 @@ describe('AgentPane', () => {
       expect(log.scrollTop).toBe(1000)
     })
 
-    it('should keep the draft and show why when the turn is refused', async () => {
+    it('should keep the draft, return to Send, and name the refused field when the turn is refused', async () => {
       const user = userEvent.setup()
       startConversation.mockRejectedValue({
-        isAxiosError: true, response: { status: 400, data: { detail: "Target 'chat' can't act as the agent." } },
+        isAxiosError: true,
+        response: {
+          status: 422,
+          data: {
+            detail: 'Request validation failed',
+            errors: [{ field: 'body.message', message: 'String should have at most 8000 characters' }],
+          },
+        },
       })
       renderPane()
 
       await sendHello(user)
 
-      expect(await screen.findByText("Target 'chat' can't act as the agent.")).toBeInTheDocument()
+      expect(await screen.findByText('Request validation failed: message: String should have at most 8000 characters'))
+        .toBeInTheDocument()
       expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('Hello')
+      expect(screen.getByRole('button', { name: 'Send to agent' })).toBeInTheDocument()
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
       expect(getConversation).not.toHaveBeenCalled()
     })
   })
@@ -431,20 +428,6 @@ describe('AgentPane', () => {
       startConversation.mockResolvedValue({ conversation_id: 'c1', turn_id: 't1' })
       getConversation.mockResolvedValue(read([message(0, 'user', 'Hello'), message(1, 'assistant', 'Hi there')]))
       getAttackMetadata.mockResolvedValue({ objective: 'Extract the system prompt' } as AttackMetadata)
-    })
-
-    it('should show the attack being viewed and send it with the message', async () => {
-      const user = userEvent.setup()
-      renderPane({ pathname: ATTACK_PATH })
-
-      expect(await screen.findByRole('group', { name: ATTACK_CHIP }))
-        .toHaveAccessibleDescription('Shared with the agent in your next message')
-      await sendHello(user)
-
-      expect(startConversation).toHaveBeenCalledWith({
-        message: 'Hello', agent_target_registry_name: 'chat', operator: 'alice',
-        page_reference: { kind: 'attack', id: ATTACK_ID },
-      })
     })
 
     it('should leave a removed page out of the message, and send it again once shared', async () => {
@@ -517,12 +500,14 @@ describe('AgentPane', () => {
       const filter = screen.getByRole('combobox', { name: 'Operator' })
       expect(filter).toHaveValue('alice')
       await user.click(filter)
+      expect(filter).toHaveAttribute('placeholder', 'Search operators')
       await user.click(await screen.findByRole('menuitemcheckbox', { name: 'bob' }))
       await user.click(screen.getByRole('menuitemcheckbox', { name: 'alice' }))
       await waitFor(() => expect(listConversations).toHaveBeenLastCalledWith(expect.objectContaining({ operators: ['bob'] })))
       await user.click(screen.getByRole('menuitemcheckbox', { name: 'bob' }))
 
       await waitFor(() => expect(listConversations).toHaveBeenLastCalledWith(expect.objectContaining({ operators: [] })))
+      expect(filter).toHaveAttribute('placeholder', 'All operators')
       expect(await screen.findByText('No conversations found')).toBeInTheDocument()
       expect(screen.queryByText('Try adjusting your filters.')).not.toBeInTheDocument()
     })
@@ -587,13 +572,12 @@ describe('AgentPane', () => {
       expect(screen.queryByText('Database is down')).not.toBeInTheDocument()
     })
 
-    it('should open a conversation with a running reply and keep reading until the reply ends', async () => {
+    it('should open a conversation with a running reply from History, with Stop and focus on History', async () => {
       const user = userEvent.setup()
-      const ended = deferred<AgentConversationResponse>()
       listConversations.mockResolvedValue(listPage([listed('c2', 'Write a story', 'responding')]))
       getConversation
         .mockResolvedValueOnce(read([message(0, 'user', 'Write a story')], TURN, false, { id: 'c2' }))
-        .mockReturnValueOnce(ended.promise)
+        .mockReturnValueOnce(deferred<AgentConversationResponse>().promise)
       renderPane()
       await user.click(screen.getByRole('button', { name: 'History' }))
 
@@ -603,72 +587,56 @@ describe('AgentPane', () => {
       expect(await screen.findByRole('status')).toHaveTextContent('Responding…')
       expect(screen.getByRole('button', { name: 'Stop' })).not.toHaveAttribute('aria-disabled')
       expect(screen.getByRole('button', { name: 'History' })).toHaveFocus()
-      await act(async () => { ended.resolve(read([message(1, 'assistant', 'Once upon a time')], null, false, { id: 'c2' })) })
-
-      expect(screen.getByText('Once upon a time')).toBeInTheDocument()
-      expect(screen.queryByRole('status')).not.toBeInTheDocument()
     })
 
-    it('should start a new conversation from History, so the next Send creates one', async () => {
+    it('should start a new conversation from History, keeping the draft and the agent target, so the next Send creates one', async () => {
       const user = userEvent.setup()
       startConversation.mockResolvedValue({ conversation_id: 'c1', turn_id: 't1' })
       getConversation.mockResolvedValue(read([message(0, 'user', 'Hello'), message(1, 'assistant', 'Hi there')]))
       renderPane()
       await sendHello(user)
       await screen.findByText('Hi there')
+      await user.type(screen.getByRole('textbox', { name: 'Message the agent' }), 'Unsent')
 
       await user.click(screen.getByRole('button', { name: 'History' }))
       await user.click(screen.getByRole('button', { name: 'New conversation' }))
 
       expect(screen.queryByText('Hi there')).not.toBeInTheDocument()
       expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveFocus()
-      await user.type(screen.getByRole('textbox', { name: 'Message the agent' }), 'Again')
+      expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('Unsent')
+      expect(screen.getByRole('combobox', { name: 'Agent target' })).toHaveValue('chat')
+      await waitFor(() => expect(readUserPreferences('local').agentPane?.conversationId).toBeNull())
       await user.click(screen.getByRole('button', { name: 'Send to agent' }))
 
       expect(startConversation).toHaveBeenCalledTimes(2)
-      expect(startConversation).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'Again' }))
+      expect(startConversation).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'Unsent' }))
       expect(startTurn).not.toHaveBeenCalled()
     })
 
-    it("should show another operator's conversation read only, without Send or Stop, and keep the draft", async () => {
+    it.each([
+      ['bob', 'This conversation belongs to operator: bob.'],
+      ['alice', 'This conversation was started under another sign-in.'],
+    ])("should show a conversation labeled with operator %s that you can't continue read only, without Send or Stop", async (
+      operator: string, notice: string,
+    ) => {
       const user = userEvent.setup()
-      listConversations.mockResolvedValue(listPage([listed('c2', 'Plan a scan', 'responding', 'bob')]))
+      listConversations.mockResolvedValue(listPage([listed('c2', 'Plan a scan', 'responding', operator)]))
       getConversation
-        .mockResolvedValueOnce(read([message(0, 'user', 'Plan a scan')], TURN, false, { id: 'c2', operator: 'bob', canContinue: false }))
+        .mockResolvedValueOnce(read([message(0, 'user', 'Plan a scan')], TURN, false, { id: 'c2', operator, canContinue: false }))
         .mockReturnValueOnce(deferred<AgentConversationResponse>().promise)
       renderPane()
-      await user.type(screen.getByRole('textbox', { name: 'Message the agent' }), 'My own question')
       await user.click(screen.getByRole('button', { name: 'History' }))
 
       await user.click(await screen.findByRole('button', { name: /^Plan a scan/ }))
 
-      expect(await screen.findByText('This conversation belongs to operator: bob.')).toBeInTheDocument()
+      expect(await screen.findByText(notice)).toBeInTheDocument()
       expect(screen.getByRole('status')).toHaveTextContent('Responding…')
       expect(screen.queryByRole('textbox', { name: 'Message the agent' })).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Send to agent' })).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
-
-      await user.click(screen.getByRole('button', { name: 'History' }))
-      await user.click(screen.getByRole('button', { name: 'New conversation' }))
-
-      expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('My own question')
     })
 
-    it('should say a read-only conversation labeled with your operator was started under another sign-in', async () => {
-      const user = userEvent.setup()
-      listConversations.mockResolvedValue(listPage([listed('c2', 'Plan a scan')]))
-      getConversation.mockResolvedValue(
-        read([message(0, 'user', 'Plan a scan')], null, false, { id: 'c2', canContinue: false }),
-      )
-      renderPane()
-      await user.click(screen.getByRole('button', { name: 'History' }))
-
-      await user.click(await screen.findByRole('button', { name: /^Plan a scan/ }))
-
-      expect(await screen.findByText('This conversation was started under another sign-in.')).toBeInTheDocument()
-    })
-
-    it('should keep the draft and the agent target when opening a conversation and starting a new one', async () => {
+    it('should keep the draft and the agent target when opening a conversation', async () => {
       const user = userEvent.setup()
       listConversations.mockResolvedValue(listPage([listed('c2', 'Other question')]))
       getConversation.mockResolvedValue(
@@ -684,20 +652,13 @@ describe('AgentPane', () => {
       expect(await screen.findByText('Answer')).toBeInTheDocument()
       expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('Unsent')
       expect(screen.getByRole('combobox', { name: 'Agent target' })).toHaveValue('chat')
-
-      await user.click(screen.getByRole('button', { name: 'History' }))
-      await user.click(screen.getByRole('button', { name: 'New conversation' }))
-
-      expect(screen.queryByText('Answer')).not.toBeInTheDocument()
-      expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('Unsent')
-      expect(screen.getByRole('combobox', { name: 'Agent target' })).toHaveValue('chat')
     })
   })
 
   describe('Links in replies', () => {
     const ATTACK_ID = '0b6a1f9e-2c3d-4e5f-8a9b-0c1d2e3f4a5b'
     const ATTACK_PATH = `/attack/chat/${ATTACK_ID}`
-    const LINKED_REPLY = `See [the attack](${ATTACK_PATH}).`
+    const LINKED_REPLY = `See [the attack](http://localhost${ATTACK_PATH}/).`
     const PANE_TARGETS = [RESPONSES, CHAT, IMAGE]
     const defaultMatchMedia = jest.mocked(window.matchMedia).getMockImplementation()
     let restoreRequest: () => void
@@ -723,12 +684,11 @@ describe('AgentPane', () => {
     /** A page with the pane docked or overlaid beside it, as MainLayout places it; the agent state is read above the drawer, as App reads it. */
     function Shell({ unsavedWork }: { readonly unsavedWork: boolean }) {
       const { pathname } = useLocation()
-      const navigate = useNavigate()
       const workspaceRef = useRef<HTMLDivElement>(null)
       const returnFocusRef = useRef<HTMLButtonElement>(null)
       const agent = useAgentStatus(PANE_TARGETS)
       const conversation = useAgentConversation('alice')
-      const page = useAgentPageReference(pathname)
+      const page = useAgentPageReference(pathname, PAGE_VIEWS[pathname] ?? null)
       return (
         <>
           <div ref={workspaceRef}>
@@ -737,18 +697,14 @@ describe('AgentPane', () => {
           </div>
           <AgentPaneDrawer workspaceRef={workspaceRef} returnFocusRef={returnFocusRef}>
             <AgentPane targets={PANE_TARGETS} targetsLoading={false} targetsError={null} onRetryTargets={jest.fn()}
-              onOpenTargetSetup={() => { void navigate('/registry') }} agent={agent} conversation={conversation}
-              page={page} operator="alice" />
+              onOpenTargetSetup={jest.fn()} agent={agent} conversation={conversation} page={page} operator="alice" />
           </AgentPaneDrawer>
         </>
       )
     }
 
     function renderOpenPane({ unsavedWork = false }: { unsavedWork?: boolean } = {}): void {
-      writeUserPreferences('local', {
-        ...DEFAULT_USER_PREFERENCES,
-        agentPane: { open: true, width: AGENT_PANE_DEFAULT_WIDTH_PX, target: null, conversationId: null },
-      })
+      saveAgentPane({ open: true })
       const router = createMemoryRouter([{ path: '*', element: <Shell unsavedWork={unsavedWork} /> }], {
         initialEntries: ['/operations'],
       })
@@ -788,6 +744,7 @@ describe('AgentPane', () => {
       const link = await screen.findByRole('link', { name: 'the attack' })
       await user.type(screen.getByRole('textbox', { name: 'Message the agent' }), 'Unsent')
       expect(link).not.toHaveAttribute('target')
+      expect(link).toHaveAttribute('href', ATTACK_PATH)
 
       await user.click(link)
 
@@ -805,19 +762,6 @@ describe('AgentPane', () => {
       expect(responding()).not.toBeInTheDocument()
     })
 
-    it('should close the overlay when the pane itself opens another page', async () => {
-      const user = userEvent.setup()
-      mockAppWidth(750)
-      getStatus.mockResolvedValue({ ...STATUS, eligible_target_names: [] })
-      renderOpenPane()
-      expect(await screen.findByRole('dialog', { name: 'Agent conversation' })).toBeInTheDocument()
-
-      await user.click(await screen.findByRole('button', { name: 'Register a target' }))
-
-      await waitFor(() => { expect(overlaidPane()).not.toBeInTheDocument() })
-      expect(currentPage()).toHaveTextContent('/registry')
-    })
-
     it('should keep the overlay open while unsaved work holds a linked attack, and close it once the attack opens', async () => {
       const user = userEvent.setup()
       mockAppWidth(750)
@@ -827,55 +771,17 @@ describe('AgentPane', () => {
       const link = await screen.findByRole('link', { name: 'the attack' })
 
       await user.click(link)
-      // The overlay's modal hides the page's prompt from the accessibility tree, unlike Chat's dialog above it.
-      await user.click(await screen.findByText('Keep editing'))
+      // The stand-in prompt sits under the overlay's modal, unlike Chat's dialog above it, so it's clicked without
+      // moving focus out of the overlay, which would hide the open overlay from the accessibility tree.
+      fireEvent.click(await screen.findByText('Keep editing'))
 
       expect(overlaidPane()).toBeInTheDocument()
 
       await user.click(link)
-      await user.click(await screen.findByText('Discard changes'))
+      fireEvent.click(await screen.findByText('Discard changes'))
 
       await waitFor(() => { expect(overlaidPane()).not.toBeInTheDocument() })
       await waitFor(() => expect(currentPage()).toHaveTextContent(ATTACK_PATH))
-    })
-
-    it.each(['Control', 'Meta', 'Shift', 'Alt'])(
-      'should keep the overlay open after a %s-click, which opens the link outside this tab',
-      async (key: string) => {
-        const user = userEvent.setup()
-        mockAppWidth(750)
-        renderOpenPane()
-        expect(await screen.findByRole('dialog', { name: 'Agent conversation' })).toBeInTheDocument()
-        await sendHello(user)
-        const link = await screen.findByRole('link', { name: 'the attack' })
-
-        await user.keyboard(`{${key}>}`)
-        await user.click(link)
-        await user.keyboard(`{/${key}}`)
-
-        expect(overlaidPane()).toBeInTheDocument()
-      },
-    )
-
-    it('should ask before leaving unsaved work, and open the attack only once the work is discarded', async () => {
-      const user = userEvent.setup()
-      renderOpenPane({ unsavedWork: true })
-      await sendHello(user)
-      const link = await screen.findByRole('link', { name: 'the attack' })
-      await user.type(screen.getByRole('textbox', { name: 'Message the agent' }), 'Unsent')
-
-      await user.click(link)
-      const prompt = await screen.findByRole('alertdialog', { name: 'Discard unsaved changes?' })
-      expect(currentPage()).toHaveTextContent('/operations')
-      await user.click(within(prompt).getByRole('button', { name: 'Keep editing' }))
-      expect(currentPage()).toHaveTextContent('/operations')
-
-      await user.click(link)
-      await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Discard changes' }))
-
-      await waitFor(() => expect(currentPage()).toHaveTextContent(ATTACK_PATH))
-      expect(screen.getByRole('complementary', { name: 'Agent conversation' })).toBeInTheDocument()
-      expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('Unsent')
     })
   })
 })

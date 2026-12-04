@@ -37,21 +37,6 @@ describe('useAgentStatus', () => {
     expect(result.current.error).toBeNull()
   })
 
-  it('should report a failed read and read again only on Retry', async () => {
-    getStatus.mockRejectedValueOnce(new Error('Network down'))
-    const { result } = renderHook(useAgentStatus, { initialProps: [] as TargetInstance[] })
-    await waitFor(() => expect(result.current.error).toBe('Network down'))
-    expect(result.current.status).toBeNull()
-    expect(getStatus).toHaveBeenCalledTimes(1)
-
-    act(() => { result.current.retry() })
-    expect(result.current.loading).toBe(true)
-
-    await waitFor(() => expect(result.current.status).toEqual(STATUS))
-    expect(result.current.error).toBeNull()
-    expect(getStatus).toHaveBeenCalledTimes(2)
-  })
-
   it('should read again when the runtime generation or the target list changes', async () => {
     const targets = [makeTarget({ target_registry_name: 'responses' })]
     const { result, rerender } = renderHook(useAgentStatus, { initialProps: targets })

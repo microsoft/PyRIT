@@ -920,6 +920,19 @@ describe("App", () => {
     expect(agentApi.getStatus).toHaveBeenCalledTimes(1);
   });
 
+  it("shares no page with the agent where App shows none, then the page App shows once it shows one", async () => {
+    const user = userEvent.setup();
+    renderApp("/attack");
+    await user.click(screen.getByRole("button", { name: "Toggle agent pane" }));
+    expect(await screen.findByRole("textbox", { name: "Message the agent" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Don't share this page" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Share this page" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("nav-scenarios"));
+
+    expect(await screen.findByRole("group", { name: "Scanner" })).toBeInTheDocument();
+  });
+
   it("keeps run labels account-scoped and derives the operator without saving it", async () => {
     const user = userEvent.setup();
     const alice = { homeAccountId: "alice-id", tenantId: "tenant", username: "Alice@example.com" };

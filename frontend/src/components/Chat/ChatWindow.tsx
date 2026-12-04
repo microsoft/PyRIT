@@ -30,7 +30,7 @@ import ConversationPanel from './ConversationPanel'
 import FindingEvidenceDialog from './FindingEvidenceDialog'
 import ConverterPanel from './ConverterPanel'
 import TargetBadge from './TargetBadge'
-import TargetPicker from '@/components/TargetPicker'
+import ChatTargetPicker from './ChatTargetPicker'
 import { generateClientId } from '@/utils/clientId'
 import FileDropZone from '@/components/Media/FileDropZone'
 import ObjectiveHeader from './ObjectiveHeader'
@@ -1911,7 +1911,7 @@ export default function ChatWindow({
       <div className={styles.conversationControls} role="group" aria-label="Conversation settings">
         <div className={mergeClasses(styles.conversationInfo, toolbarContainer ? styles.sharedTarget : undefined)}>
           {(!attackResultId || targetResolutionStatus === 'unbound' || editDraft !== null) && !isLoadingAttack ? (
-            <TargetPicker
+            <ChatTargetPicker
               target={editDraft !== null ? editorTarget : activeTarget}
               targets={availableTargets}
               loading={targetsLoading}

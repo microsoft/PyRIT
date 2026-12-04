@@ -1,6 +1,6 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
-import { mobileTouchTarget } from '@/styles/touchTargets'
+import { mobileTouchTarget, mobileTouchTargetHeight } from '@/styles/touchTargets'
 
 export const useAgentConversationStyles = makeStyles({
   root: {
@@ -45,8 +45,6 @@ export const useAgentConversationStyles = makeStyles({
   // A turn that ended without a reply: stopped, failed, or interrupted.
   turnEnd: {
     margin: 0,
-    fontSize: tokens.fontSizeBase200,
-    lineHeight: tokens.lineHeightBase200,
     color: tokens.colorNeutralForeground3,
     overflowWrap: 'anywhere',
   },
@@ -58,8 +56,6 @@ export const useAgentConversationStyles = makeStyles({
     color: tokens.colorNeutralForeground3,
   },
   responding: {
-    fontSize: tokens.fontSizeBase200,
-    lineHeight: tokens.lineHeightBase200,
     color: tokens.colorNeutralForeground3,
   },
   // The same soft pulse as Chat's waiting ellipsis.
@@ -72,5 +68,38 @@ export const useAgentConversationStyles = makeStyles({
     animationDuration: '1.5s',
     animationIterationCount: 'infinite',
     '@media (prefers-reduced-motion: reduce)': { animationName: 'none' },
+  },
+  lookups: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    gap: tokens.spacingVerticalXS,
+  },
+  lookupsToggle: {
+    minWidth: 0,
+    paddingLeft: 0,
+    paddingRight: 0,
+    fontWeight: tokens.fontWeightRegular,
+    color: tokens.colorNeutralForeground3,
+    ...mobileTouchTargetHeight,
+  },
+  lookupList: {
+    margin: 0,
+    paddingLeft: tokens.spacingHorizontalXL,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalXS,
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    color: tokens.colorNeutralForeground2,
+  },
+  lookup: {
+    overflowWrap: 'anywhere',
+  },
+  lookupName: {
+    fontFamily: tokens.fontFamilyMonospace,
+  },
+  lookupFailed: {
+    color: tokens.colorPaletteRedForeground1,
   },
 })

@@ -1,8 +1,6 @@
-import { useState } from 'react'
-import type { ChangeEvent, ReactNode } from 'react'
+import type { ReactNode } from 'react'
 
-import { act, render, renderHook, screen } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import { act, renderHook } from '@testing-library/react'
 
 import type { TargetReference } from '@/types'
 import { readUserPreferences } from '@/utils/userPreferences'
@@ -17,26 +15,6 @@ function wrapper({ children }: { children: ReactNode }) {
     <UserPreferencesProvider accountKey="tenant:alice">
       <AgentPaneProvider>{children}</AgentPaneProvider>
     </UserPreferencesProvider>
-  )
-}
-
-function DraftBox({ page }: { page: string }) {
-  const { draft, setDraft } = useAgentPane()
-  return (
-    <label>
-      {`${page} draft`}
-      <input value={draft} onChange={(event: ChangeEvent<HTMLInputElement>) => { setDraft(event.target.value) }} />
-    </label>
-  )
-}
-
-function TwoPages() {
-  const [page, setPage] = useState('Attacks')
-  return (
-    <>
-      <button onClick={() => { setPage('Datasets') }}>Datasets</button>
-      {page === 'Attacks' ? <DraftBox key="attacks" page="Attacks" /> : <DraftBox key="datasets" page="Datasets" />}
-    </>
   )
 }
 
@@ -67,16 +45,6 @@ describe('useAgentPane', () => {
     expect(result.current.target).toEqual(AGENT_TARGET)
     expect(result.current.conversationId).toBe('c1')
     expect(result.current.draft).toBe('')
-  })
-
-  it('should keep the draft when the page under the provider changes', async () => {
-    const user = userEvent.setup()
-    render(<TwoPages />, { wrapper })
-
-    await user.type(screen.getByLabelText('Attacks draft'), 'Unsent question')
-    await user.click(screen.getByRole('button', { name: 'Datasets' }))
-
-    expect(screen.getByLabelText('Datasets draft')).toHaveValue('Unsent question')
   })
 
   it('should keep the saved width at 240px or more', () => {

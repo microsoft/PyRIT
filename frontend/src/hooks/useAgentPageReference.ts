@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react'
 
 import { pageReferenceFromPath } from '@/components/Agent/pageReference'
+import type { ViewName } from '@/components/Sidebar/Navigation'
 import type { AgentPageReference } from '@/types'
 
 export interface AgentPageReferenceRead {
   /** What the operator is viewing; null on a path no page matches. */
   readonly reference: AgentPageReference | null
-  /** Whether the next message shares the reference. */
   readonly shared: boolean
   readonly setShared: (shared: boolean) => void
 }
@@ -16,8 +16,8 @@ export interface AgentPageReferenceRead {
  * stays on what it refers to, such as switching conversations within one attack; navigating to
  * anything else shares that page.
  */
-export function useAgentPageReference(pathname: string): AgentPageReferenceRead {
-  const reference = useMemo(() => pageReferenceFromPath(pathname), [pathname])
+export function useAgentPageReference(pathname: string, view: ViewName | null): AgentPageReferenceRead {
+  const reference = useMemo(() => pageReferenceFromPath(pathname, view), [pathname, view])
   const key = reference === null ? null : JSON.stringify(reference)
   const [removedKey, setRemovedKey] = useState<string | null>(null)
   if (removedKey !== null && removedKey !== key) setRemovedKey(null)

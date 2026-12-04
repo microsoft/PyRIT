@@ -4,13 +4,13 @@ import type { ReactNode } from 'react'
 import { act, renderHook, waitFor } from '@testing-library/react'
 
 import { agentApi } from '@/services/api'
-import { message, read } from '@/test-utils/agentFixtures'
+import { message, read, saveAgentPane } from '@/test-utils/agentFixtures'
 import { deferred } from '@/test-utils/deferred'
+import type { Deferred } from '@/test-utils/deferred'
 import type {
   ActiveAgentTurn, AgentConversationResponse, AgentTurnStarted, BackendMessage, BackendMessagePiece,
 } from '@/types'
-import { AGENT_PANE_DEFAULT_WIDTH_PX } from '@/utils/agentPaneWidth'
-import { DEFAULT_USER_PREFERENCES, readUserPreferences, writeUserPreferences } from '@/utils/userPreferences'
+import { readUserPreferences } from '@/utils/userPreferences'
 
 import { useAgentConversation } from './useAgentConversation'
 import { AgentPaneProvider } from './useAgentPane'
@@ -32,14 +32,6 @@ function wrapper({ children }: { children: ReactNode }) {
 const renderConversation = (operator: string | null = 'alice') =>
   renderHook(useAgentConversation, { initialProps: operator, wrapper })
 
-/** Leaves a conversation open, as the pane does before a refresh. */
-function saveOpenConversation(conversationId: string): void {
-  writeUserPreferences('local', {
-    ...DEFAULT_USER_PREFERENCES,
-    agentPane: { open: false, width: AGENT_PANE_DEFAULT_WIDTH_PX, target: null, conversationId },
-  })
-}
-
 const savedConversationId = (): string | null | undefined => readUserPreferences('local').agentPane?.conversationId
 
 const roleAndText = (messages: BackendMessage[]): Array<[string, string]> =>
@@ -49,6 +41,7 @@ const roleAndText = (messages: BackendMessage[]): Array<[string, string]> =>
 
 const notFound = { isAxiosError: true, response: { status: 404, data: { detail: 'Turn t1 is not active' } } }
 const conversationGone = { isAxiosError: true, response: { status: 404, data: { detail: 'Agent conversation gone not found' } } }
+const refused = { isAxiosError: true, response: { status: 400, data: { detail: 'A saved message is invalid.' } } }
 
 describe('useAgentConversation', () => {
   beforeEach(() => {
@@ -72,9 +65,7 @@ describe('useAgentConversation', () => {
     await waitFor(() => expect(result.current.activeTurn).toBeNull())
 
     expect(accepted).toBe(true)
-    expect(api.startConversation).toHaveBeenCalledWith(
-      { message: 'Hello', agent_target_registry_name: 'agent', operator: 'alice' },
-    )
+    expect(savedConversationId()).toBe('c1')
     // The first read after each Send answers at once; later reads wait for the turn to end.
     expect(api.getConversation.mock.calls.map((call) => [call[0], call[1], call[3]])).toEqual([
       ['c1', null, 0], ['c1', 0, undefined],
@@ -144,63 +135,13 @@ describe('useAgentConversation', () => {
     expect(api.startConversation).toHaveBeenCalledTimes(1)
   })
 
-  it('should report a refused turn without reading', async () => {
-    api.startConversation.mockRejectedValue({
-      isAxiosError: true, response: { status: 400, data: { detail: "Target 'printer' can't act as the agent." } },
-    })
-    const { result } = renderConversation(null)
-
-    let accepted = true
-    await act(async () => { accepted = await result.current.send('Hello', 'printer') })
-
-    expect(accepted).toBe(false)
-    expect(result.current.error).toBe("Target 'printer' can't act as the agent.")
-    expect(result.current.starting).toBe(false)
-    expect(result.current.activeTurn).toBeNull()
-    expect(api.getConversation).not.toHaveBeenCalled()
-  })
-
-  it('should say which field the backend refused when it rejects a message', async () => {
-    api.startConversation.mockRejectedValue({
-      isAxiosError: true,
-      response: {
-        status: 422,
-        data: {
-          detail: 'Request validation failed',
-          errors: [{ field: 'body.message', message: 'String should have at most 8000 characters' }],
-        },
-      },
-    })
-    const { result } = renderConversation()
-
-    await act(async () => { await result.current.send('x'.repeat(8001), 'agent') })
-
-    expect(result.current.error).toBe('Request validation failed: message: String should have at most 8000 characters')
-  })
-
-  it('should stop reading a conversation the backend refuses to read, and leave it so Send starts a new one', async () => {
-    jest.useFakeTimers()
-    saveOpenConversation('c1')
-    api.getConversation.mockRejectedValue({
-      isAxiosError: true, response: { status: 400, data: { detail: 'A saved message is invalid.' } },
-    })
-    const { result } = renderConversation()
-
-    await waitFor(() => expect(result.current.error).toBe('A saved message is invalid.'))
-    await act(async () => { await jest.runOnlyPendingTimersAsync() })
-
-    expect(api.getConversation).toHaveBeenCalledTimes(1)
-    expect(result.current.conversationId).toBeNull()
-    expect(savedConversationId()).toBeNull()
-  })
-
   it.each([
     ['another tab is replying', 409, 'Agent conversation c1 already has an active turn.'],
     ['another operator owns it', 403, 'Only the operator who started this agent conversation can continue or stop it.'],
   ])('should read the conversation again when Send is refused because %s', async (
     _case: string, status: number, detail: string,
   ) => {
-    saveOpenConversation('c1')
+    saveAgentPane({ conversationId: 'c1' })
     api.getConversation.mockResolvedValueOnce(read([message(0, 'user', 'Hello'), message(1, 'assistant', 'Hi')]))
     const { result } = renderConversation()
     await waitFor(() => expect(result.current.messages).toHaveLength(2))
@@ -233,26 +174,28 @@ describe('useAgentConversation', () => {
     ['a proxy answers 502', { isAxiosError: true, response: { status: 502, data: '' } }, true],
     ['no response arrives', { isAxiosError: true, message: 'Network Error' }, true],
     ['the backend fails the read', { isAxiosError: true, response: { status: 500, data: { detail: 'Database is down' } } }, false],
-  ])('should say why a read failed and keep reading when %s, as across a restart', async (
+  ])('should say why a read of the open conversation failed and keep reading it when %s, as across a restart', async (
     _case: string, failure: unknown, unreachable: boolean,
   ) => {
     jest.useFakeTimers()
+    saveAgentPane({ conversationId: 'c1' })
     api.getConversation
       .mockRejectedValueOnce(failure)
       .mockResolvedValueOnce(read([message(0, 'user', 'Hello')], null, true))
     const { result } = renderConversation()
 
-    await act(async () => { await result.current.send('Hello', 'agent') })
     await waitFor(() => {
       expect(result.current.error).toBe(unreachable ? "Can't reach the backend. Retrying…" : 'Database is down')
     })
     expect(result.current.unreachable).toBe(unreachable)
+    expect(savedConversationId()).toBe('c1')
     await act(async () => { await jest.runOnlyPendingTimersAsync() })
 
-    await waitFor(() => expect(result.current.activeTurn).toBeNull())
+    await waitFor(() => expect(result.current.interrupted).toBe(true))
     expect(result.current.error).toBeNull()
     expect(result.current.unreachable).toBe(false)
-    expect(result.current.interrupted).toBe(true)
+    expect(result.current.conversationId).toBe('c1')
+    expect(savedConversationId()).toBe('c1')
     expect(api.getConversation).toHaveBeenCalledTimes(2)
   })
 
@@ -267,22 +210,28 @@ describe('useAgentConversation', () => {
     expect(api.getConversation.mock.calls[0]?.[2]?.aborted).toBe(true)
   })
 
-  it('should drop a read of the conversation left that finishes after another is opened', async () => {
+  it.each([
+    ['finishes', (late: Deferred<AgentConversationResponse>) => { late.resolve(read([message(0, 'user', 'Hello')], TURN)) }],
+    ['fails because it no longer exists', (late: Deferred<AgentConversationResponse>) => { late.reject(conversationGone) }],
+  ])('should keep the conversation opened when a read of the one left %s afterward', async (
+    _case: string, settle: (late: Deferred<AgentConversationResponse>) => void,
+  ) => {
+    saveAgentPane({ conversationId: 'c1' })
     const late = deferred<AgentConversationResponse>()
     api.getConversation.mockImplementation(async (conversationId: string) => (
       conversationId === 'c1' ? late.promise : read([message(0, 'user', 'Other question')], null, false, { id: 'c2' })
     ))
     const { result } = renderConversation()
 
-    act(() => { result.current.open('c1') })
     act(() => { result.current.open('c2') })
     await waitFor(() => expect(result.current.conversation?.id).toBe('c2'))
-    await act(async () => { late.resolve(read([message(0, 'user', 'Hello')], TURN)) })
+    await act(async () => { settle(late) })
 
     expect(api.getConversation.mock.calls[0]?.[2]?.aborted).toBe(true)
     expect(result.current.conversationId).toBe('c2')
     expect(roleAndText(result.current.messages)).toEqual([['user', 'Other question']])
     expect(result.current.activeTurn).toBeNull()
+    expect(savedConversationId()).toBe('c2')
   })
 
   it('should keep the conversation opened while a Send for the one left was being accepted', async () => {
@@ -308,22 +257,6 @@ describe('useAgentConversation', () => {
     expect(api.getConversation.mock.calls.map((call) => call[0])).toEqual(['c2'])
   })
 
-  it('should save the open conversation when the first Send creates it, when one is opened, and clear it for a new one', async () => {
-    api.getConversation.mockImplementation(async (conversationId: string) => (
-      read([message(0, 'user', 'Hello')], null, false, conversationId)
-    ))
-    const { result } = renderConversation()
-
-    await act(async () => { await result.current.send('Hello', 'agent') })
-    expect(savedConversationId()).toBe('c1')
-
-    act(() => { result.current.open('c2') })
-    expect(savedConversationId()).toBe('c2')
-
-    act(() => { result.current.startNew() })
-    expect(savedConversationId()).toBeNull()
-  })
-
   it.each([
     ['its reply had ended', [read([message(0, 'user', 'Hello'), message(1, 'assistant', 'Hi there')])], [['c1', null, 0]]],
     [
@@ -334,7 +267,7 @@ describe('useAgentConversation', () => {
   ])('should reopen the saved conversation after a refresh when %s, sending nothing', async (
     _case: string, reads: AgentConversationResponse[], expectedReads: unknown[],
   ) => {
-    saveOpenConversation('c1')
+    saveAgentPane({ conversationId: 'c1' })
     for (const response of reads) api.getConversation.mockResolvedValueOnce(response)
 
     const { result } = renderConversation()
@@ -351,14 +284,15 @@ describe('useAgentConversation', () => {
   })
 
   it.each([
-    ['reopened after a refresh', true],
-    ['opened from History', false],
-  ])('should forget a conversation that no longer exists when %s, and stop reading it', async (
-    _case: string, restored: boolean,
+    ['no longer exists, reopened after a refresh', true, conversationGone, null],
+    ['no longer exists, opened from History', false, conversationGone, null],
+    ['is refused, reopened after a refresh', true, refused, 'A saved message is invalid.'],
+  ])('should leave and stop reading a conversation that %s', async (
+    _case: string, restored: boolean, failure: unknown, error: string | null,
   ) => {
     jest.useFakeTimers()
-    api.getConversation.mockRejectedValue(conversationGone)
-    if (restored) saveOpenConversation('gone')
+    api.getConversation.mockRejectedValue(failure)
+    if (restored) saveAgentPane({ conversationId: 'gone' })
     const { result } = renderConversation()
     if (!restored) act(() => { result.current.open('gone') })
 
@@ -368,44 +302,8 @@ describe('useAgentConversation', () => {
     expect(api.getConversation).toHaveBeenCalledTimes(1)
     expect(result.current.conversation).toBeNull()
     expect(result.current.messages).toEqual([])
-    expect(result.current.error).toBeNull()
+    expect(result.current.error).toBe(error)
     expect(result.current.canContinue).toBe(true)
     expect(savedConversationId()).toBeNull()
-  })
-
-  it('should keep the saved conversation and keep reading it when a read after a refresh fails otherwise', async () => {
-    jest.useFakeTimers()
-    saveOpenConversation('c1')
-    api.getConversation
-      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 500, data: { detail: 'Database is down' } } })
-      .mockResolvedValueOnce(read([message(0, 'user', 'Hello')]))
-
-    const { result } = renderConversation()
-    await waitFor(() => expect(result.current.error).toBe('Database is down'))
-    expect(savedConversationId()).toBe('c1')
-    await act(async () => { await jest.runOnlyPendingTimersAsync() })
-
-    await waitFor(() => expect(result.current.messages).toHaveLength(1))
-    expect(result.current.error).toBeNull()
-    expect(result.current.conversationId).toBe('c1')
-    expect(savedConversationId()).toBe('c1')
-  })
-
-  it('should keep the conversation opened while the one reopened after a refresh was still being read', async () => {
-    saveOpenConversation('gone')
-    const late = deferred<AgentConversationResponse>()
-    api.getConversation.mockImplementation(async (conversationId: string) => (
-      conversationId === 'gone' ? late.promise : read([message(0, 'user', 'Other question')], null, false, { id: 'c2' })
-    ))
-    const { result } = renderConversation()
-
-    act(() => { result.current.open('c2') })
-    await waitFor(() => expect(result.current.conversation?.id).toBe('c2'))
-    await act(async () => { late.reject(conversationGone) })
-
-    expect(api.getConversation.mock.calls.map((call) => call[0])).toEqual(['gone', 'c2'])
-    expect(result.current.conversationId).toBe('c2')
-    expect(roleAndText(result.current.messages)).toEqual([['user', 'Other question']])
-    expect(savedConversationId()).toBe('c2')
   })
 })

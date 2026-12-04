@@ -33,7 +33,6 @@ export interface AgentConversationRead {
   /** The saved messages, oldest first. */
   readonly messages: BackendMessage[]
   readonly activeTurn: ActiveAgentTurn | null
-  /** Whether the last turn ended without a reply or a saved turn end, as after a crash. */
   readonly interrupted: boolean
   /** From Send until the backend accepts or refuses the turn. */
   readonly starting: boolean
@@ -75,13 +74,9 @@ function waitAsync(milliseconds: number, signal: AbortSignal): Promise<void> {
 
 /**
  * The Agent pane's open conversation. Send starts a turn, then the conversation is read until the
- * turn ends, as manual message sends are: the first read answers at once, since the operator's
- * message is already saved, and later reads wait briefly for the turn to end. A failed read is
- * retried while the turn runs, so a reply cut off by a backend restart still shows how it ended.
- * Opening a saved conversation reads it the same way. Opening another or starting a new one drops
- * whatever the previous conversation's reads, Send, or Stop return later. The open conversation is
- * saved with the pane's settings and read the same way after a refresh, sending nothing; one that
- * no longer exists is forgotten, leaving a new conversation.
+ * turn ends, as manual message sends are, retrying failed reads so a reply cut off by a backend
+ * restart still shows how it ended. Opening another conversation drops whatever the previous one's
+ * reads, Send, or Stop return later. After a refresh, the saved one is read the same way.
  */
 export function useAgentConversation(operator: string | null): AgentConversationRead {
   const { conversationId: savedConversationId, setConversationId: saveConversationId } = useAgentPane()

@@ -44,6 +44,10 @@ export const useAgentPaneStyles = makeStyles({
   history: {
     marginLeft: 'auto',
   },
+  unavailable: {
+    flexShrink: 0,
+    margin: `${tokens.spacingVerticalS} ${tokens.spacingHorizontalM} 0`,
+  },
   targetBlock: {
     display: 'flex',
     flexDirection: 'column',
@@ -54,8 +58,6 @@ export const useAgentPaneStyles = makeStyles({
   },
   excluded: {
     margin: 0,
-    fontSize: tokens.fontSizeBase200,
-    lineHeight: tokens.lineHeightBase200,
     color: tokens.colorNeutralForeground2,
   },
   targetAction: {
