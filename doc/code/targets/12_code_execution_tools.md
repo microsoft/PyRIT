@@ -67,14 +67,12 @@ class MyClient:
     def __init__(self):
         self._capabilities = ExecutionCapabilities(
             runtime_profiles=(RuntimeProfile(name="python", description="Python 3.12"),),
+            fresh_per_invocation=True,  # every invocation runs in a fresh environment
             description="a VM with no network",
             max_timeout_seconds=60,
         )
 
     def get_identifier(self): ...  # static configuration only, never session ids or secrets
-
-    def get_runtime_profile_names(self):
-        return self._capabilities.get_runtime_profile_names()
 
     def get_capabilities(self) -> ExecutionCapabilities:
         return self._capabilities  # fixed; no I/O

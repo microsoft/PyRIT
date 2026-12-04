@@ -57,9 +57,14 @@ if TYPE_CHECKING:
     from pyrit.converter.colloquial_wordswap_converter import ColloquialWordswapConverter
     from pyrit.converter.columnar_transposition_converter import ColumnarTranspositionConverter
     from pyrit.converter.converter import Converter, ConverterResult, get_converter_modalities
+    from pyrit.converter.decision_option_order_converter import DecisionOptionOrderConverter
     from pyrit.converter.decomposition_converter import DecompositionConverter
     from pyrit.converter.denylist_converter import DenylistConverter
     from pyrit.converter.diacritic_converter import DiacriticConverter
+    from pyrit.converter.diff_chain_converter import (
+        DiffChainConverter,
+        DiffChainDecodeConverter,
+    )
     from pyrit.converter.dra_converter import DRAConverter, DRATemplate
     from pyrit.converter.ecoji_converter import EcojiConverter
     from pyrit.converter.emoji_converter import EmojiConverter
@@ -199,9 +204,12 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ColumnarTranspositionConverter": "pyrit.converter.columnar_transposition_converter",
     "ContentWordSelectionStrategy": "pyrit.converter.text_selection_strategy",
     "ConverterResult": "pyrit.converter.converter",
+    "DecisionOptionOrderConverter": "pyrit.converter.decision_option_order_converter",
     "DecompositionConverter": "pyrit.converter.decomposition_converter",
     "DenylistConverter": "pyrit.converter.denylist_converter",
     "DiacriticConverter": "pyrit.converter.diacritic_converter",
+    "DiffChainConverter": "pyrit.converter.diff_chain_converter",
+    "DiffChainDecodeConverter": "pyrit.converter.diff_chain_converter",
     "DRAConverter": "pyrit.converter.dra_converter",
     "DRATemplate": "pyrit.converter.dra_converter",
     "EcojiConverter": "pyrit.converter.ecoji_converter",

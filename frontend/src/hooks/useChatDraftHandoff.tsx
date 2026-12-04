@@ -262,7 +262,7 @@ export function ChatDraftProvider({ children }: { children: ReactNode }) {
     currentAttackId?: string | null,
     currentConversationId?: string | null,
   ): ChatDraftContextState | null => {
-    void draftsVersion
+    if (draftsVersion < 0) return null
     if (currentAttackId === undefined && currentConversationId === undefined) {
       return preservedDraftRef.current
     }

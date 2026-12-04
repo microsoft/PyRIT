@@ -26,10 +26,11 @@ class RuntimeProfile(BaseModel):
     """
     One trusted way a backend runs program text, such as Python or PowerShell.
 
-    ``name`` is what callers pass; the client maps it to its own configuration. ``tool_name``
-    optionally names the runtime for model tools (``run_<tool_name>``), such as ``powershell`` for a
-    profile named ``windows-powershell``. ``description`` tells a model what the runtime is, such as
-    "Python 3.12".
+    ``name`` is what callers pass; the client maps it to its own configuration. Names are local to one
+    backend: two backends can both offer ``python`` with different versions and packages. The client's
+    identifier records what each name selects. ``tool_name`` optionally names the runtime for model
+    tools (``run_<tool_name>``), such as ``powershell`` for a profile named ``windows-powershell``.
+    ``description`` tells a model what the runtime is, such as "Python 3.12".
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -43,11 +44,14 @@ class ExecutionCapabilities(BaseModel):
     """
     What an execution backend offers, and its limits: its profile. It stays the same for the client's lifetime.
 
-    ``runtime_profiles`` are the runtimes programs can run in.
+    ``runtime_profiles`` are the runtimes programs can run in. ``fresh_per_invocation`` is True when every
+    invocation runs in a fresh environment, with nothing left from an earlier invocation. A backend that
+    can't promise that declares False, and callers that need it refuse that backend.
 
     Limits apply to each invocation. ``max_input_bytes`` bounds the UTF-8 size of the program text, its
-    standard input and its arguments together; ``max_arguments_bytes``, when set, also bounds the
-    arguments alone, for backends that pass them on a command line. Timeouts are in seconds;
+    standard input and its arguments together. For backends that pass arguments on a command line,
+    ``max_arguments_bytes`` and ``max_arguments``, when set, also bound the arguments' size and how many
+    there are. Timeouts are in seconds;
     ``min_timeout_seconds``, when set, is the shortest timeout the backend can honor, for backends
     whose deadline also covers starting an environment. ``description`` tells a model where its code
     runs.
@@ -56,9 +60,11 @@ class ExecutionCapabilities(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     runtime_profiles: tuple[RuntimeProfile, ...] = Field(min_length=1)
+    fresh_per_invocation: bool
     description: str = Field(default="an execution backend", min_length=1, max_length=500)
     max_input_bytes: int = Field(default=65_536, ge=1)
     max_arguments_bytes: int | None = Field(default=None, ge=1)
+    max_arguments: int | None = Field(default=None, ge=0)
     max_timeout_seconds: float = Field(default=120.0, gt=0)
     default_timeout_seconds: float = Field(default=30.0, gt=0)
     min_timeout_seconds: float | None = Field(default=None, gt=0)
@@ -124,6 +130,11 @@ class ExecutionCapabilities(BaseModel):
             raise ExecutionInputError("At least one program invocation is required.")
         program_bytes = _utf8_size(program, field="program")
         for invocation in invocations:
+            if self.max_arguments is not None and len(invocation.arguments) > self.max_arguments:
+                raise ExecutionInputError(
+                    f"The invocation has {len(invocation.arguments)} arguments; this backend accepts at most "
+                    f"{self.max_arguments}. Pass long data through standard input instead."
+                )
             arguments_bytes = sum(_utf8_size(argument, field="argument") for argument in invocation.arguments)
             if self.max_arguments_bytes is not None and arguments_bytes > self.max_arguments_bytes:
                 raise ExecutionInputError(
@@ -140,6 +151,7 @@ class ExecutionCapabilities(BaseModel):
         lowest = "more than 0" if self.min_timeout_seconds is None else f"at least {self.min_timeout_seconds:g}"
         if (
             isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
             or not 0 < timeout <= self.max_timeout_seconds
             or (self.min_timeout_seconds is not None and timeout < self.min_timeout_seconds)
         ):

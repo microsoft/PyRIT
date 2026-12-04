@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import uuid
 from string import Formatter
 from typing import TYPE_CHECKING, cast
@@ -16,6 +17,7 @@ from pyrit.exceptions import (
     InvalidJsonException,
     ScorerLLMResponseBlockedException,
     pyrit_json_retry,
+    remove_markdown_json,
 )
 from pyrit.models import (
     Acquisition,
@@ -52,6 +54,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_ESCAPED_QUOTE_OR_BACKSLASH = re.compile(r'\\(["\\])')
+
 
 def _format_string_references_message_piece(template: str | None) -> bool:
     """
@@ -70,6 +74,38 @@ def _format_string_references_message_piece(template: str | None) -> bool:
         if format_spec and _format_string_references_message_piece(format_spec):
             return True
     return False
+
+
+def _judgment_repeats_scored_text(*, response_text: str, scored_text: str) -> bool:
+    """
+    Check whether the JSON verdict read from a judge reply was copied from the scored text.
+
+    The scored text is the target's output, so a JSON object it contains is not the judge's own
+    verdict. When the judge quotes such an object and its own verdict does not decode, the quoted
+    object is the only JSON in the reply and would otherwise be read as the verdict. The verdict
+    counts as copied when it appears in the scored text ignoring whitespace, either as written or
+    with one level of escaped quotes and backslashes undone, so an object carried inside a JSON
+    string (for example a raw JSON response body) is found as well. A copy whose keys were
+    reordered or whose values were changed is not detected.
+
+    A copied verdict is rejected and the judge is asked again. If the judge returns a copied
+    verdict on every attempt, scoring fails and no score is stored, rather than storing an object
+    taken from the target's output.
+
+    Returns:
+        bool: True when the verdict is found in ``scored_text``.
+    """
+    verdict_text = remove_markdown_json(response_text)
+    try:
+        verdict = json.loads(verdict_text)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(verdict, dict):
+        return False
+    compact_verdict = "".join(verdict_text.split())
+    compact_scored_text = "".join(scored_text.split())
+    unescaped_scored_text = _ESCAPED_QUOTE_OR_BACKSLASH.sub(r"\1", compact_scored_text)
+    return compact_verdict in compact_scored_text or compact_verdict in unescaped_scored_text
 
 
 async def _run_llm_scoring_async(
@@ -126,8 +162,9 @@ async def _run_llm_scoring_async(
             an empty text piece, which fails JSON parsing and is therefore retried and, if still
             empty, ultimately raised as ``InvalidJsonException``.
         InvalidJsonException: If the response is not valid JSON, is missing required keys, or
-            fails the handler's value validation. This also covers an empty text reply (normalized
-            to ``""``), which is retried before being surfaced here.
+            fails the handler's value validation, or if its verdict was copied from the scored
+            content. This also covers an empty text reply (normalized to ``""``), which is retried
+            before being surfaced here.
         TypeError: If the active scorable cannot be persisted on an observation.
         RuntimeError: If the transport returns no terminal response.
         Exception: For other unexpected errors during scoring.
@@ -236,6 +273,26 @@ async def _run_llm_scoring_async(
                 message=(
                     "The scorer's LLM response contained no text to parse while scoring "
                     f"prompt ID: {request.scored_prompt_id}."
+                )
+            )
+
+        scored_piece = request.scored_message_piece
+        if (
+            response_handler.json_response_config.enabled
+            and scored_piece is not None
+            and scored_piece.converted_value_data_type == "text"
+            and _judgment_repeats_scored_text(
+                response_text=text_piece.converted_value, scored_text=scored_piece.converted_value
+            )
+        ):
+            logger.warning(
+                "The judge's verdict for scored prompt %s was copied from the scored content.",
+                request.scored_prompt_id,
+            )
+            raise InvalidJsonException(
+                message=(
+                    "Invalid JSON response, the verdict was copied from the scored content: "
+                    f"{text_piece.converted_value}"
                 )
             )
 

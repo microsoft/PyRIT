@@ -51,6 +51,7 @@ if TYPE_CHECKING:
 
 _CAPABILITIES = ExecutionCapabilities(
     runtime_profiles=(RuntimeProfile(name="python"), RuntimeProfile(name="bash")),
+    fresh_per_invocation=True,
     description="a test backend",
     max_timeout_seconds=60.0,
     default_timeout_seconds=30.0,
@@ -82,9 +83,6 @@ class _FakeClient:
 
     def get_identifier(self) -> ComponentIdentifier:
         return ComponentIdentifier.of(self, params={"name": "fake"})
-
-    def get_runtime_profile_names(self) -> frozenset[str]:
-        return self._capabilities.get_runtime_profile_names()
 
     def get_capabilities(self) -> ExecutionCapabilities:
         return self._capabilities
@@ -137,6 +135,7 @@ async def test_each_runtime_becomes_a_run_tool_described_by_the_capabilities_asy
     assert list(await _tools_async(ExecutionToolProvider(client=_FakeClient()))) == ["run_python", "run_bash"]
     capabilities = ExecutionCapabilities(
         runtime_profiles=(RuntimeProfile(name="python-3.12", description="Python 3.12"),),
+        fresh_per_invocation=True,
         description="a disposable container",
         max_timeout_seconds=10.0,
         default_timeout_seconds=5.0,
@@ -204,7 +203,7 @@ def test_the_identifier_changes_with_what_the_model_is_told(changed: dict[str, A
 
 async def test_a_runtime_can_name_its_tool_and_names_must_not_collide_async() -> None:
     profiles = (RuntimeProfile(name="windows-powershell", tool_name="powershell"), RuntimeProfile(name="py.3"))
-    capabilities = ExecutionCapabilities(runtime_profiles=profiles)
+    capabilities = ExecutionCapabilities(runtime_profiles=profiles, fresh_per_invocation=True)
     assert list(await _tools_async(ExecutionToolProvider(client=_FakeClient(capabilities=capabilities)))) == [
         "run_powershell",
         "run_py_3",

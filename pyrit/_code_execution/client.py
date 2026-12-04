@@ -45,11 +45,11 @@ class ExecutionClient(Protocol):
     """
     Connect to a caller-configured backend that runs code.
 
-    Each invocation runs in a fresh environment. The client requests execution and cleanup,
-    and waits for cleanup before a cancelled call returns. It does not set up the backend
-    service, build images, or retain environments between calls. It declares its runtimes
-    and limits in ``get_capabilities``, and checks every request against them before anything
-    runs.
+    When its profile declares ``fresh_per_invocation``, each invocation runs in a fresh
+    environment. The client requests execution and cleanup, and waits for cleanup before a
+    cancelled call returns. It does not set up the backend service or build images. It declares
+    its runtimes and limits in ``get_capabilities``, and checks every request against them before
+    anything runs.
     Isolation is a property of the backend's environment, such as a container, a VM or a hosted
     sandbox; the client cannot guarantee it, so the caller chooses a backend that provides it.
     A runtime profile is a trusted name the client maps to its own configuration; the program
@@ -61,17 +61,13 @@ class ExecutionClient(Protocol):
         """Return the nonsecret client configuration."""
         ...
 
-    def get_runtime_profile_names(self) -> frozenset[_RuntimeProfileName]:
-        """Return the names that select this client's configured runtimes."""
-        ...
-
     def get_capabilities(self) -> ExecutionCapabilities:
         """
-        Return the backend's profile: its runtimes and the limits each invocation must fit.
+        Return the backend's profile: its runtimes, its freshness, and the limits each invocation must fit.
 
         The profile is fixed for the client's lifetime, and this call does no I/O, because callers
-        such as code-execution tools read it on every call. A client for a remote service loads
-        its profile when it is created.
+        such as code-execution tools read it on every call. A client builds its profile from its
+        configuration when it is created, without contacting the backend.
 
         Returns:
             ExecutionCapabilities: The backend's fixed profile.
@@ -87,12 +83,14 @@ class ExecutionClient(Protocol):
         timeout_seconds: float | None = None,
     ) -> _ExecutionRun:
         """
-        Run each invocation of the program once, in order, in a fresh environment.
+        Run each invocation of the program once, in order.
+
+        Each runs in a fresh environment when the profile declares ``fresh_per_invocation``.
 
         Args:
             program (str): The code to run, without extracting it from surrounding prose.
-            runtime_profile_name (_RuntimeProfileName): One of the names returned by
-                ``get_runtime_profile_names``. The client owns the configuration selected by this name.
+            runtime_profile_name (_RuntimeProfileName): The name of one of the runtime profiles in
+                ``get_capabilities``. The client owns the configuration selected by this name.
             invocations (tuple[_ProgramInvocation, ...]): A nonempty sequence of arguments and input.
             timeout_seconds (float | None): The time limit of each invocation: more than 0, at least
                 the declared ``min_timeout_seconds`` when set, and at most ``max_timeout_seconds``.
@@ -102,7 +100,8 @@ class ExecutionClient(Protocol):
             _ExecutionRun: The invocation results and any execution gaps or cleanup warnings.
 
         Raises:
-            ExecutionInputError: If the request does not fit the declared capabilities; nothing ran.
+            ExecutionInputError: If the request does not fit the declared capabilities, or the backend
+                rejects it before anything runs; nothing ran.
             ExecutionInfrastructureError: If the backend could not run the program at all.
         """
         ...
