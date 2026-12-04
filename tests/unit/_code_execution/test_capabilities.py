@@ -86,7 +86,25 @@ def test_the_program_input_and_arguments_together_fit_the_input_limit(stdin: str
             capabilities.validate_request(**request)
 
 
-@pytest.mark.parametrize("timeout_seconds", [True, float("nan")])
+@pytest.mark.parametrize(("arguments", "accepted"), [(("", ""), True), (("", "", ""), False)])
+def test_an_argument_limit_counts_every_argument_even_empty_ones(arguments: tuple[str, ...], accepted: bool) -> None:
+    capabilities = ExecutionCapabilities(
+        runtime_profiles=(RuntimeProfile(name="python"),), fresh_per_invocation=True, max_arguments=2
+    )
+    request = {
+        "program": "print(1)",
+        "runtime_profile_name": "python",
+        "invocations": (_ProgramInvocation(arguments=arguments),),
+    }
+
+    if accepted:
+        capabilities.validate_request(**request)
+    else:
+        with pytest.raises(ExecutionInputError, match="has 3 arguments; this backend accepts at most 2"):
+            capabilities.validate_request(**request)
+
+
+@pytest.mark.parametrize("timeout_seconds", [True, float("nan"), "30"])
 def test_timeouts_that_are_not_numbers_of_seconds_are_rejected(timeout_seconds: float) -> None:
     capabilities = ExecutionCapabilities(runtime_profiles=(RuntimeProfile(name="python"),), fresh_per_invocation=True)
 

@@ -503,7 +503,6 @@ def test_code_execution_is_independent_of_component_layers() -> None:
         assert isinstance(client.get_capabilities(), ExecutionCapabilities)
         assert client.get_capabilities().runtime_profiles == (RuntimeProfile(name="python"),)
         assert issubclass(ExecutionInputError, ValueError)
-        assert client.get_runtime_profile_names() == frozenset({"python"})
         assert client.get_identifier().class_module == "pyrit._code_execution.docker_client"
         assert importlib.util.find_spec("pyrit.code_execution") is None
         event = _ProgramExecutionEvent(

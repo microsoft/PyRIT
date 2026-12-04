@@ -804,23 +804,25 @@ async def test_malformed_container_state_is_an_infrastructure_failure_async(
 def test_capabilities_declare_the_configured_runtimes_and_limits(client: DockerExecutionClient) -> None:
     capabilities = client.get_capabilities()
     assert isinstance(client, ExecutionClient)
-    assert capabilities.get_runtime_profile_names() == client.get_runtime_profile_names() == frozenset({"python"})
+    assert capabilities.get_runtime_profile_names() == frozenset({"python"})
     assert capabilities.fresh_per_invocation is True
     assert capabilities.min_timeout_seconds == capabilities.default_timeout_seconds == 10.0
     assert capabilities.max_timeout_seconds == 10.0
     assert capabilities.max_arguments_bytes == 8_192
+    assert capabilities.max_arguments == 1_024
 
 
 def test_profile_names_that_differ_only_in_punctuation_are_allowed() -> None:
     profile = DockerRuntimeProfile(image=_IMAGE, command=("python3",))
     client = DockerExecutionClient(profiles={"py-3": profile, "py_3": profile})
-    assert client.get_runtime_profile_names() == frozenset({"py-3", "py_3"})
+    assert client.get_capabilities().get_runtime_profile_names() == frozenset({"py-3", "py_3"})
 
 
 @pytest.mark.parametrize(
     ("invocation", "timeout_seconds", "message"),
     [
         (_ProgramInvocation(arguments=("x" * 20_000,)), None, "standard input"),
+        (_ProgramInvocation(arguments=(" ",) * 8_192), None, "has 8192 arguments"),
         (_ProgramInvocation(stdin="\ud800"), None, "not valid UTF-8"),
         (_ProgramInvocation(), 10.5, "at most 10"),
         (_ProgramInvocation(), 2.5, "at least 10"),
@@ -845,17 +847,23 @@ async def test_requests_over_the_limits_are_rejected_before_docker_is_called_asy
     control.assert_not_awaited()
 
 
-@pytest.mark.parametrize("shape", ["quotes", "quotes-and-a-space", "backslash-quote-pairs", "many-arguments"])
+@pytest.mark.parametrize(
+    "shape", ["quotes", "quotes-and-a-space", "backslash-quote-pairs", "many-arguments", "most-arguments"]
+)
 async def test_the_largest_accepted_arguments_fit_the_windows_command_line_async(
     client: DockerExecutionClient, shape: str
 ) -> None:
     limit = client.get_capabilities().max_arguments_bytes
+    count = client.get_capabilities().max_arguments
     assert limit is not None
+    assert count is not None
     arguments = {
         "quotes": ('"' * limit,),
         "quotes-and-a-space": ('"' * (limit - 1) + " ",),
         "backslash-quote-pairs": ('\\"' * (limit // 2),),
         "many-arguments": ('"' * (limit // 128),) * 128,
+        # Every empty argument still costs two quotes and a separator.
+        "most-arguments": ('"' * (limit - 1) + " ",) + ("",) * (count - 1),
     }[shape]
     with (
         patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=_process()) as launch,

@@ -102,10 +102,11 @@ class ProgramExecutionSource:
                 returns events for invocations it was not given, or the program reference
                 names missing or several pieces.
         """
-        if scorable.runtime_profile_name not in self._client.get_runtime_profile_names():
+        available = self._client.get_capabilities().get_runtime_profile_names()
+        if scorable.runtime_profile_name not in available:
             raise ValueError(
                 f"Runtime profile name {scorable.runtime_profile_name!r} is not offered by the client; "
-                f"available names: {sorted(self._client.get_runtime_profile_names())}."
+                f"available names: {sorted(available)}."
             )
         try:
             program = await self._resolve_program_async(scorable=scorable)

@@ -165,9 +165,12 @@ class DockerExecutionClient:
     _READ_CHUNK_BYTES = 1 << 16
     _CONTROL_TIMEOUT_SECONDS = 30.0
     # The program and its input travel through files and pipes; its arguments go on a command line.
-    # Windows quoting can double the arguments, and its command line holds at most 32,767 characters.
+    # Windows quoting can double the arguments and adds a separator and two quotes to each, and its
+    # command line holds at most 32,767 characters. These limits keep the arguments to at most
+    # 2 * 8,192 + 3 * 1,024 = 19,456 characters, which leaves room for Docker's own options and paths.
     _MAX_INPUT_BYTES = 64 << 20
     _MAX_ARGUMENTS_BYTES = 8_192
+    _MAX_ARGUMENTS = 1_024
 
     def __init__(
         self,
@@ -218,6 +221,7 @@ class DockerExecutionClient:
             fresh_per_invocation=True,  # every invocation gets a new container
             max_input_bytes=self._MAX_INPUT_BYTES,
             max_arguments_bytes=self._MAX_ARGUMENTS_BYTES,
+            max_arguments=self._MAX_ARGUMENTS,
             max_timeout_seconds=self._timeout_seconds,
             default_timeout_seconds=self._timeout_seconds,
             # One deadline covers starting the container as well as the program, so a shorter one
@@ -252,15 +256,6 @@ class DockerExecutionClient:
             },
         )
 
-    def get_runtime_profile_names(self) -> frozenset[_RuntimeProfileName]:
-        """
-        Return the configured runtime profile names.
-
-        Returns:
-            frozenset[_RuntimeProfileName]: Names that select the configured runtimes.
-        """
-        return frozenset(self._profiles)
-
     def get_capabilities(self) -> ExecutionCapabilities:
         """
         Return the configured runtimes and limits.
@@ -268,8 +263,8 @@ class DockerExecutionClient:
         Returns:
             ExecutionCapabilities: One runtime per profile, and ``fresh_per_invocation``, because every
             invocation gets a new container. Every invocation gets the configured timeout,
-            since its deadline also covers starting the container, and arguments are limited to 8 KiB
-            because they go on a command line, which quoting can double.
+            since its deadline also covers starting the container. Arguments are limited to 8 KiB and
+            1,024 arguments because they go on a command line, which quoting can double.
         """
         return self._capabilities
 
@@ -286,8 +281,8 @@ class DockerExecutionClient:
 
         Args:
             program (str): The program text, written to a read-only file in the container.
-            runtime_profile_name (_RuntimeProfileName): A key from ``profiles``, also returned by
-                ``get_runtime_profile_names``. The key selects a trusted image and command.
+            runtime_profile_name (_RuntimeProfileName): A key from ``profiles``, also named in
+                ``get_capabilities``. The key selects a trusted image and command.
             invocations (tuple[_ProgramInvocation, ...]): The arguments and input of each run.
             timeout_seconds (float | None): The time limit of each run. Docker accepts only its configured
                 ``timeout_seconds``, which is also the default, because the deadline also covers starting

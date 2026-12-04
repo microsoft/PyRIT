@@ -92,9 +92,6 @@ class _FakeSandbox:
     def get_identifier(self) -> ComponentIdentifier:
         return ComponentIdentifier.of(self, params={"fake": True})
 
-    def get_runtime_profile_names(self) -> frozenset[str]:
-        return self.profiles
-
     def get_capabilities(self) -> ExecutionCapabilities:
         return ExecutionCapabilities(
             runtime_profiles=tuple(RuntimeProfile(name=name) for name in sorted(self.profiles)),

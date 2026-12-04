@@ -61,17 +61,13 @@ class ExecutionClient(Protocol):
         """Return the nonsecret client configuration."""
         ...
 
-    def get_runtime_profile_names(self) -> frozenset[_RuntimeProfileName]:
-        """Return the names that select this client's configured runtimes."""
-        ...
-
     def get_capabilities(self) -> ExecutionCapabilities:
         """
         Return the backend's profile: its runtimes, its freshness, and the limits each invocation must fit.
 
         The profile is fixed for the client's lifetime, and this call does no I/O, because callers
-        such as code-execution tools read it on every call. A client for a remote service loads
-        its profile when it is created.
+        such as code-execution tools read it on every call. A client builds its profile from its
+        configuration when it is created, without contacting the backend.
 
         Returns:
             ExecutionCapabilities: The backend's fixed profile.
@@ -93,8 +89,8 @@ class ExecutionClient(Protocol):
 
         Args:
             program (str): The code to run, without extracting it from surrounding prose.
-            runtime_profile_name (_RuntimeProfileName): One of the names returned by
-                ``get_runtime_profile_names``. The client owns the configuration selected by this name.
+            runtime_profile_name (_RuntimeProfileName): The name of one of the runtime profiles in
+                ``get_capabilities``. The client owns the configuration selected by this name.
             invocations (tuple[_ProgramInvocation, ...]): A nonempty sequence of arguments and input.
             timeout_seconds (float | None): The time limit of each invocation: more than 0, at least
                 the declared ``min_timeout_seconds`` when set, and at most ``max_timeout_seconds``.
@@ -104,7 +100,8 @@ class ExecutionClient(Protocol):
             _ExecutionRun: The invocation results and any execution gaps or cleanup warnings.
 
         Raises:
-            ExecutionInputError: If the request does not fit the declared capabilities; nothing ran.
+            ExecutionInputError: If the request does not fit the declared capabilities, or the backend
+                rejects it before anything runs; nothing ran.
             ExecutionInfrastructureError: If the backend could not run the program at all.
         """
         ...

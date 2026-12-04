@@ -39,7 +39,7 @@ client = DockerExecutionClient(
 )
 program = "import sys\nprint(int(sys.argv[1]) ** 2)\n"
 invocation = _ProgramInvocation(arguments=("3",))
-assert "python" in client.get_runtime_profile_names()
+assert "python" in client.get_capabilities().get_runtime_profile_names()
 run = await client.execute_async(  # type: ignore
     program=program, runtime_profile_name="python", invocations=(invocation,)
 )
