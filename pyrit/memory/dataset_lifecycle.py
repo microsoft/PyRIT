@@ -13,7 +13,7 @@ import os
 import uuid
 from collections import Counter
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, TypedDict
 from urllib.parse import parse_qs, unquote, urlparse
 
 from sqlalchemy import literal, or_, select
@@ -46,6 +46,16 @@ if TYPE_CHECKING:
     from pyrit.models import SeedUnion
 
 logger = logging.getLogger(__name__)
+
+
+class DatasetCleanupResult(TypedDict):
+    """Persisted cleanup status and the remaining owned-media count."""
+
+    deletion_id: str
+    status: Literal["pending", "completed"]
+    deleted_seeds: int
+    pending_media: int
+    error: str | None
 
 
 class DatasetNameConflictError(ValueError):
@@ -532,12 +542,12 @@ async def delete_dataset_async(*, memory: MemoryInterface, dataset_name: str) ->
 
 async def cleanup_dataset_media_async(
     *, memory: MemoryInterface, operation_id: uuid.UUID, abandon_upload: bool = False
-) -> dict[str, object]:
+) -> DatasetCleanupResult:
     """
     Retry cleanup inline; a committed tombstone blocks all new memory references.
 
     Returns:
-        dict[str, object]: Durable counts, completion state, and a sanitized cleanup error.
+        DatasetCleanupResult: Durable counts, completion state, and a sanitized cleanup error.
 
     Raises:
         DatasetNameConflictError: If a live upload still owns the reservation.
@@ -555,7 +565,7 @@ async def cleanup_dataset_media_async(
         await _finish_storage_write_async(lease.close_async())
 
 
-async def _cleanup_dataset_media_async(*, memory: MemoryInterface, operation_id: uuid.UUID) -> dict[str, object]:
+async def _cleanup_dataset_media_async(*, memory: MemoryInterface, operation_id: uuid.UUID) -> DatasetCleanupResult:
     async with await memory.get_session_async() as session:
         await session.run_sync(lock_dataset_lifecycle)
         operation = await session.get(DatasetLifecycleEntry, operation_id)
@@ -612,12 +622,14 @@ async def _cleanup_dataset_media_async(*, memory: MemoryInterface, operation_id:
                 )
             )
         ).all()
+        status: Literal["pending", "completed"] = "completed"
         if operation.status != "completed":
-            operation.status = "pending" if remaining else "completed"
+            status = "pending" if remaining else "completed"
+            operation.status = status
         operation.error = "Media cleanup failed; retry this status resource." if failed or remaining else None
-        result: dict[str, object] = {
+        result: DatasetCleanupResult = {
             "deletion_id": str(operation_id),
-            "status": operation.status,
+            "status": status,
             "deleted_seeds": operation.deleted_seeds,
             "pending_media": len(remaining),
             "error": operation.error,
