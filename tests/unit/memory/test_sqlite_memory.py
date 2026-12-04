@@ -1621,12 +1621,28 @@ async def test_prompt_metadata_bool_filter_matches_the_written_flag(sqlite_insta
     assert await sqlite_instance.get_message_pieces_async(prompt_metadata={"truncated": False}) == []
 
 
-_METADATA_KIND_VALUES = {"json-true": True, "json-false": False, "json-int-1": 1, "json-int-0": 0, "json-str-1": "1"}
+_METADATA_KIND_VALUES = {
+    "json-true": True,
+    "json-false": False,
+    "json-int-1": 1,
+    "json-int-0": 0,
+    "json-real-1": 1.0,
+    "json-real-1.5": 1.5,
+    "json-str-1": "1",
+}
 
 
 @pytest.mark.parametrize(
     "filter_value, expected",
-    [(True, ["json-true"]), (False, ["json-false"]), (1, ["json-int-1"]), (0, ["json-int-0"]), ("1", ["json-str-1"])],
+    [
+        (True, ["json-true"]),
+        (False, ["json-false"]),
+        (1, ["json-int-1"]),
+        (0, ["json-int-0"]),
+        (1.0, ["json-real-1"]),
+        (1.5, ["json-real-1.5"]),
+        ("1", ["json-str-1"]),
+    ],
 )
 async def test_prompt_metadata_filter_matches_only_its_own_json_kind_async(
     *, sqlite_instance: SQLiteMemory, filter_value: str | int, expected: list[str]
@@ -1648,7 +1664,15 @@ async def test_prompt_metadata_filter_matches_only_its_own_json_kind_async(
 
 @pytest.mark.parametrize(
     "filter_value, expected",
-    [(True, ["json-true"]), (False, ["json-false"]), (1, ["json-int-1"]), (0, ["json-int-0"]), ("1", ["json-str-1"])],
+    [
+        (True, ["json-true"]),
+        (False, ["json-false"]),
+        (1, ["json-int-1"]),
+        (0, ["json-int-0"]),
+        (1.0, ["json-real-1"]),
+        (1.5, ["json-real-1.5"]),
+        ("1", ["json-str-1"]),
+    ],
 )
 async def test_seed_metadata_filter_matches_only_its_own_json_kind_async(
     *, sqlite_instance: SQLiteMemory, filter_value: str | int, expected: list[str]

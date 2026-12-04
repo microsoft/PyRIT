@@ -186,8 +186,8 @@ def _metadata_entry_matches(*, entries: Any, key: str, value: Any) -> list[Any]:
 
     json_each() reports JSON true as the integer 1 and false as 0, so the value alone can't tell a
     bool from a number. Its ``type`` column can, so a bool filter matches only JSON true or false,
-    an int filter only JSON integers and a str filter only JSON strings, as the SQL Server
-    implementation does.
+    an int filter only JSON integers, a float filter only JSON reals and a str filter only JSON
+    strings, as the SQL Server implementation does for bool, int and str.
 
     Returns:
         list[Any]: The SQLAlchemy conditions for the key, the value and its JSON kind.
@@ -198,6 +198,8 @@ def _metadata_entry_matches(*, entries: Any, key: str, value: Any) -> list[Any]:
     conditions.append(entries.c.value == value)
     if isinstance(value, int):
         conditions.append(entries.c.type == "integer")
+    elif isinstance(value, float):
+        conditions.append(entries.c.type == "real")
     elif isinstance(value, str):
         conditions.append(entries.c.type == "text")
     return conditions
