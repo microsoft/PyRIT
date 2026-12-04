@@ -133,7 +133,7 @@ class _RunProgramTool(Tool):
                 f"The backend returned {len(run.events)} results for one run of {self.name} "
                 f"(code execution {run.code_execution_id or 'unknown'}){reasons}."
             )
-        provenance = None if not run.code_execution_id else ToolCallProvenance(code_execution_id=run.code_execution_id)
+        provenance = ToolCallProvenance(code_execution_id=run.code_execution_id) if run.code_execution_id else None
         return ToolResult(output=self._result(run=run), provenance=provenance)
 
     @staticmethod

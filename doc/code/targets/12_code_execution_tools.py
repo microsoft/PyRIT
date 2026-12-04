@@ -26,7 +26,7 @@
 # `docker pull python@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1`.
 # PyRIT does not start Docker or pull images; [Program execution and scoring](../scoring/7_program_execution_scorer.ipynb) describes the client's configuration and limits. It is an example client, not a hardened sandbox: use a machine dedicated to evaluation.
 #
-# Each runtime the backend declares becomes a `run_<runtime>` tool, such as `run_python` or `run_powershell`. This is what the model sees:
+# Each runtime the backend declares becomes a `run_<runtime>` tool, such as `run_python` or `run_powershell`. This is the definition the model sees:
 
 # %%
 from pyrit._code_execution import DockerExecutionClient, DockerRuntimeProfile
@@ -37,15 +37,15 @@ docker = DockerExecutionClient(
         "python": DockerRuntimeProfile(
             image="python@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1",
             command=("python3", "-I"),
+            description="Python 3.12",
         )
     }
 )
 for tool in await ExecutionToolProvider(client=docker).get_tools_async():  # type: ignore
-    print(f"{tool.name}: {tool.description}")
-    print(f"parameters: {', '.join(tool.parameters['properties'])}")
+    print(tool.to_definition().model_dump_json(indent=2))
 
 # %% [markdown]
-# The tool takes the program, and a timeout when the backend accepts a range of them; the program runs once, with no arguments or input. `DockerExecutionClient` accepts only its configured timeout, because its deadline also covers starting the container, so its tool states that timeout instead. Each tool is named after its runtime profile, so name the profile what the model should see, such as `powershell`.
+# Each tool is named after its runtime profile, so name the profile what the model should see, such as `powershell`. Its description comes from the runtime's `description`, here "Python 3.12" (the profile's name when unset), and the backend's own description of where code runs. The tool takes the program, and a timeout when the backend accepts a range of them; the program runs once, with no arguments or input. `DockerExecutionClient` accepts only its configured timeout, because its deadline also covers starting the container, so its tool states that timeout instead.
 #
 # The same tools work on every target that runs tools itself: `OpenAIResponseTarget`, `OpenAIChatTarget`, `LiteLLMChatTarget` and `ClaudeChatTarget`. Here a model on `OpenAIResponseTarget` uses `run_python` to answer a question:
 
@@ -160,6 +160,10 @@ memory = CentralMemory.get_memory_instance()
 for piece in await memory.get_message_pieces_async(conversation_id=result.conversation_id):  # type: ignore
     if piece.original_value_data_type == "function_call_output":
         provenance = ToolCallProvenance.from_metadata(metadata=piece.prompt_metadata)
+        if provenance is None:
+            # A call rejected before it ran, or whose backend failed, names no run.
+            print(f"no run recorded: {piece.original_value}")
+            continue
         event = recording.runs[provenance.code_execution_id].events[0]
         print(f"code execution {provenance.code_execution_id}")
         print(f"  command: {' '.join(event.resolved_command)}")
