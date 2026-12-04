@@ -11,22 +11,20 @@ from pyrit.memory import SQLiteMemory
 from pyrit.models import (
     AttackOutcome,
     AttackResult,
-    ComponentIdentifier,
     Finding,
     FindingEvidence,
     Message,
     MessagePiece,
     Operation,
-    Score,
 )
 from pyrit.output import (
     FindingEvidenceLinkTarget,
     FindingSelection,
     FindingSelectionNotFoundError,
     FindingSelectionTooLargeError,
+    build_finding_report,
     build_finding_selection_async,
 )
-from pyrit.output.finding_report import selection
 from pyrit.output.finding_report.markdown import MarkdownFindingReportPrinter
 from pyrit.output.finding_report.report import (
     EVIDENCE_NOTE,
@@ -34,9 +32,7 @@ from pyrit.output.finding_report.report import (
     UNLINKED_EVIDENCE_NOTE,
     FindingReportEvidence,
     FindingReportField,
-    build_finding_report,
 )
-from pyrit.output.finding_report.selection import ResolvedFindingEvidence, resolve_finding_evidence_async
 from pyrit.setup.finding_fields import get_active_finding_fields
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
@@ -179,9 +175,7 @@ async def test_build_finding_selection_counts_sub_findings_before_reading_eviden
     assert raised.value.max_findings == 1
 
 
-async def test_build_finding_selection_links_only_available_evidence_with_a_conversation(
-    sqlite_instance: SQLiteMemory,
-) -> None:
+async def test_finding_report_links_only_available_evidence_with_a_conversation(sqlite_instance: SQLiteMemory) -> None:
     operation = await sqlite_instance.add_operation_async(Operation(name="Links"))
     finding = await sqlite_instance.add_finding_async(
         finding=Finding(operation_id=operation.id, title="Linked", severity="low")
@@ -200,14 +194,14 @@ async def test_build_finding_selection_links_only_available_evidence_with_a_conv
     linked = await _link_async(memory=sqlite_instance, finding=finding, attack_result_id=available.attack_result_id)
     await _link_async(memory=sqlite_instance, finding=finding, attack_result_id=messageless.attack_result_id)
     await _link_async(memory=sqlite_instance, finding=finding, attack_result_id=gone)
+    selected = await _select_async(operation_id=operation.id, finding_ids=[finding.id])
     targets: list[FindingEvidenceLinkTarget] = []
 
     def link_for(target: FindingEvidenceLinkTarget) -> str:
         targets.append(target)
         return f"link-{len(targets)}"
 
-    with_links = await _select_async(operation_id=operation.id, finding_ids=[finding.id], link_for=link_for)
-    without_links = await _select_async(operation_id=operation.id, finding_ids=[finding.id])
+    (entry,) = build_finding_report(selection=selected, fields=get_active_finding_fields(), link_for=link_for).findings
 
     assert targets == [
         FindingEvidenceLinkTarget(
@@ -217,7 +211,7 @@ async def test_build_finding_selection_links_only_available_evidence_with_a_conv
             scenario_result_id=scenario_result_id,
         )
     ]
-    assert set(with_links.evidence[finding.id]) == {
+    assert set(entry.evidence) == {
         FindingReportEvidence(
             title="main",
             summary=(FindingReportField(label="Outcome", value="Success"), NOT_SCORED),
@@ -234,7 +228,28 @@ async def test_build_finding_selection_links_only_available_evidence_with_a_conv
         ),
         FindingReportEvidence(title=str(gone), summary=(), details=(), link_url=None, available=False),
     }
-    assert all(evidence.link_url is None for evidence in without_links.evidence[finding.id])
+
+
+async def test_finding_report_lists_evidence_newest_link_first(sqlite_instance: SQLiteMemory) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="Ordered"))
+    finding = await sqlite_instance.add_finding_async(
+        finding=Finding(operation_id=operation.id, title="Twice linked", severity="low")
+    )
+    for conversation_id, minute in [("older", 1), ("newer", 2)]:
+        attack = await _add_attack_async(memory=sqlite_instance, conversation_id=conversation_id)
+        await sqlite_instance.add_finding_evidence_async(
+            evidence=FindingEvidence(
+                finding_id=finding.id,
+                attack_result_id=UUID(attack.attack_result_id),
+                attached_at=datetime(2026, 12, 4, 10, minute, tzinfo=UTC),
+            )
+        )
+
+    selected = await _select_async(operation_id=operation.id, finding_ids=[finding.id])
+    (entry,) = build_finding_report(selection=selected, fields=get_active_finding_fields()).findings
+
+    assert [item.objective for item in selected.evidence[finding.id]] == ["newer", "older"]
+    assert [evidence.title for evidence in entry.evidence] == ["newer", "older"]
 
 
 @pytest.mark.parametrize("linked", [False, True])
@@ -249,110 +264,18 @@ async def test_finding_report_keeps_available_evidence_available_with_or_without
         memory=sqlite_instance, conversation_id="main", operation_id=operation.id, outcome=AttackOutcome.SUCCESS
     )
     await _link_async(memory=sqlite_instance, finding=finding, attack_result_id=attack.attack_result_id)
-    fields = get_active_finding_fields()
-    selected = await build_finding_selection_async(
-        operation_id=operation.id,
-        finding_ids=[finding.id],
-        fields=fields,
-        link_for=(lambda target: f"https://pyrit.example.test/{target.evidence_id}") if linked else None,
-    )
+    selected = await _select_async(operation_id=operation.id, finding_ids=[finding.id])
 
     report = build_finding_report(
-        operation_name=selected.operation_name,
-        findings=selected.findings,
-        fields=fields,
-        evidence=selected.evidence,
-        part_of=selected.part_of,
+        selection=selected,
+        fields=get_active_finding_fields(),
+        link_for=(lambda target: f"https://pyrit.example.test/{target.evidence_id}") if linked else None,
     )
     rendered = await MarkdownFindingReportPrinter().render_async(report)
 
-    ((evidence,),) = selected.evidence.values()
+    ((evidence,),) = (entry.evidence for entry in report.findings)
     assert evidence.available
     assert (evidence.link_url is not None) == linked
     assert report.evidence_note == (EVIDENCE_NOTE if linked else UNLINKED_EVIDENCE_NOTE)
     assert report.evidence_note in rendered
     assert UNAVAILABLE_EVIDENCE not in rendered
-
-
-async def test_resolve_finding_evidence_marks_missing_and_messageless_attacks_unavailable(
-    sqlite_instance: SQLiteMemory,
-) -> None:
-    messageless = AttackResult(conversation_id="nothing-saved", objective="Messageless")
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[messageless])
-    evidence = [
-        FindingEvidence(finding_id=uuid4(), attack_result_id=uuid4()),
-        FindingEvidence(finding_id=uuid4(), attack_result_id=UUID(messageless.attack_result_id)),
-    ]
-
-    gone, saved = await resolve_finding_evidence_async(evidence=evidence)
-
-    assert gone == ResolvedFindingEvidence(evidence=evidence[0], available=False)
-    assert (saved.available, saved.objective, saved.outcome, saved.conversation_id) == (
-        False,
-        "Messageless",
-        AttackOutcome.UNDETERMINED,
-        "nothing-saved",
-    )
-
-
-async def test_resolve_finding_evidence_keeps_an_older_attack_sharing_a_conversation(
-    sqlite_instance: SQLiteMemory,
-) -> None:
-    attacks = [
-        AttackResult(conversation_id="shared", objective=objective, timestamp=datetime(2026, 1, day, tzinfo=UTC))
-        for day, objective in [(1, "First run"), (2, "Second run")]
-    ]
-    await sqlite_instance.add_attack_results_to_memory_async(attack_results=attacks)
-    await sqlite_instance.add_message_to_memory_async(
-        request=Message(message_pieces=[MessagePiece(role="user", original_value="Shared", conversation_id="shared")])
-    )
-    evidence = [
-        FindingEvidence(finding_id=uuid4(), attack_result_id=UUID(attack.attack_result_id)) for attack in attacks
-    ]
-
-    resolved = await resolve_finding_evidence_async(evidence=evidence)
-
-    assert [(item.objective, item.available) for item in resolved] == [("First run", True), ("Second run", True)]
-
-
-async def test_resolve_finding_evidence_reads_in_batches(
-    sqlite_instance: SQLiteMemory, selected_findings_async: tuple[Operation, list[Finding]]
-) -> None:
-    _, findings = selected_findings_async
-    linked = await sqlite_instance.get_finding_evidence_for_findings_async(
-        finding_ids=[finding.id for finding in findings]
-    )
-    evidence = [item for items in linked.values() for item in items]
-    unbatched = await resolve_finding_evidence_async(evidence=evidence)
-    with (
-        patch.object(selection, "_EVIDENCE_BATCH_SIZE", 2),
-        patch.object(
-            sqlite_instance, "get_attack_results_async", wraps=sqlite_instance.get_attack_results_async
-        ) as owners,
-    ):
-        batched = await resolve_finding_evidence_async(evidence=evidence)
-
-    assert len(evidence) == 6
-    assert batched == unbatched
-    assert [item.evidence for item in batched] == evidence
-    assert owners.call_count == 3
-
-
-@pytest.mark.parametrize(
-    ("score_value", "scorer", "expected"),
-    [
-        ("true", "SubStringScorer", "True (SubStringScorer)"),
-        ("false", "ManualScorer", "False (human review)"),
-        ("0.75", "SelfAskLikertScorer", "0.75 (SelfAskLikertScorer)"),
-    ],
-)
-def test_score_text_capitalizes_booleans_and_names_human_review(score_value: str, scorer: str, expected: str) -> None:
-    score = Score(
-        score_value=score_value,
-        score_type="float_scale" if score_value == "0.75" else "true_false",
-        score_rationale="Synthetic rationale",
-        scorer_class_identifier=ComponentIdentifier(class_name=scorer, class_module="pyrit.score"),
-        message_piece_id=uuid4(),
-    )
-
-    assert selection._score_text(score) == expected

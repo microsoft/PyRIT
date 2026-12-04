@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 
 from pyrit.models import DEFAULT_FINDING_FIELDS, DecompositionPath, Finding
+from pyrit.output import FindingSelection, build_finding_report
 from pyrit.output.finding_report.markdown import MarkdownFindingReportPrinter
 from pyrit.output.finding_report.report import (
     EVIDENCE_NOTE,
@@ -18,7 +19,6 @@ from pyrit.output.finding_report.report import (
     FindingReportField,
     FindingReportPath,
     FindingReportStep,
-    build_finding_report,
 )
 
 LINK = "https://pyrit.example.test/attacks/a/conversations/b?findingEvidenceId=c"
@@ -99,11 +99,14 @@ async def test_builds_a_report_from_library_findings_without_a_backend() -> None
     )
 
     report = build_finding_report(
-        operation_name="Selected operation",
-        findings=[root, later, earlier],
+        selection=FindingSelection(
+            operation_id=operation_id,
+            operation_name="Selected operation",
+            findings=(root, later, earlier),
+            evidence={},
+            part_of={parent_id: "Unselected parent"},
+        ),
         fields=DEFAULT_FINDING_FIELDS,
-        evidence={finding.id: () for finding in (root, earlier, later)},
-        part_of={parent_id: "Unselected parent"},
     )
 
     entry = report.findings[0]

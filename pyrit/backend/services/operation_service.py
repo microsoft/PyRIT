@@ -32,9 +32,9 @@ from pyrit.models import (
     FindingFields,
     Operation,
     OperationCreate,
+    ResolvedFindingEvidence,
     is_finding_path_complete,
 )
-from pyrit.output.finding_report.selection import ResolvedFindingEvidence, resolve_finding_evidence_async
 from pyrit.setup.finding_fields import get_active_finding_fields
 
 
@@ -351,7 +351,9 @@ class OperationService:
             finding_id=finding_id, limit=limit + 1, offset=offset
         )
         has_more = len(evidence) > limit
-        resolved = await resolve_finding_evidence_async(evidence=evidence[:limit])
+        resolved = await CentralMemory.get_memory_instance().get_resolved_finding_evidence_async(
+            evidence=evidence[:limit]
+        )
         return FindingEvidenceListResponse(
             items=[_evidence_item(item) for item in resolved],
             has_more=has_more,

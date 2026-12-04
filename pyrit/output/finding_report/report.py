@@ -4,8 +4,8 @@
 """An Operation's findings laid out for a report, and the text every report format shares."""
 
 import re
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from uuid import UUID
 
@@ -16,6 +16,9 @@ from pyrit.models import (
     Finding,
     FindingCreate,
     FindingFields,
+    ResolvedFindingEvidence,
+    Score,
+    ScoreStatus,
     is_finding_path_complete,
 )
 
@@ -27,6 +30,9 @@ PATHS_LABEL = "Paths"
 PATH_STEP_SEPARATOR = " → "
 STEP_NOT_DEMONSTRATED = "not demonstrated"
 
+_HUMAN_SCORER = "ManualScorer"
+_UNKNOWN_SCORER = "Unknown"
+_BOOLEAN_SCORES = {"true": "True", "false": "False"}
 _LINE_BREAK = re.compile("\r\n|[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]")
 _UNPRINTABLE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]")
 
@@ -112,8 +118,7 @@ class FindingReportEntry:
     A finding's title, severity, other populated fields in report order, evidence, paths, and sub-findings.
 
     ``number`` places the finding in the report, for example ``1.2`` for the second sub-finding of the first
-    finding, so path steps can refer to sub-findings. ``finding_id`` is the saved finding's ID, which
-    ``build_finding_report`` sets.
+    finding, so path steps can refer to sub-findings.
     """
 
     title: str
@@ -124,7 +129,6 @@ class FindingReportEntry:
     demonstrated: bool = True
     paths: tuple[FindingReportPath, ...] = ()
     children: tuple["FindingReportEntry", ...] = ()
-    finding_id: UUID | None = None
 
     @property
     def heading(self) -> str:
@@ -139,37 +143,41 @@ class FindingReportEntry:
 
 @dataclass(frozen=True)
 class FindingReport:
-    """An Operation's selected findings, in report order. Sub-findings are nested in their parents."""
+    """
+    An Operation's selected findings, in report order. Sub-findings are nested in their parents.
+
+    ``evidence_note`` opens the report and says whether evidence links to the PyRIT dashboard.
+    """
 
     operation_name: str
     findings: tuple[FindingReportEntry, ...]
-
-    @property
-    def evidence_note(self) -> str:
-        """The report's opening note. It mentions dashboard links unless available evidence is listed without one."""
-        # Depth-first without recursion, so a deep decomposition cannot exhaust the stack.
-        pending = list(self.findings)
-        while pending:
-            entry = pending.pop()
-            if any(item.available and item.link_url is None for item in entry.evidence):
-                return UNLINKED_EVIDENCE_NOTE
-            pending.extend(entry.children)
-        return EVIDENCE_NOTE
+    evidence_note: str = EVIDENCE_NOTE
 
 
 @dataclass(frozen=True)
 class FindingSelection:
     """
-    An Operation's selected findings with their evidence: the inputs of ``build_finding_report``.
+    An Operation's selected findings, each with its resolved evidence, newest link first.
 
     ``evidence`` is keyed by finding ID, and ``part_of`` holds the titles of parents outside the selection, keyed by
-    the parent's ID. Missing evidence means none, so a selection can be built from findings alone.
+    the parent's ID.
     """
 
+    operation_id: UUID
     operation_name: str
     findings: tuple[Finding, ...]
-    evidence: Mapping[UUID, tuple[FindingReportEvidence, ...]] = field(default_factory=dict)
-    part_of: Mapping[UUID, str] = field(default_factory=dict)
+    evidence: Mapping[UUID, tuple[ResolvedFindingEvidence, ...]]
+    part_of: Mapping[UUID, str]
+
+
+@dataclass(frozen=True)
+class FindingEvidenceLinkTarget:
+    """What a link to available evidence can point at: the evidence, its attack, and the conversation to open."""
+
+    evidence_id: UUID
+    attack_result_id: UUID
+    conversation_id: str
+    scenario_result_id: UUID | None
 
 
 def finding_report_entry(
@@ -211,26 +219,26 @@ def finding_report_entry(
 
 def build_finding_report(
     *,
-    operation_name: str,
-    findings: Sequence[Finding],
+    selection: FindingSelection,
     fields: FindingFields,
-    evidence: Mapping[UUID, tuple[FindingReportEvidence, ...]],
-    part_of: Mapping[UUID, str],
+    link_for: Callable[[FindingEvidenceLinkTarget], str] | None = None,
 ) -> FindingReport:
     """
     Build a numbered report, preserving root order and sorting children oldest first.
 
+    Each piece of evidence appears as its attack's objective, outcome, and score, in the selection's order.
+
     Args:
-        operation_name (str): The report's operation name.
-        findings (Sequence[Finding]): Complete selected subtrees, without repeated findings.
+        selection (FindingSelection): Complete selected subtrees, without repeated findings, and their evidence. A
+            finding without an evidence entry has no evidence.
         fields (FindingFields): The finding fields that label each finding's values.
-        evidence (Mapping[UUID, tuple[FindingReportEvidence, ...]]): Projected evidence for each finding. A
-            finding without an entry has no evidence.
-        part_of (Mapping[UUID, str]): Titles of parents outside the selected subtrees.
+        link_for (Callable[[FindingEvidenceLinkTarget], str] | None): Builds the link for evidence whose
+            conversation can be opened, such as a PyRIT dashboard route. Defaults to None, for a report without links.
 
     Returns:
         FindingReport: The report, ready for a formatter without further data access.
     """
+    findings = selection.findings
     by_id = {finding.id: finding for finding in findings}
     roots = [finding for finding in findings if finding.parent_finding_id not in by_id]
     children = sorted(
@@ -245,10 +253,75 @@ def build_finding_report(
         )
         for finding in (*roots, *children)
     )
+    evidence = {
+        finding.id: tuple(
+            _project_evidence(resolved=item, operation_id=selection.operation_id, link_for=link_for)
+            for item in selection.evidence.get(finding.id, ())
+        )
+        for finding in findings
+    }
     return FindingReport(
-        operation_name=operation_name,
-        findings=_project_entries(tree=tree, findings=by_id, fields=fields, evidence=evidence, part_of=part_of),
+        operation_name=selection.operation_name,
+        findings=_project_entries(
+            tree=tree, findings=by_id, fields=fields, evidence=evidence, part_of=selection.part_of
+        ),
+        evidence_note=EVIDENCE_NOTE if link_for is not None else UNLINKED_EVIDENCE_NOTE,
     )
+
+
+def _project_evidence(
+    *,
+    resolved: ResolvedFindingEvidence,
+    operation_id: UUID,
+    link_for: Callable[[FindingEvidenceLinkTarget], str] | None,
+) -> FindingReportEvidence:
+    if resolved.outcome is None:
+        # The attack result is gone, so its saved ID stands in for its objective.
+        return FindingReportEvidence(
+            title=str(resolved.evidence.attack_result_id), summary=(), details=(), link_url=None, available=False
+        )
+    objective = resolved.objective if resolved.objective and resolved.objective.strip() else "No objective"
+    summary = (
+        FindingReportField(label="Outcome", value=resolved.outcome.value.capitalize()),
+        FindingReportField(label="Score", value=_score_text(resolved.score)),
+    )
+    details = []
+    if resolved.score is not None and resolved.score.score_rationale:
+        details.append(FindingReportField(label="Rationale", value=resolved.score.score_rationale))
+    # As on the dashboard, an attack's Operation is named only when it isn't the report's own.
+    if resolved.source_operation_id != operation_id:
+        details.append(
+            FindingReportField(label="From operation", value=resolved.source_operation_name or "Not in an operation")
+        )
+    link_url = None
+    if link_for is not None and resolved.available and resolved.conversation_id is not None:
+        link_url = link_for(
+            FindingEvidenceLinkTarget(
+                evidence_id=resolved.evidence.id,
+                attack_result_id=resolved.evidence.attack_result_id,
+                conversation_id=resolved.conversation_id,
+                scenario_result_id=resolved.scenario_result_id,
+            )
+        )
+    return FindingReportEvidence(
+        title=objective,
+        summary=summary,
+        details=tuple(details),
+        link_url=link_url,
+        available=resolved.available,
+    )
+
+
+def _score_text(score: Score | None) -> str:
+    if score is None:
+        return "Not scored"
+    if score.status == ScoreStatus.UNDETERMINED:
+        value = "Undetermined"
+    else:
+        value = _BOOLEAN_SCORES.get(str(score.score_value).lower(), str(score.score_value))
+    identifier = score.scorer_class_identifier
+    scorer = identifier.class_name if identifier and identifier.class_name else _UNKNOWN_SCORER
+    return f"{value} ({'human review' if scorer == _HUMAN_SCORER else scorer})"
 
 
 def _project_entries(
@@ -282,7 +355,6 @@ def _project_entries(
                 for index, path in enumerate(finding.paths, start=1)
             ),
             children=tuple(entries[child] for child in tree.get_children(finding_id)),
-            finding_id=finding_id,
         )
     return tuple(entries[root] for root in tree.roots)
 

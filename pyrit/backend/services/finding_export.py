@@ -27,7 +27,7 @@ from pyrit.backend.models.operations import (
     FindingExportFormat,
     FindingExportRequest,
 )
-from pyrit.output import FindingEvidenceLinkTarget, build_finding_selection_async
+from pyrit.output import FindingEvidenceLinkTarget, build_finding_report, build_finding_selection_async
 from pyrit.output.finding_report.markdown import MarkdownFindingReportPrinter
 from pyrit.output.finding_report.report import (
     DETAIL_SEPARATOR,
@@ -38,7 +38,6 @@ from pyrit.output.finding_report.report import (
     FindingReportEntry,
     FindingReportEvidence,
     FindingReportField,
-    build_finding_report,
     plain_text,
 )
 from pyrit.output.finding_report.word import add_word_paths
@@ -109,18 +108,12 @@ def _export_filename(*, operation_id: UUID, extension: str, now: datetime) -> st
 async def _build_report_async(*, operation_id: UUID, request: FindingExportRequest) -> FindingReport:
     fields = get_active_finding_fields()
     selection = await build_finding_selection_async(
-        operation_id=operation_id,
-        finding_ids=request.finding_ids,
-        fields=fields,
-        link_for=partial(_conversation_link, dashboard_origin=request.dashboard_origin),
-        max_findings=MAX_EXPORT_FINDINGS,
+        operation_id=operation_id, finding_ids=request.finding_ids, fields=fields, max_findings=MAX_EXPORT_FINDINGS
     )
     return build_finding_report(
-        operation_name=selection.operation_name,
-        findings=selection.findings,
+        selection=selection,
         fields=fields,
-        evidence=selection.evidence,
-        part_of=selection.part_of,
+        link_for=partial(_conversation_link, dashboard_origin=request.dashboard_origin),
     )
 
 

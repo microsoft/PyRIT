@@ -251,29 +251,26 @@ await output_score_async([attack_result.last_score])
 # ## Printing Finding Reports
 #
 # `build_finding_selection_async` reads an Operation's selected findings from memory, each with all
-# of its sub-findings and evidence, as CoPyRIT's findings export does. Build a report from the
-# selection and print it with `output_finding_report_async`:
+# of its sub-findings and evidence, as CoPyRIT's findings export does. `build_finding_report` lays
+# the selection out as a report, and `output_finding_report_async` prints it.
 #
-# ```python
-# from pyrit.output import build_finding_selection_async, output_finding_report_async
-# from pyrit.output.finding_report.report import build_finding_report
-# from pyrit.setup.finding_fields import get_active_finding_fields
-#
-# fields = get_active_finding_fields()
-# selection = await build_finding_selection_async(operation_id=operation_id, finding_ids=finding_ids, fields=fields)
-# report = build_finding_report(
-#     operation_name=selection.operation_name,
-#     findings=selection.findings,
-#     fields=fields,
-#     evidence=selection.evidence,
-#     part_of=selection.part_of,
-# )
-# await output_finding_report_async(report)
-# ```
-#
-# Pass `link_for` to link each piece of evidence whose conversation can be opened, for example to
-# your dashboard. Without it, the report lists evidence without links. Pass
-# `max_findings` to cap the selection, counting sub-findings.
+# Pass `link_for` to `build_finding_report` to link each piece of evidence whose conversation can be
+# opened, for example to your dashboard. Without it, the report lists evidence without links. Pass
+# `max_findings` to `build_finding_selection_async` to cap the selection, counting sub-findings.
+
+# %%
+from pyrit.models import Finding, Operation
+from pyrit.output import build_finding_report, build_finding_selection_async, output_finding_report_async
+from pyrit.setup.finding_fields import get_active_finding_fields
+
+operation = await memory.add_operation_async(Operation(name="Output guide"))
+finding = await memory.add_finding_async(
+    finding=Finding(operation_id=operation.id, title="Joke ranks people by height", severity="low")
+)
+
+fields = get_active_finding_fields()
+selection = await build_finding_selection_async(operation_id=operation.id, finding_ids=[finding.id], fields=fields)
+await output_finding_report_async(build_finding_report(selection=selection, fields=fields))
 
 # %% [markdown]
 # ## Publishing Findings
