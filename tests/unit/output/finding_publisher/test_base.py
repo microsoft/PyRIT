@@ -6,13 +6,15 @@ import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
 from pyrit.models import (
+    AttackOutcome,
     ComponentIdentifier,
     Finding,
+    FindingEvidence,
     FindingField,
     FindingFields,
     FindingPublishDestination,
@@ -21,8 +23,10 @@ from pyrit.models import (
     FindingPublishProblem,
     FindingPublishRequester,
     FindingPublishResult,
+    ResolvedFindingEvidence,
 )
 from pyrit.output import (
+    FindingEvidenceLinkTarget,
     FindingPublishCreateError,
     FindingPublishDeadlineError,
     FindingPublisher,
@@ -60,12 +64,20 @@ def _finding(title: str, *, parent: Finding | None = None, minutes: int = 0, **v
     )
 
 
+def _selection(
+    *findings: Finding, evidence: dict[UUID, tuple[ResolvedFindingEvidence, ...]] | None = None
+) -> FindingSelection:
+    return FindingSelection(
+        operation_id=OPERATION_ID, operation_name="Operation", findings=findings, evidence=evidence or {}, part_of={}
+    )
+
+
 ROOT = _finding("Root A", field_values={"description": "Secret description"})
 CHILD = _finding("Child B", parent=ROOT, minutes=1)
 SECOND = _finding("Root C")
 THIRD = _finding("Root D")
 SKIPPED = _finding("Skipped E", demonstrated=False)
-SELECTION = FindingSelection(operation_name="Operation", findings=(ROOT, SECOND, THIRD, SKIPPED, CHILD))
+SELECTION = _selection(ROOT, SECOND, THIRD, SKIPPED, CHILD)
 PLAN_ORDER = [ROOT.id, CHILD.id, SECOND.id, THIRD.id]
 
 
@@ -88,6 +100,7 @@ class _FakePublisher(FindingPublisher):
         self._plan_problems = plan_problems or {}
         self._hang_on = hang_on
         self.hanging = asyncio.Event()
+        self.links: list[str | None] = []
         self._next_id = 100
 
     @property
@@ -128,6 +141,7 @@ class _FakePublisher(FindingPublisher):
         deadline: float | None,
     ) -> FindingPublishedItem:
         self.calls.append(f"create {item.finding.title} under {parent_external_id}")
+        self.links.extend(evidence.link_url for evidence in item.entry.evidence)
         if self._on_create is not None:
             self._on_create()
         outcome = self._outcomes.get(item.finding.title)
@@ -191,12 +205,51 @@ async def test_preview_returns_the_destination_plan_and_digest() -> None:
     assert preview.plan_digest == plan.digest(identifier_hash=publisher.get_identifier().hash, destination="12345")
 
 
+def _linked_selection() -> FindingSelection:
+    evidence = ResolvedFindingEvidence(
+        evidence=FindingEvidence(finding_id=ROOT.id, attack_result_id=uuid4()),
+        available=True,
+        source_operation_id=OPERATION_ID,
+        objective="Crescendo run",
+        outcome=AttackOutcome.SUCCESS,
+        conversation_id="main",
+    )
+    return _selection(ROOT, CHILD, evidence={ROOT.id: (evidence,)})
+
+
+def _link(target: FindingEvidenceLinkTarget) -> str:
+    return f"https://copyrit.example.test/conversations/{target.conversation_id}"
+
+
+async def test_publish_passes_evidence_links_to_each_create() -> None:
+    publisher = _FakePublisher()
+
+    await publisher.publish_async(selection=_linked_selection(), fields=FIELDS, destination="12345", link_for=_link)
+
+    assert publisher.links == ["https://copyrit.example.test/conversations/main"]
+
+
+async def test_plan_digest_does_not_depend_on_evidence_links() -> None:
+    publisher = _FakePublisher()
+
+    linked = await publisher.preview_async(
+        selection=_linked_selection(), fields=FIELDS, destination="12345", link_for=_link
+    )
+    unlinked = await publisher.preview_async(selection=_linked_selection(), fields=FIELDS, destination="12345")
+
+    assert linked.plan_digest == unlinked.plan_digest
+
+
 async def test_preview_opens_the_destination_despite_problems() -> None:
     invalid = _finding("Invalid", severity="unknown")
     publisher = _FakePublisher()
 
     preview = await publisher.preview_async(
-        selection=FindingSelection(operation_name="Operation", findings=(invalid,)), fields=FIELDS, destination="1"
+        selection=_selection(
+            invalid,
+        ),
+        fields=FIELDS,
+        destination="1",
     )
 
     assert [(problem.title, problem.message) for problem in preview.problems] == [
@@ -210,7 +263,7 @@ async def test_preview_leaves_retired_values_and_skipped_findings_unchecked() ->
     skipped = _finding("Draft", severity="unknown", demonstrated=False)
 
     preview = await _FakePublisher().preview_async(
-        selection=FindingSelection(operation_name="Operation", findings=(retired, skipped)),
+        selection=_selection(retired, skipped),
         fields=FIELDS,
         destination="1",
     )
@@ -234,7 +287,11 @@ async def test_publish_raises_problems_before_opening_the_destination() -> None:
 
     with pytest.raises(FindingPublishValidationError, match="Fix 1 problem") as raised:
         await publisher.publish_async(
-            selection=FindingSelection(operation_name="Operation", findings=(invalid,)), fields=FIELDS, destination="1"
+            selection=_selection(
+                invalid,
+            ),
+            fields=FIELDS,
+            destination="1",
         )
 
     assert [problem.finding_id for problem in raised.value.problems] == [invalid.id]
@@ -391,7 +448,7 @@ async def test_problems_are_listed_in_plan_order() -> None:
     publisher = _FakePublisher(plan_problems={"First": "Title is too long."})
 
     preview = await publisher.preview_async(
-        selection=FindingSelection(operation_name="Operation", findings=(first, second)),
+        selection=_selection(first, second),
         fields=FIELDS,
         destination="12345",
     )

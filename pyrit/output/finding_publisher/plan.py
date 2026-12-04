@@ -5,12 +5,17 @@
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from uuid import UUID
 
 from pyrit.models import Finding, FindingFields, FindingPublishPreviewItem, FindingPublishSkip
-from pyrit.output.finding_report.report import FindingReportEntry, FindingSelection, build_finding_report
+from pyrit.output.finding_report.report import (
+    FindingEvidenceLinkTarget,
+    FindingReportEntry,
+    FindingSelection,
+    build_finding_report,
+)
 
 NOT_DEMONSTRATED_REASON = "Not demonstrated"
 
@@ -54,7 +59,8 @@ class FindingPublishPlan:
         """
         Fingerprint what a publish would create, so it can check that nothing changed since a preview.
 
-        Titles and field values are left out, because a publish checks them again.
+        Titles and field values are left out, because a publish checks them again. Evidence links are left out too:
+        they change what an item says, not which items are created or where.
 
         Args:
             identifier_hash (str): The publisher's identifier hash, which covers its configuration.
@@ -73,31 +79,31 @@ class FindingPublishPlan:
 
 
 def plan_finding_publish(
-    *, selection: FindingSelection, fields: FindingFields, nest_sub_findings: bool = True
+    *,
+    selection: FindingSelection,
+    fields: FindingFields,
+    link_for: Callable[[FindingEvidenceLinkTarget], str] | None = None,
+    nest_sub_findings: bool = True,
 ) -> FindingPublishPlan:
     """
     Plan a publish: order the findings as the reports do, skip those that weren't demonstrated, and decide nesting.
 
     A sub-finding goes under its parent's new item only when the parent is planned in the same run. Otherwise it goes
     under the destination, with its parent's title as ``part_of``. The sub-findings of a skipped finding are still
-    planned.
+    planned. Each item's evidence and paths come from ``build_finding_report``, as the reports show them.
 
     Args:
         selection (FindingSelection): The selected findings, with their evidence and the titles of parents outside
             the selection.
         fields (FindingFields): The finding fields that label the values.
+        link_for (Callable[[FindingEvidenceLinkTarget], str] | None): Builds the link for evidence whose
+            conversation can be opened. Defaults to None, for evidence without links.
         nest_sub_findings (bool): Whether a sub-finding goes under its planned parent's new item. Defaults to True.
 
     Returns:
         FindingPublishPlan: The planned findings, parents before children, and the skipped ones.
     """
-    report = build_finding_report(
-        operation_name=selection.operation_name,
-        findings=selection.findings,
-        fields=fields,
-        evidence=selection.evidence,
-        part_of=selection.part_of,
-    )
+    report = build_finding_report(selection=selection, fields=fields, link_for=link_for)
     findings = {finding.id: finding for finding in selection.findings}
     titles = {**selection.part_of, **{finding_id: finding.title for finding_id, finding in findings.items()}}
     items: list[FindingPublishPlanItem] = []

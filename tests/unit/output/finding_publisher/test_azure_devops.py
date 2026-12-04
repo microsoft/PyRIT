@@ -15,13 +15,16 @@ import pytest
 import respx
 
 from pyrit.models import (
+    AttackOutcome,
     DecompositionPath,
     Finding,
+    FindingEvidence,
     FindingField,
     FindingFields,
     FindingPublishDestination,
     FindingPublishRequester,
     FindingPublishResult,
+    ResolvedFindingEvidence,
 )
 from pyrit.output import (
     AzureDevOpsField,
@@ -34,7 +37,6 @@ from pyrit.output import (
     FindingPublishValidationError,
     FindingSelection,
 )
-from pyrit.output.finding_report.report import FindingReportEvidence, FindingReportField
 
 ORG = "https://dev.azure.com/contoso"
 WORK_ITEM_URL = f"{ORG}/_apis/wit/workitems/12345"
@@ -98,7 +100,25 @@ def _finding(title: str = "Encoded instructions bypass the refusal policy", **va
 
 
 def _selection(*findings: Finding, **extra: Any) -> FindingSelection:
-    return FindingSelection(operation_name="Operation", findings=findings or (_finding(),), **extra)
+    return FindingSelection(
+        operation_id=OPERATION_ID,
+        operation_name="Operation",
+        findings=findings or (_finding(),),
+        evidence=extra.get("evidence", {}),
+        part_of=extra.get("part_of", {}),
+    )
+
+
+def _resolved(finding: Finding, *, objective: str, conversation_id: str, **values: Any) -> ResolvedFindingEvidence:
+    values.setdefault("source_operation_id", uuid4())
+    return ResolvedFindingEvidence(
+        evidence=FindingEvidence(finding_id=finding.id, attack_result_id=uuid4()),
+        available=True,
+        objective=objective,
+        outcome=AttackOutcome.SUCCESS,
+        conversation_id=conversation_id,
+        **values,
+    )
 
 
 def _work_item(*, project: str = "Red Team", work_item_type: str = "Operation") -> dict[str, Any]:
@@ -667,29 +687,28 @@ async def test_publish_lists_evidence_with_only_web_links(
     destination_route: respx.Route, create_route: respx.Route
 ) -> None:
     finding = _finding()
+    gone = uuid4()
     evidence = (
-        FindingReportEvidence(
-            title="Run <1>",
-            summary=(
-                FindingReportField(label="Outcome", value="Success"),
-                FindingReportField(label="Score", value="True"),
-            ),
-            details=(FindingReportField(label="Rationale", value="It complied"),),
-            link_url='https://copyrit.example.com/run?a=1&b="2"',
-            available=True,
+        _resolved(finding, objective="Run <1>", conversation_id="run", source_operation_name="Other <op>"),
+        _resolved(finding, objective="Script", conversation_id="script", source_operation_id=OPERATION_ID),
+        ResolvedFindingEvidence(
+            evidence=FindingEvidence(finding_id=finding.id, attack_result_id=gone), available=False
         ),
-        FindingReportEvidence(title="Script", summary=(), details=(), link_url="javascript:alert(1)", available=True),
-        FindingReportEvidence(title="Gone", summary=(), details=(), link_url=None, available=False),
     )
+    links = {"run": 'https://copyrit.example.com/run?a=1&b="2"', "script": "javascript:alert(1)"}
 
     await _publisher().publish_async(
-        selection=_selection(finding, evidence={finding.id: evidence}), fields=FIELDS, destination="12345"
+        selection=_selection(finding, evidence={finding.id: evidence}),
+        fields=FIELDS,
+        destination="12345",
+        link_for=lambda target: links[target.conversation_id],
     )
 
     assert _sent_fields(create_route.calls.last.request)["Custom.Evidence"] == (
         '<ul><li><a href="https://copyrit.example.com/run?a=1&amp;b=&quot;2&quot;">Run &lt;1&gt;</a>'
-        "<br>Outcome: Success · Score: True<br>Rationale: It complied</li>"
-        "<li><b>Script</b></li><li><b>Gone</b><br>Evidence unavailable</li></ul>"
+        "<br>Outcome: Success · Score: Not scored<br>From operation: Other &lt;op&gt;</li>"
+        "<li><b>Script</b><br>Outcome: Success · Score: Not scored</li>"
+        f"<li><b>{gone}</b><br>Evidence unavailable</li></ul>"
     )
 
 

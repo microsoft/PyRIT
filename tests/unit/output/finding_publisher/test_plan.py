@@ -1,14 +1,24 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 
-from pyrit.models import DecompositionPath, Finding, FindingField, FindingFields, FindingPublishSkip
-from pyrit.output import FindingPublishPlan, FindingSelection, plan_finding_publish
-from pyrit.output.finding_report.report import FindingReportEvidence
+from pyrit.models import (
+    AttackOutcome,
+    DecompositionPath,
+    Finding,
+    FindingEvidence,
+    FindingField,
+    FindingFields,
+    FindingPublishSkip,
+    ResolvedFindingEvidence,
+)
+from pyrit.output import FindingEvidenceLinkTarget, FindingPublishPlan, FindingSelection, plan_finding_publish
 
 OPERATION_ID = uuid4()
 CREATED_AT = datetime(2026, 12, 1, tzinfo=UTC)
@@ -16,7 +26,6 @@ FIELDS = FindingFields(
     severity=FindingField(key="severity", label="Severity", type="choice", options=[("high", "High"), ("low", "Low")]),
     fields=[FindingField(key="description", label="Description", type="multiline")],
 )
-EVIDENCE = FindingReportEvidence(title="Crescendo run", summary=(), details=(), link_url=None, available=True)
 
 
 def _finding(
@@ -40,11 +49,33 @@ def _finding(
     )
 
 
-def _plan(*findings: Finding, nest_sub_findings: bool = True, **selection: object) -> FindingPublishPlan:
+def _plan(
+    *findings: Finding,
+    nest_sub_findings: bool = True,
+    link_for: Callable[[FindingEvidenceLinkTarget], str] | None = None,
+    evidence: dict[UUID, tuple[ResolvedFindingEvidence, ...]] | None = None,
+    part_of: dict[UUID, str] | None = None,
+) -> FindingPublishPlan:
+    selection = FindingSelection(
+        operation_id=OPERATION_ID,
+        operation_name="Operation",
+        findings=findings,
+        evidence=evidence or {},
+        part_of=part_of or {},
+    )
     return plan_finding_publish(
-        selection=FindingSelection(operation_name="Operation", findings=findings, **selection),  # type: ignore[arg-type]
-        fields=FIELDS,
-        nest_sub_findings=nest_sub_findings,
+        selection=selection, fields=FIELDS, link_for=link_for, nest_sub_findings=nest_sub_findings
+    )
+
+
+def _evidence(finding: Finding) -> ResolvedFindingEvidence:
+    return ResolvedFindingEvidence(
+        evidence=FindingEvidence(finding_id=finding.id, attack_result_id=uuid4()),
+        available=True,
+        source_operation_id=OPERATION_ID,
+        objective="Crescendo run",
+        outcome=AttackOutcome.SUCCESS,
+        conversation_id="main",
     )
 
 
@@ -107,12 +138,22 @@ def test_plan_joins_each_item_to_its_report_entry_with_missing_evidence_as_none(
     with_evidence = _finding("With evidence")
     without_evidence = _finding("Without evidence")
 
-    plan = _plan(with_evidence, without_evidence, evidence={with_evidence.id: (EVIDENCE,)})
+    plan = _plan(with_evidence, without_evidence, evidence={with_evidence.id: (_evidence(with_evidence),)})
 
-    assert [(item.entry.finding_id, item.entry.evidence) for item in plan.items] == [
-        (with_evidence.id, (EVIDENCE,)),
-        (without_evidence.id, ()),
+    assert [(item.entry.finding_id, [e.title for e in item.entry.evidence]) for item in plan.items] == [
+        (with_evidence.id, ["Crescendo run"]),
+        (without_evidence.id, []),
     ]
+
+
+@pytest.mark.parametrize("link_for", [None, lambda target: f"https://example.test/{target.conversation_id}"])
+def test_plan_links_evidence_only_with_a_link_builder(link_for: Any) -> None:
+    finding = _finding("Linked")
+
+    plan = _plan(finding, evidence={finding.id: (_evidence(finding),)}, link_for=link_for)
+
+    expected = None if link_for is None else "https://example.test/main"
+    assert [e.link_url for e in plan.items[0].entry.evidence] == [expected]
 
 
 def test_plan_items_carry_paths_from_the_report() -> None:

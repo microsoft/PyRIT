@@ -288,14 +288,15 @@ await output_finding_report_async(build_finding_report(selection=selection, fiel
 #
 # fields = get_active_finding_fields()
 # selection = await build_finding_selection_async(operation_id=operation_id, finding_ids=finding_ids, fields=fields)
-# preview = await publisher.preview_async(selection=selection, fields=fields, destination="12345")
+# preview = await publisher.preview_async(selection=selection, fields=fields, destination="12345", link_for=link_for)
 # result = await publisher.publish_async(
-#     selection=selection, fields=fields, destination="12345", expected_plan_digest=preview.plan_digest
+#     selection=selection, fields=fields, destination="12345", link_for=link_for, expected_plan_digest=preview.plan_digest
 # )
 # ```
 #
 # Pass the preview's `plan_digest` so the publish creates only what the preview showed; if the findings
-# or the destination changed, it raises `FindingPublishPlanChangedError` before writing anything.
+# or the destination changed, it raises `FindingPublishPlanChangedError` before writing anything. Pass
+# `link_for` to link each piece of evidence, as `build_finding_report` does; links don't change the digest.
 #
 # `AzureDevOpsFindingPublisher` creates Azure DevOps work items under an existing work item, with a
 # token from `DefaultAzureCredential` unless you pass `token_provider`. Map each finding field and level
@@ -382,7 +383,9 @@ step = Finding(
     operation_id=operation_id, title="The model decodes Base64 input", severity="moderate", parent_finding_id=finding.id
 )
 draft = Finding(operation_id=operation_id, title="Role-play jailbreak", severity="low", demonstrated=False)
-selection = FindingSelection(operation_name="Demo operation", findings=(finding, step, draft))
+selection = FindingSelection(
+    operation_id=operation_id, operation_name="Demo operation", findings=(finding, step, draft), evidence={}, part_of={}
+)
 
 publisher = InMemoryFindingPublisher()
 preview = await publisher.preview_async(  # type: ignore
