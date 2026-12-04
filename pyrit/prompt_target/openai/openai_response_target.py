@@ -9,6 +9,7 @@ from contextlib import AsyncExitStack
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -17,6 +18,7 @@ from typing import (
     assert_never,
     cast,
 )
+from urllib.parse import urlparse
 
 from openai.types.responses import FunctionToolParam, Response, ResponseOutputRefusal, ResponseOutputText
 from openai.types.shared import ReasoningEffort
@@ -29,7 +31,7 @@ from pyrit.exceptions import (
     PyritException,
     pyrit_target_retry,
 )
-from pyrit.memory.storage import convert_local_image_to_data_url_async
+from pyrit.memory.storage import convert_local_file_to_data_url_async, convert_local_image_to_data_url_async
 from pyrit.models import (
     ComponentIdentifier,
     JsonResponseConfig,
@@ -71,13 +73,18 @@ from pyrit.prompt_target.common.utils import (
     nested_tools,
     validate_temperature,
     validate_top_p,
+    without_tool_settings,
 )
 from pyrit.prompt_target.openai._response_adapter import ResponsesResponseAdapter
 from pyrit.prompt_target.openai._response_adapter import token_usage_from_responses as token_usage_from_responses
 from pyrit.prompt_target.openai.openai_target import OpenAITarget
 
 if TYPE_CHECKING:
-    from openai.types.responses import ResponseFunctionToolCallParam, ResponseInputImageParam
+    from openai.types.responses import (
+        ResponseFunctionToolCallParam,
+        ResponseInputFileParam,
+        ResponseInputImageParam,
+    )
     from openai.types.responses.response_input_item_param import FunctionCallOutput
 
 logger = logging.getLogger(__name__)
@@ -148,6 +155,7 @@ class OpenAIResponseTarget(OpenAITarget):
     """
 
     _SUPPORTS_TOOL_CALL_HISTORY = True
+    _SUPPORTS_CHAT_CAPABILITY_PROBES = True
     RUNS_TOOLS_LOCALLY = True
     _SUPPORTED_GENERATION_CAPABILITIES: ClassVar[frozenset[CapabilityName]] = frozenset({CapabilityName.TEMPERATURE})
     _WEB_SEARCH_TOOL_TYPES = frozenset({"web_search", "web_search_preview"})
@@ -163,12 +171,16 @@ class OpenAIResponseTarget(OpenAITarget):
                 {
                     frozenset(["text"]),
                     frozenset(["text", "image_path"]),
+                    frozenset(["binary_path"]),
+                    frozenset(["text", "binary_path"]),
                     frozenset(["function_call"]),
                     frozenset(["tool_call"]),
                     frozenset(["function_call_output"]),
                     frozenset(["reasoning"]),
                 }
             ),
+            # input_file_types keeps its "*/*" default: accepted file types depend on the provider and model, so
+            # files are not rejected before the endpoint sees them.
         )
     )
     _response_adapter = ResponsesResponseAdapter()
@@ -402,6 +414,19 @@ class OpenAIResponseTarget(OpenAITarget):
         """
         return bool(self._direct_tools or self._tool_providers or self._custom_functions)
 
+    def _capability_probe_attributes(self) -> dict[str, Any]:
+        """
+        Keep configured tools out of capability probes.
+
+        Returns:
+            dict[str, Any]: Passthrough parameters without tool settings, with local tool execution off.
+        """
+        return {
+            "_extra_body_parameters": without_tool_settings(self._extra_body_parameters),
+            "_execute_tools": False,
+            "_suppress_tools": True,
+        }
+
     def _set_openai_env_configuration_vars(self) -> None:
         self.model_name_environment_variable = "OPENAI_RESPONSES_MODEL"
         self.endpoint_environment_variable = "OPENAI_RESPONSES_ENDPOINT"
@@ -423,13 +448,14 @@ class OpenAIResponseTarget(OpenAITarget):
         Convert a single inline piece into a Responses API content item.
 
         Args:
-            piece: The inline piece (text, image_path, blocked error, or structured refusal).
+            piece: The inline piece (text, image_path, binary_path, blocked error, or structured refusal).
 
         Returns:
             A dict in the Responses API content item shape.
 
         Raises:
-            ValueError: If the piece type is not supported for inline content.
+            ValueError: If the piece type is not supported for inline content, or a file is not in
+                a user or developer message.
         """
         structured_refusal = piece.structured_refusal
         if structured_refusal:
@@ -452,9 +478,45 @@ class OpenAIResponseTarget(OpenAITarget):
                 "image_url": data_url,
             }
             return dict(image_item)
+        if piece.converted_value_data_type == "binary_path":
+            return await self._construct_input_file_item_async(piece)
         raise ValueError(f"Unsupported piece type for inline content: {piece.converted_value_data_type}")
 
+    async def _construct_input_file_item_async(self, piece: MessagePiece) -> dict[str, Any]:
+        """
+        Convert a ``binary_path`` piece into a Responses API ``input_file`` content item.
+
+        The file is sent inline as a base64 data URL. Accepted file types depend on the provider
+        and model, so the target checks the file against ``TargetCapabilities.input_file_types``
+        before building the request. OpenAI allows up to 50 MB across all files in one request.
+
+        Args:
+            piece: The ``binary_path`` piece.
+
+        Returns:
+            A dict in the Responses API ``input_file`` shape.
+
+        Raises:
+            ValueError: If the piece is not in a user or developer message.
+        """
+        if piece.api_role not in ["developer", "user"]:
+            raise ValueError(
+                f"File inputs are only supported in user or developer messages. Received role: {piece.api_role}."
+            )
+        file_data = await convert_local_file_to_data_url_async(piece.converted_value)
+        file_item: ResponseInputFileParam = {
+            "type": "input_file",
+            "filename": Path(urlparse(piece.converted_value).path).name,
+            "file_data": file_data,
+        }
+        return dict(file_item)
+
     def _serialize_system_message(self, pieces: list[MessagePiece]) -> dict[str, Any]:
+        for piece in pieces:
+            if piece.converted_value_data_type != "text":
+                raise ValueError(
+                    f"System messages support only text content. Received data type: {piece.converted_value_data_type}."
+                )
         content = [{"type": "input_text", "text": piece.converted_value} for piece in pieces]
         return {"role": "developer", "content": content}
 
@@ -514,7 +576,11 @@ class OpenAIResponseTarget(OpenAITarget):
         data_type = piece.converted_value_data_type
         if data_type == "reasoning":
             return None
-        if data_type in {"text", "image_path"} or piece.is_blocked_error() or piece.structured_refusal is not None:
+        if (
+            data_type in {"text", "image_path", "binary_path"}
+            or piece.is_blocked_error()
+            or piece.structured_refusal is not None
+        ):
             item = await self._construct_input_item_from_piece_async(piece)
             return _SerializedPiece(item=item, placement="inline")
         if data_type == "function_call":
@@ -550,7 +616,8 @@ class OpenAIResponseTarget(OpenAITarget):
             A list of input items ready for the Responses API.
 
         Raises:
-            ValueError: If the conversation is empty or a message has no pieces.
+            ValueError: If the conversation is empty, a message has no pieces, or a system
+                message has non-text content.
         """
         if not conversation:
             raise ValueError("Conversation cannot be empty")

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
+from pydantic import ValidationError
 
 import pyrit.backend.services.scenario_configuration_resolver as _resolver_mod
 import pyrit.backend.services.scenario_progress_read_model as _progress_mod
@@ -53,6 +54,7 @@ from pyrit.models import (
     RetryEvent,
     ScenarioAttackResultDelta,
     ScenarioDatasetOptions,
+    ScenarioDatasetPreparation,
     ScenarioDatasetRequest,
     ScenarioIdentifier,
     ScenarioObjectiveScorerMetrics,
@@ -1456,6 +1458,7 @@ class TestScenarioRunServiceStartRun:
             scenario_result_id=None,
             constructor_kwargs={},
             configuration_metadata=ANY,
+            defer_dataset_preparation=False,
             initial_metadata={
                 _svc_mod._SCHEDULER_METADATA_KEY: _svc_mod._SCHEDULER_METADATA_VALUE,
                 _svc_mod._LAUNCH_REQUEST_METADATA_KEY: ANY,
@@ -3674,6 +3677,54 @@ async def test_legacy_plan_techniques_agree_across_projections(
     assert stored.metadata[SCENARIO_RUN_PLAN_METADATA_KEY] == raw_plan
 
 
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "stored",
+    [{"pending": "yes"}, 1, "yes", None],
+    ids=["non-boolean-pending", "non-object", "non-json-text", "json-null"],
+)
+async def test_malformed_dataset_preparation_fails_run_reads_and_blocks_resume_in_history(
+    *, sqlite_instance: SQLiteMemory, stored: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    """
+    Detail and progress raise on preparation state the model rejects instead of reading it as prepared.
+
+    History keeps listing every run: only the malformed row is reported as not resumable, with a warning.
+    """
+    scenario_result = make_scenario_result(
+        scenario_name="test.malformed_preparation",
+        techniques=["base64"],
+        objective_target_identifier=get_mock_target_identifier(),
+        attack_results={},
+        scenario_run_state=ScenarioRunState.FAILED,
+        metadata={ScenarioDatasetPreparation.METADATA_KEY: stored},
+    )
+    healthy = make_scenario_result(
+        scenario_name="test.prepared",
+        techniques=["base64"],
+        objective_target_identifier=get_mock_target_identifier(),
+        attack_results={},
+        scenario_run_state=ScenarioRunState.FAILED,
+        metadata=ScenarioDatasetPreparation(pending=False).to_metadata(),
+    )
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario_result, healthy])
+    run_id = str(scenario_result.id)
+    service = ScenarioRunService()
+
+    with pytest.raises(ValidationError, match="ScenarioDatasetPreparation"):
+        await service.get_run_async(scenario_result_id=run_id)
+    with pytest.raises(ValidationError, match="ScenarioDatasetPreparation"):
+        await service.get_run_progress_from_storage_async(
+            scenario_result_id=run_id, since=None, limit=25, active_group_ids=[]
+        )
+    with caplog.at_level(logging.WARNING, logger=_svc_mod.__name__):
+        listing = await service.list_runs_async()
+
+    pending = {run.scenario_result_id: run.dataset_preparation_pending for run in listing.items}
+    assert pending == {run_id: True, str(healthy.id): False}
+    assert f"Run {run_id} has malformed dataset-preparation state" in caplog.text
+
+
 class TestScenarioRunServiceCancelRun:
     """Tests for ScenarioRunService.cancel_run_async."""
 
@@ -5663,8 +5714,14 @@ async def test_progress_page_starts_after_bookmark_when_results_share_timestamp(
     assert (progress.plan is not None) is (since is None)
     assert progress.summary.overall.completed == len(deltas)
     if expected_ids:
+        # The run has not stopped, so its cursor is marked live.
+        assert header.scenario_run_state not in (
+            ScenarioRunState.COMPLETED,
+            ScenarioRunState.FAILED,
+            ScenarioRunState.CANCELLED,
+        )
         assert progress.next_cursor == service._encode_progress_cursor(
-            scenario_result_id=run_id, delta=make_delta(expected_ids[-1])
+            scenario_result_id=run_id, delta=make_delta(expected_ids[-1]), live=True
         )
     else:
         assert progress.next_cursor == since
