@@ -5,6 +5,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import cast
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -424,7 +425,11 @@ async def test_publish_propagates_a_destination_error() -> None:
         await publisher.publish_async(selection=SELECTION, fields=FIELDS, destination="12345")
 
 
-@pytest.mark.parametrize("returned", [None, "501", {"external_id": "501"}], ids=["None", "str", "dict"])
+@pytest.mark.parametrize(
+    "returned",
+    [None, "501", {"external_id": "501"}, SimpleNamespace(external_id="502")],
+    ids=["None", "str", "dict", "look-alike with external_id"],
+)
 async def test_publish_reports_an_invalid_create_result_as_possibly_created(
     returned: object, caplog: pytest.LogCaptureFixture
 ) -> None:
