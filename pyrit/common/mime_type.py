@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-from mimetypes import guess_type
+from mimetypes import guess_extension, guess_type
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -43,6 +43,10 @@ _EXTENSION_TO_MIME_TYPE: dict[str, str] = {
     ".zip": "application/zip",
     ".bin": "application/octet-stream",
 }
+# The first extension listed for a MIME type wins, e.g. ".html" over ".htm".
+_MIME_TYPE_TO_EXTENSION: dict[str, str] = {
+    mime_type: extension for extension, mime_type in reversed(_EXTENSION_TO_MIME_TYPE.items())
+}
 
 
 def get_mime_type(file_path: str | Path) -> str | None:
@@ -80,3 +84,20 @@ def get_file_mime_type(file_path: str | Path) -> str:
     """
     path = urlparse(file_path).path if isinstance(file_path, str) and "://" in file_path else file_path
     return get_mime_type(path) or "application/octet-stream"
+
+
+def get_file_extension(mime_type: str) -> str | None:
+    """
+    Get the file extension for a MIME type, the reverse of ``get_mime_type``.
+
+    Explicit PyRIT mappings take precedence over the platform MIME database, which lacks
+    types such as Word and Excel documents on some systems.
+
+    Args:
+        mime_type (str): The MIME type, such as ``application/pdf``.
+
+    Returns:
+        str | None: The extension with its leading dot, or None if the type is unknown.
+    """
+    mime_type = mime_type.split(";", 1)[0].strip().casefold()
+    return _MIME_TYPE_TO_EXTENSION.get(mime_type) or guess_extension(mime_type, strict=False)
