@@ -5,6 +5,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import cast
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -155,7 +156,7 @@ class _FakePublisher(FindingPublisher):
             await asyncio.Event().wait()
         if item.finding.title in self._invalid_returns:
             # The item was created, but the hook breaks its contract when it reports it.
-            return self._invalid_returns[item.finding.title]  # type: ignore[return-value]
+            return cast("FindingPublishedItem", self._invalid_returns[item.finding.title])
         self._next_id += 1
         return FindingPublishedItem(
             finding_id=item.finding.id,
