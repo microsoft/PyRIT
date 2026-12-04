@@ -11,7 +11,7 @@ import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import jwt
@@ -914,7 +914,7 @@ async def test_wait_for_token_async_raises_clear_timeout() -> None:
     authenticator = BrowserSessionCopilotAuthenticator(
         token_capture_timeout_seconds=1,
     )
-    token_future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+    token_future = cast("asyncio.Future[str]", asyncio.get_running_loop().create_future())
 
     with pytest.raises(
         TimeoutError,
@@ -1185,7 +1185,7 @@ async def test_run_on_browser_thread_async_reuses_thread_and_loop() -> None:
 @pytest.mark.parametrize("outcome", ["result", "cancelled", "error"])
 @pytest.mark.parametrize("request_cancellation", [False, True])
 async def test_await_completion_async_drains_repeated_cancellation(*, outcome: str, request_cancellation: bool) -> None:
-    completion: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+    completion = cast("asyncio.Future[str]", asyncio.get_running_loop().create_future())
     cancel = MagicMock()
     cleanup_error = RuntimeError("cleanup failed")
     caller = asyncio.create_task(

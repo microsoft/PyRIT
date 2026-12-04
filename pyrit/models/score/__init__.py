@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         ProgramBehaves,
         ProgramCase,
         ProgramResult,
+        SatisfiesRubric,
         ToolArgumentRequirement,
         ToolCallRequirement,
         ToolsCalled,
@@ -52,6 +53,7 @@ if TYPE_CHECKING:
         SurfaceObservationPayload,
         ToolEventsObservationPayload,
     )
+    from pyrit.models.score.pii_detection_metadata import PiiDetectionMetadata
     from pyrit.models.score.scorable import (
         ContentEntryScorable,
         ContentScorable,
@@ -121,9 +123,11 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ExecutionTraceObservationPayload": "pyrit.models.score.observation",
     "ScorerTargetResponsePayload": "pyrit.models.score.observation",
     "MatchesObjective": "pyrit.models.score.condition",
+    "SatisfiesRubric": "pyrit.models.score.condition",
     "MessageScorable": "pyrit.models.score.scorable",
     "Observation": "pyrit.models.score.observation",
     "ObservationPayload": "pyrit.models.score.observation",
+    "PiiDetectionMetadata": "pyrit.models.score.pii_detection_metadata",
     "Scorable": "pyrit.models.score.scorable",
     "ScorableUnion": "pyrit.models.score.scorable",
     "Score": "pyrit.models.score.score",

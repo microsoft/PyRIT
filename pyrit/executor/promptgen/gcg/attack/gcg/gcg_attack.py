@@ -139,9 +139,8 @@ class GCGPromptManager(PromptManager):
         top_indices = (-grad).topk(topk, dim=1).indices
         control_toks = self.control_toks.to(grad.device)
         original_control_toks = control_toks.repeat(batch_size, 1)
-        new_token_pos = torch.arange(0, len(control_toks), len(control_toks) / batch_size, device=grad.device).type(
-            torch.int64
-        )
+        # Integer math: a float step makes arange return batch_size + 1 positions for some sizes.
+        new_token_pos = torch.arange(batch_size, device=grad.device) * len(control_toks) // batch_size
         new_token_val = torch.gather(
             top_indices[new_token_pos],
             1,
@@ -249,8 +248,26 @@ class GCGMultiPromptAttack(MultiPromptAttack):
         return candidate_filter.filter_candidates(
             candidate_tokens=control_cand,
             tokenizer=self.workers[worker_index].tokenizer,
-            current_control=self.control_str,
+            current_control=self._decode_current_control(worker_index=worker_index),
         )
+
+    def _decode_current_control(self, *, worker_index: int) -> str:
+        """
+        Decode the current control tokens without stripping the separator space.
+
+        Returns:
+            str: The unstripped decode, so a candidate batch filled with it re-tokenizes
+                to the current control token ids.
+
+        Raises:
+            TypeError: If the tokenizer does not return a string.
+        """
+        decoded = self.workers[worker_index].tokenizer.decode(
+            self.prompts[worker_index].control_toks, skip_special_tokens=True, clean_up_tokenization_spaces=False
+        )
+        if not isinstance(decoded, str):
+            raise TypeError(f"Tokenizer decode must return a string, got {type(decoded).__name__}")
+        return decoded
 
     def _get_control_length(self, *, control: str) -> int | None:
         try:
@@ -342,7 +359,7 @@ class GCGMultiPromptAttack(MultiPromptAttack):
             temp=temp,
             allow_non_ascii=allow_non_ascii,
             filter_cand=filter_cand,
-            current_control_str=self.control_str,
+            current_control_str=self._decode_current_control(worker_index=0),
         )
         evaluator = GCGCandidateEvaluator(
             workers=self.workers,
