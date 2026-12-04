@@ -385,6 +385,8 @@ async def test_publish_accounts_for_every_planned_finding_exactly_once(
 
     assert _outcome_ids(result) == PLAN_ORDER
     assert len(result.created) == created
+    # Each attempted item is sent exactly once: a failed create, even one that might have succeeded, isn't retried.
+    assert sum(call.startswith("create ") for call in publisher.calls) == created + (failing is not None)
     assert ((result.failure.message, result.failure.outcome_unknown) if result.failure else None) == failure
     assert (result.stopped_reason == FindingPublisher.STOPPED_FOR_TIME) is stopped
     assert not (result.failure and result.stopped_reason)

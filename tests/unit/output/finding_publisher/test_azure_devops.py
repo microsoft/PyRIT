@@ -697,23 +697,23 @@ async def test_publish_appends_part_of_paths_and_retired_fields_to_the_descripti
     destination_route: respx.Route, create_route: respx.Route
 ) -> None:
     parent = _finding("Parent <one>", demonstrated=False)
-    step = _finding("Step", parent_finding_id=uuid4(), demonstrated=False)
+    step = _finding("Step <img src=x>", parent_finding_id=uuid4(), demonstrated=False)
     finding = Finding(
         operation_id=OPERATION_ID,
         title="Child",
         severity="Critical",
         parent_finding_id=parent.id,
-        field_values={"description": "Main text", "old_key": "Old & value"},
-        paths=(DecompositionPath(name="Chain", description="Two steps", steps=(step.id,)),),
+        field_values={"description": "Main\r\ntext\x07", "old_key": "Old & value"},
+        paths=(DecompositionPath(name="Chain <b>", description="Two & steps", steps=(step.id,)),),
     )
     step = step.model_copy(update={"parent_finding_id": finding.id})
 
     await _publish(_publisher(), parent, finding, step)
 
     assert _sent_fields(create_route.calls.last.request)["System.Description"] == (
-        "Main text<hr><p><b>Part of:</b> Parent &lt;one&gt;</p>"
-        "<p><b>Attack paths</b></p><ul><li><b>Chain</b> (Partial)<br>Two steps"
-        "<br>Steps: Step (not demonstrated)</li></ul>"
+        "Main<br>text�<hr><p><b>Part of:</b> Parent &lt;one&gt;</p>"
+        "<p><b>Attack paths</b></p><ul><li><b>Chain &lt;b&gt;</b> (Partial)<br>Two &amp; steps"
+        "<br>Steps: Step &lt;img src=x&gt; (not demonstrated)</li></ul>"
         "<p><b>Retired fields</b></p><ul><li>old_key: Old &amp; value</li></ul>"
     )
 
@@ -744,6 +744,37 @@ async def test_publish_lists_evidence_with_only_web_links(
         "<br>Outcome: Success · Score: Not scored<br>From operation: Other &lt;op&gt;</li>"
         "<li><b>Script</b><br>Outcome: Success · Score: Not scored</li>"
         f"<li><b>{gone}</b><br>Evidence unavailable</li></ul>"
+    )
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "ftp://copyrit.example.com/run",
+        "https://copyrit.example.com/a b",
+        "https://copyrit.example.com/a\tb",
+        " https://copyrit.example.com/run",
+        "java\nscript:alert(1)",
+        "JavaScript:alert(1)",
+        "//copyrit.example.com/run",
+        "https:///run",
+    ],
+)
+async def test_publish_writes_evidence_without_a_link_unless_it_is_an_absolute_web_link(
+    link: str, destination_route: respx.Route, create_route: respx.Route
+) -> None:
+    finding = _finding()
+    evidence = (_resolved(finding, objective="Run", conversation_id="run", source_operation_id=OPERATION_ID),)
+
+    await _publisher().publish_async(
+        selection=_selection(finding, evidence={finding.id: evidence}),
+        fields=FIELDS,
+        destination="12345",
+        link_for=lambda target: link,
+    )
+
+    assert _sent_fields(create_route.calls.last.request)["Custom.Evidence"] == (
+        "<ul><li><b>Run</b><br>Outcome: Success · Score: Not scored</li></ul>"
     )
 
 
