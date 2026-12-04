@@ -2617,9 +2617,8 @@ describe('ScenarioDetail', () => {
     await user.click(screen.getByRole('button', { name: 'Launch scan' }))
     const preview = await screen.findByRole('dialog', { name: 'Run preview' })
     await waitFor(() => expect(within(preview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
-    expect(within(preview).getByRole('alert')).toHaveTextContent('full stored datasets: harmbench')
-    expect(within(preview).getByRole('alert')).toHaveTextContent('User or unknown-origin data will be replaced: harmbench')
-    expect(within(preview).getByRole('alert')).toHaveTextContent('already started keep the seeds they planned')
+    expect(within(preview).getByRole('alert')).toHaveTextContent('in full, including manual edits: harmbench')
+    expect(within(preview).getByRole('alert')).toHaveTextContent('Includes user or unknown-origin data: harmbench')
     await user.click(within(preview).getByRole('button', { name: 'Cancel' }))
     expect(mockStartRun).not.toHaveBeenCalled()
     await user.click(await screen.findByRole('button', { name: 'Launch scan' }))
@@ -2645,7 +2644,7 @@ describe('ScenarioDetail', () => {
     await user.click(screen.getByRole('button', { name: 'Launch scan' }))
     const preview = await screen.findByRole('dialog', { name: 'Run preview' })
     await waitFor(() => expect(within(preview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
-    expect(within(preview).getByRole('alert')).toHaveTextContent('Existing data could not be checked for: harmbench')
+    expect(within(preview).getByRole('alert')).toHaveTextContent('Could not check existing data for: harmbench')
     expect(mockStartRun).not.toHaveBeenCalled()
   })
 
@@ -2665,7 +2664,7 @@ describe('ScenarioDetail', () => {
     const preview = await openRunPreview(user)
     await waitFor(() => expect(within(preview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
     const warning = within(preview).getByRole('alert')
-    expect(warning).toHaveTextContent('full stored datasets: remote.')
+    expect(warning).toHaveTextContent('including manual edits: remote.')
     expect(warning).not.toHaveTextContent('harmbench')
   })
 
@@ -2701,8 +2700,48 @@ describe('ScenarioDetail', () => {
     const preview = await openRunPreview(user)
     await waitFor(() => expect(within(preview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
     const warning = within(preview).getByRole('alert')
-    expect(warning).toHaveTextContent('Regenerate will replace the full stored datasets: remote.')
+    expect(warning).toHaveTextContent('Regenerate replaces these datasets in full, including manual edits: remote.')
     expect(warning).not.toHaveTextContent('generated')
+  })
+
+  it('warns that Regenerate runs generation again only for datasets with saved generation settings', async () => {
+    const user = userEvent.setup()
+    const regenerable = { ...MISSING_HARMBENCH, name: 'regenerable', selection_key: 'dataset:named:regenerable', loaded: true,
+      provider_available: false, regeneration_available: true, logical_examples: 4, origins: ['generated'] }
+    const imported = { ...regenerable, name: 'imported', selection_key: 'dataset:named:imported', regeneration_available: false }
+    const remote = { ...MISSING_HARMBENCH, name: 'remote', selection_key: 'dataset:named:remote', loaded: true,
+      logical_examples: 4, origins: ['remote'] }
+    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [regenerable, imported, remote] })
+    mockEstimateRun.mockImplementation(async (_name: string, request: ScenarioRunSizeEstimateRequest) => ({
+      ...makeEstimate(8), effective_datasets: {
+        sources: (request.datasets?.sources ?? [{ name: 'harmbench' }]).map((source) => ({
+          name: source.name, max_size: 5, fetch: request.datasets?.fetch === 'always' ? 'always' : 'if_missing',
+          configured_provider: false,
+        })),
+        max_per_dataset: 5, max_total: 'all', fetch: request.datasets?.fetch === 'always' ? 'always' : 'if_missing', filters: {},
+      },
+    }))
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    const datasets = await screen.findByRole('region', { name: 'Datasets' })
+    for (const option of ['regenerable (Generated)', 'imported (Generated)', 'remote (Remote provider)']) {
+      await user.click(within(datasets).getByRole('combobox', { name: 'Add dataset' }))
+      await user.click(await screen.findByRole('option', { name: option }))
+    }
+    await user.click(within(datasets).getByRole('button', { name: 'Remove harmbench' }))
+    await user.click(within(datasets).getByRole('radio', { name: 'Regenerate' }))
+    expect(within(within(datasets).getByRole('row', { name: /regenerable \(Generated\)/ }))
+      .getByText('Regenerates with saved settings')).toBeInTheDocument()
+    expect(within(within(datasets).getByRole('row', { name: /imported \(Generated\)/ }))
+      .getByText('Uses stored copy')).toBeInTheDocument()
+    const preview = await openRunPreview(user)
+    await waitFor(() => expect(within(preview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+    const warning = within(preview).getByRole('alert')
+    expect(warning).toHaveTextContent('Regenerate replaces these datasets in full, including manual edits: regenerable, remote.')
+    const regenerated = within(warning).getByText(/^Generating /)
+    expect(regenerated).toHaveTextContent(
+      'Generating regenerable again makes model calls and can take minutes.',
+    )
+    expect(warning).not.toHaveTextContent('imported')
   })
 
   it('waits for the current projection after removing and re-adding a default source', async () => {
@@ -2735,7 +2774,7 @@ describe('ScenarioDetail', () => {
       },
     }))
     expect(confirm).toBeEnabled()
-    expect(within(preview).getByRole('alert')).toHaveTextContent('full stored datasets: ds_a, ds_b.')
+    expect(within(preview).getByRole('alert')).toHaveTextContent('including manual edits: ds_a, ds_b.')
     await user.click(confirm)
     expect(mockStartRun).toHaveBeenCalledTimes(1)
     expect(mockStartRun.mock.calls[0][0].datasets).toEqual({
@@ -2765,7 +2804,7 @@ describe('ScenarioDetail', () => {
     ))
     const failedPreview = await openRunPreview(user)
     await waitFor(() => expect(within(failedPreview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
-    expect(within(failedPreview).getByRole('alert')).toHaveTextContent('Cannot confirm which datasets will refresh')
+    expect(within(failedPreview).getByRole('alert')).toHaveTextContent('Could not check which datasets Regenerate replaces')
     await user.click(within(failedPreview).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Run preview' })).not.toBeInTheDocument())
     expect(screen.getByRole('radio', { name: 'Regenerate' })).toBeChecked()
@@ -2777,7 +2816,7 @@ describe('ScenarioDetail', () => {
     const preview = await openRunPreview(user)
     const confirm = within(preview).getByRole('button', { name: 'Launch scan' })
     await waitFor(() => expect(confirm).toBeEnabled())
-    expect(within(preview).getByRole('alert')).toHaveTextContent('Cannot confirm which datasets will refresh')
+    expect(within(preview).getByRole('alert')).toHaveTextContent('Could not check which datasets Regenerate replaces')
     expect(within(preview).queryByRole('status')).not.toBeInTheDocument()
     await user.click(confirm)
     expect(mockStartRun.mock.calls[0][0].datasets).toEqual({ fetch: policy })
@@ -3838,7 +3877,7 @@ describe('ScenarioDetail', () => {
       const dialog = await openRunPreview(user)
       await waitFor(() => expect(dialog).toHaveTextContent('max_turns must be at least 1.'))
       expect(dialog).toHaveTextContent('Fix the configuration to request an estimate.')
-      expect(dialog).not.toHaveTextContent('Cannot confirm which datasets will refresh')
+      expect(dialog).not.toHaveTextContent('Could not check which datasets Regenerate replaces')
       expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
       expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeEnabled()
     })

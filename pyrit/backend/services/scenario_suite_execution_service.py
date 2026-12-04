@@ -342,8 +342,10 @@ class ScenarioSuiteExecutionService:
                     entry.state = ScenarioSuiteSubmissionState.SUBMITTING
                     task = asyncio.create_task(
                         self._get_run_service().start_run_async(
+                            # The suite tracks the stored run, so each start returns before its datasets load
+                            # or generate again instead of holding the run service's preparation lock.
                             request=entry.resolved.request.model_copy(
-                                update={"initializers": None, "initializer_args": None}
+                                update={"initializers": None, "initializer_args": None, "prepare_in_background": True}
                             ),
                             initial_metadata={
                                 **entry.resolved.metadata(

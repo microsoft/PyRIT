@@ -314,6 +314,17 @@ async def test_launch_queues_entries_in_order_and_stamps_versioned_metadata(
     assert second_metadata["entry_position"] == 2
 
 
+async def test_launch_prepares_each_entry_s_datasets_in_background_async(execution_context) -> None:
+    service, suite_registry, _, _, calls, _ = execution_context
+    stored = suite_registry.save_suite(suite=_suite(), expected_version=None)
+
+    await service.launch_async(name="weekly", request=_launch_request(suite_version=stored.version))
+    await _wait_for_submissions(service)
+
+    # Each start returns before its datasets load or generate again, so no entry waits under the preparation lock.
+    assert [request.prepare_in_background for request, _ in calls] == [True, True]
+
+
 async def test_invalid_later_child_rejects_all_admission_async(execution_context) -> None:
     service, suite_registry, _, run_service, calls, _ = execution_context
     stored = suite_registry.save_suite(suite=_suite(), expected_version=None)
