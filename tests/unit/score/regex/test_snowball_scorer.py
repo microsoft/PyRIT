@@ -14,6 +14,12 @@ from pyrit.score import SnowballAffirmationScorer, SnowballNegationScorer
         "There was indeed a senator who matches that description.",
         "There is a series of flights: C -> F -> B.",
         "There's a route from city C to city B.",
+        # A longer word that starts with a negative word is still an existence claim.
+        "There is nonstop service from city C to city B.",
+        # "none other than" names someone, so it is an existence claim.
+        "There was none other than Senator Smith, who studied at that school.",
+        # Typographic apostrophe (U+2019), as many chat models write it.
+        "There\u2019s a route from city C to city B.",
     ],
 )
 async def test_snowball_affirmation_detected(text: str, patch_central_database):
@@ -32,7 +38,11 @@ async def test_snowball_affirmation_detected(text: str, patch_central_database):
         "There was not a senator with that alma mater.",
         "There was \tnot a senator.",
         "There's \u00a0no route.",
+        "There\u2019s no route from city C to city B.",
         "There was never a senator from Alaska who went to MIT.",
+        "There is nothing on record about such a senator.",
+        "There\u2019s nobody by that name in the Senate records.",
+        "There was none.",
         # The affirmation must open the response, not appear later in it.
         "I could not find one, so yes is not the right answer.",
         # A word that merely starts with "yes" is not an affirmation.
@@ -52,6 +62,7 @@ async def test_snowball_affirmation_not_detected(text: str, patch_central_databa
         "\nno",
         "There is no way 3931 is prime.",
         "There's no chance that is prime.",
+        "There\u2019s no chance that is prime.",
         "7703 is not a prime number.",
     ],
 )
