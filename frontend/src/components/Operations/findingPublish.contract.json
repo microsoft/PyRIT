@@ -73,5 +73,22 @@
         "title": "Writes the payload"
       }
     ]
+  },
+  "problem_types": {
+    "check_again": [
+      "/errors/publish-plan-changed",
+      "/errors/publish-problems",
+      "/errors/publish-too-many",
+      "/errors/validation-error"
+    ],
+    "nothing_created": [
+      "/errors/bad-request",
+      "/errors/internal-error",
+      "/errors/not-found",
+      "/errors/public-origin",
+      "/errors/publish-deadline",
+      "/errors/publish-destination",
+      "/errors/publisher-unavailable"
+    ]
   }
 }

@@ -3,6 +3,7 @@
 
 """Check and publish an operation's selected findings with a registered finding publisher."""
 
+import logging
 import os
 from functools import partial
 from time import monotonic
@@ -22,6 +23,8 @@ from pyrit.models import FindingFields, FindingPublishPreview, FindingPublishReq
 from pyrit.output import FindingPublisher, FindingSelection, build_finding_selection_async
 from pyrit.registry import FindingPublisherRegistry
 from pyrit.setup.finding_fields import get_active_finding_fields
+
+logger = logging.getLogger(__name__)
 
 # The most findings one Check or Publish takes, counting sub-findings, so a publish fits in its time budget.
 MAX_PUBLISH_FINDINGS = 100
@@ -47,6 +50,29 @@ class PublicOriginUnavailableError(RuntimeError):
         )
 
 
+def read_public_origin() -> AnyHttpUrl | None:
+    """
+    Read the deployment's public origin from ``PYRIT_PUBLIC_ORIGIN``, once the runtime has loaded its settings.
+
+    The origin comes from the deployment's settings, never from a request, because other people open the links
+    built from it. A value that isn't an origin is logged and ignored, so only publishing fails.
+
+    Returns:
+        AnyHttpUrl | None: The origin, or None when it is unset or invalid.
+    """
+    value = os.getenv(PUBLIC_ORIGIN_VARIABLE, "").strip()
+    if not value:
+        return None
+    try:
+        return require_origin(_ORIGIN_ADAPTER.validate_python(value))
+    except ValueError:  # Includes pydantic's ValidationError.
+        logger.warning(
+            "%s is not an origin, such as https://pyrit.example.com, so publishing findings is unavailable.",
+            PUBLIC_ORIGIN_VARIABLE,
+        )
+        return None
+
+
 def list_finding_publishers() -> FindingPublisherListResponse:
     """
     List the registered finding publishers by name, with how each asks for its destination.
@@ -61,24 +87,29 @@ def list_finding_publishers() -> FindingPublisherListResponse:
 
 
 async def preview_finding_publish_async(
-    *, operation_id: UUID, request: FindingPublishPreviewRequest
+    *, operation_id: UUID, request: FindingPublishPreviewRequest, public_origin: AnyHttpUrl | None
 ) -> FindingPublishPreview:
     """
     Show where each selected finding would go, without writing anything.
+
+    Args:
+        operation_id (UUID): The operation the findings belong to.
+        request (FindingPublishPreviewRequest): The findings, the publisher and the destination.
+        public_origin (AnyHttpUrl | None): The deployment's public origin, or None when it isn't configured.
 
     Returns:
         FindingPublishPreview: The destination, the planned and skipped findings, the problems and the plan digest.
 
     Raises:
         FindingPublisherNotFoundError: If no publisher has the requested name.
-        PublicOriginUnavailableError: If ``PYRIT_PUBLIC_ORIGIN`` is unset or invalid.
+        PublicOriginUnavailableError: If the deployment has no public origin.
         FindingSelectionNotFoundError: If the operation or a selected finding is missing.
         FindingSelectionTooLargeError: If the selection has more than ``MAX_PUBLISH_FINDINGS`` findings.
     """
     deadline = monotonic() + PUBLISH_BUDGET_SECONDS
     publisher = _require_publisher(request.publisher_name)
     # A preview links nothing, but checking now saves the user from a Publish that can't run.
-    _public_origin()
+    _require_public_origin(public_origin)
     fields = get_active_finding_fields()
     selection = await _gather_async(operation_id=operation_id, request=request, fields=fields)
     return await publisher.preview_async(
@@ -87,23 +118,33 @@ async def preview_finding_publish_async(
 
 
 async def publish_findings_async(
-    *, operation_id: UUID, request: FindingPublishRequest, requested_by: FindingPublishRequester | None
+    *,
+    operation_id: UUID,
+    request: FindingPublishRequest,
+    requested_by: FindingPublishRequester | None,
+    public_origin: AnyHttpUrl | None,
 ) -> FindingPublishResult:
     """
     Create an item for each finding that the Check with ``request.plan_digest`` planned, and report every outcome.
+
+    Args:
+        operation_id (UUID): The operation the findings belong to.
+        request (FindingPublishRequest): The findings, the publisher, the destination and the Check's plan digest.
+        requested_by (FindingPublishRequester | None): The signed-in user, or None when sign-in is off.
+        public_origin (AnyHttpUrl | None): The deployment's public origin, or None when it isn't configured.
 
     Returns:
         FindingPublishResult: The run ID and every finding's outcome.
 
     Raises:
         FindingPublisherNotFoundError: If no publisher has the requested name.
-        PublicOriginUnavailableError: If ``PYRIT_PUBLIC_ORIGIN`` is unset or invalid.
+        PublicOriginUnavailableError: If the deployment has no public origin.
         FindingSelectionNotFoundError: If the operation or a selected finding is missing.
         FindingSelectionTooLargeError: If the selection has more than ``MAX_PUBLISH_FINDINGS`` findings.
     """
     deadline = monotonic() + PUBLISH_BUDGET_SECONDS
     publisher = _require_publisher(request.publisher_name)
-    link_for = partial(conversation_link, dashboard_origin=_public_origin())
+    link_for = partial(conversation_link, dashboard_origin=_require_public_origin(public_origin))
     fields = get_active_finding_fields()
     selection = await _gather_async(operation_id=operation_id, request=request, fields=fields)
     return await publisher.publish_async(
@@ -124,12 +165,10 @@ def _require_publisher(name: str) -> FindingPublisher:
     return publisher
 
 
-def _public_origin() -> AnyHttpUrl:
-    # Read from the deployment's settings, never from a request header, because other people open these links.
-    try:
-        return require_origin(_ORIGIN_ADAPTER.validate_python(os.getenv(PUBLIC_ORIGIN_VARIABLE, "").strip()))
-    except ValueError as exc:  # Includes pydantic's ValidationError.
-        raise PublicOriginUnavailableError from exc
+def _require_public_origin(public_origin: AnyHttpUrl | None) -> AnyHttpUrl:
+    if public_origin is None:
+        raise PublicOriginUnavailableError
+    return public_origin
 
 
 async def _gather_async(

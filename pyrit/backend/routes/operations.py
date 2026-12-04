@@ -9,6 +9,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
+from pydantic import AnyHttpUrl
 
 from pyrit.backend.models import FieldError, ProblemDetail
 from pyrit.backend.models.finding_publishers import FindingPublishPreviewRequest, FindingPublishRequest
@@ -360,7 +361,9 @@ async def preview_operation_findings_publish_async(
             the plan digest to publish with, or the problem response for an error.
     """
     try:
-        return await preview_finding_publish_async(operation_id=operation_id, request=body)
+        return await preview_finding_publish_async(
+            operation_id=operation_id, request=body, public_origin=_public_origin(request)
+        )
     except _PUBLISH_ERRORS as exc:
         return _publish_problem(error=exc, request=request)
 
@@ -385,7 +388,10 @@ async def publish_operation_findings_async(
     """
     try:
         return await publish_findings_async(
-            operation_id=operation_id, request=body, requested_by=finding_publish_requester_from_request(request)
+            operation_id=operation_id,
+            request=body,
+            requested_by=finding_publish_requester_from_request(request),
+            public_origin=_public_origin(request),
         )
     except _PUBLISH_ERRORS as exc:
         return _publish_problem(error=exc, request=request)
@@ -533,6 +539,12 @@ def _name_conflict(exc: DuplicateOperationError) -> HTTPException:
     )
 
 
+def _public_origin(request: Request) -> AnyHttpUrl | None:
+    # The runtime reads PYRIT_PUBLIC_ORIGIN when it applies its configuration; it is unset before then.
+    origin = getattr(request.app.state, "public_origin", None)
+    return origin if isinstance(origin, AnyHttpUrl) else None
+
+
 def _publish_problem(*, error: Exception, request: Request) -> JSONResponse:
     """
     Map a Check or Publish error to its problem response.
@@ -541,6 +553,15 @@ def _publish_problem(*, error: Exception, request: Request) -> JSONResponse:
         JSONResponse: The problem, with one ``errors`` entry per problem for a Publish with problems.
     """
     mapped = next((entry for entry in _PUBLISH_PROBLEMS if isinstance(error, entry[0])), None)
+    if isinstance(error, (FindingPublishDestinationError, FindingPublisherUnavailableError)):
+        # Diagnostics hold only what helps an administrator, such as the service's status and error code.
+        diagnostics = ", ".join(f"{key} {value}" for key, value in error.diagnostics.items()) or "none"
+        logger.warning(
+            "Finding publish on %s stopped before creating anything: %s (diagnostics: %s).",
+            request.url.path,
+            type(error).__name__,
+            diagnostics,
+        )
     if mapped is None:
         # A configuration error, or any other publisher error: the details are for administrators.
         logger.error("Finding publish failed on %s: %s", request.url.path, error, exc_info=error)

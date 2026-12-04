@@ -2,23 +2,32 @@
 # Licensed under the MIT license.
 
 import json
+import logging
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
-from fastapi import Request
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
+from pydantic import AnyHttpUrl
 
+from pyrit.backend.authentication_policy import resolve_authentication_policy
 from pyrit.backend.main import app
-from pyrit.backend.middleware.auth import AuthenticatedUser
+from pyrit.backend.middleware.auth import AuthenticatedUser, EntraAuthMiddleware
+from pyrit.backend.middleware.compatibility import CompatibilityAPI
 from pyrit.backend.models.finding_publishers import FindingPublishPreviewRequest, FindingPublishRequest
+from pyrit.backend.routes import operations as operation_routes
 from pyrit.backend.routes.common import finding_publish_requester_from_request
 from pyrit.backend.services import finding_publish
+from pyrit.backend.services.configuration_file_service import ConfigurationFileService
+from pyrit.backend.services.runtime_lifecycle import RuntimeLifecycle
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
     AttackResult,
@@ -47,11 +56,13 @@ from pyrit.output import (
     FindingPublishDestinationError,
     FindingPublisher,
     FindingPublisherConfigurationError,
+    FindingPublishError,
     FindingPublisherUnavailableError,
     FindingPublishPlan,
     FindingPublishPlanItem,
 )
 from pyrit.registry import FindingPublisherRegistry
+from pyrit.setup import ConfigurationLoader
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
 
@@ -60,12 +71,21 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 CONTRACT = REPO_ROOT / "frontend" / "src" / "components" / "Operations" / "findingPublish.contract.json"
 FRONT_DOOR_BICEP = REPO_ROOT / "infra" / "modules" / "aca_front_door.bicep"
 PUBLIC_ORIGIN = "https://copyrit.example.test"
+ORIGIN = AnyHttpUrl(PUBLIC_ORIGIN)
 CLOCK = "pyrit.backend.services.finding_publish.monotonic"
 PUBLISHER_CLOCK = "pyrit.output.finding_publisher.base.monotonic"
 DESTINATION = FindingPublishDestination(
     id="12345", title="Operation Contoso", url="https://tracker.example.test/12345", location="Example / Red Team"
 )
 MISSING_ID = UUID(int=404)
+_UNSET = object()
+SIGN_IN_ENVIRONMENT = {
+    "PYRIT_AUTH_MODE": "entra",
+    "ENTRA_CLIENT_ID": "test-client",
+    "ENTRA_TENANT_ID": "test-tenant",
+    "ENTRA_ALLOWED_GROUP_IDS": "test-group",
+    "ENTRA_ADMIN_GROUP_ID": "test-admin-group",
+}
 
 
 class _FakePublisher(FindingPublisher):
@@ -160,7 +180,8 @@ def registry() -> Iterator[FindingPublisherRegistry]:
 
 @pytest.fixture
 def public_origin() -> Iterator[None]:
-    with patch.dict("os.environ", {"PYRIT_PUBLIC_ORIGIN": PUBLIC_ORIGIN}):
+    # The runtime reads PYRIT_PUBLIC_ORIGIN into the app's state when it applies its configuration.
+    with patch.object(app.state, "public_origin", ORIGIN, create=True):
         yield
 
 
@@ -189,6 +210,18 @@ async def _add_finding_async(*, memory: SQLiteMemory, operation: Operation, titl
     return await memory.add_finding_async(
         finding=Finding(operation_id=operation.id, title=title, severity="moderate", **fields)  # type: ignore[arg-type]
     )
+
+
+@contextmanager
+def _without_public_origin() -> Generator[None, None, None]:
+    saved = getattr(app.state, "public_origin", _UNSET)
+    if saved is not _UNSET:
+        del app.state.public_origin
+    try:
+        yield
+    finally:
+        if saved is not _UNSET:
+            app.state.public_origin = saved
 
 
 def _register(registry: FindingPublisherRegistry, publisher: _FakePublisher, *, name: str = "fake") -> None:
@@ -328,32 +361,42 @@ async def test_publish_reports_a_failure_as_a_result(
     assert result.not_attempted == (FindingPublishReference(finding_id=seeded_async.child.id, title="Decodes Base64"),)
 
 
-@pytest.mark.usefixtures("public_origin")
-async def test_publish_passes_the_requester_to_the_publisher(
-    registry: FindingPublisherRegistry, seeded_async: _Seeded
+@pytest.fixture
+def signed_in_app(compatibility_id: str) -> Iterator[CompatibilityAPI]:
+    """The backend's routes and middleware with Entra sign-in on; only the Microsoft Graph call is mocked."""
+    with patch.dict(os.environ, SIGN_IN_ENVIRONMENT):
+        signed_in = CompatibilityAPI(
+            routes=list(app.router.routes), middleware=app.user_middleware, exception_handlers=app.exception_handlers
+        )
+        signed_in.state.compatibility_id = compatibility_id
+        signed_in.state.authentication_policy = resolve_authentication_policy()
+        signed_in.state.public_origin = ORIGIN
+        yield signed_in
+
+
+async def test_publish_is_for_the_signed_in_user(
+    registry: FindingPublisherRegistry,
+    seeded_async: _Seeded,
+    signed_in_app: CompatibilityAPI,
+    compatibility_headers: dict[str, str],
 ) -> None:
     publisher = _FakePublisher()
     _register(registry, publisher)
-    requester = FindingPublishRequester(name="Ada Lovelace", email="ada@example.test")
-    preview = await finding_publish.preview_finding_publish_async(
-        operation_id=seeded_async.operation.id,
-        request=FindingPublishPreviewRequest(
-            finding_ids=[seeded_async.child.id], publisher_name="fake", destination="12345"
-        ),
-    )
+    user = AuthenticatedUser(oid="user-oid", name="Ada Lovelace", email="ada@example.test", groups=["test-group"])
+    path = f"/api/operations/{seeded_async.operation.id}/findings/publish"
+    body = {"finding_ids": [str(seeded_async.child.id)], "publisher_name": "fake", "destination": "12345"}
 
-    await finding_publish.publish_findings_async(
-        operation_id=seeded_async.operation.id,
-        request=FindingPublishRequest(
-            finding_ids=[seeded_async.child.id],
-            publisher_name="fake",
-            destination="12345",
-            plan_digest=preview.plan_digest,
-        ),
-        requested_by=requester,
-    )
+    with patch.object(EntraAuthMiddleware, "_authenticate_with_graph_async", return_value=user):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=signed_in_app, raise_app_exceptions=False),
+            base_url="http://test",
+            headers={**compatibility_headers, "Authorization": "Bearer test-only-token"},
+        ) as client:
+            preview = await client.post(f"{path}/preview", json=body)
+            response = await client.post(path, json={**body, "plan_digest": preview.json()["plan_digest"]})
 
-    assert publisher.requesters == [requester]
+    assert response.status_code == 200, response.text
+    assert publisher.requesters == [FindingPublishRequester(name="Ada Lovelace", email="ada@example.test")]
 
 
 @pytest.mark.parametrize(
@@ -378,15 +421,30 @@ def test_requester_is_none_when_sign_in_is_off() -> None:
 @pytest.mark.usefixtures("public_origin")
 @pytest.mark.parametrize("endpoint", ["preview", "publish"])
 @pytest.mark.parametrize(
-    ("case", "status_code", "detail"),
+    ("case", "status_code", "problem_type", "detail"),
     [
-        ("unknown_publisher", 404, "Finding publisher 'missing' not found."),
-        ("missing_operation", 404, None),
-        ("missing_finding", 404, None),
-        ("destination", 400, "Work item 12345 doesn't exist, or the publishing identity can't see it."),
-        ("unavailable", 502, "Azure DevOps rejected the publishing identity's credentials."),
-        ("configuration", 500, "The finding publisher is misconfigured. Ask an administrator to check the server log."),
-        ("deadline", 503, "Ran out of time before creating anything. Try again."),
+        ("unknown_publisher", 404, "/errors/not-found", "Finding publisher 'missing' not found."),
+        ("missing_operation", 404, "/errors/not-found", None),
+        ("missing_finding", 404, "/errors/not-found", None),
+        (
+            "destination",
+            400,
+            "/errors/publish-destination",
+            "Work item 12345 doesn't exist, or the publishing identity can't see it.",
+        ),
+        (
+            "unavailable",
+            502,
+            "/errors/publisher-unavailable",
+            "Azure DevOps rejected the publishing identity's credentials.",
+        ),
+        (
+            "configuration",
+            500,
+            "/errors/internal-error",
+            "The finding publisher is misconfigured. Ask an administrator to check the server log.",
+        ),
+        ("deadline", 503, "/errors/publish-deadline", "Ran out of time before creating anything. Try again."),
     ],
 )
 async def test_errors_map_to_their_status(
@@ -396,6 +454,7 @@ async def test_errors_map_to_their_status(
     endpoint: str,
     case: str,
     status_code: int,
+    problem_type: str,
     detail: str | None,
 ) -> None:
     publisher = _FakePublisher(
@@ -417,6 +476,7 @@ async def test_errors_map_to_their_status(
         request=FindingPublishPreviewRequest(
             finding_ids=[seeded_async.parent.id], publisher_name="fake", destination="12345"
         ),
+        public_origin=ORIGIN,
     )
     registry.instances.register(publisher, name="fake", replace=True)
     body: dict[str, object] = {
@@ -436,9 +496,43 @@ async def test_errors_map_to_their_status(
     response = _post(path, body, compatibility_headers)
 
     assert response.status_code == status_code, response.text
+    # The dialog decides from the type whether anything might have been created.
+    assert response.json()["type"] == problem_type
     if detail is not None:
         assert response.json()["detail"] == detail
     assert publisher.created == []
+
+
+@pytest.mark.usefixtures("public_origin")
+@pytest.mark.parametrize(
+    "error",
+    [
+        FindingPublisherUnavailableError(
+            "Azure DevOps rejected Ada Lovelace's request.", diagnostics={"status": "401", "code": "TF400813"}
+        ),
+        FindingPublishDestinationError(
+            "Work item 12345 is of type Task.", diagnostics={"status": "200", "type": "Task"}
+        ),
+    ],
+)
+async def test_errors_opening_the_destination_log_their_diagnostics_only(
+    registry: FindingPublisherRegistry,
+    compatibility_headers: dict[str, str],
+    seeded_async: _Seeded,
+    caplog: pytest.LogCaptureFixture,
+    error: FindingPublishError,
+) -> None:
+    _register(registry, _FakePublisher(open_error=error))
+
+    with caplog.at_level(logging.WARNING, logger=operation_routes.__name__):
+        _check(seeded=seeded_async, headers=compatibility_headers)
+
+    diagnostics = ", ".join(f"{key} {value}" for key, value in error.diagnostics.items())
+    path = f"/api/operations/{seeded_async.operation.id}/findings/publish/preview"
+    expected = f"Finding publish on {path} stopped before creating anything: {type(error).__name__} "
+    assert [record.getMessage() for record in caplog.records if record.name == operation_routes.__name__] == [
+        f"{expected}(diagnostics: {diagnostics})."
+    ]
 
 
 @pytest.mark.usefixtures("public_origin")
@@ -525,47 +619,96 @@ async def test_one_request_takes_at_most_100_findings_counting_sub_findings(
 
     assert response.status_code == status_code, response.text
     if status_code == 422:
+        assert response.json()["type"] == "/errors/publish-too-many"
         assert response.json()["detail"] == "Publish at most 100 findings at a time, counting sub-findings."
         assert publisher.created == []
 
 
 @pytest.mark.parametrize("endpoint", ["preview", "publish"])
-@pytest.mark.parametrize(
-    "origin",
-    [None, "", "   ", "copyrit.example.test", "ftp://copyrit.example.test", "https://copyrit.example.test/app"],
-)
+@pytest.mark.parametrize("configured", [False, True])
 async def test_publishing_needs_a_public_origin(
     registry: FindingPublisherRegistry,
     compatibility_headers: dict[str, str],
     seeded_async: _Seeded,
     endpoint: str,
-    origin: str | None,
+    configured: bool,
 ) -> None:
     publisher = _FakePublisher()
     _register(registry, publisher)
-    with patch.dict("os.environ", {"PYRIT_PUBLIC_ORIGIN": origin or ""}):
-        if origin is None:
-            del os.environ["PYRIT_PUBLIC_ORIGIN"]
+    # None is what the runtime stores for a missing or invalid value; before startup there is no value at all.
+    state = patch.object(app.state, "public_origin", None, create=True) if configured else _without_public_origin()
+    with state:
         if endpoint == "preview":
             response = _check(seeded=seeded_async, headers=compatibility_headers)
         else:
             response = _publish(seeded=seeded_async, headers=compatibility_headers, plan_digest="0" * 64)
 
     assert response.status_code == 503
+    assert response.json()["type"] == "/errors/public-origin"
     assert response.json()["detail"] == (
         "Publishing needs the deployment's public address. Ask an administrator to set PYRIT_PUBLIC_ORIGIN."
     )
     assert publisher.deadlines == []
 
 
-@pytest.mark.parametrize("origin", [PUBLIC_ORIGIN, f"{PUBLIC_ORIGIN}/", f"  {PUBLIC_ORIGIN}  "])
-async def test_public_origin_accepts_an_origin_with_or_without_trailing_slash(
-    registry: FindingPublisherRegistry, compatibility_headers: dict[str, str], seeded_async: _Seeded, origin: str
+@pytest.mark.parametrize("value", [PUBLIC_ORIGIN, f"{PUBLIC_ORIGIN}/", f"  {PUBLIC_ORIGIN}  "])
+def test_read_public_origin_accepts_an_origin_with_or_without_trailing_slash(
+    value: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with patch.dict(os.environ, {"PYRIT_PUBLIC_ORIGIN": value}), caplog.at_level(logging.WARNING):
+        origin = finding_publish.read_public_origin()
+
+    assert origin is not None
+    assert str(origin).rstrip("/") == PUBLIC_ORIGIN
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_read_public_origin_is_none_when_unset(value: str | None, caplog: pytest.LogCaptureFixture) -> None:
+    with patch.dict(os.environ, {"PYRIT_PUBLIC_ORIGIN": value or ""}), caplog.at_level(logging.WARNING):
+        if value is None:
+            del os.environ["PYRIT_PUBLIC_ORIGIN"]
+        origin = finding_publish.read_public_origin()
+
+    assert origin is None
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize(
+    "value", ["copyrit.example.test", "ftp://copyrit.example.test", "https://copyrit.example.test/app"]
+)
+def test_read_public_origin_warns_about_a_value_that_is_not_an_origin(
+    value: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with patch.dict(os.environ, {"PYRIT_PUBLIC_ORIGIN": value}), caplog.at_level(logging.WARNING):
+        origin = finding_publish.read_public_origin()
+
+    assert origin is None
+    expected = "PYRIT_PUBLIC_ORIGIN is not an origin, such as https://pyrit.example.com, so publishing findings is "
+    assert [record.getMessage() for record in caplog.records] == [f"{expected}unavailable."]
+
+
+def test_runtime_publishes_the_public_origin_when_it_applies_its_configuration(tmp_path: Path) -> None:
+    lifecycle = RuntimeLifecycle(
+        app=FastAPI(), source=ConfigurationFileService(config_file_value=str(tmp_path / "config.yaml"))
+    )
+    config = MagicMock(spec=ConfigurationLoader, initializer_configs=[], operator=None, operation=None)
+
+    with patch.dict(os.environ, {"PYRIT_PUBLIC_ORIGIN": PUBLIC_ORIGIN}):
+        lifecycle._publish(config)
+
+    assert lifecycle.app.state.public_origin == ORIGIN
+
+
+@pytest.mark.usefixtures("public_origin")
+async def test_publish_links_evidence_to_the_runtime_public_origin(
+    registry: FindingPublisherRegistry, compatibility_headers: dict[str, str], seeded_async: _Seeded
 ) -> None:
     publisher = _FakePublisher()
     _register(registry, publisher)
 
-    with patch.dict("os.environ", {"PYRIT_PUBLIC_ORIGIN": origin}):
+    # The environment is read only when the runtime applies its configuration, never per request.
+    with patch.dict(os.environ, {"PYRIT_PUBLIC_ORIGIN": "https://elsewhere.example.test"}):
         response = _publish(seeded=seeded_async, headers=compatibility_headers)
 
     assert response.status_code == 200, response.text
@@ -584,18 +727,23 @@ async def test_each_request_gets_one_deadline_from_admission(
         finding_ids=[seeded_async.parent.id], publisher_name="fake", destination="12345"
     )
     operation_id = seeded_async.operation.id
-    preview = await finding_publish.preview_finding_publish_async(operation_id=operation_id, request=preview_request)
+    preview = await finding_publish.preview_finding_publish_async(
+        operation_id=operation_id, request=preview_request, public_origin=ORIGIN
+    )
     publisher.deadlines.clear()
 
     # The publisher compares the deadline with the same clock.
     with patch(CLOCK, return_value=1_000.0), patch(PUBLISHER_CLOCK, return_value=1_000.0):
         if endpoint == "preview":
-            await finding_publish.preview_finding_publish_async(operation_id=operation_id, request=preview_request)
+            await finding_publish.preview_finding_publish_async(
+                operation_id=operation_id, request=preview_request, public_origin=ORIGIN
+            )
         else:
             await finding_publish.publish_findings_async(
                 operation_id=operation_id,
                 request=FindingPublishRequest(**preview_request.model_dump(), plan_digest=preview.plan_digest),
                 requested_by=None,
+                public_origin=ORIGIN,
             )
 
     assert publisher.deadlines == [1_000.0 + finding_publish.PUBLISH_BUDGET_SECONDS]
@@ -642,7 +790,29 @@ def test_contract_fixture_matches_the_api_types() -> None:
         not_attempted=(FindingPublishReference(finding_id=orphan_id, title="Writes the payload"),),
     )
 
-    assert json.loads(CONTRACT.read_text(encoding="utf-8")) == {
-        "preview": preview.model_dump(mode="json"),
-        "result": result.model_dump(mode="json"),
+    contract = json.loads(CONTRACT.read_text(encoding="utf-8"))
+
+    assert contract["preview"] == preview.model_dump(mode="json")
+    assert contract["result"] == result.model_dump(mode="json")
+
+
+def test_contract_fixture_classifies_every_problem_a_publish_can_return() -> None:
+    contract = json.loads(CONTRACT.read_text(encoding="utf-8"))["problem_types"]
+    check_again, nothing_created = set(contract["check_again"]), set(contract["nothing_created"])
+    # Each problem the routes return, and the app's handlers for invalid requests and unexpected errors. A publish
+    # reports every outcome in its 200 result once it starts creating, so each of these means nothing was created.
+    returned = {entry[2] for entry in operation_routes._PUBLISH_PROBLEMS} | {
+        "/errors/validation-error",
+        "/errors/bad-request",
+        "/errors/internal-error",
+    }
+
+    assert check_again.isdisjoint(nothing_created)
+    assert check_again | nothing_created == returned
+    # These need a different selection or a new Check; the rest can be published again once the cause is fixed.
+    assert check_again == {
+        "/errors/publish-plan-changed",
+        "/errors/publish-problems",
+        "/errors/publish-too-many",
+        "/errors/validation-error",
     }

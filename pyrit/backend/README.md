@@ -1174,4 +1174,5 @@ Environment variables:
 - `PYRIT_API_PORT` - Port to listen on (default: 8000)
 - `PYRIT_API_RELOAD` - Enable auto-reload (default: false)
 - `PYRIT_PUBLIC_ORIGIN` - The deployment's public origin, such as `https://pyrit.example.com`, which links written
-  into other systems open; publishing findings returns 503 without it
+  into other systems open. Read when the runtime starts or reinitializes; a value that isn't an origin is logged, and
+  publishing findings returns 503 until a valid one is set
