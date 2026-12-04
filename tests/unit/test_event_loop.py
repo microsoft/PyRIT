@@ -105,7 +105,7 @@ async def test_coroutine_runner_loop_uses_abortive_wakeup_close_async(
     [
         pytest.param(_asyncio_run, id="asyncio_run"),
         pytest.param(_closed_loop_source(asyncio.new_event_loop), id="new_event_loop"),
-        pytest.param(_closed_loop_source(asyncio.ProactorEventLoop), id="proactor_constructor"),
+        pytest.param(_closed_loop_source(lambda: asyncio.ProactorEventLoop()), id="proactor_constructor"),
         pytest.param(_closed_loop_source(asyncio.SelectorEventLoop), id="selector_constructor"),
         pytest.param(_anyio_blocking_portal, id="anyio_blocking_portal"),
         pytest.param(_test_client_request, id="test_client_request"),
