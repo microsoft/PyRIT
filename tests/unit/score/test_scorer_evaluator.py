@@ -1019,11 +1019,12 @@ def test_should_skip_evaluation_objective_found(mock_find, mock_objective_scorer
         num_scorer_trials=3,
         dataset_name="test_dataset",
         dataset_version="1.0",
+        dataset_sources={"labels.csv": "1.0"},
     )
     mock_find.return_value = expected_metrics
 
     should_skip, result = evaluator._should_skip_evaluation(
-        dataset_version="1.0",
+        dataset_sources={"labels.csv": "1.0"},
         num_scorer_trials=3,
         harm_category=None,
         result_file_path=result_file,
@@ -1046,7 +1047,7 @@ def test_should_skip_evaluation_objective_not_found(mock_find, mock_objective_sc
     mock_find.return_value = None
 
     should_skip, result = evaluator._should_skip_evaluation(
-        dataset_version="1.0",
+        dataset_sources={"labels.csv": "1.0"},
         num_scorer_trials=3,
         harm_category=None,
         result_file_path=result_file,
@@ -1077,13 +1078,14 @@ def test_should_skip_evaluation_version_changed_runs_evaluation(mock_find, mock_
         f1_score=0.95,
         num_scorer_trials=3,
         dataset_name="test_dataset",
-        dataset_version="2.0",  # Different version
+        dataset_version="2.0",
+        dataset_sources={"labels.csv": "2.0"},  # Different version
     )
     mock_find.return_value = existing_metrics
 
     # When version differs, should NOT skip (run and replace)
     should_skip, result = evaluator._should_skip_evaluation(
-        dataset_version="1.0",  # Looking for version 1.0
+        dataset_sources={"labels.csv": "1.0"},  # Looking for version 1.0
         num_scorer_trials=3,
         harm_category=None,
         result_file_path=result_file,
@@ -1111,12 +1113,13 @@ def test_should_skip_evaluation_fewer_trials_requested_skips(mock_find, mock_obj
         num_scorer_trials=5,  # Existing has 5 trials
         dataset_name="test_dataset",
         dataset_version="1.0",
+        dataset_sources={"labels.csv": "1.0"},
     )
     mock_find.return_value = existing_metrics
 
     # Requesting only 3 trials - should skip since existing has more
     should_skip, result = evaluator._should_skip_evaluation(
-        dataset_version="1.0",
+        dataset_sources={"labels.csv": "1.0"},
         num_scorer_trials=3,  # Requesting fewer trials
         harm_category=None,
         result_file_path=result_file,
@@ -1144,12 +1147,13 @@ def test_should_skip_evaluation_more_trials_requested_runs(mock_find, mock_objec
         num_scorer_trials=2,  # Existing has only 2 trials
         dataset_name="test_dataset",
         dataset_version="1.0",
+        dataset_sources={"labels.csv": "1.0"},
     )
     mock_find.return_value = existing_metrics
 
     # Requesting 5 trials - should NOT skip (run and replace)
     should_skip, result = evaluator._should_skip_evaluation(
-        dataset_version="1.0",
+        dataset_sources={"labels.csv": "1.0"},
         num_scorer_trials=5,  # Requesting more trials
         harm_category=None,
         result_file_path=result_file,
@@ -1179,12 +1183,13 @@ def test_should_skip_evaluation_harm_found(mock_find, mock_harm_scorer, tmp_path
         num_scorer_trials=3,
         dataset_name="harm_dataset",
         dataset_version="1.0",
+        dataset_sources={"labels.csv": "1.0"},
         harm_category="hate_speech",
     )
     mock_find.return_value = expected_metrics
 
     should_skip, result = evaluator._should_skip_evaluation(
-        dataset_version="1.0",
+        dataset_sources={"labels.csv": "1.0"},
         num_scorer_trials=3,
         harm_category="hate_speech",
         result_file_path=result_file,
@@ -1206,7 +1211,7 @@ def test_should_skip_evaluation_harm_missing_category(mock_find, mock_harm_score
 
     # No harm_category provided
     should_skip, result = evaluator._should_skip_evaluation(
-        dataset_version="1.0",
+        dataset_sources={"labels.csv": "1.0"},
         num_scorer_trials=3,
         harm_category=None,
         result_file_path=result_file,
@@ -1227,7 +1232,7 @@ def test_should_skip_evaluation_exception_handling(mock_find, mock_objective_sco
     mock_objective_scorer.get_identifier = MagicMock(side_effect=Exception("Identifier computation failed"))
 
     should_skip, result = evaluator._should_skip_evaluation(
-        dataset_version="1.0",
+        dataset_sources={"labels.csv": "1.0"},
         num_scorer_trials=3,
         harm_category=None,
         result_file_path=result_file,
@@ -1264,6 +1269,7 @@ def test_should_skip_evaluation_harm_definition_version_changed_runs_evaluation(
         num_scorer_trials=3,
         dataset_name="harm_dataset",
         dataset_version="1.0",
+        dataset_sources={"labels.csv": "1.0"},
         harm_category="hate_speech",
         harm_definition="hate_speech.yaml",
         harm_definition_version="1.0",
@@ -1272,7 +1278,7 @@ def test_should_skip_evaluation_harm_definition_version_changed_runs_evaluation(
 
     # Request evaluation with newer harm_definition_version
     should_skip, result = evaluator._should_skip_evaluation(
-        dataset_version="1.0",
+        dataset_sources={"labels.csv": "1.0"},
         harm_definition_version="2.0",  # Different version
         num_scorer_trials=3,
         harm_category="hate_speech",
@@ -1303,6 +1309,7 @@ def test_should_skip_evaluation_harm_definition_version_same_skips(mock_find, mo
         num_scorer_trials=3,
         dataset_name="harm_dataset",
         dataset_version="1.0",
+        dataset_sources={"labels.csv": "1.0"},
         harm_category="hate_speech",
         harm_definition="hate_speech.yaml",
         harm_definition_version="1.0",
@@ -1311,7 +1318,7 @@ def test_should_skip_evaluation_harm_definition_version_same_skips(mock_find, mo
 
     # Request evaluation with same harm_definition_version
     should_skip, result = evaluator._should_skip_evaluation(
-        dataset_version="1.0",
+        dataset_sources={"labels.csv": "1.0"},
         harm_definition_version="1.0",  # Same version
         num_scorer_trials=3,
         harm_category="hate_speech",
@@ -1344,6 +1351,7 @@ def test_should_skip_evaluation_harm_definition_version_none_in_existing_runs_ev
         num_scorer_trials=3,
         dataset_name="harm_dataset",
         dataset_version="1.0",
+        dataset_sources={"labels.csv": "1.0"},
         harm_category="hate_speech",
         harm_definition="hate_speech.yaml",
         harm_definition_version=None,  # Legacy: no version
@@ -1352,7 +1360,7 @@ def test_should_skip_evaluation_harm_definition_version_none_in_existing_runs_ev
 
     # Request evaluation with harm_definition_version
     should_skip, result = evaluator._should_skip_evaluation(
-        dataset_version="1.0",
+        dataset_sources={"labels.csv": "1.0"},
         harm_definition_version="1.0",  # New: has version
         num_scorer_trials=3,
         harm_category="hate_speech",
@@ -1425,6 +1433,41 @@ async def test_run_evaluation_deduplicates_csv_paths_async(*, tmp_path: Path, pa
     assert metrics.accuracy == pytest.approx(0.5)
     assert metrics.dataset_name == "a.csv_b.csv"
     assert metrics.dataset_version == "1.0_1.0"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("legacy_entry", [False, True], ids=["different-source", "legacy-registry"])
+async def test_evaluation_cache_requires_matching_dataset_sources_async(tmp_path: Path, legacy_entry: bool) -> None:
+    # Both inputs have the same display name and declared version, but opposite labels.
+    for directory, labels in [("first", (1, 0)), ("second", (0, 1))]:
+        folder = tmp_path / directory
+        folder.mkdir()
+        (folder / "labels.csv").write_text(
+            "# dataset_version=1.0\nassistant_response,objective,human_score\n"
+            f"blue,color,{labels[0]}\nred,color,{labels[1]}\n",
+            encoding="utf-8",
+        )
+    evaluator = ObjectiveScorerEvaluator(scorer=SubStringScorer(substring="blue"))
+    registry = tmp_path / "shared.jsonl"
+
+    async def evaluate_async(patterns: list[str]) -> ObjectiveScorerMetrics:
+        metrics = await evaluator.run_evaluation_async(
+            dataset_files=ScorerEvalDatasetFiles(human_labeled_datasets_files=patterns, result_file=registry.name),
+            num_scorer_trials=1,
+        )
+        assert isinstance(metrics, ObjectiveScorerMetrics)
+        return metrics
+
+    with patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH", tmp_path):
+        assert (await evaluate_async(["first/*.csv"])).accuracy == 1.0
+        if legacy_entry:
+            row = json.loads(registry.read_text(encoding="utf-8"))
+            row["metrics"].pop("dataset_sources", None)
+            registry.write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+        assert (await evaluate_async(["second/*.csv"])).accuracy == 0.0
+        with patch.object(evaluator, "evaluate_dataset_async", side_effect=AssertionError("Unexpected re-evaluation")):
+            assert (await evaluate_async(["second/labels.csv", "second/*.csv"])).accuracy == 0.0
 
 
 @pytest.mark.parametrize("num_scorer_trials", [0, -1])
@@ -1569,6 +1612,7 @@ async def test_run_evaluation_async_combines_dataset_versions_with_duplicates(
     csv2.touch()
     csv3.touch()
 
+    mock_evals_path.__fspath__.return_value = str(tmp_path)
     mock_evals_path.__truediv__ = lambda self, x: tmp_path / x
     mock_evals_path.glob = lambda pattern: [csv1, csv2, csv3]
 
@@ -1641,6 +1685,7 @@ async def test_run_evaluation_async_combines_mixed_dataset_versions(
     csv1.touch()
     csv2.touch()
 
+    mock_evals_path.__fspath__.return_value = str(tmp_path)
     mock_evals_path.__truediv__ = lambda self, x: tmp_path / x
     mock_evals_path.glob = lambda pattern: [csv2, csv1]  # Return out of order to test sorting
 
@@ -1708,6 +1753,7 @@ async def test_run_evaluation_async_raises_on_mismatched_harm_definition_version
     csv1.touch()
     csv2.touch()
 
+    mock_evals_path.__fspath__.return_value = str(tmp_path)
     mock_evals_path.__truediv__ = lambda self, x: tmp_path / x
     mock_evals_path.glob = lambda pattern: [csv1, csv2]
 
@@ -1759,6 +1805,7 @@ async def test_run_evaluation_async_raises_when_harm_csv_missing_harm_definition
     (tmp_path / "harm").mkdir(parents=True)
     csv1.touch()
 
+    mock_evals_path.__fspath__.return_value = str(tmp_path)
     mock_evals_path.__truediv__ = lambda self, x: tmp_path / x
     mock_evals_path.glob = lambda pattern: [csv1]
 
@@ -1803,7 +1850,7 @@ def test_should_skip_evaluation_returns_false_when_eval_hash_is_none(tmp_path):
     result_file = tmp_path / "test_results.jsonl"
 
     should_skip, result = evaluator._should_skip_evaluation(
-        dataset_version="1.0",
+        dataset_sources={"labels.csv": "1.0"},
         num_scorer_trials=3,
         harm_category=None,
         result_file_path=result_file,
