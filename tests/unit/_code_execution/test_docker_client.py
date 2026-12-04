@@ -863,24 +863,21 @@ def test_profile_names_that_differ_only_in_punctuation_are_allowed() -> None:
     assert client.get_capabilities().get_runtime_profile_names() == frozenset({"py-3", "py_3"})
 
 
-async def test_runtime_profiles_can_name_and_describe_their_tools_async() -> None:
-    # Without tool names, both profiles would become run_py_3.
+async def test_runtime_profiles_name_and_describe_their_tools_async() -> None:
     client = DockerExecutionClient(
         profiles={
-            "py-3": DockerRuntimeProfile(image=_IMAGE, command=("python3",), tool_name="python_a"),
-            "py_3": DockerRuntimeProfile(
-                image=_IMAGE, command=("python3",), tool_name="python_b", description="Python 3 with numpy"
-            ),
+            "python": DockerRuntimeProfile(image=_IMAGE, command=("python3",)),
+            "python-numpy": DockerRuntimeProfile(image=_IMAGE, command=("python3",), description="Python 3 with numpy"),
         }
     )
 
     tools = {tool.name: tool for tool in await ExecutionToolProvider(client=client).get_tools_async()}
 
-    assert sorted(tools) == ["run_python_a", "run_python_b"]
-    assert "Python 3 with numpy" in tools["run_python_b"].description
+    assert sorted(tools) == ["run_python", "run_python_numpy"]
+    assert "Python 3 with numpy" in tools["run_python_numpy"].description
     # Docker accepts only its configured timeout, so the tool states it instead of offering a choice.
-    assert "timeout_seconds" not in tools["run_python_b"].parameters["properties"]  # type: ignore[operator]
-    assert "Each run stops after 10 seconds." in tools["run_python_b"].description
+    assert "timeout_seconds" not in tools["run_python_numpy"].parameters["properties"]  # type: ignore[operator]
+    assert "Each run stops after 10 seconds." in tools["run_python_numpy"].description
 
 
 @pytest.mark.parametrize(

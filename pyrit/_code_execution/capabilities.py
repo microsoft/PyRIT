@@ -28,15 +28,13 @@ class RuntimeProfile(BaseModel):
 
     ``name`` is what callers pass; the client maps it to its own configuration. Names are local to one
     backend: two backends can both offer ``python`` with different versions and packages. The client's
-    identifier records what each name selects. ``tool_name`` optionally names the runtime for model
-    tools (``run_<tool_name>``), such as ``powershell`` for a profile named ``windows-powershell``.
-    ``description`` tells a model what the runtime is, such as "Python 3.12".
+    identifier records what each name selects. A model's tool for the runtime is named after it, such as
+    ``run_python``. ``description`` tells a model what the runtime is, such as "Python 3.12".
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: _RuntimeProfileName
-    tool_name: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_]{1,60}$")
     description: str = Field(default="", max_length=200)
 
 

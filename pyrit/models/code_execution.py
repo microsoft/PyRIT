@@ -81,13 +81,11 @@ class _ExecutionRun:
 
     ``events`` holds one event per invocation that ran, in invocation order. ``reasons`` explains
     why any invocations did not run. ``warnings`` reports cleanup problems that do not invalidate
-    the results already collected. ``code_execution_id`` and ``workspace_id`` are the backend's own IDs
-    for this request and the workspace it ran in, when it names them, so a result can be traced to the
-    backend's records.
+    the results already collected. ``code_execution_id`` is the backend's own ID for this request, when
+    it names one, so a result can be traced to the backend's records.
     """
 
     events: tuple[_ProgramExecutionEvent, ...] = ()
     reasons: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     code_execution_id: str | None = None
-    workspace_id: str | None = None

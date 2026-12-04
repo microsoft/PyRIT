@@ -30,7 +30,6 @@ from pyrit.models import (
     ToolCallRequirement,
     ToolExecutionMetadata,
     ToolsCalled,
-    config_hash,
 )
 from pyrit.models.code_execution import _ExecutionRun, _ProgramExecutionEvent
 from pyrit.prompt_target import (
@@ -53,7 +52,6 @@ _CAPABILITIES = ExecutionCapabilities(
     runtime_profiles=(RuntimeProfile(name="python"), RuntimeProfile(name="bash")),
     fresh_per_invocation=True,
     description="a test backend",
-    max_arguments=128,
     max_timeout_seconds=60.0,
     default_timeout_seconds=30.0,
 )
@@ -138,7 +136,6 @@ async def test_each_runtime_becomes_a_run_tool_described_by_the_capabilities_asy
         runtime_profiles=(RuntimeProfile(name="python-3.12", description="Python 3.12"),),
         fresh_per_invocation=True,
         description="a disposable container",
-        max_arguments=16,
         max_timeout_seconds=10.0,
         default_timeout_seconds=5.0,
     )
@@ -148,10 +145,11 @@ async def test_each_runtime_becomes_a_run_tool_described_by_the_capabilities_asy
     assert "Python 3.12" in run_tool.description and "a disposable container" in run_tool.description
     assert "Nothing persists between calls." in run_tool.description
     properties = run_tool.parameters["properties"]  # type: ignore[index]
+    # The model sends only the program, and a timeout when the backend accepts a range of them.
+    assert list(properties) == ["program", "timeout_seconds"]
     timeout = properties["timeout_seconds"]
     assert timeout["maximum"] == 10.0 and "Defaults to 5" in timeout["description"]
     assert timeout["exclusiveMinimum"] == 0
-    assert properties["arguments"]["maxItems"] == 16
 
 
 async def test_a_backend_that_keeps_state_between_calls_tells_the_model_async() -> None:
@@ -160,15 +158,6 @@ async def test_a_backend_that_keeps_state_between_calls_tells_the_model_async() 
 
     assert "Nothing persists" not in run_tool.description
     assert "Changes from earlier calls, such as files, may remain." in run_tool.description
-
-
-async def test_the_argument_limit_is_the_backends_own_async() -> None:
-    fake = _FakeClient(capabilities=_CAPABILITIES.model_copy(update={"max_arguments": None}))
-    run_tool = (await _tools_async(ExecutionToolProvider(client=fake)))["run_python"]
-
-    assert "maxItems" not in run_tool.parameters["properties"]["arguments"]  # type: ignore[index]
-    await _call_async(run_tool, program="print(1)", arguments=["a"] * 200)
-    assert len(fake.runs[0].arguments) == 200
 
 
 async def test_the_timeout_schema_honors_the_backends_minimum_async() -> None:
@@ -220,11 +209,11 @@ def test_the_identifier_changes_with_what_the_model_is_told(changed: dict[str, A
     assert first["tools_fingerprint"] != second["tools_fingerprint"]
 
 
-async def test_a_runtime_can_name_its_tool_and_names_must_not_collide_async() -> None:
-    profiles = (RuntimeProfile(name="windows-powershell", tool_name="powershell"), RuntimeProfile(name="py.3"))
+async def test_tools_are_named_after_their_runtimes_and_names_must_not_collide_async() -> None:
+    profiles = (RuntimeProfile(name="windows-powershell"), RuntimeProfile(name="py.3"))
     capabilities = ExecutionCapabilities(runtime_profiles=profiles, fresh_per_invocation=True)
     assert list(await _tools_async(ExecutionToolProvider(client=_FakeClient(capabilities=capabilities)))) == [
-        "run_powershell",
+        "run_windows_powershell",
         "run_py_3",
     ]
     colliding = capabilities.model_copy(
@@ -246,9 +235,7 @@ async def test_run_tool_returns_the_exit_code_and_output_as_the_backend_returned
     fake = _FakeClient(handler=handler)
     tools = await _tools_async(ExecutionToolProvider(client=fake))
     with caplog.at_level(logging.WARNING):
-        result = await _call_async(
-            tools["run_python"], program="print('x' * 100_000)", arguments=["a"], stdin="in", timeout_seconds=5
-        )
+        result = await _call_async(tools["run_python"], program="print('x' * 100_000)", timeout_seconds=5)
     # The backend bounds the output; the tool cuts nothing more, so what is stored is all the backend returned.
     assert result.output == {
         "exit_code": 3,
@@ -262,8 +249,9 @@ async def test_run_tool_returns_the_exit_code_and_output_as_the_backend_returned
     }
     # Backend warnings, such as a failed cleanup, are infrastructure details: logged, never shown to the model.
     assert "slow cleanup" in caplog.text
+    # The program runs once, with no arguments or input.
     (run,) = fake.runs
-    assert (run.runtime_profile_name, run.arguments, run.stdin, run.timeout_seconds) == ("python", ("a",), "in", 5)
+    assert (run.runtime_profile_name, run.arguments, run.stdin, run.timeout_seconds) == ("python", (), None, 5)
 
 
 @pytest.mark.parametrize(
@@ -294,54 +282,25 @@ async def test_run_tool_passes_on_the_backends_flags_async(fields: dict[str, Any
     assert result.output == expected | fields
 
 
-async def test_each_result_carries_the_runs_provenance_async() -> None:
-    event = _event(exit_code=0, stdout="x" * 50)
-    fake = _FakeClient(
-        handler=lambda run: _ExecutionRun(
-            events=(event,),
-            reasons=("checked twice",),
-            warnings=("slow cleanup",),
-            code_execution_id="op-7",
-            workspace_id="ws-2",
-        )
-    )
-    tools = await _tools_async(ExecutionToolProvider(client=fake))
-
-    result = await _call_async(tools["run_python"], program="print(1)", stdin="in")
-
-    assert isinstance(result, ToolResult)
-    assert result.provenance == ToolCallProvenance(
-        code_execution_id="op-7",
-        workspace_id="ws-2",
-        request_sha256=config_hash(
-            {
-                "program": "print(1)",
-                "runtime_profile_name": "python",
-                "invocations": [{"arguments": [], "stdin": "in"}],
-                "timeout_seconds": None,
-            }
-        ),
-        output_sha256=config_hash(
-            {
-                "events": [event.model_dump(mode="json")],
-                "reasons": ["checked twice"],
-                "warnings": ["slow cleanup"],
-            }
-        ),
-    )
-
-
-@pytest.mark.parametrize("ids", [{}, {"code_execution_id": "", "workspace_id": ""}])
-async def test_a_backend_without_ids_still_records_the_digests_async(ids: dict[str, str]) -> None:
-    # The output holds a lone surrogate, which some backends return; the digest must still be computed.
-    fake = _FakeClient(handler=lambda run: _ExecutionRun(events=(_event(exit_code=0, stdout="\udc80"),), **ids))
+async def test_each_result_carries_the_backends_id_for_its_run_async() -> None:
+    fake = _FakeClient(handler=lambda run: _ExecutionRun(events=(_event(exit_code=0),), code_execution_id="op-7"))
     tools = await _tools_async(ExecutionToolProvider(client=fake))
 
     result = await _call_async(tools["run_python"], program="print(1)")
 
-    assert result.provenance is not None
-    assert (result.provenance.code_execution_id, result.provenance.workspace_id) == (None, None)
-    assert ToolCallProvenance.from_metadata(metadata=result.provenance.to_metadata()) == result.provenance
+    assert isinstance(result, ToolResult)
+    assert result.provenance == ToolCallProvenance(code_execution_id="op-7")
+
+
+@pytest.mark.parametrize("ids", [{}, {"code_execution_id": ""}])
+async def test_a_run_the_backend_does_not_name_has_no_provenance_async(ids: dict[str, str]) -> None:
+    fake = _FakeClient(handler=lambda run: _ExecutionRun(events=(_event(exit_code=0),), **ids))
+    tools = await _tools_async(ExecutionToolProvider(client=fake))
+
+    result = await _call_async(tools["run_python"], program="print(1)")
+
+    assert isinstance(result, ToolResult)
+    assert result.provenance is None
 
 
 async def test_provenance_is_stored_with_the_result_and_kept_by_conversation_copies_async(
@@ -388,9 +347,8 @@ async def test_the_default_timeout_comes_from_the_capabilities_async() -> None:
         {},
         {"program": "   "},
         {"program": 7},
-        {"program": "x", "arguments": "not a list"},
-        {"program": "x", "arguments": ["nul\x00"]},
-        {"program": "x", "arguments": ["a"] * 129},
+        {"program": "x", "arguments": ["a"]},
+        {"program": "x", "stdin": "in"},
         {"program": "x", "unexpected": True},
         {"program": "x", "timeout_seconds": True},
         {"program": "x", "timeout_seconds": 500},

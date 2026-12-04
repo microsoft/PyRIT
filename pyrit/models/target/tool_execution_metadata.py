@@ -37,32 +37,24 @@ class ToolExecutionMetadata(BaseModel):
         return cls.model_validate(metadata[cls.METADATA_KEY])
 
 
-_SHA256 = r"^[0-9a-f]{64}$"
-
-
 class ToolCallProvenance(BaseModel):
     """
     Where a tool call's result came from. The target stores it with the result; the model never sees it.
 
-    A tool that runs on another system, such as a code-execution backend, returns it with its output,
-    so a stored result can be traced to that system's records. ``code_execution_id`` is a code-execution
-    backend's ID for the call and ``workspace_id`` the workspace it ran in, when the backend names them.
-    ``request_sha256`` and ``output_sha256`` digest the request the tool sent and the output it
-    received, as ``config_hash`` computes them. Copies of a conversation keep the provenance, so a
-    copied result still points to the run behind it.
+    A tool that runs on another system returns it with its output, so a stored result can be traced to
+    that system's records. ``code_execution_id`` is a code-execution backend's ID for the run that
+    produced the result. Copies of a conversation keep the provenance, so a copied result still points
+    to the run behind it.
     """
 
     METADATA_KEY: ClassVar[str] = "pyrit_tool_provenance"
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    code_execution_id: str | None = Field(default=None, min_length=1)
-    workspace_id: str | None = Field(default=None, min_length=1)
-    request_sha256: str = Field(pattern=_SHA256)
-    output_sha256: str = Field(pattern=_SHA256)
+    code_execution_id: str = Field(min_length=1)
 
     def to_metadata(self) -> dict[str, Any]:
         """Return the metadata fragment for a function-call output piece."""
-        return {self.METADATA_KEY: self.model_dump(mode="json", exclude_none=True)}
+        return {self.METADATA_KEY: self.model_dump(mode="json")}
 
     @classmethod
     def from_metadata(cls, *, metadata: dict[str, Any]) -> Self | None:

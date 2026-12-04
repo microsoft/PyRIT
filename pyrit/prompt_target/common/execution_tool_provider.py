@@ -27,13 +27,11 @@ class _RunArguments(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     program: str = Field(min_length=1)
-    arguments: list[str] = Field(default_factory=list)
-    stdin: str | None = None
     timeout_seconds: float | None = Field(default=None, gt=0)
 
 
 class _RunProgramTool(Tool):
-    """``run_<runtime>``: run a program the model wrote, once."""
+    """``run_<runtime>``: run a program the model wrote, once, with no arguments or input."""
 
     def __init__(self, *, client: ExecutionClient, profile: RuntimeProfile) -> None:
         capabilities = client.get_capabilities()
@@ -41,13 +39,6 @@ class _RunProgramTool(Tool):
         default_timeout = f"{capabilities.default_timeout_seconds:g}"
         properties: dict[str, object] = {
             "program": {"type": "string", "description": f"The {runtime} program to run, verbatim."},
-            "arguments": {
-                "type": "array",
-                "items": {"type": "string"},
-                **({} if capabilities.max_arguments is None else {"maxItems": capabilities.max_arguments}),
-                "description": "Command-line arguments passed to the program.",
-            },
-            "stdin": {"type": "string", "description": "Text passed to the program's standard input."},
         }
         if capabilities.fresh_per_invocation:
             persistence_text = "Nothing persists between calls."
@@ -69,7 +60,7 @@ class _RunProgramTool(Tool):
                 "description": f"Seconds before the program is stopped. Defaults to {default_timeout}.",
             }
         super().__init__(
-            name=f"run_{profile.tool_name or re.sub(r'[^A-Za-z0-9_]', '_', profile.name)[:60]}",
+            name=f"run_{re.sub(r'[^A-Za-z0-9_]', '_', profile.name)[:60]}",
             description=(
                 f"Run a {runtime} program in {capabilities.description}. Each call runs the program once and returns "
                 f"its exit code and output as JSON. {persistence_text}{timeout_text} Output the backend cuts is "
@@ -101,7 +92,7 @@ class _RunProgramTool(Tool):
         self._client.get_capabilities().validate_request(
             program=values.program,
             runtime_profile_name=self._profile_name,
-            invocations=(_ProgramInvocation(arguments=tuple(values.arguments), stdin=values.stdin),),
+            invocations=(_ProgramInvocation(),),
             timeout_seconds=values.timeout_seconds,
         )
 
@@ -113,19 +104,19 @@ class _RunProgramTool(Tool):
             arguments (dict[str, object]): Arguments supplied by the model.
 
         Returns:
-            ToolResult: The exit code and output for the model, and the run's provenance.
+            ToolResult: The exit code and output for the model, and the backend's ID for the run when it
+                names one.
 
         Raises:
             ToolInputError: If the backend rejected the input; nothing ran.
             ToolInfrastructureError: If the backend failed, so the model can't fix it.
         """
         values = _RunArguments.model_validate(arguments)
-        invocation = _ProgramInvocation(arguments=tuple(values.arguments), stdin=values.stdin)
         try:
             run = await self._client.execute_async(
                 program=values.program,
                 runtime_profile_name=self._profile_name,
-                invocations=(invocation,),
+                invocations=(_ProgramInvocation(),),
                 timeout_seconds=values.timeout_seconds,
             )
         except ExecutionInputError as error:
@@ -142,13 +133,8 @@ class _RunProgramTool(Tool):
                 f"The backend returned {len(run.events)} results for one run of {self.name} "
                 f"(code execution {run.code_execution_id or 'unknown'}){reasons}."
             )
-        request = {
-            "program": values.program,
-            "runtime_profile_name": self._profile_name,
-            "invocations": [invocation.model_dump(mode="json")],
-            "timeout_seconds": values.timeout_seconds,
-        }
-        return ToolResult(output=self._result(run=run), provenance=self._provenance(request=request, run=run))
+        provenance = None if not run.code_execution_id else ToolCallProvenance(code_execution_id=run.code_execution_id)
+        return ToolResult(output=self._result(run=run), provenance=provenance)
 
     @staticmethod
     def _result(*, run: _ExecutionRun) -> dict[str, object]:
@@ -170,43 +156,22 @@ class _RunProgramTool(Tool):
             "duration_ms": event.duration_ms,
         }
 
-    @staticmethod
-    def _provenance(*, request: dict[str, object], run: _ExecutionRun) -> ToolCallProvenance:
-        """
-        Record which code execution produced the result, and digests of what was sent and received.
-
-        Returns:
-            ToolCallProvenance: The backend's IDs and the request and output digests.
-        """
-        output = {
-            "events": [event.model_dump(mode="json") for event in run.events],
-            "reasons": list(run.reasons),
-            "warnings": list(run.warnings),
-        }
-        return ToolCallProvenance(
-            code_execution_id=run.code_execution_id or None,
-            workspace_id=run.workspace_id or None,
-            request_sha256=config_hash(request),
-            output_sha256=config_hash(output),
-        )
-
 
 class ExecutionToolProvider:
     """
     Give a model tools that run its code on an execution backend.
 
-    Each runtime becomes a ``run_<tool_name>`` tool, such as ``run_python``; the name comes from the
-    runtime's ``tool_name``, or else from its name. Each call runs once, and its result is JSON: the exit
-    code and output as the backend returned them, which bounds the output and marks what it cut; backend
-    warnings, such as a failed cleanup, are logged rather than shown to the model. The tools tell the model
-    that nothing persists between calls only when the backend declares ``fresh_per_invocation``, and
-    otherwise that changes from earlier calls may remain, so a backend can keep one environment across
-    calls. Arguments are checked against the backend's declared limits before anything runs, so a rejected
-    call is never recorded as invoked. A backend's input rejection raises ``ToolInputError`` with the same
-    no-run guarantee. A backend failure raises ``ToolInfrastructureError``, so a target with a bounded tool
-    loop ends the turn instead of asking the model to fix it. Each result's provenance (the backend's
-    code-execution and workspace IDs, and digests of the request and the output) is stored with the
-    result, never shown to the model.
+    Each runtime becomes a tool named after it, such as ``run_python``. A call runs the model's program
+    once, with no arguments or input, and its result is JSON: the exit code and output as the backend
+    returned them, which bounds the output and marks what it cut; backend warnings, such as a failed
+    cleanup, are logged rather than shown to the model. The tools tell the model that nothing persists
+    between calls only when the backend declares ``fresh_per_invocation``, and otherwise that changes from
+    earlier calls may remain, so a backend can keep one environment across calls. A call is checked
+    against the backend's declared limits before anything runs, so a rejected call is never recorded as
+    invoked. A backend's input rejection raises ``ToolInputError`` with the same no-run guarantee. A
+    backend failure raises ``ToolInfrastructureError``, so a target with a bounded tool loop ends the turn
+    instead of asking the model to fix it. When the backend names its run, the result is stored with that
+    ``code_execution_id`` as its ``ToolCallProvenance``, which the model never sees.
 
     Experimental: it is built on ``pyrit._code_execution``, which may change without a deprecation cycle.
     """
@@ -228,7 +193,7 @@ class ExecutionToolProvider:
             _RunProgramTool(client=client, profile=profile) for profile in client.get_capabilities().runtime_profiles
         ]
         if len({tool.name for tool in self._tools}) != len(self._tools):
-            raise ValueError("Two runtimes would share a tool name; give one of them a distinct tool_name.")
+            raise ValueError("Two runtimes would share a tool name; rename one of their profiles.")
 
     @property
     def identifier(self) -> dict[str, object]:
@@ -239,9 +204,7 @@ class ExecutionToolProvider:
         sees all of them, and a client's own identity need not cover how it describes its runtimes.
         """
         client = self._client.get_identifier()
-        definitions = [
-            {"name": tool.name, "description": tool.description, "parameters": tool.parameters} for tool in self._tools
-        ]
+        definitions = [tool.to_definition().model_dump(mode="json") for tool in self._tools]
         return {
             "type": type(self).__name__,
             "client": {"class_name": client.class_name, "params": client.params, "hash": client.hash},
