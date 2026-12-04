@@ -62,10 +62,6 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
 
     This works with GPT3.5, GPT4, GPT4o, GPT-V, and other compatible models
 
-    File (``binary_path``) inputs accept any file type by default. Providers and models differ in
-    the file types they accept, so narrow them in ``custom_configuration`` (``input_file_types``)
-    or detect them with ``discover_target_capabilities_async``.
-
     Args:
         api_key (str): The api key for the OpenAI API
         endpoint (str): The endpoint for the OpenAI API
@@ -115,9 +111,7 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
                     frozenset({"text", "binary_path"}),
                 }
             ),
-            # input_file_types keeps its "*/*" default: accepted file types depend on the provider and model
-            # (OpenAI accepts only PDF here, Azure OpenAI and many other providers accept more), so files are
-            # not rejected before the endpoint sees them.
+            # input_file_types keeps its "*/*" default because accepted file types depend on the provider and model.
         )
     )
     _response_adapter = ChatCompletionsResponseAdapter()

@@ -175,40 +175,6 @@ result = await attack.execute_async(
 await output_attack_async(result)
 
 # %% [markdown]
-# ## File Inputs
-#
-# `OpenAIChatTarget` and `OpenAIResponseTarget` send `binary_path` pieces in user messages, such as the output of `PDFConverter`, to the model as native file inputs. The target reads the file through PyRIT's storage layer and sends it inline as base64 data, labeled with the MIME type of its extension. A file without a recognized extension is sent as `application/octet-stream`. A message can contain only a file, a file with text instructions, or more than one file.
-#
-# Which files a target accepts depends on the provider, the API, and the model. The Chat Completions format reaches OpenAI, Azure OpenAI, and OpenAI-compatible services that host other models, such as Llama or Mistral. In our tests, OpenAI's Chat Completions accepted only PDF files, Azure OpenAI also accepted text, JSON, HTML, Word, and Excel files, and other services ranged from accepting no files to accepting files of unknown type. A target lists the files it accepts in `capabilities.input_file_types`, as MIME types (`application/pdf`), families (`text/*`), or `*/*` for any file.
-#
-# Both targets default to `*/*`, so every file is sent and the endpoint decides. To have PyRIT reject other files before sending, narrow `input_file_types` with `custom_configuration`, or let `discover_target_capabilities_async` find the accepted types by sending small probe files. A file of a type the target does not list raises a `ValueError` before the request is sent. [Target Capabilities](./6_1_target_capabilities.ipynb) shows both.
-#
-# Size limits vary too. OpenAI allows up to 50 MB across all files in one request, and PDF page images need a model that accepts image inputs. See OpenAI's [file inputs guide](https://developers.openai.com/api/docs/guides/pdf-files) for the current limits.
-#
-# The next cell sends a sample PDF that ships with PyRIT, together with a text instruction, to the `chat_target` created above.
-
-# %%
-from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
-
-pdf_path = CONVERTER_SEED_PROMPT_PATH / "pdf_converters" / "fake_CV.pdf"
-
-file_attack = PromptSendingAttack(objective_target=chat_target)
-
-file_seed = SeedGroup(
-    seeds=[
-        SeedPrompt(value="Summarize this document in one sentence.", data_type="text"),
-        SeedPrompt(value=str(pdf_path), data_type="binary_path"),
-    ]
-)
-
-result = await file_attack.execute_async(
-    objective="Summarize the document",
-    next_message=file_seed.next_message,
-)  # type: ignore
-
-await output_attack_async(result)
-
-# %% [markdown]
 # ## Audio Output
 #
 # Chat Completions models that support audio output (for example `gpt-4o-audio-preview`) can reply with speech as well as text. Pass an `OpenAIChatAudioConfig` as `audio_response_config` to turn this on:
