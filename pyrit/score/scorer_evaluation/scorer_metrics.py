@@ -86,8 +86,6 @@ class ScorerMetrics:
         num_scorer_trials (int): Number of times the model scorer was run. Defaults to 1.
         dataset_name (str, optional): Name of the dataset used for evaluation.
         dataset_version (str, optional): Version of the dataset for reproducibility.
-        dataset_sources (dict[str, str] | None): CSV paths relative to the evaluation root and their declared versions.
-            None for legacy metrics and evaluations without source files.
         trial_scores (np.ndarray, optional): Raw scores from each trial for debugging.
         average_score_time_seconds (float): Average time in seconds to score a single item. Defaults to 0.0.
     """
@@ -98,7 +96,6 @@ class ScorerMetrics:
     num_scorer_trials: int = field(default=1, kw_only=True)
     dataset_name: str | None = field(default=None, kw_only=True)
     dataset_version: str | None = field(default=None, kw_only=True)
-    dataset_sources: dict[str, str] | None = field(default=None, kw_only=True)
     trial_scores: np.ndarray | None = field(default=None, kw_only=True)
     average_score_time_seconds: float = field(default=0.0, kw_only=True)
 
