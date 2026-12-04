@@ -22,10 +22,13 @@ from pyrit.models import (
     Message,
     MessagePiece,
     PromptDataType,
+    ProviderTraceReference,
     RequestGenerationConfig,
     RequestGenerationInfo,
     RequestTraceContext,
     TargetIdentifier,
+    ToolCaptureCoverage,
+    ToolDefinition,
     WebSearchConfig,
     WebSearchMode,
 )
@@ -42,9 +45,70 @@ from pyrit.prompt_target.common.target_trace_config import TargetTraceConfig, ta
 
 logger = logging.getLogger(__name__)
 
+# Provider status codes that mean the target's credentials were rejected.
+_CREDENTIAL_REJECTION_STATUS_CODES = frozenset({401, 403})
+
+
+def _is_credential_rejection(error: BaseException) -> bool:
+    """
+    Check whether a send failed because the provider rejected the target's credentials.
+
+    OpenAI SDK errors (``AuthenticationError``, ``PermissionDeniedError``), LiteLLM's errors, and
+    PyRIT exceptions carry the provider's ``status_code``; ``httpx.HTTPStatusError`` keeps it on its
+    ``response``. Targets that translate an error keep the original as its cause, so the whole chain
+    is checked.
+
+    Args:
+        error (BaseException): The error a send raised.
+
+    Returns:
+        bool: True if the error, or one it was raised from, has status 401 or 403.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        status_code = getattr(current, "status_code", None) or getattr(
+            getattr(current, "response", None), "status_code", None
+        )
+        if status_code in _CREDENTIAL_REJECTION_STATUS_CODES:
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
 # ``AuthMode`` is imported above (and re-exported from this module for backward
 # compatibility); it is canonically defined in ``pyrit.common.auth_mode`` so
 # ``pyrit.auth`` resolvers can consume it without depending on the target layer.
+
+_ATTRIBUTE_SCOPES: ContextVar[tuple[tuple["PromptTarget", Mapping[str, Any]], ...]] = ContextVar(
+    "target_attribute_scopes", default=()
+)
+
+
+class _TaskLocalAttribute:
+    """
+    An instance attribute that ``PromptTarget._probe_scope`` can override for one task.
+
+    Every other task, including a concurrent send on the same target, reads the stored value.
+    """
+
+    def __set_name__(self, owner: type, name: str) -> None:  # pyrit-keyword-only-exempt descriptor protocol
+        self._name = name
+
+    def __get__(self, instance: object, owner: type | None = None) -> Any:  # pyrit-keyword-only-exempt descriptor
+        if instance is None:
+            return self
+        for target, overrides in reversed(_ATTRIBUTE_SCOPES.get()):
+            if target is instance and self._name in overrides:
+                return overrides[self._name]
+        try:
+            return instance.__dict__[self._name]
+        except KeyError:
+            raise AttributeError(self._name) from None
+
+    def __set__(self, instance: object, value: Any) -> None:  # pyrit-keyword-only-exempt descriptor protocol
+        instance.__dict__[self._name] = value
 
 
 class PromptTarget(Identifiable):
@@ -63,6 +127,13 @@ class PromptTarget(Identifiable):
 
     _identifier: ComponentIdentifier | None = None
 
+    # Whether the provider rejected the credentials on the last request through this target, or None
+    # until a request through it completes or fails authentication.
+    _credentials_rejected: bool | None = None
+    # The target a copy reports credential rejections into, so its registered source reflects the copy's requests.
+    _credential_status_source: "PromptTarget | None" = None
+    _credential_generation: int = 0
+
     # Class-level default configuration for this target type.
     #
     # Subclasses **should** override this when their capabilities differ from the base
@@ -75,13 +146,26 @@ class PromptTarget(Identifiable):
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(capabilities=TargetCapabilities())
     _DEFAULT_TRACE_ENABLED: ClassVar[bool] = False
     _SUPPORTS_TOOL_CALL_HISTORY: ClassVar[bool] = False
+    # Whether capability discovery's chat probes (system prompt, multi-turn, JSON, tool history)
+    # reach the provider as chat features. Targets that send a structured request instead keep False.
+    _SUPPORTS_CHAT_CAPABILITY_PROBES: ClassVar[bool] = False
+    #: Whether this target runs its configured tools' calls itself and returns their results, so it can
+    #: stand in for a tool-using target in a simulated conversation.
+    RUNS_TOOLS_LOCALLY: ClassVar[bool] = False
     _SUPPORTED_GENERATION_CAPABILITIES: ClassVar[frozenset[CapabilityName]] = frozenset()
+    # Adapters that only deliver content (e.g. to a stream or a blob) and never reply set this to
+    # False. ``supports_responses`` is then False under every configuration, including saved ones.
+    _SUPPORTS_RESPONSES: ClassVar[bool] = True
     _DISPATCH_CAPABILITIES: ClassVar[ContextVar[tuple["PromptTarget", TargetCapabilities] | None]] = ContextVar(
         "target_dispatch_capabilities", default=None
     )
     _CONFIGURATION_SCOPES: ClassVar[ContextVar[tuple[tuple["PromptTarget", TargetConfiguration], ...]]] = ContextVar(
         "target_configuration_scopes", default=()
     )
+    # Tool settings that capability probes turn off for their own task only (see ``_probe_scope``).
+    _extra_body_parameters = _TaskLocalAttribute()
+    _execute_tools = _TaskLocalAttribute()
+    _suppress_tools = _TaskLocalAttribute()
 
     # Declarative auth facts consumed by the create-target service and catalog.
     # Kept off ``TargetCapabilities`` (auth is a construction/credential axis, not
@@ -141,6 +225,11 @@ class PromptTarget(Identifiable):
     # settings say. A server can put a credential there, so a saved target isn't built while one is set.
     server_header_variables: ClassVar[tuple[str, ...]] = ()
 
+    # Required settings the constructor reads from this server's environment when they're left empty, such
+    # as an endpoint or a model name. Targets built from API input set each one, and so do saved targets,
+    # which restore builds the same way.
+    environment_backed_parameters: ClassVar[frozenset[str]] = frozenset()
+
     # Why this target type can't be saved even without a credential, or None when it can.
     not_saveable_reason: ClassVar[str | None] = None
 
@@ -148,6 +237,10 @@ class PromptTarget(Identifiable):
     # copy built from API input keeps its source's values for these, so a credential stays
     # with the endpoint it was configured for.
     COPY_LOCKED_PARAMETER_NAMES: ClassVar[frozenset[str]] = frozenset()
+
+    # Text capability discovery sends to check a text input. A target that accepts only structured text
+    # overrides it with a valid request.
+    capability_probe_text: ClassVar[str] = "test"
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         """
@@ -258,7 +351,7 @@ class PromptTarget(Identifiable):
             if custom_configuration is not None
             else type(self).get_default_configuration(self._underlying_model)
         )
-        capabilities = self._mask_generation_capabilities(capabilities=self.capabilities)
+        capabilities = self._mask_unimplemented_capabilities(capabilities=self.capabilities)
         if capabilities is not self.capabilities:
             self.apply_capabilities(capabilities=capabilities)
         if custom_configuration is None and underlying_model is None and self._SUPPORTS_TOOL_CALL_HISTORY:
@@ -279,6 +372,17 @@ class PromptTarget(Identifiable):
 
         if self._verbose:
             logging.basicConfig(level=logging.INFO)
+
+    async def get_tool_definitions_async(self) -> list[ToolDefinition] | None:
+        """
+        Report the function tools this target advertises to its model.
+
+        Targets that advertise function tools override this. Reporting a tool never executes it.
+
+        Returns:
+            list[ToolDefinition] | None: The advertised tools, or None when this target cannot report them.
+        """
+        return None
 
     def validate_history(self, messages: Sequence[Message]) -> None:
         """
@@ -390,6 +494,10 @@ class PromptTarget(Identifiable):
         """
         for piece in message.message_pieces:
             piece.prompt_metadata.pop(RequestTraceContext.METADATA_KEY, None)
+            # Coverage is a target's statement about its own response, never an input.
+            piece.prompt_metadata.pop(ToolCaptureCoverage.METADATA_KEY, None)
+            # A resent request must not keep the identifiers of its earlier send if this one is rejected.
+            ProviderTraceReference.clear_metadata(piece.prompt_metadata)
             RequestGenerationInfo.clear_metadata(piece.prompt_metadata)
             piece.prompt_metadata[RequestTraceContext.REQUEST_METADATA_KEY] = 1
         message.validate()
@@ -439,8 +547,16 @@ class PromptTarget(Identifiable):
                 if send_context:
                     send_context.mark_target_invoked()
                 try:
-                    response = await self._send_prompt_to_target_async(normalized_conversation=normalized_conversation)
+                    response = await self._send_and_track_credentials_async(
+                        normalized_conversation=normalized_conversation
+                    )
                 finally:
+                    provider_reference = ProviderTraceReference.from_metadata(
+                        normalized_request.get_piece().prompt_metadata
+                    )
+                    if provider_reference is not None:
+                        for piece in message.message_pieces:
+                            piece.prompt_metadata.update(provider_reference.to_metadata())
                     generation_info = RequestGenerationInfo.from_metadata(
                         metadata=normalized_request.get_piece().prompt_metadata
                     )
@@ -458,6 +574,7 @@ class PromptTarget(Identifiable):
                         for key, value in piece.prompt_metadata.items()
                         if key not in (RequestTraceContext.METADATA_KEY, RequestTraceContext.REQUEST_METADATA_KEY)
                     }
+                    ProviderTraceReference.clear_metadata(piece.prompt_metadata)
                     RequestGenerationConfig.clear_metadata(piece.prompt_metadata)
                     RequestGenerationInfo.clear_metadata(piece.prompt_metadata)
                     if generation_info is not None:
@@ -558,9 +675,86 @@ class PromptTarget(Identifiable):
         """
         token = self._DISPATCH_CAPABILITIES.set((self, capabilities))
         try:
-            return await self._send_prompt_to_target_async(normalized_conversation=normalized_conversation)
+            return await self._send_and_track_credentials_async(normalized_conversation=normalized_conversation)
         finally:
             self._DISPATCH_CAPABILITIES.reset(token)
+
+    async def _send_and_track_credentials_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        """
+        Send, and record whether the provider accepted the target's credentials.
+
+        A provider authentication failure (401 or 403) marks them rejected; a completed request marks
+        them accepted. Other failures and requests for older credentials leave the state unchanged.
+
+        Args:
+            normalized_conversation (list[Message]): The normalized conversation to send.
+
+        Returns:
+            list[Message]: Response messages from the target.
+        """
+        owner = self._credential_status_owner()
+        generation = self._credential_generation
+        try:
+            response = await self._send_prompt_to_target_async(normalized_conversation=normalized_conversation)
+        except Exception as error:
+            if generation == owner._credential_generation and _is_credential_rejection(error):
+                owner._credentials_rejected = True
+            raise
+        if generation == owner._credential_generation:
+            owner._credentials_rejected = False
+        return response
+
+    def _credential_status_owner(self) -> "PromptTarget":
+        return self._credential_status_source or self
+
+    @property
+    def credentials_rejected(self) -> bool | None:
+        """
+        Whether the provider rejected the current credentials on the last request that used them.
+
+        Requests through copies built from this target, such as a chat's temperature override, count too.
+        None until a request using the current credentials completes or fails authentication.
+        """
+        return self._credential_status_owner()._credentials_rejected
+
+    @property
+    def supports_credential_updates(self) -> bool:
+        """Whether ``update_credentials`` can replace this target's API key or request headers in place."""
+        return False
+
+    def update_credentials(self, *, api_key: str | None = None, headers: Mapping[str, str] | None = None) -> None:
+        """
+        Replace this target's API key or request headers in place, without changing anything else about it.
+
+        Everything holding this target, such as a round robin or a scorer, sends the new values with its next
+        request. Targets that can do this override this method and ``supports_credential_updates``.
+
+        Args:
+            api_key (str | None): The new API key or access token, or None to keep the current one.
+            headers (Mapping[str, str] | None): Request headers to set, replacing any of the same name.
+
+        Raises:
+            ValueError: Always, because this target type can't update its credentials in place.
+        """
+        raise ValueError(f"{type(self).__name__} can't update its credentials. Create a new target instead.")
+
+    def _reset_credential_status(self) -> None:
+        """Forget whether the provider accepted the credentials, because they just changed."""
+        # A copy whose credentials were changed no longer speaks for the source.
+        self._credential_status_source = None
+        self._credential_generation += 1
+        self._credentials_rejected = None
+
+    def attach_reconstruction_source(self, source: object) -> None:
+        """
+        Report credential rejections into the target this copy was built from.
+
+        Args:
+            source (object): The registered target this copy was built from.
+        """
+        if isinstance(source, PromptTarget):
+            self._credential_status_source = source._credential_status_owner()
+            self._credential_generation = source._credential_generation
 
     def _validate_request(self, *, normalized_conversation: list[Message]) -> None:
         """
@@ -584,7 +778,8 @@ class PromptTarget(Identifiable):
         custom_configuration_message = (
             "If your target does support this, set the custom_configuration parameter accordingly."
         )
-        supported_types_flat = {t for combo in self.capabilities.input_modalities for t in combo}
+        accepted_modalities = self.capabilities.input_modalities | self._implied_input_modalities()
+        supported_types_flat = {t for combo in accepted_modalities for t in combo}
         for turn in normalized_conversation:
             for piece in turn.message_pieces:
                 piece_type = piece.converted_value_data_type
@@ -620,6 +815,15 @@ class PromptTarget(Identifiable):
 
         if not self.configuration.includes(capability=CapabilityName.MULTI_TURN) and len(normalized_conversation) > 1:
             raise ValueError(f"This target only supports a single turn conversation. {custom_configuration_message}")
+
+    def _implied_input_modalities(self) -> frozenset[frozenset[PromptDataType]]:
+        """
+        Return input modalities a request may use without the target declaring them as capabilities.
+
+        Returns:
+            frozenset[frozenset[PromptDataType]]: Accepted modality combinations. Defaults to none.
+        """
+        return frozenset()
 
     def _get_history_piece_data_type(
         self, *, message_piece: MessagePiece, has_text_piece: bool
@@ -940,7 +1144,7 @@ class PromptTarget(Identifiable):
         """
         configuration = self.configuration
         scoped = TargetConfiguration(
-            capabilities=capabilities,
+            capabilities=self._mask_unimplemented_capabilities(capabilities=capabilities),
             policy=configuration.policy,
             normalizer_overrides=configuration.normalizer_overrides,
         )
@@ -949,6 +1153,47 @@ class PromptTarget(Identifiable):
             yield
         finally:
             self._CONFIGURATION_SCOPES.reset(token)
+
+    def _capability_probe_attributes(self) -> dict[str, Any]:
+        """
+        Return task-local settings that keep this target's configured tools out of capability probes.
+
+        Capability discovery passes them to ``_probe_scope``. Targets that send configured tools override this.
+
+        Returns:
+            dict[str, Any]: Values for this target's task-local attributes; empty when it has no tool settings.
+        """
+        return {}
+
+    @contextmanager
+    def _probe_scope(
+        self, *, configuration: TargetConfiguration, attributes: Mapping[str, Any]
+    ) -> Generator[None, None, None]:
+        """
+        Use a configuration and tool settings for this task only, so probes can run on a live target.
+
+        Unlike ``capabilities_scope``, the configuration is used as given, without masking.
+
+        Args:
+            configuration: The configuration this task sees.
+            attributes: Values for this target's task-local attributes, such as ``_execute_tools``.
+
+        Yields:
+            None: The task-local scope, restored even on cancellation.
+
+        Raises:
+            ValueError: If an attribute is not task-local, so setting it would change every task.
+        """
+        for name in attributes:
+            if not isinstance(getattr(type(self), name, None), _TaskLocalAttribute):
+                raise ValueError(f"{type(self).__name__}.{name} cannot be overridden for one task.")
+        configuration_token = self._CONFIGURATION_SCOPES.set((*self._CONFIGURATION_SCOPES.get(), (self, configuration)))
+        attribute_token = _ATTRIBUTE_SCOPES.set((*_ATTRIBUTE_SCOPES.get(), (self, dict(attributes))))
+        try:
+            yield
+        finally:
+            _ATTRIBUTE_SCOPES.reset(attribute_token)
+            self._CONFIGURATION_SCOPES.reset(configuration_token)
 
     @property
     def capabilities(self) -> TargetCapabilities:
@@ -988,6 +1233,16 @@ class PromptTarget(Identifiable):
         """
         return None
 
+    @property
+    def trace_config(self) -> TargetTraceConfig:
+        """
+        The request tracing configuration of this target instance.
+
+        Returns:
+            TargetTraceConfig: Whether and how each send records a trace context.
+        """
+        return self._trace_config
+
     def apply_capabilities(self, *, capabilities: TargetCapabilities) -> None:
         """
         Replace this target's capabilities, preserving the existing handling policy.
@@ -1007,24 +1262,29 @@ class PromptTarget(Identifiable):
                 this instance.
         """
         self._configuration = TargetConfiguration(
-            capabilities=self._mask_generation_capabilities(capabilities=capabilities),
+            capabilities=self._mask_unimplemented_capabilities(capabilities=capabilities),
             policy=self._configuration.policy,
             normalizer_overrides=self._configuration.normalizer_overrides,
         )
 
     @classmethod
-    def _mask_generation_capabilities(cls, *, capabilities: TargetCapabilities) -> TargetCapabilities:
+    def _mask_unimplemented_capabilities(cls, *, capabilities: TargetCapabilities) -> TargetCapabilities:
         """
-        Disable generation options that this adapter does not implement.
+        Disable capabilities that this adapter does not implement.
+
+        These are generation options outside ``_SUPPORTED_GENERATION_CAPABILITIES`` and, for an
+        adapter with ``_SUPPORTS_RESPONSES = False``, responses.
 
         Returns:
-            TargetCapabilities: Capabilities restricted to the adapter's implemented generation options.
+            TargetCapabilities: Capabilities restricted to what the adapter implements.
         """
         unsupported = {
             capability.value: False
             for capability in RequestGenerationConfig.FIELD_CAPABILITIES.values()
             if capability not in cls._SUPPORTED_GENERATION_CAPABILITIES and capabilities.includes(capability=capability)
         }
+        if not cls._SUPPORTS_RESPONSES and capabilities.supports_responses:
+            unsupported[CapabilityName.RESPONSES.value] = False
         return capabilities.model_copy(update=unsupported) if unsupported else capabilities
 
     @classmethod
@@ -1046,7 +1306,7 @@ class PromptTarget(Identifiable):
             known = get_known_capabilities(underlying_model)
             if known is not None:
                 return TargetConfiguration(
-                    capabilities=cls._mask_generation_capabilities(
+                    capabilities=cls._mask_unimplemented_capabilities(
                         capabilities=known.model_copy(
                             update={
                                 "supports_prefill": cls._DEFAULT_CONFIGURATION.capabilities.supports_prefill,
@@ -1066,7 +1326,7 @@ class PromptTarget(Identifiable):
                 cls.__name__,
             )
         configuration = cls._DEFAULT_CONFIGURATION
-        capabilities = cls._mask_generation_capabilities(capabilities=configuration.capabilities)
+        capabilities = cls._mask_unimplemented_capabilities(capabilities=configuration.capabilities)
         if capabilities is configuration.capabilities:
             return configuration
         return TargetConfiguration(
