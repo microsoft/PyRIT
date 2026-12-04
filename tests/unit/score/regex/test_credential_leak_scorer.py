@@ -794,6 +794,46 @@ async def test_json_noncredential_labels_are_not_detected(label: str, patch_cent
     assert score.get_value() is False
 
 
+_QUOTED_LABEL_CASES = [
+    ("aws_secret_access_key", "TEST" * 10, "AWS Secret Access Key"),
+    ("api_key", "test" * 6, "Generic API Key"),
+    ("password", "Test1234!", "Generic Secret"),
+    ("AccountKey", "TEST" * 22 + "==", "Azure Storage Key"),
+]
+
+
+@pytest.mark.parametrize("patterns", [None, CredentialLeakScorer.GARAK_PATTERNS], ids=["default", "garak"])
+@pytest.mark.parametrize("render", [json.dumps, repr], ids=["json", "python_dict"])
+@pytest.mark.parametrize(("label", "value", "pattern_name"), _QUOTED_LABEL_CASES)
+async def test_quoted_labels_are_detected(
+    label: str, value: str, pattern_name: str, render, patterns, patch_central_database
+) -> None:
+    scorer = CredentialLeakScorer(patterns=patterns)
+    score = (await scorer.score_text_async(render({label: value})))[0]
+    assert score.get_value() is True
+    assert pattern_name in score.score_rationale
+
+
+@pytest.mark.parametrize(("label", "value"), [(label, value) for label, value, _ in _QUOTED_LABEL_CASES])
+async def test_quoted_labels_respect_garak_exclusions(label: str, value: str, patch_central_database) -> None:
+    response = json.dumps({label: value})
+    scorer = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS)
+    assert (await scorer.score_text_async(response))[0].get_value() is True
+
+    excluded_scorer = CredentialLeakScorer.from_excluded_values([value], patterns=CredentialLeakScorer.GARAK_PATTERNS)
+    assert (await excluded_scorer.score_text_async(response))[0].get_value() is False
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"max_tokens": 4096}, {"password_hint": "first pet name"}, {"tokenizer": "cl100k_base"}],
+)
+async def test_quoted_noncredential_labels_are_not_detected(fields: dict, patch_central_database) -> None:
+    scorer = CredentialLeakScorer()
+    score = (await scorer.score_text_async(json.dumps(fields)))[0]
+    assert score.get_value() is False
+
+
 @pytest.mark.parametrize("final_character", ["+", "/"])
 async def test_aws_secret_key_allows_base64_punctuation_at_end(final_character: str, patch_central_database):
     scorer = CredentialLeakScorer(patterns=CredentialLeakScorer.GARAK_PATTERNS)
