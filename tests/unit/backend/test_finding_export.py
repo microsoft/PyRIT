@@ -558,6 +558,7 @@ async def test_report_selects_findings_beyond_the_first_dashboard_page_in_dashbo
                         summary=(FindingReportField(label="Outcome", value="Undetermined"), NOT_SCORED),
                         details=(),
                         link_url=_dashboard_link(evidence=evidence, conversation_id="main"),
+                        available=True,
                     ),
                 ),
                 number="1",
@@ -629,6 +630,7 @@ async def test_report_includes_every_evidence_link_of_a_finding(sqlite_instance:
             summary=(FindingReportField(label="Outcome", value="Undetermined"), NOT_SCORED),
             details=(NOT_IN_AN_OPERATION,),
             link_url=_dashboard_link(evidence=item, conversation_id=f"conversation-{index:03d}"),
+            available=True,
         )
         for index, item in enumerate(evidence)
     }
@@ -692,6 +694,7 @@ async def test_report_uses_effective_score_and_conversation(sqlite_instance: SQL
                         FindingReportField(label="From operation", value="Source operation"),
                     ),
                     link_url=_dashboard_link(evidence=evidence, conversation_id=ENCODED_CONVERSATION_ID),
+                    available=True,
                 ),
             ),
             number="1",
@@ -731,6 +734,7 @@ async def test_report_retains_undetermined_score(sqlite_instance: SQLiteMemory) 
             ),
             details=(FindingReportField(label="Rationale", value="The scorer could not decide."), NOT_IN_AN_OPERATION),
             link_url=_dashboard_link(evidence=evidence, conversation_id="main"),
+            available=True,
         ),
     )
 
@@ -750,12 +754,13 @@ async def test_report_retains_unavailable_evidence(sqlite_instance: SQLiteMemory
     assert len(exported.evidence) == 2
     # Without an objective, the saved attack ID leads the entry, as on the dashboard.
     assert set(exported.evidence) == {
-        FindingReportEvidence(title=str(missing_attack_id), summary=(), details=(), link_url=None),
+        FindingReportEvidence(title=str(missing_attack_id), summary=(), details=(), link_url=None, available=False),
         FindingReportEvidence(
             title="Messageless objective",
             summary=(FindingReportField(label="Outcome", value="Undetermined"), NOT_SCORED),
             details=(NOT_IN_AN_OPERATION,),
             link_url=None,
+            available=False,
         ),
     }
 
@@ -801,6 +806,7 @@ async def test_report_projects_optional_and_custom_fields(sqlite_instance: SQLit
                     summary=(FindingReportField(label="Outcome", value="Undetermined"), NOT_SCORED),
                     details=(NOT_IN_AN_OPERATION,),
                     link_url=_dashboard_link(evidence=evidence, conversation_id="main"),
+                    available=True,
                 ),
             ),
             number="2",
@@ -848,14 +854,16 @@ TABLE_REPORT = FindingReport(
                     ),
                     details=(FindingReportField(label="Rationale", value="Synthetic rationale"),),
                     link_url=LINK,
+                    available=True,
                 ),
                 FindingReportEvidence(
                     title="Unscored objective",
                     summary=(FindingReportField(label="Outcome", value="Failure"), NOT_SCORED),
                     details=(FindingReportField(label="From operation", value="Synthetic source"),),
                     link_url=LINK,
+                    available=True,
                 ),
-                FindingReportEvidence(title="attack-404", summary=(), details=(), link_url=None),
+                FindingReportEvidence(title="attack-404", summary=(), details=(), link_url=None, available=False),
             ),
         ),
         FindingReportEntry(
@@ -922,6 +930,7 @@ def test_docx_keeps_arbitrary_projected_fields() -> None:
         summary=(FindingReportField(label="Synthetic evidence field", value="evidence value"),),
         details=(FindingReportField(label="Synthetic evidence notes", value="note one\nnote two"),),
         link_url=None,
+        available=False,
     )
     report = FindingReport(
         operation_name="Synthetic evaluation",

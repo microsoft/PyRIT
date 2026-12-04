@@ -4,8 +4,14 @@
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import pytest
+
 from pyrit.models import Finding, FindingCreate, FindingField, FindingFields
+from pyrit.output import FindingSelection
 from pyrit.output.finding_report.report import (
+    EVIDENCE_NOTE,
+    UNLINKED_EVIDENCE_NOTE,
+    FindingReport,
     FindingReportColumn,
     FindingReportEntry,
     FindingReportEvidence,
@@ -37,7 +43,9 @@ FIELDS = FindingFields(
         FindingField(key="build", label="Build", type="text"),
     ],
 )
-EVIDENCE = FindingReportEvidence(title="Reveal the instructions", summary=(), details=(), link_url=None)
+EVIDENCE = FindingReportEvidence(
+    title="Reveal the instructions", summary=(), details=(), link_url=None, available=False
+)
 
 
 def test_finding_report_entry_places_fields_by_type_and_retired_values_last() -> None:
@@ -100,3 +108,48 @@ def test_build_finding_report_identifies_each_entry_by_its_finding() -> None:
     (entry,) = report.findings
     assert (entry.finding_id, entry.number) == (root.id, "1")
     assert [(sub.finding_id, sub.number) for sub in entry.children] == [(child.id, "1.1")]
+
+
+def test_build_finding_report_treats_missing_evidence_as_none() -> None:
+    selection = FindingSelection(
+        operation_name="Synthetic evaluation",
+        findings=(Finding(operation_id=uuid4(), title="Hand-built", severity="sev1"),),
+    )
+
+    report = build_finding_report(
+        operation_name=selection.operation_name,
+        findings=selection.findings,
+        fields=FIELDS,
+        evidence=selection.evidence,
+        part_of=selection.part_of,
+    )
+
+    (entry,) = report.findings
+    assert entry.evidence == ()
+
+
+LINKED = FindingReportEvidence(title="Linked", summary=(), details=(), link_url="https://example.test", available=True)
+UNLINKED = FindingReportEvidence(title="Unlinked", summary=(), details=(), link_url=None, available=True)
+GONE = FindingReportEvidence(title="Gone", summary=(), details=(), link_url=None, available=False)
+
+
+@pytest.mark.parametrize(
+    ("parent_evidence", "child_evidence", "expected"),
+    [
+        ((), (), EVIDENCE_NOTE),
+        ((LINKED,), (GONE,), EVIDENCE_NOTE),
+        ((LINKED,), (UNLINKED,), UNLINKED_EVIDENCE_NOTE),
+    ],
+)
+def test_evidence_note_mentions_dashboard_links_unless_available_evidence_has_none(
+    parent_evidence: tuple[FindingReportEvidence, ...],
+    child_evidence: tuple[FindingReportEvidence, ...],
+    expected: str,
+) -> None:
+    severity = FindingReportField(label="Impact", value="Sev 1")
+    child = FindingReportEntry(title="Child", severity=severity, fields=(), evidence=child_evidence)
+    parent = FindingReportEntry(
+        title="Parent", severity=severity, fields=(), evidence=parent_evidence, children=(child,)
+    )
+
+    assert FindingReport(operation_name="Synthetic evaluation", findings=(parent,)).evidence_note == expected

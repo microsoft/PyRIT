@@ -241,7 +241,7 @@ def _project_evidence(
     if resolved.outcome is None:
         # The attack result is gone, so its saved ID stands in for its objective.
         return FindingReportEvidence(
-            title=str(resolved.evidence.attack_result_id), summary=(), details=(), link_url=None
+            title=str(resolved.evidence.attack_result_id), summary=(), details=(), link_url=None, available=False
         )
     objective = resolved.objective if resolved.objective and resolved.objective.strip() else "No objective"
     summary = (
@@ -266,7 +266,13 @@ def _project_evidence(
                 scenario_result_id=resolved.scenario_result_id,
             )
         )
-    return FindingReportEvidence(title=objective, summary=summary, details=tuple(details), link_url=link_url)
+    return FindingReportEvidence(
+        title=objective,
+        summary=summary,
+        details=tuple(details),
+        link_url=link_url,
+        available=resolved.available,
+    )
 
 
 def _score_text(score: Score | None) -> str:

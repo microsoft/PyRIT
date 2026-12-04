@@ -24,12 +24,19 @@ from pyrit.output import (
     FindingSelection,
     FindingSelectionNotFoundError,
     FindingSelectionTooLargeError,
-    ResolvedFindingEvidence,
     build_finding_selection_async,
-    resolve_finding_evidence_async,
 )
 from pyrit.output.finding_report import selection
-from pyrit.output.finding_report.report import FindingReportEvidence, FindingReportField
+from pyrit.output.finding_report.markdown import MarkdownFindingReportPrinter
+from pyrit.output.finding_report.report import (
+    EVIDENCE_NOTE,
+    UNAVAILABLE_EVIDENCE,
+    UNLINKED_EVIDENCE_NOTE,
+    FindingReportEvidence,
+    FindingReportField,
+    build_finding_report,
+)
+from pyrit.output.finding_report.selection import ResolvedFindingEvidence, resolve_finding_evidence_async
 from pyrit.setup.finding_fields import get_active_finding_fields
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
@@ -216,16 +223,55 @@ async def test_build_finding_selection_links_only_available_evidence_with_a_conv
             summary=(FindingReportField(label="Outcome", value="Success"), NOT_SCORED),
             details=(),
             link_url="link-1",
+            available=True,
         ),
         FindingReportEvidence(
             title="Messageless",
             summary=(FindingReportField(label="Outcome", value="Undetermined"), NOT_SCORED),
             details=(),
             link_url=None,
+            available=False,
         ),
-        FindingReportEvidence(title=str(gone), summary=(), details=(), link_url=None),
+        FindingReportEvidence(title=str(gone), summary=(), details=(), link_url=None, available=False),
     }
     assert all(evidence.link_url is None for evidence in without_links.evidence[finding.id])
+
+
+@pytest.mark.parametrize("linked", [False, True])
+async def test_finding_report_keeps_available_evidence_available_with_or_without_links(
+    sqlite_instance: SQLiteMemory, linked: bool
+) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="Notebook"))
+    finding = await sqlite_instance.add_finding_async(
+        finding=Finding(operation_id=operation.id, title="Intact", severity="low")
+    )
+    attack = await _add_attack_async(
+        memory=sqlite_instance, conversation_id="main", operation_id=operation.id, outcome=AttackOutcome.SUCCESS
+    )
+    await _link_async(memory=sqlite_instance, finding=finding, attack_result_id=attack.attack_result_id)
+    fields = get_active_finding_fields()
+    selected = await build_finding_selection_async(
+        operation_id=operation.id,
+        finding_ids=[finding.id],
+        fields=fields,
+        link_for=(lambda target: f"https://pyrit.example.test/{target.evidence_id}") if linked else None,
+    )
+
+    report = build_finding_report(
+        operation_name=selected.operation_name,
+        findings=selected.findings,
+        fields=fields,
+        evidence=selected.evidence,
+        part_of=selected.part_of,
+    )
+    rendered = await MarkdownFindingReportPrinter().render_async(report)
+
+    ((evidence,),) = selected.evidence.values()
+    assert evidence.available
+    assert (evidence.link_url is not None) == linked
+    assert report.evidence_note == (EVIDENCE_NOTE if linked else UNLINKED_EVIDENCE_NOTE)
+    assert report.evidence_note in rendered
+    assert UNAVAILABLE_EVIDENCE not in rendered
 
 
 async def test_resolve_finding_evidence_marks_missing_and_messageless_attacks_unavailable(

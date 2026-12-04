@@ -27,9 +27,7 @@ if TYPE_CHECKING:
         FindingEvidenceLinkTarget,
         FindingSelectionNotFoundError,
         FindingSelectionTooLargeError,
-        ResolvedFindingEvidence,
         build_finding_selection_async,
-        resolve_finding_evidence_async,
     )
     from pyrit.output.helpers import (
         output_attack_async,
@@ -68,8 +66,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "output_scorer_async": "pyrit.output.helpers",
     "output_scorer_selection_report_async": "pyrit.output.helpers",
     "PrinterBase": "pyrit.output.base",
-    "resolve_finding_evidence_async": "pyrit.output.finding_report.selection",
-    "ResolvedFindingEvidence": "pyrit.output.finding_report.selection",
     "Sink": "pyrit.output.sink",
     "StdoutSink": "pyrit.output.sink",
 }

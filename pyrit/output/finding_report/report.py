@@ -20,6 +20,7 @@ from pyrit.models import (
 )
 
 EVIDENCE_NOTE = "Evidence is listed as references with links to the PyRIT dashboard; transcripts are not included."
+UNLINKED_EVIDENCE_NOTE = "Evidence is listed as references; transcripts are not included."
 UNAVAILABLE_EVIDENCE = "Evidence unavailable"
 DETAIL_SEPARATOR = " · "
 PATHS_LABEL = "Paths"
@@ -55,18 +56,20 @@ class FindingReportEvidence:
     """
     An attack result attached to a finding, as a reference rather than a transcript.
 
-    The ``summary`` fields share one line, and each of the ``details`` has its own.
+    The ``summary`` fields share one line, and each of the ``details`` has its own. ``available`` is whether the
+    attack result exists and its conversation has messages, whether or not the report links to it.
     """
 
     title: str
     summary: tuple[FindingReportField, ...]
     details: tuple[FindingReportField, ...]
     link_url: str | None
+    available: bool
 
     @property
     def unavailable(self) -> bool:
-        """Whether the evidence has no conversation to link to."""
-        return self.link_url is None
+        """Whether the evidence's attack result or its conversation is gone."""
+        return not self.available
 
 
 @dataclass(frozen=True)
@@ -141,6 +144,18 @@ class FindingReport:
     operation_name: str
     findings: tuple[FindingReportEntry, ...]
 
+    @property
+    def evidence_note(self) -> str:
+        """The report's opening note. It mentions dashboard links unless available evidence is listed without one."""
+        # Depth-first without recursion, so a deep decomposition cannot exhaust the stack.
+        pending = list(self.findings)
+        while pending:
+            entry = pending.pop()
+            if any(item.available and item.link_url is None for item in entry.evidence):
+                return UNLINKED_EVIDENCE_NOTE
+            pending.extend(entry.children)
+        return EVIDENCE_NOTE
+
 
 @dataclass(frozen=True)
 class FindingSelection:
@@ -209,7 +224,8 @@ def build_finding_report(
         operation_name (str): The report's operation name.
         findings (Sequence[Finding]): Complete selected subtrees, without repeated findings.
         fields (FindingFields): The finding fields that label each finding's values.
-        evidence (Mapping[UUID, tuple[FindingReportEvidence, ...]]): Projected evidence for each finding.
+        evidence (Mapping[UUID, tuple[FindingReportEvidence, ...]]): Projected evidence for each finding. A
+            finding without an entry has no evidence.
         part_of (Mapping[UUID, str]): Titles of parents outside the selected subtrees.
 
     Returns:
@@ -252,7 +268,7 @@ def _project_entries(
     roots = set(tree.roots)
     for finding_id in reversed(visit_order):
         finding = findings[finding_id]
-        entry = finding_report_entry(finding=finding, fields=fields, evidence=evidence[finding_id])
+        entry = finding_report_entry(finding=finding, fields=fields, evidence=evidence.get(finding_id, ()))
         parent_id = finding.parent_finding_id
         parent_title = part_of.get(parent_id) if parent_id is not None and finding_id in roots else None
         entries[finding_id] = replace(

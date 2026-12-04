@@ -272,7 +272,7 @@ await output_score_async([attack_result.last_score])
 # ```
 #
 # Pass `link_for` to link each piece of evidence whose conversation can be opened, for example to
-# your dashboard. Without it, the report lists evidence without links, as unavailable. Pass
+# your dashboard. Without it, the report lists evidence without links. Pass
 # `max_findings` to cap the selection, counting sub-findings.
 
 # %% [markdown]

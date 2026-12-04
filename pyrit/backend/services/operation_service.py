@@ -34,7 +34,7 @@ from pyrit.models import (
     OperationCreate,
     is_finding_path_complete,
 )
-from pyrit.output import ResolvedFindingEvidence, resolve_finding_evidence_async
+from pyrit.output.finding_report.selection import ResolvedFindingEvidence, resolve_finding_evidence_async
 from pyrit.setup.finding_fields import get_active_finding_fields
 
 

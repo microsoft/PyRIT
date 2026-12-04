@@ -31,7 +31,6 @@ from pyrit.output import FindingEvidenceLinkTarget, build_finding_selection_asyn
 from pyrit.output.finding_report.markdown import MarkdownFindingReportPrinter
 from pyrit.output.finding_report.report import (
     DETAIL_SEPARATOR,
-    EVIDENCE_NOTE,
     NO_EVIDENCE,
     UNAVAILABLE_EVIDENCE,
     FindingReport,
@@ -152,7 +151,7 @@ def _render_docx(*, report: FindingReport, now: datetime) -> bytes:
     title = plain_text(f"Findings - {report.operation_name}")
     _replace_template_metadata(document=document, title=title, now=now)
     document.add_heading(title, level=1)
-    document.add_paragraph(EVIDENCE_NOTE)
+    document.add_paragraph(report.evidence_note)
     table = document.add_table(rows=1, cols=len(_WORD_COLUMNS))
     table.style = document.styles[_WORD_TABLE_STYLE]
     header = table.rows[0]

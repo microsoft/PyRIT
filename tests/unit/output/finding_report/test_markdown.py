@@ -46,14 +46,16 @@ TABLE_REPORT = FindingReport(
                     ),
                     details=(FindingReportField(label="Rationale", value="Synthetic rationale"),),
                     link_url=LINK,
+                    available=True,
                 ),
                 FindingReportEvidence(
                     title="Unscored objective",
                     summary=(FindingReportField(label="Outcome", value="Failure"), NOT_SCORED),
                     details=(FindingReportField(label="From operation", value="Synthetic source"),),
                     link_url=LINK,
+                    available=True,
                 ),
-                FindingReportEvidence(title="attack-404", summary=(), details=(), link_url=None),
+                FindingReportEvidence(title="attack-404", summary=(), details=(), link_url=None, available=False),
             ),
         ),
         FindingReportEntry(
@@ -178,6 +180,7 @@ async def test_multi_line_values_stay_prose() -> None:
         summary=(FindingReportField(label="Outcome", value="Success"), NOT_SCORED),
         details=(FindingReportField(label="Rationale", value="one\n\ntwo"),),
         link_url=None,
+        available=False,
     )
     report = _single_finding_report(
         fields=(
@@ -219,7 +222,9 @@ async def test_multi_line_values_stay_prose() -> None:
 async def test_block_syntax_at_line_starts_is_escaped() -> None:
     description = "- item\n+ item\n1. item\n2) item\n===\n    indented\n# heading\n> quote\n```"
     rationale = FindingReportField(label="Rationale", value="one\n- item\n1. item\n\n===\n    indented")
-    evidence = FindingReportEvidence(title="Linked objective", summary=(), details=(rationale,), link_url=LINK)
+    evidence = FindingReportEvidence(
+        title="Linked objective", summary=(), details=(rationale,), link_url=LINK, available=True
+    )
     report = _single_finding_report(
         fields=(FindingReportField(label="Description", value=description),),
         evidence=(evidence,),
@@ -277,6 +282,7 @@ async def test_hostile_text_cannot_form_markup() -> None:
         ),
         details=(FindingReportField(label="Rationale", value="`````\n<img src=x>"),),
         link_url=link,
+        available=True,
     )
     report = FindingReport(
         operation_name="Ops <b>bold</b>\n# Forged operation",
@@ -325,6 +331,7 @@ async def test_commonmark_parses_hostile_paragraphs_as_prose() -> None:
         summary=(FindingReportField(label="Outcome", value="Success"), NOT_SCORED),
         details=(FindingReportField(label="Rationale", value=f"Rationale start\n\n{paragraphs}\n\nRationale end"),),
         link_url=LINK,
+        available=True,
     )
     report = FindingReport(
         operation_name="Ops <b>bold</b>\n# Forged operation",
