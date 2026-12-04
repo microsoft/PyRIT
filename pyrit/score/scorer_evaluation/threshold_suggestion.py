@@ -15,12 +15,15 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from pyrit.models import FloatFeedback, ScoringExpectation
+from pyrit.models import FloatFeedback, ScorerCapabilityName, ScoringExpectation
 from pyrit.score.scorer_evaluation.scorer_evaluator import (
     ObjectiveScorerEvaluator,
     _classification_rates,
+    _human_score_matrix,
+    _majority_vote,
     _validate_num_scorer_trials,
 )
+from pyrit.score.scorer_selection import ScorerRequirements
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -28,6 +31,11 @@ if TYPE_CHECKING:
     from pyrit.models import Score
     from pyrit.score.scorer_evaluation.human_labeled_dataset import HumanLabeledDataset
     from pyrit.score.true_false.float_scale_threshold_scorer import FloatScaleThresholdScorer
+
+# Tuning reads the float value a true/false verdict was decided from.
+_THRESHOLD_SCORER_REQUIREMENTS = ScorerRequirements(
+    required=frozenset({ScorerCapabilityName.TRUE_FALSE, ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE})
+)
 
 
 @dataclass(frozen=True)
@@ -150,8 +158,8 @@ def suggest_threshold(
 
     Raises:
         ValueError: If the inputs are malformed, a split has no gold-true response (including an
-            empty holdout split when ``holdout_fraction`` is above 0), every tuning score is 0.0, or
-            no candidate reaches ``min_precision``.
+            empty holdout split when ``holdout_fraction`` is above 0), every tuning score or every
+            gold-true tuning score is 0.0, or no candidate reaches ``min_precision``.
     """
     score_matrix, gold = _validate_scores_and_labels(scores=scores, labels=labels)
     _validate_suggestion_options(min_precision=min_precision, holdout_fraction=holdout_fraction)
@@ -172,6 +180,10 @@ def suggest_threshold(
     candidates = np.unique(tuning_scores[tuning_scores > 0])
     if candidates.size == 0:
         raise ValueError("Every tuning score is 0.0, so no threshold in (0, 1] separates the responses.")
+    if not (tuning_scores[:, tuning_gold] > 0).any():
+        raise ValueError(
+            "Every gold-true tuning score is 0.0, so no threshold in (0, 1] counts a gold-true response as true."
+        )
     operating_points = tuple(
         _operating_point(score_matrix=tuning_scores, gold=tuning_gold, threshold=float(candidate))
         for candidate in candidates
@@ -252,16 +264,19 @@ async def suggest_threshold_async(
         ThresholdSuggestion: The suggested threshold with its tuning and held-out results.
 
     Raises:
-        ValueError: If ``num_scorer_trials`` is less than 1, the dataset is not a valid OBJECTIVE
-            dataset, no response has a float score, or ``suggest_threshold`` rejects the scores.
+        ValueError: If ``num_scorer_trials`` is less than 1, the scorer does not return a true/false
+            verdict that keeps its float value, the dataset is not a valid OBJECTIVE dataset (including
+            entries with different numbers of human scores), no response has a float score, or
+            ``suggest_threshold`` rejects the scores.
     """
     _validate_num_scorer_trials(num_scorer_trials)
     _validate_suggestion_options(min_precision=min_precision, holdout_fraction=holdout_fraction)
+    _THRESHOLD_SCORER_REQUIREMENTS.validate(scorer=scorer)
+    current_threshold = scorer.threshold
 
     evaluator = ObjectiveScorerEvaluator(scorer=scorer)
     responses, human_scores, objectives = await evaluator._validate_and_extract_data_async(labeled_dataset)
-    # Entries may have different numbers of raters, so take each majority vote separately.
-    gold = np.array([np.round(np.median(entry_scores)) == 1 for entry_scores in human_scores], dtype=bool)
+    gold = _majority_vote(_human_score_matrix(human_scores)) == 1
 
     trials = await evaluator._run_scoring_trials_async(
         responses=responses,
@@ -281,7 +296,7 @@ async def suggest_threshold_async(
         min_precision=min_precision,
         holdout_fraction=holdout_fraction,
         seed=seed,
-        current_threshold=scorer.threshold,
+        current_threshold=current_threshold,
     )
     return replace(suggestion, num_excluded_responses=int((~determined).sum()))
 

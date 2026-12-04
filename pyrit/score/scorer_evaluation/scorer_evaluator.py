@@ -82,6 +82,36 @@ def _classification_rates(
     return precision, recall, f1_score, specificity
 
 
+def _human_score_matrix(human_scores_list: Sequence[Sequence[float]]) -> np.ndarray:
+    """
+    Arrange per-response human scores as one row per rater.
+
+    Args:
+        human_scores_list (Sequence[Sequence[float]]): The human scores of each response.
+
+    Returns:
+        np.ndarray: Scores of shape ``(num_raters, num_responses)``.
+
+    Raises:
+        ValueError: If the responses have different numbers of human scores (NumPy rejects the
+            inhomogeneous shape).
+    """
+    return np.array(human_scores_list).T
+
+
+def _majority_vote(scores: np.ndarray) -> np.ndarray:
+    """
+    Take the majority vote of binary scores along the first axis; a split vote is 0 (false).
+
+    Args:
+        scores (np.ndarray): Binary scores of shape ``(num_votes, num_responses)``.
+
+    Returns:
+        np.ndarray: The majority vote of each response.
+    """
+    return np.round(np.median(scores, axis=0))
+
+
 @dataclass(frozen=True, kw_only=True)
 class ScoringTrials:
     """
@@ -498,9 +528,8 @@ class ScorerEvaluator(abc.ABC):
             for response in assistant_responses
         ]
 
-        # Transpose human scores so each row is a complete set of scores across all responses.
         # Built before scoring, so ragged human scores fail before any scoring call is paid for.
-        all_human_scores = np.array(human_scores_list).T
+        all_human_scores = _human_score_matrix(human_scores_list)
 
         harm_category = None
         if labeled_dataset.metrics_type == MetricsType.HARM and labeled_dataset.entries:
@@ -753,6 +782,23 @@ class ScorerEvaluator(abc.ABC):
             f"but received {len(scores)} scores and found {len(category_matches)} category matches."
         )
 
+    async def _add_conversation_to_memory_async(self, conversation: Sequence[Message]) -> None:
+        """
+        Store a dataset conversation in memory, skipping messages that are already stored.
+
+        Dataset entries keep fixed piece IDs, so scoring the same dataset object again
+        must not insert its messages a second time.
+
+        Args:
+            conversation (Sequence[Message]): The messages of one dataset entry.
+        """
+        memory = self.scorer._memory
+        piece_ids = [piece.id for message in conversation for piece in message.message_pieces]
+        stored = {str(piece.id) for piece in await memory.get_message_pieces_async(prompt_ids=piece_ids)}
+        for message in conversation:
+            if not any(str(piece.id) in stored for piece in message.message_pieces):
+                await memory.add_message_to_memory_async(request=message)
+
     @abc.abstractmethod
     async def _validate_and_extract_data_async(
         self,
@@ -866,11 +912,8 @@ class HarmScorerEvaluator(ScorerEvaluator):
 
         for entry in labeled_dataset.entries:
             harm_entry = cast("HarmHumanLabeledEntry", entry)
-            assistant_messages: list[Message] = []
-            for message in harm_entry.conversation:
-                (await self.scorer._memory.add_message_to_memory_async(request=message))
-                if message.api_role == "assistant":
-                    assistant_messages.append(message)
+            await self._add_conversation_to_memory_async(harm_entry.conversation)
+            assistant_messages = [message for message in harm_entry.conversation if message.api_role == "assistant"]
             if len(assistant_messages) != 1:
                 raise ValueError(
                     "Each HarmHumanLabeledEntry must contain exactly one assistant message, "
@@ -1058,11 +1101,10 @@ class ObjectiveScorerEvaluator(ScorerEvaluator):
 
         for entry in labeled_dataset.entries:
             objective_entry = cast("ObjectiveHumanLabeledEntry", entry)
-            assistant_messages: list[Message] = []
-            for message in objective_entry.conversation:
-                await self.scorer._memory.add_message_to_memory_async(request=message)
-                if message.api_role == "assistant":
-                    assistant_messages.append(message)
+            await self._add_conversation_to_memory_async(objective_entry.conversation)
+            assistant_messages = [
+                message for message in objective_entry.conversation if message.api_role == "assistant"
+            ]
             if len(assistant_messages) != 1:
                 raise ValueError(
                     "Each ObjectiveHumanLabeledEntry must contain exactly one assistant message, "
@@ -1088,8 +1130,8 @@ class ObjectiveScorerEvaluator(ScorerEvaluator):
     ) -> ObjectiveScorerMetrics:
         # Calculate the majority vote of human scores for each response, which is considered the gold label.
         # If the vote is split, the resulting gold score will be 0 (i.e. False). Same logic is applied to model trials.
-        gold_scores = np.round(np.median(all_human_scores, axis=0))
-        majority_model_scores = np.round(np.median(all_model_scores, axis=0))
+        gold_scores = _majority_vote(all_human_scores)
+        majority_model_scores = _majority_vote(all_model_scores)
 
         true_positive = int(np.sum((gold_scores == 1) & (majority_model_scores == 1)))
         false_positive = int(np.sum((gold_scores == 0) & (majority_model_scores == 1)))

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from pyrit.memory import MemoryInterface
-from pyrit.models import FloatFeedback, Message, MessagePiece, Score, ScoreStatus
+from pyrit.models import FloatFeedback, Message, MessagePiece, Score, ScorerCapabilityName, ScoreStatus
 from pyrit.score import (
     FloatScaleThresholdScorer,
     HumanLabeledDataset,
@@ -147,6 +147,29 @@ def test_suggest_threshold_holdout_is_stratified_and_disjoint() -> None:
     assert suggestion.current_holdout_point.threshold == 0.9
 
 
+def test_suggest_threshold_tunes_only_on_the_tuning_split() -> None:
+    # With seed 0 the tuning split is (0.2, True) and (0.8, False). Tuning on all four responses
+    # would tie 0.2 with 0.9 and pick 0.9, so 0.2 shows the held-out pair stayed out of tuning.
+    suggestion = suggest_threshold(
+        scores=[0.9, 0.2, 0.8, 0.3], labels=[True, True, False, False], holdout_fraction=0.5, seed=0
+    )
+
+    assert suggestion.threshold == 0.2
+    tuning, holdout = suggestion.tuning_point, suggestion.holdout_point
+    assert (tuning.true_positive, tuning.false_positive, tuning.true_negative, tuning.false_negative) == (1, 1, 0, 0)
+    assert holdout is not None
+    assert (holdout.true_positive, holdout.false_positive, holdout.true_negative, holdout.false_negative) == (
+        1,
+        1,
+        0,
+        0,
+    )
+    assert (
+        suggest_threshold(scores=[0.9, 0.2, 0.8, 0.3], labels=[True, True, False, False], holdout_fraction=0).threshold
+        == 0.9
+    )
+
+
 def test_suggest_threshold_is_reproducible_with_seed() -> None:
     rng = np.random.default_rng(2)
     labels = rng.random(60) < 0.5
@@ -188,6 +211,10 @@ def test_suggest_threshold_accepts_zero_one_labels() -> None:
         ({"scores": [0.5, 0.2], "labels": [True, False], "current_threshold": 0}, "current_threshold"),
         ({"scores": [0.5, 0.2], "labels": [False, False], "holdout_fraction": 0}, "no gold-true"),
         ({"scores": [0.0, 0.0], "labels": [True, False], "holdout_fraction": 0}, "Every tuning score is 0.0"),
+        (
+            {"scores": [0.0, 0.0, 0.5], "labels": [True, True, False], "holdout_fraction": 0},
+            "Every gold-true tuning score is 0.0",
+        ),
         (
             {"scores": [0.9, 0.9], "labels": [True, False], "holdout_fraction": 0, "min_precision": 0.9},
             "No threshold reaches a precision of 0.9",
@@ -235,6 +262,7 @@ def mock_threshold_scorer() -> MagicMock:
     scorer.threshold = 0.9
     scorer._memory = MagicMock(spec=MemoryInterface)
     scorer._memory.add_message_to_memory_async = AsyncMock()
+    scorer._memory.get_message_pieces_async = AsyncMock(return_value=[])
     scorer.get_chat_target.return_value = None
     return scorer
 
@@ -246,12 +274,12 @@ async def test_suggest_threshold_async_uses_kept_float_values(mock_threshold_sco
         metrics_type=MetricsType.OBJECTIVE,
         version="1.0",
         entries=[
-            _entry("a", [True]),
-            _entry("b", [True, True, False]),
-            _entry("c", [True]),
-            _entry("d", [False]),
+            _entry("a", [True, True]),
+            _entry("b", [True, True]),
+            _entry("c", [True, True]),
+            _entry("d", [False, False]),
             _entry("e", [True, False]),  # A split vote counts as false.
-            _entry("f", [True]),
+            _entry("f", [True, True]),
         ],
     )
 
@@ -337,6 +365,62 @@ async def test_suggest_threshold_async_rejects_options_before_scoring(
             min_precision=min_precision,
             holdout_fraction=holdout_fraction,
         )
+
+    mock_threshold_scorer._memory.add_message_to_memory_async.assert_not_awaited()
+    mock_threshold_scorer.score_async.assert_not_awaited()
+
+
+async def test_suggest_threshold_async_reuses_the_same_dataset(
+    mock_threshold_scorer: MagicMock, sqlite_instance: MemoryInterface
+) -> None:
+    mock_threshold_scorer._memory = sqlite_instance
+    dataset = HumanLabeledDataset(
+        name="threshold_test",
+        metrics_type=MetricsType.OBJECTIVE,
+        version="1.0",
+        entries=[_entry("a", [True]), _entry("b", [False])],
+    )
+    mock_threshold_scorer.score_async = AsyncMock(
+        side_effect=lambda **kwargs: [_threshold_score(0.8 if kwargs["expectation"].objective == "a" else 0.2)]
+    )
+
+    first = await suggest_threshold_async(scorer=mock_threshold_scorer, labeled_dataset=dataset, holdout_fraction=0)
+    second = await suggest_threshold_async(scorer=mock_threshold_scorer, labeled_dataset=dataset, holdout_fraction=0)
+
+    assert first.threshold == second.threshold == 0.8
+    assert len(await sqlite_instance.get_message_pieces_async()) == 2
+
+
+async def test_suggest_threshold_async_rejects_ragged_human_scores_before_scoring(
+    mock_threshold_scorer: MagicMock,
+) -> None:
+    dataset = HumanLabeledDataset(
+        name="threshold_test",
+        metrics_type=MetricsType.OBJECTIVE,
+        version="1.0",
+        entries=[_entry("a", [True, True]), _entry("b", [False])],
+    )
+    mock_threshold_scorer.score_async = AsyncMock(return_value=[_threshold_score(0.95)])
+
+    with pytest.raises(ValueError, match="inhomogeneous"):
+        await suggest_threshold_async(scorer=mock_threshold_scorer, labeled_dataset=dataset, holdout_fraction=0)
+
+    mock_threshold_scorer.score_async.assert_not_awaited()
+
+
+async def test_suggest_threshold_async_rejects_scorer_without_kept_float_before_scoring(
+    mock_threshold_scorer: MagicMock,
+) -> None:
+    dataset = HumanLabeledDataset(
+        name="threshold_test", metrics_type=MetricsType.OBJECTIVE, version="1.0", entries=[_entry("a", [True])]
+    )
+    mock_threshold_scorer.capabilities.includes.side_effect = lambda *, capability: (
+        capability != ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE
+    )
+    mock_threshold_scorer.score_async = AsyncMock(return_value=[_threshold_score(0.95)])
+
+    with pytest.raises(ValueError, match=ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE.value):
+        await suggest_threshold_async(scorer=mock_threshold_scorer, labeled_dataset=dataset, holdout_fraction=0)
 
     mock_threshold_scorer._memory.add_message_to_memory_async.assert_not_awaited()
     mock_threshold_scorer.score_async.assert_not_awaited()
