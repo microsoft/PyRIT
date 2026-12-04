@@ -43,7 +43,7 @@ A call that does not fit the backend's declared limits, or that the backend refu
 
 ## Trace a result to the run that produced it
 
-Each result's piece records `ToolCallProvenance` in its metadata, next to whether the tool was invoked: the backend's `operation_id` and `workspace_id` when it names them, and SHA-256 digests of the request the tool sent and the output it received. The model never sees it. Copies of a conversation, such as an attack's branches and backtracks, keep it, so a copied result still points to the operation behind it.
+Each result's piece records `ToolCallProvenance` in its metadata, next to whether the tool was invoked: the backend's `code_execution_id` and `workspace_id` when it names them, and SHA-256 digests of the request the tool sent and the output it received. The model never sees it. Copies of a conversation, such as an attack's branches and backtracks, keep it, so a copied result still points to the run behind it.
 
 ```python
 from pyrit.memory import CentralMemory
@@ -87,4 +87,6 @@ class MyClient:
         ...  # run each invocation in a fresh environment and return an _ExecutionRun
 ```
 
-Bound each output stream with a limit the operator configures, and set `stdout_truncated` or `stderr_truncated` when you cut it, as `DockerExecutionClient` does with `max_output_bytes`: the tools pass the output to the model as your backend returns it. Raise `ExecutionInfrastructureError` when the backend itself can't run the program, with `invoked=False` when you know the program never started; a program that fails, times out or exceeds a limit is a result, not an error. Set the run's `operation_id`, and `workspace_id` if the backend has one, so results can be traced to the backend's records.
+Declare `fresh_per_invocation=True` only if every invocation gets a fresh environment. A backend that keeps one environment across calls, such as a workspace that lasts a whole conversation, declares `False`, and its tools tell the model that changes from earlier calls may remain instead of that nothing persists.
+
+Bound each output stream with a limit the operator configures, and set `stdout_truncated` or `stderr_truncated` when you cut it, as `DockerExecutionClient` does with `max_output_bytes`: the tools pass the output to the model as your backend returns it. Raise `ExecutionInfrastructureError` when the backend itself can't run the program, with `invoked=False` when you know the program never started; a program that fails, times out or exceeds a limit is a result, not an error. Set the run's `code_execution_id`, and `workspace_id` if the backend has one, so results can be traced to the backend's records.

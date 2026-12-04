@@ -45,17 +45,17 @@ class ToolCallProvenance(BaseModel):
     Where a tool call's result came from. The target stores it with the result; the model never sees it.
 
     A tool that runs on another system, such as a code-execution backend, returns it with its output,
-    so a stored result can be traced to that system's records. ``operation_id`` is the system's ID
-    for the call and ``workspace_id`` the workspace it ran in, when the system names them.
+    so a stored result can be traced to that system's records. ``code_execution_id`` is a code-execution
+    backend's ID for the call and ``workspace_id`` the workspace it ran in, when the backend names them.
     ``request_sha256`` and ``output_sha256`` digest the request the tool sent and the output it
     received, as ``config_hash`` computes them. Copies of a conversation keep the provenance, so a
-    copied result still points to the operation behind it.
+    copied result still points to the run behind it.
     """
 
     METADATA_KEY: ClassVar[str] = "pyrit_tool_provenance"
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    operation_id: str | None = Field(default=None, min_length=1)
+    code_execution_id: str | None = Field(default=None, min_length=1)
     workspace_id: str | None = Field(default=None, min_length=1)
     request_sha256: str = Field(pattern=_SHA256)
     output_sha256: str = Field(pattern=_SHA256)

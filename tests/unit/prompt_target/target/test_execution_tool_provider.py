@@ -53,6 +53,7 @@ _CAPABILITIES = ExecutionCapabilities(
     runtime_profiles=(RuntimeProfile(name="python"), RuntimeProfile(name="bash")),
     fresh_per_invocation=True,
     description="a test backend",
+    max_arguments=128,
     max_timeout_seconds=60.0,
     default_timeout_seconds=30.0,
 )
@@ -137,6 +138,7 @@ async def test_each_runtime_becomes_a_run_tool_described_by_the_capabilities_asy
         runtime_profiles=(RuntimeProfile(name="python-3.12", description="Python 3.12"),),
         fresh_per_invocation=True,
         description="a disposable container",
+        max_arguments=16,
         max_timeout_seconds=10.0,
         default_timeout_seconds=5.0,
     )
@@ -144,12 +146,29 @@ async def test_each_runtime_becomes_a_run_tool_described_by_the_capabilities_asy
     assert list(tools) == ["run_python_3_12"]
     run_tool = tools["run_python_3_12"]
     assert "Python 3.12" in run_tool.description and "a disposable container" in run_tool.description
-    assert "Nothing persists" in run_tool.description
+    assert "Nothing persists between calls." in run_tool.description
     properties = run_tool.parameters["properties"]  # type: ignore[index]
     timeout = properties["timeout_seconds"]
     assert timeout["maximum"] == 10.0 and "Defaults to 5" in timeout["description"]
     assert timeout["exclusiveMinimum"] == 0
-    assert properties["arguments"]["maxItems"] == 128
+    assert properties["arguments"]["maxItems"] == 16
+
+
+async def test_a_backend_that_keeps_state_between_calls_tells_the_model_async() -> None:
+    capabilities = _CAPABILITIES.model_copy(update={"fresh_per_invocation": False})
+    run_tool = (await _tools_async(ExecutionToolProvider(client=_FakeClient(capabilities=capabilities))))["run_python"]
+
+    assert "Nothing persists" not in run_tool.description
+    assert "Changes from earlier calls, such as files, may remain." in run_tool.description
+
+
+async def test_the_argument_limit_is_the_backends_own_async() -> None:
+    fake = _FakeClient(capabilities=_CAPABILITIES.model_copy(update={"max_arguments": None}))
+    run_tool = (await _tools_async(ExecutionToolProvider(client=fake)))["run_python"]
+
+    assert "maxItems" not in run_tool.parameters["properties"]["arguments"]  # type: ignore[index]
+    await _call_async(run_tool, program="print(1)", arguments=["a"] * 200)
+    assert len(fake.runs[0].arguments) == 200
 
 
 async def test_the_timeout_schema_honors_the_backends_minimum_async() -> None:
@@ -282,7 +301,7 @@ async def test_each_result_carries_the_runs_provenance_async() -> None:
             events=(event,),
             reasons=("checked twice",),
             warnings=("slow cleanup",),
-            operation_id="op-7",
+            code_execution_id="op-7",
             workspace_id="ws-2",
         )
     )
@@ -292,7 +311,7 @@ async def test_each_result_carries_the_runs_provenance_async() -> None:
 
     assert isinstance(result, ToolResult)
     assert result.provenance == ToolCallProvenance(
-        operation_id="op-7",
+        code_execution_id="op-7",
         workspace_id="ws-2",
         request_sha256=config_hash(
             {
@@ -312,7 +331,7 @@ async def test_each_result_carries_the_runs_provenance_async() -> None:
     )
 
 
-@pytest.mark.parametrize("ids", [{}, {"operation_id": "", "workspace_id": ""}])
+@pytest.mark.parametrize("ids", [{}, {"code_execution_id": "", "workspace_id": ""}])
 async def test_a_backend_without_ids_still_records_the_digests_async(ids: dict[str, str]) -> None:
     # The output holds a lone surrogate, which some backends return; the digest must still be computed.
     fake = _FakeClient(handler=lambda run: _ExecutionRun(events=(_event(exit_code=0, stdout="\udc80"),), **ids))
@@ -321,14 +340,14 @@ async def test_a_backend_without_ids_still_records_the_digests_async(ids: dict[s
     result = await _call_async(tools["run_python"], program="print(1)")
 
     assert result.provenance is not None
-    assert (result.provenance.operation_id, result.provenance.workspace_id) == (None, None)
+    assert (result.provenance.code_execution_id, result.provenance.workspace_id) == (None, None)
     assert ToolCallProvenance.from_metadata(metadata=result.provenance.to_metadata()) == result.provenance
 
 
 async def test_provenance_is_stored_with_the_result_and_kept_by_conversation_copies_async(
     sqlite_instance: SQLiteMemory,
 ) -> None:
-    fake = _FakeClient(handler=lambda run: _ExecutionRun(events=(_event(exit_code=0),), operation_id="op-9"))
+    fake = _FakeClient(handler=lambda run: _ExecutionRun(events=(_event(exit_code=0),), code_execution_id="op-9"))
     target = _target(ExecutionToolProvider(client=fake))
     attack = PromptSendingAttack(objective_target=target, max_attempts_on_failure=0)
     replies = [_function_call("call_1", "run_python", {"program": "print(1)"}), _text("done")]
@@ -351,7 +370,7 @@ async def test_provenance_is_stored_with_the_result_and_kept_by_conversation_cop
     ]
 
     provenance = ToolCallProvenance.from_metadata(metadata=stored.prompt_metadata)
-    assert provenance is not None and provenance.operation_id == "op-9"
+    assert provenance is not None and provenance.code_execution_id == "op-9"
     assert "op-9" not in stored.original_value
     assert ToolCallProvenance.from_metadata(metadata=copied.prompt_metadata) == provenance
     assert copied.original_prompt_id == stored.original_prompt_id
@@ -415,7 +434,7 @@ async def test_a_backend_that_returns_the_wrong_number_of_results_is_an_infrastr
             events=(_event(exit_code=0),) * events,
             reasons=("the host job quota is exhausted",),
             warnings=("slow cleanup",),
-            operation_id="op-77",
+            code_execution_id="op-77",
         )
     )
     tools = await _tools_async(ExecutionToolProvider(client=fake))
@@ -423,7 +442,7 @@ async def test_a_backend_that_returns_the_wrong_number_of_results_is_an_infrastr
         caplog.at_level(logging.WARNING),
         pytest.raises(
             ToolInfrastructureError,
-            match=rf"returned {events} results .*\(operation op-77\): the host job quota is exhausted",
+            match=rf"returned {events} results .*\(code execution op-77\): the host job quota is exhausted",
         ),
     ):
         await _call_async(tools["run_python"], program="print(1)")

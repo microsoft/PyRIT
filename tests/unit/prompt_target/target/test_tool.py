@@ -767,7 +767,7 @@ async def test_tool_input_error_records_a_bounded_reason_without_an_invocation_a
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("legacy", [False, True])
 async def test_a_tool_result_sends_its_output_and_records_its_provenance_async(*, legacy: bool) -> None:
-    provenance = ToolCallProvenance(operation_id="op-1", request_sha256="1" * 64, output_sha256="2" * 64)
+    provenance = ToolCallProvenance(code_execution_id="op-1", request_sha256="1" * 64, output_sha256="2" * 64)
 
     async def lookup_async(*, key: str) -> ToolResult:
         return ToolResult(output={"value": key}, provenance=provenance)

@@ -22,14 +22,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_MAX_ARGUMENTS = 128
-
 
 class _RunArguments(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     program: str = Field(min_length=1)
-    arguments: list[str] = Field(default_factory=list, max_length=_MAX_ARGUMENTS)
+    arguments: list[str] = Field(default_factory=list)
     stdin: str | None = None
     timeout_seconds: float | None = Field(default=None, gt=0)
 
@@ -46,11 +44,15 @@ class _RunProgramTool(Tool):
             "arguments": {
                 "type": "array",
                 "items": {"type": "string"},
-                "maxItems": _MAX_ARGUMENTS,
+                **({} if capabilities.max_arguments is None else {"maxItems": capabilities.max_arguments}),
                 "description": "Command-line arguments passed to the program.",
             },
             "stdin": {"type": "string", "description": "Text passed to the program's standard input."},
         }
+        if capabilities.fresh_per_invocation:
+            persistence_text = "Nothing persists between calls."
+        else:
+            persistence_text = "Changes from earlier calls, such as files, may remain."
         if capabilities.min_timeout_seconds == capabilities.max_timeout_seconds:
             # The backend accepts one timeout, so the model is told it rather than offered a choice.
             timeout_text = f" Each run stops after {default_timeout} seconds."
@@ -70,8 +72,8 @@ class _RunProgramTool(Tool):
             name=f"run_{profile.tool_name or re.sub(r'[^A-Za-z0-9_]', '_', profile.name)[:60]}",
             description=(
                 f"Run a {runtime} program in {capabilities.description}. Each call runs the program once and returns "
-                f"its exit code and output as JSON. Nothing persists between calls.{timeout_text} Output the backend "
-                "cuts is marked as truncated."
+                f"its exit code and output as JSON. {persistence_text}{timeout_text} Output the backend cuts is "
+                "marked as truncated."
             ),
             parameters={
                 "type": "object",
@@ -138,7 +140,7 @@ class _RunProgramTool(Tool):
             reasons = f": {'; '.join(run.reasons)}" if run.reasons else ""
             raise ToolInfrastructureError(
                 f"The backend returned {len(run.events)} results for one run of {self.name} "
-                f"(operation {run.operation_id or 'unknown'}){reasons}."
+                f"(code execution {run.code_execution_id or 'unknown'}){reasons}."
             )
         request = {
             "program": values.program,
@@ -171,7 +173,7 @@ class _RunProgramTool(Tool):
     @staticmethod
     def _provenance(*, request: dict[str, object], run: _ExecutionRun) -> ToolCallProvenance:
         """
-        Record which operation produced the result, and digests of what was sent and received.
+        Record which code execution produced the result, and digests of what was sent and received.
 
         Returns:
             ToolCallProvenance: The backend's IDs and the request and output digests.
@@ -182,7 +184,7 @@ class _RunProgramTool(Tool):
             "warnings": list(run.warnings),
         }
         return ToolCallProvenance(
-            operation_id=run.operation_id or None,
+            code_execution_id=run.code_execution_id or None,
             workspace_id=run.workspace_id or None,
             request_sha256=config_hash(request),
             output_sha256=config_hash(output),
@@ -196,12 +198,16 @@ class ExecutionToolProvider:
     Each runtime becomes a ``run_<tool_name>`` tool, such as ``run_python``; the name comes from the
     runtime's ``tool_name``, or else from its name. Each call runs once, and its result is JSON: the exit
     code and output as the backend returned them, which bounds the output and marks what it cut; backend
-    warnings, such as a failed cleanup, are logged rather than shown to the model. Arguments are checked
+    warnings, such as a failed cleanup, are logged rather than shown to the model. The tools tell the model
+    that nothing persists between calls only when the backend declares ``fresh_per_invocation``, and
+    otherwise that changes from earlier calls may remain, so a backend can keep one environment across a
+    conversation's calls. Arguments are checked
     against the backend's declared limits before anything runs, so a rejected call is never recorded as
     invoked. A backend's input rejection raises ``ToolInputError`` with the same no-run guarantee. A
     backend failure raises ``ToolInfrastructureError``, so a target with a bounded tool loop ends the turn
-    instead of asking the model to fix it. Each result's provenance (the backend's operation and workspace
-    IDs, and digests of the request and the output) is stored with the result, never shown to the model.
+    instead of asking the model to fix it. Each result's provenance (the backend's code-execution and
+    workspace IDs, and digests of the request and the output) is stored with the result, never shown to
+    the model.
 
     Experimental: it is built on ``pyrit._code_execution``, which may change without a deprecation cycle.
     """
