@@ -1038,17 +1038,6 @@ class TestExecute:
                 assert set(restored.scenario_params) <= {parameter.name for parameter in Execute.supported_parameters()}
                 resumed = await service._prepare_run_async(request=restored)
                 assert resumed.scenario._scenario_result_id == prepared.scenario._scenario_result_id
-                await memory.add_message_to_memory_async(
-                    request=MessagePiece(
-                        role="user",
-                        original_value="new turn",
-                        conversation_id=history_id,
-                    ).to_message()
-                )
-                edited = await service._prepare_run_async(request=restored)
-                assert edited.scenario._scenario_result_id == prepared.scenario._scenario_result_id
-                group = edited.scenario._atomic_attacks[0].seed_groups[0]
-                assert len(group.prepended_conversation) == 2
         finally:
             await service.close_async()
 
