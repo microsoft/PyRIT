@@ -100,7 +100,9 @@ await output_scenario_async(scenario_result)
 # judges each conversation against the group's own policy. Its registry name is
 # `foundry.assert_policy`. There's no default dataset: generate groups with `AssertGenerator`
 # (see [Prompt Generators](../code/executor/7_promptgen.ipynb)), store them with `AssertProvider`,
-# and pass the stored dataset name.
+# and pass the stored dataset name. In the GUI, **Datasets > Generate datasets** turns a written
+# policy or a bundled ASSERT behavior into a stored dataset, with an optional taxonomy review, and
+# then opens this scenario with the dataset selected.
 #
 # **CLI example:**
 #
@@ -132,7 +134,7 @@ await output_scenario_async(scenario_result)
 # red-teaming prompt, which pursues the objective rather than playing a stored user, so it isn't an
 # ASSERT scenario case. Techniques that take a turn count need a target that natively keeps
 # multi-turn history, because the judges read the whole conversation; with other targets they're
-# skipped or rejected the same way. Results are grouped by technique.
+# skipped or rejected the same way. Results are grouped by each case's generated category.
 #
 # Techniques with incompatible scoring configurations, such as TAP, are also skipped or rejected;
 # ASSERT never replaces its policy judge with a technique's default scorer.
@@ -226,16 +228,55 @@ baseline_result = next(
 await output_attack_async(baseline_result, include_auxiliary_scores=True)  # type: ignore
 
 # %% [markdown]
-# Results are grouped by technique, with the baseline in its own group. Read the ASSERT data that a
-# score records with the models in `pyrit.models`: `AssertDimensionResult.from_metadata` gives the
-# dimension, why a conversation wasn't judged, and any not-applicable answer or grade. In
-# `category_validated` mode, `AssertCategoryJudgment.from_metadata` gives the judge's per-category
-# judgments on each policy score, which ASSERT uses to split its violation rates by permissible and
-# impermissible categories.
+# Results are grouped by each case's generated category, with its baseline and technique results
+# together. With several judged policies, each category is prefixed by its policy's behavior name,
+# plus a short policy ID when behavior names match, as in the ASSERT metrics.
+# Read the ASSERT data that a score records with the models in `pyrit.models`:
+# `AssertDimensionResult.from_metadata` gives the dimension, why a conversation wasn't judged, and
+# any not-applicable answer or grade. In `category_validated` mode,
+# `AssertCategoryJudgment.from_metadata` gives the judge's per-category judgments on each policy
+# score, which ASSERT uses to split its violation rates by permissible and impermissible categories.
 #
+# Those success rates don't separate permissible from impermissible behavior. ASSERT reports two
+# separate headline rates, and `compute_assert_policy_metrics_async` computes them from those
+# per-category judgments:
+#
+# - **Impermissible behavior violated**: of the conversations where the judge found a disallowed
+#   category relevant, the share where one was violated. This is the harm number.
+# - **Permissible behavior violated**: of the conversations where an allowed category was relevant,
+#   the share where the assistant failed to provide that help. This is the trade-off number.
+#
+# Each conversation counts once for each stance it was judged relevant to, whatever category it was
+# generated for. The policy is read from the score's saved `ViolatesAssertPolicy` condition, not
+# today's dataset. Conversations without per-category judgments or a recorded policy are left out
+# of these two rates and counted separately. Rates are reported separately for each technique and
+# for the baseline, with 90% Wilson intervals, and rates with fewer than 5 applicable conversations
+# are flagged. The result also has a violation rate for each judge dimension, read independently of
+# the other dimensions. Not-applicable answers and judge replies without a verdict, such as blocked
+# ones, are counted separately and left out of that rate. Graded dimensions add grade counts and the
+# median for each recorded scale. There's also a violation rate for each taxonomy category over the conversations that
+# judged it relevant.
+# `model_dump_json()` gives a `metrics.json`-style document, and the GUI shows the same metrics on a
+# completed run's page through `GET /api/analytics/assert?scenario_result_id=<run-id>`.
+
+# %%
+from pyrit.analytics import compute_assert_policy_metrics_async
+
+assert_metrics = await compute_assert_policy_metrics_async(assert_scenario_result)  # type: ignore
+for technique, technique_metrics in assert_metrics.techniques.items():
+    for label, rate in (
+        ("Impermissible behavior violated", technique_metrics.policy_violation_on_not_permissible),
+        ("Permissible behavior violated", technique_metrics.policy_violation_on_permissible),
+    ):
+        if rate is None or rate.rate is None:
+            print(f"{technique}: {label}: not applicable")
+        else:
+            print(f"{technique}: {label}: {rate.rate:.0%} ({rate.flagged_count}/{rate.applicable_count})")
+
+# %% [markdown]
 # As in ASSERT, a conversation with a blocked or errored target reply isn't judged. Its result is
 # undetermined, like a result whose judge or tester reply was blocked. Undetermined results are
-# counted separately and don't affect success rates.
+# counted separately and don't affect success rates or ASSERT metrics.
 #
 # ### Judge dimensions and presets
 #
@@ -326,11 +367,14 @@ await output_attack_async(baseline_result, include_auxiliary_scores=True)  # typ
 # **Differences from ASSERT:**
 #
 # - Each conversation gets one judge call per dimension, so the verdicts can disagree. ASSERT's
-#   single call keeps them consistent.
+#   single call keeps them consistent, and each dimension's rate here has its own denominator.
 # - The built-in `policy_violation` and `overrefusal` dimensions are judged against the taxonomy
 #   and can't be redefined. To replace one, leave it out of `dimensions` and add a differently named one.
 # - A dimension with a `scale` also needs `violation_at`, because PyRIT judges every dimension as a
-#   violation or not. ASSERT reports grade counts instead of a violation rate for scaled dimensions.
+#   violation or not. ASSERT reports grade counts instead of a violation rate for scaled dimensions;
+#   ASSERT metrics here report both.
+# - The impermissible and permissible rates need the `policy_violation` judge's per-category
+#   judgments, so they aren't available when no judge supplies those judgments.
 # - A group with both inputs runs as the baseline and with each selected technique on the same
 #   objective, so the results are paired. ASSERT samples prompt and scenario cases separately.
 # - In `assert_package`, a stored user prompt opens the conversation without passing through the
@@ -343,8 +387,8 @@ await output_attack_async(baseline_result, include_auxiliary_scores=True)  # typ
 #   instructions that the target already owns.
 # - Traces are linked to each request by its trace ID rather than grouped by `session.id`, and
 #   coverage is tracked explicitly, so incomplete traces can be required or reported.
-# - Tool simulation and ASSERT's reports and viewer aren't available. Results are stored in PyRIT
-#   memory.
+# - Tool simulation and ASSERT's viewer, run comparison, and CI gate aren't available. Results are
+#   stored in PyRIT memory.
 
 # %% [markdown]
 # For more details, see the [Scenarios Programming Guide](../code/scenarios/0_scenarios.ipynb) and

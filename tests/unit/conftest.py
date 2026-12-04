@@ -1,15 +1,16 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import os
 import sqlite3
 import sys
 import tempfile
 import time
 import weakref
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Generator, Iterator
 from contextlib import closing, contextmanager
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import AsyncMock, patch
 
 import aiosqlite
@@ -22,6 +23,8 @@ from pyrit.common.path import DATASETS_PATH
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.memory import CentralMemory, SQLiteMemory, migration
 from pyrit.models import SeedDataset
+from pyrit.setup.finding_fields import reset_active_finding_fields
+from test_support.async_fixture_errors import pytest_fixture_setup  # noqa: F401
 from test_support.fixtures import use_sqlite_memory
 
 # This limits retries and speeds up execution
@@ -99,6 +102,24 @@ def block_dataset_provider_lookup() -> Generator[AsyncMock, None, None]:
         yield lookup
 
 
+@pytest.fixture
+def dataset_writer_wait() -> Generator[asyncio.Event, None, None]:
+    """Set when a caller waits for a dataset writer another caller holds."""
+    from pyrit.scenario.core import dataset_configuration
+
+    waiting = asyncio.Event()
+    writer_class = dataset_configuration._DatasetWriter
+
+    class _ObservedLock(asyncio.Lock):
+        async def acquire(self) -> Literal[True]:
+            if self.locked():
+                waiting.set()
+            return await super().acquire()
+
+    with patch.object(dataset_configuration, "_DatasetWriter", new=lambda: writer_class(lock=_ObservedLock())):
+        yield waiting
+
+
 if sys.platform == "win32":
     from asyncio import AbstractEventLoop
     from collections.abc import Callable
@@ -171,3 +192,10 @@ def patch_central_database(sqlite_instance):
     """Fixture to mock CentralMemory.get_memory_instance"""
     with patch.object(CentralMemory, "get_memory_instance", return_value=sqlite_instance) as sqlite_memory:
         yield sqlite_memory
+
+
+@pytest.fixture
+def reset_finding_fields() -> Iterator[None]:
+    """Restore the default finding fields after the test."""
+    yield
+    reset_active_finding_fields()

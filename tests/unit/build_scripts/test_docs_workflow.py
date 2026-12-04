@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -14,7 +15,7 @@ from typing import Any
 import pytest
 import yaml
 
-from build_scripts import compose_docs_dist, inject_version_picker, resolve_docs_matrix
+from build_scripts import check_docs_links, compose_docs_dist, inject_version_picker, resolve_docs_matrix
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CONFIG = REPO_ROOT / ".github" / "docs-versions.yml"
@@ -218,15 +219,43 @@ def test_only_main_push_or_dispatch_can_publish_with_write_permissions() -> None
         "docs-${{ needs.versions.outputs.workflow_hash }}-${{ matrix.slug }}-${{ steps.sha.outputs.sha }}"
     )
     deploy = jobs["deploy"]
-    assert deploy["permissions"] == {"pages": "write", "id-token": "write"}
+    assert deploy["permissions"] == {"actions": "read", "contents": "read", "pages": "write", "id-token": "write"}
     assert deploy["needs"] == "compose"
     assert " ".join(deploy["if"].split()) == PUBLISH_IF
     upload = _step(job="compose", name="Upload Pages artifact")
     assert " ".join(upload["if"].split()) == PUBLISH_IF
     assert jobs["compose"]["needs"] == ["versions", "build"]
     assert jobs["compose"]["if"] == "needs.versions.outputs.compose == 'true'"
-    assert len(deploy["steps"]) == 1
-    assert deploy["steps"][0]["uses"].startswith("actions/deploy-pages@")
+    assert _step(job="deploy", name="Deploy to GitHub Pages")["uses"].startswith("actions/deploy-pages@")
+
+
+def test_pages_recovery_reuses_composed_artifact_and_fails_closed() -> None:
+    steps = _workflow()["jobs"]["deploy"]["steps"]
+    check = _step(job="deploy", name="Check deployment recovery safety")
+    deploy = _step(job="deploy", name="Deploy to GitHub Pages")
+    diagnose = _step(job="diagnose", name="Diagnose failed Pages deployment")
+    assert _checkout("deploy")["with"] == {
+        "ref": "${{ github.sha }}",
+        "persist-credentials": "false",
+        "sparse-checkout": "build_scripts",
+    }
+    assert steps.index(check) < steps.index(deploy)
+    assert "if" not in check
+    diagnosis = _workflow()["jobs"]["diagnose"]
+    assert diagnosis["needs"] == "deploy"
+    assert diagnosis["if"] == "failure() && needs.deploy.result == 'failure'"
+    assert diagnosis["permissions"] == {"actions": "read", "contents": "read", "pages": "read"}
+    assert _checkout("diagnose")["with"] == _checkout("deploy")["with"]
+    for step, mode in [(check, "preflight"), (diagnose, "diagnose")]:
+        assert step["uses"] == "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3"
+        assert step["with"]["retries"] == "0"
+        assert f"mode: '{mode}'" in step["with"]["script"]
+        assert "docs_deployment.cjs" in step["with"]["script"]
+        assert "Number(process.env.GITHUB_RUN_ATTEMPT)" in step["with"]["script"]
+    assert "with" not in deploy
+    assert _step(job="compose", name="Upload Pages artifact")["with"] == {"path": "dist", "retention-days": "7"}
+    assert all("download-artifact" not in step.get("uses", "") for step in steps)
+    assert all("continue-on-error" not in step for step in steps)
 
 
 def test_workflow_preserves_full_build_and_frozen_release_dependencies() -> None:
@@ -241,21 +270,63 @@ def test_workflow_preserves_full_build_and_frozen_release_dependencies() -> None
     assert "dependency-groups" in install
     assert "--group dev" in install and "--extra dev" in install
     build = _step(job="build", name="Build the static HTML site")
-    assert build["run"] == "uv run --frozen --no-sync jupyter-book build --all --html"
+    assert build["run"] == "uv run --frozen --no-sync jupyter-book build --html"
     upload = _step(job="build", name="Upload built site")
     assert upload["with"]["name"] == "site-${{ matrix.slug }}"
     assert upload["with"]["if-no-files-found"] == "error"
     assert all("continue-on-error" not in step for job in jobs.values() for step in job["steps"])
 
 
+def test_pages_build_never_selects_pdf_exports() -> None:
+    commands = [
+        shlex.split(line)
+        for step in _workflow()["jobs"]["build"]["steps"]
+        for line in step.get("run", "").splitlines()
+        if "jupyter-book build" in line
+    ]
+    assert commands
+    for command in commands:
+        assert "--html" in command or "--site" in command
+        assert "--all" not in command
+        assert "--pdf" not in command
+    upload = _step(job="build", name="Upload built site")
+    assert upload["with"]["path"] == "doc/_build/html"
+    cache = _step(job="build", name="Restore built site from cache")
+    assert cache["with"]["path"] == "doc/_build/html"
+
+
 def test_workflow_checks_current_docs_links_before_rendering() -> None:
     steps = _workflow()["jobs"]["build"]["steps"]
     check = _step(job="build", name="Check documentation links")
     assert check["if"] == "steps.cache.outputs.cache-hit != 'true' && matrix.slug == 'latest'"
-    assert check["working-directory"] == "doc"
-    assert check["run"] == "uv run --frozen --no-sync jupyter-book build --site --strict --check-links"
+    assert check["run"] == "uv run --frozen --no-sync python -m build_scripts.check_docs_links --tolerate-busy"
+    assert check_docs_links.BUILD_COMMAND == ["jupyter-book", "build", "--site", "--strict", "--check-links"]
+    assert check_docs_links.DOC_ROOT == REPO_ROOT / "doc"
     assert steps.index(_step(job="build", name="Generate API reference (pydoc2json + gen_api_md)")) < steps.index(check)
     assert steps.index(check) < steps.index(_step(job="build", name="Build the static HTML site"))
+
+
+def test_nightly_link_check_has_no_busy_link_tolerance_and_alone_can_file_issues() -> None:
+    nightly = yaml.load(
+        (REPO_ROOT / ".github" / "workflows" / "docs_links.yml").read_text(encoding="utf-8"),
+        Loader=yaml.BaseLoader,
+    )
+    assert set(nightly["on"]) == {"schedule", "workflow_dispatch"}
+    assert nightly["permissions"] == {"contents": "read"}
+    job = nightly["jobs"]["check"]
+    assert job["if"] == "github.repository == 'microsoft/PyRIT'"
+    assert job["permissions"] == {"contents": "read", "issues": "write"}
+    check = next(step for step in job["steps"] if step.get("name") == "Check documentation links")
+    assert check["run"] == (
+        "uv run --frozen --no-sync python -m build_scripts.check_docs_links --attempts 4 --delay 900 --file-issue"
+    )
+    assert check["env"] == {"GH_TOKEN": "${{ github.token }}", "GH_REPO": "${{ github.repository }}"}
+    assert all("GH_TOKEN" not in step.get("env", {}) for step in job["steps"] if step is not check)
+    pin = next(step for step in job["steps"] if step.get("name") == "Pin MyST theme")
+    assert pin["run"] == (
+        "uv run --frozen --no-sync python -m build_scripts.pin_docs_theme --config doc/myst.yml --slug latest"
+    )
+    assert job["steps"].index(pin) < job["steps"].index(check)
 
 
 def test_docs_and_dependency_inputs_trigger_pr_validation_and_main_publication() -> None:

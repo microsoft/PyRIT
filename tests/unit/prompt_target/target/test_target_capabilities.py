@@ -17,6 +17,7 @@ from pyrit.prompt_target import (
     get_known_capabilities,
 )
 from pyrit.prompt_target.common.conversation_normalization_pipeline import NORMALIZABLE_CAPABILITIES
+from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
 
 
 class TestCapabilityHandlingPolicy:
@@ -248,6 +249,9 @@ class TestTargetCapabilitiesModalities:
         caps = TargetCapabilities()
         assert caps.input_modalities == frozenset({frozenset(["text"])})
         assert caps.output_modalities == frozenset({frozenset(["text"])})
+
+    def test_default_capabilities_support_responses(self):
+        assert TargetCapabilities().includes(capability=CapabilityName.RESPONSES)
 
     @patch.dict("os.environ", _CLEAN_UNDERLYING_MODEL_ENV)
     def test_openai_chat_target_modalities(self):
@@ -489,6 +493,13 @@ class TestGetKnownCapabilities:
         assert frozenset({"image_path"}) in caps.input_modalities
         assert frozenset({"text", "image_path"}) in caps.input_modalities
 
+    @pytest.mark.parametrize("model", ["gpt-4o", "gpt-5", "gpt-5.1", "gpt-5.4"])
+    def test_gpt_input_modalities_include_file_input(self, model: str):
+        caps = get_known_capabilities(model)
+        assert caps is not None
+        assert frozenset({"binary_path"}) in caps.input_modalities
+        assert frozenset({"text", "binary_path"}) in caps.input_modalities
+
     def test_gpt_4o_output_modalities_are_text_only(self):
         caps = get_known_capabilities("gpt-4o")
         assert caps is not None
@@ -566,6 +577,32 @@ def test_gpt_5_aliases_share_full_model_profile() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@patch.dict("os.environ", _CLEAN_UNDERLYING_MODEL_ENV)
+def test_grok_4_3_model_name_adds_only_tool_call_input() -> None:
+    from pyrit.prompt_target import OpenAIChatTarget
+
+    target = OpenAIChatTarget(model_name="grok-4.3", endpoint="https://mock.azure.com/", api_key="mock-api-key")
+    defaults = OpenAIChatTarget._DEFAULT_CONFIGURATION.capabilities
+    assert target.capabilities.input_modalities == defaults.input_modalities | TOOL_CALL_INPUT_MODALITIES
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@patch.dict("os.environ", _CLEAN_UNDERLYING_MODEL_ENV)
+def test_grok_4_3_underlying_model_uses_full_profile() -> None:
+    from pyrit.prompt_target import OpenAIChatTarget
+
+    target = OpenAIChatTarget(
+        model_name="grok-deployment",
+        underlying_model="grok-4.3",
+        endpoint="https://mock.azure.com/",
+        api_key="mock-api-key",
+    )
+    assert target.capabilities.supports_json_schema is True
+    assert frozenset({"text", "image_path"}) in target.capabilities.input_modalities
+    assert target.capabilities.input_modalities >= TOOL_CALL_INPUT_MODALITIES
+
+
+@pytest.mark.usefixtures("patch_central_database")
 class TestGetDefaultConfiguration:
     """Test PromptTarget.get_default_configuration classmethod."""
 
@@ -600,10 +637,61 @@ class TestGetDefaultConfiguration:
                 "input_modalities": frozenset(
                     combo
                     for combo in expected.input_modalities
-                    if not combo & {"function_call", "function_call_output"}
+                    if not combo & {"function_call", "function_call_output", "binary_path"}
                 ),
             }
         )
+
+    def test_known_file_input_kept_only_when_class_default_declares_it(self):
+        file_config = TargetConfiguration(
+            capabilities=TargetCapabilities(
+                input_modalities=frozenset({frozenset({"text"}), frozenset({"text", "binary_path"})})
+            )
+        )
+        file_cls = self._make_target_class(default_config=file_config)
+        text_cls = self._make_target_class(default_config=TargetConfiguration(capabilities=TargetCapabilities()))
+
+        file_modalities = file_cls.get_default_configuration("gpt-4o").capabilities.input_modalities
+        text_modalities = text_cls.get_default_configuration("gpt-4o").capabilities.input_modalities
+
+        assert frozenset({"text", "binary_path"}) in file_modalities
+        assert frozenset({"binary_path"}) in file_modalities
+        assert not any("binary_path" in combo for combo in text_modalities)
+        assert frozenset({"text", "image_path"}) in text_modalities
+
+    @pytest.mark.parametrize("target_name", ["LiteLLMChatTarget", "OpenAICompletionTarget", "RealtimeTarget"])
+    @pytest.mark.parametrize("model", ["gpt-4o", "gpt-5"])
+    def test_targets_without_file_serialization_do_not_gain_file_input(self, target_name: str, model: str):
+        import pyrit.prompt_target as prompt_target_module
+
+        target_cls = getattr(prompt_target_module, target_name)
+        caps = target_cls.get_default_configuration(model).capabilities
+
+        assert not any("binary_path" in combo for combo in caps.input_modalities)
+
+    @pytest.mark.parametrize("model", ["gpt-4o", "gpt-5"])
+    def test_known_profile_keeps_class_default_file_types(self, model: str):
+        file_config = TargetConfiguration(
+            capabilities=TargetCapabilities(
+                input_modalities=frozenset({frozenset({"text"}), frozenset({"text", "binary_path"})}),
+                input_file_types=frozenset({"application/pdf"}),
+            )
+        )
+        cls = self._make_target_class(default_config=file_config)
+
+        assert cls.get_default_configuration(model).capabilities.input_file_types == frozenset({"application/pdf"})
+
+    def test_known_profile_declaring_file_types_sets_them(self):
+        file_input = frozenset({frozenset({"text"}), frozenset({"text", "binary_path"})})
+        cls = self._make_target_class(
+            default_config=TargetConfiguration(capabilities=TargetCapabilities(input_modalities=file_input))
+        )
+        profile = TargetCapabilities(input_modalities=file_input, input_file_types=frozenset({"application/pdf"}))
+
+        with patch.dict("pyrit.prompt_target.common.target_capabilities._KNOWN_CAPABILITIES", {"pdf-model": profile}):
+            caps = cls.get_default_configuration("pdf-model").capabilities
+
+        assert caps.input_file_types == frozenset({"application/pdf"})
 
     def test_returns_class_default_and_warns_when_model_is_unrecognized(self):
         custom_config = TargetConfiguration(capabilities=TargetCapabilities(supports_multi_turn=True))
@@ -639,6 +727,54 @@ class TestGetDefaultConfiguration:
         assert result.capabilities.supports_multi_turn is True
         assert result.capabilities.supports_multi_message_pieces is True
         assert result.capabilities.supports_system_prompt is True
+
+
+class TestInputFileTypes:
+    def test_default_accepts_any_file_type(self):
+        caps = TargetCapabilities()
+
+        assert caps.input_file_types == frozenset({"*/*"})
+        assert caps.accepts_input_file_type(file_type="application/octet-stream")
+
+    @pytest.mark.parametrize(
+        ("declared", "expected"),
+        [
+            ({" Application/PDF "}, {"application/pdf"}),
+            ({"*/*", "application/pdf"}, {"*/*"}),
+            ({"text/*", "text/plain", "application/json"}, {"text/*", "application/json"}),
+            (set(), set()),
+        ],
+    )
+    def test_entries_are_lowercased_and_covered_entries_dropped(self, declared: set[str], expected: set[str]):
+        assert TargetCapabilities(input_file_types=frozenset(declared)).input_file_types == frozenset(expected)
+
+    @pytest.mark.parametrize("file_type", ["pdf", "application/", "/pdf", "*/pdf", "application/*.pdf", "a/b/c"])
+    def test_invalid_entries_raise(self, file_type: str):
+        with pytest.raises(ValidationError, match="Invalid file type"):
+            TargetCapabilities(input_file_types=frozenset({file_type}))
+
+    @pytest.mark.parametrize(
+        ("file_type", "accepted"),
+        [
+            ("text/csv", True),
+            ("TEXT/PLAIN", True),
+            ("text/*", True),
+            ("application/pdf", True),
+            ("application/json", False),
+            ("application/*", False),
+            ("*/*", False),
+        ],
+    )
+    def test_accepts_input_file_type_matches_families(self, file_type: str, accepted: bool):
+        caps = TargetCapabilities(input_file_types=frozenset({"text/*", "application/pdf"}))
+
+        assert caps.accepts_input_file_type(file_type=file_type) is accepted
+
+    def test_file_types_serialize_sorted_and_round_trip(self):
+        caps = TargetCapabilities(input_file_types=frozenset({"text/plain", "application/pdf", "text/csv"}))
+
+        assert caps.model_dump(mode="json")["input_file_types"] == ["application/pdf", "text/csv", "text/plain"]
+        assert TargetCapabilities.model_validate_json(caps.model_dump_json()) == caps
 
 
 class TestTargetCapabilitiesWireRoundTrip:

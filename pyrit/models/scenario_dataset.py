@@ -3,10 +3,10 @@
 
 """Shared scenario dataset inputs and selection capabilities."""
 
-from enum import Enum
-from typing import Annotated, Literal
+from enum import StrEnum
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from pyrit.models.dataset_limit import normalize_dataset_limit
 from pyrit.models.request_limits import MAX_IDENTIFIER_LENGTH, MAX_ITEMS
@@ -24,8 +24,14 @@ DatasetLimitInputValue = Annotated[
 ]
 
 
-class DatasetFetchPolicy(str, Enum):
-    """When scenario preparation may load a dataset."""
+class DatasetFetchPolicy(StrEnum):
+    """
+    When scenario preparation may load a dataset.
+
+    ``IF_MISSING`` loads datasets that aren't stored yet. ``ALWAYS`` refreshes every dataset with a
+    configured or registered provider and keeps the stored copy of one without. ``NEVER`` is deprecated
+    and will be removed in 1.4.0; use ``IF_MISSING``.
+    """
 
     NEVER = "never"
     IF_MISSING = "if_missing"
@@ -38,7 +44,7 @@ def _normalize_fetch(value: object) -> object:
     return None if value in (None, "", "default") else value
 
 
-class DatasetSelectionMode(str, Enum):
+class DatasetSelectionMode(StrEnum):
     """The permitted named-dataset selection."""
 
     ANY = "any"
@@ -53,12 +59,22 @@ class ScenarioDatasetOptions(BaseModel):
 
     mode: DatasetSelectionMode = DatasetSelectionMode.ANY
     allowed_names: list[str] = Field(default_factory=list)
+    min_selected: int | None = Field(None, ge=1)
     max_selected: int | None = Field(None, ge=1)
     per_dataset_limit: bool = True
     total_limit: bool = True
     supports_overrides: bool = True
     filters: bool = True
     source_settings: bool = True
+    #: Whether the scenario checks stored dataset contents against its requirements, so only stored
+    #: datasets that pass can be selected.
+    compatible_only: bool = False
+
+    @model_validator(mode="after")
+    def _validate_selection_bounds(self) -> Self:
+        if self.min_selected is not None and self.max_selected is not None and self.min_selected > self.max_selected:
+            raise ValueError("min_selected can't exceed max_selected.")
+        return self
 
 
 class DatasetSourceInput(BaseModel):
@@ -68,7 +84,10 @@ class DatasetSourceInput(BaseModel):
 
     name: str = Field(min_length=1, max_length=MAX_IDENTIFIER_LENGTH, strict=True)
     max_size: DatasetLimitInputValue = "default"
-    fetch: Annotated[DatasetFetchPolicy | None, BeforeValidator(_normalize_fetch)] = None
+    fetch: Annotated[DatasetFetchPolicy | None, BeforeValidator(_normalize_fetch)] = Field(
+        None,
+        description="Deprecated and accepted until 1.4.0: set fetch on the request instead.",
+    )
 
     @field_validator("name")
     @classmethod
@@ -86,7 +105,13 @@ class ScenarioDatasetRequest(BaseModel):
     sources: list[DatasetSourceInput] | None = Field(None, min_length=1, max_length=MAX_ITEMS)
     max_per_dataset: DatasetLimitInputValue = "default"
     max_total: DatasetLimitInputValue = "default"
-    fetch: Annotated[DatasetFetchPolicy | None, BeforeValidator(_normalize_fetch)] = None
+    fetch: Annotated[DatasetFetchPolicy | None, BeforeValidator(_normalize_fetch)] = Field(
+        None,
+        description=(
+            "Dataset loading for the scan: 'if_missing' (cached) or 'always' (regenerate). "
+            "'never' is deprecated and still accepted until 1.4.0."
+        ),
+    )
     filters: dict[str, list[str]] | None = Field(None, max_length=MAX_ITEMS)
 
     @field_validator("sources")

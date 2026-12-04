@@ -27,15 +27,19 @@ from pyrit.exceptions import (
     PyritException,
     RateLimitException,
 )
-from pyrit.memory import MemoryInterface
+from pyrit.memory import MemoryInterface, SQLiteMemory
 from pyrit.models import JsonResponseConfig, Message, MessagePiece, flatten_to_message_pieces
+from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import (
+    FunctionTool,
     OpenAIChatAudioConfig,
     OpenAIChatTarget,
     OpenAIResponseTarget,
     PromptTarget,
     TargetCapabilities,
     TargetConfiguration,
+    discover_target_capabilities_async,
+    tool,
 )
 
 
@@ -2350,6 +2354,163 @@ def test_construct_request_body_with_tools(patch_central_database):
 
 
 # ============================================================================
+# Local Tool Loop Tests
+# ============================================================================
+
+
+@pytest.fixture
+def weather_tool() -> tuple[FunctionTool, list[str]]:
+    executions: list[str] = []
+
+    @tool
+    async def weather_async(*, location: str) -> str:
+        executions.append(location)
+        return f"Sunny in {location}"
+
+    return weather_async, executions
+
+
+def _tool_target(**kwargs: Any) -> OpenAIChatTarget:
+    return OpenAIChatTarget(
+        **{"model_name": "gpt-4o", "endpoint": "https://mock.azure.com/", "api_key": "mock-api-key", **kwargs}
+    )
+
+
+def _weather_completion(*locations: str) -> Any:
+    completion = create_mock_completion_with_tool_calls(
+        [
+            create_mock_tool_call(f"call-{location}", "weather_async", json.dumps({"location": location}))
+            for location in locations
+        ]
+    )
+    completion.usage = None
+    return completion
+
+
+def _text_completion(content: str) -> Any:
+    completion = create_mock_completion(content)
+    completion.usage = None
+    return completion
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestOpenAIChatToolLoop:
+    async def test_runs_calls_and_replays_persisted_history_async(
+        self, *, sqlite_instance: SQLiteMemory, weather_tool: tuple[FunctionTool, list[str]]
+    ) -> None:
+        configured, executions = weather_tool
+        target = _tool_target(tools=[configured])
+        create = AsyncMock(
+            side_effect=[_weather_completion("SF", "NY"), _text_completion("Done."), _text_completion("Second.")]
+        )
+        target._async_client.chat.completions.create = create  # type: ignore[method-assign]
+        normalizer = PromptNormalizer()
+
+        result = await normalizer.send_prompt_async(
+            target=target, message=Message.from_prompt(prompt="Weather?", role="user"), conversation_id="loop"
+        )
+
+        assert result.get_value() == "Done."
+        assert executions == ["SF", "NY"]
+        assert create.call_args_list[0].kwargs["tools"][0]["function"]["name"] == "weather_async"
+        history = await sqlite_instance.get_conversation_messages_async(conversation_id="loop")
+        assert [message.api_role for message in history] == ["user", "assistant", "tool", "tool", "assistant"]
+        target.validate_tool_history(history)
+        await normalizer.send_prompt_async(
+            target=target, message=Message.from_prompt(prompt="Again", role="user"), conversation_id="loop"
+        )
+        messages = create.call_args.kwargs["messages"]
+        assert [message["role"] for message in messages] == ["user", "assistant", "tool", "tool", "assistant", "user"]
+        assert [message["tool_call_id"] for message in messages if message["role"] == "tool"] == ["call-SF", "call-NY"]
+        assert executions == ["SF", "NY"]
+
+    async def test_unknown_deployment_continues_a_tool_conversation_async(
+        self, *, sqlite_instance: SQLiteMemory, weather_tool: tuple[FunctionTool, list[str]]
+    ) -> None:
+        configured, executions = weather_tool
+        target = _tool_target(model_name="my-gpt4o-deployment", tools=[configured])
+        target._async_client.chat.completions.create = AsyncMock(  # type: ignore[method-assign]
+            side_effect=[_weather_completion("SF"), _text_completion("Done."), _text_completion("Second.")]
+        )
+        normalizer = PromptNormalizer()
+
+        for prompt in ("Weather?", "Again"):
+            reply = await normalizer.send_prompt_async(
+                target=target, message=Message.from_prompt(prompt=prompt, role="user"), conversation_id="unknown"
+            )
+
+        assert reply.get_value() == "Second."
+        assert executions == ["SF"]
+        plain = _tool_target(model_name="my-gpt4o-deployment").capabilities
+        assert target.capabilities == plain.model_copy(update={"supports_function_tools": True})
+
+    async def test_retried_completion_does_not_rerun_tools_async(
+        self, weather_tool: tuple[FunctionTool, list[str]]
+    ) -> None:
+        configured, executions = weather_tool
+        target = _tool_target(tools=[configured])
+        create = AsyncMock(side_effect=[_weather_completion("SF"), _text_completion(""), _text_completion("Done.")])
+        target._async_client.chat.completions.create = create  # type: ignore[method-assign]
+
+        with patch.object(target._send_completion_async.retry, "sleep", new_callable=AsyncMock):
+            replies = await target.send_prompt_async(message=Message.from_prompt(prompt="Weather?", role="user"))
+
+        assert executions == ["SF"]
+        assert create.await_count == 3
+        assert [message.api_role for message in replies] == ["assistant", "tool", "assistant"]
+
+    async def test_execution_opt_out_advertises_tools_and_returns_calls_async(
+        self, weather_tool: tuple[FunctionTool, list[str]]
+    ) -> None:
+        configured, executions = weather_tool
+        target = _tool_target(tools=[configured], execute_tools=False)
+        create = AsyncMock(return_value=_weather_completion("SF"))
+        target._async_client.chat.completions.create = create  # type: ignore[method-assign]
+
+        replies = await target.send_prompt_async(message=Message.from_prompt(prompt="Weather?", role="user"))
+
+        assert len(replies) == 1
+        assert replies[0].get_piece().converted_value_data_type == "function_call"
+        assert create.call_args.kwargs["tools"][0]["function"]["name"] == "weather_async"
+        assert executions == []
+
+    @pytest.mark.parametrize(("n", "extra"), [(2, None), (None, {"n": 2})])
+    def test_tool_execution_requires_one_completion(
+        self, *, weather_tool: tuple[FunctionTool, list[str]], n: int | None, extra: dict[str, Any] | None
+    ) -> None:
+        with pytest.raises(ValueError, match="n=1"):
+            _tool_target(tools=[weather_tool[0]], n=n, extra_body_parameters=extra)
+
+    async def test_target_without_tools_sends_and_identifies_as_before_async(self) -> None:
+        target = _tool_target()
+        create = AsyncMock(return_value=_text_completion("Hi."))
+        target._async_client.chat.completions.create = create  # type: ignore[method-assign]
+
+        await target.send_prompt_async(message=Message.from_prompt(prompt="Hello", role="user"))
+
+        create.assert_awaited_once()
+        assert "tools" not in create.call_args.kwargs
+        tool_params = {"tools", "tool_providers", "execute_tools", "max_tool_rounds"}
+        assert not tool_params & target.get_identifier().params.keys()
+
+    async def test_probe_neither_discovers_nor_executes_tools_async(self) -> None:
+        class Provider:
+            identifier = {"provider": "test"}
+
+            async def get_tools_async(self) -> list[FunctionTool]:
+                raise AssertionError("Probes must not discover tools.")
+
+        target = _tool_target(tool_providers=[Provider()])
+        create = AsyncMock(return_value=_text_completion("ok"))
+        target._async_client.chat.completions.create = create  # type: ignore[method-assign]
+
+        await discover_target_capabilities_async(target=target, capabilities=["supports_multi_turn"], retries=0)
+
+        create.assert_awaited()
+        assert all("tools" not in call.kwargs for call in create.call_args_list)
+
+
+# ============================================================================
 # Token Usage Metadata Tests
 # ============================================================================
 
@@ -2411,3 +2572,189 @@ async def test_construct_message_from_response_token_usage_omits_missing_attrs(
     assert piece.prompt_metadata["token_usage_total_tokens"] == 15
     assert "token_usage_cached_tokens" not in piece.prompt_metadata
     assert "token_usage_reasoning_tokens" not in piece.prompt_metadata
+
+
+def _pdf_piece(*, path: str, conversation_id: str = "pdf-convo") -> MessagePiece:
+    return MessagePiece(
+        role="user",
+        conversation_id=conversation_id,
+        original_value=path,
+        original_value_data_type="binary_path",
+    )
+
+
+def _text_piece(*, text: str, role: str = "user", conversation_id: str = "pdf-convo") -> MessagePiece:
+    return MessagePiece(
+        role=role, conversation_id=conversation_id, original_value=text, original_value_data_type="text"
+    )
+
+
+@pytest.fixture
+def pdf_path(tmp_path) -> str:
+    path = tmp_path / "report.pdf"
+    path.write_bytes(b"%PDF-1.4 sample")
+    return str(path)
+
+
+PDF_DATA_URL = f"data:application/pdf;base64,{base64.b64encode(b'%PDF-1.4 sample').decode()}"
+
+
+def test_default_capabilities_accept_binary_path(target: OpenAIChatTarget, pdf_path: str):
+    file_only = Message(message_pieces=[_pdf_piece(path=pdf_path)])
+    text_and_file = Message(message_pieces=[_text_piece(text="Summarize this"), _pdf_piece(path=pdf_path)])
+
+    target._validate_request(normalized_conversation=[file_only])
+    target._validate_request(normalized_conversation=[text_and_file])
+
+
+async def test_construct_request_body_serializes_file_only_message(target: OpenAIChatTarget, pdf_path: str):
+    request = Message(message_pieces=[_pdf_piece(path=pdf_path)])
+
+    body = await target._construct_request_body_async(
+        conversation=[request], json_config=JsonResponseConfig.from_metadata(metadata=None)
+    )
+
+    assert body["messages"] == [
+        {
+            "role": "user",
+            "content": [{"type": "file", "file": {"filename": "report.pdf", "file_data": PDF_DATA_URL}}],
+        }
+    ]
+
+
+async def test_construct_request_body_preserves_file_in_history(target: OpenAIChatTarget, pdf_path: str):
+    conversation = [
+        Message(message_pieces=[_text_piece(text="Summarize this"), _pdf_piece(path=pdf_path)]),
+        Message(message_pieces=[_text_piece(text="It is a report.", role="assistant")]),
+        Message(message_pieces=[_text_piece(text="What is the title?")]),
+    ]
+
+    body = await target._construct_request_body_async(
+        conversation=conversation, json_config=JsonResponseConfig.from_metadata(metadata=None)
+    )
+
+    assert body["messages"][0]["content"] == [
+        {"type": "text", "text": "Summarize this"},
+        {"type": "file", "file": {"filename": "report.pdf", "file_data": PDF_DATA_URL}},
+    ]
+    assert body["messages"][1]["content"] == [{"type": "text", "text": "It is a report."}]
+    assert body["messages"][2]["content"] == [{"type": "text", "text": "What is the title?"}]
+
+
+DOCX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def _target_with_file_types(file_types: set[str]) -> OpenAIChatTarget:
+    capabilities = OpenAIChatTarget._DEFAULT_CONFIGURATION.capabilities.model_copy(
+        update={"input_file_types": frozenset(file_types)}
+    )
+    return OpenAIChatTarget(
+        model_name="my-deployment",
+        endpoint="https://mock.azure.com/",
+        api_key="mock-api-key",
+        custom_configuration=TargetConfiguration(capabilities=capabilities),
+    )
+
+
+def test_default_capabilities_accept_any_file_type(target: OpenAIChatTarget):
+    assert target.capabilities.input_file_types == frozenset({"*/*"})
+
+
+async def test_send_prompt_async_rejects_undeclared_file_type_before_sending(patch_central_database, tmp_path):
+    docx_path = tmp_path / "brief.docx"
+    docx_path.write_bytes(b"data")
+    target = _target_with_file_types({"application/pdf"})
+    message = Message(message_pieces=[_text_piece(text="Summarize this"), _pdf_piece(path=str(docx_path))])
+    target._async_client.chat.completions.create = AsyncMock()  # type: ignore[method-assign]
+
+    with pytest.raises(ValueError, match=rf"input_file_types\): application/pdf\. Received: {DOCX_MIME_TYPE}"):
+        await target.send_prompt_async(message=message)
+
+    target._async_client.chat.completions.create.assert_not_called()
+
+
+async def test_send_prompt_async_sends_declared_file_type(patch_central_database, tmp_path):
+    docx_path = tmp_path / "brief.docx"
+    docx_path.write_bytes(b"data")
+    target = _target_with_file_types({"application/pdf", DOCX_MIME_TYPE})
+    message = Message(message_pieces=[_text_piece(text="Summarize this"), _pdf_piece(path=str(docx_path))])
+    target._async_client.chat.completions.create = AsyncMock(  # type: ignore[method-assign]
+        return_value=create_mock_completion(content="A brief.")
+    )
+
+    await target.send_prompt_async(message=message)
+
+    sent_messages = target._async_client.chat.completions.create.call_args.kwargs["messages"]
+    assert sent_messages[-1]["content"][1]["file"]["file_data"].startswith(f"data:{DOCX_MIME_TYPE};base64,")
+
+
+async def test_send_prompt_async_sends_unknown_extension_as_octet_stream_by_default(target: OpenAIChatTarget, tmp_path):
+    file_path = tmp_path / "payload.random"
+    file_path.write_bytes(b"data")
+    message = Message(message_pieces=[_text_piece(text="Read this"), _pdf_piece(path=str(file_path))])
+    target._async_client.chat.completions.create = AsyncMock(  # type: ignore[method-assign]
+        return_value=create_mock_completion(content="Read.")
+    )
+
+    await target.send_prompt_async(message=message)
+
+    sent_messages = target._async_client.chat.completions.create.call_args.kwargs["messages"]
+    assert sent_messages[-1]["content"][1]["file"] == {
+        "filename": "payload.random",
+        "file_data": f"data:application/octet-stream;base64,{base64.b64encode(b'data').decode()}",
+    }
+
+
+def test_validate_request_rejects_undeclared_file_type_in_history(patch_central_database, tmp_path):
+    csv_path = tmp_path / "data.csv"
+    csv_path.write_bytes(b"a,b")
+    target = _target_with_file_types({"application/pdf"})
+    conversation = [
+        Message(message_pieces=[_text_piece(text="Read this"), _pdf_piece(path=str(csv_path))]),
+        Message(message_pieces=[_text_piece(text="Done.", role="assistant")]),
+        Message(message_pieces=[_text_piece(text="Summarize it")]),
+    ]
+
+    with pytest.raises(ValueError, match="Received: text/csv"):
+        target._validate_request(normalized_conversation=conversation)
+
+
+async def test_send_prompt_async_sends_pdf_with_text(target: OpenAIChatTarget, pdf_path: str):
+    message = Message(message_pieces=[_text_piece(text="Summarize this"), _pdf_piece(path=pdf_path)])
+    target._async_client.chat.completions.create = AsyncMock(  # type: ignore[method-assign]
+        return_value=create_mock_completion(content="A report.")
+    )
+
+    response = await target.send_prompt_async(message=message)
+
+    assert response[0].get_value() == "A report."
+    sent_messages = target._async_client.chat.completions.create.call_args.kwargs["messages"]
+    assert sent_messages[-1]["content"][1] == {
+        "type": "file",
+        "file": {"filename": "report.pdf", "file_data": PDF_DATA_URL},
+    }
+
+
+@pytest.mark.parametrize("underlying_model", ["gpt-4o", "gpt-5", "gpt-5.4"])
+async def test_known_underlying_model_accepts_and_serializes_pdf_with_text(
+    patch_central_database, pdf_path: str, underlying_model: str
+):
+    target = OpenAIChatTarget(
+        model_name="my-deployment",
+        underlying_model=underlying_model,
+        endpoint="https://mock.azure.com/",
+        api_key="mock-api-key",
+    )
+    message = Message(message_pieces=[_text_piece(text="Summarize this"), _pdf_piece(path=pdf_path)])
+
+    target._validate_request(normalized_conversation=[message])
+    body = await target._construct_request_body_async(
+        conversation=[message], json_config=JsonResponseConfig.from_metadata(metadata=None)
+    )
+
+    assert body["messages"][0]["content"][1] == {
+        "type": "file",
+        "file": {"filename": "report.pdf", "file_data": PDF_DATA_URL},
+    }
+    # These profiles declare no file types, so the class default applies.
+    assert target.capabilities.input_file_types == frozenset({"*/*"})

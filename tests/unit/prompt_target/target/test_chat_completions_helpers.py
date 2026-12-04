@@ -6,14 +6,16 @@
 import base64
 import inspect
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from pyrit.exceptions import EmptyResponseException, PyritException
-from pyrit.models import JsonResponseConfig, Message, MessagePiece, TokenUsage
+from pyrit.models import JsonResponseConfig, Message, MessagePiece, ReasoningContentMetadata, TokenUsage
 from pyrit.prompt_target.common.chat_completions_message_builder import (
+    build_file_content_entry_async,
     build_multimodal_chat_messages_async,
     build_response_format,
     build_text_chat_messages,
@@ -25,9 +27,11 @@ from pyrit.prompt_target.common.chat_completions_response_parser import (
     _build_audio_pieces_async,
     build_content_filter_message,
     build_response_pieces_async,
+    capture_reasoning_content,
     capture_token_usage,
     capture_usage_and_finish_reason,
     extract_partial_content,
+    extract_reasoning_content,
     get_finish_reason,
     is_content_filter_response,
     save_audio_response_async,
@@ -580,6 +584,73 @@ async def test_build_multimodal_chat_messages_includes_audio():
     assert content_types == ["text", "input_audio"]
 
 
+def _file_piece(path, role="user"):
+    return MessagePiece(
+        role=role, conversation_id="c", original_value=str(path), original_value_data_type="binary_path"
+    )
+
+
+async def test_build_file_content_entry_async_pdf(tmp_path: Path):
+    pdf_path = tmp_path / "report.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4 sample")
+
+    entry = await build_file_content_entry_async(message_piece=_file_piece(pdf_path))
+
+    expected_data = base64.b64encode(b"%PDF-1.4 sample").decode()
+    assert entry == {
+        "type": "file",
+        "file": {"filename": "report.pdf", "file_data": f"data:application/pdf;base64,{expected_data}"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("file_name", "mime_type"),
+    [
+        ("notes.txt", "text/plain"),
+        ("brief.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        ("payload.random", "application/octet-stream"),
+    ],
+)
+async def test_build_file_content_entry_async_sends_other_file_types(tmp_path: Path, file_name: str, mime_type: str):
+    # The builder leaves file-type checks to the target's input_file_types.
+    file_path = tmp_path / file_name
+    file_path.write_bytes(b"data")
+
+    entry = await build_file_content_entry_async(message_piece=_file_piece(file_path))
+
+    assert entry["file"] == {
+        "filename": file_name,
+        "file_data": f"data:{mime_type};base64,{base64.b64encode(b'data').decode()}",
+    }
+
+
+async def test_build_file_content_entry_async_missing_file_raises(tmp_path: Path):
+    with pytest.raises(FileNotFoundError, match="missing.pdf"):
+        await build_file_content_entry_async(message_piece=_file_piece(tmp_path / "missing.pdf"))
+
+
+async def test_build_file_content_entry_async_rejects_assistant_role(tmp_path: Path):
+    with pytest.raises(ValueError, match="only supported in user messages"):
+        await build_file_content_entry_async(message_piece=_file_piece(tmp_path / "a.pdf", role="assistant"))
+
+
+async def test_build_multimodal_chat_messages_includes_multiple_files(tmp_path: Path):
+    first = tmp_path / "first.pdf"
+    second = tmp_path / "second.pdf"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    text_piece = MessagePiece(
+        role="user", conversation_id="c", original_value="Compare these", original_value_data_type="text"
+    )
+    message = Message(message_pieces=[text_piece, _file_piece(first), _file_piece(second)])
+
+    result = await build_multimodal_chat_messages_async([message])
+
+    content = result[0]["content"]
+    assert [part["type"] for part in content] == ["text", "file", "file"]
+    assert [part["file"]["filename"] for part in content[1:]] == ["first.pdf", "second.pdf"]
+
+
 async def test_save_audio_response_async_wav():
     with patch("pyrit.prompt_target.common.chat_completions_response_parser.data_serializer_factory") as mock_factory:
         serializer = MagicMock()
@@ -672,3 +743,126 @@ def test_set_response_metadata_rejects_an_unreserved_key():
 
     with pytest.raises(TypeError, match="reasoning_status"):
         set_response_metadata(pieces=[piece], reasoning_status="not_reserved")
+
+
+@pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
+def test_extract_reasoning_content_reads_either_provider_field(field):
+    resp = _mock_response("42")
+    setattr(resp.choices[0].message, field, "First, add the numbers.")
+
+    assert extract_reasoning_content(resp) == "First, add the numbers."
+
+
+def test_extract_reasoning_content_prefers_reasoning_content_over_reasoning():
+    resp = _mock_response("42")
+    resp.choices[0].message.reasoning_content = "from reasoning_content"
+    resp.choices[0].message.reasoning = "from reasoning"
+
+    assert extract_reasoning_content(resp) == "from reasoning_content"
+
+
+def test_extract_reasoning_content_falls_back_when_first_field_is_empty():
+    resp = _mock_response("42")
+    resp.choices[0].message.reasoning_content = ""
+    resp.choices[0].message.reasoning = "from reasoning"
+
+    assert extract_reasoning_content(resp) == "from reasoning"
+
+
+@pytest.mark.parametrize("value", [None, "", 7, ["step"], {"text": "step"}])
+def test_extract_reasoning_content_ignores_missing_and_non_string_values(value):
+    resp = _mock_response("42")
+    resp.choices[0].message.reasoning_content = value
+    resp.choices[0].message.reasoning = value
+
+    assert extract_reasoning_content(resp) is None
+
+
+def test_extract_reasoning_content_none_for_message_without_the_fields():
+    resp = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="42"))])
+
+    assert extract_reasoning_content(resp) is None
+
+
+def test_extract_reasoning_content_tolerates_response_without_choices():
+    assert extract_reasoning_content(_SyntheticContentFilterResponse()) is None
+    assert extract_reasoning_content(SimpleNamespace(choices=[])) is None
+
+
+def test_capture_reasoning_content_writes_only_to_first_piece():
+    resp = _mock_response("42")
+    resp.choices[0].message.reasoning_content = "First, add the numbers."
+    pieces = [_request_piece("a"), _request_piece("b")]
+    for piece in pieces:
+        piece.prompt_metadata.update(ReasoningContentMetadata(content="earlier reasoning").to_metadata())
+
+    capture_reasoning_content(pieces=pieces, response=resp)
+
+    assert ReasoningContentMetadata.from_metadata(metadata=pieces[0].prompt_metadata) == ReasoningContentMetadata(
+        content="First, add the numbers."
+    )
+    assert ReasoningContentMetadata.from_metadata(metadata=pieces[1].prompt_metadata) is None
+
+
+def test_capture_reasoning_content_clears_inherited_value_when_none_reported():
+    """Response pieces inherit request metadata, so an earlier turn's reasoning must not survive."""
+    pieces = [_request_piece("a"), _request_piece("b")]
+    for piece in pieces:
+        piece.prompt_metadata.update(ReasoningContentMetadata(content="reasoning from an earlier turn").to_metadata())
+        piece.prompt_metadata["reasoning_content"] = "legacy inherited reasoning"
+
+    capture_reasoning_content(pieces=pieces, response=_mock_response("42"))
+
+    assert all(ReasoningContentMetadata.from_metadata(metadata=piece.prompt_metadata) is None for piece in pieces)
+    assert all("reasoning_content" not in piece.prompt_metadata for piece in pieces)
+
+
+def test_capture_reasoning_content_leaves_other_metadata_untouched():
+    piece = _request_piece("a")
+    piece.prompt_metadata["caller_key"] = "caller_value"
+    resp = _mock_response("42")
+    resp.choices[0].message.reasoning_content = "thinking"
+
+    capture_reasoning_content(pieces=[piece], response=resp)
+
+    assert piece.prompt_metadata == {
+        "caller_key": "caller_value",
+        **ReasoningContentMetadata(content="thinking").to_metadata(),
+    }
+
+
+def test_reasoning_metadata_survives_json_round_trip():
+    reasoning = ReasoningContentMetadata(content="First, add the numbers.\nThen answer.")
+    metadata = json.loads(json.dumps(reasoning.to_metadata()))
+
+    assert metadata == {"pyrit_reasoning_content": {"content": "First, add the numbers.\nThen answer."}}
+    assert ReasoningContentMetadata.from_metadata(metadata=metadata) == reasoning
+
+
+@pytest.mark.parametrize("metadata", [{}, {"reasoning_content": "legacy reasoning"}])
+def test_reasoning_metadata_missing_or_legacy_is_unset(metadata):
+    assert ReasoningContentMetadata.from_metadata(metadata=metadata) is None
+
+
+@pytest.mark.parametrize("value", [None, "reasoning", {}, {"content": ""}, {"content": 7}])
+def test_reasoning_metadata_rejects_malformed_namespaced_values(value):
+    with pytest.raises(ValueError):
+        ReasoningContentMetadata.from_metadata(metadata={"pyrit_reasoning_content": value})
+
+
+def test_capture_reasoning_content_noop_without_pieces():
+    capture_reasoning_content(pieces=[], response=_mock_response("42"))
+
+
+def test_capture_usage_and_finish_reason_captures_reasoning_content():
+    resp = _mock_response("42")
+    resp.usage = None
+    resp.choices[0].message.reasoning_content = "First, add the numbers."
+    pieces = [_request_piece("ok")]
+
+    capture_usage_and_finish_reason(pieces=pieces, response=resp)
+
+    assert pieces[0].prompt_metadata == {
+        "finish_reason": "stop",
+        **ReasoningContentMetadata(content="First, add the numbers.").to_metadata(),
+    }

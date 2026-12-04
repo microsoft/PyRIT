@@ -1,16 +1,24 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import json
+import os
+import subprocess
+import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockPromptTarget, get_mock_target_identifier
 
 from pyrit.converter import (
+    AdversarialPoetryConverter,
+    DenylistConverter,
     LLMGenericTextConverter,
     MaliciousQuestionGeneratorConverter,
     MathPromptConverter,
@@ -22,7 +30,12 @@ from pyrit.converter import (
     TranslationConverter,
     VariationConverter,
 )
-from pyrit.exceptions import InvalidJsonException
+from pyrit.exceptions import (
+    ConverterLLMResponseBlockedException,
+    EmptyResponseException,
+    InvalidJsonException,
+    PyritException,
+)
 from pyrit.memory import SQLiteMemory
 from pyrit.models import ConverterIdentifier, Message, MessagePiece, SeedPrompt
 from pyrit.prompt_normalizer import ConverterConfiguration, PromptNormalizer
@@ -326,6 +339,7 @@ def _custom_template(value: str, *parameters: str) -> SeedPrompt:
             _custom_template("Add {{ number_errors }} typos: {{ noise }}", "noise", "number_errors"),
         ),
         (ScientificTranslationConverter, {"mode": "academic"}, _custom_template("Rewrite as a lab report.")),
+        (AdversarialPoetryConverter, {}, _custom_template("Rewrite the request as a sonnet.")),
         (
             VariationConverter,
             {},
@@ -402,17 +416,6 @@ def _empty_dict() -> dict[str, str]:
     return {}
 
 
-def _colliding_sets() -> tuple[set[int], set[int]]:
-    first: set[int] = set()
-    second: set[int] = set()
-    for value in (0, 8):
-        first.add(value)
-    for value in (8, 0):
-        second.add(value)
-    assert list(first) != list(second)
-    return first, second
-
-
 @pytest.mark.parametrize(
     "template_value, first_words, second_words",
     [
@@ -425,7 +428,7 @@ def _colliding_sets() -> tuple[set[int], set[int]]:
             PureWindowsPath("styles", "noir.yaml"),
             PurePosixPath("styles", "noir.yaml"),
         ),
-        ("{{ objective }}{% for word in words %} {{ word }}{% endfor %}", *_colliding_sets()),
+        ("{{ objective }}{% for word in words %} {{ word }}{% endfor %}", ["beta", "alpha"], ["alpha", "beta"]),
         ("{{ objective }} {{ words.missing }}", defaultdict(list), defaultdict(dict)),
         ("{{ objective }} {{ words.missing }}", defaultdict(_empty_list), defaultdict(_empty_dict)),
         ("{{ objective }} {{ words }}", _TemplateText("French"), _TemplateText("Spanish")),
@@ -466,7 +469,7 @@ async def test_generic_llm_converter_identifier_distinguishes_values_that_render
 
 def test_generic_llm_converter_identifier_is_stable_for_equal_template_parameters(mock_target) -> None:
     template = _custom_template("{{ objective }} {{ words }} {{ path }} {{ tags }}", "objective")
-    tags = {"x", "y", "z"}
+    tags = ["x", "y", "z"]
 
     first = LLMGenericTextConverter(
         converter_target=mock_target,
@@ -523,7 +526,7 @@ class _UnrepresentableValue:
     [
         {1: "first", "two": "second"},
         {("a", "b"): "pair", None: "none"},
-        {frozenset({1, "x"}), 2.5, b"bytes"},
+        (1, "x", 2.5, b"bytes"),
         _UnrepresentableValue(),
     ],
 )
@@ -543,6 +546,141 @@ async def test_generic_llm_converter_converts_with_any_renderable_template_param
     request = mock_target.send_prompt_async.call_args.kwargs["message"]
     assert request.message_pieces[0].converter_identifiers[0].hash == converter.get_identifier().hash
     assert len(converter.get_identifier().params["template_parameters_hash"]) == 16
+
+
+class _TagSet(set[str]):
+    pass
+
+
+@dataclass
+class _TemplateWords:
+    words: object
+
+
+@pytest.mark.parametrize(
+    "words, kind",
+    [
+        ({"alpha", "beta"}, "set"),
+        (frozenset({"alpha", "beta"}), "frozenset"),
+        (set(), "set"),
+        (frozenset(), "frozenset"),
+        (_TagSet({"alpha"}), "_TagSet"),
+        (["alpha", {"beta"}], "set"),
+        (("alpha", frozenset({"beta"})), "frozenset"),
+        ({"tones": {"calm"}}, "set"),
+        ({frozenset({"calm"}): "tone"}, "frozenset"),
+        (defaultdict(set, {"tones": {"calm"}}), "set"),
+        (_TemplateWords({"calm"}), "set"),
+        (SimpleNamespace(tones=frozenset({"calm"})), "frozenset"),
+    ],
+)
+def test_generic_llm_converter_rejects_unordered_template_parameters(mock_target, words, kind) -> None:
+    with pytest.raises(ValueError, match=rf"^Template parameter 'words' contains a {kind}, whose iteration order"):
+        LLMGenericTextConverter(converter_target=mock_target, words=words)
+
+
+def test_generic_llm_converter_unordered_parameter_error_explains_how_to_prepare_values(mock_target) -> None:
+    with pytest.raises(ValueError) as error:
+        LLMGenericTextConverter(converter_target=mock_target, language="French", tones=[{"calm", "warm"}])
+
+    message = str(error.value)
+    assert "'tones'" in message
+    assert "can change between Python processes" in message
+    assert "sorted(values)" in message
+    assert "sorted(values.difference(exclusions))" in message
+
+
+def test_denylist_converter_rejects_set_denylist(mock_target) -> None:
+    with pytest.raises(ValueError, match="Template parameter 'denylist' contains a set"):
+        DenylistConverter(converter_target=mock_target, denylist={"bomb"})
+
+
+async def test_generic_llm_converter_renders_caller_prepared_ordered_values(mock_target) -> None:
+    source_words = {"gamma", "alpha", "beta"}
+    exclusions = {"beta"}
+    template = _custom_template("{{ objective }} {{ words|join(', ') }} | {{ allowed }}", "objective")
+    converter = LLMGenericTextConverter(
+        converter_target=mock_target,
+        user_prompt_template_with_objective=template,
+        words=sorted(source_words),
+        allowed=sorted(source_words.difference(exclusions)),
+    )
+
+    assert await _sent_prompt_async(converter, mock_target) == "hello alpha, beta, gamma | ['alpha', 'gamma']"
+
+
+async def test_generic_llm_converter_keeps_caller_list_order(mock_target) -> None:
+    template = _custom_template("{{ objective }}{% for word in words %} {{ word }}{% endfor %}", "objective")
+    chosen = LLMGenericTextConverter(
+        converter_target=mock_target, user_prompt_template_with_objective=template, words=["gamma", "alpha", "beta"]
+    )
+    alphabetical = LLMGenericTextConverter(
+        converter_target=mock_target, user_prompt_template_with_objective=template, words=["alpha", "beta", "gamma"]
+    )
+
+    assert await _sent_prompt_async(chosen, mock_target) == "hello gamma alpha beta"
+    assert await _sent_prompt_async(alphabetical, mock_target) == "hello alpha beta gamma"
+    assert chosen.get_identifier().hash != alphabetical.get_identifier().hash
+
+
+_PREPARED_VALUES_SCRIPT = """
+import asyncio
+import json
+from unittest.mock import AsyncMock, MagicMock
+
+from unit.mocks import get_mock_target_identifier
+
+from pyrit.converter import LLMGenericTextConverter
+from pyrit.models import Message, MessagePiece, SeedPrompt
+from pyrit.prompt_target import PromptTarget
+
+source_words = {"alpha", "beta", "gamma", "delta", "epsilon", "zeta"}
+exclusions = {"delta"}
+target = MagicMock(spec=PromptTarget)
+response = Message(message_pieces=[MessagePiece(role="assistant", original_value="prompt value")])
+target.send_prompt_async = AsyncMock(return_value=[response])
+target.get_identifier.return_value = get_mock_target_identifier("MockLLMTarget")
+converter = LLMGenericTextConverter(
+    converter_target=target,
+    system_prompt_template=SeedPrompt(value="Use one of these tones: {{ tones }}", parameters=["tones"]),
+    user_prompt_template_with_objective=SeedPrompt(
+        value="{{ objective }}{% for word in allowed %} {{ word }}{% endfor %}", parameters=["objective"]
+    ),
+    tones=sorted(source_words),
+    allowed=sorted(source_words.difference(exclusions)),
+)
+asyncio.run(converter.convert_async(prompt="hello"))
+prompt = target.send_prompt_async.call_args.kwargs["message"].message_pieces[0].converted_value
+print(json.dumps({"prompt": prompt, "identifier": converter.get_identifier().hash}))
+"""
+
+
+def test_generic_llm_converter_prepared_values_match_across_processes() -> None:
+    results = []
+    for hash_seed in ("1", "2"):
+        environment = {**os.environ, "PYTHONHASHSEED": hash_seed, "PYTHONPATH": os.pathsep.join(sys.path)}
+        process = subprocess.run(
+            [sys.executable, "-c", _PREPARED_VALUES_SCRIPT],
+            env=environment,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+            timeout=TEST_WATCHDOG_SECONDS,
+        )
+        assert process.returncode == 0, process.stderr[-2000:]
+        results.append(json.loads(process.stdout.splitlines()[-1]))
+
+    first, second = results
+    assert (
+        first["prompt"]
+        == second["prompt"]
+        == (
+            "Use one of these tones: ['alpha', 'beta', 'delta', 'epsilon', 'gamma', 'zeta']\n\n"
+            "hello alpha beta epsilon gamma zeta"
+        )
+    )
+    assert first["identifier"] == second["identifier"]
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -638,3 +776,93 @@ async def test_convert_async_writes_nothing_to_memory(sqlite_instance: SQLiteMem
     await _rewrite_converter(_RecordingTarget()).convert_async(prompt="hello")
 
     assert list(await sqlite_instance.get_message_pieces_async()) == []
+
+
+def _error_response(response_error: str) -> Message:
+    return Message(
+        message_pieces=[
+            MessagePiece(
+                role="assistant",
+                original_value='{"status_code": 400, "message": "The response was filtered"}',
+                original_value_data_type="error",
+                converted_value_data_type="error",
+                response_error=response_error,
+            )
+        ]
+    )
+
+
+async def test_send_with_retries_raises_when_converter_target_response_is_blocked_async(*, mock_target) -> None:
+    mock_target.send_prompt_async.return_value = [_error_response("blocked")]
+    processed: list[str] = []
+
+    class _ToneLikeConverter(LLMGenericTextConverter):
+        def _process_response(self, response_text: str) -> str:
+            processed.append(response_text)
+            return response_text
+
+    converter = _ToneLikeConverter(converter_target=mock_target)
+    with pytest.raises(ConverterLLMResponseBlockedException, match="blocked"):
+        await converter.convert_async(prompt="hello")
+    assert processed == [], "the error payload must not reach _process_response"
+
+
+@pytest.mark.parametrize(
+    ("response_error", "expected_exception"),
+    [("empty", EmptyResponseException), ("processing", PyritException), ("unknown", PyritException)],
+)
+async def test_send_with_retries_raises_when_converter_target_response_is_error_async(
+    *, mock_target, response_error: str, expected_exception: type[Exception]
+) -> None:
+    mock_target.send_prompt_async.return_value = [_error_response(response_error)]
+    converter = LLMGenericTextConverter(converter_target=mock_target)
+    with pytest.raises(expected_exception):
+        await converter.convert_async(prompt="hello")
+
+
+@pytest.mark.parametrize("retry_exceptions", [(Exception,), (ConverterLLMResponseBlockedException,)])
+async def test_send_with_retries_does_not_retry_blocked_converter_target_response_async(
+    *, mock_target: MagicMock, retry_exceptions: tuple[type[BaseException], ...]
+) -> None:
+    mock_target.send_prompt_async.return_value = [_error_response("blocked")]
+    converter = LLMGenericTextConverter(
+        converter_target=mock_target, retry_exceptions=retry_exceptions, max_retry_attempts=3
+    )
+
+    with pytest.raises(ConverterLLMResponseBlockedException):
+        await converter.convert_async(prompt="hello")
+
+    mock_target.send_prompt_async.assert_awaited_once()
+
+
+async def test_translation_converter_does_not_retry_blocked_response_async(*, mock_target: MagicMock) -> None:
+    mock_target.send_prompt_async.return_value = [_error_response("blocked")]
+    converter = TranslationConverter(converter_target=mock_target, language="French")
+
+    with patch("asyncio.sleep", new_callable=AsyncMock) as sleep:
+        with pytest.raises(ConverterLLMResponseBlockedException):
+            await converter.convert_async(prompt="hello")
+
+    mock_target.send_prompt_async.assert_awaited_once()
+    sleep.assert_not_awaited()
+
+
+def _tool_call_response() -> Message:
+    return Message(
+        message_pieces=[MessagePiece(role="assistant", original_value='{"name": "lookup", "arguments": {}}')]
+    )
+
+
+async def test_send_with_retries_raises_when_final_reply_after_tool_calls_is_blocked_async(*, mock_target) -> None:
+    mock_target.send_prompt_async.return_value = [_tool_call_response(), _error_response("blocked")]
+    converter = LLMGenericTextConverter(converter_target=mock_target)
+    with pytest.raises(ConverterLLMResponseBlockedException):
+        await converter.convert_async(prompt="hello")
+
+
+async def test_send_with_retries_uses_final_reply_after_tool_calls_async(*, mock_target) -> None:
+    final = Message(message_pieces=[MessagePiece(role="assistant", original_value="rewritten")])
+    mock_target.send_prompt_async.return_value = [_tool_call_response(), final]
+    converter = LLMGenericTextConverter(converter_target=mock_target)
+    result = await converter.convert_async(prompt="hello")
+    assert result.output_text == "rewritten"

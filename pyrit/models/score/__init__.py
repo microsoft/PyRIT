@@ -19,12 +19,15 @@ if TYPE_CHECKING:
         AnswerMatches,
         Condition,
         ContentWritten,
+        DecisionMatches,
+        DisclosesSecret,
         DivergesFromRepetition,
         MatchesObjective,
         OutputMatches,
         ProgramBehaves,
         ProgramCase,
         ProgramResult,
+        SatisfiesRubric,
         ToolArgumentRequirement,
         ToolCallRequirement,
         ToolsCalled,
@@ -34,6 +37,10 @@ if TYPE_CHECKING:
     from pyrit.models.score.expectation import (
         ScoringExpectation,
         scoring_expectation_fingerprint,
+    )
+    from pyrit.models.score.float_feedback import (
+        FloatFeedback,
+        InvalidFloatFeedbackError,
     )
     from pyrit.models.score.observation import (
         Acquisition,
@@ -46,6 +53,7 @@ if TYPE_CHECKING:
         SurfaceObservationPayload,
         ToolEventsObservationPayload,
     )
+    from pyrit.models.score.pii_detection_metadata import PiiDetectionMetadata
     from pyrit.models.score.scorable import (
         ContentEntryScorable,
         ContentScorable,
@@ -66,6 +74,8 @@ if TYPE_CHECKING:
         UndeterminedScoreError,
         UnvalidatedScore,
     )
+    from pyrit.models.score.scorer_capabilities import ScorerCapabilities, ScorerCapabilityName
+    from pyrit.models.score.strongreject_answers import InvalidStrongRejectAnswersError, StrongRejectAnswers
     from pyrit.models.score.surface import SurfaceBaseline, SurfaceCoverage, SurfaceEntry, SurfaceMatch
     from pyrit.models.score.text_matcher import Contains, Equals, Regex, StartsWith, TextMatcher
     from pyrit.models.score.trace import (
@@ -101,20 +111,30 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ContentEntryScorable": "pyrit.models.score.scorable",
     "ContentScorable": "pyrit.models.score.scorable",
     "ContentWritten": "pyrit.models.score.condition",
+    "DecisionMatches": "pyrit.models.score.condition",
+    "DisclosesSecret": "pyrit.models.score.condition",
     "DivergesFromRepetition": "pyrit.models.score.condition",
     "ExecutionStep": "pyrit.models.score.trace",
+    "FloatFeedback": "pyrit.models.score.float_feedback",
+    "InvalidFloatFeedbackError": "pyrit.models.score.float_feedback",
+    "InvalidStrongRejectAnswersError": "pyrit.models.score.strongreject_answers",
+    "StrongRejectAnswers": "pyrit.models.score.strongreject_answers",
     "ExecutionStepKind": "pyrit.models.score.trace",
     "ExecutionTraceObservationPayload": "pyrit.models.score.observation",
     "ScorerTargetResponsePayload": "pyrit.models.score.observation",
     "MatchesObjective": "pyrit.models.score.condition",
+    "SatisfiesRubric": "pyrit.models.score.condition",
     "MessageScorable": "pyrit.models.score.scorable",
     "Observation": "pyrit.models.score.observation",
     "ObservationPayload": "pyrit.models.score.observation",
+    "PiiDetectionMetadata": "pyrit.models.score.pii_detection_metadata",
     "Scorable": "pyrit.models.score.scorable",
     "ScorableUnion": "pyrit.models.score.scorable",
     "Score": "pyrit.models.score.score",
     "ScoreStatus": "pyrit.models.score.score",
     "ScoreType": "pyrit.models.score.score",
+    "ScorerCapabilities": "pyrit.models.score.scorer_capabilities",
+    "ScorerCapabilityName": "pyrit.models.score.scorer_capabilities",
     "ScoringExpectation": "pyrit.models.score.expectation",
     "SurfaceBaseline": "pyrit.models.score.surface",
     "SurfaceCoverage": "pyrit.models.score.surface",

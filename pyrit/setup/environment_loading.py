@@ -97,12 +97,12 @@ def load_environment_files(
                 if selected_files
                 else "No default environment files found. Using system environment variables only."
             )
-            _print_msg(message, quiet=False, log=True)
+            _print_msg(message=message, quiet=False, log=True)
     else:
         selected_files = list(env_files)
         if not silent:
             _print_msg(
-                f"Loading custom environment files: {[str(file) for file in selected_files]}",
+                message=f"Loading custom environment files: {[str(file) for file in selected_files]}",
                 quiet=False,
                 log=True,
             )
@@ -118,7 +118,7 @@ def load_environment_files(
             override_candidates=_override_candidates,
         )
         if not silent:
-            _print_msg(f"Loaded environment file: {env_file}", quiet=silent, log=True)
+            _print_msg(message=f"Loaded environment file: {env_file}", quiet=silent, log=True)
 
     return bool(selected_files)
 
@@ -161,7 +161,7 @@ def _load_dotenv_source(
         candidates.setdefault(variable_name, []).append((loaded_value, expected_vault_url))
 
 
-def _print_msg(message: str, quiet: bool, log: bool) -> None:
+def _print_msg(*, message: str, quiet: bool, log: bool) -> None:
     """
     Print a standard initialization message unless quiet is True.
 
@@ -363,7 +363,7 @@ async def _fetch_akv_document_async(
     from azure.identity.aio import DefaultAzureCredential
 
     try:
-        _print_msg(f"Loading environment from AKV secret: {secret_url}", quiet=silent, log=True)
+        _print_msg(message=f"Loading environment from AKV secret: {secret_url}", quiet=silent, log=True)
         vault_url, secret_name, secret_version = _parse_akv_secret_url(secret_url)
         async with DefaultAzureCredential() as credential:
             async with _create_akv_secret_client(vault_url=vault_url, credential=credential) as client:
@@ -641,7 +641,7 @@ async def resolve_environment_async(
     resolved: dict[str, str] = {}
     names = ordinary.keys() | overrides.keys()
 
-    async def interpolate_async(key: str, visiting: set[str]) -> str | None:
+    async def interpolate_async(*, key: str, visiting: set[str]) -> str | None:
         if key in resolved:
             return resolved[key]
         if key in visiting:
@@ -654,7 +654,7 @@ async def resolve_environment_async(
             for atom in atoms:
                 name = getattr(atom, "name", None)
                 if name in names:
-                    replacement = await interpolate_async(name, visiting)
+                    replacement = await interpolate_async(key=name, visiting=visiting)
                     if replacement is not None:
                         values[name] = replacement
             expanded = "".join(atom.resolve(values) for atom in atoms)
@@ -673,5 +673,5 @@ async def resolve_environment_async(
         return None
 
     for key in names:
-        await interpolate_async(key, set())
+        await interpolate_async(key=key, visiting=set())
     return resolved

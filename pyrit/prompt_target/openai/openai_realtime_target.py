@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from openai import AsyncOpenAI
 
-from pyrit.common import forward_init_parameters, print_deprecation_message
+from pyrit.common import forward_init_parameters
 from pyrit.exceptions import (
     pyrit_target_retry,
 )
@@ -46,6 +46,35 @@ logger = logging.getLogger(__name__)
 # See: https://platform.openai.com/docs/guides/realtime-conversations#voice-options
 # For best quality, OpenAI recommends using "marin" or "cedar".
 RealTimeVoice = Literal["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"]
+
+
+def _url_scheme(url: str) -> str:
+    """
+    Return the lowercased scheme of ``url`` (URL schemes are case-insensitive, RFC 3986 section 3.1).
+
+    Args:
+        url: The URL to inspect.
+
+    Returns:
+        str: The scheme in lowercase, or an empty string when ``url`` has none.
+    """
+    scheme, separator, _ = url.partition("://")
+    return scheme.lower() if separator else ""
+
+
+def _to_websocket_url(url: str) -> str:
+    """
+    Rewrite an ``https`` or ``wss`` URL, in any letter case, to start with ``wss://``.
+
+    Args:
+        url: The endpoint URL.
+
+    Returns:
+        str: ``url`` with a ``wss://`` scheme, or ``url`` unchanged for any other scheme.
+    """
+    if _url_scheme(url) in ("https", "wss"):
+        return "wss://" + url.partition("://")[2]
+    return url
 
 
 @dataclass
@@ -149,6 +178,11 @@ class RealtimeTarget(OpenAITarget):
     #: PCM sample rate in Hz negotiated by the OpenAI Realtime protocol. Single source
     #: of truth for both atomic (send_text/send_audio) and streaming session paths.
     SAMPLE_RATE_HZ: ClassVar[int] = 24000
+
+    @property
+    def supports_credential_updates(self) -> bool:
+        """Realtime sessions keep their connections, and the credentials they opened with, so they can't be updated."""
+        return False
 
     @forward_init_parameters
     def __init__(
@@ -280,7 +314,7 @@ class RealtimeTarget(OpenAITarget):
             endpoint_url: The endpoint URL to validate.
         """
         # Convert https to wss for validation (this is expected for websockets)
-        check_url = endpoint_url.replace("https://", "wss://") if endpoint_url.startswith("https://") else endpoint_url
+        check_url = _to_websocket_url(endpoint_url)
 
         # Check for proper scheme
         if not check_url.startswith("wss://"):
@@ -307,7 +341,7 @@ class RealtimeTarget(OpenAITarget):
         # Also accept https:// versions that will be converted to wss://
 
         # Check for proper scheme (wss:// or https://)
-        if not endpoint.startswith(("wss://", "https://")):
+        if _url_scheme(endpoint) not in ("wss", "https"):
             logger.warning(
                 f"Realtime endpoint should start with 'wss://' or 'https://', got: {endpoint}. "
                 "This may cause connection issues."
@@ -317,11 +351,12 @@ class RealtimeTarget(OpenAITarget):
         # Pattern for Azure endpoints
         azure_pattern = re.compile(
             r"^(wss|https)://[a-zA-Z0-9\-]+\.openai\.azure\.com/"
-            r"(openai/(deployments/[^/]+/)?realtime(\?api-version=[^/]+)?|openai/v1|v1)$"
+            r"(openai/(deployments/[^/]+/)?realtime(\?api-version=[^/]+)?|openai/v1|v1)$",
+            re.IGNORECASE,
         )
 
         # Pattern for Platform OpenAI
-        platform_pattern = re.compile(r"^(wss|https)://api\.openai\.com/(v1(/realtime)?|realtime)$")
+        platform_pattern = re.compile(r"^(wss|https)://api\.openai\.com/(v1(/realtime)?|realtime)$", re.IGNORECASE)
 
         if not azure_pattern.match(endpoint) and not platform_pattern.match(endpoint):
             logger.warning(
@@ -339,11 +374,7 @@ class RealtimeTarget(OpenAITarget):
         """
         if self._realtime_client is None:
             # Convert https:// to wss:// for websocket connections if needed
-            websocket_base_url = (
-                self._endpoint.replace("https://", "wss://")
-                if self._endpoint.startswith("https://")
-                else self._endpoint
-            )
+            websocket_base_url = _to_websocket_url(self._endpoint)
 
             logger.info(f"Creating realtime client with websocket_base_url: {websocket_base_url}")
 
@@ -582,22 +613,6 @@ class RealtimeTarget(OpenAITarget):
         else:
             logger.info(f"Disconnected from {self._endpoint} with conversation ID: {conversation_id}")
 
-    async def cleanup_conversation_async(self, conversation_id: str) -> None:
-        """
-        Disconnect from the Realtime API for a specific conversation.
-
-        Deprecated. Use ``reset_conversation_async`` instead.
-
-        Args:
-            conversation_id (str): The conversation ID to disconnect from.
-        """
-        print_deprecation_message(
-            old_item="RealtimeTarget.cleanup_conversation_async",
-            new_item="RealtimeTarget.reset_conversation_async",
-            removed_in="1.3.0",
-        )
-        await self.reset_conversation_async(conversation_id=conversation_id)
-
     async def _connect_async(self, *, conversation_id: str) -> Any:
         """
         Open a fresh Realtime API websocket connection and return the connection handle.
@@ -612,7 +627,7 @@ class RealtimeTarget(OpenAITarget):
         logger.info(f"Connecting to Realtime API: {self._endpoint} (conversation_id={conversation_id})")
 
         client = self._get_openai_client()
-        connection = await client.realtime.connect(model=self._model_name).__aenter__()
+        connection = await client.realtime.connect(model=self._model_name, extra_headers=self._headers).__aenter__()
 
         logger.info("Successfully connected to AzureOpenAI Realtime API")
         return connection
