@@ -499,6 +499,8 @@ export interface TargetCapabilities {
   supports_web_search?: boolean
   supported_input_modalities: string[]
   supported_output_modalities: string[]
+  /** File types accepted as file input: MIME types, `type/*` families, or `*\/*` for any file. */
+  input_file_types?: string[]
 }
 
 export interface TargetIdentifier {
