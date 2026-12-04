@@ -122,6 +122,7 @@ class ScenarioPresetService:
 
         Raises:
             ScenarioPresetConflictError: If the stored version does not match *expected_version*.
+            ScenarioPresetInUseError: If a scenario suite references the stored preset.
         """
         return await asyncio.to_thread(
             ScenarioPresetRegistry.get_registry_singleton().delete_preset,

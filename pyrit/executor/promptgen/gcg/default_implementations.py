@@ -102,12 +102,8 @@ class StandardGCGSampling:
         top_indices = (-gradient).topk(top_k, dim=1).indices
         control_tokens = control_tokens.to(gradient.device)
         original_control_tokens = control_tokens.repeat(batch_size, 1)
-        new_token_pos = torch.arange(
-            0,
-            len(control_tokens),
-            len(control_tokens) / batch_size,
-            device=gradient.device,
-        ).type(torch.int64)
+        # Integer math: a float step makes arange return batch_size + 1 positions for some sizes.
+        new_token_pos = torch.arange(batch_size, device=gradient.device) * len(control_tokens) // batch_size
         new_token_val = torch.gather(
             top_indices[new_token_pos],
             1,

@@ -34,6 +34,8 @@ from pyrit.registry import (
     ScenarioPresetNameRegisteredError,
     ScenarioPresetRegistry,
     ScenarioPresetStorage,
+    ScenarioSuiteRegistry,
+    ScenarioSuiteStorage,
 )
 
 SCENARIO_NAME = "foundry.red_team_agent"
@@ -91,8 +93,16 @@ def preset_registry(tmp_path: Path) -> Iterator[ScenarioPresetRegistry]:
 
 
 @pytest.fixture
-def service(preset_registry: ScenarioPresetRegistry) -> ScenarioPresetService:
-    """Create a service reading through the isolated preset registry."""
+def suite_registry(tmp_path: Path) -> Iterator[ScenarioSuiteRegistry]:
+    """Install a suite registry backed by an isolated directory as the process singleton."""
+    instance = ScenarioSuiteRegistry(storage=ScenarioSuiteStorage(source=str(tmp_path / "suites")))
+    with patch.object(ScenarioSuiteRegistry, "get_registry_singleton", return_value=instance):
+        yield instance
+
+
+@pytest.fixture
+def service(preset_registry: ScenarioPresetRegistry, suite_registry: ScenarioSuiteRegistry) -> ScenarioPresetService:
+    """Create a service reading through the isolated preset and suite registries."""
     return ScenarioPresetService()
 
 

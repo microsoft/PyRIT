@@ -12,9 +12,16 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import String, and_, case, cast, func, or_, select
 
-from pyrit.memory.analytics_sql import JsonArrayItems, JsonArrayValue, JsonScalar, UuidHex
+from pyrit.memory.analytics_sql import (
+    JsonArrayItems,
+    JsonArrayValue,
+    JsonContainer,
+    JsonKeyPresent,
+    JsonScalar,
+    UuidHex,
+)
 from pyrit.memory.memory_models import AttackResultEntry, ConversationEntry, FindingEvidenceEntry, ScenarioResultEntry
-from pyrit.models import SCENARIO_CONVERSATIONS_METADATA_KEY
+from pyrit.models import SCENARIO_CONVERSATIONS_METADATA_KEY, ScenarioDatasetPreparation
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -164,6 +171,12 @@ class _ScenarioHistoryQueries:
             ScenarioResultEntry.completion_time,
             ScenarioResultEntry.error_message,
             ScenarioResultEntry.error_type,
+            JsonContainer(ScenarioResultEntry.scenario_metadata, f"$.{ScenarioDatasetPreparation.METADATA_KEY}").label(
+                "dataset_preparation"
+            ),
+            JsonKeyPresent(ScenarioResultEntry.scenario_metadata, "$", ScenarioDatasetPreparation.METADATA_KEY).label(
+                "dataset_preparation_present"
+            ),
             *(
                 expression.label(label)
                 for expression, label in zip(
@@ -203,6 +216,8 @@ class _ScenarioHistoryQueries:
                 scenario_registry_name=row.scenario_registry_name,
                 plan_atomic_groups=row.plan_atomic_groups,
                 plan_seed_id_map=row.plan_seed_id_map,
+                dataset_preparation=row.dataset_preparation,
+                dataset_preparation_present=bool(row.dataset_preparation_present),
             )
             for row in page_rows
         ]

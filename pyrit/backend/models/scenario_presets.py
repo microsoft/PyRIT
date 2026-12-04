@@ -16,16 +16,32 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from pyrit.backend.models.common import IdentifierStr
+from pyrit.backend.models.common import IdentifierStr, ProblemDetail
 from pyrit.models import PresetIssue, ScenarioPreset, ScenarioRunSizeEstimate
 from pyrit.models.component_spec import RegisteredComponentReference
 
 __all__ = [
     "PresetIssue",
+    "ScenarioPresetInUseProblemDetail",
     "ScenarioPresetListResponse",
     "ScenarioPresetResponse",
     "UpdateScenarioPresetRequest",
 ]
+
+# Problem type for a delete refused because scenario suites use the preset or can't be checked.
+SCENARIO_PRESET_IN_USE_PROBLEM_TYPE = "/errors/scenario-preset-in-use"
+
+
+class ScenarioPresetInUseProblemDetail(ProblemDetail):
+    """A refused delete, naming the scenario suites that use the preset or can't be read to check."""
+
+    suite_names: list[str] = Field(
+        default_factory=list, description="Scenario suites whose entries use the preset, sorted by name"
+    )
+    unreadable_suite_names: list[str] = Field(
+        default_factory=list,
+        description="Stored scenario suites that can't be read, so they may use the preset, sorted by name",
+    )
 
 
 class ScenarioPresetResponse(BaseModel):
