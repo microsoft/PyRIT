@@ -349,7 +349,8 @@ def _add_run_arguments(*, parser: ArgumentParser, scenario_params: list[Paramete
         "--dataset-fetch",
         choices=["never", "if_missing", "always"],
         help="Dataset preparation policy; omission keeps scenario settings. always replaces stored data that has "
-        "a provider. never is deprecated; use if_missing.",
+        "a provider and generates a dataset made by a prompt generation again, with model calls. never is "
+        "deprecated; use if_missing.",
     )
     parser.add_argument(
         "--dataset-filters",
@@ -1023,6 +1024,8 @@ def _build_run_request(*, parsed_args: Namespace, scenario_name: str) -> RunScen
     kwargs: dict[str, Any] = {
         "scenario_name": scenario_name,
         "target_name": parsed_args.target or "",
+        # The scan polls the stored run, so the start returns before datasets load or generate again.
+        "prepare_in_background": True,
     }
     for role in ("scoring", "adversarial"):
         name = getattr(parsed_args, f"{role}_target", None)

@@ -1531,6 +1531,8 @@ export interface DatasetInfo {
   selection_key: string
   loaded: boolean
   provider_available: boolean
+  /** Whether Regenerate generates this stored dataset again with its saved generation settings. */
+  regeneration_available?: boolean
   provider?: DatasetProviderInfo | null
   origins?: string[]
   logical_examples: number | null
