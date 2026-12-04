@@ -165,7 +165,7 @@ export const useCreateConverterDialogStyles = makeStyles({
     backgroundColor: tokens.colorPalettePurpleBackground2,
     color: tokens.colorPalettePurpleForeground2,
     fontSize: tokens.fontSizeBase100,
-    fontWeight: tokens.fontWeightSemibold as unknown as string,
+    fontWeight: tokens.fontWeightSemibold,
   },
   parameterGrid: {
     display: 'flex',

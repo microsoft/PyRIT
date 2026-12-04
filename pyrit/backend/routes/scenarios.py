@@ -302,8 +302,9 @@ async def start_scenario_run(  # pyrit-async-suffix-exempt
     Start a new scenario run as a background task.
 
     Initialization runs eagerly so configuration errors surface here, then the run
-    itself continues in the background. Returns a scenario_result_id that can be
-    polled for status.
+    itself continues in the background. With ``prepare_in_background``, a fresh run is
+    saved before its datasets load, and loads them in the background. Returns a
+    scenario_result_id that can be polled for status.
 
     Args:
         request: Scenario run configuration.
@@ -473,7 +474,11 @@ async def get_scenario_run(scenario_result_id: IdentifierStr) -> ScenarioRunSumm
 async def get_scenario_run_progress(  # pyrit-async-suffix-exempt
     *,
     scenario_result_id: IdentifierStr,
-    since: CursorStr | None = Query(None, description="Opaque ascending progress cursor"),
+    since: CursorStr | None = Query(
+        None,
+        description="Opaque ascending progress cursor. Once the run stops, a cursor issued while it ran "
+        "is answered from the first result, so merge results by attack_result_id.",
+    ),
     limit: int = Query(100, ge=1, le=500),
 ) -> ScenarioRunProgress:
     """

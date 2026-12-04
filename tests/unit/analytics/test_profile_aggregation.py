@@ -415,6 +415,42 @@ def test_profile_decoder_rejects_lowercase_expansion_beyond_key_limit() -> None:
         ProfileAggregation._values(raw="\u0130" * 4096, dimension=AttackAnalyticsDimension(name="attack_type"))
 
 
+async def test_database_keys_replace_python_lowercasing() -> None:
+    # SQL Server LOWER maps a final sigma to σ, where Python's str.lower gives ς.
+    records: list[RawAnalyticsProfile] = [
+        {
+            "source0": '["\u039f\u03a3"]',
+            "key0": '["\u03bf\u03c3"]',
+            "source1": "\u039f\u03a3Attack",
+            "key1": "\u03bf\u03c3attack",
+            "weight": 2,
+            "outcome": "success",
+            "oversized": False,
+        }
+    ]
+    query = AttackAnalyticsQuery(
+        group_by=AttackAnalyticsDimension(name="targeted_harm_category"),
+        compare_by=AttackAnalyticsDimension(name="attack_type"),
+    )
+    report = _report(records)
+    await ProfileAggregation.populate_async(report=report, query=query, control=control())
+    assert [(row.key.value, row.label) for row in report.rows] == [("\u03bf\u03c3", "\u039f\u03a3")]
+    assert [(column.key.value, column.label) for column in report.columns] == [
+        ("\u03bf\u03c3attack", "\u039f\u03a3Attack")
+    ]
+    assert [cell.counts for cell in report.cells] == [{"success": 2}]
+
+
+def test_database_keys_must_align_with_the_stored_array() -> None:
+    with pytest.raises(AnalyticsDataException, match="do not match"):
+        ProfileAggregation._values(
+            raw='["A", "B"]',
+            dimension=AttackAnalyticsDimension(name="targeted_harm_category"),
+            database_key='["a"]',
+            has_database_key=True,
+        )
+
+
 def _report(profiles: list[RawAnalyticsProfile]) -> RawAnalyticsReport:
     return RawAnalyticsReport(
         counts={},
