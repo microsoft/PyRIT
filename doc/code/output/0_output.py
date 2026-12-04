@@ -294,10 +294,10 @@ await output_finding_report_async(build_finding_report(selection=selection, fiel
 # )
 # ```
 #
-# Pass the preview's `plan_digest` so the publish creates only what the preview showed; if the findings
-# or the destination changed, it raises `FindingPublishPlanChangedError` before writing anything. Pass
-# `link_for` to `publish_async` to link each piece of evidence, as `build_finding_report` does. Links
-# don't change the digest, so the preview takes none.
+# Pass the preview's `plan_digest` so the publish creates only what the preview showed; if the findings,
+# the destination, or the publisher changed, it raises `FindingPublishPlanChangedError` before writing
+# anything. Pass `link_for` to `publish_async` to link each piece of evidence, as `build_finding_report`
+# does. Links don't change the digest, so the preview takes none.
 #
 # `AzureDevOpsFindingPublisher` creates Azure DevOps work items under an existing work item, with a
 # token from `DefaultAzureCredential` unless you pass `token_provider`. Map each finding field and level
@@ -325,17 +325,20 @@ await output_finding_report_async(build_finding_report(selection=selection, fiel
 # publisher.check_fields(fields=fields)
 # ```
 #
-# This example assumes a deployment's configured finding fields. PyRIT's default fields let `severity`
-# and `harm_type` take Other text, so with the defaults, list both in `unmapped_keys`.
+# This example assumes a deployment's configured finding fields. PyRIT's default fields are `severity`,
+# `harm_type`, and `description`, and `severity` and `harm_type` take Other text, so with the defaults,
+# map only `description` and list `severity` and `harm_type` in `unmapped_keys`.
 #
 # Each work item copies its Area and Iteration from the destination, is assigned to the email of
 # `requested_by`, and notes the requester, the run ID, and the finding ID in its History. Titles and
 # `text` values must fit on one line of at most 255 characters as Azure DevOps counts them; the preview
 # lists any that don't, and nothing is shortened.
 #
-# To publish somewhere else, subclass `FindingPublisher` and implement `_open_destination_async`, which
-# reads the destination, and `_create_item_async`, which creates one item. The base class plans the
-# items, checks the values, and accounts for every outcome. This publisher keeps its items in memory:
+# To publish somewhere else, subclass `FindingPublisher` and implement its four abstract members: `info`,
+# the label and hint a surface shows for the destination; `_open_destination_async`, which reads the
+# destination; `_create_item_async`, which creates one item; and `_build_identifier`, which records every
+# setting that shapes the items and never a label or credential. The base class plans the items, checks
+# the values, and accounts for every outcome. This publisher keeps its items in memory:
 
 # %%
 from uuid import uuid4
