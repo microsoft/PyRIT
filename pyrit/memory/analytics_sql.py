@@ -345,6 +345,18 @@ class JsonIsArray(FunctionElement[bool]):
     inherit_cache = True
 
 
+class JsonArrayLower(FunctionElement[str]):
+    """
+    A JSON array of each member's backend-lowered text, in array order; JSON null members stay null.
+
+    Lowering decoded members, not the serialized document, also folds ``\\u``-escaped
+    text. SQL Server only; the argument must be an array or NULL (yielding ``[]``).
+    """
+
+    type = UnicodeText()
+    inherit_cache = True
+
+
 class JsonArrayAggregate(FunctionElement[str]):
     """
     Aggregate scalar strings as a JSON array, including null elements.
@@ -658,6 +670,27 @@ def _mssql_array_empty(  # pyrit-keyword-only-exempt SQLAlchemy @compiles callba
     """
     value = _mssql_without_json_whitespace(_arguments(element, compiler=compiler, **kwargs)[0])
     return f"CASE WHEN {value} = N'[]' THEN 1 ELSE 0 END"
+
+
+@compiles(JsonArrayLower, "mssql")
+def _mssql_json_array_lower(  # pyrit-keyword-only-exempt SQLAlchemy @compiles callback
+    element: JsonArrayLower, compiler: Any, **kwargs: Any
+) -> str:
+    """
+    Lower every member with the same LOWER the SQL membership path applies.
+
+    Returns:
+        str: A correlated scalar subquery yielding nvarchar(max) JSON array text.
+    """
+    document = _arguments(element, compiler=compiler, **kwargs)[0]
+    member = (
+        "CASE WHEN [type] = 0 THEN N'null' "
+        "ELSE CONCAT(N'\"', STRING_ESCAPE(LOWER(CAST([value] AS nvarchar(max))), 'json'), N'\"') END"
+    )
+    return (
+        f"(SELECT CONCAT(N'[', STRING_AGG({member}, N',') WITHIN GROUP (ORDER BY CAST([key] AS int)), N']') "
+        f"FROM OPENJSON({document}))"
+    )
 
 
 @compiles(JsonIsArray, "sqlite")
