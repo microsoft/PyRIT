@@ -225,7 +225,6 @@ class SelfAskGeneralTrueFalseScorer(MessageTrueFalseScorer):
             judgment_replay_identifier=self._get_judgment_replay_identifier(),
             expectation=expectation,
             category=self._score_category,
-            target=self.get_chat_target(),
         )
         return [
             unvalidated.to_score(

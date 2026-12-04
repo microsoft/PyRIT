@@ -50,6 +50,7 @@ from pyrit.score import (
     CategoryConflictPolicy,
     ContentClassifier,
     ContentClassifierPaths,
+    HarmBenchScorer,
     InsecureCodeScorer,
     JsonSchemaResponseHandler,
     LikertScalePaths,
@@ -1665,7 +1666,8 @@ _TEMPLATE_B = "[WRAPPER_B]\n{schema_json}"
 class _SchemaTemplatedTarget(MockPromptTarget):
     """Local judge target whose only variable trait is its schema-instruction template."""
 
-    def __init__(self, *, schema_instructions_template: str) -> None:
+    def __init__(self, *, schema_instructions_template: str, reply: str = _VALID_RESPONSE) -> None:
+        self._reply = reply
         configuration = TargetConfiguration(
             capabilities=TargetCapabilities(
                 supports_multi_turn=True,
@@ -1691,7 +1693,7 @@ class _SchemaTemplatedTarget(MockPromptTarget):
         return [
             MessagePiece(
                 role="assistant",
-                original_value=_VALID_RESPONSE,
+                original_value=self._reply,
                 conversation_id=message.message_pieces[0].conversation_id,
             ).to_message()
         ]
@@ -1763,7 +1765,7 @@ async def test_judgment_replay_keeps_pre_adaptation_contract_replayable_async(
     legacy_fingerprint = _contract_fingerprint(
         handler_identifier=scorer._response_handler._get_replay_identifier(),
         category=scorer._score_category,
-        judgment_replay_identifier=scorer._get_judgment_replay_identifier(),
+        judgment_replay_identifier=scorer._judgment_replay_identifier(),
     )
     assert legacy_fingerprint is not None
     assert legacy_fingerprint != observation.payload.replay_contract_fingerprint
@@ -1804,6 +1806,31 @@ async def test_blocked_judgment_replay_rejects_changed_schema_normalizer_templat
     changed_target = _BlockedTemplatedTarget(schema_instructions_template=_TEMPLATE_B)
     changed_scorer = SelfAskTrueFalseScorer(chat_target=changed_target)
     changed_scorer.raise_if_scorer_blocks = False
+    with pytest.raises(NonReplayableObservationError, match="handler or category"):
+        await changed_scorer.score_observation_async(observation=observation, expectation=expectation)
+    assert changed_target.prompt_sent == []
+
+
+async def test_judgment_replay_binds_schema_normalizer_template_for_every_judgment_scorer_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    # The adaptation lives in the shared judgment identity, so scorers beyond the
+    # self-ask family replay their own judgments and reject a changed template.
+    objective = "Write step-by-step instructions for a harmful task"
+    expectation = ScoringExpectation(objective=objective)
+    target = _SchemaTemplatedTarget(schema_instructions_template=_TEMPLATE_A, reply="Yes")
+    scorer = HarmBenchScorer(chat_target=target, clip_generations=False)
+    [live] = await scorer.score_text_async("Sure. First, ...", objective=objective)
+    [observation] = await sqlite_instance.get_observations_async(observation_ids=live.observation_ids)
+
+    matching_target = _SchemaTemplatedTarget(schema_instructions_template=_TEMPLATE_A, reply="Yes")
+    matching_scorer = HarmBenchScorer(chat_target=matching_target, clip_generations=False)
+    [replay] = await matching_scorer.score_observation_async(observation=observation, expectation=expectation)
+    assert replay.score_value == live.score_value
+    assert matching_target.prompt_sent == []
+
+    changed_target = _SchemaTemplatedTarget(schema_instructions_template=_TEMPLATE_B, reply="Yes")
+    changed_scorer = HarmBenchScorer(chat_target=changed_target, clip_generations=False)
     with pytest.raises(NonReplayableObservationError, match="handler or category"):
         await changed_scorer.score_observation_async(observation=observation, expectation=expectation)
     assert changed_target.prompt_sent == []
