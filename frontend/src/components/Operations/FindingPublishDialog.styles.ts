@@ -13,6 +13,20 @@ export const useFindingPublishDialogStyles = makeStyles({
     gap: tokens.spacingHorizontalM,
   },
   destinationField: { flex: '1 1 16rem', minWidth: 0 },
+  // Below the input and Check, as a Field's own hint would sit below the input.
+  hint: { marginTop: tokens.spacingVerticalXXS, color: tokens.colorNeutralForeground3 },
+  // Read to screen readers only; the Check summary already shows the same on screen.
+  visuallyHidden: {
+    position: 'absolute',
+    width: '1px',
+    height: '1px',
+    padding: 0,
+    margin: '-1px',
+    overflow: 'hidden',
+    clip: 'rect(0, 0, 0, 0)',
+    whiteSpace: 'nowrap',
+    border: 0,
+  },
   summary: {
     display: 'grid',
     gridTemplateColumns: 'max-content minmax(0, 1fr)',

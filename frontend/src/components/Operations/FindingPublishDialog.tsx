@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MutableRefObject, type SetStateAction } from 'react'
+import { useEffect, useId, useRef, useState, type MutableRefObject, type SetStateAction } from 'react'
 
 import {
   Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger,
@@ -20,7 +20,6 @@ import FindingSelectionTree from './FindingSelectionTree'
 
 const NO_FINDINGS: readonly FindingListItem[] = []
 const WEB_URL = /^https?:\/\//i
-const OUTCOME_UNKNOWN_NOTE = 'Its item might exist anyway. Check the destination before publishing this finding again.'
 
 interface FindingPublishDialogProps {
   operation: Operation
@@ -83,6 +82,7 @@ function FindingPublishSession({
   operation, fields, fieldsRevision, publisher, publishingRef,
 }: FindingPublishSessionProps) {
   const styles = useFindingPublishDialogStyles()
+  const hintId = useId()
   const { load, retry } = useAllOperationFindings(operation.id, fieldsRevision)
   const { check, result, error, busy, runCheck, publish, clearCheck } = useFindingPublish(operation.id)
   // Null until the user changes it: every top-level finding, with all of its sub-findings.
@@ -157,20 +157,28 @@ function FindingPublishSession({
           Could not {error.action} findings: {error.message}
         </MessageBarBody></MessageBar>}
         {renderFindings()}
-        <div className={styles.destinationRow}>
-          <Field className={styles.destinationField} label={publisher.info.destination_label}
-            hint={publisher.info.destination_hint}>
-            <Input value={destination} disabled={busy !== null}
-              onChange={(_, data) => {
-                setDestination(data.value)
-                clearCheck()
-              }} />
-          </Field>
-          <Button className={styles.button} disabled={!canCheck} disabledFocusable={busy === 'checking'}
-            onClick={() => { void runCheck(request) }}>
-            {busy === 'checking' ? 'Checking…' : 'Check'}
-          </Button>
-        </div>
+        {/* Enter in the destination runs Check, never Publish, which is outside this form. */}
+        <form onSubmit={event => {
+          event.preventDefault()
+          if (canCheck) void runCheck(request)
+        }}>
+          {/* The hint sits below the row, so Check lines up with the input rather than the hint. */}
+          <div className={styles.destinationRow}>
+            <Field className={styles.destinationField} label={publisher.info.destination_label}>
+              <Input value={destination} disabled={busy !== null} aria-describedby={hintId}
+                onChange={(_, data) => {
+                  setDestination(data.value)
+                  clearCheck()
+                }} />
+            </Field>
+            <Button type="submit" className={styles.button} disabled={!canCheck}
+              disabledFocusable={busy === 'checking'}>
+              {busy === 'checking' ? 'Checking…' : 'Check'}
+            </Button>
+          </div>
+          <Text id={hintId} block size={200} className={styles.hint}>{publisher.info.destination_hint}</Text>
+        </form>
+        <div role="status" aria-live="polite" className={styles.visuallyHidden}>{checkAnnouncement(preview)}</div>
         {preview !== null && <FindingPublishCheckSummary preview={preview} />}
       </DialogContent>
       <DialogActions>
@@ -185,6 +193,21 @@ function FindingPublishSession({
       </DialogActions>
     </DialogBody>
   )
+}
+
+function plural(count: number, noun: string): string {
+  return `${count} ${count === 1 ? noun : `${noun}s`}`
+}
+
+function checkAgainNote(problems: number): string {
+  return `Fix ${plural(problems, 'problem')}, then check again.`
+}
+
+/** What a finished Check found, for screen readers; the summary itself stays out of the announcement. */
+function checkAnnouncement(preview: FindingPublishPreview | null): string {
+  if (preview === null) return ''
+  const found = `Check found ${plural(preview.planned.length, 'finding')} to publish, ${preview.skipped.length} skipped.`
+  return preview.problems.length > 0 ? `${found} ${checkAgainNote(preview.problems.length)}` : found
 }
 
 function sameRequest(first: FindingPublishPreviewRequest, second: FindingPublishPreviewRequest): boolean {
@@ -219,9 +242,15 @@ function FindingPublishCheckSummary({ preview }: { preview: FindingPublishPrevie
           <ReferenceList items={preview.problems} describe={problem => `${problem.title}: ${problem.message}`} />
         </dd>
       </dl>
-      <MessageBar className={styles.messageBar} intent="warning"><MessageBarBody>
-        Publishing again creates new work items.
-      </MessageBarBody></MessageBar>
+      {preview.problems.length > 0 ? (
+        <MessageBar className={styles.messageBar} intent="error"><MessageBarBody>
+          {checkAgainNote(preview.problems.length)}
+        </MessageBarBody></MessageBar>
+      ) : (
+        <MessageBar className={styles.messageBar} intent="warning"><MessageBarBody>
+          Publishing again creates new work items.
+        </MessageBarBody></MessageBar>
+      )}
     </section>
   )
 }
@@ -262,8 +291,13 @@ function FindingPublishOutcome({ result }: { result: FindingPublishResult }) {
         {result.failure !== null && <>
           <dt className={styles.term}>Failure</dt>
           <dd className={styles.definition}>
-            <Text block>{result.failure.title}: {result.failure.message}</Text>
-            {result.failure.outcome_unknown && <Text block className={styles.warning}>{OUTCOME_UNKNOWN_NOTE}</Text>}
+            {/* The publisher's message says what to do; when the item might exist, it says so, so it isn't repeated. */}
+            {result.failure.outcome_unknown && <Text block weight="semibold" className={styles.warning}>
+              Outcome unknown
+            </Text>}
+            <Text block className={result.failure.outcome_unknown ? styles.warning : undefined}>
+              {result.failure.title}: {result.failure.message}
+            </Text>
           </dd>
         </>}
         {result.stopped_reason !== null && <>

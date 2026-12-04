@@ -57,7 +57,8 @@ function OperationDetailContent({ operationId, onOperationChanged }: { operation
   const navigate = useNavigate()
   const { fields, error: fieldsError, retry: retryFields, fieldsRevision } = useFindingFields(operationId)
   // Publishing is offered only when the deployment registers a publisher; the dialog uses the first by name.
-  const [publisher] = useFindingPublishers()
+  const { publishers, error: publishersError, retry: retryPublishers } = useFindingPublishers()
+  const publisher = publishers?.[0]
   const [params, setParams] = useSearchParams()
   const rawOffset = Number(params.get('offset') ?? 0)
   const offset = Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0
@@ -302,6 +303,12 @@ function OperationDetailContent({ operationId, onOperationChanged }: { operation
       {notice && <MessageBar className={styles.notice} intent="success" aria-live="polite">
         <MessageBarBody>{notice}</MessageBarBody>
       </MessageBar>}
+      {publishersError && <MessageBar className={styles.notice} intent="error" aria-live="polite"><MessageBarBody>
+        Could not load finding publishers: {publishersError}{' '}
+        <Button className={styles.button} aria-label="Retry finding publishers" onClick={retryPublishers}>
+          Retry
+        </Button>
+      </MessageBarBody></MessageBar>}
       {fieldsError ? (
         <MessageBar intent="error"><MessageBarBody>
           Could not load finding fields: {fieldsError}{' '}

@@ -1,20 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import contract from '@/components/Operations/findingPublish.contract.json'
 import { operationsApi } from '@/services/api'
 import { apiErrorMessage, toApiError } from '@/services/errors'
 import type { FindingPublishPreview, FindingPublishPreviewRequest, FindingPublishResult } from '@/types'
 
-/**
- * Problem types the backend gives a Publish that stopped before creating anything, so the same Check can be
- * published again once the cause is fixed. Any other failure, including no response at all or a gateway's error,
- * may come after items were created, so it clears the Check.
- */
-const NOTHING_CREATED_TYPES: ReadonlySet<string> = new Set([
-  '/errors/not-found', '/errors/publish-destination', '/errors/publisher-unavailable', '/errors/public-origin',
-  '/errors/publish-deadline',
-])
-/** Problem types after which a Publish needs a new Check: the plan changed, or it has problems to fix. */
-const CHECK_AGAIN_TYPES: ReadonlySet<string> = new Set(['/errors/publish-plan-changed', '/errors/publish-problems'])
+// The backend returns these problems only before a Publish creates anything; once it creates, every outcome is in
+// its 200 result. Its tests check the shared list against the problems its routes return.
+/** Problems after which the same Check can be published again once the cause is fixed. */
+const NOTHING_CREATED_TYPES: ReadonlySet<string> = new Set(contract.problem_types.nothing_created)
+/** Problems after which a Publish needs a different selection or a new Check. */
+const CHECK_AGAIN_TYPES: ReadonlySet<string> = new Set(contract.problem_types.check_again)
+// Any other failure, such as no response or a gateway's error, may follow a create, so it clears the Check and warns.
 const OUTCOME_UNKNOWN = 'Items might have been created anyway. Look in the destination before publishing again.'
 
 /** A Check and the request it answered. */

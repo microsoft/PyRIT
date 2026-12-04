@@ -96,6 +96,22 @@ it('offers Publish findings only when the deployment registers a publisher', asy
   expect(screen.queryByRole('button', { name: 'Publish findings' })).not.toBeInTheDocument()
 })
 
+it('says when the publishers can’t be read and offers to read them again', async () => {
+  const user = userEvent.setup()
+  jest.mocked(findingPublishersApi.list).mockRejectedValueOnce(new Error('Service unavailable'))
+  jest.mocked(findingPublishersApi.list).mockResolvedValueOnce({
+    items: [{ name: 'azure_devops', info: { destination_label: 'Work item', destination_hint: 'Paste its ID.' } }],
+  })
+  renderPage()
+
+  expect(await screen.findByText(/Could not load finding publishers: Service unavailable/)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Publish findings' })).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Retry finding publishers' }))
+
+  expect(await screen.findByRole('button', { name: 'Publish findings' })).toBeInTheDocument()
+  expect(screen.queryByText(/Could not load finding publishers/)).not.toBeInTheDocument()
+})
+
 it('shows Publish findings with the first publisher when one is registered', async () => {
   const user = userEvent.setup()
   jest.mocked(findingPublishersApi.list).mockResolvedValue({
