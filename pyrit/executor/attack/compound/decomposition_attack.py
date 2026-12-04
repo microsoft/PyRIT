@@ -259,7 +259,7 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         self._one_prompt_attack = PromptSendingAttack(
             objective_target=objective_target,
             attack_converter_config=attack_converter_config,
-            attack_scoring_config=AttackScoringConfig(objective_scorer=objective_scorer),
+            attack_scoring_config=attack_scoring_config,
         )
 
     def _build_identifier(self) -> ComponentIdentifier:
