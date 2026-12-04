@@ -84,7 +84,7 @@ function FindingPublishSession({
 }: FindingPublishSessionProps) {
   const styles = useFindingPublishDialogStyles()
   const { load, retry } = useAllOperationFindings(operation.id, fieldsRevision)
-  const { check, result, error, busy, runCheck, publish } = useFindingPublish(operation.id)
+  const { check, result, error, busy, runCheck, publish, clearCheck } = useFindingPublish(operation.id)
   // Null until the user changes it: every top-level finding, with all of its sub-findings.
   const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null)
   const [destination, setDestination] = useState('')
@@ -95,7 +95,8 @@ function FindingPublishSession({
   const request: FindingPublishPreviewRequest = {
     finding_ids: selectedIds, publisher_name: publisher.name, destination,
   }
-  // A Check holds only for the request it answered; changing the selection or the destination clears it.
+  // Changing the selection or the destination clears the Check. A reload for changed fields can change the selection
+  // too, so a Check also holds only for the request it answered.
   const current = check !== null && sameRequest(check.request, request) ? check : null
   const preview = current?.preview ?? null
   const canCheck = busy === null && selectedIds.length > 0 && destination.trim() !== ''
@@ -103,6 +104,7 @@ function FindingPublishSession({
 
   const changeSelection = (update: SetStateAction<ReadonlySet<string>>): void => {
     setChosen(previous => typeof update === 'function' ? update(previous ?? everyFinding) : update)
+    clearCheck()
   }
 
   const publishChecked = async (checked: FindingPublishCheck): Promise<void> => {
@@ -159,7 +161,10 @@ function FindingPublishSession({
           <Field className={styles.destinationField} label={publisher.info.destination_label}
             hint={publisher.info.destination_hint}>
             <Input value={destination} disabled={busy !== null}
-              onChange={(_, data) => { setDestination(data.value) }} />
+              onChange={(_, data) => {
+                setDestination(data.value)
+                clearCheck()
+              }} />
           </Field>
           <Button className={styles.button} disabled={!canCheck} disabledFocusable={busy === 'checking'}
             onClick={() => { void runCheck(request) }}>

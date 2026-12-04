@@ -37,8 +37,10 @@ const PARENT = finding(1, { title: 'Leaks the system prompt', child_count: 1 })
 const CHILD = finding(2, { title: 'Decodes Base64', parent_finding_id: PARENT.id })
 const OTHER = finding(3, { title: 'Writes the payload' })
 
-function apiError(status: number, detail: string, errors?: Array<{ field: string; message: string }>): unknown {
-  return { isAxiosError: true, response: { status, data: { detail, ...(errors ? { errors } : {}) } } }
+function apiError(
+  status: number, type: string | undefined, detail: string, errors?: Array<{ field: string; message: string }>,
+): unknown {
+  return { isAxiosError: true, response: { status, data: { type, detail, ...(errors ? { errors } : {}) } } }
 }
 
 function renderDialog(): void {
@@ -200,11 +202,12 @@ describe('FindingPublishDialog', () => {
   })
 
   it.each([
-    [409, 'The findings changed since Check; check again.', undefined],
-    [422, 'Fix these problems, then check again', [{ field: 'Decodes Base64', message: 'The title is too long.' }]],
-  ])('clears the Check after a %i from Publish', async (status, detail, errors) => {
+    [409, '/errors/publish-plan-changed', 'The findings changed since Check; check again.', undefined],
+    [422, '/errors/publish-problems', 'Fix these problems, then check again',
+      [{ field: 'Decodes Base64', message: 'The title is too long.' }]],
+  ])('clears the Check after a %i from Publish', async (status, type, detail, errors) => {
     const user = userEvent.setup()
-    jest.mocked(operationsApi.publishFindings).mockRejectedValue(apiError(status, detail, errors))
+    jest.mocked(operationsApi.publishFindings).mockRejectedValue(apiError(status, type, detail, errors))
     renderDialog()
     const dialog = await checkFindings(user)
 
@@ -212,13 +215,47 @@ describe('FindingPublishDialog', () => {
 
     expect(await within(dialog).findByText(new RegExp(`Could not publish findings: ${detail}`))).toBeInTheDocument()
     if (errors) expect(within(dialog).getByText(/Decodes Base64: The title is too long\./)).toBeInTheDocument()
+    expect(within(dialog).queryByText(/might have been created/)).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('region', { name: 'Check' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Publish' })).toBeDisabled()
+  })
+
+  it.each([
+    ['no response', { isAxiosError: true, message: 'Network Error' }],
+    ['a gateway timeout', apiError(504, undefined, 'Gateway Timeout')],
+    ['a gateway’s 502', apiError(502, undefined, 'Bad Gateway')],
+  ])('clears the Check and warns that items might exist after %s', async (_, failure) => {
+    const user = userEvent.setup()
+    jest.mocked(operationsApi.publishFindings).mockRejectedValue(failure)
+    renderDialog()
+    const dialog = await checkFindings(user)
+
+    await user.click(within(dialog).getByRole('button', { name: 'Publish' }))
+
+    expect(await within(dialog).findByText(/Items might have been created anyway/)).toBeInTheDocument()
+    expect(within(dialog).queryByRole('region', { name: 'Check' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Publish' })).toBeDisabled()
+  })
+
+  it('needs a new Check after the destination changes and changes back', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    const dialog = await checkFindings(user)
+    const destination = within(dialog).getByRole('textbox', { name: DESTINATION_LABEL })
+
+    await user.type(destination, '6')
+    await user.type(destination, '{Backspace}')
+
+    expect(destination).toHaveValue('12345')
     expect(within(dialog).queryByRole('region', { name: 'Check' })).not.toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Publish' })).toBeDisabled()
   })
 
   it('keeps the Check after the destination’s service is unavailable, so Publish can be tried again', async () => {
     const user = userEvent.setup()
-    jest.mocked(operationsApi.publishFindings).mockRejectedValue(apiError(502, 'Azure DevOps is unavailable.'))
+    jest.mocked(operationsApi.publishFindings).mockRejectedValue(
+      apiError(502, '/errors/publisher-unavailable', 'Azure DevOps is unavailable.'),
+    )
     renderDialog()
     const dialog = await checkFindings(user)
 
@@ -233,7 +270,8 @@ describe('FindingPublishDialog', () => {
   it('shows why a Check failed', async () => {
     const user = userEvent.setup()
     jest.mocked(operationsApi.previewFindingPublish).mockRejectedValue(
-      apiError(400, "Work item 12345 doesn't exist, or the publishing identity can't see it."),
+      apiError(400, '/errors/publish-destination',
+        "Work item 12345 doesn't exist, or the publishing identity can't see it."),
     )
     renderDialog()
     const dialog = await openDialog(user)

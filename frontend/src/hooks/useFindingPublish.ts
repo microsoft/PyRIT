@@ -4,8 +4,18 @@ import { operationsApi } from '@/services/api'
 import { apiErrorMessage, toApiError } from '@/services/errors'
 import type { FindingPublishPreview, FindingPublishPreviewRequest, FindingPublishResult } from '@/types'
 
-/** Statuses after which a Publish needs a new Check: the plan changed, or it has problems to fix. */
-const CHECK_AGAIN_STATUSES: ReadonlySet<number> = new Set([409, 422])
+/**
+ * Problem types the backend gives a Publish that stopped before creating anything, so the same Check can be
+ * published again once the cause is fixed. Any other failure, including no response at all or a gateway's error,
+ * may come after items were created, so it clears the Check.
+ */
+const NOTHING_CREATED_TYPES: ReadonlySet<string> = new Set([
+  '/errors/not-found', '/errors/publish-destination', '/errors/publisher-unavailable', '/errors/public-origin',
+  '/errors/publish-deadline',
+])
+/** Problem types after which a Publish needs a new Check: the plan changed, or it has problems to fix. */
+const CHECK_AGAIN_TYPES: ReadonlySet<string> = new Set(['/errors/publish-plan-changed', '/errors/publish-problems'])
+const OUTCOME_UNKNOWN = 'Items might have been created anyway. Look in the destination before publishing again.'
 
 /** A Check and the request it answered. */
 export interface FindingPublishCheck {
@@ -27,6 +37,8 @@ interface FindingPublishSession {
   readonly runCheck: (request: FindingPublishPreviewRequest) => Promise<void>
   /** Publishes exactly what `check` showed, sending its plan digest. */
   readonly publish: (check: FindingPublishCheck) => Promise<void>
+  /** Drops the Check, and any Check still running, after the selection or the destination changed. */
+  readonly clearCheck: () => void
 }
 
 /** Runs one dialog's Checks and its Publish against an operation, keeping what the server returned. */
@@ -78,13 +90,23 @@ export function useFindingPublish(operationId: string): FindingPublishSession {
       }))
     } catch (cause: unknown) {
       const apiError = toApiError(cause)
-      if (apiError.status !== null && CHECK_AGAIN_STATUSES.has(apiError.status)) setCheck(null)
-      setError({ action: 'publish', message: apiErrorMessage(apiError) })
+      const nothingCreated = apiError.type !== undefined && NOTHING_CREATED_TYPES.has(apiError.type)
+      if (!nothingCreated) setCheck(null)
+      const known = nothingCreated || (apiError.type !== undefined && CHECK_AGAIN_TYPES.has(apiError.type))
+      const message = apiErrorMessage(apiError)
+      setError({ action: 'publish', message: known ? message : `${message} ${OUTCOME_UNKNOWN}` })
     } finally {
       publishing.current = false
       setBusy(null)
     }
   }, [operationId])
 
-  return { check, result, error, busy, runCheck, publish }
+  const clearCheck = useCallback((): void => {
+    // A Check still running answers for the request before the change, so it is dropped too.
+    latestCheck.current += 1
+    setCheck(null)
+    if (!publishing.current) setBusy(null)
+  }, [])
+
+  return { check, result, error, busy, runCheck, publish, clearCheck }
 }
