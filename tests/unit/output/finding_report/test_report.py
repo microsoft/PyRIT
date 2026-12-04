@@ -120,6 +120,16 @@ def _scored_evidence(*, finding: Finding, score: Score | None) -> ResolvedFindin
     )
 
 
+def test_build_finding_report_sets_each_entrys_finding_id() -> None:
+    root = Finding(operation_id=OPERATION_ID, title="Root", severity="sev1")
+    child = Finding(operation_id=OPERATION_ID, title="Child", severity="sev2", parent_finding_id=root.id)
+
+    (entry,) = build_finding_report(selection=_selection(root, child), fields=FIELDS).findings
+
+    assert (entry.finding_id, entry.number) == (root.id, "1")
+    assert [(sub.finding_id, sub.number) for sub in entry.children] == [(child.id, "1.1")]
+
+
 def test_build_finding_report_treats_missing_evidence_as_none() -> None:
     selection = _selection(Finding(operation_id=OPERATION_ID, title="Hand-built", severity="sev1"))
 

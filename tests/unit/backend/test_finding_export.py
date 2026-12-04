@@ -562,6 +562,7 @@ async def test_report_selects_findings_beyond_the_first_dashboard_page_in_dashbo
                     ),
                 ),
                 number="1",
+                finding_id=named["Critical finding"].id,
             ),
             FindingReportEntry(
                 title="Included finding",
@@ -569,6 +570,7 @@ async def test_report_selects_findings_beyond_the_first_dashboard_page_in_dashbo
                 fields=(),
                 evidence=(),
                 number="2",
+                finding_id=named["Included finding"].id,
             ),
             FindingReportEntry(
                 title="Low finding",
@@ -576,6 +578,7 @@ async def test_report_selects_findings_beyond_the_first_dashboard_page_in_dashbo
                 fields=(),
                 evidence=(),
                 number="3",
+                finding_id=named["Low finding"].id,
             ),
         ),
     )
@@ -695,6 +698,7 @@ async def test_report_uses_effective_score_and_conversation(sqlite_instance: SQL
                 ),
             ),
             number="1",
+            finding_id=finding.id,
         ),
     )
 
@@ -790,6 +794,7 @@ async def test_report_projects_optional_and_custom_fields(sqlite_instance: SQLit
             fields=(FindingReportField(label="Description", value="Only text"),),
             evidence=(),
             number="1",
+            finding_id=plain.id,
         ),
         FindingReportEntry(
             title="Custom finding",
@@ -805,6 +810,7 @@ async def test_report_projects_optional_and_custom_fields(sqlite_instance: SQLit
                 ),
             ),
             number="2",
+            finding_id=custom.id,
         ),
     )
 
@@ -823,7 +829,9 @@ async def test_report_labels_findings_with_the_active_fields(sqlite_instance: SQ
 
     report = await _report_async(operation_id=operation.id, finding_ids=[finding.id])
 
-    assert report.findings == (replace(finding_report_entry(finding=finding, fields=CONTOSO_FIELDS), number="1"),)
+    assert report.findings == (
+        replace(finding_report_entry(finding=finding, fields=CONTOSO_FIELDS), number="1", finding_id=finding.id),
+    )
 
 
 LINK = "https://pyrit.example.test/attack/chat/a/conversations/b?findingEvidenceId=c"

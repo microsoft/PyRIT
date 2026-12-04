@@ -118,7 +118,9 @@ class FindingReportEntry:
     A finding's title, severity, other populated fields in report order, evidence, paths, and sub-findings.
 
     ``number`` places the finding in the report, for example ``1.2`` for the second sub-finding of the first
-    finding, so path steps can refer to sub-findings.
+    finding, so path steps can refer to sub-findings. ``finding_id`` is the saved finding's ID, which
+    ``build_finding_report`` sets so other output, such as a publish plan, can join an entry to its finding. No
+    report format shows it.
     """
 
     title: str
@@ -129,6 +131,7 @@ class FindingReportEntry:
     demonstrated: bool = True
     paths: tuple[FindingReportPath, ...] = ()
     children: tuple["FindingReportEntry", ...] = ()
+    finding_id: UUID | None = None
 
     @property
     def heading(self) -> str:
@@ -355,6 +358,7 @@ def _project_entries(
                 for index, path in enumerate(finding.paths, start=1)
             ),
             children=tuple(entries[child] for child in tree.get_children(finding_id)),
+            finding_id=finding_id,
         )
     return tuple(entries[root] for root in tree.roots)
 
