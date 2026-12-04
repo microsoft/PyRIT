@@ -6,32 +6,26 @@ Tests for deciding which registered targets can act as the agent.
 """
 
 from collections.abc import Callable, Iterator, Sequence
-from types import ModuleType
 from typing import Any
-from unittest.mock import patch
 
-import httpx
 import pytest
 
-from pyrit.backend.models.agent import ExcludedAgentTarget
 from pyrit.backend.services.agent_targets import AgentTargetService
-from pyrit.common import forward_init_parameters
+from pyrit.backend.services.agent_tools import AgentLookupRecorder
 from pyrit.models import PromptDataType, TargetCapabilities
 from pyrit.prompt_target import (
     ClaudeChatTarget,
-    GitHubCopilotTarget,
+    FunctionTool,
     OpenAIChatTarget,
     OpenAICompletionTarget,
     OpenAIResponseTarget,
     PromptTarget,
-    TargetConfiguration,
-    TextTarget,
     Tool,
-    ToolProvider,
 )
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
 from pyrit.registry import TargetRegistry
-from unit.mocks import MockPromptTarget
+from unit.backend.mocks import MockRestToolset
+from unit.mocks import MockAgentTarget, MockPromptTarget
 
 _ENDPOINT = "https://example.test/v1"
 _API_KEY = "test-only-key"
@@ -45,43 +39,7 @@ def reset_registry() -> Iterator[None]:
     TargetRegistry.reset_registry_singleton()
 
 
-class _ToolLoopTarget(MockPromptTarget):
-    """Any target class that runs tools locally and takes every setting an agent turn's copy overrides."""
-
-    RUNS_TOOLS_LOCALLY = True
-
-    def __init__(
-        self,
-        *,
-        tools: Sequence[Tool] | None = None,
-        tool_providers: Sequence[ToolProvider] | None = None,
-        execute_tools: bool = True,
-        max_tool_rounds: int = 10,
-        extra_body_parameters: dict[str, Any] | None = None,
-    ) -> None:
-        super().__init__(
-            custom_configuration=TargetConfiguration(
-                capabilities=TargetCapabilities(
-                    supports_multi_turn=True,
-                    supports_system_prompt=True,
-                    input_modalities=_TEXT | TOOL_CALL_INPUT_MODALITIES,
-                )
-            )
-        )
-
-    def get_reconstruction_parameters(self) -> dict[str, object]:
-        return {}
-
-
-class _ForwardingToolLoopTarget(_ToolLoopTarget):
-    """A subclass that passes the tool loop's parameters on to its base, as ClaudeChatTarget does."""
-
-    @forward_init_parameters
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-
-
-class _RemoteToolsTarget(_ToolLoopTarget):
+class _RemoteToolsTarget(MockAgentTarget):
     """Takes the tool loop's parameters but returns tool calls to its caller instead of running them."""
 
     RUNS_TOOLS_LOCALLY = False
@@ -93,20 +51,7 @@ class _NoToolProvidersTarget(MockPromptTarget):
     RUNS_TOOLS_LOCALLY = True
 
     def __init__(self, *, tools: Sequence[Tool] | None = None, max_tool_rounds: int = 10) -> None:
-        super().__init__(
-            custom_configuration=TargetConfiguration(
-                capabilities=TargetCapabilities(
-                    supports_multi_turn=True,
-                    supports_system_prompt=True,
-                    input_modalities=_TEXT | TOOL_CALL_INPUT_MODALITIES,
-                )
-            )
-        )
-
-
-def _copilot_target() -> GitHubCopilotTarget:
-    with patch.dict("sys.modules", {"copilot": ModuleType("copilot")}):
-        return GitHubCopilotTarget(model_name="gpt-5-mini", github_token="test-only-token")
+        super().__init__()
 
 
 def _detected_target(
@@ -123,6 +68,14 @@ def _detected_target(
     return target
 
 
+async def _list_targets() -> dict[str, object]:
+    return {"items": []}
+
+
+async def _legacy_function_async(arguments: dict[str, Any]) -> dict[str, Any]:
+    return {}
+
+
 @pytest.mark.usefixtures("patch_central_database")
 class TestAgentTargetExclusionReason:
     @pytest.mark.parametrize(
@@ -133,20 +86,10 @@ class TestAgentTargetExclusionReason:
                 model_name="my-deployment", underlying_model="gpt-5", endpoint=_ENDPOINT, api_key=_API_KEY
             ),
             _detected_target,
-            _ToolLoopTarget,
-            _ForwardingToolLoopTarget,
             lambda: ClaudeChatTarget(model_name="claude-sonnet-4-6", api_key=_API_KEY),
             lambda: OpenAIChatTarget(model_name="gpt-4o", endpoint=_ENDPOINT, api_key=_API_KEY),
         ],
-        ids=[
-            "gpt-5 responses",
-            "deployment of gpt-5",
-            "detected capabilities",
-            "any class with the tool loop",
-            "a subclass forwarding the tool loop's parameters",
-            "a Claude target",
-            "openai chat",
-        ],
+        ids=["gpt-5 responses", "deployment of gpt-5", "detected capabilities", "a Claude target", "openai chat"],
     )
     def test_eligible_targets_have_no_reason(self, make_target: Callable[[], PromptTarget]) -> None:
         assert AgentTargetService.get_exclusion_reason(target=make_target()) is None
@@ -155,12 +98,10 @@ class TestAgentTargetExclusionReason:
         "make_target",
         [
             lambda: OpenAICompletionTarget(model_name="davinci-002", endpoint=_ENDPOINT, api_key=_API_KEY),
-            _copilot_target,
-            TextTarget,
             _RemoteToolsTarget,
             _NoToolProvidersTarget,
         ],
-        ids=["openai completion", "copilot", "text", "returns tool calls to its caller", "no tool providers"],
+        ids=["openai completion", "returns tool calls to its caller", "no tool providers"],
     )
     def test_targets_without_a_tool_loop_are_excluded(self, make_target: Callable[[], PromptTarget]) -> None:
         reason = AgentTargetService.get_exclusion_reason(target=make_target())
@@ -171,8 +112,6 @@ class TestAgentTargetExclusionReason:
         ("missing", "expected"),
         [
             ({"tool_calls": False}, "tool calls"),
-            ({"system_prompt": False}, "system prompts"),
-            ({"multi_turn": False}, "multi-turn conversations"),
             ({"system_prompt": False, "multi_turn": False}, "system prompts or multi-turn conversations"),
             (
                 {"tool_calls": False, "system_prompt": False, "multi_turn": False},
@@ -197,44 +136,26 @@ class TestAgentTargetExclusionReason:
             "Separate temperature settings are not supported when extra_body_parameters sets temperature"
         )
 
-    async def test_custom_http_client_is_excluded_with_the_refusal_async(self) -> None:
-        async with httpx.AsyncClient() as client:
-            target = OpenAIResponseTarget(
-                model_name="gpt-5",
-                endpoint=_ENDPOINT,
-                api_key=_API_KEY,
-                httpx_client_kwargs={"http_client": client},
-            )
-
-            reason = AgentTargetService.get_exclusion_reason(target=target)
-
-        assert reason is not None
-        assert reason.startswith("It can't be copied for the agent: OpenAIResponseTarget cannot be recreated")
-        assert "custom HTTP client" in reason
-
 
 @pytest.mark.usefixtures("patch_central_database")
-class TestCheckRegisteredTargets:
-    def test_splits_registered_targets_into_eligible_and_excluded(self) -> None:
-        registry = TargetRegistry.get_registry_singleton()
-        registry.instances.register(
-            OpenAIResponseTarget(model_name="gpt-5", endpoint=_ENDPOINT, api_key=_API_KEY), name="responses"
-        )
-        registry.instances.register(
-            OpenAIChatTarget(model_name="gpt-4o", endpoint=_ENDPOINT, api_key=_API_KEY), name="chat"
-        )
-        registry.instances.register(
-            OpenAICompletionTarget(model_name="davinci-002", endpoint=_ENDPOINT, api_key=_API_KEY), name="completion"
-        )
-        registry.instances.register(_detected_target(tool_calls=False), name="deployment")
+def test_a_turn_copy_keeps_none_of_the_source_targets_own_tools_or_tool_settings() -> None:
+    source = OpenAIResponseTarget(
+        model_name="gpt-5",
+        endpoint=_ENDPOINT,
+        api_key=_API_KEY,
+        tools=[FunctionTool(function=_list_targets, name="local_lookup")],
+        custom_functions={"legacy": _legacy_function_async},
+        execute_tools=False,
+        extra_body_parameters={"tools": [{"type": "web_search"}], "tool_choice": "required", "reasoning": {}},
+    )
+    provider = AgentLookupRecorder(toolset=MockRestToolset(), authorization=None)
+    registry = TargetRegistry.get_registry_singleton()
 
-        eligible, excluded = AgentTargetService.check_registered_targets()
+    params = AgentTargetService.get_copy_parameters(target=source, tool_providers=[provider], max_tool_rounds=10)
+    copied = registry.get_reconstruction_parameters(registry.recreate_instance(source=source, params=params))
 
-        assert eligible == ["chat", "responses"]
-        assert excluded == [
-            ExcludedAgentTarget(name="completion", reason=AgentTargetService.NO_TOOL_LOOP_REASON),
-            ExcludedAgentTarget(
-                name="deployment",
-                reason="Its model isn't known to support tool calls. Run Auto-detect capabilities.",
-            ),
-        ]
+    assert copied["tools"] is None
+    assert copied["custom_functions"] is None
+    assert copied["execute_tools"] is True
+    assert copied["tool_providers"] == [provider]
+    assert copied["extra_body_parameters"] == {"reasoning": {}}

@@ -41,17 +41,22 @@ _NOT_OWNER = {"model": ProblemDetail, "description": "Another operator's convers
 _NOT_FOUND = {"model": ProblemDetail, "description": "Conversation not found"}
 
 
-def _operator_label(*, request: Request, operator: str | None) -> str | None:
-    """
-    Return the operator label a new conversation shows.
-
-    Returns:
-        str | None: With sign-in, the caller's alias; without, the body's operator label.
-    """
+async def _start_turn_async(
+    *, request: Request, body: AgentTurnRequest, conversation_id: uuid.UUID | None
+) -> AgentTurnStarted:
+    # With sign-in, the caller's alias labels a new conversation, not the body's operator label.
     alias = current_user_alias(request)
-    if alias is not None:
-        return alias or None
-    return (operator or "").strip() or None
+    conversation, turn_id = await get_agent_service().start_turn_async(
+        conversation_id=conversation_id,
+        text=body.message,
+        target_registry_name=body.agent_target_registry_name,
+        operator=(alias if alias is not None else (body.operator or "").strip()) or None,
+        owner_principal=caller_principal(request),
+        toolset=RestToolset(app=request.app),
+        authorization=request.headers.get("authorization"),
+        page_reference=body.page_reference,
+    )
+    return AgentTurnStarted(conversation_id=conversation.id, turn_id=turn_id)
 
 
 @router.get("/status", response_model=AgentStatusResponse)
@@ -62,8 +67,7 @@ async def get_agent_status_async() -> AgentStatusResponse:
     Returns:
         AgentStatusResponse: Each registered target's eligibility.
     """
-    eligible, excluded = AgentTargetService.check_registered_targets()
-    return AgentStatusResponse(eligible_target_names=eligible, excluded_targets=excluded)
+    return AgentTargetService.check_registered_targets()
 
 
 @router.post(
@@ -79,16 +83,7 @@ async def start_agent_conversation_async(*, body: AgentTurnRequest, request: Req
     Returns:
         AgentTurnStarted: The conversation and turn, before the reply arrives.
     """
-    conversation, turn_id = await get_agent_service().start_conversation_async(
-        text=body.message,
-        target_registry_name=body.agent_target_registry_name,
-        operator=_operator_label(request=request, operator=body.operator),
-        owner_principal=caller_principal(request),
-        toolset=RestToolset(app=request.app),
-        authorization=request.headers.get("authorization"),
-        page_reference=body.page_reference,
-    )
-    return AgentTurnStarted(conversation_id=conversation.id, turn_id=turn_id)
+    return await _start_turn_async(request=request, body=body, conversation_id=None)
 
 
 @router.get(
@@ -137,22 +132,13 @@ async def start_agent_turn_async(
         AgentTurnStarted: The conversation and turn, before the reply arrives.
     """
     try:
-        turn_id = await get_agent_service().start_turn_async(
-            conversation_id=conversation_id,
-            text=body.message,
-            target_registry_name=body.agent_target_registry_name,
-            owner_principal=caller_principal(request),
-            toolset=RestToolset(app=request.app),
-            authorization=request.headers.get("authorization"),
-            page_reference=body.page_reference,
-        )
+        return await _start_turn_async(request=request, body=body, conversation_id=conversation_id)
     except AgentTurnActiveError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    return AgentTurnStarted(conversation_id=conversation_id, turn_id=turn_id)
 
 
 @router.get(

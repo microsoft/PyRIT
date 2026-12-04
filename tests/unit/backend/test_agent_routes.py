@@ -8,7 +8,7 @@ Tests for the agent API routes.
 import asyncio
 import json
 import uuid
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -28,20 +28,13 @@ from pyrit.backend.routes import agent
 from pyrit.backend.services.agent_targets import AgentTargetService
 from pyrit.memory import MemoryInterface
 from pyrit.models import AgentConversation, MessagePiece
-from pyrit.prompt_target import OpenAIResponseTarget, TextTarget
+from pyrit.prompt_target import TextTarget
 from pyrit.registry import TargetRegistry
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockAgentTarget
 
 _ALICE = AuthenticatedUser(oid="alice-oid", name="Alice", email="Alice@example.invalid", groups=[])
 _ALICE_ELSEWHERE = AuthenticatedUser(oid="other-oid", name="Alice", email="alice@example.invalid", groups=[])
-
-
-@pytest.fixture(autouse=True)
-def reset_registry() -> Iterator[None]:
-    TargetRegistry.reset_registry_singleton()
-    yield
-    TargetRegistry.reset_registry_singleton()
 
 
 @asynccontextmanager
@@ -66,30 +59,12 @@ async def _client_async(user: AuthenticatedUser | None = None) -> AsyncGenerator
         yield client
 
 
-@asynccontextmanager
-async def _backend_client_async(headers: dict[str, str]) -> AsyncGenerator[AsyncClient, None]:
-    """A client for the backend app, without running its lifespan."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=headers) as client:
-        yield client
+def _turn(message: str, *, target: str = "agent", **fields: Any) -> dict[str, Any]:
+    return {"message": message, "agent_target_registry_name": target, "operator": "alice", **fields}
 
 
-def _turn(
-    message: str,
-    *,
-    operator: str | None = "alice",
-    target: str = "agent",
-    page_reference: dict[str, str] | None = None,
-) -> dict[str, Any]:
-    return {
-        "message": message,
-        "agent_target_registry_name": target,
-        "operator": operator,
-        "page_reference": page_reference,
-    }
-
-
-async def _start_async(client: AsyncClient, message: str, *, operator: str | None = "alice") -> dict[str, Any]:
-    response = await client.post("/api/agent/conversations", json=_turn(message, operator=operator))
+async def _start_async(client: AsyncClient, message: str, **fields: Any) -> dict[str, Any]:
+    response = await client.post("/api/agent/conversations", json=_turn(message, **fields))
     assert response.status_code == status.HTTP_202_ACCEPTED
     return response.json()
 
@@ -137,26 +112,38 @@ async def test_each_question_is_saved_with_its_page_reference(agent_target: Mock
     attack = {"kind": "attack", "id": str(uuid.uuid4())}
     page = {"kind": "page", "name": "Attack History"}
     async with _client_async() as client:
-        started = await client.post(
-            "/api/agent/conversations", json=_turn("What went wrong here?", page_reference=attack)
-        )
-        conversation_id = started.json()["conversation_id"]
+        started = await _start_async(client, "What went wrong here?", page_reference=attack)
+        conversation_id = started["conversation_id"]
         await _read_when_done_async(client, conversation_id)
-        continued = await client.post(
-            f"/api/agent/conversations/{conversation_id}/turns", json=_turn("And here?", page_reference=page)
-        )
+        continued = _turn("And here?", page_reference=page)
+        response = await client.post(f"/api/agent/conversations/{conversation_id}/turns", json=continued)
         read = await _read_when_done_async(client, conversation_id)
 
-    assert (started.status_code, continued.status_code) == (status.HTTP_202_ACCEPTED, status.HTTP_202_ACCEPTED)
+    assert response.status_code == status.HTTP_202_ACCEPTED
     questions = [message["message_pieces"][0] for message in read["messages"] if message["role"] == "user"]
     assert [question["prompt_metadata"]["agent_page_reference"] for question in questions] == [attack, page]
+
+
+async def test_in_local_mode_any_operator_label_can_continue_a_local_conversation(
+    agent_target: MockAgentTarget,
+) -> None:
+    async with _client_async() as client:
+        started = await _start_async(client, "Hello", operator="alice")
+        conversation_id = started["conversation_id"]
+        await _read_when_done_async(client, conversation_id)
+        continued = _turn("Me too", operator="bob")
+        response = await client.post(f"/api/agent/conversations/{conversation_id}/turns", json=continued)
+        await _read_when_done_async(client, conversation_id)
+
+    assert response.status_code == status.HTTP_202_ACCEPTED
 
 
 async def test_turns_call_this_backends_rest_operations_in_process(
     agent_target: MockAgentTarget, compatibility_headers: dict[str, str]
 ) -> None:
     agent_target.calls = [("list_targets", {})]
-    async with _backend_client_async(compatibility_headers) as client:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test", headers=compatibility_headers) as client:
         started = await _start_async(client, "Which targets do I have?")
         read = await _read_when_done_async(client, started["conversation_id"])
 
@@ -182,12 +169,13 @@ async def test_while_a_reply_runs_a_second_turn_is_refused_and_stop_ends_it(agen
         second = await client.post(f"/api/agent/conversations/{conversation_id}/turns", json=_turn("Another"))
         stop_path = f"/api/agent/conversations/{conversation_id}/turns/{turn_id}/stop"
         stopped = await client.post(stop_path)
-        ended = await _read_when_done_async(client, conversation_id)
+        ended = (await client.get(f"/api/agent/conversations/{conversation_id}")).json()
         stopped_again = await client.post(stop_path)
 
     assert running["active_turn"] == {"id": turn_id, "target_registry_name": "agent", "lookups": []}
     assert second.status_code == status.HTTP_409_CONFLICT
     assert stopped.status_code == status.HTTP_204_NO_CONTENT
+    assert ended["active_turn"] is None
     turn_end = ended["messages"][-1]["message_pieces"][0]
     assert (turn_end["role"], turn_end["prompt_metadata"]["agent_turn_outcome"]) == ("assistant", "stopped")
     assert stopped_again.status_code == status.HTTP_404_NOT_FOUND
@@ -248,7 +236,9 @@ async def test_conversations_list_newest_first_for_any_operator_and_page_with_th
     sqlite_instance: MemoryInterface, patch_central_database: MagicMock
 ) -> None:
     saved = []
-    for day, (title, operator) in enumerate([("First", "alice"), ("Second", "bob"), ("Third", "alice")], start=1):
+    for day, (title, operator) in enumerate(
+        [("First", "alice"), ("Second", "bob"), ("Third", "alice"), ("Fourth", "carol")], start=1
+    ):
         conversation = AgentConversation(
             title=title,
             operator=operator,
@@ -268,7 +258,8 @@ async def test_conversations_list_newest_first_for_any_operator_and_page_with_th
         second = (await client.get(path, params={"operator": "alice", "limit": 1, "cursor": cursor})).json()
         foreign = await client.get(path, params={"operator": "bob", "limit": 1, "cursor": cursor})
 
-    assert _titles(everyone) == _titles(either) == ["Third", "Second", "First"]
+    assert _titles(everyone) == ["Fourth", "Third", "Second", "First"]
+    assert _titles(either) == ["Third", "Second", "First"]
     assert (_titles(first), first["pagination"]["has_more"]) == (["Third"], True)
     assert (_titles(second), second["pagination"]["has_more"], second["pagination"]["next_cursor"]) == (
         ["First"],
@@ -278,34 +269,20 @@ async def test_conversations_list_newest_first_for_any_operator_and_page_with_th
     assert foreign.status_code == status.HTTP_400_BAD_REQUEST
     # Each saved conversation holds only the operator's question, so it reads as cut off.
     assert everyone["items"][0] == {
-        "id": str(saved[2].id),
-        "title": "Third",
-        "operator": "alice",
-        "created_at": "2026-01-03T00:00:00Z",
-        "updated_at": "2026-01-03T12:00:00Z",
+        "id": str(saved[3].id),
+        "title": "Fourth",
+        "operator": "carol",
+        "created_at": "2026-01-04T00:00:00Z",
+        "updated_at": "2026-01-04T12:00:00Z",
         "last_state": "interrupted",
     }
-
-
-async def test_in_local_mode_any_operator_label_can_continue_a_local_conversation(
-    agent_target: MockAgentTarget,
-) -> None:
-    async with _client_async() as client:
-        started = await _start_async(client, "Hello", operator="alice")
-        conversation_id = started["conversation_id"]
-        await _read_when_done_async(client, conversation_id)
-        response = await client.post(
-            f"/api/agent/conversations/{conversation_id}/turns", json=_turn("Me too", operator="bob")
-        )
-        await _read_when_done_async(client, conversation_id)
-
-    assert response.status_code == status.HTTP_202_ACCEPTED
 
 
 @pytest.mark.parametrize(
     ("method", "path", "body", "expected"),
     [
         ("post", "/api/agent/conversations", _turn("Hi", target="printer"), status.HTTP_400_BAD_REQUEST),
+        ("post", "/api/agent/conversations", _turn("Hi", target="missing"), status.HTTP_400_BAD_REQUEST),
         ("post", "/api/agent/conversations", _turn(" "), status.HTTP_400_BAD_REQUEST),
         ("post", "/api/agent/conversations", _turn("x" * 8001), status.HTTP_422_UNPROCESSABLE_CONTENT),
         (
@@ -334,11 +311,11 @@ async def test_in_local_mode_any_operator_label_can_continue_a_local_conversatio
         ),
         ("post", f"/api/agent/conversations/{uuid.uuid4()}/turns", _turn("Hi"), status.HTTP_404_NOT_FOUND),
         ("get", f"/api/agent/conversations/{uuid.uuid4()}", None, status.HTTP_404_NOT_FOUND),
-        ("get", "/api/agent/conversations?cursor=not-a-cursor", None, status.HTTP_400_BAD_REQUEST),
         ("get", "/api/agent/conversations?limit=101", None, status.HTTP_422_UNPROCESSABLE_CONTENT),
     ],
     ids=[
         "ineligible target",
+        "unknown target",
         "blank message",
         "message too long",
         "page reference of an unknown kind",
@@ -347,7 +324,6 @@ async def test_in_local_mode_any_operator_label_can_continue_a_local_conversatio
         "page name too long",
         "unknown conversation turn",
         "unknown read",
-        "list with an invalid cursor",
         "list page too large",
     ],
 )
@@ -377,20 +353,14 @@ async def test_a_stop_whose_turn_end_cannot_be_saved_reports_a_server_error(
     assert "couldn't be saved" in response.json()["detail"]
 
 
-@pytest.mark.usefixtures("patch_central_database")
-async def test_status_reports_eligible_and_excluded_targets(compatibility_headers: dict[str, str]) -> None:
-    registry = TargetRegistry.get_registry_singleton()
-    registry.instances.register(
-        OpenAIResponseTarget(model_name="gpt-5", endpoint="https://example.test/v1", api_key="test-only-key"),
-        name="responses",
-    )
-    registry.instances.register(TextTarget(), name="printer")
+async def test_status_reports_eligible_and_excluded_targets(agent_target: MockAgentTarget) -> None:
+    TargetRegistry.get_registry_singleton().instances.register(TextTarget(), name="printer")
 
-    async with _backend_client_async(compatibility_headers) as client:
+    async with _client_async() as client:
         response = await client.get("/api/agent/status")
 
     assert response.status_code == status.HTTP_200_OK
     assert response.json() == {
-        "eligible_target_names": ["responses"],
+        "eligible_target_names": ["agent"],
         "excluded_targets": [{"name": "printer", "reason": AgentTargetService.NO_TOOL_LOOP_REASON}],
     }

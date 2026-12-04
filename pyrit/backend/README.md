@@ -964,24 +964,18 @@ must be able to copy it. The status endpoint lists each target that can't, with 
 
 - `GET /api/agent/status` - Which targets can act as the agent, and why the others can't.
 - `POST /api/agent/conversations` - Start a conversation with its first message. The body
-  takes `message` (at most 8,000 characters), `agent_target_registry_name`, `operator`, and
-  an optional `page_reference`, saved as the message's `prompt_metadata.agent_page_reference`
-  and named to the agent in a note before the message: `{"kind": "attack", "id"}` with an
-  attack result ID, `{"kind": "scan", "id"}` with a scenario result ID, or
-  `{"kind": "page", "name"}` with a page name of at most 40 letters and spaces.
-  Returns **202** with `conversation_id` and `turn_id` before the reply arrives, or **400**
-  for a blank message or a target that can't act as the agent, including one whose settings
-  rule out a copy for the turn (such as `n` above 1), with nothing saved.
+  takes `message`, `agent_target_registry_name`, `operator`, and an optional `page_reference`
+  (the attack, scan, or page the operator is viewing), saved with the message and named to the
+  agent in a note before it. Returns **202** with `conversation_id` and `turn_id` before the
+  reply arrives, or **400**, with nothing saved, for a blank message or a target that can't act
+  as the agent, including one whose settings rule out a copy for the turn (such as `n` above 1).
 - `POST /api/agent/conversations/{id}/turns` - Send the next message, with the same body.
   Returns **202**, or **409** while a reply is still running.
 - `GET /api/agent/conversations?operator=&limit=&cursor=` - Saved conversations, most recently
-  updated first, each with its `id`, `title`, `operator`, `created_at`, `updated_at`, and
-  `last_state`. Repeat `operator` to list any of several operators' conversations; omit it for
-  everyone's. `limit` is 1-100 (default 50); follow `pagination.next_cursor` while
-  `pagination.has_more` is true. A cursor works only with the operators it was listed with;
-  another or a malformed one returns **400**. `last_state` is `responding` while a turn runs;
-  `stopped`, `failed`, or `interrupted` when the last turn ended without a reply, including one
-  cut off as after a crash; and null otherwise.
+  updated first, each with its `last_state`: `responding` while a turn runs; `stopped`, `failed`,
+  or `interrupted` when the last turn ended without a reply, including one cut off as after a
+  crash; and null otherwise. Repeat `operator` to list any of several operators' conversations.
+  A cursor works only with the operators it was listed with; another returns **400**.
 - `GET /api/agent/conversations/{id}?after=&wait_ms=` - The messages after sequence `after`,
   in the same format as attack messages, plus the running turn (`active_turn`), `interrupted`,
   and `can_continue`. `interrupted` is true when the last reply was cut off and nothing was saved,
@@ -1008,14 +1002,12 @@ Each turn sends through a copy of its agent target whose tools are this server's
 [REST tools](#rest-tools), the operations the [MCP endpoint](#mcp) serves, called in-process with the
 caller's `Authorization` header, so lookups see what the caller can. The copy runs those tools
 itself and keeps none of the target's own tools or tool settings. The model's tool calls
-and their results are saved as messages in the conversation, in order, and later turns send
-them back to the model. While a turn runs, `active_turn.lookups` lists the lookups it has
-finished (`name`, the `arguments` it was called with, and `failed`); a turn that ends without a
-reply saves only its turn end, so its lookups aren't sent again. A scan the agent starts with
-`start_scenario_run` is labeled with the conversation's `operator`, which replaces any `operator`
-label the model passed. A turn end still records any scan the agent started: its scenario
-result ID is in `prompt_metadata.agent_turn_scans` (`null` if the start never returned) and in
-the turn end's text, and the next turn tells the model, so the scan isn't started twice.
+and their results are saved in the conversation, and later turns send them back to the model.
+While a turn runs, `active_turn.lookups` lists the lookups it has finished; a turn that ends
+without a reply saves only its turn end. A scan the agent starts with `start_scenario_run` is
+labeled with the conversation's `operator`, replacing any the model passed. A turn end still
+records any scan the agent started, in `prompt_metadata.agent_turn_scans` (`null` if the start
+never returned) and in its text, and the next turn tells the model, so it isn't started twice.
 
 Each conversation runs one turn at a time, inside this backend process. Live runtime
 reinitialization waits for running turns, and shutdown saves them as interrupted. Nothing

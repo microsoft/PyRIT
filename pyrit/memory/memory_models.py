@@ -654,14 +654,7 @@ class AgentMessageEntry(Base):
     pyrit_version: Mapped[str | None] = mapped_column(String, nullable=True)
 
     def __init__(self, piece: MessagePiece) -> None:
-        """
-        Store a message piece.
-
-        Raises:
-            ValueError: If the piece has no conversation ID.
-        """
-        if not piece.conversation_id:
-            raise ValueError("An agent message piece must belong to a conversation.")
+        """Store a message piece."""
         self.id = piece.id
         self.conversation_id = uuid.UUID(piece.conversation_id)
         self.sequence = piece.sequence

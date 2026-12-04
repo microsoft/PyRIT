@@ -26,7 +26,6 @@ from pyrit.backend.middleware.auth import require_admin
 from pyrit.backend.middleware.runtime import RuntimeAdmissionMiddleware
 from pyrit.backend.routes import configuration, health, targets
 from pyrit.backend.services import ScenarioRunService, get_converter_service, get_target_service
-from pyrit.backend.services.agent_service import get_agent_service
 from pyrit.backend.services.configuration_file_service import ConfigurationFileService
 from pyrit.backend.services.manual_send_scheduler import get_manual_send_scheduler
 from pyrit.backend.services.prompt_generation_service import PromptGenerationService
@@ -448,12 +447,8 @@ async def test_active_prompt_generation_rejects_apply_without_mutating(runtime: 
 
 
 async def test_active_agent_turn_rejects_apply_without_mutating(runtime: RuntimeLifecycle) -> None:
-    get_agent_service.cache_clear()
-    try:
-        with patch.object(get_agent_service(), "has_active_work", return_value=True):
-            await apply_async(runtime)
-    finally:
-        get_agent_service.cache_clear()
+    with patch.object(lifecycle_module, "has_active_agent_turns", return_value=True):
+        await apply_async(runtime)
 
     assert runtime.outcome == "busy"
     assert runtime.state == "ready"

@@ -17,14 +17,16 @@ from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import ClassVar
+from typing import ClassVar, Literal
 
-from pyrit.backend.mappers import agent_conversation_to_list_item, agent_conversation_to_response_async
+from pyrit.backend.mappers import pyrit_messages_to_dto_async
 from pyrit.backend.models import PaginationInfo
 from pyrit.backend.models.agent import (
+    ActiveAgentTurnView,
+    AgentConversationListItem,
     AgentConversationListResponse,
     AgentConversationResponse,
-    AgentLastState,
+    AgentConversationSummary,
     PageReference,
 )
 from pyrit.backend.rest_tools import RestToolset
@@ -77,9 +79,6 @@ def make_agent_system_prompt(*, target_name: str, target: PromptTarget) -> str:
     """
     Build the system prompt for a send: the agent's rules, the model it runs on, and the guide to its tools.
 
-    The prompt is built for every send, so after a switch the model knows its new model. The guide is the
-    one the MCP endpoint gives its clients, which ``MCPToolProvider`` doesn't pass to the model.
-
     Args:
         target_name (str): Registry name of the agent target.
         target (PromptTarget): The agent target.
@@ -95,7 +94,7 @@ def make_agent_system_prompt(*, target_name: str, target: PromptTarget) -> str:
         if model
         else f"through Co-PyRIT's agent target '{target_name}'; its model isn't known."
     )
-    rules = SYSTEM_PROMPT.format(page_note=AgentSendContext.PAGE_NOTES["attack"].format(id="<id>"))
+    rules = SYSTEM_PROMPT.format(page_note=_AgentSendContext.PAGE_NOTES["attack"].format(id="<id>"))
     return (
         f"{rules}\n- You're running {runs_on} If asked which model you are, say that.\n\n"
         f"Guide to your tools:\n{RestToolset.GUIDE}"
@@ -138,8 +137,13 @@ class AgentTurnEndNotSavedError(RuntimeError):
     """A stopped or interrupted turn ended, but its reply or turn end couldn't be saved."""
 
 
-class AgentSendContext(TargetSendContext):
-    """A send context that supplies an agent turn's history from the agent tables."""
+class _AgentSendContext(TargetSendContext):
+    """
+    A send context that supplies an agent turn's history from the agent tables.
+
+    A question that got no reply is kept, followed by a note saying why, as the operator sees it. A
+    question sent with a page reference, this turn's included, follows a note naming the page.
+    """
 
     # Sent after an operator message that got no reply, in place of its turn end, so the model knows
     # the question went unanswered. Marked as Co-PyRIT's, so the model doesn't take it as the operator's words.
@@ -163,15 +167,6 @@ class AgentSendContext(TargetSendContext):
     def __init__(
         self, *, conversation_id: uuid.UUID, history: Sequence[Message], question: Message, system_prompt: str
     ) -> None:
-        """
-        Initialize the context with the conversation's saved messages before this turn.
-
-        Args:
-            conversation_id: The agent conversation.
-            history: Its saved messages, oldest first.
-            question: The operator's message this turn sends after the history.
-            system_prompt: The system prompt sent before the history.
-        """
         self.conversation_id = str(conversation_id)
         self._history = list(history)
         self._question = question
@@ -180,25 +175,12 @@ class AgentSendContext(TargetSendContext):
 
     @property
     def target_invocation_count(self) -> int:
-        """Number of sends that reached target-specific execution."""
         return self._invocations
 
     def begin_send(self) -> None:
-        """Hold no state for the send."""
+        pass
 
     def select_history(self, *, messages: list[Message]) -> list[Message]:
-        """
-        Return the system prompt and the agent tables' history; PyRIT memory holds none of it.
-
-        A question that got no reply is kept, followed by a note saying why, as the operator sees it. A
-        question sent with a page reference, this turn's included, follows a note naming the page.
-
-        Args:
-            messages: The conversation loaded from PyRIT memory, empty for agent conversations.
-
-        Returns:
-            list[Message]: The history this send uses.
-        """
         system = MessagePiece(role="system", conversation_id=self.conversation_id, original_value=self._system_prompt)
         history = filter_non_replayable_messages(messages=self._history_with_turn_end_notes())
         with_page_notes = [sent for message in history for sent in (*self._page_notes(message), message)]
@@ -206,11 +188,10 @@ class AgentSendContext(TargetSendContext):
         return [system.to_message(), *with_page_notes, *self._page_notes(self._question)]
 
     def mark_target_invoked(self) -> None:
-        """Count a send that reached the target."""
         self._invocations += 1
 
     def finish_send(self, *, succeeded: bool) -> None:
-        """Hold no state for the send."""
+        pass
 
     def _history_with_turn_end_notes(self) -> list[Message]:
         history: list[Message] = []
@@ -218,7 +199,7 @@ class AgentSendContext(TargetSendContext):
             outcome = AgentTurnEnd.get_outcome(message)
             if outcome is not None:
                 history.append(self._note(self.TURN_END_NOTES[outcome]))
-                scans = AgentTurnEnd.get_scans(message)
+                scans = message.get_piece().prompt_metadata.get(AgentTurnEnd.SCANS_METADATA_KEY, [])
                 notes = _scan_sentences(scans, started=self.STARTED_SCAN_NOTE, unconfirmed=self.UNCONFIRMED_SCAN_NOTE)
                 history.extend(self._note(note) for note in notes)
                 continue
@@ -260,6 +241,12 @@ class ActiveAgentTurn:
     reply: "asyncio.Task[list[Message]]" = field(init=False)
     task: "asyncio.Task[None]" = field(init=False)
     cancelled_as: AgentTurnOutcome | None = None
+
+
+def _active_turn_view(turn: ActiveAgentTurn) -> ActiveAgentTurnView:
+    return ActiveAgentTurnView(
+        id=turn.id, target_registry_name=turn.target_registry_name, lookups=list(turn.tools.lookups)
+    )
 
 
 class AgentService:
@@ -313,9 +300,10 @@ class AgentService:
         """
         return self._turns.get(conversation_id)
 
-    async def start_conversation_async(
+    async def start_turn_async(
         self,
         *,
+        conversation_id: uuid.UUID | None,
         text: str,
         target_registry_name: str,
         operator: str | None,
@@ -325,13 +313,14 @@ class AgentService:
         page_reference: PageReference | None = None,
     ) -> tuple[AgentConversation, uuid.UUID]:
         """
-        Save a new conversation with the operator's first message and start its first turn.
+        Save the operator's message and start a turn, in a new conversation or a saved one the caller owns.
 
         Args:
-            text (str): The operator's first message.
+            conversation_id (uuid.UUID | None): The agent conversation, or None to start a new one.
+            text (str): The operator's message, which titles a new conversation.
             target_registry_name (str): Registry name of the turn's agent target.
-            operator (str | None): The operator label the conversation shows.
-            owner_principal (str | None): The caller principal that owns the conversation.
+            operator (str | None): The operator label a new conversation shows; a saved one keeps its own.
+            owner_principal (str | None): The caller principal, which owns a new conversation.
             toolset (RestToolset): This backend's REST operations, the turn's tools.
             authorization (str | None): The caller's Authorization header, which the tools are called with.
             page_reference (PageReference | None): The page the operator is viewing, saved with the message.
@@ -340,83 +329,36 @@ class AgentService:
             tuple[AgentConversation, uuid.UUID]: The conversation and the turn's ID.
 
         Raises:
-            ValueError: If the message is blank, or the target can't act as the agent or be copied for the turn.
-        """
-        target = self._get_agent_target(text=text, target_registry_name=target_registry_name)
-        conversation = AgentConversation(
-            title=make_agent_title(text), operator=operator, owner_principal=owner_principal
-        )
-        question = self._operator_message(
-            conversation_id=conversation.id, text=text, target_name=target_registry_name, page_reference=page_reference
-        )
-        tools = AgentLookupRecorder(toolset=toolset, authorization=authorization, operator=operator)
-        self._reserve_turn(conversation_id=conversation.id)
-        try:
-            async with self._turn_copy_async(target=target, tools=tools) as turn_target:
-                await CentralMemory.get_memory_instance().add_agent_conversation_async(
-                    conversation=conversation, message=question
-                )
-                turn_id = self._run(
-                    conversation_id=conversation.id,
-                    target_registry_name=target_registry_name,
-                    target=target,
-                    turn_target=turn_target,
-                    tools=tools,
-                    question=question,
-                    history=[],
-                )
-        finally:
-            self._starting.discard(conversation.id)
-        return conversation, turn_id
-
-    async def start_turn_async(
-        self,
-        *,
-        conversation_id: uuid.UUID,
-        text: str,
-        target_registry_name: str,
-        owner_principal: str | None,
-        toolset: RestToolset,
-        authorization: str | None,
-        page_reference: PageReference | None = None,
-    ) -> uuid.UUID:
-        """
-        Save the operator's message and start a turn in a saved conversation the caller owns.
-
-        Args:
-            conversation_id (uuid.UUID): The agent conversation.
-            text (str): The operator's message.
-            target_registry_name (str): Registry name of the turn's agent target.
-            owner_principal (str | None): The caller principal.
-            toolset (RestToolset): This backend's REST operations, the turn's tools.
-            authorization (str | None): The caller's Authorization header, which the tools are called with.
-            page_reference (PageReference | None): The page the operator is viewing, saved with the message.
-
-        Returns:
-            uuid.UUID: The turn's ID.
-
-        Raises:
             LookupError: If the conversation does not exist.
             PermissionError: If another operator owns the conversation.
             ValueError: If the message is blank, or the target can't act as the agent or be copied for the turn.
             AgentTurnActiveError: If the conversation already has an active turn.
         """
-        memory = CentralMemory.get_memory_instance()
-        conversation = await self._get_owned_conversation_async(
-            conversation_id=conversation_id, owner_principal=owner_principal
-        )
+        saved = None
+        if conversation_id is not None:
+            saved = await self._get_owned_conversation_async(
+                conversation_id=conversation_id, owner_principal=owner_principal
+            )
         target = self._get_agent_target(text=text, target_registry_name=target_registry_name)
+        conversation = saved or AgentConversation(
+            title=make_agent_title(text), operator=operator, owner_principal=owner_principal
+        )
         question = self._operator_message(
-            conversation_id=conversation_id, text=text, target_name=target_registry_name, page_reference=page_reference
+            conversation_id=conversation.id, text=text, target_name=target_registry_name, page_reference=page_reference
         )
         tools = AgentLookupRecorder(toolset=toolset, authorization=authorization, operator=conversation.operator)
-        self._reserve_turn(conversation_id=conversation_id)
+        self._reserve_turn(conversation_id=conversation.id)
         try:
             async with self._turn_copy_async(target=target, tools=tools) as turn_target:
-                history = await memory.get_agent_messages_async(conversation_id=conversation_id)
-                await memory.add_agent_messages_async(conversation_id=conversation_id, messages=[question])
-                return self._run(
-                    conversation_id=conversation_id,
+                memory = CentralMemory.get_memory_instance()
+                if saved is None:
+                    history: list[Message] = []
+                    await memory.add_agent_conversation_async(conversation=conversation, message=question)
+                else:
+                    history = await memory.get_agent_messages_async(conversation_id=conversation.id)
+                    await memory.add_agent_messages_async(conversation_id=conversation.id, messages=[question])
+                turn_id = self._run(
+                    conversation_id=conversation.id,
                     target_registry_name=target_registry_name,
                     target=target,
                     turn_target=turn_target,
@@ -425,7 +367,8 @@ class AgentService:
                     history=history,
                 )
         finally:
-            self._starting.discard(conversation_id)
+            self._starting.discard(conversation.id)
+        return conversation, turn_id
 
     async def stop_turn_async(
         self, *, conversation_id: uuid.UUID, turn_id: uuid.UUID, owner_principal: str | None
@@ -506,10 +449,11 @@ class AgentService:
         )
         if after_sequence is not None:
             messages = [message for message in messages if message.sequence > after_sequence]
-        return await agent_conversation_to_response_async(
-            conversation=conversation,
-            messages=messages,
-            active_turn=turn,
+        return AgentConversationResponse(
+            conversation=AgentConversationSummary.model_validate(conversation, from_attributes=True),
+            # Agent replies are never scored, so no score lookup.
+            messages=await pyrit_messages_to_dto_async(messages, scores=[]),
+            active_turn=None if turn is None else _active_turn_view(turn),
             interrupted=interrupted,
             can_continue=conversation.owner_principal == caller_principal,
         )
@@ -551,8 +495,8 @@ class AgentService:
                 timestamp=last.updated_at, identifier=str(last.id), fingerprint=fingerprint
             )
         items = [
-            agent_conversation_to_list_item(
-                conversation=conversation,
+            AgentConversationListItem(
+                **conversation.model_dump(exclude={"owner_principal"}),
                 last_state=self._last_state(last_message=last_message, responding=conversation.id in busy),
             )
             for conversation, last_message in page
@@ -578,7 +522,7 @@ class AgentService:
     ) -> Message:
         metadata: dict[str, object] = {self.TARGET_METADATA_KEY: target_name}
         if page_reference is not None:
-            metadata[AgentSendContext.PAGE_REFERENCE_METADATA_KEY] = page_reference.model_dump(mode="json")
+            metadata[_AgentSendContext.PAGE_REFERENCE_METADATA_KEY] = page_reference.model_dump(mode="json")
         return MessagePiece(
             role="user", conversation_id=str(conversation_id), original_value=text, prompt_metadata=metadata
         ).to_message()
@@ -628,7 +572,7 @@ class AgentService:
             tools=tools,
             target=turn_target,
         )
-        context = AgentSendContext(
+        context = _AgentSendContext(
             conversation_id=conversation_id,
             history=history,
             question=question,
@@ -655,7 +599,9 @@ class AgentService:
             cause = errors[0] if len(errors) == 1 else ExceptionGroup("Saving agent turn ends failed.", errors)
             raise AgentTurnEndNotSavedError(f"A turn ended, but its record couldn't be saved: {cause}") from cause
 
-    async def _send_async(self, *, target: PromptTarget, question: Message, context: AgentSendContext) -> list[Message]:
+    async def _send_async(
+        self, *, target: PromptTarget, question: Message, context: _AgentSendContext
+    ) -> list[Message]:
         async with asyncio.timeout(self.TURN_TIME_LIMIT_SECONDS):
             return await target.send_prompt_async(message=question, send_context=context)
 
@@ -729,16 +675,18 @@ class AgentService:
         return conversation
 
     @staticmethod
-    def _last_state(*, last_message: Message | None, responding: bool) -> AgentLastState | None:
+    def _last_state(
+        *, last_message: Message | None, responding: bool
+    ) -> Literal["responding"] | AgentTurnOutcome | None:
         if responding:
-            return AgentLastState.RESPONDING
+            return "responding"
         if last_message is None:
             return None
         outcome = AgentTurnEnd.get_outcome(last_message)
         if outcome is not None:
-            return AgentLastState(outcome.value)
+            return outcome
         # Cut off without a turn end, as after a crash; the conversation read's rule.
-        return AgentLastState.INTERRUPTED if last_message.api_role == "user" else None
+        return AgentTurnOutcome.INTERRUPTED if last_message.api_role == "user" else None
 
 
 @lru_cache(maxsize=1)

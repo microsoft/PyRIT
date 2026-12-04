@@ -621,8 +621,6 @@ class MockAgentTarget(MockPromptTarget):
         self.tool_providers = list(tool_providers or [])
         self.max_tool_rounds = max_tool_rounds
         self.received: list[list[Message]] = []
-        # The target each send went through: this one or a copy of it.
-        self.senders: list[MockAgentTarget] = []
         self.entered = asyncio.Event()
         self.hold: asyncio.Event | None = None
         self.error: Exception | None = None
@@ -644,7 +642,6 @@ class MockAgentTarget(MockPromptTarget):
 
     async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
         source = self._source
-        source.senders.append(self)
         source.received.append(normalized_conversation)
         request = normalized_conversation[-1].get_piece()
         lookups = await self._run_calls_async(calls=source.calls, request=request)

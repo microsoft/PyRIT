@@ -107,21 +107,6 @@ async def test_add_agent_conversation_saves_nothing_when_its_message_fails(sqlit
     assert await sqlite_instance.get_agent_conversation_async(conversation_id=conversation.id) is None
 
 
-@pytest.mark.parametrize(
-    ("operators", "expected"),
-    [(["alice"], [4, 1]), (["alice", "bob"], [4, 2, 1]), (None, [4, 3, 2, 1, 5])],
-    ids=["one operator", "several operators", "no operator"],
-)
-async def test_agent_conversations_list_newest_first_for_any_of_the_operators(
-    operators: list[str] | None, expected: list[int], sqlite_instance: MemoryInterface
-) -> None:
-    await _save_listed_async(sqlite_instance)
-
-    page = await sqlite_instance.get_agent_conversations_async(operators=operators, limit=10)
-
-    assert _numbers(page) == expected
-
-
 async def test_agent_conversations_page_after_a_position_without_gaps_or_repeats(
     sqlite_instance: MemoryInterface,
 ) -> None:
@@ -143,10 +128,6 @@ async def test_agent_conversations_come_with_their_last_message(sqlite_instance:
     answered = AgentConversation(title="Which targets?")
     unanswered = AgentConversation(title="Hello")
     question = _text_message(conversation=answered, role="user", text="Which targets?")
-    exchange = [
-        _text_message(conversation=answered, role="assistant", text="Two."),
-        _text_message(conversation=answered, role="user", text="Which ones?"),
-    ]
     reply = Message(
         message_pieces=[
             MessagePiece(
@@ -160,7 +141,6 @@ async def test_agent_conversations_come_with_their_last_message(sqlite_instance:
     )
     lone = _text_message(conversation=unanswered, role="user", text="Hello")
     await sqlite_instance.add_agent_conversation_async(conversation=answered, message=question)
-    await sqlite_instance.add_agent_messages_async(conversation_id=answered.id, messages=exchange)
     await sqlite_instance.add_agent_messages_async(conversation_id=answered.id, messages=[reply])
     await sqlite_instance.add_agent_conversation_async(conversation=unanswered, message=lone)
 

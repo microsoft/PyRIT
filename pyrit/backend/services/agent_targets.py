@@ -1,17 +1,11 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""
-Agent target eligibility.
-
-Decides which registered targets can act as the agent: those whose class runs tool calls locally and takes
-every setting a turn's copy overrides. The agent status uses this rule, and agent turns use the same rule
-and the same overrides.
-"""
+"""Agent target eligibility, shared by the agent status and agent turns."""
 
 from collections.abc import Sequence
 
-from pyrit.backend.models.agent import ExcludedAgentTarget
+from pyrit.backend.models.agent import AgentStatusResponse, ExcludedAgentTarget
 from pyrit.prompt_target import PromptTarget, ToolProvider
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
 from pyrit.prompt_target.common.utils import without_tool_settings
@@ -56,13 +50,13 @@ class AgentTargetService:
         return None
 
     @classmethod
-    def check_registered_targets(cls) -> tuple[list[str], list[ExcludedAgentTarget]]:
+    def check_registered_targets(cls) -> AgentStatusResponse:
         """
         Split the registered targets into those that can act as the agent and those that can't.
 
         Returns:
-            tuple[list[str], list[ExcludedAgentTarget]]: Eligible registry names, then the
-            excluded targets with their reasons, each sorted by registry name.
+            AgentStatusResponse: Eligible registry names and the excluded targets with their reasons, each
+                sorted by registry name.
         """
         eligible: list[str] = []
         excluded: list[ExcludedAgentTarget] = []
@@ -72,7 +66,7 @@ class AgentTargetService:
                 eligible.append(entry.name)
             else:
                 excluded.append(ExcludedAgentTarget(name=entry.name, reason=reason))
-        return eligible, excluded
+        return AgentStatusResponse(eligible_target_names=eligible, excluded_targets=excluded)
 
     @staticmethod
     def get_copy_parameters(

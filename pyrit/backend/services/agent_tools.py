@@ -53,21 +53,12 @@ class AgentLookupRecorder:
         """
         return [_RestTool(operation=operation, recorder=self) for operation in self._toolset.operations]
 
-    async def call_tool_async(self, *, name: str, arguments: dict[str, Any]) -> dict[str, object]:
-        """
-        Call an operation as the caller and record it once it finishes.
-
-        Args:
-            name (str): The operation's tool name.
-            arguments (dict[str, Any]): The model's arguments.
-
-        Returns:
-            dict[str, object]: The result in the shape of an MCP tool result, as saved conversations hold it.
-        """
+    async def _call_tool_async(self, *, name: str, arguments: dict[str, Any]) -> dict[str, object]:
         if name == self.START_SCAN_TOOL:
             text, failed = await self._start_scan_async(arguments=arguments)
         else:
             text, failed = await self._call_async(name=name, arguments=arguments)
+        # The shape of an MCP tool result, as saved conversations hold it.
         return {"content": [{"type": "text", "text": text}], "is_error": failed}
 
     async def _start_scan_async(self, *, arguments: dict[str, Any]) -> tuple[str, bool]:
@@ -95,7 +86,7 @@ class _RestTool(Tool):
         self._recorder = recorder
 
     async def execute_async(self, *, arguments: dict[str, object]) -> object:
-        return await self._recorder.call_tool_async(name=self.name, arguments=arguments)
+        return await self._recorder._call_tool_async(name=self.name, arguments=arguments)
 
 
 def _scan_id(text: str) -> str | None:

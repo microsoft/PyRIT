@@ -7,7 +7,7 @@ from enum import StrEnum
 from typing import Annotated, ClassVar
 from uuid import UUID, uuid4
 
-from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
 from pyrit.models.messages.message import Message
 from pyrit.models.messages.message_piece import MessagePiece
@@ -32,21 +32,6 @@ def _utf16_bound(limit: int) -> AfterValidator:
     return AfterValidator(_check)
 
 
-def _reject_blank(value: str) -> str:
-    """
-    Reject a blank string without normalizing it.
-
-    Returns:
-        str: The original value.
-
-    Raises:
-        ValueError: If the value is blank.
-    """
-    if not value.strip():
-        raise ValueError("Must not be blank.")
-    return value
-
-
 class AgentConversation(BaseModel):
     """
     A saved conversation between an operator and the agent. Its messages are stored separately.
@@ -58,9 +43,9 @@ class AgentConversation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: UUID = Field(default_factory=uuid4)
-    operator: Annotated[str, AfterValidator(_reject_blank), _utf16_bound(128)] | None = None
-    owner_principal: Annotated[str, AfterValidator(_reject_blank), _utf16_bound(128)] | None = None
-    title: Annotated[str, AfterValidator(_reject_blank), _utf16_bound(200)]
+    operator: Annotated[str, StringConstraints(pattern=r"\S"), _utf16_bound(128)] | None = None
+    owner_principal: Annotated[str, StringConstraints(pattern=r"\S"), _utf16_bound(128)] | None = None
+    title: Annotated[str, StringConstraints(pattern=r"\S"), _utf16_bound(200)]
     created_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
 
@@ -134,16 +119,3 @@ class AgentTurnEnd:
         """
         stored = message.get_piece().prompt_metadata.get(cls.METADATA_KEY)
         return None if stored is None else AgentTurnOutcome(stored)
-
-    @classmethod
-    def get_scans(cls, message: Message) -> list[str | None]:
-        """
-        Read the scans a turn's agent started from its turn-end message.
-
-        Args:
-            message (Message): A turn-end message.
-
-        Returns:
-            list[str | None]: Each scan's scenario result ID, or None when a start's ID never arrived.
-        """
-        return list(message.get_piece().prompt_metadata.get(cls.SCANS_METADATA_KEY, []))

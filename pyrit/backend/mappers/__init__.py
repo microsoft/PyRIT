@@ -15,10 +15,6 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
     from pyrit.backend.mappers._preview import format_last_message_preview
-    from pyrit.backend.mappers.agent_mappers import (
-        agent_conversation_to_list_item,
-        agent_conversation_to_response_async,
-    )
     from pyrit.backend.mappers.attack_mappers import (
         attack_result_to_summary_async,
         fetch_message_scores_async,
@@ -30,8 +26,6 @@ if TYPE_CHECKING:
     from pyrit.backend.mappers.target_mappers import target_object_to_instance
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
-    "agent_conversation_to_list_item": "pyrit.backend.mappers.agent_mappers",
-    "agent_conversation_to_response_async": "pyrit.backend.mappers.agent_mappers",
     "attack_result_to_summary_async": "pyrit.backend.mappers.attack_mappers",
     "converter_object_to_instance": "pyrit.backend.mappers.converter_mappers",
     "fetch_message_scores_async": "pyrit.backend.mappers.attack_mappers",

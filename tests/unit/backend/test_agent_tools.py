@@ -46,37 +46,27 @@ async def test_a_call_that_raises_is_not_recorded() -> None:
 
 
 @pytest.mark.parametrize(
-    ("labels", "sent_labels"),
+    ("tool_name", "operator", "labels", "sent_labels"),
     [
-        (None, {"operator": "alice"}),
-        ({"operator": "mallory", "team": "red"}, {"operator": "alice", "team": "red"}),
+        ("start_scenario_run", "alice", None, {"operator": "alice"}),
+        ("start_scenario_run", "alice", {"operator": "mallory", "team": "red"}, {"operator": "alice", "team": "red"}),
+        ("start_scenario_run", None, {"team": "red"}, {"team": "red"}),
+        ("get_target", "alice", {"team": "red"}, {"team": "red"}),
     ],
+    ids=["unlabeled scan", "scan labeled with another operator", "conversation without an operator", "other tool"],
 )
-async def test_a_scan_the_agent_starts_is_labeled_with_the_operator_and_recorded_as_sent(
-    labels: dict[str, str] | None, sent_labels: dict[str, str]
+async def test_only_a_scan_start_is_labeled_with_the_conversation_operator(
+    tool_name: str, operator: str | None, labels: dict[str, str] | None, sent_labels: dict[str, str]
 ) -> None:
     body: dict[str, object] = {"scenario_name": "airt.jailbreak"}
     if labels is not None:
         body["labels"] = labels
-    toolset = MockRestToolset(results={"start_scenario_run": {"scenario_result_id": "s1"}})
-    recorder = AgentLookupRecorder(toolset=toolset, authorization=None, operator="alice")
-    (start_tool,) = await recorder.get_tools_async()
+    toolset = MockRestToolset(results={tool_name: {"scenario_result_id": "s1"}})
+    recorder = AgentLookupRecorder(toolset=toolset, authorization=None, operator=operator)
+    (tool,) = await recorder.get_tools_async()
 
-    await start_tool.execute_async(arguments={"body": body})
+    await tool.execute_async(arguments={"body": body})
 
     sent = {"body": {"scenario_name": "airt.jailbreak", "labels": sent_labels}}
     assert [arguments for _, arguments, _ in toolset.calls] == [sent]
     assert recorder.lookups[0].arguments == sent
-
-
-@pytest.mark.parametrize(("tool_name", "operator"), [("get_target", "alice"), ("start_scenario_run", None)])
-async def test_other_tools_and_conversations_without_an_operator_send_arguments_unchanged(
-    tool_name: str, operator: str | None
-) -> None:
-    toolset = MockRestToolset(results={tool_name: {}})
-    recorder = AgentLookupRecorder(toolset=toolset, authorization=None, operator=operator)
-    (tool,) = await recorder.get_tools_async()
-
-    await tool.execute_async(arguments={"body": {"scenario_name": "airt.jailbreak"}})
-
-    assert [arguments for _, arguments, _ in toolset.calls] == [{"body": {"scenario_name": "airt.jailbreak"}}]
