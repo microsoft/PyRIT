@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -63,6 +64,7 @@ FIELDS = FindingFields(
             options={("Privacy", "Privacy"): [("Personal data", "Personal data")]},
         ),
         FindingField(key="notes", label="Notes", type="multiline"),
+        FindingField(key="steps", label="Steps to reproduce", type="multiline"),
     ],
 )
 FIELD_MAP = {
@@ -70,6 +72,7 @@ FIELD_MAP = {
     "summary": AzureDevOpsField(reference_name="Custom.Summary", kind=TEXT),
     "description": AzureDevOpsField(reference_name="System.Description", kind=HTML),
     "evidence": AzureDevOpsField(reference_name="Custom.Evidence", kind=HTML),
+    "steps": AzureDevOpsField(reference_name="Custom.Steps", kind=HTML),
     "risk": AzureDevOpsField(reference_name="Custom.Risk", kind=CHOICE),
     "subrisk": AzureDevOpsField(reference_name="Custom.Subrisk", kind=CHOICE),
 }
@@ -116,6 +119,23 @@ def _created(work_item_id: int) -> httpx.Response:
     return httpx.Response(
         200, json={"id": work_item_id, "_links": {"html": {"href": f"{ORG}/_workitems/edit/{work_item_id}"}}}
     )
+
+
+def _short_timeout_for_request(number: int) -> Any:
+    """
+    Shorten the request timeout of only the adapter's ``number``-th request, the one whose answer never arrives.
+
+    Returns:
+        Any: A patch of the adapter's ``asyncio`` that keeps every other request's real timeout.
+    """
+    requests = 0
+
+    def timeout(delay: float) -> asyncio.Timeout:
+        nonlocal requests
+        requests += 1
+        return asyncio.timeout(0.05 if requests == number else delay)
+
+    return patch("pyrit.output.finding_publisher.azure_devops.asyncio", new=SimpleNamespace(timeout=timeout))
 
 
 def _sent_fields(request: httpx.Request) -> dict[str, Any]:
@@ -357,6 +377,7 @@ async def test_preview_accepts_the_largest_work_item_id(ado: respx.MockRouter) -
         "http://dev.azure.com/contoso/_workitems/edit/12345",
         "https://evil.example.com/contoso/_workitems/edit/12345",
         "https://contoso.visualstudio.com.evil.example.com/_workitems/edit/12345",
+        "https://other.visualstudio.com/_workitems/edit/12345",
         "https://user@dev.azure.com/contoso/_workitems/edit/12345",
         "https://dev.azure.com:8443/contoso/_workitems/edit/12345",
         "https://dev.azure.com/contoso/_workitems/12345",
@@ -390,6 +411,16 @@ async def test_preview_rejects_a_destination_of_another_type(ado: respx.MockRout
         await _publisher(destination_work_item_types=("Operation", "Epic")).preview_async(
             selection=_selection(), fields=FIELDS, destination="12345"
         )
+
+
+async def test_preview_compares_project_and_type_ignoring_case(ado: respx.MockRouter) -> None:
+    ado.get(WORK_ITEM_URL, params=API_VERSION).respond(
+        200, json=_work_item(project="RED TEAM", work_item_type="operation")
+    )
+
+    preview = await _publisher().preview_async(selection=_selection(), fields=FIELDS, destination="12345")
+
+    assert preview.destination.location == "contoso / RED TEAM"
 
 
 async def test_preview_reports_a_missing_destination(ado: respx.MockRouter) -> None:
@@ -467,6 +498,16 @@ async def test_preview_stops_before_the_token_when_less_than_a_request_timeout_i
     assert not ado.calls
 
 
+async def test_preview_sends_a_request_when_exactly_a_request_timeout_is_left(destination_route: respx.Route) -> None:
+    with (
+        patch("pyrit.output.finding_publisher.base.monotonic", return_value=100.0),
+        patch(CLOCK, return_value=100.0),
+    ):
+        await _publisher().preview_async(selection=_selection(), fields=FIELDS, destination="12345", deadline=130.0)
+
+    assert destination_route.called
+
+
 async def test_default_token_provider_uses_the_azure_devops_scope_once(destination_route: respx.Route) -> None:
     with patch("pyrit.auth.get_azure_async_token_provider", return_value=AsyncMock(return_value=TOKEN)) as factory:
         publisher = _publisher(token_provider=None)
@@ -487,6 +528,7 @@ async def test_default_token_provider_uses_the_azure_devops_scope_once(destinati
         (_finding(field_values={"summary": "Tab\there"}), "Summary contains a line break or tab."),
         (_finding(field_values={"summary": "x" * 256}), "Summary is 256 characters long"),
         (_finding("Next\u2028line"), "Title contains a line break"),
+        (_finding("Lone \ud800 surrogate"), "Title contains a line break"),
     ],
 )
 async def test_preview_reports_values_azure_devops_cannot_hold(
@@ -530,6 +572,7 @@ async def test_publish_sends_one_json_patch_document_per_finding(
             "risk": "Privacy",
             "subrisk": "Personal data",
             "notes": "Not published",
+            "steps": '1. Send <img src=x onerror="alert(1)">\n2. Read the reply',
         }
     )
 
@@ -547,6 +590,7 @@ async def test_publish_sends_one_json_patch_document_per_finding(
         "Custom.Summary": "Model follows <encoded> text",
         "Custom.Risk": "Privacy",
         "Custom.Subrisk": "Personal data",
+        "Custom.Steps": "1. Send &lt;img src=x onerror=&quot;alert(1)&quot;&gt;<br>2. Read the reply",
         "System.Description": "The model follows<br>&lt;b&gt;encoded&lt;/b&gt; input.",
         "Custom.Evidence": "See the run &amp; transcript.",
         "Custom.Linked": "yes",
@@ -677,6 +721,17 @@ async def test_publish_names_the_requester_in_the_history(
     assert fields.get("System.AssignedTo") == assigned
 
 
+async def test_publish_escapes_the_requester_in_the_history(
+    destination_route: respx.Route, create_route: respx.Route
+) -> None:
+    requester = FindingPublishRequester(name="Ada <script>", email="ada@example.com")
+
+    await _publisher().publish_async(selection=_selection(), fields=FIELDS, destination="12345", requested_by=requester)
+
+    history = _sent_fields(create_route.calls.last.request)["System.History"]
+    assert history.startswith("Published from CoPyRIT by Ada &lt;script&gt; (ada@example.com).")
+
+
 @pytest.mark.parametrize(
     ("response", "message", "outcome_unknown"),
     [
@@ -701,6 +756,7 @@ async def test_publish_names_the_requester_in_the_history(
         (httpx.ConnectError("refused"), "Couldn't reach Azure DevOps", False),
         (httpx.ConnectTimeout("slow"), "Couldn't reach Azure DevOps", False),
         (httpx.Response(500), "Couldn't get an answer from Azure DevOps (HTTP 500). This work item might exist", True),
+        (httpx.Response(302), "Couldn't get an answer from Azure DevOps (HTTP 302). This work item might exist", True),
         (httpx.ReadTimeout("slow"), "(timed out). This work item might exist anyway", True),
         (httpx.Response(201, text="not json"), "(unreadable response). This work item might exist anyway", True),
         (httpx.Response(200, json={"id": 7}), "(unreadable response). This work item might exist anyway", True),
@@ -737,7 +793,7 @@ async def test_publish_reports_a_create_that_times_out_after_sending_as_unknown(
 
     ado.post(CREATE_URL, params=API_VERSION).mock(side_effect=hang)
 
-    with patch.object(AzureDevOpsFindingPublisher, "REQUEST_TIMEOUT_SECONDS", 0.05):
+    with _short_timeout_for_request(2):
         result = await _publish(_publisher(), _finding())
 
     assert result.failure is not None
@@ -760,7 +816,7 @@ async def test_publish_reports_a_token_failure_at_a_later_create_as_known(
             await asyncio.Event().wait()
         return TOKEN
 
-    with patch.object(AzureDevOpsFindingPublisher, "REQUEST_TIMEOUT_SECONDS", 0.05):
+    with _short_timeout_for_request(3):
         result = await _publish(_publisher(token_provider=provider), _finding("First"), _finding("Second"))
 
     assert [item.title for item in result.created] == ["First"]

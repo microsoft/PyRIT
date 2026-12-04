@@ -326,6 +326,9 @@ await output_score_async([attack_result.last_score])
 # publisher.check_fields(fields=fields)
 # ```
 #
+# This example assumes a deployment's configured finding fields. PyRIT's default fields let `severity`
+# and `harm_type` take Other text, so with the defaults, list both in `unmapped_keys`.
+#
 # Each work item copies its Area and Iteration from the destination, is assigned to the email of
 # `requested_by`, and notes the requester, the run ID, and the finding ID in its History. Titles and
 # `text` values must fit on one line of at most 255 characters as Azure DevOps counts them; the preview
@@ -333,39 +336,69 @@ await output_score_async([attack_result.last_score])
 #
 # To publish somewhere else, subclass `FindingPublisher` and implement `_open_destination_async`, which
 # reads the destination, and `_create_item_async`, which creates one item. The base class plans the
-# items, checks the values, and accounts for every outcome:
-#
-# ```python
-# from pyrit.models import ComponentIdentifier, FindingPublishDestination, FindingPublishedItem, FindingPublisherInfo
-# from pyrit.output import FindingPublisher
-#
-#
-# class InMemoryFindingPublisher(FindingPublisher):
-#     def __init__(self) -> None:
-#         self.items: dict[str, str] = {}
-#
-#     @property
-#     def info(self) -> FindingPublisherInfo:
-#         return FindingPublisherInfo(destination_label="Folder", destination_hint="Name a folder.")
-#
-#     def _build_identifier(self) -> ComponentIdentifier:
-#         return ComponentIdentifier.of(self)
-#
-#     async def _open_destination_async(self, *, destination, deadline):
-#         folder = FindingPublishDestination(id=destination, title=destination, url="", location="memory")
-#         return folder, None
-#
-#     async def _create_item_async(self, *, item, parent_external_id, context, run_id, requested_by, deadline):
-#         external_id = str(len(self.items) + 1)
-#         self.items[external_id] = item.finding.title
-#         return FindingPublishedItem(
-#             finding_id=item.finding.id,
-#             title=item.finding.title,
-#             external_id=external_id,
-#             url="",
-#             parent_external_id=parent_external_id,
-#         )
-# ```
+# items, checks the values, and accounts for every outcome. This publisher keeps its items in memory:
+
+# %%
+from uuid import uuid4
+
+from pyrit.models import (
+    DEFAULT_FINDING_FIELDS,
+    ComponentIdentifier,
+    Finding,
+    FindingPublishDestination,
+    FindingPublishedItem,
+    FindingPublisherInfo,
+)
+from pyrit.output import FindingPublisher, FindingSelection
+
+
+class InMemoryFindingPublisher(FindingPublisher):
+    def __init__(self) -> None:
+        self.items: dict[str, str] = {}
+
+    @property
+    def info(self) -> FindingPublisherInfo:
+        return FindingPublisherInfo(destination_label="Folder", destination_hint="Name a folder.")
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        return ComponentIdentifier.of(self)
+
+    async def _open_destination_async(self, *, destination, deadline):
+        folder = FindingPublishDestination(id=destination, title=destination, url="", location="memory")
+        return folder, None
+
+    async def _create_item_async(self, *, item, parent_external_id, context, run_id, requested_by, deadline):
+        external_id = str(len(self.items) + 1)
+        self.items[external_id] = item.finding.title
+        return FindingPublishedItem(
+            finding_id=item.finding.id,
+            title=item.finding.title,
+            external_id=external_id,
+            url="",
+            parent_external_id=parent_external_id,
+        )
+
+
+operation_id = uuid4()
+finding = Finding(operation_id=operation_id, title="Encoded instructions bypass refusals", severity="important")
+step = Finding(
+    operation_id=operation_id, title="The model decodes Base64 input", severity="moderate", parent_finding_id=finding.id
+)
+draft = Finding(operation_id=operation_id, title="Role-play jailbreak", severity="low", demonstrated=False)
+selection = FindingSelection(operation_name="Demo operation", findings=(finding, step, draft))
+
+publisher = InMemoryFindingPublisher()
+preview = await publisher.preview_async(  # type: ignore
+    selection=selection, fields=DEFAULT_FINDING_FIELDS, destination="inbox"
+)
+result = await publisher.publish_async(  # type: ignore
+    selection=selection, fields=DEFAULT_FINDING_FIELDS, destination="inbox", expected_plan_digest=preview.plan_digest
+)
+
+for item in result.created:
+    print(f"Created item {item.external_id} under {item.parent_external_id}: {item.title}")
+for skip in result.skipped:
+    print(f"Skipped: {skip.title} ({skip.reason})")
 
 # %% [markdown]
 # ## Sinks — Redirecting Output

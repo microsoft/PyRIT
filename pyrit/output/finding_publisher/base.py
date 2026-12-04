@@ -246,7 +246,12 @@ class FindingPublisher(Identifiable, ABC):
                 fields.check_values(severity=finding.severity, field_values=values)
             except FindingValuesError as exc:
                 problems.append(FindingPublishProblem(finding_id=finding.id, title=finding.title, message=str(exc)))
-        return [*problems, *self._check_plan(plan=plan, fields=fields)]
+        positions = {item.finding.id: index for index, item in enumerate(plan.items)}
+        # A stable sort keeps each finding's value problem before its destination problems.
+        return sorted(
+            [*problems, *self._check_plan(plan=plan, fields=fields)],
+            key=lambda problem: positions.get(problem.finding_id, len(positions)),
+        )
 
     async def _open_async(
         self, *, destination: str, deadline: float | None
@@ -285,11 +290,13 @@ class FindingPublisher(Identifiable, ABC):
         deadline: float | None,
     ) -> bool:
         if _deadline_passed(deadline):
-            run.stopped_reason = self.STOPPED_FOR_TIME
+            run.stop(reason=self.STOPPED_FOR_TIME)
             if not run.created:
                 raise FindingPublishDeadlineError("The time limit passed before any item could be created.")
             return False
         parent = run.destination.id if item.parent_finding_id is None else run.external_ids[item.parent_finding_id]
+        # Stays set only if the call is cancelled, when its request may already have reached the destination.
+        run.in_flight = item
         try:
             published = await self._create_item_async(
                 item=item,
@@ -300,7 +307,7 @@ class FindingPublisher(Identifiable, ABC):
                 deadline=deadline,
             )
         except FindingPublishDeadlineError:
-            run.stopped_reason = self.STOPPED_FOR_TIME
+            run.stop(reason=self.STOPPED_FOR_TIME)
             return False
         except FindingPublishCreateError as exc:
             run.fail(item=item, message=str(exc), outcome_unknown=exc.outcome_unknown, diagnostics=exc.diagnostics)
@@ -330,10 +337,16 @@ class _PublishRun:
     diagnostics: Mapping[str, str] = field(default_factory=dict)
     stopped_reason: str | None = None
     cancelled: bool = False
+    in_flight: FindingPublishPlanItem | None = None
 
     def add(self, *, item: FindingPublishPlanItem, published: FindingPublishedItem) -> None:
         self.created.append(published)
         self.external_ids[item.finding.id] = published.external_id
+        self.in_flight = None
+
+    def stop(self, *, reason: str) -> None:
+        self.stopped_reason = reason
+        self.in_flight = None
 
     def fail(
         self,
@@ -347,11 +360,12 @@ class _PublishRun:
             finding_id=item.finding.id, title=item.finding.title, message=message, outcome_unknown=outcome_unknown
         )
         self.diagnostics = diagnostics or {}
+        self.in_flight = None
 
     @property
     def not_attempted(self) -> tuple[FindingPublishPlanItem, ...]:
-        attempted = len(self.created) + (1 if self.failure is not None else 0)
-        return self.plan.items[attempted:]
+        finished = len(self.created) + (1 if self.failure is not None else 0)
+        return self.plan.items[finished + (1 if self.in_flight is not None else 0) :]
 
     def result(self) -> FindingPublishResult:
         return FindingPublishResult(
@@ -377,6 +391,8 @@ class _PublishRun:
         created = f"created {len(self.created)}"
         if self.created:
             created += f" ({', '.join(item.external_id for item in self.created)})"
+        if self.in_flight is not None:
+            created += ", in flight 1 (outcome unknown)"
         if self.failure is None:
             failure = "no failure"
         else:

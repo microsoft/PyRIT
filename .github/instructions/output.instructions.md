@@ -78,4 +78,4 @@ Finding publishers (`pyrit/output/finding_publisher/`) write findings to another
 - Once the base calls `_create_item_async`, every outcome goes in the result and only cancellation escapes. Raise `FindingPublishCreateError` with `outcome_unknown=False` only when nothing was sent or the response proves nothing was created, and never retry a create that might have succeeded.
 - Never log tokens, names, emails, titles, field values or the service's message text.
 
-When reviewing: reject a publisher that lets an exception other than cancellation escape after its first create.
+When reviewing: reject a subclass that overrides `preview_async`, `publish_async` or the create loop.

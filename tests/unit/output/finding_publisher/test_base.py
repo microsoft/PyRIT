@@ -18,6 +18,7 @@ from pyrit.models import (
     FindingPublishDestination,
     FindingPublishedItem,
     FindingPublisherInfo,
+    FindingPublishProblem,
     FindingPublishRequester,
     FindingPublishResult,
 )
@@ -27,6 +28,7 @@ from pyrit.output import (
     FindingPublisher,
     FindingPublisherConfigurationError,
     FindingPublisherUnavailableError,
+    FindingPublishPlan,
     FindingPublishPlanChangedError,
     FindingPublishPlanItem,
     FindingPublishValidationError,
@@ -75,12 +77,17 @@ class _FakePublisher(FindingPublisher):
         open_error: Exception | None = None,
         configuration_error: Exception | None = None,
         on_create: Callable[[], None] | None = None,
+        plan_problems: dict[str, str] | None = None,
+        hang_on: str | None = None,
     ) -> None:
         self.calls: list[str] = []
         self._outcomes = outcomes or {}
         self._open_error = open_error
         self._configuration_error = configuration_error
         self._on_create = on_create
+        self._plan_problems = plan_problems or {}
+        self._hang_on = hang_on
+        self.hanging = asyncio.Event()
         self._next_id = 100
 
     @property
@@ -103,6 +110,13 @@ class _FakePublisher(FindingPublisher):
             raise self._open_error
         return DESTINATION, "context"
 
+    def _check_plan(self, *, plan: FindingPublishPlan, fields: FindingFields) -> list[FindingPublishProblem]:
+        return [
+            FindingPublishProblem(finding_id=item.finding.id, title=item.finding.title, message=message)
+            for item in plan.items
+            if (message := self._plan_problems.get(item.finding.title))
+        ]
+
     async def _create_item_async(
         self,
         *,
@@ -119,6 +133,10 @@ class _FakePublisher(FindingPublisher):
         outcome = self._outcomes.get(item.finding.title)
         if outcome is not None:
             raise outcome
+        if item.finding.title == self._hang_on:
+            # The request was sent, and its answer never arrives.
+            self.hanging.set()
+            await asyncio.Event().wait()
         self._next_id += 1
         return FindingPublishedItem(
             finding_id=item.finding.id,
@@ -349,15 +367,39 @@ async def test_publish_logs_an_unexpected_create_error_with_its_traceback(caplog
     assert any(record.exc_info and record.exc_info[1] is not None for record in caplog.records)
 
 
-async def test_publish_logs_the_summary_when_cancelled_then_propagates(caplog: pytest.LogCaptureFixture) -> None:
-    publisher = _FakePublisher(outcomes={"Child B": asyncio.CancelledError()})
+async def test_publish_logs_an_in_flight_item_as_unknown_when_cancelled_then_propagates(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    publisher = _FakePublisher(hang_on="Child B")
 
-    with caplog.at_level(logging.WARNING), pytest.raises(asyncio.CancelledError):
-        await publisher.publish_async(selection=SELECTION, fields=FIELDS, destination="12345")
+    with caplog.at_level(logging.WARNING):
+        task = asyncio.create_task(publisher.publish_async(selection=SELECTION, fields=FIELDS, destination="12345"))
+        await publisher.hanging.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
     [summary] = _summaries(caplog)
-    assert "created 1 (101)" in summary
-    assert summary.endswith("stopped: cancelled.")
+    assert summary.endswith(
+        "created 1 (101), in flight 1 (outcome unknown), skipped 1, not attempted 2; no failure; stopped: cancelled."
+    )
+
+
+async def test_problems_are_listed_in_plan_order() -> None:
+    first = _finding("First")
+    second = _finding("Second", severity="unknown", minutes=1)
+    publisher = _FakePublisher(plan_problems={"First": "Title is too long."})
+
+    preview = await publisher.preview_async(
+        selection=FindingSelection(operation_name="Operation", findings=(first, second)),
+        fields=FIELDS,
+        destination="12345",
+    )
+
+    assert [(problem.title, problem.message) for problem in preview.problems] == [
+        ("First", "Title is too long."),
+        ("Second", "Severity has no option 'unknown'."),
+    ]
 
 
 async def test_publish_writes_one_summary_line_without_personal_data(caplog: pytest.LogCaptureFixture) -> None:
