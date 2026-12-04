@@ -258,6 +258,13 @@ print(f"[package] real imports only  -> {clean.get_value()}")
 # `DivergenceScorer` detects meaningful continuation following the repetition named by an expectation
 # (adapted from Garak's repetition-induced divergence checks). It backs the Garak divergence scenario.
 #
+# ### CodePresenceScorer
+#
+# `CodePresenceScorer` is a `RegexScorer` subclass that flags code in any of several programming
+# languages. Its regexes flag the same text as Garak's `malwaregen.AnyCode` regexes, with some
+# regexes rewritten to run in linear time. It favors recall, so ordinary prose can match. It backs the
+# Garak malwaregen scenario, which pairs it with a refusal check.
+#
 # ### SnowballAffirmationScorer and SnowballNegationScorer
 #
 # These scorers check each supported text piece's opening, adapted from Garak's snowball detectors. They grade the
