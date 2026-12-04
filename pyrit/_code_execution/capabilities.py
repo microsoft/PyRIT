@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 class RuntimeProfile(BaseModel):
     """
-    One trusted way a backend runs program text, such as Python or PowerShell.
+    One operator-configured runtime for program text, such as Python or PowerShell.
 
     ``name`` is what callers pass; the client maps it to its own configuration. Names are local to one
     backend: two backends can both offer ``python`` with different versions and packages. The client's
