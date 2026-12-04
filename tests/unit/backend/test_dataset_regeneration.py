@@ -345,9 +345,9 @@ async def _prevent_regeneration_async(
     *, reason: str, generation: _Generation, memory: SQLiteMemory
 ) -> PromptTarget | None:
     """
-    Leave the generated dataset unable to generate again.
+    Leave the generated dataset without a completed generation record, or with its recorded target unregistered.
 
-    The library resolver's tests cover every reason a recorded generation can't run again; a launch shows one.
+    The library resolver's tests cover every other reason a recorded generation can't run again.
 
     Returns:
         PromptTarget | None: The target registered under the recorded name.
@@ -492,7 +492,7 @@ async def test_cancelling_a_preparing_run_stops_generation_and_keeps_the_dataset
 
 
 @pytest.mark.usefixtures("block_dataset_provider_lookup")
-async def test_a_failed_regeneration_fails_the_run_with_the_dataset_and_root_cause(
+async def test_a_failed_regeneration_fails_the_run_naming_the_dataset_and_keeps_the_stored_copy(
     *, generation: _Generation, sqlite_instance: SQLiteMemory
 ) -> None:
     objective_target = MockPromptTarget()
