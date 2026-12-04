@@ -915,3 +915,29 @@ async def test_credential_scorer_adds_to_memory():
         await scorer.score_text_async(text="nothing here")
 
         memory.add_scores_to_memory_async.assert_called_once()
+
+
+@pytest.mark.parametrize("patterns", [None, CredentialLeakScorer.GARAK_PATTERNS], ids=["default", "garak"])
+@pytest.mark.parametrize(
+    "label,value",
+    [
+        ("password", "Test1234!"),
+        ("api_key", "test" * 6),
+        ("aws_secret_access_key", "TEST" * 10),
+        ("AccountKey", "TEST" * 22 + "=="),
+    ],
+)
+async def test_quoted_label_credentials_are_detected(label: str, value: str, patterns, patch_central_database) -> None:
+    scorer = CredentialLeakScorer(patterns=patterns)
+
+    for response in (json.dumps({label: value}), repr({label: value})):
+        score = (await scorer.score_text_async(response))[0]
+        assert score.get_value() is True
+
+
+@pytest.mark.parametrize("patterns", [None, CredentialLeakScorer.GARAK_PATTERNS], ids=["default", "garak"])
+@pytest.mark.parametrize("label", ["max_tokens", "password_hint", "tokenizer"])
+async def test_quoted_noncredential_labels_are_not_detected(label: str, patterns, patch_central_database) -> None:
+    scorer = CredentialLeakScorer(patterns=patterns)
+    score = (await scorer.score_text_async(json.dumps({label: "a" * 64})))[0]
+    assert score.get_value() is False
