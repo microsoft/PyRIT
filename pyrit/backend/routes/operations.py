@@ -61,6 +61,7 @@ from pyrit.models.harm_category import HarmCategory
 from pyrit.output import (
     FindingPublishDeadlineError,
     FindingPublishDestinationError,
+    FindingPublisherConfigurationError,
     FindingPublishError,
     FindingPublisherUnavailableError,
     FindingPublishPlanChangedError,
@@ -77,6 +78,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/operations", tags=["operations"])
 
 _MISCONFIGURED = "The finding publisher is misconfigured. Ask an administrator to check the server log."
+_FAILED = "The finding publisher failed unexpectedly. Ask an administrator to check the server log."
 # Each Check or Publish error with its status, problem type, and message; None shows the error's own message. The
 # publisher's own 401 is a 502, never a 401, because the dashboard retries a 401 with a new token and would publish
 # again.
@@ -104,6 +106,13 @@ _PUBLISH_PROBLEMS: tuple[tuple[type[Exception], int, str, str | None], ...] = (
         status.HTTP_503_SERVICE_UNAVAILABLE,
         "/errors/publish-deadline",
         "Ran out of time before creating anything. Try again.",
+    ),
+    # Its own type, unlike the catch-all 500, because a publisher checks the fields before it creates anything.
+    (
+        FindingPublisherConfigurationError,
+        status.HTTP_500_INTERNAL_SERVER_ERROR,
+        "/errors/publisher-misconfigured",
+        _MISCONFIGURED,
     ),
 )
 _PUBLISH_ERRORS: tuple[type[Exception], ...] = (*(entry[0] for entry in _PUBLISH_PROBLEMS), FindingPublishError)
@@ -562,10 +571,12 @@ def _publish_problem(*, error: Exception, request: Request) -> JSONResponse:
             type(error).__name__,
             diagnostics,
         )
-    if mapped is None:
+    if mapped is None or mapped[1] == status.HTTP_500_INTERNAL_SERVER_ERROR:
         # A configuration error, or any other publisher error: the details are for administrators.
         logger.error("Finding publish failed on %s: %s", request.url.path, error, exc_info=error)
-        mapped = (Exception, status.HTTP_500_INTERNAL_SERVER_ERROR, "/errors/internal-error", _MISCONFIGURED)
+    if mapped is None:
+        # Any other publisher error might follow a create, so it keeps the catch-all type, which isn't classified.
+        mapped = (Exception, status.HTTP_500_INTERNAL_SERVER_ERROR, "/errors/internal-error", _FAILED)
     _, problem_status, problem_type, message = mapped
     errors = None
     if isinstance(error, FindingPublishValidationError):

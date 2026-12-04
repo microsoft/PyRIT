@@ -441,10 +441,16 @@ def test_requester_is_none_when_sign_in_is_off() -> None:
         (
             "configuration",
             500,
-            "/errors/internal-error",
+            "/errors/publisher-misconfigured",
             "The finding publisher is misconfigured. Ask an administrator to check the server log.",
         ),
         ("deadline", 503, "/errors/publish-deadline", "Ran out of time before creating anything. Try again."),
+        (
+            "unexpected",
+            500,
+            "/errors/internal-error",
+            "The finding publisher failed unexpectedly. Ask an administrator to check the server log.",
+        ),
     ],
 )
 async def test_errors_map_to_their_status(
@@ -466,6 +472,7 @@ async def test_errors_map_to_their_status(
                 "Azure DevOps rejected the publishing identity's credentials."
             ),
             "deadline": FindingPublishDeadlineError("The time limit passed."),
+            "unexpected": FindingPublishError("A publisher error the routes don't map."),
         }.get(case),
         configuration_error=FindingPublisherConfigurationError("Map 'severity'.") if case == "configuration" else None,
     )
@@ -799,16 +806,13 @@ def test_contract_fixture_matches_the_api_types() -> None:
 def test_contract_fixture_classifies_every_problem_a_publish_can_return() -> None:
     contract = json.loads(CONTRACT.read_text(encoding="utf-8"))["problem_types"]
     check_again, nothing_created = set(contract["check_again"]), set(contract["nothing_created"])
-    # Each problem the routes return, and the app's handlers for invalid requests and unexpected errors. A publish
-    # reports every outcome in its 200 result once it starts creating, so each of these means nothing was created.
-    returned = {entry[2] for entry in operation_routes._PUBLISH_PROBLEMS} | {
-        "/errors/validation-error",
-        "/errors/bad-request",
-        "/errors/internal-error",
-    }
+    # Each problem the routes map, all raised before anything is created, and FastAPI's invalid-request problem. The
+    # app's catch-all types for unexpected errors stay unclassified, because such an error could follow a create.
+    classified = {entry[2] for entry in operation_routes._PUBLISH_PROBLEMS} | {"/errors/validation-error"}
 
     assert check_again.isdisjoint(nothing_created)
-    assert check_again | nothing_created == returned
+    assert check_again | nothing_created == classified
+    assert {"/errors/internal-error", "/errors/bad-request"}.isdisjoint(classified)
     # These need a different selection or a new Check; the rest can be published again once the cause is fixed.
     assert check_again == {
         "/errors/publish-plan-changed",

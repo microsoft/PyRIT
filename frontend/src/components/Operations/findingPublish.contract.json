@@ -82,12 +82,11 @@
       "/errors/validation-error"
     ],
     "nothing_created": [
-      "/errors/bad-request",
-      "/errors/internal-error",
       "/errors/not-found",
       "/errors/public-origin",
       "/errors/publish-deadline",
       "/errors/publish-destination",
+      "/errors/publisher-misconfigured",
       "/errors/publisher-unavailable"
     ]
   }
