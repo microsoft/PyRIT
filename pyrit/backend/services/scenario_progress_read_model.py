@@ -245,7 +245,10 @@ class ScenarioProgressReadModel:
                 for delta in entry.deltas
             )
             was_terminal = entry.summary_state is not None and entry.summary_state.terminal
-            if has_unenriched_identifier and (not terminal or not was_terminal):
+            # Concurrent attacks stamp a result when it finishes but may save it after a later-stamped
+            # one, behind a cursor read while the run was live. Every result is saved before the run
+            # stops, so the first read of a stopped run starts again from the beginning.
+            if (terminal and not was_terminal) or (has_unenriched_identifier and not terminal):
                 entry = None
         if entry is None or entry.plan_signature != plan_signature:
             entry = _ProgressCacheEntry(plan_signature=plan_signature)
@@ -586,8 +589,7 @@ class ScenarioProgressReadModel:
         groups_by_technique: dict[str, list[ScenarioRunPlanAtomicGroup]] = {}
         groups_by_display: dict[str, list[ScenarioRunPlanAtomicGroup]] = {}
         for group in plan.atomic_groups:
-            technique_name = group.technique_name or group.display_group
-            groups_by_technique.setdefault(technique_name, []).append(group)
+            groups_by_technique.setdefault(group.technique_label, []).append(group)
             groups_by_display.setdefault(group.display_group, []).append(group)
         display_groups: list[ScenarioDisplayGroupProgress] = []
         for display_group, groups in groups_by_display.items():
@@ -727,6 +729,8 @@ class ScenarioProgressReadModel:
             precision=official_metrics.precision,
             recall=official_metrics.recall,
             average_score_time_seconds=official_metrics.average_score_time_seconds,
+            num_responses=official_metrics.num_responses,
+            num_input_responses=official_metrics.num_input_responses,
         )
 
     @staticmethod

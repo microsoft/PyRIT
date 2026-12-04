@@ -22,9 +22,11 @@ const STORED = [
 ]
 
 type ControlAction = 'reset' | 'status' | 'hold_estimate' | 'release_estimate' | 'fail_estimate'
-  | 'hold_metadata' | 'release_metadata' | 'fail_metadata'
+  | 'hold_metadata' | 'release_metadata' | 'fail_metadata' | 'hold_provider' | 'release_provider' | 'fail_provider'
 
 interface FixtureStatus {
+  provider_calls: number
+  provider_waiting: boolean
   estimate_waiting: boolean
   metadata_waiting: boolean
   preparations: number
@@ -133,6 +135,26 @@ async function assertNoPreparation(request: APIRequestContext): Promise<FixtureS
   return status
 }
 
+async function launchScan(page: Page): Promise<Response> {
+  const launch = page.getByRole('button', { name: 'Launch scan', exact: true })
+  await expect(launch).toBeEnabled()
+  await launch.click()
+  const preview = page.getByRole('dialog', { name: 'Run preview' })
+  await expect(preview.getByRole('button', { name: 'Launch scan', exact: true })).toBeEnabled()
+  const starting = page.waitForResponse((response: Response) =>
+    new URL(response.url()).pathname === '/api/scenarios/runs' && response.request().method() === 'POST')
+  await preview.getByRole('button', { name: 'Launch scan', exact: true }).click()
+  const started = await starting
+  expect(started.status(), await started.text()).toBe(202)
+  return started
+}
+
+async function readRun(request: APIRequestContext, run: ScenarioRunSummary): Promise<ScenarioRunSummary> {
+  const reading = await request.get(`/api/scenarios/runs/${run.scenario_result_id}`, { headers: compatibilityHeaders() })
+  expect(reading.status()).toBe(200)
+  return reading.json()
+}
+
 async function completedRun(request: APIRequestContext, run: ScenarioRunSummary): Promise<ScenarioRunSummary> {
   const deadline = performance.now() + RUN_COMPLETION_TIMEOUT_MS
   let latest = run
@@ -187,15 +209,148 @@ test.afterEach(async ({ request }: { request: APIRequestContext }, testInfo: Tes
   await attachJson(testInfo, 'fixture-isolation-and-estimates', status)
 })
 
+for (const fixed of [false, true]) {
+  test(`launches a preparing run while the background provider is held${fixed ? ' with fixed sources' : ''}`, async ({ page, request }: DatasetTestContext, testInfo: TestInfo): Promise<void> => {
+    const scenarioName = fixed ? 'offline.fixed_background_datasets' : 'offline.background_datasets'
+    const name = `background_loading_${fixed ? 'fixed_' : ''}${presetSuffix(testInfo)}`
+    const errors: string[] = []
+    page.on('pageerror', (error: Error) => { errors.push(error.message) })
+    await savePreset(request, { name, scenario_name: scenarioName, techniques: ['dataset_direct'] })
+    await control(request, 'hold_provider')
+    try {
+      await page.goto(presetScannerRoutePath(scenarioName, name))
+      await page.getByTestId('scenario-target-select').selectOption(TARGET)
+      const launch = page.getByRole('button', { name: 'Launch scan', exact: true })
+      // Opening the scan loads its missing dataset on its own, once, while Launch stays usable.
+      await expect.poll(async () => (await control(request, 'status')).provider_waiting).toBe(true)
+      const datasets = page.getByRole('region', { name: 'Datasets', exact: true })
+      await expect(datasets.getByRole('status')).toHaveText('Loading datasets...')
+      await expect(datasets.getByRole('button', { name: /Load datasets/ })).toHaveCount(0)
+      await expect(launch).toBeEnabled()
+      const opened = await control(request, 'status')
+      expect(opened.preparations).toBe(1)
+      expect(opened.provider_calls).toBe(1)
+      expect(opened.stored.some((item) => item.name === 'acceptance_background')).toBe(false)
+      await capture(page, testInfo, 'automatic-load-provider-held', launch)
+      await page.getByRole('spinbutton', { name: 'Max concurrency', exact: true }).fill('2')
+      const started = await launchScan(page)
+      const launchRequest: RunScenarioRequest = started.request().postDataJSON()
+      expect(launchRequest.prepare_in_background).toBe(true)
+      expect(launchRequest.max_concurrency).toBe(2)
+      const run: ScenarioRunSummary = await started.json()
+      expect(run.dataset_preparation_pending).toBe(true)
+      await expect(page).toHaveURL(new RegExp(`${scenarioRunRoutePath(run.scenario_result_id)}$`))
+      await expect(page.getByTestId('run-state-badge')).toHaveText('Preparing datasets')
+      // With the automatic load in flight, the run waits for that writer and then finds the dataset stored,
+      // rather than fetching it again.
+      await expect.poll(async () => (await control(request, 'status')).preparations).toBe(2)
+      const held = await control(request, 'status')
+      expect(held.provider_calls).toBe(1)
+      expect(held.sent).toEqual([])
+      await expect(page.getByText(/saved execution plan is incomplete/)).toHaveCount(0)
+      await expect(page.getByText('Preparing selected datasets. Execution will start when loading finishes.', { exact: true }))
+        .toBeVisible()
+      await capture(page, testInfo, 'preparing-run-provider-held', page.getByTestId('run-state-badge'))
+      await control(request, 'release_provider')
+      const finished = await completedRun(request, run)
+      expect(finished.dataset_preparation_pending).toBe(false)
+      expect(finished.completed_attacks).toBe(1)
+      await expect(page.getByTestId('run-state-badge')).toHaveText('Completed')
+      const after = await control(request, 'status')
+      expect(after.provider_calls).toBe(1)
+      expect(after.preparations).toBe(2)
+      expect(after.stored).toContainEqual({ name: 'acceptance_background', count: 1 })
+      expect(after.sent).toHaveLength(1)
+      await attachJson(testInfo, 'background-preparation', { launchRequest, run, finished, after })
+    } finally {
+      await control(request, 'release_provider')
+    }
+    expect(errors).toEqual([])
+  })
+}
+
+test('launches an inline-only scan eagerly despite an estimate failure, without dataset preparation', async ({ page, request }: DatasetTestContext, testInfo: TestInfo): Promise<void> => {
+  const name = `inline_no_dataset_${presetSuffix(testInfo)}`
+  const errors: string[] = []
+  page.on('pageerror', (error: Error) => { errors.push(error.message) })
+  await savePreset(request, { name, scenario_name: 'technique.execute', techniques: ['dataset_direct'] })
+  await control(request, 'fail_estimate')
+  await page.goto(presetScannerRoutePath('technique.execute', name))
+  await page.getByTestId('scenario-target-select').selectOption(TARGET)
+  await page.getByRole('textbox', { name: 'objective', exact: true }).fill('Say hello without datasets.')
+  await expect(page.getByText(/Deliberate offline estimate failure/)).toBeVisible()
+  const started = await launchScan(page)
+  expect(started.request().postDataJSON().prepare_in_background).toBeUndefined()
+  const run: ScenarioRunSummary = await started.json()
+  expect(run.dataset_preparation_pending).toBe(false)
+  await completedRun(request, run)
+  await expect(page.getByTestId('run-state-badge')).toHaveText('Completed')
+  await capture(page, testInfo, 'inline-eager-run-completed', page.getByTestId('run-state-badge'))
+  const after = await control(request, 'status')
+  expect(after.provider_calls).toBe(0)
+  expect(after.provider_lookups).toBe(0)
+  expect(after.preparations).toBe(1)
+  expect(errors).toEqual([])
+})
+
+test('keeps a run whose dataset preparation failed out of Resume', async ({ page, request }: DatasetTestContext, testInfo: TestInfo): Promise<void> => {
+  const scenarioName = 'offline.background_datasets'
+  const name = `background_failure_${presetSuffix(testInfo)}`
+  const errors: string[] = []
+  page.on('pageerror', (error: Error) => { errors.push(error.message) })
+  await savePreset(request, { name, scenario_name: scenarioName, techniques: ['dataset_direct'] })
+  await control(request, 'hold_provider')
+  await control(request, 'fail_provider')
+  try {
+    await page.goto(presetScannerRoutePath(scenarioName, name))
+    await page.getByTestId('scenario-target-select').selectOption(TARGET)
+    // The page's automatic load fails first, shows its error with Retry, and leaves Launch usable.
+    await expect.poll(async () => (await control(request, 'status')).provider_waiting).toBe(true)
+    await control(request, 'release_provider')
+    const datasets = page.getByRole('region', { name: 'Datasets', exact: true })
+    await expect(datasets.getByRole('alert').filter({ hasText: 'Synthetic provider failed.' })).toBeVisible()
+    await expect(datasets.getByRole('button', { name: 'Retry loading acceptance_background', exact: true })).toBeVisible()
+    await capture(page, testInfo, 'automatic-load-failed', datasets)
+    await control(request, 'hold_provider')
+    const started = await launchScan(page)
+    const run: ScenarioRunSummary = await started.json()
+    expect(run.dataset_preparation_pending).toBe(true)
+    await expect.poll(async () => (await control(request, 'status')).provider_waiting).toBe(true)
+    await control(request, 'release_provider')
+    await expect.poll(async () => (await readRun(request, run)).status).toBe('FAILED')
+    const failed = await readRun(request, run)
+    expect(failed.dataset_preparation_pending).toBe(true)
+    expect(failed.error).toContain('Synthetic provider failed.')
+    await expect(page.getByTestId('run-state-badge')).toHaveText('Failed')
+    await expect(page.getByText(/Scan initialization failed before execution/)).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Resume', exact: true })).toHaveCount(0)
+    await capture(page, testInfo, 'failed-preparation-run', page.getByTestId('run-state-badge'))
+    await page.goto(`/scanner/history?id=${run.scenario_result_id}`)
+    const row = page.getByTestId(`scenario-history-row-${run.scenario_result_id}`)
+    await expect(row).toContainText('Stopped before execution')
+    await expect(page.getByTestId(`scenario-history-resume-${run.scenario_result_id}`)).toHaveCount(0)
+    await capture(page, testInfo, 'failed-preparation-history', row)
+    const after = await control(request, 'status')
+    // One fetch for the automatic load and one for the run's own preparation; both failed.
+    expect(after.provider_calls).toBe(2)
+    expect(after.sent).toEqual([])
+    expect(after.stored.some((item) => item.name === 'acceptance_background')).toBe(false)
+  } finally {
+    await control(request, 'release_provider')
+  }
+  expect(errors).toEqual([])
+})
+
 test('configures, saves, refreshes, estimates without a target, and launches the same dataset request', async ({ page, request }: DatasetTestContext, testInfo: TestInfo): Promise<void> => {
   const name = `dataset_journey_${presetSuffix(testInfo)}`
   const errors: string[] = []
   page.on('pageerror', (error: Error) => { errors.push(error.message) })
   await page.goto('/registry/scenario-presets/new')
-  const presetName = page.getByRole('textbox', { name: 'Name', exact: true })
+  const newPreset = page.getByRole('dialog', { name: 'New preset' })
+  const presetName = newPreset.getByRole('textbox', { name: /^Name/ })
   await presetName.focus()
   await presetName.pressSequentially(name)
-  const scenario = page.getByRole('combobox', { name: 'Scenario', exact: true })
+  const scenario = newPreset.getByRole('combobox', { name: /^Scenario/ })
   await scenario.focus()
   await scenario.press('Enter')
   const scenarioOption = page.getByRole('option', { name: SCENARIO, exact: true })
@@ -210,16 +365,32 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   await expect(scenario).toHaveAttribute('aria-activedescendant', optionId)
   await scenario.press('Enter')
   await expect(scenario).toHaveValue(SCENARIO)
+  const creatingScenario = page.waitForResponse((response: Response) =>
+    new URL(response.url()).pathname === '/api/scenario-presets' && response.request().method() === 'POST')
+  await newPreset.getByRole('button', { name: 'Create', exact: true }).focus()
+  await page.keyboard.press('Enter')
+  const createdResponse = await creatingScenario
+  expect(createdResponse.status(), await createdResponse.text()).toBe(201)
+  const created: ScenarioPresetResponse = await createdResponse.json()
+  // A new preset's first scenario starts from the scenario's defaults.
+  expect(created.preset.scenario_name).toBe(SCENARIO)
+  expect(created.preset.techniques ?? null).toBeNull()
+  expect(created.preset.datasets ?? null).toBeNull()
+  const scenarioName = created.preset.name
+  await expect(newPreset).toHaveCount(0)
+  // The new preset opens on its own, so its scenario's Edit is ready.
+  await page.getByRole('button', { name: `Edit ${scenarioName}`, exact: true }).click()
+  await expect(page).toHaveURL(presetEditorRoutePath(scenarioName))
   await expect(page.getByRole('button', { name: 'Edit acceptance_secondary objective limit' })).toHaveText('Up to 4 of 6')
 
   const search = page.getByRole('combobox', { name: 'Add dataset', exact: true })
   await search.focus()
   await search.pressSequentially('SEARCHABLE')
-  await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['acceptance_searchable (local)'])
+  await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['acceptance_searchable (Local files)'])
   await capture(page, testInfo, 'dataset-search-keyboard', search)
   await search.press('ArrowDown')
   await search.press('Enter')
-  await expect(page.getByRole('row').filter({ hasText: 'acceptance_searchable (local)' })).toBeVisible()
+  await expect(page.getByRole('row').filter({ hasText: 'acceptance_searchable (Local files)' })).toBeVisible()
   await setLimit(page, 'acceptance_primary objective limit', '3')
   await setLimit(page, 'acceptance_searchable objective limit', '1')
   await setLimit(page, 'Maximum objectives', '4')
@@ -230,11 +401,11 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   await expect(page.getByRole('button', { name: 'Edit acceptance_primary objective limit' })).toBeFocused()
 
   const saving = page.waitForResponse((response: Response) =>
-    new URL(response.url()).pathname === '/api/scenario-presets' && response.request().method() === 'POST')
-  await page.getByRole('button', { name: 'Save preset', exact: true }).focus()
+    new URL(response.url()).pathname === `/api/scenario-presets/${scenarioName}` && response.request().method() === 'PUT')
+  await page.getByRole('button', { name: 'Save scenario', exact: true }).focus()
   await page.keyboard.press('Enter')
   const savedResponse = await saving
-  expect(savedResponse.status(), await savedResponse.text()).toBe(201)
+  expect(savedResponse.status(), await savedResponse.text()).toBe(200)
   const saved: ScenarioPresetResponse = await savedResponse.json()
   const datasets = saved.preset.datasets
   expect(datasets).toMatchObject({
@@ -247,13 +418,13 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   })
   expect(saved.preset).not.toHaveProperty('target_name')
   await expect(page).toHaveURL(/\/registry\/scenario-presets$/)
-  await page.goto(presetEditorRoutePath(name))
+  await page.goto(presetEditorRoutePath(scenarioName))
   await page.reload()
   await expect(page.getByRole('button', { name: 'Edit acceptance_primary objective limit' })).toHaveText('Up to 3 of 8')
   await expect(page.getByRole('button', { name: 'Edit acceptance_searchable objective limit' })).toHaveText('Up to 1 of 3')
 
   const estimating = nextEstimate(page)
-  await page.goto(presetScannerRoutePath(SCENARIO, name))
+  await page.goto(presetScannerRoutePath(SCENARIO, scenarioName))
   const response = await estimating
   const estimate = await expectBudget(response, 4)
   expect(response.request().postDataJSON().target_name).toBeUndefined()
@@ -301,7 +472,11 @@ test('configures, saves, refreshes, estimates without a target, and launches the
   const started = await starting
   expect(started.status(), await started.text()).toBe(202)
   const launchRequest: RunScenarioRequest = started.request().postDataJSON()
-  expect(launchRequest.datasets).toEqual(datasets)
+  // The scanner sends only the scan-level loading policy, so the saved preset's unset per-source fetch (null) is
+  // left out of the launch request; every other dataset setting is sent as saved.
+  expect(launchRequest.datasets).toEqual({
+    ...datasets, sources: datasets?.sources?.map((source) => ({ ...source, fetch: undefined })),
+  })
   const run: ScenarioRunSummary = await started.json()
   const completed = await completedRun(request, run)
   expect(completed).toMatchObject({ total_attacks: 4, completed_attacks: 4, planned_total_available: true, error: null })

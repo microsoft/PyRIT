@@ -98,7 +98,6 @@ class PyRITShell(cmd.Cmd):
         run <scenario> [opts]      - Run a scenario with optional parameters
         scenario-history [N]       - List the last N (default 10) scenario runs
         scenario-results [id]      - Inspect a run: --view overview|attacks|conversations|full
-        print-scenario [id]        - Deprecated alias for 'scenario-results'
         start-server               - Start a local backend server
         stop-server                - Stop the owned backend server
         help [command]             - Show help for a command
@@ -454,7 +453,7 @@ class PyRITShell(cmd.Cmd):
             --datasets <name[:N|:all]> ...  Select sources and optional caps
             --max-per-dataset <N|all>       Default per-source cap
             --max-total <N|all>             Combined attack-group cap
-            --dataset-fetch <policy>       never, if_missing, or always (replace stored data)
+            --dataset-fetch <policy>       if_missing or always (replace stored data); never is deprecated
             --dataset-names <name> ...      Deprecated source selection
             --max-dataset-size <N>          Deprecated total cap
             --<scenario-flag> <value>       Scenario-declared parameters (see list-scenarios)
@@ -809,27 +808,6 @@ class PyRITShell(cmd.Cmd):
         except Exception as exc:
             _print_shell_exception(exc=exc)
             return
-
-    def do_print_scenario(self, arg: str) -> None:
-        """
-        Print a scenario run's overview (deprecated alias for ``scenario-results``).
-
-        Equivalent to ``scenario-results <id>``, whose default ``overview`` view
-        produces the same output.
-
-        Usage:
-            print-scenario <scenario_result_id>
-        """
-        from pyrit.common import print_deprecation_message
-
-        print_deprecation_message(
-            old_item="print-scenario",
-            new_item="scenario-results",
-            removed_in="1.3.0",
-        )
-        # DeprecationWarning is suppressed by default in the REPL, so also print a visible note.
-        print("Note: 'print-scenario' is deprecated; use 'scenario-results <id>' instead.")
-        self.do_scenario_results(arg.strip())
 
     # ------------------------------------------------------------------
     # Server management
