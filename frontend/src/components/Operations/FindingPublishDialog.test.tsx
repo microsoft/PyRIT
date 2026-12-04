@@ -43,13 +43,17 @@ function apiError(
   return { isAxiosError: true, response: { status, data: { type, detail, ...(errors ? { errors } : {}) } } }
 }
 
-function renderDialog(): void {
-  render(
+function dialogElement(fieldsRevision: number): React.ReactElement {
+  return (
     <FluentProvider theme={webLightTheme}>
-      <FindingPublishDialog operation={OPERATION} fields={DEFAULT_FINDING_FIELDS_FIXTURE} fieldsRevision={0}
-        publisher={PUBLISHER} />
-    </FluentProvider>,
+      <FindingPublishDialog operation={OPERATION} fields={DEFAULT_FINDING_FIELDS_FIXTURE}
+        fieldsRevision={fieldsRevision} publisher={PUBLISHER} />
+    </FluentProvider>
   )
+}
+
+function renderDialog(): void {
+  render(dialogElement(0))
 }
 
 async function openDialog(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
@@ -180,6 +184,36 @@ describe('FindingPublishDialog', () => {
 
     await user.click(within(dialog).getByRole('checkbox', { name: 'Writes the payload' }))
 
+    expect(within(dialog).queryByRole('region', { name: 'Check' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Publish' })).toBeDisabled()
+  })
+
+  it('needs a new Check after the selection changes and changes back', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    const dialog = await checkFindings(user)
+    const row = within(dialog).getByRole('checkbox', { name: 'Writes the payload' })
+
+    await user.click(row)
+    await user.click(row)
+
+    expect(row).toBeChecked()
+    expect(within(dialog).queryByRole('region', { name: 'Check' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Publish' })).toBeDisabled()
+  })
+
+  it('drops the Check when changed finding fields reload a different list', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(dialogElement(0))
+    const dialog = await checkFindings(user)
+    // A teammate deleted a selected finding; the reload for changed fields no longer lists it.
+    jest.mocked(operationsApi.listFindings).mockResolvedValue({
+      items: [PARENT, CHILD], has_more: false, next_offset: null,
+    })
+
+    rerender(dialogElement(1))
+
+    await within(dialog).findByRole('checkbox', { name: 'Select all' })
     expect(within(dialog).queryByRole('region', { name: 'Check' })).not.toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Publish' })).toBeDisabled()
   })
