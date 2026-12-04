@@ -284,7 +284,7 @@ class TestDeployInstanceContract(unittest.TestCase):
         commands = [call.kwargs["args"] for call in run_az.call_args_list]
         return next(command for command in commands if command[:3] == ["sql", "db", "create"])
 
-    def test_sql_database_defaults_to_basic_service_objective(self):
+    def test_sql_database_defaults_to_basic_service_level_objective(self):
         command = self._database_create_command()
         self.assertEqual(command[command.index("--service-objective") + 1], "Basic")
         self.assertNotIn("--capacity", command)
@@ -293,11 +293,13 @@ class TestDeployInstanceContract(unittest.TestCase):
             "--acr-name", "sharedacr", "--container-image", "sharedacr.azurecr.io/pyrit:abc123",
             "--allowed-groups", GROUP_ID, "--admin-group", GROUP_ID,
         ]  # fmt: skip
-        self.assertEqual(DEPLOY.parse_args(required).sql_service_objective, "Basic")
-        self.assertEqual(DEPLOY.parse_args([*required, "--sql-service-objective", "S3"]).sql_service_objective, "S3")
+        self.assertEqual(DEPLOY.parse_args(required).sql_service_level_objective, "Basic")
+        self.assertEqual(
+            DEPLOY.parse_args([*required, "--sql-service-objective", "S3"]).sql_service_level_objective, "S3"
+        )
 
-    def test_sql_database_uses_requested_service_objective(self):
-        command = self._database_create_command(service_objective="S3")
+    def test_sql_database_uses_requested_service_level_objective(self):
+        command = self._database_create_command(service_level_objective="S3")
         self.assertEqual(command[command.index("--service-objective") + 1], "S3")
 
 
