@@ -29,4 +29,3 @@ export const NAVIGATION_ITEMS: readonly NavigationItem[] = [
   { view: 'registry', label: 'Registry', icon: <ScriptRegular /> },
   { view: 'configuration', label: 'Configuration', icon: <SettingsRegular /> },
 ]
-
