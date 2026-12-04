@@ -2346,7 +2346,8 @@ export default function ChatWindow({
         as="aside"
         {...restoreFocusSourceAttributes}
         type={isNarrowArea ? 'overlay' : 'inline'}
-        mountNode={attacksArea?.element}
+        // A narrow screen scrolls the page, so an overlay inside the taller Attacks area would run off screen.
+        mountNode={isNarrowScreen ? undefined : attacksArea?.element}
         position="end"
         separator
         open={isPanelOpen}
