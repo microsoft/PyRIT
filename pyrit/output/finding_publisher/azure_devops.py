@@ -660,6 +660,10 @@ class AzureDevOpsFindingPublisher(FindingPublisher):
         if not isinstance(token, str) or not token:
             logger.warning("The Azure DevOps token provider returned no token.")
             raise _RequestFailedError(kind=_FailureKind.TOKEN)
+        # A token that isn't a valid header value would fail inside httpx, whose error can quote the header.
+        if not token.isascii() or not token.isprintable() or token != token.strip():
+            logger.warning("The Azure DevOps token provider returned a token that can't be sent in a header.")
+            raise _RequestFailedError(kind=_FailureKind.TOKEN)
         return token
 
     async def _send_async(

@@ -4,6 +4,7 @@
 import asyncio
 import json
 import logging
+import traceback
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -504,6 +505,27 @@ async def test_preview_reports_a_token_that_never_arrives(ado: respx.MockRouter)
         await _publisher(token_provider=hang).preview_async(selection=_selection(), fields=FIELDS, destination="12345")
 
     assert not ado.calls
+
+
+@pytest.mark.parametrize(
+    "token",
+    [f"{TOKEN}\n", f"{TOKEN} ", f" {TOKEN}", f"{TOKEN}\t", f"{TOKEN}\x00", f"{TOKEN}\x7f", f"{TOKEN}é"],
+    ids=["newline", "trailing space", "leading space", "tab", "nul", "delete", "non-ascii"],
+)
+async def test_preview_rejects_a_token_that_is_not_a_header_value_without_showing_it(
+    token: str, ado: respx.MockRouter, caplog: pytest.LogCaptureFixture
+) -> None:
+    with (
+        caplog.at_level(logging.DEBUG, logger="pyrit"),
+        pytest.raises(FindingPublisherUnavailableError, match="Couldn't get a valid Azure DevOps token") as raised,
+    ):
+        await _publisher(token_provider=AsyncMock(return_value=token)).preview_async(
+            selection=_selection(), fields=FIELDS, destination="12345"
+        )
+
+    assert not ado.calls
+    assert TOKEN not in "".join(traceback.format_exception(raised.value))
+    assert TOKEN not in caplog.text
 
 
 async def test_preview_stops_before_the_token_when_less_than_a_request_timeout_is_left(ado: respx.MockRouter) -> None:
