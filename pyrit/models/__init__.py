@@ -90,6 +90,19 @@ if TYPE_CHECKING:
         FindingSeverityColor,
         FindingValuesError,
     )
+    from pyrit.models.finding_publication import (
+        FindingPublishDestination,
+        FindingPublishedItem,
+        FindingPublisherInfo,
+        FindingPublishFailure,
+        FindingPublishPreview,
+        FindingPublishPreviewItem,
+        FindingPublishProblem,
+        FindingPublishReference,
+        FindingPublishRequester,
+        FindingPublishResult,
+        FindingPublishSkip,
+    )
     from pyrit.models.harm_definition import HarmDefinition, ScaleDescription, get_all_harm_definitions
     from pyrit.models.identifiers import (
         REGISTRY_NAME_PATTERN,
@@ -586,6 +599,17 @@ _LAZY_EXPORTS: dict[str, str] = {
     "FindingFieldType": "pyrit.models.finding_fields",
     "FindingSeverityColor": "pyrit.models.finding_fields",
     "FindingValuesError": "pyrit.models.finding_fields",
+    "FindingPublishDestination": "pyrit.models.finding_publication",
+    "FindingPublishedItem": "pyrit.models.finding_publication",
+    "FindingPublisherInfo": "pyrit.models.finding_publication",
+    "FindingPublishFailure": "pyrit.models.finding_publication",
+    "FindingPublishPreview": "pyrit.models.finding_publication",
+    "FindingPublishPreviewItem": "pyrit.models.finding_publication",
+    "FindingPublishProblem": "pyrit.models.finding_publication",
+    "FindingPublishReference": "pyrit.models.finding_publication",
+    "FindingPublishRequester": "pyrit.models.finding_publication",
+    "FindingPublishResult": "pyrit.models.finding_publication",
+    "FindingPublishSkip": "pyrit.models.finding_publication",
     "ConversationType": "pyrit.models.messages.conversation_reference",
     "ContentEntryScorable": "pyrit.models.score",
     "ContentScorable": "pyrit.models.score",
