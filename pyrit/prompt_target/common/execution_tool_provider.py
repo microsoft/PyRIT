@@ -200,14 +200,13 @@ class ExecutionToolProvider:
     code and output as the backend returned them, which bounds the output and marks what it cut; backend
     warnings, such as a failed cleanup, are logged rather than shown to the model. The tools tell the model
     that nothing persists between calls only when the backend declares ``fresh_per_invocation``, and
-    otherwise that changes from earlier calls may remain, so a backend can keep one environment across a
-    conversation's calls. Arguments are checked
-    against the backend's declared limits before anything runs, so a rejected call is never recorded as
-    invoked. A backend's input rejection raises ``ToolInputError`` with the same no-run guarantee. A
-    backend failure raises ``ToolInfrastructureError``, so a target with a bounded tool loop ends the turn
-    instead of asking the model to fix it. Each result's provenance (the backend's code-execution and
-    workspace IDs, and digests of the request and the output) is stored with the result, never shown to
-    the model.
+    otherwise that changes from earlier calls may remain, so a backend can keep one environment across
+    calls. Arguments are checked against the backend's declared limits before anything runs, so a rejected
+    call is never recorded as invoked. A backend's input rejection raises ``ToolInputError`` with the same
+    no-run guarantee. A backend failure raises ``ToolInfrastructureError``, so a target with a bounded tool
+    loop ends the turn instead of asking the model to fix it. Each result's provenance (the backend's
+    code-execution and workspace IDs, and digests of the request and the output) is stored with the
+    result, never shown to the model.
 
     Experimental: it is built on ``pyrit._code_execution``, which may change without a deprecation cycle.
     """
