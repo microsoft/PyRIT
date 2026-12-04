@@ -5,6 +5,7 @@ import asyncio
 import base64
 import copy
 import json
+import logging
 import os
 import sys
 import types
@@ -2217,3 +2218,26 @@ async def test_resolve_api_key_async_callable(patch_central_database, litellm_st
 
 def test_is_json_response_supported_reflects_capability(target):
     assert target.is_json_response_supported() is True
+
+
+def test_init_warns_that_n_is_deprecated(*, patch_central_database: Any, litellm_stub: Any) -> None:
+    with pytest.warns(
+        DeprecationWarning, match=r"The n argument of LiteLLMChatTarget is deprecated and will be removed in 1\.4\.0"
+    ):
+        LiteLLMChatTarget(model_name="openai/gpt-4o", n=1)
+
+
+def test_init_logs_when_passthrough_n_would_discard_choices(
+    *, caplog: pytest.LogCaptureFixture, patch_central_database: Any, litellm_stub: Any
+) -> None:
+    # Only the first choice is returned, so asking for more generates and bills output nobody sees.
+    with caplog.at_level(logging.WARNING):
+        LiteLLMChatTarget(model_name="openai/gpt-4o", extra_body_parameters={"n": 2})
+    messages = [record.getMessage() for record in caplog.records if "only the first choice" in record.getMessage()]
+    assert messages == [
+        (
+            "LiteLLMChatTarget requests n=2 choices per request through extra_body_parameters, but only the "
+            "first choice is returned; the others are generated and billed, then discarded. Send once per "
+            "sample, each in its own conversation, instead."
+        )
+    ]
