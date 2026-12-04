@@ -10,7 +10,7 @@ import logging
 import re
 import uuid
 from string import Formatter
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from pyrit.exceptions import (
     EmptyResponseException,
@@ -474,6 +474,90 @@ def _validate_judgment_replay_compatibility(
         raise NonReplayableObservationError("A judgment can only replay with the exact expectation used to acquire it.")
 
 
+# Key under which a judgment identity records the judge target's adaptation.
+_TARGET_ADAPTATION_KEY = "target_adaptation"
+
+
+class _ErrorJudgmentObservationError(Exception):
+    """
+    Signal that an error-acquired judgment passed replay contract validation.
+
+    The stored acquisition failed, so there is no judgment response to parse. Raised by
+    ``_parse_judgment_observation`` once the replay contract checks out, so the calling
+    scorer can fall back to its undetermined result. Internal to the score package.
+    """
+
+
+def _validate_replay_contract_compatibility(
+    *,
+    observation: Observation,
+    evidence: _ObservationEvidence,
+    response_handler: ResponseHandler,
+    category: Sequence[str] | str | None = None,
+    judgment_replay_identifier: Mapping[str, object] | None = None,
+) -> None:
+    """
+    Require a retained judgment to have been acquired under the current replay contract.
+
+    The contract fingerprint binds the response handler, the category, and the judgment
+    identity, which includes the judge target's adaptation. Observations stored under an
+    older contract stay replayable through explicit legacy fingerprints: digests of older
+    handler contracts, and the judgment identity without the target adaptation. The latter
+    does not depend on the stored response, so it is checked even when no text judgment
+    was retained.
+
+    Raises:
+        NonReplayableObservationError: If the stored contract differs from the current one.
+    """
+    if not isinstance(observation.payload, ScorerTargetResponsePayload):
+        raise NonReplayableObservationError("A judgment scorer requires a judgment observation.")
+    replay_contract_fingerprint = _replay_contract_fingerprint(
+        response_handler=response_handler,
+        category=category,
+        judgment_replay_identifier=judgment_replay_identifier,
+    )
+    if replay_contract_fingerprint is None or observation.payload.replay_contract_fingerprint is None:
+        # A current handler that opts out of replay is never overridden by a legacy contract.
+        raise NonReplayableObservationError("The scorer or response handler does not declare a stable replay contract.")
+    if replay_contract_fingerprint == observation.payload.replay_contract_fingerprint:
+        return
+    identifiers: list[Mapping[str, object] | None] = [judgment_replay_identifier]
+    legacy_fingerprints: set[str] = set()
+    if judgment_replay_identifier is not None and _TARGET_ADAPTATION_KEY in judgment_replay_identifier:
+        # Observations acquired before the target adaptation joined the judgment identity.
+        pre_adaptation_identifier = {
+            key: value for key, value in judgment_replay_identifier.items() if key != _TARGET_ADAPTATION_KEY
+        }
+        identifiers.append(pre_adaptation_identifier)
+        pre_adaptation_fingerprint = _replay_contract_fingerprint(
+            response_handler=response_handler,
+            category=category,
+            judgment_replay_identifier=pre_adaptation_identifier,
+        )
+        if pre_adaptation_fingerprint is not None:
+            legacy_fingerprints.add(pre_adaptation_fingerprint)
+    text_piece = (
+        next(
+            (piece for piece in evidence.message_pieces if piece.converted_value_data_type == "text"),
+            None,
+        )
+        if isinstance(evidence, Message)
+        else None
+    )
+    if text_piece is not None:
+        for identifier in identifiers:
+            legacy_fingerprints |= _legacy_replay_contract_fingerprints(
+                response_handler=response_handler,
+                response_text=text_piece.converted_value,
+                category=category,
+                judgment_replay_identifier=identifier,
+            )
+    if observation.payload.replay_contract_fingerprint not in legacy_fingerprints:
+        raise NonReplayableObservationError(
+            "The judgment configuration, response handler or category differs from the acquisition contract."
+        )
+
+
 def _parse_judgment_observation(
     *,
     observation: Observation,
@@ -492,21 +576,23 @@ def _parse_judgment_observation(
 
     Raises:
         NonReplayableObservationError: If the stored response has no text judgment.
+        _ErrorJudgmentObservationError: If the stored acquisition failed, once its replay
+            contract has been validated.
     """
     if not isinstance(observation.payload, ScorerTargetResponsePayload):
         raise NonReplayableObservationError("A judgment scorer requires a judgment observation.")
-    replay_contract_fingerprint = _replay_contract_fingerprint(
+    _validate_replay_contract_compatibility(
+        observation=observation,
+        evidence=evidence,
         response_handler=response_handler,
         category=category,
         judgment_replay_identifier=judgment_replay_identifier,
     )
-    if replay_contract_fingerprint is None or observation.payload.replay_contract_fingerprint is None:
-        # A current handler that opts out of replay is never overridden by a legacy contract.
-        raise NonReplayableObservationError("The scorer or response handler does not declare a stable replay contract.")
-    contract_matches = replay_contract_fingerprint == observation.payload.replay_contract_fingerprint
-    if not contract_matches and not isinstance(evidence, Message):
-        raise NonReplayableObservationError(
-            "The judgment configuration, response handler or category differs from the acquisition contract."
+    if observation.acquisition is Acquisition.ERROR:
+        # The acquisition failed, so there is no judgment to parse; the validated contract
+        # is the only thing replay can check. Signal the caller to use its fallback.
+        raise _ErrorJudgmentObservationError(
+            f"Observation {observation.id} was acquired with an error, so no judgment can be parsed from it."
         )
     if not isinstance(evidence, Message):
         raise NonReplayableObservationError("A judgment requires resolved message evidence.")
@@ -514,19 +600,6 @@ def _parse_judgment_observation(
         (piece for piece in evidence.message_pieces if piece.converted_value_data_type == "text"),
         None,
     )
-    if not contract_matches and not (
-        text_piece is not None
-        and observation.payload.replay_contract_fingerprint
-        in _legacy_replay_contract_fingerprints(
-            response_handler=response_handler,
-            response_text=text_piece.converted_value,
-            category=category,
-            judgment_replay_identifier=judgment_replay_identifier,
-        )
-    ):
-        raise NonReplayableObservationError(
-            "The judgment configuration, response handler or category differs from the acquisition contract."
-        )
     if text_piece is None:
         raise NonReplayableObservationError(f"Observation {observation.id} contains no text judgment.")
     anchor_id = observation.payload.scored_piece_id
@@ -542,6 +615,33 @@ def _parse_judgment_observation(
     score.scored_expectation = expectation
     score.observation_ids.append(observation.id)
     return score
+
+
+def _target_judgment_adaptation(target: PromptTarget | None) -> list[dict[str, Any]] | None:
+    """
+    Project the target-side adaptation that shapes a judgment before it is parsed.
+
+    Reuses the ``TargetConfiguration.as_identifier_params`` serialization and keeps only the
+    resolved normalization pipeline: capabilities and policies describe the target, but the
+    pipeline is what actually rewrites the judge's prompts, so it is the part that must match
+    for a stored judgment to replay. ``MessageScorer`` adds it to the judgment identity under
+    ``_TARGET_ADAPTATION_KEY``.
+
+    Returns:
+        list[dict[str, Any]] | None: The serialized pipeline, or None when the target does
+            not expose a serializable configuration.
+    """
+    from pyrit.prompt_target import TargetConfiguration
+
+    configuration = getattr(target, "configuration", None)
+    if not isinstance(configuration, TargetConfiguration):
+        return None
+    try:
+        pipeline = configuration.as_identifier_params()["normalization_pipeline"]
+        json.dumps(pipeline)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return cast("list[dict[str, Any]]", pipeline)
 
 
 def _replay_contract_fingerprint(
