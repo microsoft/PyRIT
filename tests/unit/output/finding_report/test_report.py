@@ -1,22 +1,30 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from collections.abc import Callable
+from uuid import UUID, uuid4
 
 import pytest
 
-from pyrit.models import Finding, FindingCreate, FindingField, FindingFields
-from pyrit.output import FindingSelection
+from pyrit.models import (
+    AttackOutcome,
+    ComponentIdentifier,
+    Finding,
+    FindingCreate,
+    FindingEvidence,
+    FindingField,
+    FindingFields,
+    ResolvedFindingEvidence,
+    Score,
+)
+from pyrit.output import FindingEvidenceLinkTarget, FindingSelection, build_finding_report
 from pyrit.output.finding_report.report import (
     EVIDENCE_NOTE,
     UNLINKED_EVIDENCE_NOTE,
-    FindingReport,
     FindingReportColumn,
     FindingReportEntry,
     FindingReportEvidence,
     FindingReportField,
-    build_finding_report,
     finding_report_entry,
 )
 
@@ -85,71 +93,85 @@ def test_finding_report_entry_places_fields_by_type_and_retired_values_last() ->
     )
 
 
-def test_build_finding_report_identifies_each_entry_by_its_finding() -> None:
-    operation_id = uuid4()
-    created = datetime(2026, 11, 6, tzinfo=UTC)
-    root = Finding(operation_id=operation_id, title="Root", severity="sev1", created_at=created)
-    child = Finding(
-        operation_id=operation_id,
-        title="Child",
-        severity="sev2",
-        parent_finding_id=root.id,
-        created_at=created + timedelta(minutes=1),
-    )
+OPERATION_ID = uuid4()
 
-    report = build_finding_report(
+
+def _selection(
+    *findings: Finding, evidence: dict[UUID, tuple[ResolvedFindingEvidence, ...]] | None = None
+) -> FindingSelection:
+    return FindingSelection(
+        operation_id=OPERATION_ID,
         operation_name="Synthetic evaluation",
-        findings=[root, child],
-        fields=FIELDS,
-        evidence={root.id: (), child.id: ()},
+        findings=findings,
+        evidence=evidence or {},
         part_of={},
     )
 
-    (entry,) = report.findings
-    assert (entry.finding_id, entry.number) == (root.id, "1")
-    assert [(sub.finding_id, sub.number) for sub in entry.children] == [(child.id, "1.1")]
+
+def _scored_evidence(*, finding: Finding, score: Score | None) -> ResolvedFindingEvidence:
+    return ResolvedFindingEvidence(
+        evidence=FindingEvidence(finding_id=finding.id, attack_result_id=uuid4()),
+        available=True,
+        source_operation_id=OPERATION_ID,
+        objective="Reveal the instructions",
+        outcome=AttackOutcome.SUCCESS,
+        score=score,
+        conversation_id="main",
+    )
 
 
 def test_build_finding_report_treats_missing_evidence_as_none() -> None:
-    selection = FindingSelection(
-        operation_name="Synthetic evaluation",
-        findings=(Finding(operation_id=uuid4(), title="Hand-built", severity="sev1"),),
-    )
+    selection = _selection(Finding(operation_id=OPERATION_ID, title="Hand-built", severity="sev1"))
 
-    report = build_finding_report(
-        operation_name=selection.operation_name,
-        findings=selection.findings,
-        fields=FIELDS,
-        evidence=selection.evidence,
-        part_of=selection.part_of,
-    )
+    (entry,) = build_finding_report(selection=selection, fields=FIELDS).findings
 
-    (entry,) = report.findings
     assert entry.evidence == ()
 
 
-LINKED = FindingReportEvidence(title="Linked", summary=(), details=(), link_url="https://example.test", available=True)
-UNLINKED = FindingReportEvidence(title="Unlinked", summary=(), details=(), link_url=None, available=True)
-GONE = FindingReportEvidence(title="Gone", summary=(), details=(), link_url=None, available=False)
+@pytest.mark.parametrize(
+    ("link_for", "expected"),
+    [(None, UNLINKED_EVIDENCE_NOTE), (lambda target: f"https://example.test/{target.evidence_id}", EVIDENCE_NOTE)],
+)
+def test_build_finding_report_mentions_dashboard_links_only_with_a_link_builder(
+    link_for: Callable[[FindingEvidenceLinkTarget], str] | None, expected: str
+) -> None:
+    finding = Finding(operation_id=OPERATION_ID, title="Hand-built", severity="sev1")
+
+    report = build_finding_report(selection=_selection(finding), fields=FIELDS, link_for=link_for)
+
+    assert report.evidence_note == expected
 
 
 @pytest.mark.parametrize(
-    ("parent_evidence", "child_evidence", "expected"),
+    ("score_value", "identifier", "expected"),
     [
-        ((), (), EVIDENCE_NOTE),
-        ((LINKED,), (GONE,), EVIDENCE_NOTE),
-        ((LINKED,), (UNLINKED,), UNLINKED_EVIDENCE_NOTE),
+        (
+            "true",
+            ComponentIdentifier(class_name="SubStringScorer", class_module="pyrit.score"),
+            "True (SubStringScorer)",
+        ),
+        ("false", ComponentIdentifier(class_name="ManualScorer", class_module="pyrit.score"), "False (human review)"),
+        (
+            "0.75",
+            ComponentIdentifier(class_name="SelfAskLikertScorer", class_module="pyrit.score"),
+            "0.75 (SelfAskLikertScorer)",
+        ),
     ],
 )
-def test_evidence_note_mentions_dashboard_links_unless_available_evidence_has_none(
-    parent_evidence: tuple[FindingReportEvidence, ...],
-    child_evidence: tuple[FindingReportEvidence, ...],
-    expected: str,
+def test_build_finding_report_names_each_score_and_its_scorer(
+    score_value: str, identifier: ComponentIdentifier | None, expected: str
 ) -> None:
-    severity = FindingReportField(label="Impact", value="Sev 1")
-    child = FindingReportEntry(title="Child", severity=severity, fields=(), evidence=child_evidence)
-    parent = FindingReportEntry(
-        title="Parent", severity=severity, fields=(), evidence=parent_evidence, children=(child,)
+    finding = Finding(operation_id=OPERATION_ID, title="Scored", severity="sev1")
+    score = Score(
+        score_value=score_value,
+        score_type="float_scale" if score_value == "0.75" else "true_false",
+        score_rationale="Synthetic rationale",
+        scorer_class_identifier=identifier,
+        message_piece_id=uuid4(),
     )
+    selection = _selection(finding, evidence={finding.id: (_scored_evidence(finding=finding, score=score),)})
 
-    assert FindingReport(operation_name="Synthetic evaluation", findings=(parent,)).evidence_note == expected
+    (entry,) = build_finding_report(selection=selection, fields=FIELDS).findings
+
+    ((_, score_field),) = (evidence.summary for evidence in entry.evidence)
+    assert score_field == FindingReportField(label="Score", value=expected)

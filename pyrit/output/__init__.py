@@ -10,7 +10,8 @@ This module provides:
 - **PrinterBase** that all printers inherit from
 - Domain printers for attack results, scenario results, and scorer information
 - **Convenience functions** (e.g., ``output_attack_async``)
-- **Finding selection** (``build_finding_selection_async``), which gathers an Operation's findings for a report
+- **Finding reports**: ``build_finding_selection_async`` gathers an Operation's findings, and ``build_finding_report``
+  lays them out for a printer
 
 File names indicate output format (pretty.py = ANSI-colored, markdown.py = Markdown).
 Abstract methods inside each printer determine the data source (memory, REST, fixtures).
@@ -22,9 +23,8 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
     from pyrit.output.base import PrinterBase
-    from pyrit.output.finding_report.report import FindingSelection
+    from pyrit.output.finding_report.report import FindingEvidenceLinkTarget, FindingSelection, build_finding_report
     from pyrit.output.finding_report.selection import (
-        FindingEvidenceLinkTarget,
         FindingSelectionNotFoundError,
         FindingSelectionTooLargeError,
         build_finding_selection_async,
@@ -45,9 +45,10 @@ if TYPE_CHECKING:
     from pyrit.output.sink import FileSink, IPythonMarkdownSink, OutputFormat, Sink, StdoutSink, get_default_sink
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
+    "build_finding_report": "pyrit.output.finding_report.report",
     "build_finding_selection_async": "pyrit.output.finding_report.selection",
     "FileSink": "pyrit.output.sink",
-    "FindingEvidenceLinkTarget": "pyrit.output.finding_report.selection",
+    "FindingEvidenceLinkTarget": "pyrit.output.finding_report.report",
     "FindingSelection": "pyrit.output.finding_report.report",
     "FindingSelectionNotFoundError": "pyrit.output.finding_report.selection",
     "FindingSelectionTooLargeError": "pyrit.output.finding_report.selection",
