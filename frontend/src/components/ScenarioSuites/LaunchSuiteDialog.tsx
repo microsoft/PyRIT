@@ -97,7 +97,7 @@ function entryScorerLabel(
   const configured = source === 'launch'
     ? { name: override?.registry_name, origin: 'launch override' }
     : source === 'preset'
-      ? { name: entry.launch_defaults?.objective_scorer, origin: 'from preset' }
+      ? { name: entry.launch_defaults?.objective_scorer, origin: 'from scenario' }
       : null
   const name = configured?.name ?? 'Scenario default scorer'
   const details = [configured?.origin, issue ? 'unavailable' : undefined].filter(Boolean)
@@ -294,7 +294,7 @@ export default function LaunchSuiteDialog({
                 </ol>
               </div>
               {shownIssues.length > 0 && (
-                <MessageBar intent="warning" aria-label="Suite configuration issues" className={styles.issueBar}>
+                <MessageBar intent="warning" aria-label="Preset configuration issues" className={styles.issueBar}>
                   <MessageBarBody>
                     <ul className={styles.issueList}>
                       {issueMessages.map((message) => (
@@ -305,8 +305,8 @@ export default function LaunchSuiteDialog({
                 </MessageBar>
               )}
               {readiness.state === 'error' && !suiteChanged && (
-                <MessageBar intent="error" aria-label="Suite readiness error" className={styles.issueBar}>
-                  <MessageBarBody>Could not check whether this suite can launch: {readiness.detail}</MessageBarBody>
+                <MessageBar intent="error" aria-label="Preset readiness error" className={styles.issueBar}>
+                  <MessageBarBody>Could not check whether this preset can launch: {readiness.detail}</MessageBarBody>
                 </MessageBar>
               )}
               {error && (
@@ -337,8 +337,8 @@ export default function LaunchSuiteDialog({
               <ChatScorerPicker
                 label="Objective scorer override"
                 usage="scenario"
-                emptyOptionLabel="Use each preset's scorer"
-                help="Replaces the objective scorer of every entry whose scenario accepts one, for this launch only. Other entries use their scenario default."
+                emptyOptionLabel="Use each scenario's scorer"
+                help="Replaces the objective scorer of every scenario that accepts one, for this launch only. Other scenarios use their default scorer."
                 value={scorerOverride}
                 scorers={scorers ?? []}
                 loading={scorersLoading}

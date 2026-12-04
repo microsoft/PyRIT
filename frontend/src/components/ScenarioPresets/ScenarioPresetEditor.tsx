@@ -62,17 +62,17 @@ interface DatasetProjectionResult {
   error: string | null
 }
 
-/**
- * Edits one scenario of a preset: a stored scenario preset's techniques, datasets,
- * parameters, and description. Its name and scenario are fixed; presets create
- * scenarios from the Registry's Scenario presets page.
- */
 interface ScorerOptions {
   scorers: ScorerInstance[]
   scorersLoading?: boolean | undefined
   scorersError?: string | null | undefined
 }
 
+/**
+ * Edits one scenario of a preset: a stored scenario preset's techniques, datasets,
+ * parameters, objective scorer, and description. Its name and scenario are fixed;
+ * presets create scenarios from the Registry's Scenario presets page.
+ */
 export default function ScenarioPresetEditor({ scorers = [], scorersLoading, scorersError }: Partial<ScorerOptions>) {
   const { presetName } = useParams<{ presetName: string }>()
   // Remount on navigation between two scenarios so every field resets to the

@@ -164,8 +164,9 @@ describe('LaunchSuiteDialog', () => {
     expect(screen.getByRole('combobox', { name: 'Adversarial Target' })).toHaveValue('')
     expect(screen.getByRole('combobox', { name: 'Objective scorer override' })).toHaveValue('')
     expect(screen.getByRole('option', { name: 'Use server default' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: "Use each scenario's scorer" })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Create/i })).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('Suite configuration issues')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Preset configuration issues')).not.toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     await waitFor(() => expect(screen.getByTestId('confirm-launch-suite')).toBeEnabled())
   })
@@ -299,8 +300,8 @@ describe('LaunchSuiteDialog', () => {
     })
     renderDialog({ suite: suiteWithPresetScorer(), scorers: [REFUSAL_SCORER] })
 
-    await waitFor(() => expect(scorerLabel(FIRST_ENTRY_ID)).toHaveTextContent('Scorer: inverted_refusal (from preset)'))
-    expect(scorerLabel(SECOND_ENTRY_ID)).toHaveTextContent(/^Scorer: deleted_scorer \(from preset; unavailable\)$/)
+    await waitFor(() => expect(scorerLabel(FIRST_ENTRY_ID)).toHaveTextContent('Scorer: inverted_refusal (from scenario)'))
+    expect(scorerLabel(SECOND_ENTRY_ID)).toHaveTextContent(/^Scorer: deleted_scorer \(from scenario; unavailable\)$/)
     expect(mockGetReadiness).toHaveBeenCalledWith('nightly_suite', expect.objectContaining({
       expected_version: 'suite-v1',
       target_name: 'objective-target',
@@ -337,9 +338,9 @@ describe('LaunchSuiteDialog', () => {
       }],
     })
     renderDialog({ suite: suiteWithPresetScorer() })
-    await waitFor(() => expect(scorerLabel(FIRST_ENTRY_ID)).toHaveTextContent('Scorer: inverted_refusal (from preset)'))
+    await waitFor(() => expect(scorerLabel(FIRST_ENTRY_ID)).toHaveTextContent('Scorer: inverted_refusal (from scenario)'))
     expect(scorerLabel(SECOND_ENTRY_ID)).toHaveTextContent(/^Scorer: Unresolved$/)
-    expect(screen.getByLabelText('Suite configuration issues'))
+    expect(screen.getByLabelText('Preset configuration issues'))
       .toHaveTextContent('garak.exploitation does not accept dataset overrides.')
     expect(scorerLabel(SECOND_ENTRY_ID)).not.toHaveTextContent('Scenario default scorer')
   })
@@ -359,7 +360,7 @@ describe('LaunchSuiteDialog', () => {
     })
     renderDialog({ suite: suiteWithPresetScorer(), scorers: [REFUSAL_SCORER] })
 
-    const issues = await screen.findByLabelText('Suite configuration issues')
+    const issues = await screen.findByLabelText('Preset configuration issues')
     expect(issues).toHaveTextContent(`Entry 2 (second_preset): scenario: ${reason}`)
     expect(issues).toHaveTextContent("Update the objective scorer in scenario preset 'second_preset'.")
     expect(scorerLabel(SECOND_ENTRY_ID)).toHaveStyle({ color: tokens.colorStatusDangerForeground1 })
@@ -383,7 +384,7 @@ describe('LaunchSuiteDialog', () => {
     })
     renderDialog({ suite: suiteWithPresetScorer(), defaultObjectiveTarget: null, targets: [] })
 
-    const issues = await screen.findByLabelText('Suite configuration issues')
+    const issues = await screen.findByLabelText('Preset configuration issues')
     expect(within(issues).getAllByRole('listitem')).toHaveLength(1)
     expect(issues).toHaveTextContent('Execute: objective_target is required; no target selected.')
     expect(issues).toHaveTextContent('Create and select the target to scan.')
@@ -399,8 +400,8 @@ describe('LaunchSuiteDialog', () => {
     })
     renderDialog({ suite: suiteWithPresetScorer(), defaultObjectiveTarget: null })
 
-    await waitFor(() => expect(scorerLabel(FIRST_ENTRY_ID)).toHaveTextContent('(from preset)'))
-    expect(screen.queryByLabelText('Suite configuration issues')).not.toBeInTheDocument()
+    await waitFor(() => expect(scorerLabel(FIRST_ENTRY_ID)).toHaveTextContent('(from scenario)'))
+    expect(screen.queryByLabelText('Preset configuration issues')).not.toBeInTheDocument()
   })
 
   it('lists a target issue for a selected target and refuses to launch', async () => {
@@ -417,7 +418,7 @@ describe('LaunchSuiteDialog', () => {
     })
     renderDialog({ suite: suiteWithPresetScorer() })
 
-    const issues = await screen.findByLabelText('Suite configuration issues')
+    const issues = await screen.findByLabelText('Preset configuration issues')
     expect(screen.getByRole('combobox', { name: 'Target' })).toHaveValue('objective-target')
     expect(issues).toHaveTextContent(`Entry 1 (first_preset): Execute: ${reason}`)
     expect(issues).toHaveTextContent('Select a compatible objective target or techniques.')
@@ -433,7 +434,8 @@ describe('LaunchSuiteDialog', () => {
     expect(confirm).toBeDisabled()
 
     rejectReadiness(new Error('readiness unavailable'))
-    expect(await screen.findByLabelText('Suite readiness error')).toHaveTextContent('readiness unavailable')
+    expect(await screen.findByLabelText('Preset readiness error'))
+      .toHaveTextContent('Could not check whether this preset can launch: readiness unavailable')
     expect(scorerLabel(FIRST_ENTRY_ID)).toHaveTextContent(/^Scorer: Could not resolve$/)
     expect(confirm).toBeDisabled()
   })
@@ -453,7 +455,7 @@ describe('LaunchSuiteDialog', () => {
       ? { [FIRST_ENTRY_ID]: 'launch', [SECOND_ENTRY_ID]: 'launch' }
       : { [FIRST_ENTRY_ID]: 'preset', [SECOND_ENTRY_ID]: 'preset' })
     renderDialog({ suite: suiteWithPresetScorer(), scorers: [REFUSAL_SCORER, OVERRIDE_SCORER] })
-    await waitFor(() => expect(scorerLabel(FIRST_ENTRY_ID)).toHaveTextContent('(from preset)'))
+    await waitFor(() => expect(scorerLabel(FIRST_ENTRY_ID)).toHaveTextContent('(from scenario)'))
 
     await user.selectOptions(
       screen.getByRole('combobox', { name: 'Objective scorer override' }),
@@ -594,7 +596,7 @@ describe('LaunchSuiteDialog', () => {
     renderDialog()
 
     await waitFor(() => expect(onSuiteChanged).toHaveBeenCalledTimes(1))
-    expect(screen.queryByLabelText('Suite readiness error')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Preset readiness error')).not.toBeInTheDocument()
     expect(mockLaunch).not.toHaveBeenCalled()
   })
 

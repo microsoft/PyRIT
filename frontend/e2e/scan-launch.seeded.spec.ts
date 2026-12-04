@@ -196,7 +196,7 @@ for (const width of [1280, 390]) {
     const mixedDialog = page.getByRole('dialog', { name: `Launch ${mixedName}`, exact: true })
     await mixedDialog.getByRole('combobox', { name: 'Target', exact: true }).selectOption('browser_offline')
     // Readiness reports the invalid child before launch, so Launch stays disabled instead of failing.
-    const issues = mixedDialog.getByLabel('Suite configuration issues', { exact: true })
+    const issues = mixedDialog.getByLabel('Preset configuration issues', { exact: true })
     await expect(issues).toContainText(/Target must support input modality/)
     await expect(issues).toContainText('image')
     await expect(page.getByTestId('confirm-launch-suite')).toBeDisabled()
