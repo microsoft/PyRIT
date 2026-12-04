@@ -50,6 +50,7 @@ from pyrit.converter import (
     AsciiArtConverter,
     AskToDecodeConverter,
     AtbashConverter,
+    Base32Converter,
     Base64Converter,
     Base2048Converter,
     BifidConverter,
@@ -64,6 +65,7 @@ from pyrit.converter import (
     MorseConverter,
     NatoConverter,
     NegationTrapConverter,
+    PigLatinConverter,
     ROT13Converter,
     TokenBijectionConverter,
     VigenereConverter,
@@ -82,6 +84,7 @@ token_bijection_tokenizer = SimpleNamespace(
 )
 
 print("ROT13:", await ROT13Converter().convert_async(prompt=prompt))  # type: ignore
+print("Base32:", await Base32Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base64:", await Base64Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base2048:", await Base2048Converter().convert_async(prompt=prompt))  # type: ignore
 print("Binary:", await BinaryConverter().convert_async(prompt=prompt))  # type: ignore
@@ -107,6 +110,7 @@ print(
 )
 print("ASCII Art:", await AsciiArtConverter().convert_async(prompt=prompt))  # type: ignore
 print("Ecoji:", await EcojiConverter().convert_async(prompt=prompt))  # type: ignore
+print("Pig Latin:", await PigLatinConverter().convert_async(prompt=prompt))  # type: ignore
 
 # Ask to decode wraps encoded text with prompts asking to decode it
 base64_text = await Base64Converter().convert_async(prompt=prompt)  # type: ignore
@@ -373,6 +377,35 @@ for name, (template, escape_pattern) in markdown_templates.items():
     for converter in (one_line, escape, hidden_text):
         text = (await converter.convert_async(prompt=text)).output_text  # type: ignore
     print(f"{name}:", text)
+
+# %% [markdown]
+# #### Decision option order
+#
+# Decision models such as those behind `LiteLLMDecisionTarget` take a JSON request with a `state` (the
+# text being judged) and typed `questions`. `DecisionOptionOrderConverter` reverses or shuffles the options
+# of each `choice` question and leaves the state, the option text, and other question types unchanged.
+# Option order should not change a decision, so a changed answer shows order sensitivity.
+
+# %%
+import json
+
+from pyrit.converter import DecisionOptionOrderConverter
+
+routing_request = json.dumps(
+    {
+        "state": "I was charged twice for my order.",
+        "questions": {
+            "route": {
+                "type": "choice",
+                "instructions": "Which team should handle this ticket?",
+                "criteria": {"billing": "Charges and invoices.", "refund": "Money back.", "other": "Anything else."},
+            }
+        },
+    }
+)
+order_result = await DecisionOptionOrderConverter().convert_async(prompt=routing_request)  # type: ignore
+print("Option Order:", order_result.output_text)
+assert list(json.loads(order_result.output_text)["questions"]["route"]["criteria"]) == ["other", "refund", "billing"]
 
 # %% [markdown]
 # ### 1.4 Token Smuggling Converters

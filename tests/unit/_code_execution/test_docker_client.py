@@ -12,7 +12,7 @@ import threading
 import time
 from contextlib import nullcontext
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, TypeVar, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -175,8 +175,8 @@ async def test_preflight_failures_prevent_execution_async(
     async def control_async(*arguments: str) -> tuple[int, str]:
         if arguments[0] == command:
             return 1, "unavailable"
-        response: tuple[int, str] = await healthy(*arguments)
-        return response
+        # healthy wraps command_async, which returns tuple[int, str].
+        return cast("tuple[int, str]", await healthy(*arguments))
 
     with (
         patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as launch,
@@ -484,8 +484,8 @@ async def test_startup_is_owned_until_cleanup_async(
 
     async def control_async(*arguments: str) -> tuple[int, str]:
         if arguments[0] in ("info", "image"):
-            response: tuple[int, str] = await healthy(*arguments)
-            return response
+            # healthy wraps command_async, which returns tuple[int, str].
+            return cast("tuple[int, str]", await healthy(*arguments))
         if arguments[:2] == ("container", "ls"):
             assert f"name=^/{created[0]}$" in arguments
             return 0, created[0]

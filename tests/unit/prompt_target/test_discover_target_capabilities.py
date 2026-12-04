@@ -26,6 +26,7 @@ from pyrit.prompt_target import (
     CapabilityName,
     FunctionTool,
     LiteLLMChatTarget,
+    LiteLLMDecisionTarget,
     MCPToolProvider,
     OpenAIChatTarget,
     OpenAIResponseTarget,
@@ -78,6 +79,15 @@ def _ok_response(*, conversation_id: str = "probe", text: str = "ok") -> list[Me
             ]
         )
     ]
+
+
+def _sent_conversation(target: MockPromptTarget) -> list[Message]:
+    """Return the conversation the last probe request sent to the target."""
+    conversation: list[Message] = []
+    for message in target._send_prompt_to_target_async.await_args.kwargs["normalized_conversation"]:
+        assert isinstance(message, Message)
+        conversation.append(message)
+    return conversation
 
 
 def _error_response(*, conversation_id: str = "probe") -> list[Message]:
@@ -409,6 +419,121 @@ async def test_strict_discovery_reports_the_database_error_that_blocked_a_probe(
     )
 
 
+class _ConversationStateTarget(PromptTarget):
+    """Target that keeps state per conversation until ``reset_conversation_async`` releases it."""
+
+    _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(capabilities=TargetCapabilities())
+
+    def __init__(self, *, error: Exception | None = None, block_after: int | None = None) -> None:
+        super().__init__()
+        self.open_conversations: set[str] = set()
+        self.reset_ids: list[str] = []
+        self.sends = 0
+        self.blocked = asyncio.Event()
+        self._error = error
+        self._block_after = block_after
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        conversation_id = normalized_conversation[-1].message_pieces[0].conversation_id
+        self.open_conversations.add(conversation_id)
+        self.sends += 1
+        if self._block_after is not None and self.sends > self._block_after:
+            self.blocked.set()
+            await asyncio.Event().wait()
+        if self._error is not None:
+            raise self._error
+        return _ok_response(conversation_id=conversation_id)
+
+    async def reset_conversation_async(self, *, conversation_id: str) -> None:
+        self.reset_ids.append(conversation_id)
+        self.open_conversations.discard(conversation_id)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("raise_on_error", [False, True])
+async def test_discovery_resets_every_probe_conversation_on_the_target(raise_on_error: bool) -> None:
+    target = _ConversationStateTarget()
+    with patch.object(type(target), "_SUPPORTS_CHAT_CAPABILITY_PROBES", True):
+        await discover_target_capabilities_async(target=target, raise_on_error=raise_on_error, retries=0)
+
+    assert target.sends > 1
+    assert not target.open_conversations
+    assert {conversation_id.split("-probe-")[0] for conversation_id in target.reset_ids} == {"capability", "modality"}
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_failed_discovery_resets_the_control_conversation() -> None:
+    target = _ConversationStateTarget(error=ConnectionError("offline"))
+    with pytest.raises(CapabilityDiscoveryError):
+        await discover_target_capabilities_async(target=target, raise_on_error=True, retries=0)
+
+    assert target.reset_ids
+    assert not target.open_conversations
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_cancelled_discovery_resets_open_probe_conversations() -> None:
+    target = _ConversationStateTarget(block_after=1)
+    with patch.object(type(target), "_SUPPORTS_CHAT_CAPABILITY_PROBES", True):
+        task = asyncio.create_task(discover_target_capabilities_async(target=target, raise_on_error=True, retries=0))
+        await asyncio.wait_for(target.blocked.wait(), timeout=TEST_WATCHDOG_SECONDS)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert len(target.reset_ids) >= 2
+    assert not target.open_conversations
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_failed_probe_conversation_reset_does_not_change_the_result() -> None:
+    target = _ConversationStateTarget()
+    with patch.object(target, "reset_conversation_async", new_callable=AsyncMock, side_effect=RuntimeError("closed")):
+        result = await discover_target_capabilities_async(
+            target=target, capabilities=[], test_modalities=set(), raise_on_error=True
+        )
+
+    assert result == target.capabilities
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_failed_probe_conversation_resets_log_one_warning(caplog: pytest.LogCaptureFixture) -> None:
+    target = _ConversationStateTarget()
+    with (
+        patch.object(type(target), "_SUPPORTS_CHAT_CAPABILITY_PROBES", True),
+        patch.object(
+            target, "reset_conversation_async", new_callable=AsyncMock, side_effect=RuntimeError("closed")
+        ) as reset,
+        caplog.at_level(logging.DEBUG),
+    ):
+        await discover_target_capabilities_async(target=target, raise_on_error=False, retries=0)
+
+    attempts = reset.await_count
+    assert attempts > 1
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert warnings == [
+        f"Could not release {attempts} of {attempts} capability probe conversations; last error: RuntimeError: closed"
+    ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("declared", [False, True])
+async def test_strict_discovery_runs_chat_probes_only_for_declared_targets(declared: bool) -> None:
+    target = _ConversationStateTarget()
+    with patch.object(type(target), "_SUPPORTS_CHAT_CAPABILITY_PROBES", declared):
+        await discover_target_capabilities_async(
+            target=target, capabilities=[CapabilityName.MULTI_TURN], test_modalities=set(), raise_on_error=True
+        )
+
+    # The control request is always sent; the multi-turn probe adds a request only when declared.
+    assert (target.sends > 1) is declared
+
+
+def test_decision_target_declares_no_chat_probe_support() -> None:
+    assert LiteLLMChatTarget._SUPPORTS_CHAT_CAPABILITY_PROBES
+    assert not LiteLLMDecisionTarget._SUPPORTS_CHAT_CAPABILITY_PROBES
+
+
 @pytest.mark.usefixtures("patch_central_database")
 class TestPermissiveConfiguration:
     def test_replaces_and_restores_configuration(self) -> None:
@@ -698,7 +823,7 @@ class TestDiscoverTargetCapabilitiesAsync:
             capabilities={CapabilityName.JSON_SCHEMA},
         )
 
-        normalized: list[Message] = target._send_prompt_to_target_async.await_args.kwargs["normalized_conversation"]
+        normalized = _sent_conversation(target)
         metadata = normalized[-1].message_pieces[0].prompt_metadata
         assert metadata is not None
         assert metadata["response_format"] == "json"
@@ -809,7 +934,7 @@ class TestDiscoverTargetCapabilitiesAsync:
         # roles in a single Message, so the system and user turns are
         # separate. Verify the system message is in memory and the wire
         # payload contains the system + user history.
-        normalized: list[Message] = target._send_prompt_to_target_async.await_args.kwargs["normalized_conversation"]
+        normalized = _sent_conversation(target)
         roles_sent = [piece.role for msg in normalized for piece in msg.message_pieces]
         assert "system" in roles_sent
         assert roles_sent[-1] == "user"
@@ -825,7 +950,7 @@ class TestDiscoverTargetCapabilitiesAsync:
             capabilities={CapabilityName.MULTI_MESSAGE_PIECES},
         )
 
-        normalized: list[Message] = target._send_prompt_to_target_async.await_args.kwargs["normalized_conversation"]
+        normalized = _sent_conversation(target)
         assert len(normalized[-1].message_pieces) == 2
 
     async def test_probes_run_under_permissive_configuration(self) -> None:
@@ -1331,6 +1456,8 @@ def test_probe_removes_nested_and_legacy_tool_settings(target_type: type[PromptT
             "metadata": {"keep": "yes"},
             "extra_body": {"metadata": {"keep": "yes"}},
         }
+        assert not target._execute_tools
+        assert target._suppress_tools
     assert target._extra_body_parameters is body
     assert body == original
 
