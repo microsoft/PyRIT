@@ -55,7 +55,7 @@ for piece in await memory.get_message_pieces_async(conversation_id=result.conver
         print(ToolCallProvenance.from_metadata(metadata=piece.prompt_metadata))
 ```
 
-Provenance is stored only with the results the target stores. If a later model request in the same turn fails, the target stores only an error response: the turn's tool calls, their results and their provenance are lost, and its tool capture is incomplete, so treat the turn as undetermined. A call whose backend failed stores no provenance either; the error response says what failed.
+Provenance is stored only with the results the target returns. If a later model request in the same turn fails, only the request and an error response are stored: the turn's tool calls, their results and their provenance are lost, and its tool capture is incomplete, so treat the turn as undetermined. A call whose backend failed stores no provenance either; the error response says what failed.
 
 ## Bring your own backend
 
