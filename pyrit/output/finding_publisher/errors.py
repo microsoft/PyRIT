@@ -12,8 +12,9 @@ class FindingPublishError(Exception):
     """
     Base class of finding publishing errors.
 
-    ``diagnostics`` hold what helps an administrator read a log, such as an HTTP status, the service's error code and
-    its rate-limit headers. They never hold names, emails, titles, field values or the service's message text.
+    ``diagnostics`` hold what helps an administrator read a log, such as an HTTP status, the service's error code, its
+    rate-limit headers or a transport error's type. They never hold names, emails, titles, field values, credentials
+    or the service's message text.
     """
 
     def __init__(self, message: str, *, diagnostics: Mapping[str, str] | None = None) -> None:

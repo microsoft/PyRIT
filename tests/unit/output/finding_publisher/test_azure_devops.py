@@ -476,6 +476,19 @@ async def test_preview_reports_azure_devops_as_unavailable(
         await _publisher().preview_async(selection=_selection(), fields=FIELDS, destination="12345")
 
 
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError, httpx.WriteError])
+async def test_preview_names_a_transport_error_by_its_type_only(
+    error: type[httpx.RequestError], ado: respx.MockRouter
+) -> None:
+    ado.get(WORK_ITEM_URL, params=API_VERSION).mock(side_effect=[error(f"Illegal header value b'Bearer {TOKEN}'")])
+
+    with pytest.raises(FindingPublisherUnavailableError) as raised:
+        await _publisher().preview_async(selection=_selection(), fields=FIELDS, destination="12345")
+
+    assert raised.value.diagnostics == {"error": error.__name__}
+    assert TOKEN not in str(raised.value)
+
+
 async def test_preview_reports_a_token_error_and_logs_it(
     ado: respx.MockRouter, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -823,6 +836,24 @@ async def test_publish_classifies_a_failed_create(
     assert message in result.failure.message
     assert result.failure.outcome_unknown is outcome_unknown
     assert [item.title for item in result.not_attempted] == ["Second"]
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError, httpx.WriteError])
+async def test_publish_summary_names_a_transport_error_by_its_type_only(
+    error: type[httpx.RequestError],
+    destination_route: respx.Route,
+    ado: respx.MockRouter,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    ado.post(CREATE_URL, params=API_VERSION).mock(side_effect=[error(f"Illegal header value b'Bearer {TOKEN}'")])
+
+    with caplog.at_level(logging.DEBUG, logger="pyrit"):
+        result = await _publish(_publisher(), _finding())
+
+    logged = " ".join(record.getMessage() for record in caplog.records)
+    assert f"(error {error.__name__})" in logged
+    assert TOKEN not in logged
+    assert TOKEN not in result.model_dump_json()
 
 
 async def test_publish_reports_a_create_that_times_out_after_sending_as_unknown(

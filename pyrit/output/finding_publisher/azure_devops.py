@@ -639,11 +639,15 @@ class AzureDevOpsFindingPublisher(FindingPublisher):
                 raise _RequestFailedError(kind=_FailureKind.TOKEN) from exc
             raise _RequestFailedError(kind=_FailureKind.NO_ANSWER, detail="timed out") from exc
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-            raise _RequestFailedError(kind=_FailureKind.UNREACHABLE) from exc
+            raise _RequestFailedError(kind=_FailureKind.UNREACHABLE, diagnostics=_error_type(exc)) from exc
         except httpx.TimeoutException as exc:
-            raise _RequestFailedError(kind=_FailureKind.NO_ANSWER, detail="timed out") from exc
+            raise _RequestFailedError(
+                kind=_FailureKind.NO_ANSWER, detail="timed out", diagnostics=_error_type(exc)
+            ) from exc
         except httpx.RequestError as exc:
-            raise _RequestFailedError(kind=_FailureKind.NO_ANSWER, detail="no response") from exc
+            raise _RequestFailedError(
+                kind=_FailureKind.NO_ANSWER, detail="no response", diagnostics=_error_type(exc)
+            ) from exc
         _warn_if_slowed(method=method, response=response, run_id=run_id)
         return _read_response(response)
 
@@ -891,6 +895,16 @@ def _diagnostics(response: httpx.Response) -> dict[str, str]:
         diagnostics["code"] = code.group(0)
     diagnostics.update({name: response.headers[name] for name in _RATE_LIMIT_HEADERS if name in response.headers})
     return diagnostics
+
+
+def _error_type(exc: httpx.RequestError) -> dict[str, str]:
+    """
+    Name a transport error by its type only: its message can quote the request, including its headers.
+
+    Returns:
+        dict[str, str]: The error's class name, such as ``RemoteProtocolError``.
+    """
+    return {"error": type(exc).__name__}
 
 
 def _warn_if_slowed(*, method: str, response: httpx.Response, run_id: str | None) -> None:
