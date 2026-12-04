@@ -5,6 +5,8 @@ import asyncio
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import cast
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -91,8 +93,10 @@ class _FakePublisher(FindingPublisher):
         on_create: Callable[[], None] | None = None,
         plan_problems: dict[str, str] | None = None,
         hang_on: str | None = None,
+        invalid_returns: dict[str, object] | None = None,
     ) -> None:
         self.calls: list[str] = []
+        self._invalid_returns = invalid_returns or {}
         self._outcomes = outcomes or {}
         self._open_error = open_error
         self._configuration_error = configuration_error
@@ -151,6 +155,9 @@ class _FakePublisher(FindingPublisher):
             # The request was sent, and its answer never arrives.
             self.hanging.set()
             await asyncio.Event().wait()
+        if item.finding.title in self._invalid_returns:
+            # The item was created, but the hook breaks its contract when it reports it.
+            return cast("FindingPublishedItem", self._invalid_returns[item.finding.title])
         self._next_id += 1
         return FindingPublishedItem(
             finding_id=item.finding.id,
@@ -416,6 +423,29 @@ async def test_publish_propagates_a_destination_error() -> None:
 
     with pytest.raises(FindingPublisherUnavailableError, match="Couldn't reach"):
         await publisher.publish_async(selection=SELECTION, fields=FIELDS, destination="12345")
+
+
+@pytest.mark.parametrize(
+    "returned",
+    [None, "501", {"external_id": "501"}, SimpleNamespace(external_id="502")],
+    ids=["None", "str", "dict", "look-alike with external_id"],
+)
+async def test_publish_reports_an_invalid_create_result_as_possibly_created(
+    returned: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    publisher = _FakePublisher(invalid_returns={"Child B": returned})
+
+    with caplog.at_level(logging.WARNING):
+        result = await publisher.publish_async(selection=SELECTION, fields=FIELDS, destination="12345")
+
+    assert [item.title for item in result.created] == ["Root A"]
+    assert result.failure is not None
+    assert (result.failure.title, result.failure.outcome_unknown) == ("Child B", True)
+    assert result.failure.message == FindingPublisher.UNEXPECTED_FAILURE
+    assert [item.title for item in result.not_attempted] == ["Root C", "Root D"]
+    assert _outcome_ids(result) == PLAN_ORDER
+    [summary] = [line for line in _summaries(caplog) if " to destination " in line]
+    assert summary.endswith("created 1 (101), skipped 1, not attempted 2; failure with unknown outcome; stopped: no.")
 
 
 async def test_publish_logs_an_unexpected_create_error_with_its_traceback(caplog: pytest.LogCaptureFixture) -> None:

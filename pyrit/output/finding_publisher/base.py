@@ -313,6 +313,8 @@ class FindingPublisher(Identifiable, ABC):
                 requested_by=requested_by,
                 deadline=deadline,
             )
+            # Recording stays guarded: once the create has returned, the item may exist, so nothing may escape.
+            run.add(item=item, published=_require_published_item(published))
         except FindingPublishDeadlineError:
             run.stop(reason=self.STOPPED_FOR_TIME)
             return False
@@ -323,7 +325,6 @@ class FindingPublisher(Identifiable, ABC):
             logger.warning("Finding publish run %s stopped on an unexpected error.", run.run_id, exc_info=True)
             run.fail(item=item, message=self.UNEXPECTED_FAILURE, outcome_unknown=True)
             return False
-        run.add(item=item, published=published)
         return True
 
     def _digest(self, *, plan: FindingPublishPlan, destination: str) -> str:
@@ -347,8 +348,9 @@ class _PublishRun:
     in_flight: FindingPublishPlanItem | None = None
 
     def add(self, *, item: FindingPublishPlanItem, published: FindingPublishedItem) -> None:
+        external_id = published.external_id
         self.created.append(published)
-        self.external_ids[item.finding.id] = published.external_id
+        self.external_ids[item.finding.id] = external_id
         self.in_flight = None
 
     def stop(self, *, reason: str) -> None:
@@ -411,6 +413,21 @@ class _PublishRun:
             f"Finding publish run {self.run_id} to destination {self.destination.id} by {self.publisher}: {created}, "
             f"skipped {len(self.plan.skipped)}, not attempted {len(self.not_attempted)}; {failure}; stopped: {stopped}."
         )
+
+
+def _require_published_item(published: object) -> FindingPublishedItem:
+    """
+    Check what ``_create_item_async`` returned before the run records it.
+
+    Returns:
+        FindingPublishedItem: The created item.
+
+    Raises:
+        TypeError: If the hook returned anything else, so the run records an unknown outcome for the item.
+    """
+    if not isinstance(published, FindingPublishedItem):
+        raise TypeError(f"_create_item_async returned {type(published).__name__}, not FindingPublishedItem.")
+    return published
 
 
 def _deadline_passed(deadline: float | None) -> bool:
