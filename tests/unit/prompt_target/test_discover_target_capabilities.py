@@ -675,20 +675,14 @@ class TestFileTypeDiscovery:
                 )
         send.assert_not_called()
 
-    async def test_best_effort_discovery_adds_accepted_types_to_declared_ones_async(self) -> None:
-        target = self._target(input_file_types=frozenset({"application/json"}))
-        _, send_async = _accept_file_suffixes(".pdf")
-        with patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async):
-            result = await discover_target_capabilities_async(target=target, capabilities=[], retries=0)
-        assert result.input_file_types == frozenset({"application/pdf", "application/json"})
-
     @pytest.mark.parametrize(
-        ("raise_on_error", "test_modalities"), [(True, None), (False, {frozenset({"text"}), _FILE_INPUT})]
+        ("raise_on_error", "test_modalities"),
+        [(False, None), (True, None), (False, {frozenset({"text"}), _FILE_INPUT})],
     )
-    async def test_checked_discovery_drops_declared_types_covering_a_rejected_file_async(
+    async def test_discovery_drops_declared_types_covering_a_rejected_file_async(
         self, raise_on_error: bool, test_modalities: set[frozenset[PromptDataType]] | None
     ) -> None:
-        target = self._target(input_file_types=frozenset({"text/*", "application/pdf", "image/png"}))
+        target = self._target(input_file_types=frozenset({"text/*", "application/json", "image/png"}))
         _, send_async = _accept_file_suffixes(".pdf", ".txt")
         with (
             patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
@@ -701,13 +695,13 @@ class TestFileTypeDiscovery:
                 raise_on_error=raise_on_error,
                 retries=0,
             )
-        # "text/*" covered the rejected CSV, JSON is not declared, and PNG was never sent.
+        # "text/*" covered the rejected CSV, the JSON file was rejected, and PNG was never sent.
         assert result.input_file_types == frozenset({"application/pdf", "text/plain", "image/png"})
         assert _FILE_INPUT in result.input_modalities
 
     @pytest.mark.parametrize("raise_on_error", [False, True])
     @pytest.mark.parametrize(
-        ("accepted_suffixes", "strict_file_types"),
+        ("accepted_suffixes", "file_types"),
         [
             ((".pdf",), {"application/pdf"}),
             # Accepting a file of unknown type does not hide the rejected Word, Excel, and other files.
@@ -715,8 +709,8 @@ class TestFileTypeDiscovery:
             (_PROBE_SUFFIXES, {"*/*"}),
         ],
     )
-    async def test_file_rejection_narrows_any_file_declaration_only_in_strict_mode_async(
-        self, raise_on_error: bool, accepted_suffixes: tuple[str, ...], strict_file_types: set[str]
+    async def test_file_rejection_narrows_any_file_declaration_in_every_mode_async(
+        self, raise_on_error: bool, accepted_suffixes: tuple[str, ...], file_types: set[str]
     ) -> None:
         target = self._target(input_file_types=frozenset({"*/*"}))
         _, send_async = _accept_file_suffixes(*accepted_suffixes)
@@ -727,8 +721,45 @@ class TestFileTypeDiscovery:
             result = await discover_target_capabilities_async(
                 target=target, capabilities=[], raise_on_error=raise_on_error, retries=0
             )
-        expected = strict_file_types if raise_on_error else {"*/*"}
-        assert result.input_file_types == frozenset(expected)
+        assert result.input_file_types == frozenset(file_types)
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            TimeoutError("timeout"),
+            httpx.HTTPStatusError(
+                "Service unavailable",
+                request=httpx.Request("POST", "https://example.test"),
+                response=httpx.Response(503, request=httpx.Request("POST", "https://example.test")),
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("raise_on_error", [False, True])
+    async def test_failed_file_send_narrows_best_effort_discovery_and_stops_strict_discovery_async(
+        self, error: Exception, raise_on_error: bool
+    ) -> None:
+        target = self._target(input_file_types=frozenset({"*/*"}))
+
+        async def send_async(*, message: Message) -> list[Message]:
+            if ".docx" in _file_suffixes(message):
+                raise error
+            return _ok_response()
+
+        with (
+            patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
+            patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+        ):
+            if raise_on_error:
+                with pytest.raises(CapabilityDiscoveryError):
+                    await discover_target_capabilities_async(
+                        target=target, capabilities=[], raise_on_error=True, retries=0
+                    )
+                return
+            result = await discover_target_capabilities_async(target=target, capabilities=[], retries=0)
+        word = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        assert "*/*" not in result.input_file_types
+        assert word not in result.input_file_types
+        assert {"application/octet-stream", "application/pdf", "text/plain"} <= result.input_file_types
 
     async def test_file_combinations_are_checked_with_an_accepted_file_async(self) -> None:
         target = self._target(input_file_types=frozenset({"*/*"}))

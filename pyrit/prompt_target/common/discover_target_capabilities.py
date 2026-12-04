@@ -1164,11 +1164,11 @@ async def discover_target_capabilities_async(
     each file in ``test_file_assets``. If the target accepts every one,
     ``input_file_types`` becomes ``*/*``, an upper bound like every probe result.
     Otherwise it lists the MIME type of each accepted file, including
-    ``application/octet-stream`` when the unknown file was accepted. Like input
-    combinations, accepted file types are added to the declared ones by default, so
-    the default best-effort discovery never narrows them. In strict mode, or when
-    ``test_modalities`` is given, a declared file type that covers a rejected file
-    is removed.
+    ``application/octet-stream`` when the unknown file was accepted. Accepted file
+    types are added to the declared ones, and in every mode a declared file type
+    that covers a rejected file is removed, so ``*/*`` is dropped once any probe
+    file is refused. In best-effort mode a timeout or service error also counts as
+    a rejection; strict mode stops on those instead.
 
     Args:
         target (PromptTarget): Target to probe.
@@ -1330,19 +1330,16 @@ async def _discover_target_capabilities_async(
         # fall back to the target's declared support rather than being silently
         # dropped (e.g. on transient network failure).
         resolved_input_modalities = frozenset(queried_modalities | declared.input_modalities)
-        resolved_file_types = accepted_file_types | declared.input_file_types
     else:
         probed_modalities = declared.input_modalities if test_modalities is None else frozenset(test_modalities)
         resolved_input_modalities = frozenset(queried_modalities | (declared.input_modalities - probed_modalities))
-        # Keep declared file types unless they cover a rejected file, e.g. "*/*" or "text/*" after a
-        # rejected text file.
-        resolved_file_types = accepted_file_types | frozenset(
-            declared_type
-            for declared_type in declared.input_file_types
-            if not any(
-                _file_type_covers(accepted=declared_type, file_type=rejected) for rejected in rejected_file_types
-            )
-        )
+    # In every mode, a rejected file is taken as evidence the target refuses its type, so a declared type
+    # that covers it is dropped, e.g. "*/*" or "text/*" after a rejected text file.
+    resolved_file_types = accepted_file_types | frozenset(
+        declared_type
+        for declared_type in declared.input_file_types
+        if not any(_file_type_covers(accepted=declared_type, file_type=rejected) for rejected in rejected_file_types)
+    )
 
     resolved = declared.model_copy(
         update={

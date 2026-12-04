@@ -64,7 +64,7 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
 
     File (``binary_path``) inputs accept any file type by default. Providers and models differ in
     the file types they accept, so narrow them in ``custom_configuration`` (``input_file_types``)
-    or detect them with ``discover_target_capabilities_async(..., raise_on_error=True)``.
+    or detect them with ``discover_target_capabilities_async``.
 
     Args:
         api_key (str): The api key for the OpenAI API

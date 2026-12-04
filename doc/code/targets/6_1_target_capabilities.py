@@ -437,9 +437,10 @@ print(f"  input_file_types:              {sorted(queried.input_file_types)}")
 # a file without reading it. File combinations are then checked with an accepted file. To check other
 # files, pass their paths as `test_file_assets=`; each file's MIME type comes from its extension.
 #
-# As with modalities, accepted types are added to the declared ones by default, so a default run never
-# narrows them. With `raise_on_error=True`, or when `test_modalities=` is given, discovery also removes a
-# declared type that covers a rejected file, such as `*/*` after any probe file is rejected.
+# Accepted types are added to the declared ones, and a rejected file removes any declared type that
+# covers it, such as `*/*` after any probe file is rejected. Unlike modalities, this happens in a default
+# run too, where a timeout or service error also counts as a rejection; with `raise_on_error=True`,
+# discovery stops on those errors instead.
 
 # %% [markdown]
 # ### Discovering undeclared modalities
