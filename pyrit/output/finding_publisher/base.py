@@ -83,21 +83,18 @@ class FindingPublisher(Identifiable, ABC):
         selection: FindingSelection,
         fields: FindingFields,
         destination: str,
-        link_for: Callable[[FindingEvidenceLinkTarget], str] | None = None,
         deadline: float | None = None,
     ) -> FindingPublishPreview:
         """
         Show where every selected finding would go, without writing anything.
 
-        The destination is opened even when there are problems, so one preview shows everything to fix.
+        The destination is opened even when there are problems, so one preview shows everything to fix. Nothing a
+        preview returns depends on evidence links, so it takes no link builder.
 
         Args:
             selection (FindingSelection): The selected findings with their evidence.
             fields (FindingFields): The active finding fields.
             destination (str): The existing item that new items go under, as the user wrote it.
-            link_for (Callable[[FindingEvidenceLinkTarget], str] | None): Builds the link for evidence whose
-                conversation can be opened, such as a public dashboard route. Defaults to None, for evidence
-                without links. Links don't change the plan digest.
             deadline (float | None): The ``time.monotonic()`` value by which the call must finish. Defaults to None,
                 for no overall limit.
 
@@ -112,9 +109,7 @@ class FindingPublisher(Identifiable, ABC):
             FindingPublishDeadlineError: If too little time is left.
         """
         self.check_fields(fields=fields)
-        plan = plan_finding_publish(
-            selection=selection, fields=fields, link_for=link_for, nest_sub_findings=self.nest_sub_findings
-        )
+        plan = plan_finding_publish(selection=selection, fields=fields, nest_sub_findings=self.nest_sub_findings)
         problems = self._find_problems(plan=plan, fields=fields)
         opened, _ = await self._open_async(destination=destination, deadline=deadline)
         return FindingPublishPreview(
@@ -148,7 +143,7 @@ class FindingPublisher(Identifiable, ABC):
             destination (str): The existing item that new items go under, as the user wrote it.
             link_for (Callable[[FindingEvidenceLinkTarget], str] | None): Builds the link for evidence whose
                 conversation can be opened, such as a public dashboard route. Defaults to None, for evidence
-                without links. Links don't change the plan digest.
+                without links. Links don't change the plan digest, so a preview's digest still matches.
             requested_by (FindingPublishRequester | None): The person the publish is for. Defaults to None.
             expected_plan_digest (str | None): The digest that ``preview_async`` returned. Defaults to None, which
                 skips the comparison.

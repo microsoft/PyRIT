@@ -288,7 +288,7 @@ await output_finding_report_async(build_finding_report(selection=selection, fiel
 #
 # fields = get_active_finding_fields()
 # selection = await build_finding_selection_async(operation_id=operation_id, finding_ids=finding_ids, fields=fields)
-# preview = await publisher.preview_async(selection=selection, fields=fields, destination="12345", link_for=link_for)
+# preview = await publisher.preview_async(selection=selection, fields=fields, destination="12345")
 # result = await publisher.publish_async(
 #     selection=selection, fields=fields, destination="12345", link_for=link_for, expected_plan_digest=preview.plan_digest
 # )
@@ -296,7 +296,8 @@ await output_finding_report_async(build_finding_report(selection=selection, fiel
 #
 # Pass the preview's `plan_digest` so the publish creates only what the preview showed; if the findings
 # or the destination changed, it raises `FindingPublishPlanChangedError` before writing anything. Pass
-# `link_for` to link each piece of evidence, as `build_finding_report` does; links don't change the digest.
+# `link_for` to `publish_async` to link each piece of evidence, as `build_finding_report` does. Links
+# don't change the digest, so the preview takes none.
 #
 # `AzureDevOpsFindingPublisher` creates Azure DevOps work items under an existing work item, with a
 # token from `DefaultAzureCredential` unless you pass `token_provider`. Map each finding field and level

@@ -229,15 +229,19 @@ async def test_publish_passes_evidence_links_to_each_create() -> None:
     assert publisher.links == ["https://copyrit.example.test/conversations/main"]
 
 
-async def test_plan_digest_does_not_depend_on_evidence_links() -> None:
+async def test_publish_with_links_matches_the_digest_of_a_preview_without_them() -> None:
     publisher = _FakePublisher()
+    preview = await publisher.preview_async(selection=_linked_selection(), fields=FIELDS, destination="12345")
 
-    linked = await publisher.preview_async(
-        selection=_linked_selection(), fields=FIELDS, destination="12345", link_for=_link
+    result = await publisher.publish_async(
+        selection=_linked_selection(),
+        fields=FIELDS,
+        destination="12345",
+        link_for=_link,
+        expected_plan_digest=preview.plan_digest,
     )
-    unlinked = await publisher.preview_async(selection=_linked_selection(), fields=FIELDS, destination="12345")
 
-    assert linked.plan_digest == unlinked.plan_digest
+    assert [item.title for item in result.created] == ["Root A", "Child B"]
 
 
 async def test_preview_opens_the_destination_despite_problems() -> None:
