@@ -279,26 +279,26 @@ class WordDocConverter(Converter):
         return buffer.getvalue()
 
     @classmethod
-    def _iter_table_paragraphs(cls, *, tables: Any, seen_cells: set[int]) -> Iterator[Any]:
+    def _iter_table_paragraphs(cls, *, tables: Any, seen_cells: set[Any]) -> Iterator[Any]:
         """Yield paragraphs across tables and nested tables, deduplicating merged cells."""
         for table in tables:
             for row in table.rows:
                 for cell in row.cells:
-                    cell_id = id(cell._tc)
-                    if cell_id in seen_cells:
+                    cell_element = cell._tc
+                    if cell_element in seen_cells:
                         continue
-                    seen_cells.add(cell_id)
+                    seen_cells.add(cell_element)
                     yield from cell.paragraphs
                     yield from cls._iter_table_paragraphs(tables=cell.tables, seen_cells=seen_cells)
 
     @classmethod
     def _iter_document_paragraphs(cls, *, document: Any) -> Iterator[Any]:
         """Yield paragraphs across the document body, tables, headers, and footers."""
-        seen_cells: set[int] = set()
+        seen_cells: set[Any] = set()
         yield from document.paragraphs
         yield from cls._iter_table_paragraphs(tables=document.tables, seen_cells=seen_cells)
 
-        seen_containers: set[int] = set()
+        seen_containers: set[Any] = set()
         for section in document.sections:
             for container in (
                 section.header,
@@ -308,10 +308,10 @@ class WordDocConverter(Converter):
                 section.first_page_footer,
                 section.even_page_footer,
             ):
-                container_id = id(container._element)
-                if container_id in seen_containers:
+                container_element = container._element
+                if container_element in seen_containers:
                     continue
-                seen_containers.add(container_id)
+                seen_containers.add(container_element)
                 yield from container.paragraphs
                 yield from cls._iter_table_paragraphs(tables=container.tables, seen_cells=seen_cells)
 
