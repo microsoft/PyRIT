@@ -471,7 +471,11 @@ class DatasetService:
             The stored seed plus ``value_url`` for media, or null for everything else.
         """
         value_url = await resolve_client_media_url_async(value=seed.value, data_type=seed.data_type)
-        return SeedMemberView.model_validate({**seed.model_dump(), "value_url": value_url})
+        # Pass the loaded conditions through: they were read from storage, so revalidating them as
+        # new conditions would reject names stored before argument names became paths.
+        return SeedMemberView.model_validate(
+            {**seed.model_dump(exclude={"conditions"}), "conditions": seed.conditions, "value_url": value_url}
+        )
 
     @classmethod
     def _summarize(cls, *, example_id: UUID, seeds: Sequence[SeedRecord]) -> SeedExampleSummary:

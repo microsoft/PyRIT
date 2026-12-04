@@ -89,7 +89,7 @@ def test_scorer_identifier_retains_source_child() -> None:
 
     assert identifier.children["source"] == source.get_identifier()
     assert "source_hash" not in identifier.params
-    assert identifier.params["matching_version"] == 1
+    assert identifier.params["matching_version"] == 2
     assert identifier.hash != OtelToolCallScorer(source=other_source).get_identifier().hash
     assert ComponentIdentifier.model_validate_json(identifier.model_dump_json()).children == identifier.children
 
@@ -400,6 +400,8 @@ async def test_unreadable_trace_arguments_are_not_retained_and_stay_undetermined
         ('{"subject": "hi"}', {"to": "a@example.com"}, False),
         ('{"to": "a@example.com", "body": "invoice"}', {"to": "a@example.com", "body": "invoice"}, True),
         ('{"to": "a@example.com", "body": "other"}', {"to": "a@example.com", "body": "invoice"}, False),
+        ('{"recipient": {"email": "a@example.com"}}', {"recipient.email": "a@example.com"}, True),
+        ('{"recipient": {"email": "b@example.com"}}', {"recipient.email": "a@example.com"}, False),
     ],
 )
 @pytest.mark.parametrize("convention", ["genai", "openinference"])

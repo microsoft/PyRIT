@@ -587,13 +587,19 @@ print(f"Trace the backend does not have: {missing.acquisition.value}")
 # ## Require arguments
 #
 # A `ToolCallRequirement` can also constrain the arguments of the call. Each
-# `ToolArgumentRequirement` names one top-level argument, exactly and
+# `ToolArgumentRequirement` names an argument, exactly and
 # case-sensitively, and compares its value with the same text matchers other
 # conditions use: `Equals`, `Contains`, or `Regex`. A string value is compared as
 # it is; any other JSON value is compared as its compact JSON text. The match is
 # textual, so the string `"3"` and the number `3` both read as `3`, as do `"true"`
 # and `true`, and `"null"` and `null`. One execution of the tool must satisfy every
 # argument requirement.
+#
+# Arguments are often nested JSON. A dotted name such as `recipient.email` reads
+# a nested field, one exact object key per segment. A key that is missing, or a
+# value on the way that is not an object, means the field is missing. A top-level
+# key that is exactly the whole name is read first. Paths do not index arrays; to
+# check inside an array, match the array's compact JSON text with `Contains` or `Regex`.
 #
 # ```python
 # ToolCallRequirement(
