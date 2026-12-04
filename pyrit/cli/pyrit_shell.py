@@ -453,7 +453,9 @@ class PyRITShell(cmd.Cmd):
             --datasets <name[:N|:all]> ...  Select sources and optional caps
             --max-per-dataset <N|all>       Default per-source cap
             --max-total <N|all>             Combined attack-group cap
-            --dataset-fetch <policy>       if_missing or always (replace stored data); never is deprecated
+            --dataset-fetch <policy>       if_missing or always (replace stored data; a dataset made by a
+                                            prompt generation is generated again, with model calls);
+                                            never is deprecated
             --dataset-names <name> ...      Deprecated source selection
             --max-dataset-size <N>          Deprecated total cap
             --<scenario-flag> <value>       Scenario-declared parameters (see list-scenarios)
@@ -512,6 +514,8 @@ class PyRITShell(cmd.Cmd):
         request_kwargs: dict[str, Any] = {
             "scenario_name": scenario_name,
             "target_name": args.get("target") or "",
+            # The shell polls the stored run, so the start returns before datasets load or generate again.
+            "prepare_in_background": True,
         }
         for role in ("scoring", "adversarial"):
             if args.get(f"{role}_target"):
