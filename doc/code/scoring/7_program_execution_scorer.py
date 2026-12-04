@@ -54,6 +54,12 @@ print(f"Direct execution: {run.events[0].stdout.strip()}")
 # Every `score_async` call starts a fresh execution, identified by its saved observation ID.
 # Wrong output, unexpected exits, and enforced resource/time limits fail a case. Infrastructure
 # failures or insufficient evidence leave the verdict undetermined.
+#
+# Program text runs verbatim. To score a stored model response that mixes prose and code, import
+# `FencedCodeConverter` from `pyrit.converter` and give the source
+# `message_program_converter=FencedCodeConverter(languages=["python"])`. It selects the one
+# accepted fenced block without changing the stored message. Missing, ambiguous, empty or unclosed
+# blocks leave the verdict undetermined. Direct content still runs verbatim; replay never converts again.
 
 # %%
 from pyrit.memory import CentralMemory
