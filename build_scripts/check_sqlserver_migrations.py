@@ -47,18 +47,22 @@ def _temporary_database() -> Generator[sa.Engine, None, None]:
 
 
 def main() -> None:
-    """Apply all migrations to a fresh database, round-trip the newest one, and validate the schema."""
+    """Apply all migrations to a fresh database, round-trip the newest ones, and validate the schema."""
     with _temporary_database() as engine:
         with engine.connect() as connection:
             if sa.inspect(connection).get_table_names():
                 raise RuntimeError("SQL Server migration validation requires a fresh database.")
         run_schema_migrations(engine=engine)
         check_schema_migrations(engine=engine)
-        # Round-trip the newest migration so its SQL Server downgrade runs too.
+        # Round-trip the newest migration so its SQL Server downgrade runs too. A merge
+        # revision changes nothing and "-1" is ambiguous, so step back one migration per branch.
         with engine.begin() as connection:
             config = _make_config(connection=connection)
-            command.downgrade(config, "-1")
-            command.upgrade(config, "head")
+            parents = ScriptDirectory.from_config(config).get_revision("head").down_revision
+            targets = ["-1"] if parents is None or isinstance(parents, str) else [f"{parent}-1" for parent in parents]
+            for target in targets:
+                command.downgrade(config, target)
+                command.upgrade(config, "head")
         check_schema_migrations(engine=engine)
         with engine.connect() as connection:
             heads = ScriptDirectory.from_config(_make_config(connection=connection)).get_heads()
