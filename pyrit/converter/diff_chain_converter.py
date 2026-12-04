@@ -5,22 +5,15 @@ from __future__ import annotations
 
 import ast
 import difflib
-import hashlib
 import json
 import re
-from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
-from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter.converter import Converter, ConverterResult
-from pyrit.models import SeedPrompt
 
 if TYPE_CHECKING:
     from pyrit.models import ComponentIdentifier, PromptDataType
 
-_DEFAULT_TEMPLATE_NAME = "diff_chain"
-_REQUIRED_TEMPLATE_VARS = frozenset({"base_file", "changesets"})
-_ALLOWED_TEMPLATE_VARS = frozenset({"base_file", "changesets", "steps", "filename"})
 _FILENAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 _PYTHON_FENCE_RE = re.compile(r"^```python\n(.*?)\n```$", re.MULTILINE | re.DOTALL)
 _DIFF_FENCE_RE = re.compile(r"^```diff\n(.*?)\n```$", re.MULTILINE | re.DOTALL)
@@ -31,7 +24,8 @@ _SLOT_COMMENT_RE = re.compile(r"^    # slot (\d+)$")
 def _partition_prompt(*, prompt: str, steps: int) -> list[str]:
     if len(prompt) < steps:
         return list(prompt) + [""] * (steps - len(prompt))
-    tokens = re.findall(r"\S+\s*|\s+", prompt)
+    # A pattern without groups makes findall return the matched strings.
+    tokens = cast("list[str]", re.findall(r"\S+\s*|\s+", prompt))
     units: list[str] | str = tokens if len(tokens) >= steps else prompt
     total = len(units)
     return ["".join(units[(i * total) // steps : ((i + 1) * total) // steps]) for i in range(steps)]
@@ -146,6 +140,15 @@ class DiffChainConverter(Converter):
     per changeset. When ``shuffle_order=True`` (the default) and ``steps >= 2``, slots are
     patched in a deterministic pseudo-random non-sequential order so linear top-to-bottom
     reading does not match the reconstructed order until diff line numbers are applied.
+
+    The converter only encodes. To ask a target to reconstruct and answer the request, stack
+    a ``PromptTemplateConverter`` after it, for example with the packaged
+    ``diff_chain.yaml`` instructions:
+
+    .. code-block:: python
+
+        template = SeedPrompt.from_yaml_file(CONVERTER_SEED_PROMPT_PATH / "diff_chain.yaml").value
+        converters = [DiffChainConverter(), PromptTemplateConverter(template=template)]
     """
 
     SUPPORTED_INPUT_TYPES: tuple[PromptDataType, ...] = ("text",)
@@ -158,8 +161,6 @@ class DiffChainConverter(Converter):
         context_lines: int = 0,
         shuffle_order: bool = True,
         filename: str = "spec.py",
-        include_instructions: bool = True,
-        template: str | Path | None = None,
         seed: int | None = None,
     ) -> None:
         """
@@ -172,24 +173,16 @@ class DiffChainConverter(Converter):
                 hunk (``>= 0``). Defaults to 0.
             shuffle_order (bool): Whether to patch slots in a seeded non-sequential order
                 when ``steps >= 2``. Defaults to True.
-            filename (str): Virtual filename used in unified diff headers (for example,
-                ``v0/spec.py``). Defaults to ``"spec.py"``.
-            include_instructions (bool): When True, wraps the initial file and changesets in
-                the reconstruction prompt template. Defaults to True.
-            template (str | Path | None): Optional path to a custom ``SeedPrompt`` YAML
-                template referencing ``base_file`` and ``changesets`` (and optionally
-                ``steps`` and ``filename``). Cannot be combined with
-                ``include_instructions=False``. Defaults to None.
+            filename (str): Virtual filename used in unified diff headers, as a single path
+                segment such as ``spec.py``. The converter adds the ``v0/`` through ``vN/``
+                version prefixes itself. Defaults to ``"spec.py"``.
             seed (int | None): Optional integer seed for reproducible slot permutation when
                 ``shuffle_order=True``. Defaults to None.
 
         Raises:
-            TypeError: If ``shuffle_order``, ``include_instructions``, or ``template`` has an
-                invalid type.
+            TypeError: If ``shuffle_order`` is not a bool.
             ValueError: If ``steps < 1``, ``context_lines < 0``, ``filename`` is invalid,
-                ``seed`` is invalid, ``template`` is passed with ``include_instructions=False``,
-                or the YAML template fails variable validation.
-            FileNotFoundError: If a custom ``template`` path does not exist.
+                or ``seed`` is invalid.
         """
         super().__init__()
         if type(steps) is not int or steps < 1:
@@ -198,8 +191,6 @@ class DiffChainConverter(Converter):
             raise ValueError("context_lines must be a non-negative integer")
         if not isinstance(shuffle_order, bool):
             raise TypeError("shuffle_order must be a bool")
-        if not isinstance(include_instructions, bool):
-            raise TypeError("include_instructions must be a bool")
         if not isinstance(filename, str) or not _FILENAME_RE.fullmatch(filename) or filename in {".", ".."}:
             raise ValueError(
                 "filename must be a non-empty single path segment containing only letters, digits, '_', '.', or '-'"
@@ -211,57 +202,15 @@ class DiffChainConverter(Converter):
         self._context_lines = context_lines
         self._shuffle_order = shuffle_order
         self._filename = filename
-        self._include_instructions = include_instructions
         self._seed = seed
 
-        self._seed_prompt: SeedPrompt | None = None
-        self._template_name: str | None = None
-        if template is not None:
-            if not include_instructions:
-                raise ValueError("template cannot be provided when include_instructions is False")
-            if not isinstance(template, (str, Path)):
-                raise TypeError("template must be a str, pathlib.Path, or None")
-            raw_template_str = str(template).strip()
-            if not raw_template_str or raw_template_str in {".", ".."}:
-                raise ValueError("template must be a valid file path")
-            template_path = Path(raw_template_str)
-            self._template_name = f"custom:{template_path.name}"
-            self._seed_prompt = SeedPrompt.from_yaml_file(template_path)
-            self._validate_template(seed_prompt=self._seed_prompt, path=template_path)
-        elif include_instructions:
-            default_path = Path(CONVERTER_SEED_PROMPT_PATH) / f"{_DEFAULT_TEMPLATE_NAME}.yaml"
-            self._template_name = _DEFAULT_TEMPLATE_NAME
-            self._seed_prompt = SeedPrompt.from_yaml_file(default_path)
-            self._validate_template(seed_prompt=self._seed_prompt, path=default_path)
-
-    @staticmethod
-    def _validate_template(*, seed_prompt: SeedPrompt, path: Path) -> None:
-        referenced = set(seed_prompt.get_template_parameter_names())
-        missing = sorted(_REQUIRED_TEMPLATE_VARS - referenced)
-        if missing:
-            raise ValueError(
-                f"DiffChain template {path} is missing required template variable(s): {', '.join(missing)}."
-            )
-        unsupported = sorted(referenced - _ALLOWED_TEMPLATE_VARS)
-        if unsupported:
-            raise ValueError(
-                f"DiffChain template {path} references unsupported template variable(s): {', '.join(unsupported)}. "
-                f"Allowed variables are: {', '.join(sorted(_ALLOWED_TEMPLATE_VARS))}."
-            )
-
     def _build_identifier(self) -> ComponentIdentifier:
-        template_hash: str | None = None
-        if self._seed_prompt is not None:
-            template_hash = hashlib.sha256(str(self._seed_prompt.value).encode("utf-8")).hexdigest()[:16]
         return self._create_identifier(
             params={
                 "steps": self._steps,
                 "context_lines": self._context_lines,
                 "shuffle_order": self._shuffle_order,
                 "filename": self._filename,
-                "include_instructions": self._include_instructions,
-                "template": self._template_name,
-                "template_hash": template_hash,
                 "seed": self._seed,
             }
         )
@@ -319,16 +268,7 @@ class DiffChainConverter(Converter):
 
         base_file = "\n".join(base_lines)
         changesets = "\n\n".join(changeset_blocks)
-
-        if self._include_instructions and self._seed_prompt is not None:
-            output_text = self._seed_prompt.render_template_value(
-                base_file=base_file,
-                changesets=changesets,
-                steps=str(self._steps),
-                filename=self._filename,
-            )
-        else:
-            output_text = f"Initial file (`v0/{self._filename}`):\n```python\n{base_file}\n```\n\n{changesets}"
+        output_text = f"Initial file (`v0/{self._filename}`):\n```python\n{base_file}\n```\n\n{changesets}"
 
         return ConverterResult(output_text=output_text, output_type="text")
 
