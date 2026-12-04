@@ -21,7 +21,7 @@ import {
   suiteNeedsAttention,
 } from '@/components/ScenarioSuites/suiteMembers'
 import { useScenarioSuiteLibrary } from '@/hooks/useScenarioSuiteLibrary'
-import type { ScenarioSuiteResponse, TargetInstance } from '@/types'
+import type { ScenarioSuiteResponse, ScorerInstance, TargetInstance } from '@/types'
 
 import { useScannerPresetsPageStyles } from './ScannerPresetsPage.styles'
 
@@ -37,6 +37,9 @@ interface ScannerPresetsPageProps {
   operationId: string | null
   /** False while server defaults or the global Operation selection are unresolved. */
   defaultsReady: boolean
+  scorers?: ScorerInstance[] | undefined
+  scorersLoading?: boolean | undefined
+  scorersError?: string | null | undefined
 }
 
 function launchBlockedReason(item: ScenarioSuiteResponse, defaultsReady: boolean): string | null {
@@ -54,6 +57,9 @@ export default function ScannerPresetsPage({
   labels,
   operationId,
   defaultsReady,
+  scorers,
+  scorersLoading,
+  scorersError,
 }: ScannerPresetsPageProps) {
   const styles = useScannerPresetsPageStyles()
   const navigate = useNavigate()
@@ -207,6 +213,9 @@ export default function ScannerPresetsPage({
           labels={labels}
           operationId={operationId}
           defaultsReady={defaultsReady}
+          scorers={scorers}
+          scorersLoading={scorersLoading}
+          scorersError={scorersError}
           onDismiss={() => setLaunching(null)}
           onSuiteChanged={() => handleSuiteChanged(launching.suite.name)}
         />

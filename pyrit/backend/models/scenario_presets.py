@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from pyrit.backend.models.common import IdentifierStr, ProblemDetail
 from pyrit.models import PresetIssue, ScenarioPreset, ScenarioRunSizeEstimate
+from pyrit.models.component_spec import RegisteredComponentReference
 
 __all__ = [
     "PresetIssue",
@@ -64,6 +65,15 @@ class ScenarioPresetResponse(BaseModel):
     issues: list[PresetIssue] = Field(
         default_factory=list,
         description="Advisory problems resolving this preset against the live registry; empty when it is runnable",
+    )
+    objective_scorer: RegisteredComponentReference | None = Field(
+        None,
+        description=(
+            "The preset's named objective scorer bound to this deployment's current registration, as a launch "
+            "would bind it. None when the preset names no scorer, its scenario cannot use one, or the name is "
+            "not registered here. The issues explain a scenario that cannot use one; an unregistered name "
+            "surfaces at launch readiness or launch."
+        ),
     )
     run_size: ScenarioRunSizeEstimate | None = Field(
         None,

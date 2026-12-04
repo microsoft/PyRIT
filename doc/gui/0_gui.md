@@ -249,6 +249,12 @@ Presets are stored separately from live component instances.
 Preset launch dialogs apply arriving target defaults only to untouched selections.
 An explicit target choice, including clearing an optional adversarial target to
 use the server default, is retained when the registry refreshes.
+Each scenario in a preset may name an objective scorer, so the scenarios in one
+preset can score differently. The preset launch dialog shows each scenario's
+effective scorer, and its scorer override replaces the scorer of every scenario
+that accepts one. Scanner History names each run's scorer by its matching
+registration, or shows the recorded identity hash when none matches. See
+[scenario suites](../code/scenarios/4_scenario_suites.ipynb) for the precedence rules.
 
 Editing a scenario preserves unchanged parameter values exactly, including commas
 and whitespace inside list entries, empty lists, duplicates, and their order.

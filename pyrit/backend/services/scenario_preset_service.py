@@ -16,6 +16,7 @@ from pyrit.backend.models import (
 )
 from pyrit.backend.services.scenario_service import get_scenario_service
 from pyrit.models import (
+    PresetIssue,
     ResolveScenarioPresetRequest,
     ScenarioPreset,
     ScenarioRunSizeEstimate,
@@ -24,7 +25,8 @@ from pyrit.models import (
 from pyrit.models.catalog import (
     RunScenarioRequest,
 )
-from pyrit.registry import ScenarioPresetRegistry, resolve_scenario_preset_run_request
+from pyrit.models.component_spec import RegisteredComponentReference
+from pyrit.registry import ScenarioPresetRegistry, bind_preset_objective_scorer, resolve_scenario_preset_run_request
 
 logger = logging.getLogger(__name__)
 
@@ -149,9 +151,29 @@ class ScenarioPresetService:
         Raises:
             ScenarioPresetConflictError: If the stored version no longer matches the version
                 the caller supplied.
+            ValueError: If the launch does not override a preset scorer that the scenario
+                cannot use or this deployment does not register. The launch's initializers
+                do not run here, so a scorer only they would register is rejected.
         """
-        stored = await asyncio.to_thread(
-            ScenarioPresetRegistry.get_registry_singleton().resolve_preset,
+        return await asyncio.to_thread(ScenarioPresetService._read_and_resolve, name=name, launch=launch)
+
+    @staticmethod
+    def _read_and_resolve(*, name: str, launch: ResolveScenarioPresetRequest) -> RunScenarioRequest | None:
+        """
+        Read one preset and resolve its run request in one worker-thread hop.
+
+        Resolution reads the scenario and scorer registries, which take locks and can
+        rebuild their catalogs, so it runs off the event loop together with the read.
+
+        Args:
+            name (str): The preset name.
+            launch (ResolveScenarioPresetRequest): The target and execution fields for this launch.
+
+        Returns:
+            RunScenarioRequest | None: The resolved run request, or None if nothing usable
+            is stored under *name*.
+        """
+        stored = ScenarioPresetRegistry.get_registry_singleton().resolve_preset(
             name=name,
             expected_version=launch.expected_version,
         )
@@ -177,6 +199,7 @@ class ScenarioPresetService:
                 origin=entry.origin,
                 version=entry.version,
                 issues=registry.check_preset(preset=entry.preset),
+                objective_scorer=bind_preset_objective_scorer(preset=entry.preset),
             )
             for entry in registry.list_presets()
         ]
@@ -186,7 +209,7 @@ class ScenarioPresetService:
         *, preset: ScenarioPreset, version: str | None, origin: Literal["stored", "registered"]
     ) -> ScenarioPresetResponse:
         """
-        Attach advisory issues to a preset.
+        Attach advisory issues and the bound objective scorer to a preset.
 
         Args:
             preset (ScenarioPreset): The preset to describe.
@@ -197,8 +220,25 @@ class ScenarioPresetService:
         Returns:
             ScenarioPresetResponse: The wire representation of the preset.
         """
-        issues = await asyncio.to_thread(ScenarioPresetRegistry.get_registry_singleton().check_preset, preset=preset)
-        return ScenarioPresetResponse(preset=preset, origin=origin, version=version, issues=issues)
+        issues, objective_scorer = await asyncio.to_thread(ScenarioPresetService._describe, preset=preset)
+        return ScenarioPresetResponse(
+            preset=preset, origin=origin, version=version, issues=issues, objective_scorer=objective_scorer
+        )
+
+    @staticmethod
+    def _describe(*, preset: ScenarioPreset) -> tuple[list[PresetIssue], RegisteredComponentReference | None]:
+        """
+        Check a preset and bind its objective scorer in one worker-thread hop.
+
+        Args:
+            preset (ScenarioPreset): The preset to describe.
+
+        Returns:
+            tuple[list[PresetIssue], RegisteredComponentReference | None]: The advisory issues and the
+            bound scorer, if any.
+        """
+        issues = ScenarioPresetRegistry.get_registry_singleton().check_preset(preset=preset)
+        return issues, bind_preset_objective_scorer(preset=preset)
 
     async def _estimate_run_size_async(self, *, preset: ScenarioPreset) -> ScenarioRunSizeEstimate | None:
         """

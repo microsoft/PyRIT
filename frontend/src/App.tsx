@@ -1142,7 +1142,8 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                 <Route path="techniques" element={<TechniqueRegistry />} />
                 {/* One route for the page and its New preset dialog, so closing the dialog keeps page state. */}
                 <Route path="scenario-presets/new?" element={<ScenarioPresetRegistry />} />
-                <Route path="scenario-presets/:presetName/edit" element={<ScenarioPresetEditor />} />
+                <Route path="scenario-presets/:presetName/edit" element={<ScenarioPresetEditor
+                  scorers={scorerRegistry.scorers} scorersLoading={scorerRegistry.loading} scorersError={scorerRegistry.error} />} />
                 {/* Presets used to have their own suite editor; old links land on the Scenario presets page. */}
                 <Route path="scenario-suites/*" element={<Navigate to={PRESETS_ROUTE} replace />} />
               </Route>
@@ -1162,6 +1163,9 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                     labels={globalLabels}
                     operationId={operationId}
                     defaultsReady={newActivityReady}
+                    scorers={scorerRegistry.scorers}
+                    scorersLoading={scorerRegistry.loading}
+                    scorersError={scorerRegistry.error}
                   />
                 }
               />
@@ -1244,6 +1248,9 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                       onOpenRun={handleOpenScenarioRun}
                       onNavigate={handleNavigate}
                       showTitle={false}
+                      scorers={scorerRegistry.scorers}
+                      scorersLoading={scorerRegistry.loading}
+                      scorersError={scorerRegistry.error}
                     />
                 }
               />
