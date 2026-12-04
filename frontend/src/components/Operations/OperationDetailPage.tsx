@@ -8,11 +8,13 @@ import { AddRegular, ArrowLeftRegular } from '@fluentui/react-icons'
 
 import { DEFAULT_HISTORY_FILTERS, filtersToSearchParams } from '@/components/History/historyFilters'
 import { useFindingFields } from '@/hooks/useFindingFields'
+import { useFindingPublishers } from '@/hooks/useFindingPublishers'
 import { operationsApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type { FindingListItem, FindingListResponse, OperationDetail } from '@/types'
 import FindingDialog, { type FindingDraft, type FindingSaveAttempt } from './FindingDialog'
 import FindingExportDialog from './FindingExportDialog'
+import FindingPublishDialog from './FindingPublishDialog'
 import FindingPathsDialog from './FindingPathsDialog'
 import FindingTreeItem, { type FindingTreeActions } from './FindingTreeItem'
 import OperationDeleteDialog from './OperationDeleteDialog'
@@ -54,6 +56,8 @@ function OperationDetailContent({ operationId, onOperationChanged }: { operation
   const styles = useOperationsStyles()
   const navigate = useNavigate()
   const { fields, error: fieldsError, retry: retryFields, fieldsRevision } = useFindingFields(operationId)
+  // Publishing is offered only when the deployment registers a publisher; the dialog uses the first by name.
+  const [publisher] = useFindingPublishers()
   const [params, setParams] = useSearchParams()
   const rawOffset = Number(params.get('offset') ?? 0)
   const offset = Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0
@@ -246,6 +250,9 @@ function OperationDetailContent({ operationId, onOperationChanged }: { operation
             }} />
           {fields !== null && <FindingExportDialog key={current.operation.id} operation={current.operation}
             fields={fields} fieldsRevision={fieldsRevision} />}
+          {fields !== null && publisher !== undefined && <FindingPublishDialog
+            key={`${current.operation.id}-${publisher.name}`} operation={current.operation} fields={fields}
+            fieldsRevision={fieldsRevision} publisher={publisher} />}
           <Button ref={fluentRef(newFindingRef)} appearance="primary" className={styles.button} icon={<AddRegular />}
             disabled={fields === null} onClick={event => {
               returnFocusRef.current = event.currentTarget

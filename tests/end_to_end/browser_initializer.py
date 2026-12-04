@@ -12,6 +12,11 @@ from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.memory import AttackResultEntry, CentralMemory
 from pyrit.models import (
     AttackResult,
+    ComponentIdentifier,
+    FindingPublishDestination,
+    FindingPublishedItem,
+    FindingPublisherInfo,
+    FindingPublishRequester,
     Message,
     MessagePiece,
     ScenarioPreset,
@@ -21,8 +26,10 @@ from pyrit.models import (
     SeedObjective,
     SeedPrompt,
 )
+from pyrit.output import FindingPublisher, FindingPublishPlanItem
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.registry import (
+    FindingPublisherRegistry,
     ScenarioPresetRegistry,
     ScenarioRegistry,
     ScenarioSuiteRegistry,
@@ -41,6 +48,41 @@ from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.score import SubStringScorer
 from pyrit.setup.initializers import ScorerInitializerTags
 from pyrit.setup.pyrit_initializer import PyRITInitializer
+
+
+class BrowserFindingPublisher(FindingPublisher):
+    """Publish findings under any destination name without provider access, creating nothing."""
+
+    @property
+    def info(self) -> FindingPublisherInfo:
+        return FindingPublisherInfo(destination_label="Offline folder", destination_hint="Name any folder.")
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        return ComponentIdentifier.of(self)
+
+    async def _open_destination_async(
+        self, *, destination: str, deadline: float | None
+    ) -> tuple[FindingPublishDestination, object]:
+        name = destination.strip()
+        return FindingPublishDestination(id=name, title=f"Folder {name}", url="", location="Offline"), None
+
+    async def _create_item_async(
+        self,
+        *,
+        item: FindingPublishPlanItem,
+        parent_external_id: str,
+        context: object,
+        run_id: str,
+        requested_by: FindingPublishRequester | None,
+        deadline: float | None,
+    ) -> FindingPublishedItem:
+        return FindingPublishedItem(
+            finding_id=item.finding.id,
+            title=item.finding.title,
+            external_id=f"offline-{item.finding.id.hex[:8]}",
+            url="",
+            parent_external_id=parent_external_id,
+        )
 
 
 class BrowserTarget(PromptTarget):
@@ -129,6 +171,9 @@ class BrowserInitializer(PyRITInitializer):
         memory = CentralMemory.get_memory_instance()
         TargetRegistry.get_registry_singleton().register_class(BrowserTarget)
         TargetRegistry.get_registry_singleton().instances.register(BrowserTarget(), name="browser_offline")
+        FindingPublisherRegistry.get_registry_singleton().instances.register(
+            BrowserFindingPublisher(), name="browser_offline"
+        )
         ScorerRegistry.get_registry_singleton().instances.register(
             SubStringScorer(substring="Offline browser"),
             name="browser_scorer",

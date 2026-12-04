@@ -23,6 +23,10 @@ if TYPE_CHECKING:
     from pyrit.registry.components.attack_registry import AttackRegistry
     from pyrit.registry.components.attack_technique_registry import AttackTechniqueMetadata, AttackTechniqueRegistry
     from pyrit.registry.components.converter_registry import ConverterMetadata, ConverterRegistry
+    from pyrit.registry.components.finding_publisher_registry import (
+        FindingPublisherMetadata,
+        FindingPublisherRegistry,
+    )
     from pyrit.registry.components.initializer_registry import InitializerMetadata, InitializerRegistry
     from pyrit.registry.components.scenario_preset_registry import (
         ScenarioPresetInUseError,
@@ -46,6 +50,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AttackTechniqueMetadata": "pyrit.registry.components.attack_technique_registry",
     "ConverterRegistry": "pyrit.registry.components.converter_registry",
     "ConverterMetadata": "pyrit.registry.components.converter_registry",
+    "FindingPublisherRegistry": "pyrit.registry.components.finding_publisher_registry",
+    "FindingPublisherMetadata": "pyrit.registry.components.finding_publisher_registry",
     "InitializerRegistry": "pyrit.registry.components.initializer_registry",
     "InitializerMetadata": "pyrit.registry.components.initializer_registry",
     "ScorerRegistry": "pyrit.registry.components.scorer_registry",

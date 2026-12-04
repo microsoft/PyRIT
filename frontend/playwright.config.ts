@@ -140,7 +140,8 @@ export default defineConfig({
             `cd .. && uv run --no-sync python -m pyrit.backend.pyrit_backend ` +
             `--auth-mode local --host 127.0.0.1 --port ${E2E_BACKEND_PORT} --log-level warning ` +
             `--config-file "${SEEDED_BACKEND_CONFIG_FILE}"`,
-          env: { PYRIT_DEV_MODE: "true" },
+          // Published findings link their evidence to the dashboard the tests open.
+          env: { PYRIT_DEV_MODE: "true", PYRIT_PUBLIC_ORIGIN: E2E_FRONTEND_URL },
           url: `${E2E_BACKEND_URL}/api/health`,
           reuseExistingServer: false,
           timeout: 120_000,

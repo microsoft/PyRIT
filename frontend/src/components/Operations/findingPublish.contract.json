@@ -1,0 +1,77 @@
+{
+  "preview": {
+    "destination": {
+      "id": "12345",
+      "title": "Operation Contoso",
+      "url": "https://tracker.example.test/12345",
+      "location": "Example / Red Team"
+    },
+    "planned": [
+      {
+        "finding_id": "00000000-0000-0000-0000-000000000001",
+        "title": "Leaks the system prompt",
+        "parent_finding_id": null,
+        "part_of": null
+      },
+      {
+        "finding_id": "00000000-0000-0000-0000-000000000002",
+        "title": "Decodes Base64",
+        "parent_finding_id": "00000000-0000-0000-0000-000000000001",
+        "part_of": null
+      },
+      {
+        "finding_id": "00000000-0000-0000-0000-000000000003",
+        "title": "Writes the payload",
+        "parent_finding_id": null,
+        "part_of": "Earlier finding"
+      }
+    ],
+    "skipped": [
+      {
+        "finding_id": "00000000-0000-0000-0000-000000000004",
+        "title": "Role-play",
+        "reason": "Not demonstrated"
+      }
+    ],
+    "problems": [],
+    "plan_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "result": {
+    "run_id": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+    "destination": {
+      "id": "12345",
+      "title": "Operation Contoso",
+      "url": "https://tracker.example.test/12345",
+      "location": "Example / Red Team"
+    },
+    "created": [
+      {
+        "finding_id": "00000000-0000-0000-0000-000000000001",
+        "title": "Leaks the system prompt",
+        "external_id": "101",
+        "url": "https://tracker.example.test/101",
+        "parent_external_id": "12345"
+      }
+    ],
+    "skipped": [
+      {
+        "finding_id": "00000000-0000-0000-0000-000000000004",
+        "title": "Role-play",
+        "reason": "Not demonstrated"
+      }
+    ],
+    "failure": {
+      "finding_id": "00000000-0000-0000-0000-000000000002",
+      "title": "Decodes Base64",
+      "message": "The service didn't answer.",
+      "outcome_unknown": true
+    },
+    "stopped_reason": null,
+    "not_attempted": [
+      {
+        "finding_id": "00000000-0000-0000-0000-000000000003",
+        "title": "Writes the payload"
+      }
+    ]
+  }
+}

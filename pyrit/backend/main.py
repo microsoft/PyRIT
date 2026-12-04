@@ -37,6 +37,7 @@ from pyrit.backend.routes import (
     configuration,
     converters,
     datasets,
+    finding_publishers,
     health,
     initializers,
     labels,
@@ -158,6 +159,7 @@ app.include_router(converters.router, prefix="/api", tags=["converters"])
 app.include_router(techniques.router, prefix="/api", tags=["techniques"])
 app.include_router(datasets.router, prefix="/api", tags=["datasets"])
 app.include_router(operations.router, prefix="/api", tags=["operations"])
+app.include_router(finding_publishers.router, prefix="/api", tags=["finding-publishers"])
 app.include_router(prompt_generations.router, prefix="/api", tags=["prompt-generations"])
 app.include_router(scenarios.router, prefix="/api", tags=["scenarios"])
 app.include_router(scenario_presets.router, prefix="/api", tags=["scenario-presets"])

@@ -113,13 +113,17 @@ async def _build_report_async(*, operation_id: UUID, request: FindingExportReque
     return build_finding_report(
         selection=selection,
         fields=fields,
-        link_for=partial(_conversation_link, dashboard_origin=request.dashboard_origin),
+        link_for=partial(conversation_link, dashboard_origin=request.dashboard_origin),
     )
 
 
-def _conversation_link(target: FindingEvidenceLinkTarget, *, dashboard_origin: AnyHttpUrl) -> str:
+def conversation_link(target: FindingEvidenceLinkTarget, *, dashboard_origin: AnyHttpUrl) -> str:
     """
     Build the dashboard route that opens evidence's conversation and returns to the evidence.
+
+    Args:
+        target (FindingEvidenceLinkTarget): The evidence and the conversation it opens.
+        dashboard_origin (AnyHttpUrl): The dashboard's origin, such as ``https://pyrit.example.com``.
 
     Returns:
         str: The absolute link, matching the dashboard's ``attackConversationRoutePath``; both are tested against

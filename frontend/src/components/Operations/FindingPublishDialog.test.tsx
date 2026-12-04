@@ -1,0 +1,307 @@
+import { act, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { FluentProvider, webLightTheme } from '@fluentui/react-components'
+
+import { operationsApi } from '@/services/api'
+import { deferred } from '@/test-utils/deferred'
+import { DEFAULT_FINDING_FIELDS_FIXTURE } from '@/test-utils/findingFieldsFixtures'
+import type {
+  FindingListItem, FindingPublisherListItem, FindingPublishPreview, FindingPublishResult, Operation,
+} from '@/types'
+import FindingPublishDialog from './FindingPublishDialog'
+// The backend's tests build the same responses from its models, so these follow the API's types.
+import contract from './findingPublish.contract.json'
+
+jest.mock('@/services/api', () => ({
+  operationsApi: { listFindings: jest.fn(), previewFindingPublish: jest.fn(), publishFindings: jest.fn() },
+}))
+
+const OPERATION: Operation = { id: 'operation-1', name: 'Contoso', created_at: '2026-12-01T12:00:00Z' }
+const PUBLISHER: FindingPublisherListItem = {
+  name: 'azure_devops',
+  info: { destination_label: 'Operation work item', destination_hint: "Paste the Operation's work item ID or URL." },
+}
+const PREVIEW: FindingPublishPreview = contract.preview
+const RESULT: FindingPublishResult = contract.result
+const DESTINATION_LABEL = 'Operation work item'
+
+function finding(index: number, overrides: Partial<FindingListItem> = {}): FindingListItem {
+  return {
+    id: `00000000-0000-0000-0000-00000000000${index}`, operation_id: OPERATION.id, title: `Finding ${index}`,
+    severity: 'moderate', field_values: {}, created_at: '2026-12-01T12:00:00Z', evidence_count: 0, rows: [],
+    retired: [], parent_finding_id: null, demonstrated: true, paths: [], child_count: 0, ...overrides,
+  }
+}
+
+const PARENT = finding(1, { title: 'Leaks the system prompt', child_count: 1 })
+const CHILD = finding(2, { title: 'Decodes Base64', parent_finding_id: PARENT.id })
+const OTHER = finding(3, { title: 'Writes the payload' })
+
+function apiError(status: number, detail: string, errors?: Array<{ field: string; message: string }>): unknown {
+  return { isAxiosError: true, response: { status, data: { detail, ...(errors ? { errors } : {}) } } }
+}
+
+function renderDialog(): void {
+  render(
+    <FluentProvider theme={webLightTheme}>
+      <FindingPublishDialog operation={OPERATION} fields={DEFAULT_FINDING_FIELDS_FIXTURE} fieldsRevision={0}
+        publisher={PUBLISHER} />
+    </FluentProvider>,
+  )
+}
+
+async function openDialog(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
+  await user.click(screen.getByRole('button', { name: 'Publish findings' }))
+  const dialog = screen.getByRole('dialog', { name: 'Publish findings' })
+  await within(dialog).findByRole('checkbox', { name: 'Select all' })
+  return dialog
+}
+
+/** Opens the dialog, names the destination and runs Check, which answers with `preview`. */
+async function checkFindings(
+  user: ReturnType<typeof userEvent.setup>, preview: FindingPublishPreview = PREVIEW,
+): Promise<HTMLElement> {
+  jest.mocked(operationsApi.previewFindingPublish).mockResolvedValue(preview)
+  const dialog = await openDialog(user)
+  await user.type(within(dialog).getByRole('textbox', { name: DESTINATION_LABEL }), '12345')
+  await user.click(within(dialog).getByRole('button', { name: 'Check' }))
+  await within(dialog).findByRole('region', { name: 'Check' })
+  return dialog
+}
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  jest.mocked(operationsApi.listFindings).mockResolvedValue({
+    items: [PARENT, OTHER, CHILD], has_more: false, next_offset: null,
+  })
+})
+
+describe('FindingPublishDialog', () => {
+  it('labels the destination input from the publisher', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    // A closed dialog reads nothing.
+    expect(operationsApi.listFindings).not.toHaveBeenCalled()
+    const dialog = await openDialog(user)
+
+    expect(within(dialog).getByRole('textbox', { name: DESTINATION_LABEL })).toBeInTheDocument()
+    expect(within(dialog).getByText("Paste the Operation's work item ID or URL.")).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Check' })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: 'Publish' })).toBeDisabled()
+  })
+
+  it('checks the selected findings and shows where the server will put each one', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    const dialog = await checkFindings(user)
+
+    expect(operationsApi.previewFindingPublish).toHaveBeenCalledWith(OPERATION.id, {
+      finding_ids: [PARENT.id, OTHER.id], publisher_name: 'azure_devops', destination: '12345',
+    }, expect.any(AbortSignal))
+    const check = within(dialog).getByRole('region', { name: 'Check' })
+    expect(within(check).getByRole('link', { name: '12345 · Operation Contoso' }))
+      .toHaveAttribute('href', 'https://tracker.example.test/12345')
+    expect(within(check).getByText('Example / Red Team')).toBeInTheDocument()
+    expect(within(check).getByText('Leaks the system prompt → under Operation Contoso')).toBeInTheDocument()
+    expect(within(check).getByText('Decodes Base64 → under Leaks the system prompt')).toBeInTheDocument()
+    expect(within(check).getByText('Writes the payload → under Operation Contoso · Part of: Earlier finding'))
+      .toBeInTheDocument()
+    expect(within(check).getByText('Role-play · Not demonstrated')).toBeInTheDocument()
+    expect(within(check).getByText('None')).toBeInTheDocument()
+    expect(within(check).getByText('Publishing again creates new work items.')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Publish' })).toBeEnabled()
+  })
+
+  it.each([
+    ['problems', {
+      ...PREVIEW,
+      problems: [{ finding_id: PARENT.id, title: 'Leaks the system prompt', message: 'Severity is required.' }],
+    }],
+    ['nothing planned', { ...PREVIEW, planned: [] }],
+  ])('keeps Publish disabled after a Check with %s', async (_, preview: FindingPublishPreview) => {
+    const user = userEvent.setup()
+    renderDialog()
+    const dialog = await checkFindings(user, preview)
+
+    expect(within(dialog).getByRole('button', { name: 'Publish' })).toBeDisabled()
+    if (preview.problems.length > 0) {
+      expect(within(dialog).getByText('Leaks the system prompt: Severity is required.')).toBeInTheDocument()
+    }
+  })
+
+  it('clears the Check when the selection changes', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    const dialog = await checkFindings(user)
+
+    await user.click(within(dialog).getByRole('checkbox', { name: 'Writes the payload' }))
+
+    expect(within(dialog).queryByRole('region', { name: 'Check' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Publish' })).toBeDisabled()
+  })
+
+  it('clears the Check when the destination changes', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    const dialog = await checkFindings(user)
+
+    await user.type(within(dialog).getByRole('textbox', { name: DESTINATION_LABEL }), '6')
+
+    expect(within(dialog).queryByRole('region', { name: 'Check' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Publish' })).toBeDisabled()
+  })
+
+  it('publishes with the Check’s plan digest and shows every outcome', async () => {
+    const user = userEvent.setup()
+    jest.mocked(operationsApi.publishFindings).mockResolvedValue(RESULT)
+    renderDialog()
+    const dialog = await checkFindings(user)
+
+    await user.click(within(dialog).getByRole('button', { name: 'Publish' }))
+
+    expect(await within(dialog).findByText(RESULT.run_id)).toBeInTheDocument()
+    expect(operationsApi.publishFindings).toHaveBeenCalledWith(OPERATION.id, {
+      finding_ids: [PARENT.id, OTHER.id], publisher_name: 'azure_devops', destination: '12345',
+      plan_digest: PREVIEW.plan_digest,
+    })
+    expect(within(dialog).getByRole('link', { name: 'Leaks the system prompt · 101' }))
+      .toHaveAttribute('href', 'https://tracker.example.test/101')
+    expect(within(dialog).getByText('Role-play · Not demonstrated')).toBeInTheDocument()
+    expect(within(dialog).getByText("Decodes Base64: The service didn't answer.")).toBeInTheDocument()
+    expect(within(dialog).getByText(/Its item might exist anyway/)).toBeInTheDocument()
+    expect(within(dialog).getByText('Writes the payload')).toBeInTheDocument()
+    expect(within(dialog).getByText(/The run stopped before every finding was published/)).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Publish' })).not.toBeInTheDocument()
+  })
+
+  it('shows why a run stopped and leaves out the unknown-outcome warning when the failure is known', async () => {
+    const user = userEvent.setup()
+    jest.mocked(operationsApi.publishFindings).mockResolvedValue({
+      ...RESULT, failure: null, stopped_reason: 'Stopped to stay within the time limit.',
+    })
+    renderDialog()
+    const dialog = await checkFindings(user)
+
+    await user.click(within(dialog).getByRole('button', { name: 'Publish' }))
+
+    expect(await within(dialog).findByText('Stopped to stay within the time limit.')).toBeInTheDocument()
+    expect(within(dialog).queryByText(/Its item might exist anyway/)).not.toBeInTheDocument()
+  })
+
+  it('reports a complete run', async () => {
+    const user = userEvent.setup()
+    jest.mocked(operationsApi.publishFindings).mockResolvedValue({ ...RESULT, failure: null, not_attempted: [] })
+    renderDialog()
+    const dialog = await checkFindings(user)
+
+    await user.click(within(dialog).getByRole('button', { name: 'Publish' }))
+
+    expect(await within(dialog).findByText(/Published\. Created 1 item\./)).toBeInTheDocument()
+  })
+
+  it.each([
+    [409, 'The findings changed since Check; check again.', undefined],
+    [422, 'Fix these problems, then check again', [{ field: 'Decodes Base64', message: 'The title is too long.' }]],
+  ])('clears the Check after a %i from Publish', async (status, detail, errors) => {
+    const user = userEvent.setup()
+    jest.mocked(operationsApi.publishFindings).mockRejectedValue(apiError(status, detail, errors))
+    renderDialog()
+    const dialog = await checkFindings(user)
+
+    await user.click(within(dialog).getByRole('button', { name: 'Publish' }))
+
+    expect(await within(dialog).findByText(new RegExp(`Could not publish findings: ${detail}`))).toBeInTheDocument()
+    if (errors) expect(within(dialog).getByText(/Decodes Base64: The title is too long\./)).toBeInTheDocument()
+    expect(within(dialog).queryByRole('region', { name: 'Check' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Publish' })).toBeDisabled()
+  })
+
+  it('keeps the Check after the destination’s service is unavailable, so Publish can be tried again', async () => {
+    const user = userEvent.setup()
+    jest.mocked(operationsApi.publishFindings).mockRejectedValue(apiError(502, 'Azure DevOps is unavailable.'))
+    renderDialog()
+    const dialog = await checkFindings(user)
+
+    await user.click(within(dialog).getByRole('button', { name: 'Publish' }))
+
+    expect(await within(dialog).findByText(/Could not publish findings: Azure DevOps is unavailable\./))
+      .toBeInTheDocument()
+    expect(within(dialog).getByRole('region', { name: 'Check' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Publish' })).toBeEnabled()
+  })
+
+  it('shows why a Check failed', async () => {
+    const user = userEvent.setup()
+    jest.mocked(operationsApi.previewFindingPublish).mockRejectedValue(
+      apiError(400, "Work item 12345 doesn't exist, or the publishing identity can't see it."),
+    )
+    renderDialog()
+    const dialog = await openDialog(user)
+    await user.type(within(dialog).getByRole('textbox', { name: DESTINATION_LABEL }), '12345')
+
+    await user.click(within(dialog).getByRole('button', { name: 'Check' }))
+
+    expect(await within(dialog).findByText(/Could not check findings: Work item 12345 doesn't exist/))
+      .toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Publish' })).toBeDisabled()
+  })
+
+  it('stays open with its controls disabled while publishing', async () => {
+    const user = userEvent.setup()
+    const pending = deferred<FindingPublishResult>()
+    jest.mocked(operationsApi.publishFindings).mockReturnValue(pending.promise)
+    renderDialog()
+    const dialog = await checkFindings(user)
+
+    await user.click(within(dialog).getByRole('button', { name: 'Publish' }))
+    await user.keyboard('{Escape}')
+
+    expect(screen.getByRole('dialog', { name: 'Publish findings' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Publishing…' })).toHaveAttribute('aria-disabled', 'true')
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    expect(within(dialog).getByRole('textbox', { name: DESTINATION_LABEL })).toBeDisabled()
+    expect(within(dialog).getByRole('checkbox', { name: 'Select all' })).toBeDisabled()
+    await act(async () => { pending.resolve(RESULT) })
+    expect(await within(dialog).findByText(RESULT.run_id)).toBeInTheDocument()
+  })
+
+  it('starts over each time it opens', async () => {
+    const user = userEvent.setup()
+    jest.mocked(operationsApi.publishFindings).mockResolvedValue(RESULT)
+    renderDialog()
+    const dialog = await checkFindings(user)
+    await user.click(within(dialog).getByRole('button', { name: 'Publish' }))
+    await within(dialog).findByText(RESULT.run_id)
+
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }))
+    const reopened = await openDialog(user)
+
+    expect(within(reopened).queryByText(RESULT.run_id)).not.toBeInTheDocument()
+    expect(within(reopened).getByRole('textbox', { name: DESTINATION_LABEL })).toHaveValue('')
+    expect(within(reopened).getByRole('button', { name: 'Publish' })).toBeDisabled()
+  })
+
+  it('says when the operation has no findings to publish', async () => {
+    const user = userEvent.setup()
+    jest.mocked(operationsApi.listFindings).mockResolvedValue({ items: [], has_more: false, next_offset: null })
+    renderDialog()
+    await user.click(screen.getByRole('button', { name: 'Publish findings' }))
+    const dialog = screen.getByRole('dialog', { name: 'Publish findings' })
+
+    expect(await within(dialog).findByText('This operation has no findings to publish.')).toBeInTheDocument()
+    await user.type(within(dialog).getByRole('textbox', { name: DESTINATION_LABEL }), '12345')
+    expect(within(dialog).getByRole('button', { name: 'Check' })).toBeDisabled()
+  })
+
+  it('offers to load the findings again after a failure', async () => {
+    const user = userEvent.setup()
+    jest.mocked(operationsApi.listFindings).mockRejectedValueOnce(new Error('Storage unavailable'))
+    renderDialog()
+    await user.click(screen.getByRole('button', { name: 'Publish findings' }))
+    const dialog = screen.getByRole('dialog', { name: 'Publish findings' })
+
+    expect(await within(dialog).findByText(/Could not load findings: Storage unavailable/)).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Retry' }))
+    expect(await within(dialog).findByRole('checkbox', { name: 'Select all' })).toBeInTheDocument()
+  })
+})

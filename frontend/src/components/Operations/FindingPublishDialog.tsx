@@ -1,0 +1,306 @@
+import { useEffect, useRef, useState, type MutableRefObject, type SetStateAction } from 'react'
+
+import {
+  Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger,
+  Field, Input, Link, MessageBar, MessageBarBody, Spinner, Text,
+} from '@fluentui/react-components'
+import { CloudArrowUpRegular } from '@fluentui/react-icons'
+
+import { useAllOperationFindings } from '@/hooks/useAllOperationFindings'
+import { useFindingPublish, type FindingPublishCheck } from '@/hooks/useFindingPublish'
+import type {
+  FindingFields, FindingListItem, FindingPublishDestination, FindingPublisherListItem, FindingPublishPreview,
+  FindingPublishPreviewRequest, FindingPublishReference, FindingPublishResult, Operation,
+} from '@/types'
+import { findingChildren, findingTreeSelection } from '@/utils/findingTree'
+import { fluentRef } from '@/utils/fluentRef'
+
+import { useFindingPublishDialogStyles } from './FindingPublishDialog.styles'
+import FindingSelectionTree from './FindingSelectionTree'
+
+const NO_FINDINGS: readonly FindingListItem[] = []
+const WEB_URL = /^https?:\/\//i
+const OUTCOME_UNKNOWN_NOTE = 'Its item might exist anyway. Check the destination before publishing this finding again.'
+
+interface FindingPublishDialogProps {
+  operation: Operation
+  /** The active finding fields, which decide the severity badges. */
+  fields: FindingFields
+  /** Changes when the active fields change, which loads the findings again with the new labels. */
+  fieldsRevision: number
+  /** The publisher to check and publish with, which also labels the destination input. */
+  publisher: FindingPublisherListItem
+}
+
+/**
+ * Publishes selected findings to another system. **Check** shows where each finding will go; **Publish** then
+ * creates exactly that and shows every finding's outcome.
+ */
+export default function FindingPublishDialog({ operation, fields, fieldsRevision, publisher }: FindingPublishDialogProps) {
+  const styles = useFindingPublishDialogStyles()
+  const [open, setOpen] = useState(false)
+  // Each opening starts a new session, with nothing selected, checked or published yet.
+  const [session, setSession] = useState(0)
+  // The dialog stays open while a publish runs, so its result is never lost.
+  const publishingRef = useRef(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const trigger = triggerRef.current
+    // Tabster's restore depends on the browser reporting focus loss from the removed dialog; don't rely on it.
+    return () => { trigger?.focus() }
+  }, [open])
+
+  return (
+    <Dialog open={open} onOpenChange={(_, data) => {
+      if (data.open) {
+        setSession(value => value + 1)
+        setOpen(true)
+      } else if (!publishingRef.current) {
+        setOpen(false)
+      }
+    }}>
+      <DialogTrigger disableButtonEnhancement>
+        <Button ref={fluentRef(triggerRef)} className={styles.button} icon={<CloudArrowUpRegular />}>
+          Publish findings
+        </Button>
+      </DialogTrigger>
+      <DialogSurface>
+        <FindingPublishSession key={session} operation={operation} fields={fields} fieldsRevision={fieldsRevision}
+          publisher={publisher} publishingRef={publishingRef} />
+      </DialogSurface>
+    </Dialog>
+  )
+}
+
+interface FindingPublishSessionProps extends FindingPublishDialogProps {
+  /** True while a publish runs, so the dialog stays open until its result arrives. */
+  publishingRef: MutableRefObject<boolean>
+}
+
+function FindingPublishSession({
+  operation, fields, fieldsRevision, publisher, publishingRef,
+}: FindingPublishSessionProps) {
+  const styles = useFindingPublishDialogStyles()
+  const { load, retry } = useAllOperationFindings(operation.id, fieldsRevision)
+  const { check, result, error, busy, runCheck, publish } = useFindingPublish(operation.id)
+  // Null until the user changes it: every top-level finding, with all of its sub-findings.
+  const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null)
+  const [destination, setDestination] = useState('')
+  const findings = load.status === 'loaded' ? load.findings : NO_FINDINGS
+  const everyFinding = new Set((findingChildren(findings).get(null) ?? []).map(finding => finding.id))
+  const selected = chosen ?? everyFinding
+  const { selectedIds } = findingTreeSelection(findings, selected)
+  const request: FindingPublishPreviewRequest = {
+    finding_ids: selectedIds, publisher_name: publisher.name, destination,
+  }
+  // A Check holds only for the request it answered; changing the selection or the destination clears it.
+  const current = check !== null && sameRequest(check.request, request) ? check : null
+  const preview = current?.preview ?? null
+  const canCheck = busy === null && selectedIds.length > 0 && destination.trim() !== ''
+  const canPublish = busy === null && preview !== null && preview.problems.length === 0 && preview.planned.length > 0
+
+  const changeSelection = (update: SetStateAction<ReadonlySet<string>>): void => {
+    setChosen(previous => typeof update === 'function' ? update(previous ?? everyFinding) : update)
+  }
+
+  const publishChecked = async (checked: FindingPublishCheck): Promise<void> => {
+    publishingRef.current = true
+    try {
+      await publish(checked)
+    } finally {
+      publishingRef.current = false
+    }
+  }
+
+  const renderFindings = (): React.ReactNode => {
+    if (load.status === 'loading') return <Spinner label="Loading findings…" />
+    if (load.status === 'error') {
+      return (
+        <MessageBar className={styles.messageBar} intent="error" aria-live="polite"><MessageBarBody>
+          Could not load findings: {load.error}{' '}
+          <Button className={styles.button} onClick={retry}>Retry</Button>
+        </MessageBarBody></MessageBar>
+      )
+    }
+    if (findings.length === 0) return <Text>This operation has no findings to publish.</Text>
+    return (
+      <FindingSelectionTree findings={findings} fields={fields} selected={selected} onSelectedChange={changeSelection}
+        disabled={busy !== null} />
+    )
+  }
+
+  if (result !== null) {
+    return (
+      <DialogBody>
+        <DialogTitle>Publish findings</DialogTitle>
+        <DialogContent className={styles.content}>
+          <FindingPublishOutcome result={result} />
+        </DialogContent>
+        <DialogActions>
+          <DialogTrigger disableButtonEnhancement>
+            <Button appearance="primary" className={styles.button}>Close</Button>
+          </DialogTrigger>
+        </DialogActions>
+      </DialogBody>
+    )
+  }
+
+  return (
+    <DialogBody>
+      <DialogTitle>Publish findings</DialogTitle>
+      <DialogContent className={styles.content}>
+        {error && <MessageBar className={styles.messageBar} intent="error" aria-live="polite"><MessageBarBody>
+          Could not {error.action} findings: {error.message}
+        </MessageBarBody></MessageBar>}
+        {renderFindings()}
+        <div className={styles.destinationRow}>
+          <Field className={styles.destinationField} label={publisher.info.destination_label}
+            hint={publisher.info.destination_hint}>
+            <Input value={destination} disabled={busy !== null}
+              onChange={(_, data) => { setDestination(data.value) }} />
+          </Field>
+          <Button className={styles.button} disabled={!canCheck} disabledFocusable={busy === 'checking'}
+            onClick={() => { void runCheck(request) }}>
+            {busy === 'checking' ? 'Checking…' : 'Check'}
+          </Button>
+        </div>
+        {preview !== null && <FindingPublishCheckSummary preview={preview} />}
+      </DialogContent>
+      <DialogActions>
+        <DialogTrigger disableButtonEnhancement>
+          <Button className={styles.button} disabled={busy === 'publishing'}>Cancel</Button>
+        </DialogTrigger>
+        <Button appearance="primary" className={styles.button} disabled={!canPublish}
+          disabledFocusable={busy === 'publishing'}
+          onClick={() => { if (current !== null) void publishChecked(current) }}>
+          {busy === 'publishing' ? 'Publishing…' : 'Publish'}
+        </Button>
+      </DialogActions>
+    </DialogBody>
+  )
+}
+
+function sameRequest(first: FindingPublishPreviewRequest, second: FindingPublishPreviewRequest): boolean {
+  return first.publisher_name === second.publisher_name && first.destination === second.destination
+    && first.finding_ids.length === second.finding_ids.length
+    && first.finding_ids.every((findingId, index) => findingId === second.finding_ids[index])
+}
+
+/** Where a Check says each selected finding will go. */
+function FindingPublishCheckSummary({ preview }: { preview: FindingPublishPreview }) {
+  const styles = useFindingPublishDialogStyles()
+  const titles = new Map(preview.planned.map(item => [item.finding_id, item.title]))
+  return (
+    <section aria-label="Check" className={styles.content}>
+      <dl className={styles.summary}>
+        <dt className={styles.term}>Destination</dt>
+        <dd className={styles.definition}><DestinationLink destination={preview.destination} /></dd>
+        <dt className={styles.term}>Planned</dt>
+        <dd className={styles.definition}>
+          <ReferenceList items={preview.planned} describe={item => {
+            const parent = item.parent_finding_id === null ? undefined : titles.get(item.parent_finding_id)
+            const partOf = item.part_of === null ? '' : ` · Part of: ${item.part_of}`
+            return `${item.title} → under ${parent ?? preview.destination.title}${partOf}`
+          }} />
+        </dd>
+        <dt className={styles.term}>Skipped</dt>
+        <dd className={styles.definition}>
+          <ReferenceList items={preview.skipped} describe={skip => `${skip.title} · ${skip.reason}`} />
+        </dd>
+        <dt className={styles.term}>Problems</dt>
+        <dd className={styles.definition}>
+          <ReferenceList items={preview.problems} describe={problem => `${problem.title}: ${problem.message}`} />
+        </dd>
+      </dl>
+      <MessageBar className={styles.messageBar} intent="warning"><MessageBarBody>
+        Publishing again creates new work items.
+      </MessageBarBody></MessageBar>
+    </section>
+  )
+}
+
+/** Every finding's outcome in one publish run. */
+function FindingPublishOutcome({ result }: { result: FindingPublishResult }) {
+  const styles = useFindingPublishDialogStyles()
+  const complete = result.failure === null && result.stopped_reason === null
+  return (
+    <>
+      <MessageBar className={styles.messageBar} intent={complete ? 'success' : 'warning'} aria-live="polite">
+        <MessageBarBody>
+          {complete ? 'Published.' : 'The run stopped before every finding was published.'} Created{' '}
+          {result.created.length} {result.created.length === 1 ? 'item' : 'items'}.
+        </MessageBarBody>
+      </MessageBar>
+      <dl className={styles.summary}>
+        <dt className={styles.term}>Run ID</dt>
+        <dd className={styles.definition}><code>{result.run_id}</code></dd>
+        <dt className={styles.term}>Destination</dt>
+        <dd className={styles.definition}><DestinationLink destination={result.destination} /></dd>
+        <dt className={styles.term}>Created</dt>
+        <dd className={styles.definition}>
+          {result.created.length === 0 ? 'None' : (
+            <ul className={styles.list}>
+              {result.created.map(item => (
+                <li key={item.finding_id}>
+                  <WebLink url={item.url} text={`${item.title} · ${item.external_id}`} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </dd>
+        <dt className={styles.term}>Skipped</dt>
+        <dd className={styles.definition}>
+          <ReferenceList items={result.skipped} describe={skip => `${skip.title} · ${skip.reason}`} />
+        </dd>
+        {result.failure !== null && <>
+          <dt className={styles.term}>Failure</dt>
+          <dd className={styles.definition}>
+            <Text block>{result.failure.title}: {result.failure.message}</Text>
+            {result.failure.outcome_unknown && <Text block className={styles.warning}>{OUTCOME_UNKNOWN_NOTE}</Text>}
+          </dd>
+        </>}
+        {result.stopped_reason !== null && <>
+          <dt className={styles.term}>Stopped</dt>
+          <dd className={styles.definition}>{result.stopped_reason}</dd>
+        </>}
+        <dt className={styles.term}>Not attempted</dt>
+        <dd className={styles.definition}>
+          <ReferenceList items={result.not_attempted} describe={item => item.title} />
+        </dd>
+      </dl>
+    </>
+  )
+}
+
+interface ReferenceListProps<T extends FindingPublishReference> {
+  items: readonly T[]
+  describe: (item: T) => string
+}
+
+function ReferenceList<T extends FindingPublishReference>({ items, describe }: ReferenceListProps<T>) {
+  const styles = useFindingPublishDialogStyles()
+  if (items.length === 0) return <>None</>
+  return (
+    <ul className={styles.list}>
+      {items.map(item => <li key={item.finding_id}>{describe(item)}</li>)}
+    </ul>
+  )
+}
+
+function DestinationLink({ destination }: { destination: FindingPublishDestination }) {
+  const styles = useFindingPublishDialogStyles()
+  return (
+    <>
+      <WebLink url={destination.url} text={`${destination.id} · ${destination.title}`} />
+      {destination.location && <Text block size={200} className={styles.note}>{destination.location}</Text>}
+    </>
+  )
+}
+
+/** A link that opens in a new tab, or plain text when the publisher gave no web address. */
+function WebLink({ url, text }: { url: string; text: string }) {
+  if (!WEB_URL.test(url)) return <>{text}</>
+  return <Link href={url} target="_blank" rel="noopener noreferrer">{text}</Link>
+}

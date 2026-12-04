@@ -4,7 +4,7 @@ import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import type { ReactElement } from 'react'
 import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from 'react-router'
 
-import { attacksApi, operationsApi, scenariosApi } from '@/services/api'
+import { attacksApi, findingPublishersApi, operationsApi, scenariosApi } from '@/services/api'
 import { useRuntime } from '@/hooks/useRuntime'
 import { ThemeProvider } from '@/hooks/useTheme'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
@@ -24,6 +24,7 @@ jest.mock('@/services/api', () => ({
   },
   attacksApi: { listAttacks: jest.fn() },
   scenariosApi: { listRuns: jest.fn() },
+  findingPublishersApi: { list: jest.fn() },
 }))
 jest.mock('@/hooks/useRuntime', () => ({ ...jest.requireActual('@/hooks/useRuntime'), useRuntime: jest.fn() }))
 
@@ -85,6 +86,31 @@ beforeEach(() => {
   jest.mocked(operationsApi.detachFindingEvidence).mockResolvedValue(undefined)
   jest.mocked(attacksApi.listAttacks).mockResolvedValue({ items: [], pagination: { limit: 5, has_more: false } })
   jest.mocked(scenariosApi.listRuns).mockResolvedValue({ items: [], pagination: { limit: 5, has_more: false } })
+  jest.mocked(findingPublishersApi.list).mockResolvedValue({ items: [] })
+})
+
+it('offers Publish findings only when the deployment registers a publisher', async () => {
+  renderPage()
+  expect(await screen.findByRole('button', { name: 'Export findings' })).toBeInTheDocument()
+  expect(findingPublishersApi.list).toHaveBeenCalled()
+  expect(screen.queryByRole('button', { name: 'Publish findings' })).not.toBeInTheDocument()
+})
+
+it('shows Publish findings with the first publisher when one is registered', async () => {
+  const user = userEvent.setup()
+  jest.mocked(findingPublishersApi.list).mockResolvedValue({
+    items: [
+      { name: 'azure_devops', info: { destination_label: 'Operation work item', destination_hint: 'Paste its ID.' } },
+      { name: 'zeta', info: { destination_label: 'Folder', destination_hint: 'Name a folder.' } },
+    ],
+  })
+  renderPage()
+
+  await user.click(await screen.findByRole('button', { name: 'Publish findings' }))
+
+  const dialog = screen.getByRole('dialog', { name: 'Publish findings' })
+  expect(within(dialog).getByRole('textbox', { name: 'Operation work item' })).toBeInTheDocument()
+  expect(within(dialog).getByText('Paste its ID.')).toBeInTheDocument()
 })
 
 it('renames the operation and edits its description, keeping the draft after a failed or conflicting save', async () => {

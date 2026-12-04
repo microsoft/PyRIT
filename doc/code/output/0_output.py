@@ -299,6 +299,10 @@ await output_finding_report_async(build_finding_report(selection=selection, fiel
 # `link_for` to `publish_async` to link each piece of evidence, as `build_finding_report` does. Links
 # don't change the digest, so the preview takes none.
 #
+# To offer a publisher in CoPyRIT, register it from an initializer with
+# `FindingPublisherRegistry.get_registry_singleton().instances.register(publisher, name=...)`. The operation
+# page then shows **Publish findings**, and the backend links evidence to `PYRIT_PUBLIC_ORIGIN`.
+#
 # `AzureDevOpsFindingPublisher` creates Azure DevOps work items under an existing work item, with a
 # token from `DefaultAzureCredential` unless you pass `token_provider`. Map each finding field and level
 # key, including `severity`, to an Azure DevOps field, or list it in `unmapped_keys`. A `choice` value
