@@ -206,9 +206,11 @@ class Scenario(ABC):
     INCOMPATIBLE_TECHNIQUE_POLICY: ClassVar[IncompatibleTechniquePolicy] = IncompatibleTechniquePolicy.SKIP
 
     #: Whether LLM-backed scorers constructed by ``_get_default_objective_scorer`` raise
-    #: when their own target blocks a scoring request. Subclasses may disable this when
-    #: an unavailable verdict is an expected result rather than a scenario error.
-    RAISE_IF_DEFAULT_SCORER_BLOCKS: ClassVar[bool] = True
+    #: when their own target blocks a scoring request. By default a blocked judgment is an
+    #: undetermined verdict that keeps the provider's reason, so the objective completes
+    #: instead of erroring. Subclasses may enable this when a blocked judgment should be a
+    #: scenario error.
+    RAISE_IF_DEFAULT_SCORER_BLOCKS: ClassVar[bool] = False
 
     #: Whether the scenario accepts a ``CompatibleScorers`` pool as its objective scorer, selects
     #: from it per attack population, and checks ``DatasetSource.scorer_requirements``. Unmigrated

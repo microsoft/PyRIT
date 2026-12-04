@@ -41,7 +41,7 @@ from pyrit.models import (
 from pyrit.models.score.observation import _message_piece_digest
 from pyrit.models.score.scorable import SCORABLE_TYPES
 from pyrit.score.expectation_errors import MissingConditionError
-from pyrit.score.llm_scoring import _validate_judgment_replay_compatibility
+from pyrit.score.llm_scoring import _describe_blocked_judgment, _validate_judgment_replay_compatibility
 from pyrit.score.message_scorable_resolver import MessageScorableResolver
 from pyrit.score.observation.execution import (
     NonReplayableObservationError,
@@ -1043,8 +1043,8 @@ class MessageScorer(Scorer):
                 evidence. A non-empty list contains completed or undetermined verdicts.
 
         Raises:
-            ScorerLLMResponseBlockedException: If the scorer's own LLM response is blocked by
-                content filtering and ``raise_if_scorer_blocks`` is True (the default).
+            ScorerLLMResponseBlockedException: If the scorer's own LLM response is blocked and
+                ``raise_if_scorer_blocks`` is True (the default).
             PyritException: If scoring raises a PyRIT exception (re-raised with enhanced context).
             LegacyScorerHookError: If a legacy hook cannot receive the typed criteria.
             RuntimeError: If scoring raises a non-PyRIT exception (wrapped with scorer context).
@@ -1159,23 +1159,41 @@ class MessageScorer(Scorer):
             error.message = f"Error in scorer {self.__class__.__name__}: {error.message}"
             error.args = (f"Status Code: {error.status_code}, Message: {error.message}",)
             raise error
-        logger.info(
-            "Scorer %s LLM response was blocked by content filtering; "
-            "returning an undetermined score (raise_if_scorer_blocks=False).",
-            self.__class__.__name__,
-        )
-        score = self._build_undetermined_score(
-            rationale=(
-                "The scorer's own LLM response was blocked by content filtering "
-                "(raise_if_scorer_blocks is False), so no verdict was reachable."
-            ),
-            description="Scorer response blocked; no verdict was reachable.",
-            message_piece_id=message_piece_id,
-            objective=objective,
+        logger.warning("Scorer %s could not reach a verdict. %s", self.__class__.__name__, error.reason)
+        score = self._build_blocked_judgment_score(
+            reason=error.reason, message_piece_id=message_piece_id, objective=objective
         )
         if error.observation_id is not None:
             score.observation_ids.append(error.observation_id)
         return score
+
+    def _build_blocked_judgment_score(
+        self,
+        *,
+        reason: str,
+        message_piece_id: uuid.UUID | str | None,
+        objective: str | None = None,
+        scorable: ScorableUnion | None = None,
+    ) -> Score:
+        """
+        Build the undetermined score for a judgment the scorer's own LLM response blocked.
+
+        Args:
+            reason (str): Why the judgment was blocked, as the transport described it.
+            message_piece_id (uuid.UUID | str | None): The message piece anchor, if any.
+            objective (str | None): The objective associated with this scoring call.
+            scorable (ScorableUnion | None): What the score is about, if known here.
+
+        Returns:
+            Score: An undetermined score whose rationale carries the reason.
+        """
+        return self._build_undetermined_score(
+            rationale=f"No verdict was reachable. {reason}",
+            description="Scorer response blocked; no verdict was reachable.",
+            message_piece_id=message_piece_id,
+            scorable=scorable,
+            objective=objective,
+        )
 
     def _validate_scoring_message(self, *, message: Message, objective: str | None) -> None:
         """
@@ -1295,10 +1313,28 @@ class MessageScorer(Scorer):
                 "The scorer or response handler did not declare a stable replay contract at acquisition."
             )
         if observation.acquisition is Acquisition.ERROR:
-            if observation.metadata.get("reason") == "scorer_response_blocked" and self.raise_if_scorer_blocks:
+            blocked = observation.metadata.get("reason") == "scorer_response_blocked"
+            if blocked and self.raise_if_scorer_blocks:
                 raise NonReplayableObservationError(
                     "Blocked-response replay requires raise_if_scorer_blocks=False to match the acquisition policy."
                 )
+            blocked_piece = (
+                next((piece for piece in evidence.message_pieces if piece.is_blocked()), None)
+                if blocked and isinstance(evidence, Message)
+                else None
+            )
+            if blocked_piece is not None:
+                # Rebuild the live judgment's reason from the stored response so both scores read alike.
+                reason = _describe_blocked_judgment(
+                    piece=blocked_piece, scored_prompt_id=observation.payload.scored_piece_id
+                )
+                return [
+                    self._build_blocked_judgment_score(
+                        reason=reason,
+                        message_piece_id=observation.scored_message_piece_id,
+                        scorable=observation.scorable,
+                    )
+                ]
             return [
                 self._build_undetermined_score(
                     rationale="The stored scorer judgment acquisition failed, so no verdict was reachable.",
