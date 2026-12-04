@@ -53,7 +53,7 @@ interface ScenarioRunPreviewDialogProps {
   adversarialTarget: string | null
   /** The selected techniques, or null when the scenario takes neither techniques nor a baseline. */
   techniques: { baseline: boolean, names: string[] } | null
-  techniqueOverride?: TechniqueOverride
+  techniqueOverride?: TechniqueOverride | undefined
   datasets: DatasetSelectionPreview | null
   dynamicParameters: Parameter[]
   scenarioParamValues: Record<string, ParameterFormValue>
@@ -93,15 +93,17 @@ export default function ScenarioRunPreviewDialog({
             {refresh.unconfirmed && <MessageBar intent="warning">
               <MessageBarBody role="alert">
                 Cannot confirm which datasets will refresh. The backend settings could not be checked for this
-                request. A refresh replaces the full stored dataset, can remove manual edits, and can prevent
-                older runs from resuming. Filters and objective limits do not limit replacement.
+                request. A refresh replaces the full stored dataset and can remove manual edits; runs that
+                already started keep the seeds they planned. Filters and objective limits do not limit
+                replacement.
               </MessageBarBody>
             </MessageBar>}
             {refresh.refreshed.length > 0 && <MessageBar intent="warning">
               <MessageBarBody role="alert">
-                Refresh will replace the full stored datasets: {refresh.refreshed.join(', ')}.
-                Filters and objective limits do not limit replacement. This can remove manual edits
-                and prevent older runs from resuming. Use a new dataset name to keep both batches.
+                Regenerate will replace the full stored datasets: {refresh.refreshed.join(', ')}.
+                Filters and objective limits do not limit replacement. This can remove manual edits; runs
+                that already started keep the seeds they planned. Use a new dataset name to keep both
+                batches.
                 {refresh.edited.length > 0 && <Text block>
                   User or unknown-origin data will be replaced: {refresh.edited.join(', ')}.
                 </Text>}

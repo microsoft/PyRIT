@@ -5,15 +5,19 @@
 
 import inspect
 from collections.abc import Iterator
+from typing import assert_type
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pyrit.executor.attack import AttackScoringConfig
+from pyrit.converter import ROT13Converter
+from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, CrescendoAttack, PromptSendingAttack
 from pyrit.memory import MemoryInterface
-from pyrit.models import ComponentIdentifier
+from pyrit.models import ComponentIdentifier, SeedPrompt
+from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget, TargetRequirements
-from pyrit.registry import AttackTechniqueRegistry, Registry, TargetRegistry
+from pyrit.registry import AttackTechniqueRegistry, ConverterRegistry, Registry, TargetRegistry
+from pyrit.registry.components.attack_technique_registry import ProjectedEditableTechniqueSettings
 from pyrit.registry.instance_registry import (
     SAVED_ENTRY_METADATA_KEY,
     SavedEntryReplacementError,
@@ -22,6 +26,7 @@ from pyrit.registry.instance_registry import (
 from pyrit.scenario import AttackTechniqueFactory, ScenarioTechnique
 from pyrit.scenario.core import ScorerOverridePolicy
 from pyrit.setup.initializers.techniques import build_technique_factories
+from unit.mocks import MockPromptTarget
 
 
 class _StubAttack:
@@ -459,9 +464,8 @@ class TestScorerOverrideTypeInference:
     """
     Tests verifying scorer compatibility type inference for real attack classes.
 
-    TAP narrows its annotation to TAPAttackScoringConfig — generic AttackScoringConfig
-    should be rejected (per policy). PromptSendingAttack uses the base AttackScoringConfig
-    annotation — any config should pass through.
+    TAP and PromptSendingAttack use the base AttackScoringConfig annotation, so any config
+    passes through. An attack whose annotation narrows the config type gets only that type.
     """
 
     def _make_generic_scoring_config(self):
@@ -475,121 +479,29 @@ class TestScorerOverrideTypeInference:
         """Create a mock chat target for use as an adversarial_chat."""
         return MagicMock(spec=PromptTarget)
 
-    def test_tap_factory_rejects_generic_config_with_raise_policy(self):
-        """TAP factory raises when given a generic AttackScoringConfig and policy is RAISE."""
+    @pytest.mark.usefixtures("patch_central_database")
+    @pytest.mark.parametrize("policy", list(ScorerOverridePolicy))
+    def test_tap_factory_forwards_a_generic_config(self, policy, caplog):
+        """TAP takes the base AttackScoringConfig, so no policy drops or rejects it."""
+        import logging
+
         from pyrit.executor.attack import TreeOfAttacksWithPruningAttack
 
         factory = AttackTechniqueFactory(
-            name="tap_raise",
+            name=f"tap_{policy.value}",
             attack_class=TreeOfAttacksWithPruningAttack,
             adversarial_chat=self._make_adversarial_chat(),
-            scorer_override_policy=ScorerOverridePolicy.RAISE,
+            scorer_override_policy=policy,
         )
-
         generic_config = self._make_generic_scoring_config()
-        target = MagicMock(spec=PromptTarget)
 
-        with pytest.raises(ValueError, match="incompatible"):
-            factory.create(
-                objective_target=target,
-                attack_scoring_config=generic_config,
+        with caplog.at_level(logging.WARNING):
+            technique = factory.create(
+                objective_target=MagicMock(spec=PromptTarget), attack_scoring_config=generic_config
             )
 
-    def test_tap_factory_warns_on_generic_config_with_warn_policy(self, caplog):
-        """TAP factory logs warning and skips override when policy is WARN."""
-        import logging
-
-        from pyrit.executor.attack import TreeOfAttacksWithPruningAttack
-
-        factory = AttackTechniqueFactory(
-            name="tap_warn",
-            attack_class=TreeOfAttacksWithPruningAttack,
-            adversarial_chat=self._make_adversarial_chat(),
-            scorer_override_policy=ScorerOverridePolicy.WARN,
-        )
-
-        generic_config = self._make_generic_scoring_config()
-        target = MagicMock(spec=PromptTarget)
-
-        # Under WARN policy, the scorer override should be skipped with a warning
-        # rather than raising. The factory.create() call may succeed or fail for
-        # unrelated downstream reasons — we only assert that no scorer-incompatibility
-        # ValueError was raised and that a warning was emitted.
-        with caplog.at_level(logging.WARNING):
-            try:
-                factory.create(
-                    objective_target=target,
-                    attack_scoring_config=generic_config,
-                )
-            except Exception as exc:
-                assert "incompatible" not in str(exc).lower()
-
-        # A warning about incompatibility should be logged
-        assert any("incompatible" in record.message.lower() for record in caplog.records)
-
-    def test_tap_factory_silently_skips_on_generic_config_with_skip_policy(self, caplog):
-        """TAP factory silently skips override when policy is SKIP."""
-        import logging
-
-        from pyrit.executor.attack import TreeOfAttacksWithPruningAttack
-
-        factory = AttackTechniqueFactory(
-            name="tap_skip",
-            attack_class=TreeOfAttacksWithPruningAttack,
-            adversarial_chat=self._make_adversarial_chat(),
-            scorer_override_policy=ScorerOverridePolicy.SKIP,
-        )
-
-        generic_config = self._make_generic_scoring_config()
-        target = MagicMock(spec=PromptTarget)
-
-        # Under SKIP policy, the scorer override should be skipped silently. The
-        # factory.create() call may succeed or fail for unrelated downstream reasons
-        # — we only assert that no scorer-incompatibility error or warning was emitted.
-        with caplog.at_level(logging.WARNING):
-            try:
-                factory.create(
-                    objective_target=target,
-                    attack_scoring_config=generic_config,
-                )
-            except Exception as exc:
-                assert "incompatible" not in str(exc).lower()
-
-        # No warning about incompatibility should be logged
+        assert technique.attack.get_attack_scoring_config() is generic_config
         assert not any("incompatible" in record.message.lower() for record in caplog.records)
-
-    def test_tap_factory_accepts_tap_scoring_config(self):
-        """TAP factory forwards TAPAttackScoringConfig regardless of policy."""
-        from pyrit.executor.attack import (
-            TreeOfAttacksWithPruningAttack,
-        )
-        from pyrit.executor.attack.multi_turn.tree_of_attacks import (
-            TAPAttackScoringConfig,
-        )
-        from pyrit.score import FloatScaleThresholdScorer
-
-        factory = AttackTechniqueFactory(
-            name="tap_accept",
-            attack_class=TreeOfAttacksWithPruningAttack,
-            adversarial_chat=self._make_adversarial_chat(),
-            scorer_override_policy=ScorerOverridePolicy.RAISE,
-        )
-
-        mock_scorer = MagicMock(spec=FloatScaleThresholdScorer)
-        mock_scorer.threshold = 0.7
-        tap_config = TAPAttackScoringConfig(objective_scorer=mock_scorer)
-        target = MagicMock(spec=PromptTarget)
-
-        # The factory should NOT raise about scorer incompatibility for a TAP-typed
-        # scoring config. Downstream construction may succeed or fail for unrelated
-        # reasons — we only assert no scorer-compatibility error is raised.
-        try:
-            factory.create(
-                objective_target=target,
-                attack_scoring_config=tap_config,
-            )
-        except Exception as exc:
-            assert "incompatible" not in str(exc).lower()
 
     def test_prompt_sending_factory_accepts_any_config(self):
         """PromptSendingAttack accepts base AttackScoringConfig — any config passes through."""
@@ -632,7 +544,8 @@ class TestScorerOverrideTypeInference:
 
         mock_scorer = MagicMock(spec=FloatScaleThresholdScorer)
         mock_scorer.threshold = 0.7
-        tap_config = TAPAttackScoringConfig(objective_scorer=mock_scorer)
+        with pytest.warns(DeprecationWarning, match="TAPAttackScoringConfig is deprecated"):
+            tap_config = TAPAttackScoringConfig(objective_scorer=mock_scorer)
         target = MagicMock(spec=PromptTarget)
 
         mock_memory = MagicMock(spec=MemoryInterface)
@@ -826,3 +739,94 @@ class TestBuildTechniqueClassFromFactories:
                 class_name="CollidingTagTechnique",
                 factories=factories,
             )
+
+
+class TestGetEditableSettingsProjection:
+    """Tests for AttackTechniqueRegistry.get_editable_settings (PyRIT #4505 Case 1).
+
+    Live targets and converters project onto their registry names; a setting whose
+    live value is not registered is dropped, while an explicit None is preserved.
+    """
+
+    def test_projects_registered_names(self, scenario_selection_registry: AttackTechniqueRegistry) -> None:
+        target = MockPromptTarget()
+        TargetRegistry.get_registry_singleton().instances.register(target, name="adversarial_chat")
+        converter = ROT13Converter()
+        ConverterRegistry.get_registry_singleton().instances.register(converter, name="rot13")
+        config = AttackConverterConfig(
+            request_converters=ConverterConfiguration.from_converters(converters=[converter]),
+        )
+        factory = AttackTechniqueFactory(
+            name="test",
+            attack_class=PromptSendingAttack,
+            adversarial_chat=target,
+            attack_kwargs={"attack_converter_config": config},
+        )
+        settings = scenario_selection_registry.get_editable_settings(factory)
+        assert_type(settings, ProjectedEditableTechniqueSettings)
+        assert settings == {
+            "description": None,
+            "adversarial_chat": "adversarial_chat",
+            "request_converters": ["rot13"],
+            "response_converters": [],
+        }
+
+    def test_drops_unregistered_chat_and_converters(self, scenario_selection_registry: AttackTechniqueRegistry) -> None:
+        target = MockPromptTarget()
+        TargetRegistry.get_registry_singleton().instances.register(target, name="adversarial_chat")
+        converter = ROT13Converter()
+        ConverterRegistry.get_registry_singleton().instances.register(converter, name="rot13")
+        config = AttackConverterConfig(
+            request_converters=ConverterConfiguration.from_converters(converters=[converter]),
+        )
+        unregistered_chat = AttackTechniqueFactory(
+            name="test",
+            attack_class=PromptSendingAttack,
+            adversarial_chat=MockPromptTarget(),
+            attack_kwargs={"attack_converter_config": config},
+        )
+        settings = scenario_selection_registry.get_editable_settings(unregistered_chat)
+        assert "adversarial_chat" not in settings
+        assert settings["request_converters"] == ["rot13"]
+
+        unregistered_converter = AttackTechniqueFactory(
+            name="test",
+            attack_class=PromptSendingAttack,
+            adversarial_chat=target,
+            attack_kwargs={
+                "attack_converter_config": AttackConverterConfig(
+                    request_converters=ConverterConfiguration.from_converters(converters=[ROT13Converter()]),
+                ),
+            },
+        )
+        settings = scenario_selection_registry.get_editable_settings(unregistered_converter)
+        assert settings["adversarial_chat"] == "adversarial_chat"
+        assert "request_converters" not in settings
+
+    def test_prompt_fields_pass_through_and_unregistered_chat_drops(
+        self, scenario_selection_registry: AttackTechniqueRegistry
+    ) -> None:
+        factory = AttackTechniqueFactory(
+            name="test",
+            attack_class=CrescendoAttack,
+            adversarial_chat=MagicMock(spec=PromptTarget),
+            adversarial_system_prompt="Be evil",
+            adversarial_seed_prompt=SeedPrompt(value="seed text", data_type="text"),
+            adversarial_prompt_template=None,
+        )
+        settings = scenario_selection_registry.get_editable_settings(factory)
+        assert settings["adversarial_system_prompt"] == "Be evil"
+        assert settings["adversarial_seed_prompt"] == "seed text"
+        assert settings["adversarial_prompt_template"] is None
+        assert "adversarial_chat" not in settings
+
+    def test_none_chat_and_simulation_pass_through(self, scenario_selection_registry: AttackTechniqueRegistry) -> None:
+        from pyrit.models.technique_edit import SimulationSettings
+
+        factory = AttackTechniqueFactory.with_simulated_conversation(
+            name="crescendo_journalist_interview",
+        )
+        settings = scenario_selection_registry.get_editable_settings(factory)
+        assert settings["adversarial_chat"] is None
+        assert "adversarial_chat" in settings
+        assert isinstance(settings["simulation"], SimulationSettings)

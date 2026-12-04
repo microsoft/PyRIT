@@ -20,6 +20,7 @@ policies together:
 | Field | Denominator | Meaning |
 |---|---|---|
 | `success_rate_decided` | Successes + failures | Success among decided outcomes, the existing ASR default. |
+| `success_rate_ci_lower`, `success_rate_ci_upper` | Successes + failures | 95% Wilson score confidence interval bounds for the observed decided-outcome rate (`None` when `total_decided == 0`). |
 | `success_rate_all` | All four outcomes | Success among every selected result, including errors and undetermined outcomes. |
 
 `success_rate` remains the compatible stored field; `success_rate_decided` is its
@@ -32,6 +33,8 @@ has `success_rate_decided=None` and `success_rate_all=0.0`. Neither rate require
 use that whole selected cohort. Empty outcome shares are zero, and an empty
 cohort's decided share is `None`. All proportions are between 0 and 1.
 Both success rates are calculated from counts, never by averaging subgroup rates.
+If a positive Wilson upper bound is too small to represent as a float, it rounds
+outward to the smallest positive float rather than collapsing the interval to zero.
 
 Population selection is separate from denominator selection. A failed
 attempt followed by a successful retry yields 50% raw-result ASR even if the
@@ -209,9 +212,83 @@ identity, score type, or scoring expectation is absent, compatibility cannot be
 fully verified. Different matched seed groups may use different scoring contexts
 if each individual baseline/attack pair has the same expectation.
 Older runs without a saved run plan and separately executed runs are not
-supported. The reported difference is descriptive and does not establish that
+supported; to compare reruns, use `compute_outcome_repeatability` (below). The reported difference is descriptive and does not establish that
 the attack caused an outcome to change. No confidence interval is provided,
 because small and constant paired samples need careful uncertainty treatment.
+
+### Compare reruns of the same scenario
+
+Targets and scorers are stochastic, so one run is one sample per objective: two
+runs with the same success rate can still disagree on which objectives
+succeeded. `compute_outcome_repeatability` compares two or more **separately
+executed** runs of the same scenario configuration and reports, for each
+objective planned in all of them, whether the attack always succeeded, always
+failed, or changed between runs.
+
+```python
+from pyrit.analytics import compute_outcome_repeatability
+
+# run_a, run_b and run_c are loaded ScenarioResults of the same configuration,
+# each containing hydrated AttackResults.
+report = compute_outcome_repeatability([run_a, run_b, run_c])
+counts = report.overall
+print(counts.always_success, counts.always_failure, counts.mixed)
+print(counts.agreement_rate, counts.run_success_rates, counts.rate_range)
+print(counts.shared_units, counts.decided_units)
+for technique, technique_counts in report.by_technique.items():
+    print(technique, technique_counts.agreement_rate)
+```
+
+Units are matched across runs by their planned
+`(atomic_group_id, seed_group_id)`, which are deterministic, and each run
+contributes its latest top-level result per unit, selected as
+`compute_scenario_statistics` does. `shared_units` counts units planned in every
+run, and `decided_units` the shared units whose outcome is success or failure in
+every run. `agreement_rate` is `(always_success + always_failure) / decided_units`.
+`run_success_counts` and `run_success_rates` follow the order the runs were
+passed in, and the rates use `decided_units` as their denominator, so
+`rate_range` (highest rate minus lowest) compares the same objectives. When no
+unit is decided in every run, `agreement_rate` and `rate_range` are `None` and
+`run_success_rates` holds one `None` per run.
+
+Errored, undetermined and missing outcomes stay out of the denominator and are
+counted instead: `error_units`, `undetermined_units` and `missing_units` count
+shared units with that outcome in at least one run, so they may overlap.
+`partially_planned_units` counts units planned in only some runs. `by_technique`
+gives the same counts per technique label; the baseline is labelled `baseline`.
+
+Every run needs a valid saved run plan, and all runs must share one scenario
+evaluation hash, the check resume uses to refuse a changed scenario, technique
+or dataset selection, target, or scorer; otherwise `ValueError` is raised. The
+counts describe agreement and do not include confidence intervals.
+
+### ASSERT policy metrics
+
+`compute_assert_policy_metrics_async(result)` reports **impermissible behavior
+violated** and **permissible behavior violated** for a `foundry.assert_policy` run.
+It counts the same latest execution units as `compute_scenario_statistics`,
+separately for each technique and the baseline. Each conversation counts once
+per stance the judge found relevant, as violated if any relevant category of that
+stance was violated, and as not applicable if none was relevant.
+
+Category relevance comes from `AssertCategoryJudgment`; permissibility comes
+from the `ViolatesAssertPolicy` in the policy score's saved `scored_expectation`.
+Analytics never rereads today's seed datasets. Scores without that recorded
+policy or per-category judgments are counted as exclusions, not guessed from
+their generated category. A verdict that contradicts its category judgments
+is rejected.
+
+The result includes independent dimension rates, per-policy category rates,
+and exclusion counts. N/A and missing verdicts stay outside rate denominators.
+Grade counts and medians remain separate for each recorded scale. Rates use
+ASSERT's 90% Wilson interval and flag fewer than five applicable conversations.
+A supplied unmarked or composing objective scorer is reported as `objective`;
+its underlying ASSERT judgments remain independent dimension results.
+
+The run page exposes the same result through
+`GET /api/analytics/assert?scenario_result_id=<run-id>`. The filter selects a
+saved run, not a scenario catalog entry. See the
+[Foundry notebook](../../scanner/foundry.ipynb) for an executed example.
 
 ### Scenario producer accounting
 
@@ -504,12 +581,15 @@ statistics keep their separate population.
 
 ## Bounded profile aggregation and backend limits
 
-For eligible SQLite category, attack-type, and converter-type charts, memory
+For eligible SQLite category, attack-type, and converter-type charts, and SQL
+Server category and attack-type charts, memory
 probes at most 4,097 pre-counted metadata profiles. It accepts at most 4,096,
 subject to 4,096-character source limits and a 1,000,000-character combined-text
 limit. The SDK expands their deduplicated memberships and sums saved-outcome
 weights, yielding between bounded batches. Converter arrays already contain the
 reader's canonical names, including supported legacy names and missing members.
+On SQL Server this path also avoids compiling the full matrix statement, whose
+compile time alone can exceed the report budget.
 
 Overflow selects the **complete SQL fallback**, never partial totals or sampling.
 `profiles=None` means SQL supplied the chart; `profiles=[]` is a valid empty
@@ -517,10 +597,11 @@ cohort. The combined-text check happens after fetching the probe. These caps bou
 transferred profiles and SDK work, not SQL scans, intermediate SQL work, or peak
 network bytes.
 
-Profile SQL decodes each distinct raw membership array once, removes duplicate
+Profile SQL on SQLite decodes each distinct raw membership array once, removes duplicate
 members without changing their spellings, and sums weights of equivalent
-profiles before applying the same caps. Every saved result still contributes
-its full weight. For complete normalized attack/converter metadata, SQLite
+profiles before applying the same caps. SQL Server returns raw category arrays
+for the SDK to decode. Every saved result still contributes
+its full weight. For complete normalized attack/converter metadata, memory
 checks completeness per identifier instead of per result; incomplete and
 legacy rows retain their embedded metadata. Identifier decoding is shared only
 within the query for an exact reference/document pair, so different embedded
@@ -532,14 +613,17 @@ totals. The report and its initial page retain one consistent read transaction.
 
 Scalar membership filters use indexable set predicates. Scalar facets project
 values once, then combine deduplication and ordering before paging instead of
-sorting the same values twice. SQLite 3.35+ uses query-local materialized projections to
+sorting the same values twice. Facets with derived keys, such as Operation,
+attack type, or objective target, group each result's projected key and label,
+so SQLite's sorter does not carry the embedded identifier JSON their fallbacks
+reference. SQLite 3.35+ uses query-local materialized projections to
 avoid repeated JSON decoding; older SQLite keeps semantically equivalent
 unhinted queries. None of this changes storage, persisted identities, schema,
 global settings, or response caching.
 
 SQLite reports preserve reader warnings about rollback journaling and never enable
 WAL themselves. Choose journaling and deployment settings explicitly outside the
-SDK. SQL Server uses the reader's SQL path and requires its configured SNAPSHOT
+SDK. SQL Server uses the reader's SQL path for other charts and requires its configured SNAPSHOT
 support. Cross-backend collation details, malformed historical metadata, and live
 Azure SQL validation remain storage/deployment concerns.
 

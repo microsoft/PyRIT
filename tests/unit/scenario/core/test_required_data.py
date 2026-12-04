@@ -112,9 +112,10 @@ async def test_load_never_fetches_a_missing_dataset_async() -> None:
 @pytest.mark.usefixtures("patch_central_database")
 async def test_never_policy_requires_stored_data_async() -> None:
     provider = _provider(_dataset("a"))
-    required = ScenarioRequiredData(
-        sources=[DatasetSource(name="a", provider=provider)], fetch=DatasetFetchPolicy.NEVER
-    )
+    with pytest.warns(DeprecationWarning, match=r"DatasetFetchPolicy\.NEVER is deprecated"):
+        required = ScenarioRequiredData(
+            sources=[DatasetSource(name="a", provider=provider)], fetch=DatasetFetchPolicy.NEVER
+        )
 
     with pytest.raises(DatasetConstraintError, match="fetch is 'never'"):
         await required.prepare_async()
@@ -128,6 +129,26 @@ async def test_validators_run_on_every_read_async(*, sqlite_instance: SQLiteMemo
 
     with pytest.raises(DatasetConstraintError, match="expected 3 seeds"):
         await required.load_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_named_read_reads_only_those_datasets_without_validators_async(*, sqlite_instance: SQLiteMemory) -> None:
+    await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[_dataset("b", count=2)], added_by="test")
+    # "a" is absent and the validator would reject "b", but a named read touches neither.
+    required = ScenarioRequiredData(
+        sources=[DatasetSource(name="a"), DatasetSource(name="b")], validators=[_require_count(3)]
+    )
+
+    seeds = await required.load_async(names=["b"])
+
+    assert {name: [seed.value for seed in values] for name, values in seeds.items()} == {"b": ["b-0", "b-1"]}
+
+
+async def test_named_read_rejects_a_dataset_that_is_not_required_async() -> None:
+    required = ScenarioRequiredData(sources=[DatasetSource(name="a")])
+
+    with pytest.raises(DatasetConstraintError, match=r"Not required datasets: \['c'\]"):
+        await required.load_async(names=["c"])
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -245,6 +266,21 @@ class TestApplyOverrides:
         ]
         assert remaining.fetch is DatasetFetchPolicy.NEVER
         assert remaining.max_total == 3
+
+    def test_deprecated_request_fetch_settings_apply_without_warning(self, recwarn: pytest.WarningsRecorder) -> None:
+        request = ScenarioDatasetRequest.model_validate(
+            {"sources": [{"name": "a", "fetch": "always"}, {"name": "b"}, {"name": "c"}], "fetch": "never"}
+        )
+
+        required, remaining = self._required().apply_overrides(request=request, options=self._ANY, population_names=[])
+
+        assert not recwarn
+        assert required.fetch is DatasetFetchPolicy.NEVER
+        assert [(source.name, source.fetch) for source in required.sources] == [
+            ("a", DatasetFetchPolicy.ALWAYS),
+            ("b", None),
+        ]
+        assert remaining.fetch is DatasetFetchPolicy.NEVER
 
     @pytest.mark.parametrize("with_sources", [False, True])
     def test_filters_stay_on_the_request_for_the_population(self, *, with_sources: bool) -> None:

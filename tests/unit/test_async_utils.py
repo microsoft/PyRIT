@@ -6,7 +6,7 @@ import inspect
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from typing import assert_type
+from typing import assert_type, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -50,14 +50,14 @@ async def test_gather_with_cleanup_preserves_result_type_async() -> None:
 
 
 async def test_wait_for_completion_returns_result_async() -> None:
-    future: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+    future = cast("asyncio.Future[int]", asyncio.get_running_loop().create_future())
     future.set_result(42)
 
     assert await wait_for_completion_async(future=future) == 42
 
 
 async def test_wait_for_completion_preserves_exception_async() -> None:
-    future: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+    future = cast("asyncio.Future[int]", asyncio.get_running_loop().create_future())
     failure = RuntimeError("operation failed")
     future.set_exception(failure)
 
@@ -67,7 +67,7 @@ async def test_wait_for_completion_preserves_exception_async() -> None:
 
 
 async def test_wait_for_completion_preserves_cancellation_async() -> None:
-    future: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+    future = cast("asyncio.Future[int]", asyncio.get_running_loop().create_future())
     future.cancel("requested cancellation")
 
     with pytest.raises(asyncio.CancelledError, match="requested cancellation"):
@@ -205,7 +205,7 @@ async def test_worker_readiness_does_not_need_an_executor_worker_async(
 async def test_worker_readiness_rejects_completion_after_signal_async(outcome: str) -> None:
     started = asyncio.Event()
     started.set()
-    operation: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+    operation = cast("asyncio.Future[int]", asyncio.get_running_loop().create_future())
     failure = ValueError("worker failed before readiness")
     if outcome == "failure":
         operation.set_exception(failure)
@@ -267,7 +267,7 @@ async def test_wait_for_event_observes_checkpoint_before_completion_async() -> N
 async def test_wait_for_event_observes_already_reached_checkpoint_with_zero_timeout_async() -> None:
     event = asyncio.Event()
     event.set()
-    future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    future = cast("asyncio.Future[None]", asyncio.get_running_loop().create_future())
 
     await wait_for_event_async(event=event, tasks=[future], timeout=0)
     assert not future.done()
@@ -289,7 +289,7 @@ async def test_wait_for_event_accepts_completion_after_checkpoint_async() -> Non
 async def test_wait_for_event_leaves_failure_at_checkpoint_for_caller_async(cancel_operation: bool) -> None:
     event = asyncio.Event()
     event.set()
-    future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    future = cast("asyncio.Future[None]", asyncio.get_running_loop().create_future())
     if cancel_operation:
         future.cancel("operation failed")
         expected_error = asyncio.CancelledError
@@ -305,7 +305,7 @@ async def test_wait_for_event_leaves_failure_at_checkpoint_for_caller_async(canc
 @pytest.mark.parametrize("outcome", ["success", "error", "cancel"])
 async def test_wait_for_event_reports_early_completion_async(outcome: str) -> None:
     event = asyncio.Event()
-    future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    future = cast("asyncio.Future[None]", asyncio.get_running_loop().create_future())
     if outcome == "success":
         future.set_result(None)
         expected_error = AssertionError
