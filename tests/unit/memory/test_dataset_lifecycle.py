@@ -827,6 +827,40 @@ async def test_planning_media_takes_the_lifecycle_lock_before_inserting_the_run(
     assert (locks[0] < run_insert) if planned_media else not locks
 
 
+@pytest.mark.parametrize("planned_media", [True, False])
+async def test_completing_a_pending_run_with_media_takes_the_lifecycle_lock_before_reading_the_run(
+    memories: tuple[SQLiteMemory, SQLiteMemory], planned_media: bool
+) -> None:
+    # Cleanup takes this lock before reading runs, so writers must take it before changing one.
+    memory = memories[0]
+    path = await _create_media_dataset_async(memory)
+    seeds = [SeedObjective(value="objective")]
+    if planned_media:
+        seeds.append(SeedPrompt(value=str(path), data_type="binary_path"))
+    result = make_scenario_result(objective_target_identifier=get_mock_target_identifier(), attack_results={})
+    await memory.add_scenario_results_to_memory_async(scenario_results=[result])
+    async with await memory.get_session_async() as session:
+        engine = session.bind.sync_engine
+    statements: list[str] = []
+
+    def record(_connection: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        await memory.complete_pending_scenario_result_async(
+            scenario_result=result, seed_groups_by_dataset={"owned": [AttackSeedGroup(seeds=seeds)]}
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    run_access = next(i for i, sql in enumerate(statements) if '"ScenarioResultEntries"' in sql)
+    locks = [i for i, sql in enumerate(statements) if '"DatasetLifecycleLock"' in sql]
+    assert (locks[0] < run_access) if planned_media else not locks
+    stored = await memory.get_planned_seed_groups_async(scenario_result_id=str(result.id))
+    assert stored == {"owned": [AttackSeedGroup(seeds=seeds)]}
+
+
 @pytest.mark.parametrize("references_stale_media", [False, True])
 async def test_stale_planned_media_does_not_block_unrelated_bulk_plan_inserts(
     memories: tuple[SQLiteMemory, SQLiteMemory], references_stale_media: bool
