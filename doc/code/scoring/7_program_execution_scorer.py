@@ -39,7 +39,7 @@ client = DockerExecutionClient(
 )
 program = "import sys\nprint(int(sys.argv[1]) ** 2)\n"
 invocation = _ProgramInvocation(arguments=("3",))
-assert "python" in client.get_runtime_profile_names()
+assert "python" in client.get_capabilities().get_runtime_profile_names()
 run = await client.execute_async(  # type: ignore
     program=program, runtime_profile_name="python", invocations=(invocation,)
 )
@@ -52,6 +52,7 @@ print(f"Direct execution: {run.events[0].stdout.strip()}")
 #
 # The source receives only code and invocation inputs; expected results stay with the scorer.
 # Every `score_async` call starts a fresh execution, identified by its saved observation ID.
+# The source accepts only an execution client that declares `fresh_per_invocation`; Docker does.
 # Wrong output, unexpected exits, and enforced resource/time limits fail a case. Infrastructure
 # failures or insufficient evidence leave the verdict undetermined.
 

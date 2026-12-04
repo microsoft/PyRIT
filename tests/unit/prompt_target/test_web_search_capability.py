@@ -125,6 +125,11 @@ class TestWebSearchCapability:
                 new_callable=AsyncMock,
                 return_value=target.capabilities.input_modalities,
             ),
+            patch(
+                "pyrit.prompt_target.common.discover_target_capabilities._discover_input_file_types_async",
+                new_callable=AsyncMock,
+                return_value=(frozenset(), frozenset(), None),
+            ),
         ):
             discovered = await discover_target_capabilities_async(
                 target=target, capabilities=[CapabilityName.WEB_SEARCH], apply=True
