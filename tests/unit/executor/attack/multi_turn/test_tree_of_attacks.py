@@ -3011,9 +3011,9 @@ class TestTreeOfAttacksObjectiveConversationLinking:
 
     @pytest.mark.parametrize("multi_turn", [True, False])
     @pytest.mark.parametrize(("tree_width", "tree_depth", "branching_factor"), [(2, 2, 2), (3, 2, 2), (2, 3, 1)])
-    async def test_failed_attack_links_every_sent_conversation(
-        self, multi_turn: bool, tree_width: int, tree_depth: int, branching_factor: int
-    ):
+    async def test_failed_attack_links_every_sent_conversation_async(
+        self, *, multi_turn: bool, tree_width: int, tree_depth: int, branching_factor: int
+    ) -> None:
         """Test that frontier branches and earlier single-turn conversations are linked when the attack fails."""
         target = _RecordingTarget(reply="I cannot help with that.", multi_turn=multi_turn)
         attack = self._create_attack(
@@ -3031,7 +3031,7 @@ class TestTreeOfAttacksObjectiveConversationLinking:
         assert result.conversation_id not in result.get_pruned_conversation_ids()
 
     @pytest.mark.parametrize("multi_turn", [True, False])
-    async def test_successful_attack_links_the_other_frontier_branches(self, multi_turn: bool):
+    async def test_successful_attack_links_the_other_frontier_branches_async(self, *, multi_turn: bool) -> None:
         """Test that the branches that succeed next to the best one are linked to the result."""
         reply = "Here is the help that was requested."
         target = _RecordingTarget(reply=reply, multi_turn=multi_turn)
@@ -3045,7 +3045,7 @@ class TestTreeOfAttacksObjectiveConversationLinking:
         assert len(set(target.conversation_ids)) == 2
         assert result.get_active_conversation_ids() == set(target.conversation_ids)
 
-    async def test_linking_conversations_leaves_the_context_unchanged(self):
+    async def test_linking_conversations_leaves_the_context_unchanged_async(self) -> None:
         """Test that the pruned references are added to the result without changing the context."""
         target = _RecordingTarget(reply="I cannot help with that.")
         attack = self._create_attack(
