@@ -1,12 +1,16 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-from pyrit.models import FindingCreate, FindingField, FindingFields
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+from pyrit.models import Finding, FindingCreate, FindingField, FindingFields
 from pyrit.output.finding_report.report import (
     FindingReportColumn,
     FindingReportEntry,
     FindingReportEvidence,
     FindingReportField,
+    build_finding_report,
     finding_report_entry,
 )
 
@@ -71,3 +75,28 @@ def test_finding_report_entry_places_fields_by_type_and_retired_values_last() ->
         ),
         evidence=(EVIDENCE,),
     )
+
+
+def test_build_finding_report_identifies_each_entry_by_its_finding() -> None:
+    operation_id = uuid4()
+    created = datetime(2026, 11, 6, tzinfo=UTC)
+    root = Finding(operation_id=operation_id, title="Root", severity="sev1", created_at=created)
+    child = Finding(
+        operation_id=operation_id,
+        title="Child",
+        severity="sev2",
+        parent_finding_id=root.id,
+        created_at=created + timedelta(minutes=1),
+    )
+
+    report = build_finding_report(
+        operation_name="Synthetic evaluation",
+        findings=[root, child],
+        fields=FIELDS,
+        evidence={root.id: (), child.id: ()},
+        part_of={},
+    )
+
+    (entry,) = report.findings
+    assert (entry.finding_id, entry.number) == (root.id, "1")
+    assert [(sub.finding_id, sub.number) for sub in entry.children] == [(child.id, "1.1")]

@@ -248,6 +248,34 @@ await output_score_async([attack_result.last_score])
 # scenario result ID) to a printer in `pyrit.output.scenario_suite_result`.
 
 # %% [markdown]
+# ## Printing Finding Reports
+#
+# `build_finding_selection_async` reads an Operation's selected findings from memory, each with all
+# of its sub-findings and evidence, as CoPyRIT's findings export does. Build a report from the
+# selection and print it with `output_finding_report_async`:
+#
+# ```python
+# from pyrit.output import build_finding_selection_async, output_finding_report_async
+# from pyrit.output.finding_report.report import build_finding_report
+# from pyrit.setup.finding_fields import get_active_finding_fields
+#
+# fields = get_active_finding_fields()
+# selection = await build_finding_selection_async(operation_id=operation_id, finding_ids=finding_ids, fields=fields)
+# report = build_finding_report(
+#     operation_name=selection.operation_name,
+#     findings=selection.findings,
+#     fields=fields,
+#     evidence=selection.evidence,
+#     part_of=selection.part_of,
+# )
+# await output_finding_report_async(report)
+# ```
+#
+# Pass `link_for` to link each piece of evidence whose conversation can be opened, for example to
+# your dashboard. Without it, the report lists evidence without links, as unavailable. Pass
+# `max_findings` to cap the selection, counting sub-findings.
+
+# %% [markdown]
 # ## Sinks — Redirecting Output
 #
 # All printers write through a **Sink**. The default is `StdoutSink`, but you

@@ -5,7 +5,7 @@
 
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from uuid import UUID
 
@@ -109,7 +109,8 @@ class FindingReportEntry:
     A finding's title, severity, other populated fields in report order, evidence, paths, and sub-findings.
 
     ``number`` places the finding in the report, for example ``1.2`` for the second sub-finding of the first
-    finding, so path steps can refer to sub-findings.
+    finding, so path steps can refer to sub-findings. ``finding_id`` is the saved finding's ID, which
+    ``build_finding_report`` sets.
     """
 
     title: str
@@ -120,6 +121,7 @@ class FindingReportEntry:
     demonstrated: bool = True
     paths: tuple[FindingReportPath, ...] = ()
     children: tuple["FindingReportEntry", ...] = ()
+    finding_id: UUID | None = None
 
     @property
     def heading(self) -> str:
@@ -138,6 +140,21 @@ class FindingReport:
 
     operation_name: str
     findings: tuple[FindingReportEntry, ...]
+
+
+@dataclass(frozen=True)
+class FindingSelection:
+    """
+    An Operation's selected findings with their evidence: the inputs of ``build_finding_report``.
+
+    ``evidence`` is keyed by finding ID, and ``part_of`` holds the titles of parents outside the selection, keyed by
+    the parent's ID. Missing evidence means none, so a selection can be built from findings alone.
+    """
+
+    operation_name: str
+    findings: tuple[Finding, ...]
+    evidence: Mapping[UUID, tuple[FindingReportEvidence, ...]] = field(default_factory=dict)
+    part_of: Mapping[UUID, str] = field(default_factory=dict)
 
 
 def finding_report_entry(
@@ -249,6 +266,7 @@ def _project_entries(
                 for index, path in enumerate(finding.paths, start=1)
             ),
             children=tuple(entries[child] for child in tree.get_children(finding_id)),
+            finding_id=finding_id,
         )
     return tuple(entries[root] for root in tree.roots)
 
