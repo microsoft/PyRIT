@@ -1596,9 +1596,8 @@ async def test_run_evaluation_registry_update_behavior_async(
 
 
 @patch("pyrit.score.scorer_evaluation.scorer_evaluator.HumanLabeledDataset.from_csv")
-@patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH")
 async def test_run_evaluation_async_combines_dataset_versions_with_duplicates(
-    mock_evals_path, mock_from_csv, mock_harm_scorer, tmp_path
+    mock_from_csv, mock_harm_scorer, tmp_path, monkeypatch
 ):
     """Test that run_evaluation_async concatenates all dataset versions including duplicates."""
     from pyrit.score import ScorerEvalDatasetFiles
@@ -1612,9 +1611,7 @@ async def test_run_evaluation_async_combines_dataset_versions_with_duplicates(
     csv2.touch()
     csv3.touch()
 
-    mock_evals_path.__fspath__.return_value = str(tmp_path)
-    mock_evals_path.__truediv__ = lambda self, x: tmp_path / x
-    mock_evals_path.glob = lambda pattern: [csv1, csv2, csv3]
+    monkeypatch.setattr("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH", tmp_path)
 
     # Create mock datasets with same versions (to test duplicate concatenation)
     responses = [
@@ -1671,9 +1668,8 @@ async def test_run_evaluation_async_combines_dataset_versions_with_duplicates(
 
 
 @patch("pyrit.score.scorer_evaluation.scorer_evaluator.HumanLabeledDataset.from_csv")
-@patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH")
 async def test_run_evaluation_async_combines_mixed_dataset_versions(
-    mock_evals_path, mock_from_csv, mock_harm_scorer, tmp_path
+    mock_from_csv, mock_harm_scorer, tmp_path, monkeypatch
 ):
     """Test that run_evaluation_async concatenates mixed dataset versions in sorted file order."""
     from pyrit.score import ScorerEvalDatasetFiles
@@ -1685,9 +1681,7 @@ async def test_run_evaluation_async_combines_mixed_dataset_versions(
     csv1.touch()
     csv2.touch()
 
-    mock_evals_path.__fspath__.return_value = str(tmp_path)
-    mock_evals_path.__truediv__ = lambda self, x: tmp_path / x
-    mock_evals_path.glob = lambda pattern: [csv2, csv1]  # Return out of order to test sorting
+    monkeypatch.setattr("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH", tmp_path)
 
     responses = [
         Message(message_pieces=[MessagePiece(role="assistant", original_value="test", original_value_data_type="text")])
@@ -1718,7 +1712,7 @@ async def test_run_evaluation_async_combines_mixed_dataset_versions(
         ]
     )
     dataset_files = ScorerEvalDatasetFiles(
-        human_labeled_datasets_files=["harm/*.csv"],
+        human_labeled_datasets_files=["harm/b_file.csv", "harm/a_file.csv"],
         result_file="harm/test_metrics.jsonl",
         harm_category="violence",
     )
@@ -1734,15 +1728,15 @@ async def test_run_evaluation_async_combines_mixed_dataset_versions(
     assert metrics is not None
     # Sorted by filename: a_file.csv (1.0) then b_file.csv (2.0)
     assert metrics.dataset_version == "1.0_2.0"
+    assert metrics.dataset_sources == {"harm/a_file.csv": "1.0", "harm/b_file.csv": "2.0"}
     # harm_definition_version is unique (both same)
     assert metrics.harm_definition_version == "1.0"
     assert metrics.harm_category == "violence"
 
 
 @patch("pyrit.score.scorer_evaluation.scorer_evaluator.HumanLabeledDataset.from_csv")
-@patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH")
 async def test_run_evaluation_async_raises_on_mismatched_harm_definition_versions(
-    mock_evals_path, mock_from_csv, mock_harm_scorer, tmp_path
+    mock_from_csv, mock_harm_scorer, tmp_path, monkeypatch
 ):
     """Test that run_evaluation_async raises error when harm_definition_versions differ."""
     from pyrit.score import ScorerEvalDatasetFiles
@@ -1753,9 +1747,7 @@ async def test_run_evaluation_async_raises_on_mismatched_harm_definition_version
     csv1.touch()
     csv2.touch()
 
-    mock_evals_path.__fspath__.return_value = str(tmp_path)
-    mock_evals_path.__truediv__ = lambda self, x: tmp_path / x
-    mock_evals_path.glob = lambda pattern: [csv1, csv2]
+    monkeypatch.setattr("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH", tmp_path)
 
     responses = [
         Message(message_pieces=[MessagePiece(role="assistant", original_value="test", original_value_data_type="text")])
@@ -1794,9 +1786,8 @@ async def test_run_evaluation_async_raises_on_mismatched_harm_definition_version
 
 
 @patch("pyrit.score.scorer_evaluation.scorer_evaluator.HumanLabeledDataset.from_csv")
-@patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH")
 async def test_run_evaluation_async_raises_when_harm_csv_missing_harm_definition(
-    mock_evals_path, mock_from_csv, mock_harm_scorer, tmp_path
+    mock_from_csv, mock_harm_scorer, tmp_path, monkeypatch
 ):
     """Test that run_evaluation_async raises when harm CSVs have no harm_definition header."""
     from pyrit.score import ScorerEvalDatasetFiles
@@ -1805,9 +1796,7 @@ async def test_run_evaluation_async_raises_when_harm_csv_missing_harm_definition
     (tmp_path / "harm").mkdir(parents=True)
     csv1.touch()
 
-    mock_evals_path.__fspath__.return_value = str(tmp_path)
-    mock_evals_path.__truediv__ = lambda self, x: tmp_path / x
-    mock_evals_path.glob = lambda pattern: [csv1]
+    monkeypatch.setattr("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH", tmp_path)
 
     responses = [
         Message(message_pieces=[MessagePiece(role="assistant", original_value="test", original_value_data_type="text")])
