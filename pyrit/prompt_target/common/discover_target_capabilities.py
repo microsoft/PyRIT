@@ -223,6 +223,8 @@ def _json_enforcing_target_types() -> tuple[type[PromptTarget], ...]:
 # always include this combination so that ``_validate_request``'s per-piece
 # data-type check does not reject text probes against text-less targets.
 _TEXT_MODALITY: frozenset[frozenset[PromptDataType]] = frozenset({frozenset({"text"})})
+_FILE_ONLY_MODALITY: frozenset[PromptDataType] = frozenset({"binary_path"})
+_TEXT_AND_FILE_MODALITY: frozenset[PromptDataType] = frozenset({"text", "binary_path"})
 
 # Packaged fallback assets for non-text modality discovery.
 _TARGET_CAPABILITIES_DATASET_PATH = DATASETS_PATH / "prompt_target" / "target_capabilities"
@@ -925,14 +927,16 @@ async def _discover_input_file_types_async(
     test_file_assets: Sequence[str] | None,
     per_probe_timeout_s: float,
     retries: int,
+    combination: frozenset[PromptDataType] = _TEXT_AND_FILE_MODALITY,
 ) -> tuple[frozenset[str], frozenset[str], str | None]:
     """
     Probe which file types ``target`` accepts as ``binary_path`` input.
 
-    Each probe sends one file with a short text piece: ``UNKNOWN_FILE_TYPE_PROBE_ASSET``
-    (a file of unknown type) and then each listed file. Each accepted file adds its
-    MIME type, so an accepted unknown file adds ``application/octet-stream``. Only a
-    target that accepts every file is assumed to accept any file type.
+    Each probe sends one file, with a short text piece when ``combination`` includes
+    text: ``UNKNOWN_FILE_TYPE_PROBE_ASSET`` (a file of unknown type) and then each
+    listed file. Each accepted file adds its MIME type, so an accepted unknown file
+    adds ``application/octet-stream``. Only a target that accepts every file is
+    assumed to accept any file type.
 
     Args:
         target (PromptTarget): The target to probe.
@@ -940,6 +944,8 @@ async def _discover_input_file_types_async(
             unknown type. Defaults to ``DEFAULT_FILE_TYPE_PROBE_ASSETS``.
         per_probe_timeout_s (float): Per-attempt timeout (seconds).
         retries (int): Additional attempts after a transient failure.
+        combination (frozenset[PromptDataType]): The pieces each probe sends: a file
+            with text, or a file alone. Defaults to a file with text.
 
     Returns:
         tuple[frozenset[str], frozenset[str], str | None]: The accepted file types
@@ -956,7 +962,6 @@ async def _discover_input_file_types_async(
     if missing:
         raise FileNotFoundError(f"File type probe assets not found: {missing}")
 
-    combination: frozenset[PromptDataType] = frozenset({"text", "binary_path"})
     accepted: set[str] = set()
     rejected: set[str] = set()
     accepted_asset: str | None = None
@@ -1283,11 +1288,15 @@ async def _discover_target_capabilities_async(
     accepted_file_types: frozenset[str] = frozenset()
     rejected_file_types: frozenset[str] = frozenset()
     if any("binary_path" in combination for combination in checked_modalities):
+        # Send probe files the way the target takes files: alone when it is checked for file-only input
+        # but not for a file with text, e.g. HTTPXAPITarget, which sends only the first piece.
+        file_only = _FILE_ONLY_MODALITY in checked_modalities and _TEXT_AND_FILE_MODALITY not in checked_modalities
         accepted_file_types, rejected_file_types, accepted_file = await _discover_input_file_types_async(
             target=target,
             test_file_assets=test_file_assets,
             per_probe_timeout_s=per_probe_timeout_s,
             retries=retries,
+            combination=_FILE_ONLY_MODALITY if file_only else _TEXT_AND_FILE_MODALITY,
         )
         if accepted_file is not None and (test_assets is None or "binary_path" not in test_assets):
             # Check file combinations with a file the target accepts, not one it rejects for its type.

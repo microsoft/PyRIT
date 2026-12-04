@@ -761,6 +761,31 @@ class TestFileTypeDiscovery:
         assert word not in result.input_file_types
         assert {"application/octet-stream", "application/pdf", "text/plain"} <= result.input_file_types
 
+    @pytest.mark.parametrize(
+        ("file_input", "probe_pieces"),
+        [(frozenset({"binary_path"}), ("binary_path",)), (_FILE_INPUT, ("binary_path", "text"))],
+    )
+    async def test_file_type_probes_send_files_as_the_target_takes_them_async(
+        self, file_input: frozenset[PromptDataType], probe_pieces: tuple[str, ...]
+    ) -> None:
+        target = MockPromptTarget(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(input_modalities=frozenset({frozenset({"text"}), file_input}))
+            )
+        )
+        file_probes: list[tuple[str, ...]] = []
+
+        async def send_async(*, message: Message) -> list[Message]:
+            if _file_suffixes(message):
+                file_probes.append(tuple(sorted(piece.converted_value_data_type for piece in message.message_pieces)))
+            return _ok_response()
+
+        with patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async):
+            result = await discover_target_capabilities_async(target=target, capabilities=[], retries=0)
+        # One probe per file type, then the file combination check.
+        assert file_probes == [probe_pieces] * (len(_PROBE_SUFFIXES) + 1)
+        assert result.input_file_types == frozenset({"*/*"})
+
     async def test_file_combinations_are_checked_with_an_accepted_file_async(self) -> None:
         target = self._target(input_file_types=frozenset({"*/*"}))
         sent, send_async = _accept_file_suffixes(".txt")
