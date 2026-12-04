@@ -174,7 +174,7 @@ async def test_capabilities_scope_does_not_change_concurrent_target_reads_async(
     assert target.configuration is original
 
 
-@pytest.mark.parametrize("data_type", ["audio_path", "video_path", "binary_path"])
+@pytest.mark.parametrize("data_type", ["audio_path", "video_path"])
 @pytest.mark.parametrize("converted", [False, True])
 def test_validate_history_checks_all_effective_types(
     *, azure_openai_target: OpenAIChatTarget, data_type: PromptDataType, converted: bool
@@ -221,6 +221,40 @@ def test_validate_history_uses_converted_type_and_allows_incomplete_history(
         ).to_message()
     )
     azure_openai_target.validate_history(history)
+
+
+@pytest.mark.parametrize(
+    ("file_types", "file_name", "accepted"),
+    [
+        (None, "report.docx", True),
+        (None, "data", True),
+        ({"application/pdf"}, "report.pdf", True),
+        ({"application/pdf"}, "report.docx", False),
+        ({"application/pdf"}, "data", False),
+    ],
+)
+def test_validate_history_checks_file_types(
+    *, azure_openai_target: OpenAIChatTarget, file_types: set[str] | None, file_name: str, accepted: bool
+) -> None:
+    if file_types is not None:
+        azure_openai_target.apply_capabilities(
+            capabilities=azure_openai_target.capabilities.model_copy(update={"input_file_types": frozenset(file_types)})
+        )
+    history = [
+        MessagePiece(
+            role="user",
+            original_value=file_name,
+            original_value_data_type="binary_path",
+            converted_value=file_name,
+            converted_value_data_type="binary_path",
+        ).to_message(),
+        MessagePiece(role="simulated_assistant", original_value="reply").to_message(),
+    ]
+    if accepted:
+        azure_openai_target.validate_history(history)
+    else:
+        with pytest.raises(ValueError, match="history file types"):
+            azure_openai_target.validate_history(history)
 
 
 def test_validate_history_preserves_provider_validation(azure_openai_target: OpenAIChatTarget) -> None:

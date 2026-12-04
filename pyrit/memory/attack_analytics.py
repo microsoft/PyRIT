@@ -78,7 +78,7 @@ class RawAnalyticsGroup:
 
 
 class RawAnalyticsProfile(TypedDict):
-    """One pre-counted, bounded metadata tuple for the optional SQLite fast path."""
+    """One pre-counted, bounded metadata tuple for the optional compact-profile fast path."""
 
     source0: str | None
     outcome: str
@@ -87,6 +87,8 @@ class RawAnalyticsProfile(TypedDict):
     source1: NotRequired[str | None]
     display0: NotRequired[str | None]
     display1: NotRequired[str | None]
+    key0: NotRequired[str | None]
+    key1: NotRequired[str | None]
 
 
 @dataclass
@@ -169,7 +171,7 @@ class AttackAnalyticsReader:
             query (AttackAnalyticsQuery): Validated cohort, dimensions, and output limits.
             control (QueryControl): Shared deadline/cancellation signal for the whole operation.
             use_compact_profiles (bool): Allow the SDK to finish aggregation from bounded
-                SQLite profiles. False keeps chart aggregation entirely in SQL.
+                profiles where the compiler supports them. False keeps chart aggregation entirely in SQL.
 
         Returns:
             RawAnalyticsReport: Raw counts and bounded projections, or profiles that
@@ -367,6 +369,10 @@ class AttackAnalyticsReader:
             profile["display0"] = cls._raw_profile_text(record["display0"])
         if "display1" in record:
             profile["display1"] = cls._raw_profile_text(record["display1"])
+        if "key0" in record:
+            profile["key0"] = cls._raw_profile_text(record["key0"])
+        if "key1" in record:
+            profile["key1"] = cls._raw_profile_text(record["key1"])
         return profile
 
     @staticmethod
