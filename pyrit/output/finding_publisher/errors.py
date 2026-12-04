@@ -29,11 +29,16 @@ class FindingPublishError(Exception):
 
 
 class FindingPublishPlanChangedError(FindingPublishError):
-    """Raised when the plan differs from the one the preview returned, so nothing is published."""
+    """
+    Raised when the findings, the destination or the publisher changed since the preview, so nothing is published.
+
+    The plan digest covers the planned findings with their parents, the skipped findings, the destination as written
+    and the publisher's identifier, so a change to any of them gives a different digest.
+    """
 
     def __init__(self) -> None:
         """Initialize the error with its message."""
-        super().__init__("The findings changed since Check; check again.")
+        super().__init__("The findings, the destination or the publisher changed since the preview. Preview again.")
 
 
 class FindingPublishValidationError(FindingPublishError):

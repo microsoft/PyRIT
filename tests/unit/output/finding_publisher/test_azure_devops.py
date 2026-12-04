@@ -482,7 +482,7 @@ async def test_preview_reports_a_token_error_and_logs_it(
 
     with (
         caplog.at_level(logging.WARNING),
-        pytest.raises(FindingPublisherUnavailableError, match="couldn't get an Azure"),
+        pytest.raises(FindingPublisherUnavailableError, match="Couldn't get a valid Azure DevOps token"),
     ):
         await _publisher(token_provider=provider).preview_async(
             selection=_selection(), fields=FIELDS, destination="12345"
@@ -499,7 +499,7 @@ async def test_preview_reports_a_token_that_never_arrives(ado: respx.MockRouter)
 
     with (
         patch.object(AzureDevOpsFindingPublisher, "REQUEST_TIMEOUT_SECONDS", 0.01),
-        pytest.raises(FindingPublisherUnavailableError, match="couldn't get an Azure DevOps token"),
+        pytest.raises(FindingPublisherUnavailableError, match="Couldn't get a valid Azure DevOps token"),
     ):
         await _publisher(token_provider=hang).preview_async(selection=_selection(), fields=FIELDS, destination="12345")
 
@@ -619,7 +619,7 @@ async def test_publish_sends_one_json_patch_document_per_finding(
         "System.IterationPath": "Red Team\\2026",
         "System.AssignedTo": "ada@example.com",
         "System.History": (
-            f"Published from CoPyRIT by Ada Lovelace (ada@example.com). Run {result.run_id}, finding {finding.id}."
+            f"Published from PyRIT by Ada Lovelace (ada@example.com). Run {result.run_id}, finding {finding.id}."
         ),
     }
     assert document[-1] == {
@@ -718,8 +718,8 @@ async def test_publish_lists_evidence_with_only_web_links(
         (FindingPublishRequester(name="Ada", email="ada@example.com"), "Ada (ada@example.com)", "ada@example.com"),
         (FindingPublishRequester(name="Ada"), "Ada", None),
         (FindingPublishRequester(email="ada@example.com"), "ada@example.com", "ada@example.com"),
-        (FindingPublishRequester(name=" ", email=""), "a CoPyRIT user", None),
-        (None, "a CoPyRIT user", None),
+        (FindingPublishRequester(name=" ", email=""), "an unknown requester", None),
+        (None, "an unknown requester", None),
     ],
 )
 async def test_publish_names_the_requester_in_the_history(
@@ -736,7 +736,7 @@ async def test_publish_names_the_requester_in_the_history(
     )
 
     fields = _sent_fields(create_route.calls.last.request)
-    assert fields["System.History"] == f"Published from CoPyRIT by {author}. Run {result.run_id}, finding {finding.id}."
+    assert fields["System.History"] == f"Published from PyRIT by {author}. Run {result.run_id}, finding {finding.id}."
     assert fields.get("System.AssignedTo") == assigned
 
 
@@ -748,7 +748,7 @@ async def test_publish_escapes_the_requester_in_the_history(
     await _publisher().publish_async(selection=_selection(), fields=FIELDS, destination="12345", requested_by=requester)
 
     history = _sent_fields(create_route.calls.last.request)["System.History"]
-    assert history.startswith("Published from CoPyRIT by Ada &lt;script&gt; (ada@example.com).")
+    assert history.startswith("Published from PyRIT by Ada &lt;script&gt; (ada@example.com).")
 
 
 @pytest.mark.parametrize(
@@ -841,7 +841,7 @@ async def test_publish_reports_a_token_failure_at_a_later_create_as_known(
     assert [item.title for item in result.created] == ["First"]
     assert result.failure is not None
     assert not result.failure.outcome_unknown
-    assert "couldn't get an Azure DevOps token" in result.failure.message
+    assert "Couldn't get a valid Azure DevOps token" in result.failure.message
     assert create_route.call_count == 1
 
 

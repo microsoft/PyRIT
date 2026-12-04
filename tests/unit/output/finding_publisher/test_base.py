@@ -314,7 +314,10 @@ async def test_publish_raises_plan_changed_before_any_request() -> None:
     preview = await publisher.preview_async(selection=SELECTION, fields=FIELDS, destination="12345")
     publisher.calls.clear()
 
-    with pytest.raises(FindingPublishPlanChangedError, match="check again"):
+    with pytest.raises(
+        FindingPublishPlanChangedError,
+        match="^The findings, the destination or the publisher changed since the preview. Preview again.$",
+    ):
         await publisher.publish_async(
             selection=SELECTION, fields=FIELDS, destination="54321", expected_plan_digest=preview.plan_digest
         )

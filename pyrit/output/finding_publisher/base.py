@@ -154,7 +154,8 @@ class FindingPublisher(Identifiable, ABC):
             FindingPublishResult: The run ID and every finding's outcome.
 
         Raises:
-            FindingPublishPlanChangedError: If the plan differs from ``expected_plan_digest``.
+            FindingPublishPlanChangedError: If the findings, the destination or the publisher changed since the
+                preview that returned ``expected_plan_digest``.
             FindingPublishValidationError: If any planned finding has a problem.
             FindingPublisherConfigurationError: If the publisher can't represent the fields.
             FindingPublishDestinationError: If the destination is invalid, missing or not one the publisher takes.
