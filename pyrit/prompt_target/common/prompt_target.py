@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from types import MappingProxyType
 from typing import Any, ClassVar, Self, final
 
-from pyrit.common import AuthMode, print_deprecation_message
+from pyrit.common import AuthMode, get_file_mime_type, print_deprecation_message
 from pyrit.common.async_compatibility import legacy_sync_override
 from pyrit.common.attack_result_scope import get_current_attack_result_id
 from pyrit.memory import CentralMemory, MemoryInterface
@@ -81,6 +81,35 @@ def _is_credential_rejection(error: BaseException) -> bool:
 # compatibility); it is canonically defined in ``pyrit.common.auth_mode`` so
 # ``pyrit.auth`` resolvers can consume it without depending on the target layer.
 
+_ATTRIBUTE_SCOPES: ContextVar[tuple[tuple["PromptTarget", Mapping[str, Any]], ...]] = ContextVar(
+    "target_attribute_scopes", default=()
+)
+
+
+class _TaskLocalAttribute:
+    """
+    An instance attribute that ``PromptTarget._probe_scope`` can override for one task.
+
+    Every other task, including a concurrent send on the same target, reads the stored value.
+    """
+
+    def __set_name__(self, owner: type, name: str) -> None:  # pyrit-keyword-only-exempt descriptor protocol
+        self._name = name
+
+    def __get__(self, instance: object, owner: type | None = None) -> Any:  # pyrit-keyword-only-exempt descriptor
+        if instance is None:
+            return self
+        for target, overrides in reversed(_ATTRIBUTE_SCOPES.get()):
+            if target is instance and self._name in overrides:
+                return overrides[self._name]
+        try:
+            return instance.__dict__[self._name]
+        except KeyError:
+            raise AttributeError(self._name) from None
+
+    def __set__(self, instance: object, value: Any) -> None:  # pyrit-keyword-only-exempt descriptor protocol
+        instance.__dict__[self._name] = value
+
 
 class PromptTarget(Identifiable):
     """
@@ -117,6 +146,9 @@ class PromptTarget(Identifiable):
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(capabilities=TargetCapabilities())
     _DEFAULT_TRACE_ENABLED: ClassVar[bool] = False
     _SUPPORTS_TOOL_CALL_HISTORY: ClassVar[bool] = False
+    # Whether capability discovery's chat probes (system prompt, multi-turn, JSON, tool history)
+    # reach the provider as chat features. Targets that send a structured request instead keep False.
+    _SUPPORTS_CHAT_CAPABILITY_PROBES: ClassVar[bool] = False
     #: Whether this target runs its configured tools' calls itself and returns their results, so it can
     #: stand in for a tool-using target in a simulated conversation.
     RUNS_TOOLS_LOCALLY: ClassVar[bool] = False
@@ -130,6 +162,10 @@ class PromptTarget(Identifiable):
     _CONFIGURATION_SCOPES: ClassVar[ContextVar[tuple[tuple["PromptTarget", TargetConfiguration], ...]]] = ContextVar(
         "target_configuration_scopes", default=()
     )
+    # Tool settings that capability probes turn off for their own task only (see ``_probe_scope``).
+    _extra_body_parameters = _TaskLocalAttribute()
+    _execute_tools = _TaskLocalAttribute()
+    _suppress_tools = _TaskLocalAttribute()
 
     # Declarative auth facts consumed by the create-target service and catalog.
     # Kept off ``TargetCapabilities`` (auth is a construction/credential axis, not
@@ -201,6 +237,10 @@ class PromptTarget(Identifiable):
     # copy built from API input keeps its source's values for these, so a credential stays
     # with the endpoint it was configured for.
     COPY_LOCKED_PARAMETER_NAMES: ClassVar[frozenset[str]] = frozenset()
+
+    # Text capability discovery sends to check a text input. A target that accepts only structured text
+    # overrides it with a valid request.
+    capability_probe_text: ClassVar[str] = "test"
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         """
@@ -346,7 +386,7 @@ class PromptTarget(Identifiable):
 
     def validate_history(self, messages: Sequence[Message]) -> None:
         """
-        Check history data types and tool payloads without sending or changing history.
+        Check history data types, file types, and tool payloads without sending or changing history.
 
         This checks native input support, not normalization policy. Empty histories
         and histories ending with an assistant message or unanswered call are permitted.
@@ -356,7 +396,7 @@ class PromptTarget(Identifiable):
             messages: Complete ordered history to replay.
 
         Raises:
-            ValueError: An effective data type is unsupported or tool history is invalid.
+            ValueError: An effective data type or file type is unsupported or tool history is invalid.
         """
         supported = set(self.capabilities.supported_input_modalities)
         unsupported = {
@@ -364,6 +404,16 @@ class PromptTarget(Identifiable):
         } - supported
         if unsupported:
             raise ValueError(f"The target does not support these history data types: {', '.join(sorted(unsupported))}.")
+        rejected_file_types = {
+            file_type
+            for message in messages
+            for piece in message.message_pieces
+            if (file_type := self._rejected_file_type(piece))
+        }
+        if rejected_file_types:
+            raise ValueError(
+                f"The target does not accept these history file types: {', '.join(sorted(rejected_file_types))}."
+            )
         self.validate_tool_history(messages)
 
     def validate_tool_history(self, messages: Sequence[Message]) -> None:
@@ -772,9 +822,33 @@ class PromptTarget(Identifiable):
                         f"Received: {piece_type}. "
                         f"{custom_configuration_message}"
                     )
+                if piece_type == "binary_path" and (file_type := self._rejected_file_type(piece)):
+                    accepted_types = ", ".join(sorted(self.capabilities.input_file_types))
+                    raise ValueError(
+                        f"This target accepts only the following file types (input_file_types): {accepted_types}. "
+                        f"Received: {file_type}. "
+                        f"{custom_configuration_message}"
+                    )
 
         if not self.configuration.includes(capability=CapabilityName.MULTI_TURN) and len(normalized_conversation) > 1:
             raise ValueError(f"This target only supports a single turn conversation. {custom_configuration_message}")
+
+    def _rejected_file_type(self, message_piece: MessagePiece) -> str | None:
+        """
+        Return the file type of a ``binary_path`` piece this target does not accept.
+
+        The file type is the MIME type the file is sent as, derived from its extension.
+
+        Args:
+            message_piece: The piece to check.
+
+        Returns:
+            str | None: The rejected MIME type, or None when the piece is not a file or its type is accepted.
+        """
+        if message_piece.converted_value_data_type != "binary_path":
+            return None
+        file_type = get_file_mime_type(message_piece.converted_value)
+        return None if self.capabilities.accepts_input_file_type(file_type=file_type) else file_type
 
     def _implied_input_modalities(self) -> frozenset[frozenset[PromptDataType]]:
         """
@@ -1114,6 +1188,47 @@ class PromptTarget(Identifiable):
         finally:
             self._CONFIGURATION_SCOPES.reset(token)
 
+    def _capability_probe_attributes(self) -> dict[str, Any]:
+        """
+        Return task-local settings that keep this target's configured tools out of capability probes.
+
+        Capability discovery passes them to ``_probe_scope``. Targets that send configured tools override this.
+
+        Returns:
+            dict[str, Any]: Values for this target's task-local attributes; empty when it has no tool settings.
+        """
+        return {}
+
+    @contextmanager
+    def _probe_scope(
+        self, *, configuration: TargetConfiguration, attributes: Mapping[str, Any]
+    ) -> Generator[None, None, None]:
+        """
+        Use a configuration and tool settings for this task only, so probes can run on a live target.
+
+        Unlike ``capabilities_scope``, the configuration is used as given, without masking.
+
+        Args:
+            configuration: The configuration this task sees.
+            attributes: Values for this target's task-local attributes, such as ``_execute_tools``.
+
+        Yields:
+            None: The task-local scope, restored even on cancellation.
+
+        Raises:
+            ValueError: If an attribute is not task-local, so setting it would change every task.
+        """
+        for name in attributes:
+            if not isinstance(getattr(type(self), name, None), _TaskLocalAttribute):
+                raise ValueError(f"{type(self).__name__}.{name} cannot be overridden for one task.")
+        configuration_token = self._CONFIGURATION_SCOPES.set((*self._CONFIGURATION_SCOPES.get(), (self, configuration)))
+        attribute_token = _ATTRIBUTE_SCOPES.set((*_ATTRIBUTE_SCOPES.get(), (self, dict(attributes))))
+        try:
+            yield
+        finally:
+            _ATTRIBUTE_SCOPES.reset(attribute_token)
+            self._CONFIGURATION_SCOPES.reset(configuration_token)
+
     @property
     def capabilities(self) -> TargetCapabilities:
         """
@@ -1211,7 +1326,11 @@ class PromptTarget(Identifiable):
         """
         Return the configuration for the given underlying model, falling back to
         the class-level ``_DEFAULT_CONFIGURATION`` when the model is not recognized.
-        Prefill request support always follows the adapter's class default.
+        Prefill request support always follows the adapter's class default, and file
+        (``binary_path``) input from a model profile is kept only when the class default
+        declares it. Accepted file types come from the profile only when it declares them,
+        and otherwise from the class default, because they often depend on the API and
+        provider rather than on the model alone.
 
         Args:
             underlying_model (str | None): The underlying model name (e.g., "gpt-4o"),
@@ -1224,6 +1343,11 @@ class PromptTarget(Identifiable):
         if underlying_model:
             known = get_known_capabilities(underlying_model)
             if known is not None:
+                # Model profiles describe what the model accepts. A target keeps the profile's file
+                # input only when its own default configuration declares that it can send files.
+                supports_file_input = any(
+                    "binary_path" in combo for combo in cls._DEFAULT_CONFIGURATION.capabilities.input_modalities
+                )
                 return TargetConfiguration(
                     capabilities=cls._mask_unimplemented_capabilities(
                         capabilities=known.model_copy(
@@ -1232,8 +1356,16 @@ class PromptTarget(Identifiable):
                                 "input_modalities": frozenset(
                                     combo
                                     for combo in known.input_modalities
-                                    if cls._SUPPORTS_TOOL_CALL_HISTORY
-                                    or not combo & {"function_call", "function_call_output"}
+                                    if (
+                                        cls._SUPPORTS_TOOL_CALL_HISTORY
+                                        or not combo & {"function_call", "function_call_output"}
+                                    )
+                                    and (supports_file_input or "binary_path" not in combo)
+                                ),
+                                "input_file_types": (
+                                    known.input_file_types
+                                    if "input_file_types" in known.model_fields_set
+                                    else cls._DEFAULT_CONFIGURATION.capabilities.input_file_types
                                 ),
                             }
                         )
