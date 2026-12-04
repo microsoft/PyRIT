@@ -16,7 +16,8 @@ from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_no
 from pyrit.memory import SQLiteMemory
 from pyrit.models import Message, RequestTraceContext
 from pyrit.prompt_normalizer import PromptNormalizer
-from pyrit.prompt_target import HTTPTarget, HTTPXAPITarget, PromptTarget, TargetSendContext, TargetTraceConfig
+from pyrit.prompt_target import HTTPTarget, HTTPXAPITarget, PromptTarget, TargetTraceConfig
+from pyrit.prompt_target.common.target_send_context import TargetSendContext
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
 

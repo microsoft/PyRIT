@@ -47,7 +47,7 @@
 # The attack-owned `PrependedHistorySendContext` records the persisted prepended-message boundary.
 # Stateful targets consume it after the first successful target invocation; failed or cancelled
 # invocations retain it for retry. Stateless targets reuse it for each current request. Targets
-# interact with that state only through the `TargetSendContext` protocol at the send boundary.
+# interact with that state only through an internal `TargetSendContext` protocol at the send boundary.
 #
 # ## Base Classes
 #

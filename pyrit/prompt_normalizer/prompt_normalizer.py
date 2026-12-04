@@ -39,8 +39,9 @@ from pyrit.models import (
     construct_response_from_request,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration, NormalizerRequest
-from pyrit.prompt_target import CapabilityName, PromptTarget, TargetSendContext
+from pyrit.prompt_target import CapabilityName, PromptTarget
 from pyrit.prompt_target.batch_helper import batch_task_async
+from pyrit.prompt_target.common.target_send_context import TargetSendContext
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +134,8 @@ class PromptNormalizer:
             response_converter_configurations (list[ConverterConfiguration], optional): Configurations for
                 converting the response. Defaults to an empty list.
             normalizer_overrides: Optional per-send target normalizer overrides.
-            send_context: Optional caller-owned history and send lifecycle; see ``TargetSendContext``.
+            send_context: Optional internal coordination contract for caller-owned
+                history selection and send lifecycle state.
 
         Returns:
             Message: The response received from the target. A target without

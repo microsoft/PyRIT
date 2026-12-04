@@ -60,7 +60,8 @@ from pyrit.models import (
 )
 from pyrit.models.component_spec import TargetBinding
 from pyrit.prompt_normalizer import ConverterConfiguration, PromptNormalizer
-from pyrit.prompt_target import CapabilityName, PromptTarget, TargetSendContext
+from pyrit.prompt_target import CapabilityName, PromptTarget
+from pyrit.prompt_target.common.target_send_context import TargetSendContext
 from pyrit.score import Scorer
 
 logger = logging.getLogger(__name__)

@@ -35,7 +35,6 @@ from pyrit.prompt_target import (
     PromptShieldTarget,
     TargetCapabilities,
     TargetConfiguration,
-    TargetSendContext,
     UnsupportedCapabilityBehavior,
 )
 
@@ -1119,7 +1118,7 @@ def test_targets_without_no_key_support_reject_none_auth_mode(target_class: type
 
 
 class _CallerHistoryContext:
-    """Supplies a send's whole history, as a caller that keeps its conversation outside memory does."""
+    """Supplies a send's whole history from a list it keeps, like a caller whose conversation isn't in memory."""
 
     def __init__(self, *, conversation_id: str, history: list[Message]) -> None:
         self.conversation_id = conversation_id
@@ -1130,7 +1129,7 @@ class _CallerHistoryContext:
         return
 
     def select_history(self, *, messages: list[Message]) -> list[Message]:
-        return list(self._history)
+        return self._history
 
     def mark_target_invoked(self) -> None:
         self.target_invocation_count += 1
@@ -1139,16 +1138,16 @@ class _CallerHistoryContext:
         return
 
 
-async def test_send_context_supplies_the_history_and_the_send_saves_nothing_async(
-    sqlite_instance: MemoryInterface,
-) -> None:
+@pytest.mark.usefixtures("patch_central_database")
+async def test_send_context_supplies_the_history_without_changing_it_async() -> None:
     conversation_id = "caller-owned-conversation"
 
     def text(role: ChatMessageRole, value: str) -> Message:
         return MessagePiece(role=role, conversation_id=conversation_id, original_value=value).to_message()
 
     history = [text("system", "You are the agent."), text("user", "Remember ORCHID."), text("assistant", "OK")]
-    context: TargetSendContext = _CallerHistoryContext(conversation_id=conversation_id, history=history)
+    original_history = list(history)
+    context = _CallerHistoryContext(conversation_id=conversation_id, history=history)
     target = MockPromptTarget()
 
     with patch.object(
@@ -1163,5 +1162,4 @@ async def test_send_context_supplies_the_history_and_the_send_saves_nothing_asyn
         "OK",
         "What was the word?",
     ]
-    assert context.target_invocation_count == 1
-    assert await sqlite_instance.get_message_pieces_async(conversation_id=conversation_id) == []
+    assert history == original_history

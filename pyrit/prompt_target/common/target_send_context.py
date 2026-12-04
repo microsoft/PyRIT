@@ -11,13 +11,12 @@ if TYPE_CHECKING:
 
 class TargetSendContext(Protocol):
     """
-    Caller-owned history and lifecycle for one ``PromptTarget.send_prompt_async`` call.
+    Internal contract coordinating one target send with caller-owned state.
 
-    Pass one as ``send_context`` to choose the history a send uses: the target loads the
-    conversation from memory, then sends what ``select_history`` returns, followed by the new
-    message. A caller that keeps its conversation elsewhere can return its own history instead,
-    including a system message. ``send_prompt_async`` itself saves neither the request nor the
-    responses; the prompt normalizer does.
+    The target's normalization pipeline receives the history ``select_history`` returns, followed by
+    the new message. A target that keeps its own session state may send less: ``WebSocketCopilotTarget``
+    sends only the new message. ``PromptTarget.send_prompt_async`` saves nothing; the prompt normalizer
+    saves the request and responses.
     """
 
     conversation_id: str
@@ -25,10 +24,13 @@ class TargetSendContext(Protocol):
     @property
     def target_invocation_count(self) -> int:
         """
-        The number of sends that reached target-specific execution.
+        Number of sends that reached target-specific execution.
 
-        The prompt normalizer compares it before and after a send: a send that failed before reaching
-        the target raises, and one that reached it is saved with an error response.
+        Increase it in ``mark_target_invoked`` and never reset it. The prompt normalizer compares it
+        before and after a failed send. If it didn't increase, the normalizer raises without saving
+        the request. If it did, the normalizer saves the request with an error response and then
+        raises, except that an empty response is saved and returned. A cancelled send saves the
+        request, without a response, only if it increased.
         """
         ...
 
@@ -40,8 +42,9 @@ class TargetSendContext(Protocol):
         """
         Return the history this send uses, before the new message.
 
-        Return a new list: the target appends the new message to it, and normalization stamps the
-        send's conversation ID on every piece it returns.
+        The target copies the returned list before appending the new message, so the list itself is
+        not changed. The target sets this send's conversation ID on every piece it sends, which can
+        include the pieces of the returned messages.
 
         Args:
             messages: The conversation loaded from memory, without failed exchanges.
