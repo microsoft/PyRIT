@@ -402,6 +402,17 @@ async def test_problems_are_listed_in_plan_order() -> None:
     ]
 
 
+async def test_publish_summarizes_a_completed_run_without_an_item_in_flight(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING):
+        result = await _FakePublisher().publish_async(selection=SELECTION, fields=FIELDS, destination="12345")
+
+    expected = (
+        f"Finding publish run {result.run_id} to destination 12345 by _FakePublisher: created 4 (101, 102, 103, 104), "
+        "skipped 1, not attempted 0; no failure; stopped: no."
+    )
+    assert _summaries(caplog) == [expected]
+
+
 async def test_publish_writes_one_summary_line_without_personal_data(caplog: pytest.LogCaptureFixture) -> None:
     publisher = _FakePublisher(
         outcomes={"Root C": FindingPublishCreateError("Rejected.", outcome_unknown=False, diagnostics={"HTTP": "400"})}
