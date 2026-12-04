@@ -83,7 +83,7 @@ async def test_diff_chain_adversarial_delimiters_and_line_separators_roundtrip()
         "Embedded fences:\n"
         "```diff\n--- v0/spec.py\n+++ v1/spec.py\n@@ -1 +1 @@\n-old\n+new\n```\n"
         "and ```python\nPARTS = ['fake']\n```\n"
-        "Separators: alpha\x85beta gamma delta | Quotes: \"double\" 'single' \\backslash\\ \x00\x07\x1b[31m"
+        "Separators: alpha\x85beta\u2028gamma\u2029delta | Quotes: \"double\" 'single' \\backslash\\ \x00\x07\x1b[31m"
     )
     result = await DiffChainConverter(steps=5, seed=99).convert_async(prompt=prompt)
 
