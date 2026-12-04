@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 
-import { test, expect } from '@playwright/test'
+import { test, expect, type Locator } from '@playwright/test'
 
 import type {
   CreateAttackResponse, Finding, FindingEvidenceAttachResponse, FindingExportFormat, FindingFields,
@@ -663,10 +663,28 @@ test('checks, then publishes findings with the registered publisher @seeded', as
   await expect(dialog.getByRole('checkbox', { name: 'Select all', exact: true })).toBeChecked()
   const publish = dialog.getByRole('button', { name: 'Publish', exact: true })
   await expect(publish).toBeDisabled()
-  await dialog.getByRole('textbox', { name: 'Offline folder' }).fill('inbox')
-  await dialog.getByRole('button', { name: 'Check', exact: true }).click()
+  const destination = dialog.getByRole('textbox', { name: 'Offline folder' })
+  const hint = dialog.getByText('Name any folder.', { exact: true })
+  const box = async (locator: Locator): Promise<{ x: number; y: number; width: number; height: number }> => {
+    const found = await locator.boundingBox()
+    if (!found) throw new Error('Expected a visible element.')
+    return found
+  }
+  // Check sits level with the input, and the hint directly under the input, at desktop width and on a phone.
+  const checkButton = dialog.getByRole('button', { name: 'Check', exact: true })
+  expect(Math.abs((await box(checkButton)).y - (await box(destination)).y)).toBeLessThanOrEqual(2)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const input = await box(destination)
+  expect((await box(hint)).y - (input.y + input.height)).toBeLessThanOrEqual(8)
+  expect((await box(checkButton)).y).toBeGreaterThan((await box(hint)).y)
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await destination.fill('inbox')
+  // Enter runs Check and focus stays in the dialog, not on the page behind it.
+  await destination.press('Enter')
 
   const check = dialog.getByRole('region', { name: 'Check' })
+  await expect(check).toBeVisible()
+  await expect(destination).toBeFocused()
   await expect(check.getByText('Publish parent → under Folder inbox', { exact: true })).toBeVisible()
   await expect(check.getByText('Publish step → under Publish parent', { exact: true })).toBeVisible()
   await expect(check.getByText('Publish draft · Not demonstrated', { exact: true })).toBeVisible()

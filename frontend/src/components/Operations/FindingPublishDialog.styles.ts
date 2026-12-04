@@ -6,15 +6,20 @@ export const useFindingPublishDialogStyles = makeStyles({
   content: { display: 'flex', flexDirection: 'column', gap: tokens.spacingVerticalM },
   messageBar: { flexShrink: 0 },
   button: { ...mobileTouchTargetHeight },
+  // The destination field (label, input, hint) beside Check; on narrow screens Check goes below the hint.
   destinationRow: {
-    display: 'flex',
-    flexWrap: 'wrap',
-    alignItems: 'flex-end',
-    gap: tokens.spacingHorizontalM,
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1fr) auto',
+    alignItems: 'start',
+    columnGap: tokens.spacingHorizontalM,
+    rowGap: tokens.spacingVerticalS,
+    [NARROW_VIEWPORT_QUERY]: { gridTemplateColumns: 'minmax(0, 1fr)' },
   },
-  destinationField: { flex: '1 1 16rem', minWidth: 0 },
-  // Below the input and Check, as a Field's own hint would sit below the input.
-  hint: { marginTop: tokens.spacingVerticalXXS, color: tokens.colorNeutralForeground3 },
+  // Level with the input: below the field's medium label, its line plus its padding and margin.
+  checkButton: {
+    marginTop: `calc(${tokens.lineHeightBase300} + 3 * ${tokens.spacingVerticalXXS})`,
+    [NARROW_VIEWPORT_QUERY]: { marginTop: 0, justifySelf: 'start' },
+  },
   // Read to screen readers only; the Check summary already shows the same on screen.
   visuallyHidden: {
     position: 'absolute',

@@ -131,6 +131,26 @@ describe('FindingPublishDialog', () => {
     expect(status).toHaveTextContent('Check found 3 findings to publish, 1 skipped.')
   })
 
+  it('keeps focus in the destination while the Check that Enter started runs', async () => {
+    const user = userEvent.setup()
+    const pending = deferred<FindingPublishPreview>()
+    jest.mocked(operationsApi.previewFindingPublish).mockReturnValue(pending.promise)
+    renderDialog()
+    const dialog = await openDialog(user)
+    const destination = within(dialog).getByRole('textbox', { name: DESTINATION_LABEL })
+
+    await user.type(destination, '12345{Enter}')
+
+    expect(within(dialog).getByRole('button', { name: 'Checking…' })).toBeInTheDocument()
+    // A disabled input would drop focus, which the modal then restores to the page behind it.
+    expect(destination).toBeEnabled()
+    expect(destination).toHaveFocus()
+    expect(dialog.closest('[aria-hidden="true"]')).toBeNull()
+    await act(async () => { pending.resolve(PREVIEW) })
+    expect(destination).toHaveFocus()
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Check found 3 findings to publish, 1 skipped.')
+  })
+
   it('runs Check, never Publish, when Enter is pressed in the destination', async () => {
     const user = userEvent.setup()
     renderDialog()
@@ -317,6 +337,9 @@ describe('FindingPublishDialog', () => {
     ['no response', { isAxiosError: true, message: 'Network Error' }],
     ['a gateway timeout', apiError(504, undefined, 'Gateway Timeout')],
     ['a gateway’s 502', apiError(502, undefined, 'Bad Gateway')],
+    // The backend's catch-all handlers: an unexpected error could follow a create.
+    ['an unexpected error', apiError(500, '/errors/internal-error', 'An unexpected error occurred')],
+    ['an unexpected bad request', apiError(400, '/errors/bad-request', 'Invalid value')],
   ])('clears the Check and warns that items might exist after %s', async (_, failure) => {
     const user = userEvent.setup()
     jest.mocked(operationsApi.publishFindings).mockRejectedValue(failure)

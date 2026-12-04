@@ -1,8 +1,8 @@
-import { useEffect, useId, useRef, useState, type MutableRefObject, type SetStateAction } from 'react'
+import { useEffect, useRef, useState, type MutableRefObject, type SetStateAction } from 'react'
 
 import {
   Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger,
-  Field, Input, Link, MessageBar, MessageBarBody, Spinner, Text,
+  Field, Input, Link, mergeClasses, MessageBar, MessageBarBody, Spinner, Text,
 } from '@fluentui/react-components'
 import { CloudArrowUpRegular } from '@fluentui/react-icons'
 
@@ -82,7 +82,6 @@ function FindingPublishSession({
   operation, fields, fieldsRevision, publisher, publishingRef,
 }: FindingPublishSessionProps) {
   const styles = useFindingPublishDialogStyles()
-  const hintId = useId()
   const { load, retry } = useAllOperationFindings(operation.id, fieldsRevision)
   const { check, result, error, busy, runCheck, publish, clearCheck } = useFindingPublish(operation.id)
   // Null until the user changes it: every top-level finding, with all of its sub-findings.
@@ -162,21 +161,21 @@ function FindingPublishSession({
           event.preventDefault()
           if (canCheck) void runCheck(request)
         }}>
-          {/* The hint sits below the row, so Check lines up with the input rather than the hint. */}
           <div className={styles.destinationRow}>
-            <Field className={styles.destinationField} label={publisher.info.destination_label}>
-              <Input value={destination} disabled={busy !== null} aria-describedby={hintId}
+            <Field label={publisher.info.destination_label} hint={publisher.info.destination_hint}>
+              {/* Stays focusable during a Check, which Enter here starts, so focus never leaves the dialog. Typing
+                  drops a Check still running. */}
+              <Input value={destination} disabled={busy === 'publishing'}
                 onChange={(_, data) => {
                   setDestination(data.value)
                   clearCheck()
                 }} />
             </Field>
-            <Button type="submit" className={styles.button} disabled={!canCheck}
+            <Button type="submit" className={mergeClasses(styles.button, styles.checkButton)} disabled={!canCheck}
               disabledFocusable={busy === 'checking'}>
               {busy === 'checking' ? 'Checking…' : 'Check'}
             </Button>
           </div>
-          <Text id={hintId} block size={200} className={styles.hint}>{publisher.info.destination_hint}</Text>
         </form>
         <div role="status" aria-live="polite" className={styles.visuallyHidden}>{checkAnnouncement(preview)}</div>
         {preview !== null && <FindingPublishCheckSummary preview={preview} />}
