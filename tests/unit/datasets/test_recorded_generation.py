@@ -32,6 +32,7 @@ from pyrit.models import (
     PromptGenerationRecord,
     PromptGenerationStatus,
     SeedObjective,
+    SeedPrompt,
     TargetObjectiveGenerationRequest,
 )
 from pyrit.prompt_target import PromptTarget
@@ -53,6 +54,7 @@ def target_registry() -> Iterator[TargetRegistry]:
 
 def _completed(
     *,
+    dataset_name: str = DATASET,
     generator: str = TargetObjectiveProvider.GENERATOR_NAME,
     targets: dict[str, str] | None = None,
     created_at: datetime = NOW,
@@ -61,7 +63,7 @@ def _completed(
     return PromptGenerationRecord(
         id=uuid.uuid4(),
         generator=generator,
-        dataset_name=DATASET,
+        dataset_name=dataset_name,
         status=PromptGenerationStatus.COMPLETED,
         request=REQUEST.model_dump(mode="json"),
         targets=targets if targets is not None else {"generation": TARGET_NAME},
@@ -71,10 +73,12 @@ def _completed(
     )
 
 
-async def _store_objectives_async(memory: SQLiteMemory, *, generations: list[PromptGenerationRecord]) -> None:
+async def _store_objectives_async(
+    memory: SQLiteMemory, *, generations: list[PromptGenerationRecord], dataset_name: str = DATASET
+) -> None:
     """Store objectives that record REQUEST, as a finished objective generation stores them."""
     result = TargetObjectiveGeneratorResult(objectives=["Stored 0", "Stored 1"], conversation_id="original")
-    dataset = TargetObjectiveProvider.package_result(dataset_name=DATASET, result=result, request=REQUEST)
+    dataset = TargetObjectiveProvider.package_result(dataset_name=dataset_name, result=result, request=REQUEST)
     await memory.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="test")
     await memory.add_prompt_generations_async(generations=generations)
 
@@ -269,7 +273,7 @@ async def _prevent_regeneration_async(*, reason: str, memory: SQLiteMemory, regi
     ("reason", "message"),
     [
         ("replaced_dataset", "Its newest objective records no objective generation settings."),
-        ("invalid_recorded_settings", "validation error"),
+        ("invalid_recorded_settings", "validation errors for AssertGroupMetadata"),
         ("unknown_generator", "Its retired_generator generator isn't available."),
         ("generator_mismatch", "Its newest objective records no ASSERT generation settings."),
         ("unregistered_target", f"Target '{TARGET_NAME}' isn't registered."),
@@ -285,6 +289,35 @@ async def test_a_dataset_that_cannot_generate_again_reports_why(
 
     assert providers == {}
     assert message in not_regenerated[DATASET]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_dataset_that_cannot_generate_again_leaves_out_only_itself(
+    *, sqlite_instance: SQLiteMemory, target_registry: TargetRegistry
+) -> None:
+    target_registry.instances.register(make_assert_generation_target(), name=TARGET_NAME)
+    await _store_objectives_async(sqlite_instance, generations=[_completed()])
+    await _store_objectives_async(
+        sqlite_instance,
+        dataset_name="unregistered",
+        generations=[_completed(dataset_name="unregistered", targets={"generation": "retired_target"})],
+    )
+    # The completed record outlives its dataset, and the prompts uploaded under its name have no objective.
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedPrompt(value="Uploaded prompt", dataset_name="prompt_only")], added_by="test"
+    )
+    await sqlite_instance.add_prompt_generations_async(generations=[_completed(dataset_name="prompt_only")])
+
+    providers, not_regenerated = await get_recorded_generation_providers_async(
+        dataset_names=[DATASET, "unregistered", "prompt_only"]
+    )
+
+    # Two failing datasets, so a failure that ended the loop would drop one of them whatever the order.
+    assert set(providers) == {DATASET}
+    assert not_regenerated == {
+        "unregistered": "Target 'retired_target' isn't registered.",
+        "prompt_only": "Its newest objective records no objective generation settings.",
+    }
 
 
 @pytest.mark.usefixtures("patch_central_database")
