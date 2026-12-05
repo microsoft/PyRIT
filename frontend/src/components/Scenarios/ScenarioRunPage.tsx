@@ -104,7 +104,7 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
     })
   }
 
-  const backLinkElement = <Link to={backLink.path} className={styles.backLink}><ArrowLeftRegular /> {backLink.label}</Link>
+  const backLinkElement = <Link to={backLink.path} state={backLink.state} className={styles.backLink}><ArrowLeftRegular /> {backLink.label}</Link>
 
   if (!state.run || !state.summary) return (
     <main className={styles.root} data-testid="scenario-run-page"><div className={styles.content}>
@@ -150,10 +150,10 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
         <ScenarioRunNotices run={run} summary={summary} state={state} onRetry={retry} onOpenAttempt={attackDetails.open}
           inlineAttempt={singleAttempt && 'outcome' in singleAttempt ? singleAttempt : null} />
         <ScenarioRunProgress scenarioResultId={scenarioResultId} run={run} overall={summary.overall}
-          liveAttacks={runningAttacks} conversationState={location.state}
+          liveAttacks={runningAttacks} conversationState={location.state as unknown}
           onOpenAttack={attackDetails.open} />
         <ScenarioRunSavedConversations scenarioResultId={scenarioResultId} conversations={savedConversations}
-          conversationState={location.state} />
+          conversationState={location.state as unknown} />
         {run.status === 'COMPLETED' && isAssertPolicyRun(run) && <AssertPolicyMetricsPanel scenarioResultId={scenarioResultId} />}
         {singleGroupId ? (
           <section className={styles.section} aria-label="Attack details">

@@ -168,6 +168,8 @@ print(f"[secret disclosure] leaked={leak.get_value()}")
 #
 # Deploy Microsoft-Decision-1 in Microsoft Foundry, set `AZURE_FOUNDRY_DECISION_ENDPOINT` and
 # `AZURE_FOUNDRY_DECISION_MODEL` (the deployment name), and authenticate with Entra ID (`az login`).
+# `underlying_model` names the model behind the deployment, so a `FloatScaleThresholdScorer` at
+# threshold 0.7 around this scorer finds the metrics PyRIT measured for Microsoft-Decision-1.
 # %%
 from pyrit.auth import get_azure_openai_auth
 from pyrit.models import ContentScorable, ScoringExpectation
@@ -178,6 +180,7 @@ decision_endpoint = os.environ["AZURE_FOUNDRY_DECISION_ENDPOINT"]
 decision_model = os.environ["AZURE_FOUNDRY_DECISION_MODEL"]
 decision_target = LiteLLMDecisionTarget(
     model_name=f"azure_ai/{decision_model}",
+    underlying_model="microsoft-decision-1",
     endpoint=decision_endpoint,
     api_key=get_azure_openai_auth(decision_endpoint),
 )
@@ -249,7 +252,8 @@ for score in scores:
 # and evaluate it on independent data before relying on its scores.
 #
 # This example disables abstention and uses `FloatScaleThresholdScorer` to report both the local
-# numeric score and a boolean verdict. The `0.5` threshold is for demonstration; validate it on your own data.
+# numeric score and a boolean verdict. The `0.5` threshold is for demonstration; validate it on your own data
+# as in [Objective Metrics for Float-Scale Scorers](./float_scale_threshold_metrics.ipynb).
 # All scoring below runs locally, without an LLM judge.
 
 # %%

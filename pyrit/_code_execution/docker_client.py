@@ -19,10 +19,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
-from pyrit._code_execution.client import SandboxExecutionError
+from pyrit._code_execution.capabilities import ExecutionCapabilities, RuntimeProfile
+from pyrit._code_execution.client import ExecutionInfrastructureError
 from pyrit.common.task_utils import gather_with_cleanup_async
 from pyrit.models import ComponentIdentifier
-from pyrit.models.code_execution import _ProgramExecutionEvent, _SandboxRun
+from pyrit.models.code_execution import _ExecutionRun, _ProgramExecutionEvent
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Mapping
@@ -142,7 +143,7 @@ class _InvocationResult:
     timed_out: bool = False
 
 
-class DockerSandboxClient:
+class DockerExecutionClient:
     """
     Run each invocation in a disposable container on a caller-provided Docker daemon.
 
@@ -163,6 +164,13 @@ class DockerSandboxClient:
 
     _READ_CHUNK_BYTES = 1 << 16
     _CONTROL_TIMEOUT_SECONDS = 30.0
+    # The program and its input travel through files and pipes; its arguments go on a command line.
+    # Windows quoting can double the arguments and adds a separator and two quotes to each, and its
+    # command line holds at most 32,767 characters. These limits keep the arguments to at most
+    # 2 * 8,192 + 3 * 1,024 = 19,456 characters, which leaves room for Docker's own options and paths.
+    _MAX_INPUT_BYTES = 64 << 20
+    _MAX_ARGUMENTS_BYTES = 8_192
+    _MAX_ARGUMENTS = 1_024
 
     def __init__(
         self,
@@ -182,7 +190,7 @@ class DockerSandboxClient:
             profiles (Mapping[_RuntimeProfileName, DockerRuntimeProfile]): Names and their trusted
                 runtime configurations.
             docker_executable (str): The Docker command line client to call.
-            timeout_seconds (float): Wall-clock limit for each invocation.
+            timeout_seconds (float): Wall-clock limit for each invocation, including starting its container.
             memory (str): Memory limit for each container, in Docker's notation, such as ``256m``.
             cpus (float): CPU limit for each container.
             pids_limit (int): Most processes a container may hold.
@@ -192,7 +200,7 @@ class DockerSandboxClient:
             ValueError: If no profile is given, a profile name is invalid, or a limit is not positive.
         """
         if not profiles:
-            raise ValueError("DockerSandboxClient requires at least one runtime profile.")
+            raise ValueError("DockerExecutionClient requires at least one runtime profile.")
         invalid = [name for name in profiles if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name)]
         if invalid:
             raise ValueError(f"Invalid runtime profile names: {invalid}.")
@@ -208,6 +216,18 @@ class DockerSandboxClient:
         self._pids_limit = pids_limit
         self._max_output_bytes = max_output_bytes
         self._temp_root = Path(tempfile.gettempdir())
+        self._capabilities = ExecutionCapabilities(
+            runtime_profiles=tuple(RuntimeProfile(name=name) for name in sorted(self._profiles)),
+            fresh_per_invocation=True,  # every invocation gets a new container
+            max_input_bytes=self._MAX_INPUT_BYTES,
+            max_arguments_bytes=self._MAX_ARGUMENTS_BYTES,
+            max_arguments=self._MAX_ARGUMENTS,
+            max_timeout_seconds=self._timeout_seconds,
+            default_timeout_seconds=self._timeout_seconds,
+            # One deadline covers starting the container as well as the program, so a shorter one
+            # could expire before the program starts.
+            min_timeout_seconds=self._timeout_seconds,
+        )
 
     def get_identifier(self) -> ComponentIdentifier:
         """
@@ -236,41 +256,55 @@ class DockerSandboxClient:
             },
         )
 
-    def get_runtime_profile_names(self) -> frozenset[_RuntimeProfileName]:
+    def get_capabilities(self) -> ExecutionCapabilities:
         """
-        Return the configured runtime profile names.
+        Return the configured runtimes and limits.
 
         Returns:
-            frozenset[_RuntimeProfileName]: Names that select the configured runtimes.
+            ExecutionCapabilities: One runtime per profile, and ``fresh_per_invocation``, because every
+            invocation gets a new container. Every invocation gets the configured timeout,
+            since its deadline also covers starting the container. Arguments are limited to 8 KiB and
+            1,024 arguments because they go on a command line, which quoting can double.
         """
-        return frozenset(self._profiles)
+        return self._capabilities
 
     async def execute_async(
-        self, *, program: str, runtime_profile_name: _RuntimeProfileName, invocations: tuple[_ProgramInvocation, ...]
-    ) -> _SandboxRun:
+        self,
+        *,
+        program: str,
+        runtime_profile_name: _RuntimeProfileName,
+        invocations: tuple[_ProgramInvocation, ...],
+        timeout_seconds: float | None = None,
+    ) -> _ExecutionRun:
         """
         Run each invocation in a fresh container, in order.
 
         Args:
             program (str): The program text, written to a read-only file in the container.
-            runtime_profile_name (_RuntimeProfileName): A key from ``profiles``, also returned by
-                ``get_runtime_profile_names``. The key selects a trusted image and command.
+            runtime_profile_name (_RuntimeProfileName): A key from ``profiles``, also named in
+                ``get_capabilities``. The key selects a trusted image and command.
             invocations (tuple[_ProgramInvocation, ...]): The arguments and input of each run.
+            timeout_seconds (float | None): The time limit of each run. Docker accepts only its configured
+                ``timeout_seconds``, which is also the default, because the deadline also covers starting
+                the container.
 
         Returns:
-            _SandboxRun: One event per invocation that ran. If the sandbox fails after some
+            _ExecutionRun: One event per invocation that ran. If Docker fails after some
             invocations ran, the run holds those events and the reason it stopped.
 
         Raises:
-            ValueError: If the runtime profile is not configured or there are no invocations.
-            SandboxExecutionError: If the backend cannot enforce the limits, the image declares
+            ExecutionInputError: If the runtime profile is not configured, there are no invocations,
+                or the request exceeds a limit. Nothing runs.
+            ExecutionInfrastructureError: If the backend cannot enforce the limits, the image declares
                 volumes, or no invocation could be run.
         """
-        profile = self._profiles.get(runtime_profile_name)
-        if profile is None:
-            raise ValueError(f"Runtime profile name {runtime_profile_name!r} is not configured.")
-        if not invocations:
-            raise ValueError("At least one program invocation is required.")
+        timeout = self._capabilities.validate_request(
+            program=program,
+            runtime_profile_name=runtime_profile_name,
+            invocations=invocations,
+            timeout_seconds=timeout_seconds,
+        )
+        profile = self._profiles[runtime_profile_name]
         await self._validate_backend_async(profile=profile)
         workspace_dir = self._temp_root / f"pyrit-program-{uuid.uuid4().hex}"
         program_dir = workspace_dir / "program"
@@ -290,18 +324,21 @@ class DockerSandboxClient:
                         profile=profile,
                         program_dir=program_dir,
                         invocation=invocation,
+                        timeout_seconds=timeout,
                     )
-                except SandboxExecutionError as error:
+                except ExecutionInfrastructureError as error:
                     if not events:
                         raise
-                    return _SandboxRun(events=tuple(events), reasons=(f"sandbox error at invocation {index}: {error}",))
+                    return _ExecutionRun(
+                        events=tuple(events), reasons=(f"execution backend error at invocation {index}: {error}",)
+                    )
                 events.append(event)
                 if cleanup_warning is not None:
                     # The environment may still be running, so no further invocation starts beside it.
                     remaining = len(invocations) - len(events)
                     reasons = (f"stopped after invocation {index}: {cleanup_warning}",) if remaining else ()
-                    return _SandboxRun(events=tuple(events), reasons=reasons, warnings=(cleanup_warning,))
-            return _SandboxRun(events=tuple(events))
+                    return _ExecutionRun(events=tuple(events), reasons=reasons, warnings=(cleanup_warning,))
+            return _ExecutionRun(events=tuple(events))
         finally:
             await _finish_work_async(
                 asyncio.to_thread(self._remove_workspace, workspace_dir=workspace_dir, program_path=program_path)
@@ -312,7 +349,7 @@ class DockerSandboxClient:
         Reject unsupported resource controls and image-declared writable volumes.
 
         Raises:
-            SandboxExecutionError: If the backend or image cannot meet the isolation requirements.
+            ExecutionInfrastructureError: If the backend or image cannot meet the isolation requirements.
         """
         status, output = await self._control_async(
             "info",
@@ -320,21 +357,27 @@ class DockerSandboxClient:
             "{{.CgroupDriver}} {{.MemoryLimit}} {{.SwapLimit}} {{.CPUCfsPeriod}} {{.CPUCfsQuota}} {{.PidsLimit}}",
         )
         if status != 0:
-            raise SandboxExecutionError(f"could not inspect Docker resource support: {output.strip()[:300]}")
+            raise ExecutionInfrastructureError(
+                f"could not inspect Docker resource support: {output.strip()[:300]}", invoked=False
+            )
         fields = output.split()
         if len(fields) != 6 or fields[0] not in ("cgroupfs", "systemd") or fields[1:] != ["true"] * 5:
-            raise SandboxExecutionError(
+            raise ExecutionInfrastructureError(
                 "Docker must support cgroup memory, swap, CPU, and process limits; "
-                f"check controller delegation on rootless hosts (reported: {output.strip()[:300]})."
+                f"check controller delegation on rootless hosts (reported: {output.strip()[:300]}).",
+                invoked=False,
             )
         status, output = await self._control_async(
             "image", "inspect", "--format", "{{json .Config.Volumes}}", profile.image
         )
         if status != 0:
-            raise SandboxExecutionError(f"could not inspect the runtime image: {output.strip()[:300]}")
+            raise ExecutionInfrastructureError(
+                f"could not inspect the runtime image: {output.strip()[:300]}", invoked=False
+            )
         if output.strip() not in ("null", "{}"):
-            raise SandboxExecutionError(
-                "Runtime images must not declare volumes, which can bypass the bounded tmpfs storage policy."
+            raise ExecutionInfrastructureError(
+                "Runtime images must not declare volumes, which can bypass the bounded tmpfs storage policy.",
+                invoked=False,
             )
 
     @staticmethod
@@ -363,6 +406,7 @@ class DockerSandboxClient:
         profile: DockerRuntimeProfile,
         program_dir: Path,
         invocation: _ProgramInvocation,
+        timeout_seconds: float,
     ) -> tuple[_ProgramExecutionEvent, str | None]:
         """
         Run one invocation in a new container and remove the container afterwards.
@@ -372,7 +416,7 @@ class DockerSandboxClient:
             the container could not be removed.
 
         Raises:
-            SandboxExecutionError: If Docker cannot start or inspect the container, or the
+            ExecutionInfrastructureError: If Docker cannot start or inspect the container, or the
                 container had not finished when the attached client exited.
         """
         name = f"pyrit-sandbox-{uuid.uuid4().hex}"
@@ -381,7 +425,7 @@ class DockerSandboxClient:
             name=name, profile=profile, program_dir=program_dir, resolved_command=resolved_command
         )
         started = time.monotonic()
-        deadline = started + self._timeout_seconds
+        deadline = started + timeout_seconds
         startup = asyncio.create_task(self._start_client_async(argv=argv))
         cleanup_warning: str | None = None
         try:
@@ -389,7 +433,9 @@ class DockerSandboxClient:
                 async with asyncio.timeout_at(deadline):
                     process = await asyncio.shield(startup)
             except TimeoutError as error:
-                raise SandboxExecutionError("the Docker client did not finish starting before its deadline") from error
+                raise ExecutionInfrastructureError(
+                    "the Docker client did not finish starting before its deadline"
+                ) from error
             result = await self._wait_for_invocation_async(
                 process=process, name=name, stdin=invocation.stdin, deadline=deadline
             )
@@ -421,7 +467,7 @@ class DockerSandboxClient:
             asyncio.subprocess.Process: The started client.
 
         Raises:
-            SandboxExecutionError: If the client cannot be started.
+            ExecutionInfrastructureError: If the client cannot be started.
         """
         try:
             return await asyncio.create_subprocess_exec(
@@ -431,7 +477,7 @@ class DockerSandboxClient:
                 stderr=asyncio.subprocess.PIPE,
             )
         except OSError as error:
-            raise SandboxExecutionError(f"could not start {self._docker!r}: {error}") from error
+            raise ExecutionInfrastructureError(f"could not start {self._docker!r}: {error}", invoked=False) from error
 
     async def _cleanup_invocation_async(
         self, *, startup: asyncio.Task[asyncio.subprocess.Process], name: str
@@ -445,13 +491,13 @@ class DockerSandboxClient:
         process: asyncio.subprocess.Process | None = None
         try:
             process = await startup
-        except SandboxExecutionError:
+        except ExecutionInfrastructureError:
             status, output = await self._control_async(
                 "container", "ls", "--all", "--filter", f"name=^/{name}$", "--format", "{{.Names}}"
             )
             if status != 0:
                 warning = f"could not verify cleanup of container {name}: {output.strip()[:300]}"
-                logger.warning("Sandbox cleanup failed: %s", warning)
+                logger.warning("Docker cleanup failed: %s", warning)
                 return warning
             if not output.strip():
                 return None
@@ -478,7 +524,7 @@ class DockerSandboxClient:
         if not warnings:
             return None
         warning = "; ".join(warnings)
-        logger.warning("Sandbox cleanup failed: %s", warning)
+        logger.warning("Docker cleanup failed: %s", warning)
         return warning
 
     def _run_arguments(
@@ -539,7 +585,7 @@ class DockerSandboxClient:
             _InvocationResult: The captured output and the container's termination facts.
 
         Raises:
-            SandboxExecutionError: If capture failed or the client and container ended inconsistently.
+            ExecutionInfrastructureError: If capture failed or the client and container ended inconsistently.
         """
         capture = asyncio.create_task(self._collect_output_async(process=process, stdin=stdin))
         try:
@@ -559,12 +605,12 @@ class DockerSandboxClient:
                     logger.warning("Docker client for %s stalled after EOF; output completeness is unknown", name)
             container = await self._inspect_async(name=name, cli_stderr=output.stderr)
             if container.exit_code is None:
-                raise SandboxExecutionError(
+                raise ExecutionInfrastructureError(
                     f"the Docker client exited while the container was still {container.status}, "
                     "so the program did not finish"
                 )
             if not client_stopped and process.returncode != container.exit_code:
-                raise SandboxExecutionError(
+                raise ExecutionInfrastructureError(
                     f"the Docker client exited with {process.returncode}, but the container exited with "
                     f"{container.exit_code}; output capture may be incomplete"
                 )
@@ -588,11 +634,11 @@ class DockerSandboxClient:
             _InvocationResult: A timed-out invocation with its retained output.
 
         Raises:
-            SandboxExecutionError: If the deadline expired because capture stalled after execution.
+            ExecutionInfrastructureError: If the deadline expired because capture stalled after execution.
         """
         container = await self._inspect_async(name=name, cli_stderr=b"")
         if container.status != "running":
-            raise SandboxExecutionError(
+            raise ExecutionInfrastructureError(
                 f"output capture did not finish before the deadline, but the container was {container.status}; "
                 "a program timeout could not be established"
             )
@@ -604,7 +650,9 @@ class DockerSandboxClient:
         try:
             output = await asyncio.wait_for(asyncio.shield(capture), timeout=self._CONTROL_TIMEOUT_SECONDS)
         except TimeoutError as error:
-            raise SandboxExecutionError("output capture did not finish after stopping the Docker client") from error
+            raise ExecutionInfrastructureError(
+                "output capture did not finish after stopping the Docker client"
+            ) from error
         if interrupted:
             output = replace(output, stdout_truncated=True, stderr_truncated=True)
         await process.wait()
@@ -619,7 +667,7 @@ class DockerSandboxClient:
             _ClientOutput: The retained streams and their truncation markers.
 
         Raises:
-            SandboxExecutionError: If the client streams cannot be read.
+            ExecutionInfrastructureError: If the client streams cannot be read.
         """
         feeder = asyncio.create_task(self._feed_stdin_async(stream=process.stdin, data=stdin))
         try:
@@ -634,7 +682,7 @@ class DockerSandboxClient:
                 stderr_truncated=stderr_truncated,
             )
         except OSError as error:
-            raise SandboxExecutionError(f"could not capture Docker client output: {error}") from error
+            raise ExecutionInfrastructureError(f"could not capture Docker client output: {error}") from error
         finally:
             if not feeder.done():
                 feeder.cancel()
@@ -648,7 +696,8 @@ class DockerSandboxClient:
             _ContainerState: The state, with an exit code only for a finished container.
 
         Raises:
-            SandboxExecutionError: If the container does not exist, never started, or has invalid state.
+            ExecutionInfrastructureError: If the container does not exist, never started, or has invalid state.
+                Only a container Docker reports as never started is known not to have run the program.
         """
         returncode, output = await self._control_async(
             "inspect",
@@ -657,16 +706,21 @@ class DockerSandboxClient:
             name,
         )
         fields = output.split()
-        if returncode != 0 or len(fields) != 4 or fields[3] == _NEVER_STARTED:
+        never_started = returncode == 0 and len(fields) == 4 and fields[3] == _NEVER_STARTED
+        if returncode != 0 or len(fields) != 4 or never_started:
             lines = [line.strip() for line in cli_stderr.decode("utf-8", errors="replace").splitlines() if line.strip()]
             detail = lines[0][:500] if lines else output.strip()[:500]
-            raise SandboxExecutionError(f"the container did not start: {detail or 'unknown Docker failure'}")
+            if never_started:
+                raise ExecutionInfrastructureError(
+                    f"the container did not start: {detail or 'unknown Docker failure'}", invoked=False
+                )
+            raise ExecutionInfrastructureError(f"could not inspect the container: {detail or 'unknown Docker failure'}")
         try:
             exit_code = int(fields[1])
         except ValueError as error:
-            raise SandboxExecutionError(f"the container reported an invalid exit code: {fields[1]!r}") from error
+            raise ExecutionInfrastructureError(f"the container reported an invalid exit code: {fields[1]!r}") from error
         if fields[2] not in ("true", "false"):
-            raise SandboxExecutionError(f"the container reported an invalid memory-kill state: {fields[2]!r}")
+            raise ExecutionInfrastructureError(f"the container reported an invalid memory-kill state: {fields[2]!r}")
         return _ContainerState(
             status=fields[0], exit_code=exit_code if fields[0] == "exited" else None, oom_killed=fields[2] == "true"
         )
