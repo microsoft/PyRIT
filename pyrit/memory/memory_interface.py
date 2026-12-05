@@ -4710,7 +4710,10 @@ class MemoryInterface(abc.ABC):
             Exception: If there is an error retrieving the prompts,
                 an exception is logged and an empty list is returned.
         """
-        if prompt_ids is not None and len(prompt_ids) == 0:
+        if any(
+            values is not None and len(values) == 0
+            for values in (prompt_ids, original_values, converted_values, converted_value_sha256)
+        ):
             empty_message_pieces: list[MessagePiece] = []
             return empty_message_pieces
 
