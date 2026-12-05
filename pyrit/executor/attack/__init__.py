@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         SequentialAttackResult,
         SequentialChildAttack,
         SmartPromptRecombiner,
+        StepsInOnePromptAttack,
         is_decomposition_root,
     )
     from pyrit.executor.attack.core import (
@@ -119,6 +120,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "SingleTurnAttackStrategy": "pyrit.executor.attack.single_turn",
     "SkeletonKeyAttack": "pyrit.executor.attack.single_turn",
     "SmartPromptRecombiner": "pyrit.executor.attack.compound",
+    "StepsInOnePromptAttack": "pyrit.executor.attack.compound",
     "TAPAttack": "pyrit.executor.attack.multi_turn",
     "TAPAttackContext": "pyrit.executor.attack.multi_turn",
     "TAPAttackResult": "pyrit.executor.attack.multi_turn",

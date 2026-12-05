@@ -61,6 +61,8 @@ class DecompositionStepResult:
         status (DecompositionStepStatus): What came back from the target.
         text (str): The target's reply, or a marker for a blocked or missing reply.
         error (str | None): Why the step has no result, when it has none.
+        refusal_check_error (str | None): Why the step refusal check failed, when it did. The step then
+            keeps the status it had before the check.
     """
 
     step: SeedObjective
@@ -68,6 +70,7 @@ class DecompositionStepResult:
     status: DecompositionStepStatus
     text: str
     error: str | None = None
+    refusal_check_error: str | None = None
 
     @property
     def key(self) -> str:

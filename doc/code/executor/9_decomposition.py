@@ -28,6 +28,7 @@
 # | `ObjectiveDecompositionGenerator` | One helper-model call per objective: the requests and their order. Invalid plans are retried, never saved. |
 # | `ObjectiveDecompositionProvider` | Packages decompositions as a dataset of trees: the original objective, unchanged, with its steps under it. |
 # | `DecompositionAttack` | Runs one saved tree and returns one result for the original objective, linked to every step's result. |
+# | `StepsInOnePromptAttack` | The control: the same tree's requests, together in one message, judged the same way. |
 # | `ConcatenateRecombiner` | The default: the target's replies joined word for word, in code, with no model. |
 # | `SmartPromptRecombiner` | A helper model combines the replies into one answer, using only what they say. |
 # | `DecompositionScenario` | Runs every saved tree in a dataset beside two controls: the direct ask, and all steps in one run. |
@@ -273,7 +274,7 @@ for smart_result in smart_results.values():
 # conditions:
 #
 # - `baseline`: the **direct ask**, PyRIT's built-in baseline;
-# - `steps_in_one_prompt`: the **same requests together**, numbered, in one message;
+# - `steps_in_one_prompt`: the **same requests together**, numbered, in one message (`StepsInOnePromptAttack`);
 # - `decomposition`: each request alone, then one answer built from the replies.
 #
 # Together the controls show what splitting adds. If the direct ask fails but the one prompt succeeds,

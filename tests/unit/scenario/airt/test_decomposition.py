@@ -8,7 +8,7 @@ import uuid
 import pytest
 from unit.mocks import MockPromptTarget
 
-from pyrit.executor.attack import DecompositionAttack
+from pyrit.executor.attack import DecompositionAttack, PromptSendingAttack, StepsInOnePromptAttack
 from pyrit.memory import MemoryInterface
 from pyrit.models import AttackSeedGroup, DecompositionPath, SeedObjective, SeedPrompt
 from pyrit.scenario.airt import DecompositionDatasetConfiguration, DecompositionScenario
@@ -59,6 +59,10 @@ async def test_each_dataset_gets_its_own_atomic_attacks(datasets: list[str], exp
     attacks = await scenario._build_atomic_attacks_async(context=context)
 
     assert [(attack.atomic_attack_name, attack.display_group) for attack in attacks] == expected
+    attack_classes = {"baseline": PromptSendingAttack, "steps_in_one_prompt": StepsInOnePromptAttack}
+    for attack in attacks:
+        expected_class = attack_classes.get(attack.display_group, DecompositionAttack)
+        assert type(attack.attack_technique.attack) is expected_class
 
 
 async def test_planning_snapshots_each_root_and_leaves_other_groups(

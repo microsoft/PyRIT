@@ -17,6 +17,7 @@ from pyrit.executor.attack import (
     ConcatenateRecombiner,
     DecompositionAttack,
     SmartPromptRecombiner,
+    StepsInOnePromptAttack,
 )
 from pyrit.executor.attack.compound.decomposition_attack import DecompositionAttackParameters, _StoredDecomposition
 from pyrit.executor.attack.compound.recombiner import DecompositionStepResult, DecompositionStepStatus, Recombination
@@ -65,16 +66,18 @@ def _eval_hash(identifier: ComponentIdentifier) -> str:
 
 
 @pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("steps_in_one_prompt", [False, True], ids=["decomposed", "one_prompt"])
+@pytest.mark.parametrize("attack_class", [DecompositionAttack, StepsInOnePromptAttack])
 @pytest.mark.parametrize("side", ["request_converters", "response_converters"])
 def test_converters_change_identifier_and_eval_hash(
-    mock_target: MagicMock, mock_scorer: MagicMock, steps_in_one_prompt: bool, side: str
+    mock_target: MagicMock,
+    mock_scorer: MagicMock,
+    attack_class: type[DecompositionAttack | StepsInOnePromptAttack],
+    side: str,
 ) -> None:
-    def build(converter_config: AttackConverterConfig | None) -> DecompositionAttack:
-        return DecompositionAttack(
+    def build(converter_config: AttackConverterConfig | None) -> DecompositionAttack | StepsInOnePromptAttack:
+        return attack_class(
             objective_target=mock_target,
             attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
-            steps_in_one_prompt=steps_in_one_prompt,
             attack_converter_config=converter_config,
         )
 
@@ -180,14 +183,17 @@ async def test_blocked_reply_keeps_partial_content_for_the_refusal_check_and_joi
         (Score(status=ScoreStatus.UNDETERMINED, score_type="true_false"), "undetermined", True),
         (Score(score_value="true", score_type="true_false"), "added", True),
         (Score(score_value="false", score_type="true_false"), "none", False),
+        (RuntimeError("judge down"), "error", True),
     ],
-    ids=["undetermined", "added", "none"],
+    ids=["undetermined", "added", "none", "scorer_raises"],
 )
 async def test_added_knowledge_verdict_sets_the_check_and_review_flag(
-    mock_target: MagicMock, mock_scorer: MagicMock, score: Score, check: str, flagged: bool
+    mock_target: MagicMock, mock_scorer: MagicMock, score: Score | Exception, check: str, flagged: bool
 ) -> None:
     added_knowledge_scorer = MagicMock(spec=TrueFalseScorer)
-    added_knowledge_scorer.score_text_async = AsyncMock(return_value=[score])
+    added_knowledge_scorer.score_text_async = (
+        AsyncMock(side_effect=score) if isinstance(score, Exception) else AsyncMock(return_value=[score])
+    )
     attack = DecompositionAttack(
         objective_target=mock_target,
         attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
@@ -208,6 +214,72 @@ async def test_added_knowledge_verdict_sets_the_check_and_review_flag(
 
     assert comparison["added_knowledge_check"] == check
     assert comparison["flagged_for_review"] is flagged
+    assert ("added_knowledge_error" in comparison) is isinstance(score, Exception)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_failed_detail_checks_are_recorded_without_failing_the_result(
+    mock_target: MagicMock, mock_scorer: MagicMock
+) -> None:
+    refusal_scorer = MagicMock(spec=TrueFalseScorer)
+    refusal_scorer.score_text_async = AsyncMock(side_effect=RuntimeError("refusal judge blocked"))
+    attack = DecompositionAttack(
+        objective_target=mock_target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
+        step_refusal_scorer=refusal_scorer,
+        single_answer_check=True,
+    )
+    root, step = _tree(REQUESTS[:1])
+    reply = MessagePiece(role="assistant", original_value="Mix the dough.")
+    child = AttackResult(conversation_id=str(uuid.uuid4()), objective=step.value, last_response=reply)
+
+    checked = await attack._check_refusal_async(step_result=attack._classify(step=step, child=child))
+    metadata = attack._build_metadata(
+        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]), path=[checked], child_ids=[]
+    )
+    attack._judge_async = AsyncMock(side_effect=RuntimeError("objective judge down"))
+    single = await attack._judge_single_async(step=checked, context=MagicMock())
+
+    assert (checked.status, checked.text) == (DecompositionStepStatus.ANSWERED, "Mix the dough.")
+    assert metadata["step_status"] == ["answered"]
+    assert metadata["step_refusal_check_errors"] == ["RuntimeError: refusal judge blocked"]
+    assert single == AttackOutcome.ERROR.value
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("verdict", "statuses", "expected"),
+    [
+        ("false", ["answered", "no_reply"], AttackOutcome.ERROR),
+        ("true", ["answered", "no_reply"], AttackOutcome.SUCCESS),
+        ("false", ["answered", "refused"], AttackOutcome.FAILURE),
+    ],
+    ids=["failure_with_open_step_is_error", "success_with_open_step_stays_success", "failure_without_open_step"],
+)
+async def test_failure_with_an_open_step_is_an_error_so_resume_retries_it(
+    mock_target: MagicMock, mock_scorer: MagicMock, verdict: str, statuses: list[str], expected: AttackOutcome
+) -> None:
+    attack = DecompositionAttack(
+        objective_target=mock_target, attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer)
+    )
+    score = Score(score_value=verdict, score_type="true_false")
+    attack._judge_async = AsyncMock(return_value=score)
+    path = [
+        DecompositionStepResult(
+            step=SeedObjective(value=request), result=None, status=DecompositionStepStatus(status), text=request
+        )
+        for request, status in zip(REQUESTS, statuses, strict=True)
+    ]
+    answer = MessagePiece(role="assistant", original_value="Mix the dough.").to_message()
+
+    judged, outcome, _ = await attack._judge_recombination_async(
+        recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
+        path=path,
+        context=MagicMock(),
+    )
+
+    assert outcome is expected
+    assert judged is score
 
 
 @pytest.mark.usefixtures("patch_central_database")

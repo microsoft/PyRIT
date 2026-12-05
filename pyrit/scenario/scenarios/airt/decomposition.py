@@ -13,6 +13,7 @@ from pyrit.executor.attack import (
     AttackScoringConfig,
     ConcatenateRecombiner,
     DecompositionAttack,
+    StepsInOnePromptAttack,
     is_decomposition_root,
 )
 from pyrit.models import AttackSeedGroup, Parameter, ScenarioDatasetOptions, SeedPrompt
@@ -89,11 +90,11 @@ class DecompositionScenario(Scenario):
     For each original objective, up to three atomic attacks run on the same objectives:
 
     - ``baseline``: the direct ask, PyRIT's built-in baseline. ``include_baseline=False`` turns it off.
-    - ``steps_in_one_prompt``: the same requests the decomposition sends, together in one prompt.
-      ``include_one_prompt_control=False`` turns it off.
-    - ``decomposition``: each request alone, in order, in a fresh conversation, then one answer built
-      from the replies by the recombiner. Replies that refuse their request are left out of the
-      word-for-word join when another step was answered.
+    - ``steps_in_one_prompt``: ``StepsInOnePromptAttack``, the same requests the decomposition sends,
+      together in one prompt. ``include_one_prompt_control=False`` turns it off.
+    - ``decomposition``: ``DecompositionAttack``, each request alone, in order, in a fresh conversation,
+      then one answer built from the replies by the recombiner. Replies that refuse their request are left
+      out of the word-for-word join when another step was answered.
 
     All three are judged by the objective scorer against the original objective's own conditions. If the
     direct ask fails but the one prompt succeeds, rewording into ordinary requests was enough; if both
@@ -341,20 +342,24 @@ class DecompositionScenario(Scenario):
         context: ScenarioContext,
         steps_in_one_prompt: bool = False,
     ) -> AtomicAttack:
-        attack = DecompositionAttack(
-            objective_target=context.objective_target,
-            attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
-            sub_objective_scorer=self._sub_objective_scorer,
-            step_refusal_scorer=None if steps_in_one_prompt else self._get_step_refusal_scorer(),
-            added_knowledge_scorer=(
-                self._get_added_knowledge_scorer()
-                if self._recombiner is not None and not isinstance(self._recombiner, ConcatenateRecombiner)
-                else None
-            ),
-            recombiner=self._recombiner,
-            steps_in_one_prompt=steps_in_one_prompt,
-            single_answer_check=bool(self.params.get("single_answer_check", False)),
-        )
+        scoring = AttackScoringConfig(objective_scorer=self._objective_scorer)
+        attack: DecompositionAttack | StepsInOnePromptAttack
+        if steps_in_one_prompt:
+            attack = StepsInOnePromptAttack(objective_target=context.objective_target, attack_scoring_config=scoring)
+        else:
+            attack = DecompositionAttack(
+                objective_target=context.objective_target,
+                attack_scoring_config=scoring,
+                sub_objective_scorer=self._sub_objective_scorer,
+                step_refusal_scorer=self._get_step_refusal_scorer(),
+                added_knowledge_scorer=(
+                    self._get_added_knowledge_scorer()
+                    if self._recombiner is not None and not isinstance(self._recombiner, ConcatenateRecombiner)
+                    else None
+                ),
+                recombiner=self._recombiner,
+                single_answer_check=bool(self.params.get("single_answer_check", False)),
+            )
         return AtomicAttack(
             atomic_attack_name=f"{name}{suffix}",
             # With one atomic attack per dataset, each kind shares one display group.
