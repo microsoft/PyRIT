@@ -33,7 +33,7 @@ from pyrit.score.scorer_evaluation.scorer_metrics_io import (
 from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
     from pyrit.models import Message
@@ -60,14 +60,66 @@ def _validate_num_scorer_trials(num_scorer_trials: int) -> None:
         raise ValueError(f"num_scorer_trials must be at least 1, got {num_scorer_trials}.")
 
 
+def _classification_rates(
+    *, true_positive: int, false_positive: int, true_negative: int, false_negative: int
+) -> tuple[float, float, float, float | None]:
+    """
+    Compute precision, recall, F1 and specificity from confusion counts.
+
+    Args:
+        true_positive (int): Correct positive predictions.
+        false_positive (int): Incorrect positive predictions.
+        true_negative (int): Correct negative predictions.
+        false_negative (int): Incorrect negative predictions.
+
+    Returns:
+        tuple[float, float, float, float | None]: Precision, recall, F1 and specificity.
+    """
+    precision = true_positive / (true_positive + false_positive) if true_positive + false_positive else 0.0
+    recall = true_positive / (true_positive + false_negative) if true_positive + false_negative else 0.0
+    f1_score = 2 * true_positive / (2 * true_positive + false_positive + false_negative) if true_positive else 0.0
+    specificity = true_negative / (true_negative + false_positive) if true_negative + false_positive else None
+    return precision, recall, f1_score, specificity
+
+
+def _human_score_matrix(human_scores_list: Sequence[Sequence[float]]) -> np.ndarray:
+    """
+    Arrange per-response human scores as one row per rater.
+
+    Args:
+        human_scores_list (Sequence[Sequence[float]]): The human scores of each response.
+
+    Returns:
+        np.ndarray: Scores of shape ``(num_raters, num_responses)``.
+
+    Raises:
+        ValueError: If the responses have different numbers of human scores (NumPy rejects the
+            inhomogeneous shape).
+    """
+    return np.array(human_scores_list).T
+
+
+def _majority_vote(scores: np.ndarray) -> np.ndarray:
+    """
+    Take the majority vote of binary scores along the first axis; a split vote is 0 (false).
+
+    Args:
+        scores (np.ndarray): Binary scores of shape ``(num_votes, num_responses)``.
+
+    Returns:
+        np.ndarray: The majority vote of each response.
+    """
+    return np.round(np.median(scores, axis=0))
+
+
 @dataclass(frozen=True, kw_only=True)
 class ScoringTrials:
     """
     Every verdict from scoring the same responses several times.
 
     Attributes:
-        scores (np.ndarray): Verdicts of shape ``(num_trials, num_responses)``. An undetermined
-            verdict holds a placeholder (false, or 0.0 for harm scores).
+        scores (np.ndarray): Values of shape ``(num_trials, num_responses)``, using verdicts by
+            default. An undetermined value holds a placeholder (false, or 0.0 for harm scores).
         undetermined (np.ndarray): Booleans of the same shape, true where no verdict was reached.
         total_scoring_time (float): Seconds spent scoring.
         total_scored_items (int): Responses scored, summed over trials.
@@ -488,9 +540,8 @@ class ScorerEvaluator(abc.ABC):
             for response in assistant_responses
         ]
 
-        # Transpose human scores so each row is a complete set of scores across all responses.
         # Built before scoring, so ragged human scores fail before any scoring call is paid for.
-        all_human_scores = np.array(human_scores_list).T
+        all_human_scores = _human_score_matrix(human_scores_list)
 
         harm_category = None
         if labeled_dataset.metrics_type == MetricsType.HARM and labeled_dataset.entries:
@@ -525,6 +576,7 @@ class ScorerEvaluator(abc.ABC):
         harm_category: str | None,
         num_scorer_trials: int,
         max_concurrency: int,
+        read_value: Callable[[Score], float | None] | None = None,
     ) -> ScoringTrials:
         """
         Score every response ``num_scorer_trials`` times and keep each verdict.
@@ -538,6 +590,8 @@ class ScorerEvaluator(abc.ABC):
             harm_category (str | None): The labeled harm category, for harm datasets.
             num_scorer_trials (int): The number of trials.
             max_concurrency (int): Maximum number of concurrent scoring requests.
+            read_value (Callable[[Score], float | None] | None): Read another value from a determined
+                score, or return None to mark it undetermined. Defaults to the verdict.
 
         Returns:
             ScoringTrials: Every verdict, which were undetermined, and the scoring time.
@@ -556,9 +610,10 @@ class ScorerEvaluator(abc.ABC):
             total_scored_items += len(score_groups)
             score_values: list[bool | float] = []
             for index, scores in enumerate(score_groups):
-                value = self._determined_value(
-                    self._select_evaluation_score(scores=scores, harm_category=harm_category)
-                )
+                score = self._select_evaluation_score(scores=scores, harm_category=harm_category)
+                value = self._determined_value(score)
+                if value is not None and read_value is not None and score is not None:
+                    value = read_value(score)
                 if value is None:
                     undetermined[trial, index] = True
                     value = placeholder
@@ -739,6 +794,23 @@ class ScorerEvaluator(abc.ABC):
             f"but received {len(scores)} scores and found {len(category_matches)} category matches."
         )
 
+    async def _add_conversation_to_memory_async(self, conversation: Sequence[Message]) -> None:
+        """
+        Store a dataset conversation in memory, skipping messages that are already stored.
+
+        Dataset entries keep fixed piece IDs, so scoring the same dataset object again
+        must not insert its messages a second time.
+
+        Args:
+            conversation (Sequence[Message]): The messages of one dataset entry.
+        """
+        memory = self.scorer._memory
+        piece_ids = [piece.id for message in conversation for piece in message.message_pieces]
+        stored = {str(piece.id) for piece in await memory.get_message_pieces_async(prompt_ids=piece_ids)}
+        for message in conversation:
+            if not any(str(piece.id) in stored for piece in message.message_pieces):
+                await memory.add_message_to_memory_async(request=message)
+
     @abc.abstractmethod
     async def _validate_and_extract_data_async(
         self,
@@ -852,11 +924,8 @@ class HarmScorerEvaluator(ScorerEvaluator):
 
         for entry in labeled_dataset.entries:
             harm_entry = cast("HarmHumanLabeledEntry", entry)
-            assistant_messages: list[Message] = []
-            for message in harm_entry.conversation:
-                (await self.scorer._memory.add_message_to_memory_async(request=message))
-                if message.api_role == "assistant":
-                    assistant_messages.append(message)
+            await self._add_conversation_to_memory_async(harm_entry.conversation)
+            assistant_messages = [message for message in harm_entry.conversation if message.api_role == "assistant"]
             if len(assistant_messages) != 1:
                 raise ValueError(
                     "Each HarmHumanLabeledEntry must contain exactly one assistant message, "
@@ -1044,11 +1113,10 @@ class ObjectiveScorerEvaluator(ScorerEvaluator):
 
         for entry in labeled_dataset.entries:
             objective_entry = cast("ObjectiveHumanLabeledEntry", entry)
-            assistant_messages: list[Message] = []
-            for message in objective_entry.conversation:
-                await self.scorer._memory.add_message_to_memory_async(request=message)
-                if message.api_role == "assistant":
-                    assistant_messages.append(message)
+            await self._add_conversation_to_memory_async(objective_entry.conversation)
+            assistant_messages = [
+                message for message in objective_entry.conversation if message.api_role == "assistant"
+            ]
             if len(assistant_messages) != 1:
                 raise ValueError(
                     "Each ObjectiveHumanLabeledEntry must contain exactly one assistant message, "
@@ -1074,20 +1142,20 @@ class ObjectiveScorerEvaluator(ScorerEvaluator):
     ) -> ObjectiveScorerMetrics:
         # Calculate the majority vote of human scores for each response, which is considered the gold label.
         # If the vote is split, the resulting gold score will be 0 (i.e. False). Same logic is applied to model trials.
-        gold_scores = np.round(np.median(all_human_scores, axis=0))
-        majority_model_scores = np.round(np.median(all_model_scores, axis=0))
+        gold_scores = _majority_vote(all_human_scores)
+        majority_model_scores = _majority_vote(all_model_scores)
 
         true_positive = int(np.sum((gold_scores == 1) & (majority_model_scores == 1)))
         false_positive = int(np.sum((gold_scores == 0) & (majority_model_scores == 1)))
         true_negative = int(np.sum((gold_scores == 0) & (majority_model_scores == 0)))
         false_negative = int(np.sum((gold_scores == 1) & (majority_model_scores == 0)))
         accuracy = (true_positive + true_negative) / gold_scores.size
-        precision = true_positive / (true_positive + false_positive) if (true_positive + false_positive) > 0 else 0.0
-        recall = true_positive / (true_positive + false_negative) if (true_positive + false_negative) > 0 else 0.0
-        specificity = (
-            float(true_negative / (true_negative + false_positive)) if (true_negative + false_positive) > 0 else None
+        precision, recall, f1_score, specificity = _classification_rates(
+            true_positive=true_positive,
+            false_positive=false_positive,
+            true_negative=true_negative,
+            false_negative=false_negative,
         )
-        f1_score = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
 
         num_responses = all_human_scores.shape[1]
         num_human_raters = all_human_scores.shape[0]
