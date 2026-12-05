@@ -134,6 +134,8 @@ import type {
 } from '../types'
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api'
+/** Loading datasets from their providers can take minutes, for a scan's datasets or for one dataset. */
+const DATASET_LOAD_TIMEOUT_MS = 300_000
 
 function withConfig(opts: {
   signal?: AbortSignal | undefined
@@ -749,7 +751,7 @@ export const scenariosApi = {
     scenarioName: string, request: ScenarioRunSizeEstimateRequest,
   ): Promise<ScenarioDatasetLoadResponse> => {
     const response = await apiClient.post(
-      `/scenarios/catalog/${encodeURIComponent(scenarioName)}/datasets/load`, request, { timeout: 300_000 },
+      `/scenarios/catalog/${encodeURIComponent(scenarioName)}/datasets/load`, request, { timeout: DATASET_LOAD_TIMEOUT_MS },
     )
     return response.data
   },
@@ -1121,10 +1123,12 @@ export const datasetsApi = {
 
   /**
    * Loads one dataset from its registered provider unless it is already stored.
-   * Large providers can take minutes, so this uses the scan load's timeout.
+   * Large providers can take minutes, so this uses the same timeout as loading a scan's datasets.
    */
   loadDataset: async (selectionKey: string): Promise<DatasetInfo> => {
-    const response = await apiClient.post('/datasets/load', { selection_key: selectionKey }, { timeout: 300_000 })
+    const response = await apiClient.post(
+      '/datasets/load', { selection_key: selectionKey }, { timeout: DATASET_LOAD_TIMEOUT_MS },
+    )
     return response.data
   },
 }
