@@ -587,6 +587,10 @@ describe('a dataset loaded on this page', () => {
     })
   }
 
+  function catalogReads(): number {
+    return mockGet.mock.calls.filter((call) => call[0] === '/datasets').length
+  }
+
   async function loadOnPage(catalog: { current: DatasetInfo[] }) {
     const user = userEvent.setup()
     const notLoaded = unloadedProvider()
@@ -594,14 +598,16 @@ describe('a dataset loaded on this page', () => {
     mockCatalog(catalog)
     jest.spyOn(apiClient, 'post').mockResolvedValue({ data: loadedProvider(notLoaded) })
     renderSelection(datasetDetailPath(notLoaded.selection_key))
-    await user.click(await screen.findByRole('button', { name: 'Load dataset' }))
+    const loadButton = await screen.findByRole('button', { name: 'Load dataset' })
+    const readsBeforeLoad = catalogReads()
+    // Memory holds the dataset once the load answers, so the read it starts lists it.
     catalog.current = [loadedProvider(notLoaded)]
+    await user.click(loadButton)
     expect(await screen.findByRole('textbox', { name: 'Search objectives and prompts' })).toBeInTheDocument()
+    // Let that read finish, so the next minute's read isn't skipped as one already running.
+    await waitFor(() => expect(catalogReads()).toBe(readsBeforeLoad + 1))
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 0) }) })
     return { user, notLoaded }
-  }
-
-  function catalogReads(): number {
-    return mockGet.mock.calls.filter((call) => call[0] === '/datasets').length
   }
 
   function expectNotLoadedCard(): void {
