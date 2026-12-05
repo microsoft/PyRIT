@@ -2907,6 +2907,101 @@ export interface FindingExportRequest {
   dashboard_origin: string
 }
 
+/** How a finding publisher asks for its destination: the input's label and the hint under it. */
+export interface FindingPublisherInfo {
+  destination_label: string
+  destination_hint: string
+}
+
+/** A finding publisher the deployment registers. */
+export interface FindingPublisherListItem {
+  name: string
+  info: FindingPublisherInfo
+}
+
+/** The registered finding publishers, sorted by name. An empty list means publishing isn't offered. */
+export interface FindingPublisherListResponse {
+  items: FindingPublisherListItem[]
+}
+
+/** Selected findings of one Operation to check with a publisher. Each includes all of its sub-findings. */
+export interface FindingPublishPreviewRequest {
+  finding_ids: string[]
+  publisher_name: string
+  /** The existing item that new items go under, as the user wrote it. */
+  destination: string
+}
+
+/** A publish of exactly what the Check with `plan_digest` showed. */
+export interface FindingPublishRequest extends FindingPublishPreviewRequest {
+  plan_digest: string
+}
+
+/** The existing item that new items go under; `location` names where they're created. */
+export interface FindingPublishDestination {
+  id: string
+  title: string
+  url: string
+  location: string
+}
+
+export interface FindingPublishReference {
+  finding_id: string
+  title: string
+}
+
+/**
+ * A finding a publish would create an item for. It goes under its planned parent's new item, or under the
+ * destination when `parent_finding_id` is null; `part_of` names a parent it doesn't go under.
+ */
+export interface FindingPublishPreviewItem extends FindingPublishReference {
+  parent_finding_id: string | null
+  part_of: string | null
+}
+
+/** A selected finding that a publish leaves out, and why. */
+export interface FindingPublishSkip extends FindingPublishReference {
+  reason: string
+}
+
+/** A planned finding that can't be published until it is fixed. */
+export interface FindingPublishProblem extends FindingPublishReference {
+  message: string
+}
+
+/** Where every selected finding would go; `planned` lists parents before their children. */
+export interface FindingPublishPreview {
+  destination: FindingPublishDestination
+  planned: FindingPublishPreviewItem[]
+  skipped: FindingPublishSkip[]
+  problems: FindingPublishProblem[]
+  plan_digest: string
+}
+
+/** An item a publish created, and the item it went under. */
+export interface FindingPublishedItem extends FindingPublishReference {
+  external_id: string
+  url: string
+  parent_external_id: string
+}
+
+/** The finding whose item failed, which stopped the run. `outcome_unknown` means the item might exist anyway. */
+export interface FindingPublishFailure extends FindingPublishReference {
+  message: string
+  outcome_unknown: boolean
+}
+
+/** Every outcome of one publish run; `run_id` is recorded in each created item. */
+export interface FindingPublishResult {
+  run_id: string
+  destination: FindingPublishDestination
+  created: FindingPublishedItem[]
+  skipped: FindingPublishSkip[]
+  failure: FindingPublishFailure | null
+  stopped_reason: string | null
+  not_attempted: FindingPublishReference[]
+}
+
 /** A flagged share of applicable conversations with a 90% Wilson interval; `rate` is null when none apply. */
 export interface AssertBinaryRate {
   rate: number | null

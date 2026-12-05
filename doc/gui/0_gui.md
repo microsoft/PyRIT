@@ -424,6 +424,17 @@ includes its sub-findings, numbered under it in the order they were added (1,
 demonstrated. Evidence appears as links to the attacks in PyRIT, without transcripts or media. Nothing
 is redacted, so store and share exported files with care.
 
+**Publish findings** appears when the deployment registers a [finding
+publisher](../code/output/0_output.ipynb), such as one that creates Azure DevOps
+work items. Select findings, name the existing item they go under, and select
+**Check** to see where each one will go: its parent, any finding it is part of,
+the findings skipped because they weren't demonstrated, and any problems to fix
+first. **Publish** then creates exactly what the Check showed, with evidence
+links back to PyRIT, and lists every finding's outcome with the run ID that the
+new items record. If a finding's outcome is unknown, its item might exist
+anyway, so look before publishing it again; publishing again always creates
+new items.
+
 ![Operations page with a test operation](images/operations.png)
 
 ## Configuration

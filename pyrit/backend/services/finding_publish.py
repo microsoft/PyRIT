@@ -1,0 +1,179 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""Check and publish an operation's selected findings with a registered finding publisher."""
+
+import logging
+import os
+from functools import partial
+from time import monotonic
+from uuid import UUID
+
+from pydantic import AnyHttpUrl, TypeAdapter
+
+from pyrit.backend.models.finding_publishers import (
+    FindingPublisherListItem,
+    FindingPublisherListResponse,
+    FindingPublishPreviewRequest,
+    FindingPublishRequest,
+)
+from pyrit.backend.models.operations import require_origin
+from pyrit.backend.services.finding_export import conversation_link
+from pyrit.models import FindingFields, FindingPublishPreview, FindingPublishRequester, FindingPublishResult
+from pyrit.output import FindingPublisher, FindingSelection, build_finding_selection_async
+from pyrit.registry import FindingPublisherRegistry
+from pyrit.setup.finding_fields import get_active_finding_fields
+
+logger = logging.getLogger(__name__)
+
+# The most findings one Check or Publish takes, counting sub-findings, so a publish fits in its time budget.
+MAX_PUBLISH_FINDINGS = 100
+# Each request's time budget from admission, within the 240 seconds that Front Door and ACA allow a request.
+PUBLISH_BUDGET_SECONDS = 210
+# The deployment's public origin, which evidence links written into other systems open.
+PUBLIC_ORIGIN_VARIABLE = "PYRIT_PUBLIC_ORIGIN"
+
+_ORIGIN_ADAPTER = TypeAdapter(AnyHttpUrl)
+
+
+class FindingPublisherNotFoundError(LookupError):
+    """Raised when no finding publisher is registered under the requested name."""
+
+
+class PublicOriginUnavailableError(RuntimeError):
+    """Raised when ``PYRIT_PUBLIC_ORIGIN`` is unset or not an origin, so evidence links can't be built."""
+
+    def __init__(self) -> None:
+        """Initialize the error with what an administrator must do."""
+        super().__init__(
+            f"Publishing needs the deployment's public address. Ask an administrator to set {PUBLIC_ORIGIN_VARIABLE}."
+        )
+
+
+def read_public_origin() -> AnyHttpUrl | None:
+    """
+    Read the deployment's public origin from ``PYRIT_PUBLIC_ORIGIN``, once the runtime has loaded its settings.
+
+    The origin comes from the deployment's settings, never from a request, because other people open the links
+    built from it. A value that isn't an origin is logged and ignored, so only publishing fails.
+
+    Returns:
+        AnyHttpUrl | None: The origin, or None when it is unset or invalid.
+    """
+    value = os.getenv(PUBLIC_ORIGIN_VARIABLE, "").strip()
+    if not value:
+        return None
+    try:
+        return require_origin(_ORIGIN_ADAPTER.validate_python(value))
+    except ValueError:  # Includes pydantic's ValidationError.
+        logger.warning(
+            "%s is not an origin, such as https://pyrit.example.com, so publishing findings is unavailable.",
+            PUBLIC_ORIGIN_VARIABLE,
+        )
+        return None
+
+
+def list_finding_publishers() -> FindingPublisherListResponse:
+    """
+    List the registered finding publishers by name, with how each asks for its destination.
+
+    Returns:
+        FindingPublisherListResponse: The publishers, sorted by name; empty when publishing isn't offered.
+    """
+    entries = FindingPublisherRegistry.get_registry_singleton().instances.get_all_instances()
+    return FindingPublisherListResponse(
+        items=[FindingPublisherListItem(name=entry.name, info=entry.instance.info) for entry in entries]
+    )
+
+
+async def preview_finding_publish_async(
+    *, operation_id: UUID, request: FindingPublishPreviewRequest, public_origin: AnyHttpUrl | None
+) -> FindingPublishPreview:
+    """
+    Show where each selected finding would go, without writing anything.
+
+    Args:
+        operation_id (UUID): The operation the findings belong to.
+        request (FindingPublishPreviewRequest): The findings, the publisher and the destination.
+        public_origin (AnyHttpUrl | None): The deployment's public origin, or None when it isn't configured.
+
+    Returns:
+        FindingPublishPreview: The destination, the planned and skipped findings, the problems and the plan digest.
+
+    Raises:
+        FindingPublisherNotFoundError: If no publisher has the requested name.
+        PublicOriginUnavailableError: If the deployment has no public origin.
+        FindingSelectionNotFoundError: If the operation or a selected finding is missing.
+        FindingSelectionTooLargeError: If the selection has more than ``MAX_PUBLISH_FINDINGS`` findings.
+    """
+    deadline = monotonic() + PUBLISH_BUDGET_SECONDS
+    publisher = _require_publisher(request.publisher_name)
+    # A preview links nothing, but checking now saves the user from a Publish that can't run.
+    _require_public_origin(public_origin)
+    fields = get_active_finding_fields()
+    selection = await _gather_async(operation_id=operation_id, request=request, fields=fields)
+    return await publisher.preview_async(
+        selection=selection, fields=fields, destination=request.destination, deadline=deadline
+    )
+
+
+async def publish_findings_async(
+    *,
+    operation_id: UUID,
+    request: FindingPublishRequest,
+    requested_by: FindingPublishRequester | None,
+    public_origin: AnyHttpUrl | None,
+) -> FindingPublishResult:
+    """
+    Create an item for each finding that the Check with ``request.plan_digest`` planned, and report every outcome.
+
+    Args:
+        operation_id (UUID): The operation the findings belong to.
+        request (FindingPublishRequest): The findings, the publisher, the destination and the Check's plan digest.
+        requested_by (FindingPublishRequester | None): The signed-in user, or None when sign-in is off.
+        public_origin (AnyHttpUrl | None): The deployment's public origin, or None when it isn't configured.
+
+    Returns:
+        FindingPublishResult: The run ID and every finding's outcome.
+
+    Raises:
+        FindingPublisherNotFoundError: If no publisher has the requested name.
+        PublicOriginUnavailableError: If the deployment has no public origin.
+        FindingSelectionNotFoundError: If the operation or a selected finding is missing.
+        FindingSelectionTooLargeError: If the selection has more than ``MAX_PUBLISH_FINDINGS`` findings.
+    """
+    deadline = monotonic() + PUBLISH_BUDGET_SECONDS
+    publisher = _require_publisher(request.publisher_name)
+    link_for = partial(conversation_link, dashboard_origin=_require_public_origin(public_origin))
+    fields = get_active_finding_fields()
+    selection = await _gather_async(operation_id=operation_id, request=request, fields=fields)
+    return await publisher.publish_async(
+        selection=selection,
+        fields=fields,
+        destination=request.destination,
+        link_for=link_for,
+        requested_by=requested_by,
+        expected_plan_digest=request.plan_digest,
+        deadline=deadline,
+    )
+
+
+def _require_publisher(name: str) -> FindingPublisher:
+    publisher = FindingPublisherRegistry.get_registry_singleton().instances.get(name)
+    if publisher is None:
+        raise FindingPublisherNotFoundError(f"Finding publisher '{name}' not found.")
+    return publisher
+
+
+def _require_public_origin(public_origin: AnyHttpUrl | None) -> AnyHttpUrl:
+    if public_origin is None:
+        raise PublicOriginUnavailableError
+    return public_origin
+
+
+async def _gather_async(
+    *, operation_id: UUID, request: FindingPublishPreviewRequest, fields: FindingFields
+) -> FindingSelection:
+    return await build_finding_selection_async(
+        operation_id=operation_id, finding_ids=request.finding_ids, fields=fields, max_findings=MAX_PUBLISH_FINDINGS
+    )

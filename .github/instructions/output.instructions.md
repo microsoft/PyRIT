@@ -68,3 +68,14 @@ await output_attack_async(result, format="pretty")
 `helpers.py` resolves `format` → printer class, `sink` → Sink, and calls `write_async`.
 
 When reviewing: if a new domain printer is added without a helper function, request one.
+
+## Publishers
+
+Finding publishers (`pyrit/output/finding_publisher/`) write findings to another system and return what they created. They aren't printers: they have no sink and no `helpers.py` function, and they never touch `CentralMemory`. Callers pass a `FindingSelection` from `build_finding_selection_async`, and pass `publish_async` a `link_for` when evidence should link back. The planner lays the selection out with `build_finding_report`, so each item's evidence matches the exports.
+
+- Subclass `FindingPublisher` and implement `_open_destination_async` and `_create_item_async`. The base class owns planning, value checks, the plan digest, the create loop, outcome accounting and the run summary; don't rebuild them in a subclass.
+- Use async I/O, and keep every request within a timeout and the caller's `deadline`.
+- Once the base calls `_create_item_async`, every outcome goes in the result and only cancellation escapes. Raise `FindingPublishCreateError` with `outcome_unknown=False` only when nothing was sent or the response proves nothing was created, and never retry a create that might have succeeded.
+- Never log tokens, names, emails, titles, field values or the service's message text.
+
+When reviewing: reject a subclass that overrides `preview_async`, `publish_async` or the create loop.

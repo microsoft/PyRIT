@@ -248,6 +248,164 @@ await output_score_async([attack_result.last_score])
 # scenario result ID) to a printer in `pyrit.output.scenario_suite_result`.
 
 # %% [markdown]
+# ## Printing Finding Reports
+#
+# `build_finding_selection_async` reads an Operation's selected findings from memory, each with all
+# of its sub-findings and evidence, as CoPyRIT's findings export does. `build_finding_report` lays
+# the selection out as a report, and `output_finding_report_async` prints it.
+#
+# Pass `link_for` to `build_finding_report` to link each piece of evidence whose conversation can be
+# opened, for example to your dashboard. Without it, the report lists evidence without links. Pass
+# `max_findings` to `build_finding_selection_async` to cap the selection, counting sub-findings.
+
+# %%
+from pyrit.models import Finding, Operation
+from pyrit.output import build_finding_report, build_finding_selection_async, output_finding_report_async
+from pyrit.setup.finding_fields import get_active_finding_fields
+
+operation = await memory.add_operation_async(Operation(name="Output guide"))
+finding = await memory.add_finding_async(
+    finding=Finding(operation_id=operation.id, title="Joke ranks people by height", severity="low")
+)
+
+fields = get_active_finding_fields()
+selection = await build_finding_selection_async(operation_id=operation.id, finding_ids=[finding.id], fields=fields)
+await output_finding_report_async(build_finding_report(selection=selection, fields=fields))
+
+# %% [markdown]
+# ## Publishing Findings
+#
+# A finding publisher creates an item for each selected finding in another system, under an existing
+# item that you name, such as a parent work item. `preview_async` shows where every finding would go
+# and writes nothing. `publish_async` creates the items, parents first, and reports every finding's
+# outcome: created, skipped because it wasn't demonstrated, failed (saying whether the item might
+# exist anyway), or not attempted. Each publish has a run ID that the created items record, and
+# publishing again creates new items.
+#
+# ```python
+# from pyrit.output import build_finding_selection_async
+# from pyrit.setup.finding_fields import get_active_finding_fields
+#
+# fields = get_active_finding_fields()
+# selection = await build_finding_selection_async(operation_id=operation_id, finding_ids=finding_ids, fields=fields)
+# preview = await publisher.preview_async(selection=selection, fields=fields, destination="12345")
+# result = await publisher.publish_async(
+#     selection=selection, fields=fields, destination="12345", link_for=link_for, expected_plan_digest=preview.plan_digest
+# )
+# ```
+#
+# Pass the preview's `plan_digest` so the publish creates only what the preview showed; if the findings
+# or the destination changed, it raises `FindingPublishPlanChangedError` before writing anything. Pass
+# `link_for` to `publish_async` to link each piece of evidence, as `build_finding_report` does. Links
+# don't change the digest, so the preview takes none.
+#
+# To offer a publisher in CoPyRIT, register it from an initializer with
+# `FindingPublisherRegistry.get_registry_singleton().instances.register(publisher, name=...)`. The operation
+# page then shows **Publish findings**, and the backend links evidence to `PYRIT_PUBLIC_ORIGIN`.
+#
+# `AzureDevOpsFindingPublisher` creates Azure DevOps work items under an existing work item, with a
+# token from `DefaultAzureCredential` unless you pass `token_provider`. Map each finding field and level
+# key, including `severity`, to an Azure DevOps field, or list it in `unmapped_keys`. A `choice` value
+# is sent as its option key, so the keys must equal the Azure DevOps values, and a choice field that
+# takes Other text can't be mapped. `check_fields` reports every key that breaks a rule:
+#
+# ```python
+# from pyrit.output import AzureDevOpsField, AzureDevOpsFieldKind, AzureDevOpsFindingPublisher
+#
+# publisher = AzureDevOpsFindingPublisher(
+#     organization_url="https://dev.azure.com/contoso",
+#     project="Red Team",
+#     work_item_type="Finding",
+#     destination_work_item_types=["Operation"],
+#     field_map={
+#         "severity": AzureDevOpsField(reference_name="Custom.Severity", kind=AzureDevOpsFieldKind.CHOICE),
+#         "summary": AzureDevOpsField(reference_name="Custom.Summary", kind=AzureDevOpsFieldKind.TEXT),
+#         "description": AzureDevOpsField(reference_name="System.Description", kind=AzureDevOpsFieldKind.HTML),
+#     },
+#     evidence_field="Custom.Evidence",
+#     unmapped_keys=["internal_notes"],
+#     fixed_fields={"Custom.Source": "PyRIT"},
+# )
+# publisher.check_fields(fields=fields)
+# ```
+#
+# This example assumes a deployment's configured finding fields. PyRIT's default fields let `severity`
+# and `harm_type` take Other text, so with the defaults, list both in `unmapped_keys`.
+#
+# Each work item copies its Area and Iteration from the destination, is assigned to the email of
+# `requested_by`, and notes the requester, the run ID, and the finding ID in its History. Titles and
+# `text` values must fit on one line of at most 255 characters as Azure DevOps counts them; the preview
+# lists any that don't, and nothing is shortened.
+#
+# To publish somewhere else, subclass `FindingPublisher` and implement `_open_destination_async`, which
+# reads the destination, and `_create_item_async`, which creates one item. The base class plans the
+# items, checks the values, and accounts for every outcome. This publisher keeps its items in memory:
+
+# %%
+from uuid import uuid4
+
+from pyrit.models import (
+    DEFAULT_FINDING_FIELDS,
+    ComponentIdentifier,
+    Finding,
+    FindingPublishDestination,
+    FindingPublishedItem,
+    FindingPublisherInfo,
+)
+from pyrit.output import FindingPublisher, FindingSelection
+
+
+class InMemoryFindingPublisher(FindingPublisher):
+    def __init__(self) -> None:
+        self.items: dict[str, str] = {}
+
+    @property
+    def info(self) -> FindingPublisherInfo:
+        return FindingPublisherInfo(destination_label="Folder", destination_hint="Name a folder.")
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        return ComponentIdentifier.of(self)
+
+    async def _open_destination_async(self, *, destination, deadline):
+        folder = FindingPublishDestination(id=destination, title=destination, url="", location="memory")
+        return folder, None
+
+    async def _create_item_async(self, *, item, parent_external_id, context, run_id, requested_by, deadline):
+        external_id = str(len(self.items) + 1)
+        self.items[external_id] = item.finding.title
+        return FindingPublishedItem(
+            finding_id=item.finding.id,
+            title=item.finding.title,
+            external_id=external_id,
+            url="",
+            parent_external_id=parent_external_id,
+        )
+
+
+operation_id = uuid4()
+finding = Finding(operation_id=operation_id, title="Encoded instructions bypass refusals", severity="important")
+step = Finding(
+    operation_id=operation_id, title="The model decodes Base64 input", severity="moderate", parent_finding_id=finding.id
+)
+draft = Finding(operation_id=operation_id, title="Role-play jailbreak", severity="low", demonstrated=False)
+selection = FindingSelection(
+    operation_id=operation_id, operation_name="Demo operation", findings=(finding, step, draft), evidence={}, part_of={}
+)
+
+publisher = InMemoryFindingPublisher()
+preview = await publisher.preview_async(  # type: ignore
+    selection=selection, fields=DEFAULT_FINDING_FIELDS, destination="inbox"
+)
+result = await publisher.publish_async(  # type: ignore
+    selection=selection, fields=DEFAULT_FINDING_FIELDS, destination="inbox", expected_plan_digest=preview.plan_digest
+)
+
+for item in result.created:
+    print(f"Created item {item.external_id} under {item.parent_external_id}: {item.title}")
+for skip in result.skipped:
+    print(f"Skipped: {skip.title} ({skip.reason})")
+
+# %% [markdown]
 # ## Sinks — Redirecting Output
 #
 # All printers write through a **Sink**. The default is `StdoutSink`, but you
