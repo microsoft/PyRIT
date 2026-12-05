@@ -48,10 +48,23 @@ describe('ScorerMetricsDetails', () => {
   })
 
   it('should keep the unavailable fallback for missing metrics', () => {
-    renderScorer({ accuracy: 0.94, f1_score: null })
+    renderScorer({ accuracy: 0.94, f1_score: null, num_responses: 7, num_input_responses: null })
     expectMetric('Accuracy', '94.00%')
     expectMetric('F1 score', 'Unavailable')
     expectMetric('Precision', 'Unavailable')
     expectMetric('Recall', 'Unavailable')
+    expect(screen.getAllByRole('group').slice(0, 2).map(group => group.getAttribute('aria-label')))
+      .toEqual(['Accuracy', 'Responses scored'])
+    expectMetric('Responses scored', '7')
+    expect(screen.queryByRole('group', { name: 'Responses supplied' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Coverage' })).not.toBeInTheDocument()
+  })
+
+  it.each([0, 7, 10])('should show coverage when %i of 10 responses are scored', scored => {
+    renderScorer({ accuracy: 1, num_responses: scored, num_input_responses: 10 })
+    expectMetric('Accuracy', '100.00%')
+    expectMetric('Coverage', `${scored} / 10 scored`)
+    expect(screen.queryByRole('group', { name: 'Responses scored' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Responses supplied' })).not.toBeInTheDocument()
   })
 })
