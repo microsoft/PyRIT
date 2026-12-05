@@ -4,7 +4,7 @@
 import pytest
 from pydantic import ValidationError
 
-from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, DatasetProviderInfo
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper
 
 
 @pytest.mark.parametrize(
@@ -66,20 +66,32 @@ def test_license_and_paper_are_frozen_and_reject_unknown_fields() -> None:
         DatasetPaper(url="https://example.com/paper", authors=["A"])  # type: ignore[call-arg]
 
 
-def test_provider_info_moves_a_deprecated_license_url_into_a_license() -> None:
-    with pytest.warns(DeprecationWarning, match="license_url"):
-        info = DatasetProviderInfo(license_url="https://example.com/license")  # type: ignore[call-arg]
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://example.com/terms",
+        "HTTPS://example.com/terms",
+        " https://example.com/terms",
+        "https://example.com/terms ",
+        "https://user:secret@example.com/terms",
+        "https://example.com/terms?token=secret",
+        "https://openreview.net/forum?id=odjMSBSWRt",
+        "https://example.com/terms#section",
+        "https:///terms",
+        "example.com/terms",
+        "",
+    ],
+)
+def test_license_and_paper_reject_a_link_the_page_cannot_show(url: str) -> None:
+    with pytest.raises(ValueError):
+        DatasetLicense(name="Terms", url=url)
+    with pytest.raises(ValueError):
+        DatasetLicense.from_spdx("MIT", url=url)
+    with pytest.raises(ValueError):
+        DatasetPaper(url=url)
 
-    assert info.license == DatasetLicense(name="License", url="https://example.com/license")
-    with pytest.warns(DeprecationWarning, match="license_url"):
-        assert info.license_url == "https://example.com/license"
-    assert "license_url" not in info.model_dump()
 
-
-def test_provider_info_keeps_a_declared_license_over_a_deprecated_license_url() -> None:
-    declared = DatasetLicense.from_spdx("MIT")
-
-    with pytest.warns(DeprecationWarning):
-        info = DatasetProviderInfo(license=declared, license_url="https://example.com/other")  # type: ignore[call-arg]
-
-    assert info.license == declared
+@pytest.mark.parametrize("title", ["", "  "])
+def test_paper_rejects_a_blank_title(title: str) -> None:
+    with pytest.raises(ValueError, match="title must not be blank"):
+        DatasetPaper(url="https://arxiv.org/abs/2402.04249", title=title)

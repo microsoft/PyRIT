@@ -350,8 +350,8 @@ def test_dataset_header_license_and_paper_are_read_and_left_out_of_the_dataset(t
     yaml_file = _write(
         tmp_path,
         "ds.prompt",
-        "dataset_name: tiny\nlicense: apache-2.0\npaper_url: ' https://arxiv.org/abs/2402.04249 '\n"
-        "paper_title: HarmBench\nseeds:\n  - value: a\n",
+        "dataset_name: tiny\nlicense: apache-2.0\npaper_url: https://arxiv.org/abs/2402.04249\n"
+        "paper_title: ' HarmBench '\nseeds:\n  - value: a\n",
     )
 
     dataset = SeedDataset.from_yaml_file(yaml_file)
@@ -370,6 +370,12 @@ def test_dataset_header_without_declarations_declares_nothing() -> None:
     )
 
 
+def test_dataset_header_reads_a_blank_paper_title_as_no_title() -> None:
+    assert read_yaml_dataset_paper({"paper_url": "https://example.com/paper", "paper_title": "  "}) == DatasetPaper(
+        url="https://example.com/paper"
+    )
+
+
 @pytest.mark.parametrize(
     ("header", "message"),
     [
@@ -377,6 +383,10 @@ def test_dataset_header_without_declarations_declares_nothing() -> None:
         ("license: [MIT]", "'license' must be an SPDX license ID"),
         ("paper_title: Only a title", "'paper_url' must be the paper's URL"),
         ("paper_url: 42", "'paper_url' must be the paper's URL"),
+        ("paper_url: arxiv.org/abs/2307.15043", "must be a public https:// URL"),
+        ("paper_url: http://arxiv.org/abs/2307.15043", "must be a public https:// URL"),
+        ("paper_url: 'https://openreview.net/forum?id=odjMSBSWRt'", "must be a public https:// URL"),
+        ("paper_url: ' https://arxiv.org/abs/2307.15043'", "must be a public https:// URL"),
         ("paper_url: https://example.com/paper\npaper_title: [A, B]", "'paper_title' must be text"),
     ],
 )

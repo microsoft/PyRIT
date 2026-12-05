@@ -1,15 +1,9 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-from typing import Any
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
-
-from pyrit.common import print_deprecation_message
-from pyrit.models.dataset_license import DatasetLicense
-
-# TODO(PyRIT 1.5): Remove DatasetProviderInfo.license_url.
-_LICENSE_URL_REMOVED_IN = "1.5.0"
+from pyrit.models.dataset_license import DatasetLicense, _require_public_link
 
 
 class DatasetPaper(BaseModel):
@@ -17,8 +11,22 @@ class DatasetPaper(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    url: str = Field(..., min_length=1, description="Where to read the paper, such as its arXiv page")
+    url: str = Field(
+        ..., min_length=1, description="Where to read the paper, such as its arXiv page; a public https URL"
+    )
     title: str | None = Field(None, description="The paper's title")
+
+    @field_validator("url")
+    @classmethod
+    def _check_url(cls, url: str) -> str:
+        return _require_public_link(url)
+
+    @field_validator("title")
+    @classmethod
+    def _check_title(cls, title: str | None) -> str | None:
+        if title is not None and not title.strip():
+            raise ValueError("A paper's title must not be blank; leave it unset instead.")
+        return title
 
 
 class DatasetProviderInfo(BaseModel):
@@ -35,35 +43,3 @@ class DatasetProviderInfo(BaseModel):
     size: list[str] = Field(default_factory=list)
     load_time: list[str] = Field(default_factory=list)
     unavailable_reason: str | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _move_license_url(cls, data: Any) -> Any:
-        """
-        Turn the deprecated ``license_url`` argument into a license known only by its link.
-
-        Returns:
-            Any: The input, with ``license_url`` moved into ``license``.
-        """
-        if not isinstance(data, dict) or "license_url" not in data:
-            return data
-        print_deprecation_message(
-            old_item=f"{cls.__name__}(license_url=...)",
-            new_item=f"{cls.__name__}(license=DatasetLicense(...))",
-            removed_in=_LICENSE_URL_REMOVED_IN,
-        )
-        data = dict(data)
-        url = data.pop("license_url")
-        if url is not None and data.get("license") is None:
-            data["license"] = DatasetLicense(name="License", url=url)
-        return data
-
-    @property
-    def license_url(self) -> str | None:
-        """The link to the license. Deprecated: read ``license.url``."""
-        print_deprecation_message(
-            old_item=f"{type(self).__name__}.license_url",
-            new_item=f"{type(self).__name__}.license.url",
-            removed_in=_LICENSE_URL_REMOVED_IN,
-        )
-        return self.license.url if self.license else None

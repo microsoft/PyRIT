@@ -144,17 +144,17 @@ def read_yaml_dataset_paper(header: Mapping[str, Any]) -> DatasetPaper | None:
         DatasetPaper | None: The paper, or None when the header declares none.
 
     Raises:
-        ValueError: If ``paper_url`` is missing or not text while the header declares a paper, or
-            ``paper_title`` is not text.
+        ValueError: If ``paper_url`` is missing or not a public https URL while the header declares a paper, or
+            ``paper_title`` is not text. A blank ``paper_title`` reads as no title.
     """
     url, title = header.get("paper_url"), header.get("paper_title")
     if url is None and title is None:
         return None
-    if not isinstance(url, str) or not url.strip():
+    if not isinstance(url, str):
         raise ValueError(f"A dataset's 'paper_url' must be the paper's URL, not {url!r}.")
     if title is not None and not isinstance(title, str):
         raise ValueError(f"A dataset's 'paper_title' must be text, not {title!r}.")
-    return DatasetPaper(url=url.strip(), title=title.strip() if title else None)
+    return DatasetPaper(url=url, title=(title.strip() or None) if title is not None else None)
 
 
 def load_seed_from_yaml(file: str | Path, *, cls: type[T]) -> T:

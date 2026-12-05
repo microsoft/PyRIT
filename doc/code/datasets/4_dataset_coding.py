@@ -101,7 +101,8 @@ class SimpleDarkBench(_RemoteDatasetLoader):
 # A dataset's page in the GUI, and its provider's `describe_async()`, show the dataset's license and the paper that
 # introduces it. Declare a license only when the place the loader reads the data from states one: the dataset
 # card's license tag or text, the README or LICENSE of the repository, or the record's license. A dataset without one
-# shows "Not declared". Every declared link must be a public https URL, or the description leaves it out.
+# shows "Not declared". Every declared link must be a public https URL without credentials, a query, or a fragment;
+# declaring any other link raises a `ValueError`.
 #
 # A remote loader declares both as class attributes, and quotes the source in its docstring's `License:` line:
 #

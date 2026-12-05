@@ -11,12 +11,10 @@ from dataclasses import asdict
 from dataclasses import fields as dc_fields
 from traceback import walk_tb
 from typing import Any, ClassVar
-from urllib.parse import urlsplit
 
 from pydantic import TypeAdapter, ValidationError
 from tqdm import tqdm
 
-from pyrit.common import print_deprecation_message
 from pyrit.common.task_utils import gather_with_cleanup_async
 from pyrit.datasets.seed_datasets.seed_metadata import (
     SeedDatasetDescriptor,
@@ -25,7 +23,7 @@ from pyrit.datasets.seed_datasets.seed_metadata import (
     SeedDatasetMetadata,
 )
 from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset
-from pyrit.models.dataset_provider import _LICENSE_URL_REMOVED_IN
+from pyrit.models.dataset_license import _is_public_link
 
 logger = logging.getLogger(__name__)
 
@@ -86,26 +84,12 @@ def _without_citations(text: str) -> str | None:
 
 def _public_url(value: object) -> str | None:
     """
-    Keep a link only when it is an https URL that exposes no credentials in user info, a query, or a fragment.
+    Keep a source or access link only when it passes the check a declared paper or license link must pass.
 
     Returns:
         str | None: The link, or None when it is not one.
     """
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = urlsplit(value)
-        public = bool(
-            parsed.scheme == "https"
-            and parsed.hostname
-            and not parsed.username
-            and not parsed.password
-            and not parsed.query
-            and not parsed.fragment
-        )
-    except ValueError:
-        return None
-    return value if public else None
+    return value if isinstance(value, str) and _is_public_link(value) else None
 
 
 def _description_error_context(exc: Exception) -> str:
@@ -135,8 +119,8 @@ class SeedDatasetProvider(ABC):
 
     Providers can declare ``source_url`` when their fetch source is a repository ID
     rather than a public URL. They declare ``license`` only when their source states one,
-    and ``paper`` for the paper that introduces the dataset. Descriptor links, including the
-    license's and the paper's, always pass the same public-URL checks.
+    and ``paper`` for the paper that introduces the dataset; a license or paper link that is not
+    a public https URL raises where it is declared. Descriptor links always pass the same check.
     """
 
     _registry: dict[str, type["SeedDatasetProvider"]] = {}
@@ -146,8 +130,6 @@ class SeedDatasetProvider(ABC):
     source_url: str | None = None
     license: DatasetLicense | None = None
     paper: DatasetPaper | None = None
-    # Deprecated: declare ``license``. TODO(PyRIT 1.5): Remove.
-    license_url: ClassVar[str | None] = None
     access_url: ClassVar[str | None] = None
     required_environment_variables: ClassVar[tuple[str, ...]] = ()
 
@@ -158,22 +140,12 @@ class SeedDatasetProvider(ABC):
         This is called when a class inherits from SeedDatasetProvider. The
         keyword-only ``__init__`` contract is enforced via
         ``enforce_keyword_only_init`` before concrete providers are registered.
-        A deprecated ``license_url`` becomes a license known only by its link, replacing an inherited license but not
-        one the class declares itself.
         """
         super().__init_subclass__(**kwargs)
         # Local import to avoid a circular dependency at package init time.
         from pyrit.common import enforce_keyword_only_init
 
         enforce_keyword_only_init(cls, base_name="SeedDatasetProvider")
-        if cls.__dict__.get("license_url") is not None:
-            print_deprecation_message(
-                old_item=f"{cls.__name__}.license_url",
-                new_item=f"{cls.__name__}.license",
-                removed_in=_LICENSE_URL_REMOVED_IN,
-            )
-            if "license" not in cls.__dict__:
-                cls.license = DatasetLicense(name="License", url=cls.license_url)
         if not inspect.isabstract(cls) and getattr(cls, "should_register", True):
             SeedDatasetProvider._registry[cls.__name__] = cls
             logger.debug(f"Registered dataset provider: {cls.__name__}")
@@ -283,17 +255,12 @@ class SeedDatasetProvider(ABC):
         source = self.source_url or getattr(self, "source", None)
         if not source and (hub_name := getattr(self, "HF_DATASET_NAME", None)):
             source = f"https://huggingface.co/datasets/{hub_name}"
-        declared_license = self.license
-        if declared_license is not None and declared_license.url is not None:
-            declared_license = declared_license.model_copy(update={"url": _public_url(declared_license.url)})
-        # A paper is only a link, so it goes with a link that isn't public.
-        paper = self.paper if self.paper is not None and _public_url(self.paper.url) else None
         return SeedDatasetDescriptor(
             name=self.dataset_name,
             description=_without_citations(self.description or _docstring_text(type(self))),
             source_url=_public_url(source),
-            license=declared_license,
-            paper=paper,
+            license=self.license,
+            paper=self.paper,
             access_url=_public_url(self.access_url),
             required_environment_variables=self.required_environment_variables,
             metadata=metadata,

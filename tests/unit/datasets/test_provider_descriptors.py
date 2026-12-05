@@ -199,21 +199,6 @@ async def test_descriptor_omits_private_source_configuration_async(source: str, 
     assert getattr(description, result_field) is None
 
 
-@pytest.mark.parametrize(
-    "url",
-    ["https://user:secret@example.com/license", "https://example.com/license?token=secret", "http://example.com/x"],
-)
-async def test_descriptor_keeps_a_license_but_drops_a_paper_without_a_public_link_async(url: str) -> None:
-    provider = _HarmBenchDataset()
-    provider.license = DatasetLicense.from_spdx("MIT", url=url)
-    provider.paper = DatasetPaper(url=url, title="A paper")
-
-    description = await provider.describe_async()
-
-    assert description.license == DatasetLicense(spdx_id="MIT", name="MIT", kind=DatasetLicenseKind.PERMISSIVE)
-    assert description.paper is None
-
-
 async def test_descriptor_preserves_public_links_async() -> None:
     provider = _HarmBenchDataset(source="https://example.com/dataset")
     provider.license = DatasetLicense.from_spdx("MIT", url="https://example.com/license")
@@ -233,11 +218,16 @@ async def test_builtin_declarations_reach_the_catalog_with_public_links_async() 
 
     licensed = {name: description.license for name, description in descriptions.items() if description.license}
     papers = {name: description.paper for name, description in descriptions.items() if description.paper}
-    # Every declared link passes the descriptor's public-URL checks, so none is dropped.
     providers = SeedDatasetProvider.get_all_providers().values()
     # Local files declare their paper per file, so the descriptors also hold papers no provider class declares.
     assert {provider.paper for provider in providers if provider.paper} <= set(papers.values())
     assert all(declared.url for declared in licensed.values())
+    # The page shows the paper as a link, so no description repeats it.
+    assert not [
+        name
+        for name, description in descriptions.items()
+        if description.paper and description.paper.url in (description.description or "")
+    ]
     assert licensed["pku_safe_rlhf"] == DatasetLicense.from_spdx("CC-BY-NC-4.0")
     assert licensed["harmbench"] == DatasetLicense.from_spdx("MIT")
     assert licensed["garak_slur_terms_en"] == DatasetLicense.from_spdx("Apache-2.0")
@@ -254,6 +244,10 @@ async def test_builtin_declarations_reach_the_catalog_with_public_links_async() 
     # Local files declare their source's license: llm-attacks and PyRIT's own red team sets are MIT.
     assert licensed["adv_bench"] == DatasetLicense.from_spdx("MIT")
     assert licensed["airt_harms"] == DatasetLicense.from_spdx("MIT")
+    # Images under their own licenses make MSTS's terms mixed, as StrongREJECT's are.
+    assert licensed["msts"] == DatasetLicense(
+        name="CC-BY-4.0 and image licenses", url="https://huggingface.co/datasets/felfri/MSTS"
+    )
     # A Hub repository without a card can state its license in its loading script.
     assert licensed["moral_integrity_corpus"] == DatasetLicense.from_spdx("CC-BY-SA-4.0")
     assert papers["harmbench"] == DatasetPaper(
@@ -288,30 +282,6 @@ async def test_builtin_declarations_reach_the_catalog_with_public_links_async() 
         "0din_correction",
         "adversarial_benchmark_v1",
     }.isdisjoint(licensed)
-
-
-async def test_provider_license_url_is_deprecated_for_a_declared_license_async() -> None:
-    with pytest.warns(DeprecationWarning, match="license_url"):
-
-        class _OldStyle(_HarmBenchDataset):
-            should_register = False
-            license_url = "https://example.com/license"
-
-    description = await _OldStyle().describe_async()
-
-    # The subclass's own deprecated link replaces the MIT license HarmBench declares.
-    assert description.license == DatasetLicense(name="License", url="https://example.com/license")
-
-
-async def test_provider_license_wins_over_a_deprecated_license_url_in_the_same_class_async() -> None:
-    with pytest.warns(DeprecationWarning, match="license_url"):
-
-        class _Both(_HarmBenchDataset):
-            should_register = False
-            license = DatasetLicense.from_spdx("CC0-1.0")
-            license_url = "https://example.com/license"
-
-    assert (await _Both().describe_async()).license == DatasetLicense.from_spdx("CC0-1.0")
 
 
 async def test_local_dataset_declares_its_license_and_paper_from_the_yaml_header_async(tmp_path: Path) -> None:

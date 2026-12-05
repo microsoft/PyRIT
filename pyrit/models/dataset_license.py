@@ -3,8 +3,50 @@
 
 from enum import StrEnum
 from typing import Self
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+def _is_public_link(url: str) -> bool:
+    """
+    Check that a link is one the dataset page opens: ``https://`` and a host, with no whitespace and no user info,
+    query, or fragment, which could carry a credential.
+
+    Args:
+        url (str): The link.
+
+    Returns:
+        bool: True when the link is public.
+    """
+    if not url.startswith("https://") or any(character.isspace() or character in "?#" for character in url):
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    return bool(parsed.hostname) and "@" not in parsed.netloc
+
+
+def _require_public_link(url: str) -> str:
+    """
+    Reject a declared link the dataset page can't show.
+
+    Args:
+        url (str): The declared link.
+
+    Returns:
+        str: The link, unchanged.
+
+    Raises:
+        ValueError: If the link is not a public https URL.
+    """
+    if not _is_public_link(url):
+        raise ValueError(
+            "A dataset's declared link must be a public https:// URL without whitespace, credentials, a query, "
+            f"or a fragment, not {url!r}."
+        )
+    return url
 
 
 class DatasetLicenseKind(StrEnum):
@@ -55,7 +97,12 @@ class DatasetLicense(BaseModel):
     spdx_id: str | None = Field(None, description="The SPDX license ID, such as 'MIT'; None for custom terms")
     name: str = Field(..., min_length=1, description="The license name to show")
     kind: DatasetLicenseKind = Field(DatasetLicenseKind.UNKNOWN, description="What the license lets users do")
-    url: str | None = Field(None, description="Where to read the license or the dataset's terms")
+    url: str | None = Field(None, description="Where to read the license or the dataset's terms; a public https URL")
+
+    @field_validator("url")
+    @classmethod
+    def _check_url(cls, url: str | None) -> str | None:
+        return None if url is None else _require_public_link(url)
 
     @classmethod
     def from_spdx(cls, spdx_id: str, *, kind: DatasetLicenseKind | None = None, url: str | None = None) -> Self:
@@ -75,7 +122,7 @@ class DatasetLicense(BaseModel):
                 unless they are passed.
 
         Raises:
-            ValueError: If the SPDX ID is blank.
+            ValueError: If the SPDX ID is blank or the link is not a public https URL.
         """
         stripped = spdx_id.strip()
         if not stripped:
@@ -86,5 +133,5 @@ class DatasetLicense(BaseModel):
             spdx_id=canonical,
             name=canonical,
             kind=kind or (_SPDX_LICENSE_KINDS[known] if known else DatasetLicenseKind.UNKNOWN),
-            url=url or (f"https://spdx.org/licenses/{known}.html" if known else None),
+            url=url if url is not None else (f"https://spdx.org/licenses/{known}.html" if known else None),
         )
