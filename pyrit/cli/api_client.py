@@ -464,7 +464,7 @@ class PyRITApiClient:
             list[ScenarioRunListItem]: All tracked scenario runs.
 
         Raises:
-            ValueError: If the requested limit is invalid or a paginated response has no cursor.
+            ValueError: If the requested limit is invalid or a paginated response has a missing or repeated cursor.
         """
         from pyrit.models import ScenarioRunListItem
 
@@ -472,6 +472,7 @@ class PyRITApiClient:
             raise ValueError("Scenario history limit must be positive.")
 
         runs: list[ScenarioRunListItem] = []
+        seen_cursors: set[str] = set()
         cursor: str | None = None
         while len(runs) < limit:
             params: dict[str, int | str] = {"limit": min(100, limit - len(runs))}
@@ -485,6 +486,9 @@ class PyRITApiClient:
             next_cursor = pagination.get("next_cursor")
             if not isinstance(next_cursor, str) or not next_cursor:
                 raise ValueError("Scenario history response is missing its next-page cursor.")
+            if next_cursor in seen_cursors:
+                raise ValueError("Scenario history response repeated a next-page cursor.")
+            seen_cursors.add(next_cursor)
             cursor = next_cursor
         return runs[:limit]
 

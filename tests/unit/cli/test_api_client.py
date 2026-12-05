@@ -976,6 +976,26 @@ async def test_get_conversation_messages_async(client, mock_httpx_client):
     mock_httpx_client.get.assert_awaited_once_with("/api/attacks/a1/messages", params={"conversation_id": "c1"})
 
 
+@pytest.mark.parametrize("empty_pages", [True, False])
+async def test_history_rejects_cyclic_cursor_async(
+    client: PyRITApiClient, mock_httpx_client: AsyncMock, empty_pages: bool
+) -> None:
+    mock_httpx_client.get.side_effect = [
+        _make_response(
+            json_data={
+                "items": [] if empty_pages else [_run_summary_payload()],
+                "pagination": {"has_more": True, "next_cursor": cursor},
+            }
+        )
+        for cursor in ("first", "second", "first")
+    ]
+
+    with pytest.raises(ValueError, match="repeated"):
+        await client.list_scenario_runs_async(limit=5)
+
+    assert mock_httpx_client.get.await_count == 3
+
+
 async def test_list_scenario_runs_async_follows_bounded_pages(client, mock_httpx_client):
     first_page = [_run_summary_payload() for _ in range(100)]
     second_page = [_run_summary_payload()]
