@@ -121,15 +121,13 @@ def dataset_writer_wait() -> Generator[asyncio.Event, None, None]:
 
 
 if sys.platform == "win32":
-    from asyncio import AbstractEventLoop
-    from collections.abc import Callable
+    from test_support.event_loop import abortive_wakeup_sockets
 
-    from test_support.event_loop import new_test_event_loop
-
-    @pytest.fixture(scope="session")
-    def _asyncio_loop_factory() -> Callable[[], AbstractEventLoop]:
-        # pytest-asyncio 1.4's hook does not select factories for fixture-only runners.
-        return new_test_event_loop
+    @pytest.fixture(scope="session", autouse=True)
+    def _abortive_event_loop_wakeup_sockets() -> Generator[None, None, None]:
+        # Covers pytest-asyncio runners, asyncio.run, TestClient and anyio portals, and loops in product code.
+        with abortive_wakeup_sockets():
+            yield
 
 
 @contextmanager
