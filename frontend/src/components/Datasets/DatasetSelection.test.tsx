@@ -383,7 +383,7 @@ describe('DatasetSelection', () => {
     renderSelection('/datasets/detail')
 
     expect(await screen.findByRole('heading', { name: 'Dataset not found' })).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'Back to datasets' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Datasets' })).toHaveAttribute('href', '/datasets')
     expect(seedCalls()).toEqual([])
     expect(mockGet.mock.calls.find((call) => call[0] === '/datasets')?.[1]).toEqual(expect.objectContaining({
       params: { loaded_only: false },

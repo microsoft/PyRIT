@@ -83,7 +83,8 @@ function techniqueConfiguration(name: string): TechniqueConfiguration {
 
 const MISSING_HARMBENCH: DatasetInfo = {
   name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: false, provider_available: true,
-  logical_examples: null, seed_pieces: null, objectives: null, modalities: [], harm_categories: [],
+  logical_examples: null, seed_pieces: null, objectives: null, objective_rows: null, prompt_rows: null,
+  attached_prompts: null, seed_types: [], modalities: [], harm_categories: [],
   has_unlabeled_harm_categories: false,
 }
 

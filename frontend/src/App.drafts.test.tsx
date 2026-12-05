@@ -1404,7 +1404,6 @@ describe('App draft handoff with the real chat and composer', () => {
     const user = userEvent.setup()
     renderChat(path)
     await screen.findByRole('heading', { name: heading })
-    expect(screen.queryByRole('link', { name: 'Back to datasets' })).not.toBeInTheDocument()
 
     await visitDatasets(user)
 
@@ -1466,7 +1465,6 @@ describe('App draft handoff with the real chat and composer', () => {
     await returnToChat(user)
     await user.click(screen.getByRole('button', { name: 'Datasets', exact: true }))
     await screen.findByRole('heading', { name: 'Example dataset' })
-    expect(screen.queryByRole('link', { name: 'Back to datasets' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Previous page' })).toBeEnabled()
   })
 

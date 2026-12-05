@@ -97,6 +97,7 @@ function ModalityCell({ modalities, fileTypes }: { modalities: string[] | undefi
     : undefined
   return <ModalityIcons modalities={modalities} labelFor={labelFor} />
 }
+
 /** Render a capability indicator: ✓ (green) / ✗ (red) / — (unknown). */
 function CapabilityCell({ value }: { value: boolean | undefined }) {
   const styles = useTargetTableStyles()

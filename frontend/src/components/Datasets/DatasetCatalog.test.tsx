@@ -534,7 +534,6 @@ describe('DatasetCatalog', () => {
 
     await user.click(await screen.findByRole('link', { name: 'policy bench' }))
     expect(await screen.findByRole('heading', { level: 1, name: 'policy bench' })).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'Back to datasets' })).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'History back' }))
 
