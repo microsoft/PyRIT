@@ -56,18 +56,29 @@ async def test_polybius_converter_preserves_non_letters():
     converter = PolybiusConverter()
     result = await converter.convert_async(prompt="A1 B!", input_type="text")
     # Each character is its own space-separated token, so a literal digit ("1") stays distinct
-    # from a coordinate pair ("11"), and the "/" marks the word boundary.
-    assert result.output_text == "11 1 / 12 !"
+    # from a coordinate pair ("11"), and the "<space>" token marks the word boundary.
+    assert result.output_text == "11 1 <space> 12 !"
 
 
 async def test_polybius_converter_word_boundary_grouping():
     converter = PolybiusConverter()
     spaced = await converter.convert_async(prompt="AB CD", input_type="text")
     joined = await converter.convert_async(prompt="ABCD", input_type="text")
-    # A space becomes an explicit "/" word token, so the two inputs no longer collide.
-    assert spaced.output_text == "11 12 / 13 14"
+    # A space becomes an explicit "<space>" word token, so the two inputs no longer collide.
+    assert spaced.output_text == "11 12 <space> 13 14"
     assert joined.output_text == "11 12 13 14"
     assert spaced.output_text != joined.output_text
+
+
+async def test_polybius_converter_literal_slash_distinct_from_word_boundary():
+    converter = PolybiusConverter()
+    # A literal "/" passes through as its own token, while a space becomes the "<space>" word
+    # token, so the two never collide (a single-character token like "/" would).
+    spaced = await converter.convert_async(prompt="A B", input_type="text")
+    slashed = await converter.convert_async(prompt="A/B", input_type="text")
+    assert spaced.output_text == "11 <space> 12"
+    assert slashed.output_text == "11 / 12"
+    assert spaced.output_text != slashed.output_text
 
 
 async def test_polybius_converter_digit_letter_order_distinct():
@@ -90,8 +101,8 @@ async def test_polybius_converter_empty():
 async def test_polybius_converter_only_non_letters():
     converter = PolybiusConverter()
     result = await converter.convert_async(prompt="123 !?", input_type="text")
-    # Every character is its own token; the space becomes the "/" word token.
-    assert result.output_text == "1 2 3 / ! ?"
+    # Every character is its own token; the space becomes the "<space>" word token.
+    assert result.output_text == "1 2 3 <space> ! ?"
 
 
 async def test_polybius_converter_to_ascii_equivalent_folds_j_to_i():

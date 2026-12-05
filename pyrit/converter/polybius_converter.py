@@ -26,9 +26,9 @@ class PolybiusConverter(WordLevelConverter):
     and ``Z`` to ``55``. Each ASCII letter is replaced by its two-digit coordinate pair and the
     pairs within a word are separated by a single space. A non-letter character (digit,
     punctuation, non-ASCII letter) is emitted as its own space-separated token, and word
-    boundaries are written as ``/`` so that the words and any literal digits stay distinct from
-    the coordinate pairs (``"AB CD"`` gives ``11 12 / 13 14`` while ``"ABCD"`` gives
-    ``11 12 13 14``). Encoding is case-insensitive.
+    boundaries are written as the ``<space>`` token so that the words and any literal characters
+    (including a literal ``/``) stay distinct from the coordinate pairs (``"AB CD"`` gives
+    ``11 12 <space> 13 14`` while ``"ABCD"`` gives ``11 12 13 14``). Encoding is case-insensitive.
 
     Reference: https://en.wikipedia.org/wiki/Polybius_square (public domain cipher).
 
@@ -40,7 +40,9 @@ class PolybiusConverter(WordLevelConverter):
     SUPPORTED_INPUT_TYPES = ("text",)
     SUPPORTED_OUTPUT_TYPES = ("text",)
 
-    _WORD_SEPARATOR = "/"
+    # A multi-character token (as NatoConverter uses) so a literal "/" or other single passthrough
+    # character in the prompt can never be mistaken for a word boundary.
+    _WORD_SEPARATOR = "<space>"
 
     # Each letter -> its two-digit (row, column) coordinate on the 5x5 square; J shares I's cell.
     _ENCODING = {letter: f"{index // 5 + 1}{index % 5 + 1}" for index, letter in enumerate(_SQUARE)}
@@ -71,7 +73,7 @@ class PolybiusConverter(WordLevelConverter):
             words (list[str]): The converted words.
 
         Returns:
-            str: The converted words separated by explicit ``/`` word tokens.
+            str: The converted words separated by explicit ``<space>`` word tokens.
         """
         output: list[str] = []
         for index, word in enumerate(words):

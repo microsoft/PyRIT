@@ -493,8 +493,8 @@ class TestEncodingAtomicNameUniqueness:
             ]
             assert row_converters, "polybius row applies no PolybiusConverter"
             result = await row_converters[0].convert_async(prompt="Hello World")
-            # Each word is encoded independently and joined with the "/" word token.
-            assert result.output_text == "23 15 31 31 34 / 52 34 42 31 14"
+            # Each word is encoded independently and joined with the "<space>" word token.
+            assert result.output_text == "23 15 31 31 34 <space> 52 34 42 31 14"
 
     async def test_memory_labels_propagate_to_atomic_attacks(
         self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups
