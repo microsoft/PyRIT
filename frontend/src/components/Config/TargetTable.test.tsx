@@ -622,6 +622,29 @@ describe('TargetTable', () => {
     expect(screen.getAllByLabelText('Image').length).toBeGreaterThanOrEqual(1)
   })
 
+  it('should name accepted file types on the input file icon only', () => {
+    const capabilities = {
+      supports_multi_turn: true,
+      supports_json_schema: false,
+      supports_json_output: false,
+      supports_system_prompt: false,
+      supported_input_modalities: ['text', 'binary_path'],
+      supported_output_modalities: ['binary_path'],
+    }
+    render(
+      <TestWrapper>
+        <TargetTable {...defaultProps} targets={[
+          makeTarget({ target_registry_name: 'any_files', capabilities: { ...capabilities, input_file_types: ['*/*'] } }),
+          makeTarget({ target_registry_name: 'documents', capabilities: { ...capabilities, input_file_types: ['application/pdf', 'text/*'] } }),
+        ]} />
+      </TestWrapper>
+    )
+
+    expect(screen.getByLabelText('File: any type')).toBeInTheDocument()
+    expect(screen.getByLabelText('File: PDF, any text')).toBeInTheDocument()
+    expect(screen.getAllByLabelText('File')).toHaveLength(2)
+  })
+
   it('should render modality icons in canonical order: text, image, audio, video, reasoning, function_call, tool_call', () => {
     const target: TargetInstance = makeTarget({
       target_registry_name: 'multi_modal',

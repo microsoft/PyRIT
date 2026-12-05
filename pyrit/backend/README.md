@@ -223,6 +223,48 @@ and **400** otherwise, and storage that can't be written receives **503**. Each 
 `temporary`, as for targets. A saved converter can't be removed through the API yet (**409**): delete its file under
 `registry_recipes_source` and restart the backend.
 
+### Scenario dataset preparation
+
+See [scanner dataset loading](../../doc/code/datasets/0_dataset.md#scanner-dataset-loading) for the shared
+behavior. `POST /api/scenarios/catalog/{name}/datasets/load` accepts the same configuration as an estimate, loads
+only the selected sources that aren't stored yet, and doesn't create a run. The GUI calls it automatically for
+selected datasets that aren't stored and have a provider, once per dataset per page visit. Discovery GETs and
+estimates never fetch or write datasets.
+
+The scan-level `datasets.fetch` is `if_missing` (the GUI's **Cached**) or `always` (**Regenerate**). Under `always`,
+a new run generates each stored dataset that has no configured or registered provider again from its recorded
+generation, through the library's `get_recorded_generation_providers_async`. It uses the name's most recently
+completed `/api/prompt-generations` record, which produced the stored seeds, and the request its newest objective
+records, as `GET /api/prompt-generations/from-dataset` reads it. That request includes a saved ASSERT review. It runs
+with the record's targets through every stage without the review pause, during dataset preparation. That makes model
+calls, can take several minutes, and creates no generation record. A stored dataset keeps its stored copy instead,
+and the backend logs a warning with the reason, when:
+
+- it has no completed generation record, or that record's generator isn't available;
+- its newest objective records no settings of that generator, or unreadable ones, such as data uploaded later under
+  its name or an objective added by hand;
+- a target the remaining stages need isn't registered for the caller, or can't run them.
+
+`GET /api/datasets` reports `regeneration_available` for each stored dataset that `always` would generate again. A
+registered provider takes precedence, and so does one a scenario configures, which only the scan knows. `if_missing`,
+the dataset load endpoint, estimates, and resumed runs never generate. Requests still accept the deprecated `never`
+and per-source `sources[].fetch` from saved presets and older clients, without a server-side warning; both will be
+removed in 1.4.0. The GUI doesn't send them.
+
+`POST /api/scenarios/runs` accepts `prepare_in_background: true` for a fresh run. Configuration, dependency, and
+Operation validation run first, and sources the run could never load, such as a missing `never` source or a missing
+source without a provider, are rejected without fetching. The run is then stored, admitted to the existing queue,
+and reported with `dataset_preparation_pending: true` in its summary and progress header until its datasets are
+prepared; attacks start only after that. Preparation honors the effective `if_missing`, `always`, or deprecated
+`never` policy. If it fails, the run fails without executing attacks and can't be resumed; start a new run instead.
+The GUI sends the flag for scans that use datasets, and `pyrit_scan`, `pyrit_shell`, and scenario suites send it for
+every new run, so a scan launches while its datasets load or generate again, and cancelling the run stops them.
+Without it, the request prepares datasets before it returns, as before, and can't be cancelled meanwhile.
+
+Loads and runs that write the same dataset name in the same memory take turns, and each checks what is stored again
+when its turn comes, so a dataset that finished loading while a run waited isn't fetched twice. This coordination
+covers one backend process.
+
 ### Dataset creation, batch mutation, and deletion
 
 `POST /api/datasets` creates a named dataset synchronously from multipart form data.
