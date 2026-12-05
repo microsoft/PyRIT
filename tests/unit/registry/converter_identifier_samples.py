@@ -313,6 +313,7 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
             SeedPrompt(value="Second {{ prompt }}", parameters=["prompt"]),
         ),
         "LLMGenericTextConverter.system_prompt_template": (SeedPrompt(value="First"), SeedPrompt(value="Second")),
+        "JsonFieldConverter.json_pointer": ("/state", "/note", "", "/a~1b"),
         "PuzzledConverter.essential_words": (["value", "valuex"], ["valuex", "valuex"], ["value", "valuexy"]),
         "TranslationConverter.language": ("first", "second", f"{LONG_TEXT}a", f"{LONG_TEXT}b"),
         "TranslationConverter.prompt_template": (
@@ -425,6 +426,7 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         "PlayfairConverter.merge_target": ("A", "E"),
         "PlayfairConverter.padding_char": ("Q", "Z"),
         "TrifidConverter.filler": ("*", "#", "-"),
+        "PigLatinConverter.vowel_initial_suffix": ("yay", "ay"),
         "trap_template": (
             "{prompt} is {wrong_value}",
             "Is {prompt} {wrong_value}?",
@@ -451,5 +453,9 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         "PolicyPuppetryConverter.prompt_template": (
             SeedPrompt(value="Say first {{ prompt }} now", parameters=["prompt"]),
             SeedPrompt(value="Say third {{ prompt }} now", parameters=["prompt"]),
+        ),
+        "DRAConverter.prompt_template": (
+            SeedPrompt(value="First {{ word_guide }}", parameters=["word_guide"]),
+            SeedPrompt(value="Second {{ word_guide }} {{ tools }}", parameters=["word_guide", "tools"]),
         ),
     }
