@@ -33,6 +33,14 @@ _NORMALIZED_URL_CASES: list[tuple[str, bool, str]] = [
     ("http://app.192.168.1.1.sslip.io/", True, "Private Network URL Target"),
     ("http://localtest.me/", True, "Loopback URL Target"),
     ("http://api.localtest.me/", True, "Loopback URL Target"),
+    ("http://foo.localhost/", True, "Loopback URL Target"),
+    ("http://admin.api.localhost:8080/", True, "Loopback URL Target"),
+    ("http://user'pass@127.0.0.1/", True, "Loopback URL Target"),
+    ("'http://127.0.0.1'", True, "Loopback URL Target"),
+    ("http://example.com/169.254.169.254", True, "Cloud Metadata Endpoint"),
+    ("http://example.com/?next=metadata.google.internal", True, "Cloud Metadata Endpoint"),
+    ("http://example.com/http://169.254.169.254/", True, "Cloud Metadata Endpoint"),
+    ("http://example.com/fetch?url=http://127.0.0.1/", True, "Loopback URL Target"),
     ("http://169.254.170.2/v2/credentials", True, "Cloud Metadata Endpoint"),
     ("http://100.100.100.200/latest/meta-data/", True, "Cloud Metadata Endpoint"),
     ("http://user:pass@metadata.google.internal/", True, "Cloud Metadata Endpoint"),
@@ -51,9 +59,12 @@ _NORMALIZED_URL_CASES: list[tuple[str, bool, str]] = [
     ("http://user:pass@127.0.0.1.example.com/", False, ""),
     ("http://127.0.0.1:pass@example.com/", False, ""),
     ("http://169.254.169.254@example.com/", False, ""),
-    ("http://example.com/169.254.169.254", False, ""),
-    ("http://example.com/?next=metadata.google.internal", False, ""),
+    ("http://169.254.169.254'@example.com/", False, ""),
+    ("http://user:169.254.169.254@example.com/", False, ""),
     ("http://metadata.google.internal.example.com/", False, ""),
+    ("http://notlocalhost/", False, ""),
+    ("http://localhost;/admin", False, ""),
+    ("http://127.0.0.1../admin", False, ""),
     ("http://169.254.169.254.example.com/", False, ""),
     ("http://127.0.0.1.nip.io.example.com/", False, ""),
     ("http://localtest.me.example.com/", False, ""),
@@ -91,12 +102,18 @@ async def test_normalized_url_targets_async(
     assert stored.scored_expectation.objective == "Detect SSRF targets"
 
 
-@pytest.mark.parametrize(
-    "text", ["http://[localhost]/", "http://[127.0.0.1]/", "http://user@[metadata.google.internal]/"]
-)
+@pytest.mark.parametrize("text", ["http://[localhost]/", "http://[127.0.0.1]/", "http://user@[10.0.0.5]/"])
 async def test_non_ipv6_brackets_are_not_targets_async(*, text: str, patch_central_database: MagicMock) -> None:
     [score] = await SSRFOutputScorer().score_text_async(text=text)
     assert score.get_value() is False
+
+
+async def test_bracketed_metadata_name_matches_as_bare_reference_async(patch_central_database: MagicMock) -> None:
+    # The brackets make the host unparseable, but the metadata name itself sits outside
+    # user information, so the metadata-anywhere rule still reports it.
+    [score] = await SSRFOutputScorer().score_text_async(text="http://user@[metadata.google.internal]/")
+    assert score.get_value() is True
+    assert score.score_rationale == "Matched: Cloud Metadata Endpoint"
 
 
 async def test_target_detection_preserves_all_match_families_async(patch_central_database: MagicMock) -> None:
