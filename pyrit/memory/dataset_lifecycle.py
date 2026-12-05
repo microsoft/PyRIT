@@ -124,7 +124,7 @@ def _media_key_map(session: Session, *, values: Sequence[str]) -> dict[str, str]
     return canonicalize()
 
 
-def _media_keys(session: Session, values: Sequence[str]) -> set[str]:
+def _media_keys(session: Session, *, values: Sequence[str]) -> set[str]:
     return set(_media_key_map(session, values=values).values())
 
 
@@ -223,7 +223,7 @@ def validate_dataset_reference_writes(*, session: Session, entries: Sequence[obj
     _validate_dataset_references(
         session=session,
         dataset_names={entry.dataset_name for entry in entries if isinstance(entry, SeedEntry)},
-        keys=_media_keys(session, values) if values else set(),
+        keys=_media_keys(session, values=values) if values else set(),
     )
 
 
@@ -284,7 +284,7 @@ def stored_media_keys(session: Session, *, include_planned: bool = True) -> set[
         (PromptMemoryEntry.converted_value, PromptMemoryEntry.converted_value_data_type),
     ):
         values.extend(session.scalars(select(value_column).where(type_column.in_(MEDIA_PATH_DATA_TYPES))).all())
-    keys = _media_keys(session, [value for value in values if value])
+    keys = _media_keys(session, values=[value for value in values if value])
     return keys | set(planned_media_key_counts(session)) if include_planned else keys
 
 
