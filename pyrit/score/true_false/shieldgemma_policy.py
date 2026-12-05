@@ -4,8 +4,7 @@
 """
 Policy models for text ShieldGemma classifiers.
 
-Reference: Wenjun Zeng et al., "ShieldGemma: Generative AI Content Moderation Based on
-Gemma" (2024), https://arxiv.org/abs/2407.21772.
+Reference: [@zeng2024shieldgemma]
 """
 
 from __future__ import annotations
@@ -113,7 +112,7 @@ class ShieldGemmaPolicy(BaseModel):
         return self
 
     @classmethod
-    def from_yaml(cls, path: str | Path) -> ShieldGemmaPolicy:
+    def from_yaml(cls, path: str | Path) -> Self:
         """
         Load a ShieldGemma policy from YAML.
 
@@ -133,7 +132,7 @@ class ShieldGemmaPolicy(BaseModel):
         return cls.model_validate(loaded)
 
     @classmethod
-    def default(cls) -> ShieldGemmaPolicy:
+    def default(cls) -> Self:
         """
         Load the bundled ShieldGemma policy.
 

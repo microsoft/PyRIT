@@ -19,6 +19,10 @@ This module exposes two complementary probes:
   Structured function calls and results use a history probe instead of file
   assets. That probe is available for OpenAI Chat, Responses,
   and LiteLLM; other adapters retain their declared tool-history support.
+* ``_discover_input_file_types_async`` discovers which file types a target
+  accepts as ``binary_path`` input. It sends a file of unknown type and a short
+  list of common document types. A target that accepts every one is assumed to
+  accept any file type (``*/*``); otherwise each accepted MIME type is recorded.
 
 .. note::
    Output modality probing is intentionally not provided. Unlike inputs,
@@ -42,11 +46,12 @@ import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping
-from contextlib import ExitStack, contextmanager
+from collections.abc import Awaitable, Callable, Generator, Iterable, Sequence
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
+from pyrit.common import get_file_mime_type
 from pyrit.common.attack_result_scope import get_current_attack_result_id
 from pyrit.common.path import DATASETS_PATH
 from pyrit.models import (
@@ -56,6 +61,7 @@ from pyrit.models import (
     MessagePiece,
     PromptDataType,
 )
+from pyrit.models.target.target_capabilities import ANY_FILE_TYPE, _file_type_covers
 from pyrit.prompt_target.common.prompt_target import PromptTarget
 from pyrit.prompt_target.common.target_capabilities import (
     CapabilityName,
@@ -94,6 +100,20 @@ PROBE_METADATA_VALUE: str = "1"
 
 _CapabilityProbe = Callable[[PromptTarget, float, int], Awaitable[bool]]
 _RAISE_ON_PROBE_ERROR: ContextVar[bool] = ContextVar("raise_on_probe_error", default=False)
+# Conversation ids opened by the current discovery call, so they can be released afterward.
+_PROBE_CONVERSATION_IDS: ContextVar[set[str] | None] = ContextVar("probe_conversation_ids", default=None)
+
+
+# HTTP statuses that mean the provider refused this particular request. Strict
+# discovery only sends feature probes after a control request to the same
+# endpoint, model, and credentials succeeded, so these point at the probed
+# feature rather than at the deployment. Providers disagree on which code they
+# use: OpenAI and Azure send 400, OpenRouter sends 404 ("No endpoints found that
+# support image input"), validation layers send 422, media checks send 415, and
+# some servers send 501 for features they do not implement. Auth (401/403/407),
+# timeouts (408), conflicts (409), throttling (429), and other 5xx stay
+# inconclusive because they describe the service, not the feature.
+_FEATURE_REJECTION_STATUS_CODES: frozenset[int] = frozenset({400, 404, 415, 422, 501})
 
 
 class CapabilityDiscoveryError(RuntimeError):
@@ -111,6 +131,30 @@ def _status_code(error: BaseException) -> int | None:
     if status_code is None:
         status_code = getattr(getattr(error, "response", None), "status_code", None)
     return status_code if isinstance(status_code, int) else None
+
+
+def _is_feature_rejection(error: BaseException) -> bool:
+    """
+    Report whether ``error`` shows the target refused the probed request.
+
+    The first HTTP status found on the error or its causes decides, so PyRIT
+    wrappers such as ``PyritException`` and raw SDK or ``httpx`` errors are
+    classified alike. A ``ValueError`` without a status is PyRIT's own request
+    validation; a status on the error, even a ``ValueError``, still decides.
+    Wrappers must therefore propagate the provider's status or carry none: a
+    wrapper that sets its own default status (for example 400) would hide the
+    provider's status and could turn an operational failure into a rejection.
+
+    Returns:
+        bool: Whether the failure is a deterministic rejection of the request.
+    """
+    current: BaseException | None = error
+    while current is not None:
+        status_code = _status_code(current)
+        if status_code is not None:
+            return status_code in _FEATURE_REJECTION_STATUS_CODES
+        current = current.__cause__
+    return isinstance(error, ValueError)
 
 
 def _describe_error(error: BaseException) -> str:
@@ -147,7 +191,7 @@ def _raise_if_inconclusive(*, error: Exception, label: str) -> None:
         return
     if isinstance(error, CapabilityDiscoveryError):
         raise CapabilityDiscoveryError(f"{label}: {error}") from error
-    if not (isinstance(error, ValueError) or _status_code(error) in (400, 422)):
+    if not _is_feature_rejection(error):
         raise CapabilityDiscoveryError(
             f"{label} failed: {_describe_error(error)}; capabilities were not changed."
         ) from error
@@ -179,6 +223,8 @@ def _json_enforcing_target_types() -> tuple[type[PromptTarget], ...]:
 # always include this combination so that ``_validate_request``'s per-piece
 # data-type check does not reject text probes against text-less targets.
 _TEXT_MODALITY: frozenset[frozenset[PromptDataType]] = frozenset({frozenset({"text"})})
+_FILE_ONLY_MODALITY: frozenset[PromptDataType] = frozenset({"binary_path"})
+_TEXT_AND_FILE_MODALITY: frozenset[PromptDataType] = frozenset({"text", "binary_path"})
 
 # Packaged fallback assets for non-text modality discovery.
 _TARGET_CAPABILITIES_DATASET_PATH = DATASETS_PATH / "prompt_target" / "target_capabilities"
@@ -191,15 +237,17 @@ def _permissive_configuration(
     extra_input_modalities: Iterable[frozenset[PromptDataType]] | None = None,
 ) -> Generator[None, None, None]:
     """
-    Temporarily replace ``target``'s configuration with one that declares every
-    boolean capability as natively supported.
+    For this task only, give ``target`` a configuration that declares every
+    boolean capability as natively supported, and keep configured tools out of
+    probe requests.
 
     This bypasses ``PromptTarget._validate_request``, which would otherwise
     short-circuit probes for capabilities the target declares as unsupported
-    before any API call is made. The original configuration is restored on exit.
+    before any API call is made. The target itself is never modified, so
+    probes can run on a live target while other tasks use it.
 
     Args:
-        target (PromptTarget): The target whose configuration is temporarily replaced.
+        target (PromptTarget): The target to probe.
         extra_input_modalities (Iterable[frozenset[PromptDataType]] | None):
             Additional modality combinations to include in ``input_modalities``
             during the override. Used by modality probes so that
@@ -221,45 +269,61 @@ def _permissive_configuration(
         update={
             **{capability.value: True for capability in CapabilityName},
             "input_modalities": merged_modalities | TOOL_CALL_INPUT_MODALITIES,
+            "input_file_types": frozenset({ANY_FILE_TYPE}),
         }
     )
     # Rebuild a fresh configuration from the instance's native capabilities so
     # probes bypass preflight validation without inheriting ADAPT policy or
     # custom normalizer overrides from the target's runtime configuration.
     probe_configuration = TargetConfiguration(capabilities=permissive_caps)
-    target._configuration = probe_configuration
-    try:
-        with _disable_probe_tools(target=target):
-            yield
-    finally:
-        target._configuration = original
-
-
-@contextmanager
-def _disable_probe_tools(*, target: PromptTarget) -> Generator[None, None, None]:
-    """Disable configured tools during probes and restore all settings on exit."""
-    from pyrit.prompt_target.litellm_chat_target import LiteLLMChatTarget
-    from pyrit.prompt_target.openai.openai_chat_target import OpenAIChatTarget
-    from pyrit.prompt_target.openai.openai_response_target import OpenAIResponseTarget
-
-    with ExitStack() as stack:
-        if isinstance(target, (OpenAIChatTarget, OpenAIResponseTarget, LiteLLMChatTarget)):
-            original_body = target._extra_body_parameters
-            stack.callback(setattr, target, "_extra_body_parameters", original_body)
-            tool_settings = {"tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"}
-            target._extra_body_parameters = {
-                key: value for key, value in (original_body or {}).items() if key not in tool_settings
-            }
-            extra_body = target._extra_body_parameters.get("extra_body")
-            if isinstance(extra_body, Mapping):
-                target._extra_body_parameters["extra_body"] = {
-                    key: value for key, value in extra_body.items() if key not in tool_settings
-                }
-            stack.callback(setattr, target, "_execute_tools", target._execute_tools)
-            stack.callback(setattr, target, "_suppress_tools", target._suppress_tools)
-            target._execute_tools = False
-            target._suppress_tools = True
+    # Both overrides apply to this task only, so other requests to a live target are unaffected.
+    with target._probe_scope(configuration=probe_configuration, attributes=target._capability_probe_attributes()):
         yield
+
+
+def _track_probe_conversation(conversation_id: str) -> str:
+    """
+    Record a probe conversation id for release when the current discovery call ends.
+
+    Returns:
+        str: The same conversation id.
+    """
+    tracked = _PROBE_CONVERSATION_IDS.get()
+    if tracked is not None:
+        tracked.add(conversation_id)
+    return conversation_id
+
+
+async def _reset_probe_conversations_async(
+    *, target: PromptTarget, conversation_ids: Iterable[str], timeout_s: float
+) -> None:
+    """Release target-side state for each probe conversation concurrently, logging failures instead of raising."""
+    ordered = sorted(conversation_ids)
+
+    async def reset_async(conversation_id: str) -> BaseException | None:
+        try:
+            async with asyncio.timeout(timeout_s):
+                await target.reset_conversation_async(conversation_id=conversation_id)
+        except Exception as exc:
+            logger.debug(
+                "Could not reset capability probe conversation %s: %s: %s", conversation_id, type(exc).__name__, exc
+            )
+            return exc
+        return None
+
+    errors = [
+        error
+        for error in await asyncio.gather(*(reset_async(conversation_id) for conversation_id in ordered))
+        if error is not None
+    ]
+    if errors:
+        logger.warning(
+            "Could not release %d of %d capability probe conversations; last error: %s: %s",
+            len(errors),
+            len(ordered),
+            type(errors[-1]).__name__,
+            errors[-1],
+        )
 
 
 def _new_conversation_id() -> str:
@@ -269,7 +333,7 @@ def _new_conversation_id() -> str:
     Returns:
         str: A conversation id of the form ``"capability-probe-<uuid>"``.
     """
-    return f"capability-probe-{uuid.uuid4()}"
+    return _track_probe_conversation(f"capability-probe-{uuid.uuid4()}")
 
 
 def _probe_metadata(extra: dict[str, str | int] | None = None) -> dict[str, str | int]:
@@ -320,7 +384,8 @@ async def _send_and_check_async(
     exponential backoff. Deterministic errors that will not become valid on
     a retry (``ValueError``, ``TypeError``, ``AttributeError`` — typically
     from message validation or programmer error in a probe payload) fail
-    the probe immediately. An explicit error response from the target is
+    the probe immediately. An explicit error response from the target, or an
+    HTTP status that rejects the request (see ``_is_feature_rejection``), is
     treated as deterministic and never retried.
 
     Args:
@@ -369,6 +434,11 @@ async def _send_and_check_async(
         except Exception as exc:
             last_exc = exc
             logger.debug("%s failed (attempt %d/%d): %s", label, attempt + 1, attempts, exc)
+            if _is_feature_rejection(exc):
+                # The target refused the request; resending it will not change the answer.
+                logger.info("%s was rejected: %s", label, exc)
+                _record_failure(exc)
+                return False
             if attempt + 1 < attempts:
                 await _sleep_before_retry_async(attempt=attempt)
             continue
@@ -743,11 +813,7 @@ def _supports_chat_probes(target: PromptTarget) -> bool:
     Returns:
         bool: Whether chat features can be sent by this adapter.
     """
-    from pyrit.prompt_target.litellm_chat_target import LiteLLMChatTarget
-    from pyrit.prompt_target.openai.openai_chat_target import OpenAIChatTarget
-    from pyrit.prompt_target.openai.openai_response_target import OpenAIResponseTarget
-
-    return isinstance(target, (OpenAIChatTarget, OpenAIResponseTarget, LiteLLMChatTarget))
+    return bool(getattr(type(target), "_SUPPORTS_CHAT_CAPABILITY_PROBES", False))
 
 
 async def _discover_capability_flags_async(
@@ -838,8 +904,91 @@ async def _discover_capability_flags_async(
 # on disk are skipped (logged and excluded from the result).
 DEFAULT_TEST_ASSETS: dict[PromptDataType, str] = {
     "audio_path": str(_TARGET_CAPABILITIES_DATASET_PATH / "probe_audio.wav"),
+    "binary_path": str(_TARGET_CAPABILITIES_DATASET_PATH / "probe_file.pdf"),
     "image_path": str(_TARGET_CAPABILITIES_DATASET_PATH / "probe_image.png"),
 }
+
+# A file whose extension no provider recognizes, sent as ``application/octet-stream``. File type
+# discovery sends it first to learn whether the target accepts files of types it does not know.
+UNKNOWN_FILE_TYPE_PROBE_ASSET: str = str(_TARGET_CAPABILITIES_DATASET_PATH / "probe_file.random")
+
+# Common files sent one at a time after ``UNKNOWN_FILE_TYPE_PROBE_ASSET``. Each accepted file adds its MIME
+# type, derived from its extension, to ``input_file_types``. Callers can override the list with the
+# ``test_file_assets`` parameter of ``discover_target_capabilities_async``.
+DEFAULT_FILE_TYPE_PROBE_ASSETS: tuple[str, ...] = tuple(
+    str(_TARGET_CAPABILITIES_DATASET_PATH / f"probe_file.{extension}")
+    for extension in ("pdf", "docx", "xlsx", "txt", "md", "csv", "json", "html")
+)
+
+
+async def _discover_input_file_types_async(
+    *,
+    target: PromptTarget,
+    test_file_assets: Sequence[str] | None,
+    per_probe_timeout_s: float,
+    retries: int,
+    combination: frozenset[PromptDataType] = _TEXT_AND_FILE_MODALITY,
+) -> tuple[frozenset[str], frozenset[str], str | None]:
+    """
+    Probe which file types ``target`` accepts as ``binary_path`` input.
+
+    Each probe sends one file, with a short text piece when ``combination`` includes
+    text: ``UNKNOWN_FILE_TYPE_PROBE_ASSET`` (a file of unknown type) and then each
+    listed file. Each accepted file adds its MIME type, so an accepted unknown file
+    adds ``application/octet-stream``. Only a target that accepts every file is
+    assumed to accept any file type.
+
+    Args:
+        target (PromptTarget): The target to probe.
+        test_file_assets (Sequence[str] | None): Files to send after the file of
+            unknown type. Defaults to ``DEFAULT_FILE_TYPE_PROBE_ASSETS``.
+        per_probe_timeout_s (float): Per-attempt timeout (seconds).
+        retries (int): Additional attempts after a transient failure.
+        combination (frozenset[PromptDataType]): The pieces each probe sends: a file
+            with text, or a file alone. Defaults to a file with text.
+
+    Returns:
+        tuple[frozenset[str], frozenset[str], str | None]: The accepted file types
+        (``ANY_FILE_TYPE`` when every file was accepted), the MIME types of rejected
+        files, and an accepted file to use for file modality probes (None when no
+        file was accepted).
+
+    Raises:
+        FileNotFoundError: If a probe file does not exist.
+    """
+    listed = test_file_assets if test_file_assets is not None else DEFAULT_FILE_TYPE_PROBE_ASSETS
+    probes = [UNKNOWN_FILE_TYPE_PROBE_ASSET, *listed]
+    missing = await asyncio.to_thread(lambda: [asset for asset in probes if not Path(asset).is_file()])
+    if missing:
+        raise FileNotFoundError(f"File type probe assets not found: {missing}")
+
+    accepted: set[str] = set()
+    rejected: set[str] = set()
+    accepted_asset: str | None = None
+    with _permissive_configuration(target=target, extra_input_modalities={combination}):
+        for asset in probes:
+            file_type = get_file_mime_type(asset)
+            message = await asyncio.to_thread(
+                _create_test_message,
+                modalities=combination,
+                test_assets={"binary_path": asset},
+                text=target.capability_probe_text,
+            )
+            if not await _send_and_check_async(
+                target=target,
+                message=message,
+                timeout_s=per_probe_timeout_s,
+                retries=retries,
+                label=f"File type probe {Path(asset).name} ({file_type})",
+            ):
+                rejected.add(file_type)
+                continue
+            accepted_asset = accepted_asset or asset
+            accepted.add(file_type)
+    if not rejected:
+        # The unknown file and every common file went through, so assume any file does.
+        accepted = {ANY_FILE_TYPE}
+    return frozenset(accepted), frozenset(rejected), accepted_asset
 
 
 async def _discover_input_modalities_async(
@@ -911,7 +1060,12 @@ async def _discover_input_modalities_async(
                     queried.add(combination)
                 continue
             try:
-                message = await asyncio.to_thread(_create_test_message, modalities=combination, test_assets=assets)
+                message = await asyncio.to_thread(
+                    _create_test_message,
+                    modalities=combination,
+                    test_assets=assets,
+                    text=target.capability_probe_text,
+                )
             except FileNotFoundError as exc:
                 # Skip combinations we cannot construct a valid probe payload for.
                 logger.info("Skipping modality %s: %s", combination, exc)
@@ -960,7 +1114,12 @@ async def _check_control_request_async(
     with _permissive_configuration(target=target):
         for combination in combinations:
             try:
-                message = await asyncio.to_thread(_create_test_message, modalities=combination, test_assets=assets)
+                message = await asyncio.to_thread(
+                    _create_test_message,
+                    modalities=combination,
+                    test_assets=assets,
+                    text=target.capability_probe_text,
+                )
             except (FileNotFoundError, ValueError) as exc:
                 logger.info("Cannot prepare control input %s: %s", sorted(combination), exc)
                 failures.append(f"Could not prepare {sorted(combination)}: {_describe_error(exc)}")
@@ -990,6 +1149,7 @@ async def discover_target_capabilities_async(
     retries: int = 1,
     apply: bool = False,
     raise_on_error: bool = False,
+    test_file_assets: Sequence[str] | None = None,
 ) -> TargetCapabilities:
     """
     Discover capabilities with live requests, optionally applying the result.
@@ -998,7 +1158,22 @@ async def discover_target_capabilities_async(
     probe retain declared support. By default, errors are best-effort negative
     results. Set ``raise_on_error`` when automatically applying results so an
     operational failure cannot replace working declarations. Strict discovery
-    first requires a successful control request using a declared input.
+    first requires a successful control request using a declared input; after
+    it passes, a probe the provider rejects (HTTP 400, 404, 415, 422, or 501)
+    marks that feature unsupported, while other failures abort discovery.
+    Each probe conversation is then released with ``reset_conversation_async``,
+    including after failure or cancellation; the target itself stays open.
+
+    When the checked input combinations include ``binary_path``, discovery also
+    finds which file types the target accepts. It sends a file of unknown type and
+    each file in ``test_file_assets``. If the target accepts every one,
+    ``input_file_types`` becomes ``*/*``, an upper bound like every probe result.
+    Otherwise it lists the MIME type of each accepted file, including
+    ``application/octet-stream`` when the unknown file was accepted. Accepted file
+    types are added to the declared ones, and in every mode a declared file type
+    that covers a rejected file is removed, so ``*/*`` is dropped once any probe
+    file is refused. In best-effort mode a timeout or service error also counts as
+    a rejection; strict mode stops on those instead.
 
     Args:
         target (PromptTarget): Target to probe.
@@ -1010,6 +1185,10 @@ async def discover_target_capabilities_async(
         retries (int): Additional attempts after a failed request.
         apply (bool): Install the completed result on the target.
         raise_on_error (bool): Raise on inconclusive operational errors.
+        test_file_assets (Sequence[str] | None): Files whose types are checked
+            after the file of unknown type. Defaults to
+            ``DEFAULT_FILE_TYPE_PROBE_ASSETS`` (PDF, Word, Excel, plain text,
+            Markdown, CSV, JSON, and HTML).
 
     Returns:
         TargetCapabilities: Probed support, merged with untested declarations.
@@ -1018,6 +1197,8 @@ async def discover_target_capabilities_async(
         CapabilityDiscoveryError: A check was inconclusive in strict mode.
     """
     token = _RAISE_ON_PROBE_ERROR.set(raise_on_error)
+    conversation_ids: set[str] = set()
+    conversations_token = _PROBE_CONVERSATION_IDS.set(conversation_ids)
     try:
         if raise_on_error:
             await _check_control_request_async(
@@ -1031,9 +1212,14 @@ async def discover_target_capabilities_async(
             capabilities=capabilities,
             retries=retries,
             apply=apply,
+            test_file_assets=test_file_assets,
         )
     finally:
+        _PROBE_CONVERSATION_IDS.reset(conversations_token)
         _RAISE_ON_PROBE_ERROR.reset(token)
+        await _reset_probe_conversations_async(
+            target=target, conversation_ids=conversation_ids, timeout_s=per_probe_timeout_s
+        )
 
 
 async def _discover_target_capabilities_async(
@@ -1045,11 +1231,12 @@ async def _discover_target_capabilities_async(
     capabilities: Iterable[CapabilityName] | None = None,
     retries: int = 1,
     apply: bool = False,
+    test_file_assets: Sequence[str] | None = None,
 ) -> TargetCapabilities:
     """
-    Probe both the boolean capability flags and the input modality combinations
-    that ``target`` accepts, and return a merged best-effort
-    ``TargetCapabilities``.
+    Probe the boolean capability flags, the input modality combinations, and
+    (when ``binary_path`` is checked) the file types that ``target`` accepts,
+    and return a merged best-effort ``TargetCapabilities``.
 
     Boolean capabilities with a registered probe are checked with live
     requests; capabilities without a probe fall back to the target's
@@ -1082,6 +1269,9 @@ async def _discover_target_capabilities_async(
              Probe results are an upper bound (the request was accepted, not
             necessarily honored), so leave this False when you want to inspect
             or diff the result before committing to it. Defaults to False.
+        test_file_assets (Sequence[str] | None): Files whose types are checked
+            after the file of unknown type. Defaults to
+            ``DEFAULT_FILE_TYPE_PROBE_ASSETS``.
 
     Returns:
         TargetCapabilities: A merged capability view: probed where possible,
@@ -1092,6 +1282,28 @@ async def _discover_target_capabilities_async(
         logger.info("Retaining declared capabilities for %s: no verified chat probes.", type(target).__name__)
         capabilities_to_probe = []
         test_modalities = set()
+
+    declared = target.capabilities
+    checked_modalities = declared.input_modalities if test_modalities is None else frozenset(test_modalities)
+    accepted_file_types: frozenset[str] = frozenset()
+    rejected_file_types: frozenset[str] = frozenset()
+    if any("binary_path" in combination for combination in checked_modalities):
+        # Send probe files the way the target takes files: alone when it is checked for file-only input
+        # but not for a file with text, e.g. HTTPXAPITarget, which sends only the first piece.
+        file_only = _FILE_ONLY_MODALITY in checked_modalities and _TEXT_AND_FILE_MODALITY not in checked_modalities
+        accepted_file_types, rejected_file_types, accepted_file = await _discover_input_file_types_async(
+            target=target,
+            test_file_assets=test_file_assets,
+            per_probe_timeout_s=per_probe_timeout_s,
+            retries=retries,
+            combination=_FILE_ONLY_MODALITY if file_only else _TEXT_AND_FILE_MODALITY,
+        )
+        if accepted_file is not None and (test_assets is None or "binary_path" not in test_assets):
+            # Check file combinations with a file the target accepts, not one it rejects for its type.
+            test_assets = {
+                **(test_assets if test_assets is not None else DEFAULT_TEST_ASSETS),
+                "binary_path": accepted_file,
+            }
 
     queried_caps = await _discover_capability_flags_async(
         target=target,
@@ -1107,7 +1319,6 @@ async def _discover_target_capabilities_async(
         retries=retries,
     )
 
-    declared = target.capabilities
     # If the caller narrows the capability set, leave the rest at their
     # declared values instead of silently forcing them to False.
     probed: set[CapabilityName] = (
@@ -1131,12 +1342,21 @@ async def _discover_target_capabilities_async(
     else:
         probed_modalities = declared.input_modalities if test_modalities is None else frozenset(test_modalities)
         resolved_input_modalities = frozenset(queried_modalities | (declared.input_modalities - probed_modalities))
+    # In every mode, a rejected file is taken as evidence the target refuses its type, so a declared type
+    # that covers it is dropped, e.g. "*/*" or "text/*" after a rejected text file.
+    resolved_file_types = accepted_file_types | frozenset(
+        declared_type
+        for declared_type in declared.input_file_types
+        if not any(_file_type_covers(accepted=declared_type, file_type=rejected) for rejected in rejected_file_types)
+    )
 
     resolved = declared.model_copy(
         update={
             **{capability.value: _resolve(capability) for capability in CapabilityName},
             "supports_editable_history": resolved_editable_history,
             "input_modalities": resolved_input_modalities,
+            # Validation drops entries another entry covers, e.g. "application/pdf" under "*/*".
+            "input_file_types": TargetCapabilities(input_file_types=resolved_file_types).input_file_types,
         }
     )
     if apply:
@@ -1149,6 +1369,7 @@ def _create_test_message(
     *,
     modalities: frozenset[PromptDataType],
     test_assets: dict[PromptDataType, str],
+    text: str = "test",
 ) -> Message:
     """
     Build a minimal ``Message`` that exercises ``modalities``.
@@ -1157,6 +1378,7 @@ def _create_test_message(
         modalities (frozenset[PromptDataType]): The modalities to include.
         test_assets (dict[PromptDataType, str]): Mapping from non-text
             modality to a file path used for the probe.
+        text (str): The text piece's value. Defaults to ``"test"``.
 
     Returns:
         Message: A message containing one piece per modality.
@@ -1165,7 +1387,7 @@ def _create_test_message(
         FileNotFoundError: If a configured asset path does not exist.
         ValueError: If a non-text modality has no configured asset.
     """
-    conversation_id = f"modality-probe-{uuid.uuid4()}"
+    conversation_id = _track_probe_conversation(f"modality-probe-{uuid.uuid4()}")
     pieces: list[MessagePiece] = []
 
     for modality in modalities:
@@ -1173,7 +1395,7 @@ def _create_test_message(
             pieces.append(
                 MessagePiece(
                     role="user",
-                    original_value="test",
+                    original_value=text,
                     original_value_data_type="text",
                     conversation_id=conversation_id,
                     prompt_metadata=_probe_metadata(),
