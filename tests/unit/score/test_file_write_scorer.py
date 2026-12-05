@@ -138,7 +138,7 @@ def test_scorer_identifier_retains_source_child(tmp_path: Path) -> None:
     identifier = FileWriteScorer(source=source).get_identifier()
 
     assert identifier.children["source"] == source.get_identifier()
-    assert identifier.params["matching_version"] == 3
+    assert identifier.params["matching_version"] == 4
     assert "surface" not in identifier.params
     assert identifier.hash != FileWriteScorer(source=LocalFileSurfaceSource(root=tmp_path / "x")).get_identifier().hash
     assert ComponentIdentifier.model_validate_json(identifier.model_dump_json()).children == identifier.children

@@ -27,7 +27,7 @@ class OutputMatchesScorer(MessageTrueFalseScorer):
 
     def _build_identifier(self) -> ComponentIdentifier:
         return self._create_identifier(
-            params={"matching_version": 1},
+            params={"matching_version": 2},
             score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
         )
 
