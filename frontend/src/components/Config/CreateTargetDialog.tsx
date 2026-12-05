@@ -476,7 +476,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
   // Without the type's details, still require the model every OpenAI type needs. The suggested name then includes
   // it, which keeps it off names such as `openai_chat` that startup initializers use.
   const modelNameRequired = modelNameParameter
-    ? Boolean(modelNameParameter.required)
+    ? modelNameParameter.required
     : metadataUnavailableForSelection && isOpenAi
   const underlyingModelRequired = Boolean(underlyingModelParameter?.required)
   const apiKeyRequired = Boolean(apiKeyParameter?.required) && !isIdentity && !isNoKey

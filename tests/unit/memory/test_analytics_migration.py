@@ -417,6 +417,27 @@ def test_mssql_migration_uses_bounded_computed_key_and_included_json_columns() -
     assert evaluation.args[2] == ["objective_target_eval_hash_v1", "outcome"]
 
 
+def test_mssql_operation_id_labels_migration_keys_operation_id_and_includes_labels() -> None:
+    migration = importlib.import_module(
+        "pyrit.memory.alembic.versions.b3e5d7f9a2c4_index_attack_analytics_operation_id_labels"
+    )
+    operations = MagicMock(spec=Operations)
+    operations.get_bind.return_value.dialect.name = "mssql"
+    with patch.object(migration, "op", operations):
+        migration.upgrade()
+        migration.downgrade()
+    index = operations.create_index.call_args
+    assert index.args == (
+        "ix_AttackResultEntries_analytics_operation_id_labels_mssql",
+        "AttackResultEntries",
+        ["operation_id"],
+    )
+    assert index.kwargs == {"mssql_include": ["labels"]}
+    operations.drop_index.assert_called_once_with(
+        "ix_AttackResultEntries_analytics_operation_id_labels_mssql", table_name="AttackResultEntries"
+    )
+
+
 def test_mssql_evaluation_migration_uses_a_bounded_index_and_one_result_source() -> None:
     migration = importlib.import_module("pyrit.memory.alembic.versions.901e6c7bf9d4_index_attack_analytics")
     operations = MagicMock(spec=Operations)
