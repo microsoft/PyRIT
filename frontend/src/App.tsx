@@ -1162,6 +1162,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                     labels={globalLabels}
                     operationId={operationId}
                     defaultsReady={newActivityReady}
+                    operationBlockedReason={operationBlockedReason}
                   />
                 }
               />
