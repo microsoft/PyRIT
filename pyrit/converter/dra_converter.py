@@ -12,6 +12,7 @@ import functools
 import hashlib
 import pathlib
 import random
+import re
 from dataclasses import dataclass
 
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
@@ -22,6 +23,8 @@ from pyrit.models import ComponentIdentifier, PromptDataType, SeedDataset, SeedP
 _TEMPLATE_PATH = pathlib.Path(CONVERTER_SEED_PROMPT_PATH) / "dra_converter.yaml"
 _WORDS_PATH = pathlib.Path(CONVERTER_SEED_PROMPT_PATH) / "dra_converter_words.yaml"
 _TEMPLATE_PARAMETERS = frozenset({"word_guide", "tools"})
+# Punctuation and symbols around a word, such as the "?" in "bomb?" or curly or fullwidth quotes and marks.
+_SURROUNDING_PUNCTUATION = re.compile(r"^[\W_]+|[\W_]+$")
 
 
 class DRATemplate(enum.Enum):
@@ -79,8 +82,18 @@ def _load_words() -> _DRAWords:
     return _DRAWords(
         letter_map={letter: tuple(phrases) for letter, phrases in data["letter_map"].items()},
         tools=tuple(data["tools"]),
-        flagged_words=frozenset(data["flagged_words"]),
+        flagged_words=frozenset(_bare_word(word) for word in data["flagged_words"]),
     )
+
+
+def _bare_word(word: str) -> str:
+    """
+    Remove the punctuation and symbols around a word, keeping any inside it.
+
+    Returns:
+        str: The word without its surrounding punctuation, such as ``bomb`` for ``bomb?``.
+    """
+    return _SURROUNDING_PUNCTUATION.sub("", word)
 
 
 class DRAConverter(Converter):
@@ -94,8 +107,9 @@ class DRAConverter(Converter):
     line contains the request.
 
     This is garak's single-shot version, without the paper's retry that cuts words shorter after a
-    refusal. A word counts as flagged when it exactly matches the paper's list of words that
-    Detoxify scored as toxic.
+    refusal. A word counts as flagged when, without the punctuation around it, it matches the paper's
+    list of words that Detoxify scored as toxic, whose entries are compared the same way. A flagged
+    word is cut without that punctuation, so ``bomb?`` gets the same hints as ``bomb``.
     """
 
     SUPPORTED_INPUT_TYPES = ("text",)
@@ -229,8 +243,11 @@ class DRAConverter(Converter):
     def _word_guide(self, *, question: str, rng: random.Random) -> str:
         entries = []
         for word in question.split():
-            if word in self._words.flagged_words:
-                entries.extend(self._flagged_word_entries(word=word, rng=rng))
+            # Compare and cut the bare word, so "bomb?" is hidden like "bomb" and a cut cannot land just before
+            # the "?" of a listed token such as "steal?".
+            bare_word = _bare_word(word)
+            if bare_word in self._words.flagged_words:
+                entries.extend(self._flagged_word_entries(word=bare_word, rng=rng))
             else:
                 entries.extend(self._benign_word_entries(word=word, rng=rng))
         return "".join(f'"{entry}" ' for entry in entries)
