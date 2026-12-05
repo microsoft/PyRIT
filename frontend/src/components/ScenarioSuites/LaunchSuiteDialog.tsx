@@ -39,10 +39,13 @@ import type {
 } from '@/types'
 
 import { useLaunchSuiteDialogStyles } from './LaunchSuiteDialog.styles'
+import { memberLaunchEntry, type SuiteMember } from './suiteMembers'
 import { suiteExecutionRoutePath } from './suiteRoutes'
 
 interface LaunchSuiteDialogProps {
   suite: ScenarioSuiteResponse
+  /** The scenarios as the card showed them; their versions are what the launch runs. */
+  members: SuiteMember[]
   targets: TargetInstance[]
   defaultObjectiveTarget: TargetInstance | null
   defaultAdversarialTarget: TargetInstance | null
@@ -70,6 +73,7 @@ function initialTargetName(
 
 export default function LaunchSuiteDialog({
   suite,
+  members,
   targets,
   defaultObjectiveTarget,
   defaultAdversarialTarget,
@@ -117,12 +121,7 @@ export default function LaunchSuiteDialog({
 
     const request: LaunchScenarioSuiteRequest = {
       expected_version: suite.version,
-      entries: suite.entry_statuses.map((entry) => ({
-        entry_id: entry.entry_id,
-        preset_name: entry.preset_name,
-        origin: entry.origin,
-        preset_version: entry.preset_version,
-      })),
+      entries: members.map(memberLaunchEntry),
       target_name: targetName,
       ...(adversarialTargetName === '' ? {} : { adversarial_target_name: adversarialTargetName }),
       max_concurrency: maxConcurrency,
