@@ -37,6 +37,41 @@ class ToolExecutionMetadata(BaseModel):
         return cls.model_validate(metadata[cls.METADATA_KEY])
 
 
+class ToolCallProvenance(BaseModel):
+    """
+    Where a tool call's result came from. The target stores it with the result; the model never sees it.
+
+    A tool that runs on another system returns it with its output, so a stored result can be traced to
+    that system's records. ``code_execution_id`` is a code-execution backend's ID for the run that
+    produced the result. Copies of a conversation keep the provenance, so a copied result still points
+    to the run behind it.
+    """
+
+    METADATA_KEY: ClassVar[str] = "pyrit_tool_provenance"
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    code_execution_id: str = Field(min_length=1)
+
+    def to_metadata(self) -> dict[str, Any]:
+        """Return the metadata fragment for a function-call output piece."""
+        return {self.METADATA_KEY: self.model_dump(mode="json")}
+
+    @classmethod
+    def from_metadata(cls, *, metadata: dict[str, Any]) -> Self | None:
+        """
+        Read the recorded provenance.
+
+        Returns:
+            Self | None: The provenance, or None if the target recorded none.
+
+        Raises:
+            ValueError: If the stored provenance is malformed.
+        """
+        if cls.METADATA_KEY not in metadata:
+            return None
+        return cls.model_validate(metadata[cls.METADATA_KEY])
+
+
 class ToolLoopStopReason(StrEnum):
     """Why a target's tool loop ended a turn before the model gave its answer."""
 

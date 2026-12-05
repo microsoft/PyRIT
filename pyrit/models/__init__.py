@@ -425,6 +425,7 @@ if TYPE_CHECKING:
     from pyrit.models.target.request_trace_context import RequestTraceContext
     from pyrit.models.target.tool_definition import ToolDefinition
     from pyrit.models.target.tool_execution_metadata import (
+        ToolCallProvenance,
         ToolCaptureCoverage,
         ToolCaptureGap,
         ToolExecutionMetadata,
@@ -515,6 +516,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ReasoningContentMetadata": "pyrit.models.target.reasoning_content_metadata",
     "RequestTraceContext": "pyrit.models.target.request_trace_context",
     "ToolDefinition": "pyrit.models.target.tool_definition",
+    "ToolCallProvenance": "pyrit.models.target.tool_execution_metadata",
     "ToolCaptureCoverage": "pyrit.models.target.tool_execution_metadata",
     "ToolCaptureGap": "pyrit.models.target.tool_execution_metadata",
     "ToolExecutionMetadata": "pyrit.models.target.tool_execution_metadata",
