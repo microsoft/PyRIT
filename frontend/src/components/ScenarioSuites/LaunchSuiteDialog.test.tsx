@@ -10,7 +10,10 @@ import { readUserPreferences } from '@/utils/userPreferences'
 import { makeTarget } from '@/test-utils/targetFixtures'
 import type { ScenarioSuiteResponse, TargetInstance } from '@/types'
 
+import { makePresetResponse } from '@/test-utils/scenarioSuiteFixtures'
+
 import LaunchSuiteDialog from './LaunchSuiteDialog'
+import { type SuiteMember, suiteMembers } from './suiteMembers'
 
 jest.mock('@/services/api', () => ({
   scenarioSuitesApi: {
@@ -88,6 +91,7 @@ function makeSuite({
 interface RenderOptions {
   targets?: TargetInstance[]
   suite?: ScenarioSuiteResponse
+  members?: SuiteMember[]
   defaultObjectiveTarget?: TargetInstance | null
   defaultAdversarialTarget?: TargetInstance | null
   labels?: Record<string, string>
@@ -98,8 +102,13 @@ interface RenderOptions {
 const onDismiss = jest.fn()
 const onSuiteChanged = jest.fn()
 
+function membersOf(suite: ScenarioSuiteResponse): SuiteMember[] {
+  return suiteMembers(suite, new Map(), new Map())
+}
+
 function renderDialog({
   suite = makeSuite(),
+  members = membersOf(suite),
   defaultObjectiveTarget = OBJECTIVE_TARGET,
   defaultAdversarialTarget = null,
   labels = {},
@@ -112,6 +121,7 @@ function renderDialog({
       <MemoryRouter>
         <LaunchSuiteDialog
           suite={suite}
+          members={members}
           targets={targets}
           defaultObjectiveTarget={defaultObjectiveTarget}
           defaultAdversarialTarget={defaultAdversarialTarget}
@@ -148,7 +158,7 @@ describe('LaunchSuiteDialog', () => {
 
   function dialog(options: RenderOptions) {
     return <FluentProvider theme={webLightTheme}><UserPreferencesProvider accountKey="local"><MemoryRouter>
-      <LaunchSuiteDialog suite={makeSuite()} targets={options.targets ?? [OBJECTIVE_TARGET, ADVERSARIAL_TARGET]}
+      <LaunchSuiteDialog suite={makeSuite()} members={membersOf(makeSuite())} targets={options.targets ?? [OBJECTIVE_TARGET, ADVERSARIAL_TARGET]}
         defaultObjectiveTarget={options.defaultObjectiveTarget ?? null}
         defaultAdversarialTarget={options.defaultAdversarialTarget ?? null}
         labels={{}} operationId={null} defaultsReady={options.defaultsReady ?? true}
@@ -273,6 +283,27 @@ describe('LaunchSuiteDialog', () => {
       '/scanner/history/suites/executions/execution-1',
     )
     expect(readUserPreferences('local').lastUsedTargets?.objective?.registryName).toBe('objective-target')
+  })
+
+  it('launches the scenario versions the card showed, so a later change is rejected rather than run', async () => {
+    const user = userEvent.setup()
+    const suite = makeSuite({ presetVersion: 'preset-v2' })
+    const shown = new Map([
+      ['first_preset', makePresetResponse(
+        { name: 'first_preset', scenario_name: 'airt.jailbreak' },
+        { version: 'preset-v1' },
+      )],
+    ])
+    renderDialog({ suite, members: suiteMembers(suite, shown, new Map()) })
+
+    await user.click(screen.getByTestId('confirm-launch-suite'))
+
+    await waitFor(() => expect(mockLaunch).toHaveBeenCalledWith('nightly_suite', expect.objectContaining({
+      entries: [
+        { entry_id: FIRST_ENTRY_ID, preset_name: 'first_preset', origin: 'stored', preset_version: 'preset-v1' },
+        { entry_id: SECOND_ENTRY_ID, preset_name: 'second_preset', origin: 'stored', preset_version: 'preset-v2' },
+      ],
+    })))
   })
 
   it('launches code-defined suites and presets with null versions', async () => {
