@@ -150,12 +150,14 @@ describe('DatasetSelection', () => {
     jest.restoreAllMocks()
   })
 
-  it('focuses the dataset name when the selection key matches the catalog', async () => {
+  it('shows the dataset name without moving focus when the selection key matches the catalog', async () => {
     renderSelection(datasetDetailPath(LOADED.selection_key))
 
     const heading = await screen.findByRole('heading', { level: 1, name: 'harmbench' })
-    await waitFor(() => expect(heading).toHaveFocus())
     expect(await screen.findByText('No examples in this dataset')).toBeInTheDocument()
+    // Like other pages, opening the page leaves focus alone, so no focus ring shows on load.
+    expect(heading).not.toHaveFocus()
+    expect(document.body).toHaveFocus()
     expect(screen.queryByText(/Individual examples are not yet listed/)).not.toBeInTheDocument()
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
     await waitFor(() => expect(seedCalls().length).toBeGreaterThan(0))
@@ -258,14 +260,18 @@ describe('DatasetSelection', () => {
     const post = jest.spyOn(apiClient, 'post').mockReturnValue(loading.promise)
     renderSelection(datasetDetailPath(notLoaded.selection_key))
 
-    await user.click(await screen.findByRole('button', { name: 'Load dataset' }))
+    const loadButton = await screen.findByRole('button', { name: 'Load dataset' })
+    loadButton.focus()
+    await user.keyboard('{Enter}')
 
     expect(post).toHaveBeenCalledWith('/datasets/load', { selection_key: notLoaded.selection_key }, { timeout: 300_000 })
-    expect(screen.getByText('Loading public-provider…')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Load dataset' })).not.toBeInTheDocument()
+    // The control stays mounted and focused while the load runs.
+    expect(screen.getByRole('button', { name: 'Loading public-provider…' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Loading public-provider…' })).toHaveAttribute('aria-disabled', 'true')
     catalog = [loaded]
     await act(async () => { loading.resolve({ data: loaded }) })
     expect(await screen.findByText('Loaded public-provider')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'public-provider' })).toHaveFocus()
     expect(screen.queryByRole('heading', { name: 'Not loaded yet' })).not.toBeInTheDocument()
     expect(await screen.findByRole('textbox', { name: 'Search objectives and prompts' })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'About public-provider' })).toHaveTextContent('3 objectives')
@@ -281,12 +287,15 @@ describe('DatasetSelection', () => {
     })
     renderSelection(datasetDetailPath(notLoaded.selection_key))
 
-    await user.click(await screen.findByRole('button', { name: 'Load dataset' }))
+    const loadButton = await screen.findByRole('button', { name: 'Load dataset' })
+    loadButton.focus()
+    await user.keyboard('{Enter}')
 
     expect(await screen.findByTestId('dataset-load-error')).toHaveTextContent(
       "Couldn't load public-provider. The provider stored no seeds for 'public-provider'.",
     )
     expect(screen.getByRole('button', { name: 'Load dataset' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Load dataset' })).toHaveFocus()
     expect(post).toHaveBeenCalledTimes(1)
     expect(seedCalls()).toEqual([])
   })
@@ -333,8 +342,7 @@ describe('DatasetSelection', () => {
     const key = '<img src=x onerror=alert(1)>'
     renderSelection(datasetDetailPath(key))
 
-    const heading = await screen.findByRole('heading', { name: 'Dataset not found' })
-    await waitFor(() => expect(heading).toHaveFocus())
+    expect(await screen.findByRole('heading', { name: 'Dataset not found' })).toBeInTheDocument()
     expect(screen.getByText(key)).toBeInTheDocument()
     expect(document.querySelector('img')).toBeNull()
     expect(document.querySelector('script')).toBeNull()

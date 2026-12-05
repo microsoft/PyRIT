@@ -51,7 +51,8 @@ export const useDatasetSelectionStyles = makeStyles({
     lineHeight: tokens.lineHeightBase600,
     fontWeight: tokens.fontWeightSemibold,
     overflowWrap: 'anywhere',
-    ':focus': {
+    // A finished Load dataset moves focus here; show a ring only when the user is on the keyboard.
+    ':focus-visible': {
       outline: `2px solid ${tokens.colorStrokeFocus2}`,
       outlineOffset: '2px',
     },

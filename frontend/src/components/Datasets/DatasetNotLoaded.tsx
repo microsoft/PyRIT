@@ -51,13 +51,16 @@ export default function DatasetNotLoaded({ dataset, onLoaded }: DatasetNotLoaded
         </MessageBar>
       ) : null}
       {dataset.provider_available ? (
-        loading ? (
-          <Spinner size="small" labelPosition="after" label={`Loading ${dataset.name}…`} />
-        ) : (
-          <Button className={styles.touchTarget} appearance="primary" icon={<ArrowDownloadRegular />} onClick={load}>
-            Load dataset
-          </Button>
-        )
+        // The button stays mounted while loading so keyboard focus stays on it.
+        <Button
+          className={styles.touchTarget}
+          appearance="primary"
+          icon={loading ? <Spinner size="tiny" /> : <ArrowDownloadRegular />}
+          disabledFocusable={loading}
+          onClick={load}
+        >
+          {loading ? `Loading ${dataset.name}…` : 'Load dataset'}
+        </Button>
       ) : null}
     </section>
   )

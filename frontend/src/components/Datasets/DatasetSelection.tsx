@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 
 import { MessageBar, MessageBarBody, Spinner, Text } from '@fluentui/react-components'
 import { ArrowLeftRegular } from '@fluentui/react-icons'
@@ -54,15 +54,13 @@ export default function DatasetSelection() {
     ? justLoaded
     : listed
 
-  useEffect(() => {
-    if (loading) return
-    headingRef.current?.focus()
-  }, [loading, selectionKey, listed?.selection_key])
-
   const handleLoaded = useCallback((loaded: DatasetInfo) => {
     setJustLoaded(loaded)
     refresh()
     toast(`Loaded ${loaded.name}`)
+    // The rows replace Load dataset, so its focus moves to the page heading. Opening
+    // the page moves no focus, like other pages, so a fresh load shows no focus ring.
+    headingRef.current?.focus()
   }, [refresh, toast])
 
   const title = loading
