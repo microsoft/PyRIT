@@ -152,7 +152,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
 
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent("dataset:named:babelscape_alert")}`);
     const about = page.getByRole("region", { name: "About babelscape_alert" });
-    await expect(about.getByRole("link", { name: "License: CC-BY-NC-SA-4.0", exact: true })).toHaveAttribute(
+    await expect(about.getByRole("link", { name: "License: CC-BY-NC-SA-4.0, Non-commercial", exact: true })).toHaveAttribute(
       "href",
       "https://spdx.org/licenses/CC-BY-NC-SA-4.0.html",
     );
@@ -176,7 +176,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(SELECTION_KEY)}`);
     const about = page.getByRole("region", { name: "About jailbreak_templates" });
     const surname = authors[0].trim().split(/\s+/).pop();
-    await about.getByRole("button", { name: `${surname} et al.`, exact: true }).click();
+    await about.getByRole("button", { name: `${surname} et al.` }).click();
     const everyone = page.getByRole("group", { name: "Authors and groups" });
     await expect(everyone.getByRole("listitem")).toHaveText([...authors, ...groups]);
   });

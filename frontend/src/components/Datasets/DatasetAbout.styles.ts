@@ -93,16 +93,23 @@ export const useDatasetAboutStyles = makeStyles({
   unknown: { color: tokens.colorNeutralForeground2 },
   authorsButton: {
     ...mobileTouchTargetHeight,
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    gap: tokens.spacingVerticalXXS,
     textAlign: 'start',
   },
   authorsSurface: {
     // The list renders in place, so it must sit above the sticky row toolbar (zIndex 2) that follows the card.
     zIndex: 3,
+    maxWidth: '360px',
+  },
+  // Only a list taller than most of the screen scrolls; the surface itself doesn't, so its arrow isn't clipped.
+  authorsLists: {
     display: 'flex',
     flexDirection: 'column',
     gap: tokens.spacingVerticalM,
-    maxWidth: '360px',
-    maxHeight: '320px',
+    maxHeight: '70vh',
     overflowY: 'auto',
   },
   names: {

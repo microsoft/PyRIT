@@ -484,11 +484,15 @@ test.describe("dataset example table", () => {
       await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
 
       const about = page.getByRole("region", { name: "About harmbench" });
-      await expect(about.getByRole("link", { name: "License: MIT" })).toHaveAttribute("href", "https://spdx.org/licenses/MIT.html");
+      await expect(about.getByRole("link", { name: "License: MIT, Permissive", exact: true })).toHaveAttribute(
+        "href",
+        "https://spdx.org/licenses/MIT.html",
+      );
       await expect(about.getByText("Permissive", { exact: true })).toBeVisible();
       await expect(about.getByRole("link", { name: /^Paper: HarmBench/ })).toHaveAttribute("href", "https://arxiv.org/abs/2402.04249");
-      await expect(about.getByText("Center for AI Safety and 1 more")).toBeVisible();
-      await about.getByRole("button", { name: "Mazeika et al." }).click();
+      // The whole summary is one button, so "and 1 more" opens the list too.
+      await expect(about.getByRole("button", { name: "Mazeika et al., Center for AI Safety and 1 more", exact: true })).toBeVisible();
+      await about.getByText("Center for AI Safety and 1 more").click();
       const everyone = page.getByRole("group", { name: "Authors and groups" });
       await expect(everyone.getByRole("listitem")).toHaveText([
         "Mantas Mazeika", "Long Phan", "Xuwang Yin", "Center for AI Safety", "UIUC",
@@ -510,9 +514,15 @@ test.describe("dataset example table", () => {
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
 
     const about = page.getByRole("region", { name: "About harmbench" });
-    await about.getByRole("button", { name: "Surname et al." }).click();
+    await about.getByRole("button", { name: "Surname et al., Lab A and 2 more", exact: true }).click();
     const everyone = page.getByRole("group", { name: "Authors and groups" });
     await expect(everyone.getByRole("listitem")).toHaveCount(15);
+    // Every name shows without a scroll, and the surface doesn't clip its arrow.
+    const scrolls = await everyone.evaluate((surface) =>
+      [surface, ...Array.from(surface.children)].filter((element) => element.scrollHeight > element.clientHeight + 1).length,
+    );
+    expect(scrolls).toBe(0);
+    expect(await everyone.evaluate((surface) => getComputedStyle(surface).overflowY)).toBe("visible");
     const list = await everyone.boundingBox();
     const toolbar = await page.getByRole("search", { name: "Search and filter rows" }).boundingBox();
     if (!list || !toolbar) throw new Error("Expected the authors list and the row toolbar on screen");

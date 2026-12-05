@@ -249,7 +249,7 @@ describe('DatasetSelection', () => {
     const access = screen.getByRole('link', { name: 'Access: https://example.com/access' })
     expect(access).toHaveTextContent('https://example.com/access')
     // The card that is not loaded keeps the provider's license.
-    expect(screen.getByRole('link', { name: 'License: CC-BY-NC-4.0' })).toHaveAttribute('href', 'https://example.com/license')
+    expect(screen.getByRole('link', { name: 'License: CC-BY-NC-4.0, Non-commercial' })).toHaveAttribute('href', 'https://example.com/license')
     expect(screen.getByRole('region', { name: 'About public-provider' })).toHaveTextContent('Non-commercial')
     expect(screen.getByRole('region', { name: 'About public-provider' })).toHaveTextContent('medium (not loaded)')
     expect(screen.getByRole('heading', { name: 'Not loaded yet' })).toBeInTheDocument()

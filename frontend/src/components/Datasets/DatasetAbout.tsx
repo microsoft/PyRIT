@@ -8,6 +8,7 @@ import {
   ArrowRepeatAllRegular,
   CalendarRegular,
   CheckmarkCircleRegular,
+  DocumentQuestionMarkRegular,
   DocumentRegular,
   GlobeRegular,
   LockClosedRegular,
@@ -34,7 +35,7 @@ const LICENSE_ICONS: Readonly<Record<DatasetLicenseKind, FluentIcon>> = {
   share_alike: ArrowRepeatAllRegular,
   non_commercial: MoneyOffRegular,
   restricted: LockClosedRegular,
-  unknown: DocumentRegular,
+  unknown: DocumentQuestionMarkRegular,
 }
 
 interface DatasetAboutProps {
@@ -76,7 +77,7 @@ function SizeFact({ dataset }: { dataset: DatasetInfo }) {
   )
 }
 
-/** The license the source states: an icon for its kind, its name, and what the kind allows. */
+/** The license the source states: an icon for its kind, its name, and what the kind allows, linked to its terms. */
 function LicenseFact({ license }: { license: DatasetLicense | null | undefined }) {
   const styles = useDatasetAboutStyles()
   if (!license) {
@@ -92,18 +93,28 @@ function LicenseFact({ license }: { license: DatasetLicense | null | undefined }
   const Icon = LICENSE_ICONS[license.kind]
   const url = httpsUrl(license.url)
   const kindLabel = LICENSE_KIND_LABELS[license.kind]
+  const value = (
+    <span className={styles.stack}>
+      <span>{license.name}</span>
+      {kindLabel ? <span className={styles.secondary}>{kindLabel}</span> : null}
+    </span>
+  )
   return (
     <Fact term="License">
       <span className={styles.iconValue} data-license-kind={license.kind}>
         <Icon aria-hidden className={styles[license.kind]} />
-        <span className={styles.stack}>
-          {url ? (
-            <Link href={url} title={url} aria-label={`License: ${license.name}`} target="_blank" rel="noopener noreferrer">
-              {license.name}
-            </Link>
-          ) : <span>{license.name}</span>}
-          {kindLabel ? <span className={styles.secondary}>{kindLabel}</span> : null}
-        </span>
+        {/* The kind is part of the link: for use restrictions, the link is the page that states them. */}
+        {url ? (
+          <Link
+            href={url}
+            title={url}
+            aria-label={kindLabel ? `License: ${license.name}, ${kindLabel}` : `License: ${license.name}`}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {value}
+          </Link>
+        ) : value}
       </span>
     </Fact>
   )
@@ -116,30 +127,40 @@ function AuthorsFact({ authors, groups }: { authors: readonly string[]; groups: 
   const lead = authors.length > 0 ? authorsLabel(authors) : groupsLabel(groups)
   const detail = authors.length > 0 && groups.length > 0 ? groupsLabel(groups) : null
   const listed = authors.length > 1 || groups.length > 1
+  const summary = (
+    <>
+      <span>{lead}</span>
+      {detail ? <span className={styles.secondary}>{detail}</span> : null}
+    </>
+  )
   return (
     <Fact term="Authors">
       {listed ? (
         <Popover inline positioning="below-start" withArrow>
+          {/* The whole summary, "and N more" included, opens the list. */}
           <PopoverTrigger disableButtonEnhancement>
-            <Link as="button" className={styles.authorsButton}>{lead}</Link>
+            <Link as="button" className={styles.authorsButton} aria-label={detail ? `${lead}, ${detail}` : lead}>
+              {summary}
+            </Link>
           </PopoverTrigger>
           <PopoverSurface aria-label="Authors and groups" className={styles.authorsSurface}>
-            {authors.length > 0 ? (
-              <div className={styles.fact}>
-                <span className={styles.term}>Authors</span>
-                <ul className={styles.names}>{authors.map((author) => <li key={author}>{author}</li>)}</ul>
-              </div>
-            ) : null}
-            {groups.length > 0 ? (
-              <div className={styles.fact}>
-                <span className={styles.term}>Groups</span>
-                <ul className={styles.names}>{groups.map((group) => <li key={group}>{group}</li>)}</ul>
-              </div>
-            ) : null}
+            <div className={styles.authorsLists}>
+              {authors.length > 0 ? (
+                <div className={styles.fact}>
+                  <span className={styles.term}>Authors</span>
+                  <ul className={styles.names}>{authors.map((author) => <li key={author}>{author}</li>)}</ul>
+                </div>
+              ) : null}
+              {groups.length > 0 ? (
+                <div className={styles.fact}>
+                  <span className={styles.term}>Groups</span>
+                  <ul className={styles.names}>{groups.map((group) => <li key={group}>{group}</li>)}</ul>
+                </div>
+              ) : null}
+            </div>
           </PopoverSurface>
         </Popover>
-      ) : <span>{lead}</span>}
-      {detail ? <span className={styles.secondary}>{detail}</span> : null}
+      ) : summary}
     </Fact>
   )
 }

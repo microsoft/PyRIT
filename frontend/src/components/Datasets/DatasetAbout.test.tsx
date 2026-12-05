@@ -114,10 +114,22 @@ describe('DatasetAbout', () => {
   it('links a declared license and says what its kind allows', () => {
     const about = renderAbout(LOADED)
 
-    const license = within(about).getByRole('link', { name: 'License: MIT' })
+    const license = within(about).getByRole('link', { name: 'License: MIT, Permissive' })
     expect(license).toHaveAttribute('href', 'https://spdx.org/licenses/MIT.html')
     expect(license).toHaveAttribute('target', '_blank')
     expect(fact(about, 'License')).toHaveTextContent('MITPermissive')
+  })
+
+  it('links the use restrictions to the page that states them', () => {
+    const terms = 'https://huggingface.co/datasets/ibm-research/AttaQ'
+    const about = renderAbout({
+      ...DATASET,
+      provider: { ...DATASET.provider!, license: { spdx_id: 'MIT', name: 'MIT', kind: 'restricted', url: terms } },
+    })
+
+    const license = within(about).getByRole('link', { name: 'License: MIT, Use restrictions' })
+    expect(license).toHaveAttribute('href', terms)
+    expect(within(license).getByText('Use restrictions')).toBeInTheDocument()
   })
 
   it.each([
@@ -134,6 +146,24 @@ describe('DatasetAbout', () => {
     expect(fact(about, 'License')).toHaveTextContent(`X-1.0${label}`)
     expect(fact(about, 'License').querySelector(`[data-license-kind="${kind}"]`)).not.toBeNull()
     expect(within(about).queryByRole('link', { name: /License/ })).not.toBeInTheDocument()
+  })
+
+  it('marks an unclassified license with its own icon, not the paper link\'s', () => {
+    const about = renderAbout({
+      ...LOADED,
+      provider: {
+        ...LOADED.provider!,
+        license: { spdx_id: null, name: 'MIT and source licenses', kind: 'unknown', url: 'https://example.com/terms' },
+      },
+    })
+
+    expect(within(about).getByRole('link', { name: 'License: MIT and source licenses' })).toHaveTextContent(
+      /^MIT and source licenses$/,
+    )
+    const licenseIcon = fact(about, 'License').querySelector('svg')
+    const paperIcon = within(about).getByRole('link', { name: /^Paper:/ }).parentElement?.querySelector('svg')
+    expect(licenseIcon?.innerHTML).toBeTruthy()
+    expect(licenseIcon?.innerHTML).not.toEqual(paperIcon?.innerHTML)
   })
 
   it('shows an unclassified license by name alone', () => {
@@ -166,9 +196,9 @@ describe('DatasetAbout', () => {
     const user = userEvent.setup()
     const about = renderAbout(LOADED)
 
-    const authors = within(about).getByRole('button', { name: 'Mazeika et al.' })
-    expect(fact(about, 'Authors')).toHaveTextContent('Center for AI Safety and 1 more')
-    await user.click(authors)
+    const authors = within(about).getByRole('button', { name: 'Mazeika et al., Center for AI Safety and 1 more' })
+    // "and 1 more" is part of the button, so selecting it lists everyone too.
+    await user.click(within(authors).getByText('Center for AI Safety and 1 more'))
 
     const everyone = await screen.findByRole('group', { name: 'Authors and groups' })
     expect(within(everyone).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
@@ -184,6 +214,23 @@ describe('DatasetAbout', () => {
 
     expect(fact(about, 'Authors')).toHaveTextContent(/^Ada First$/)
     expect(within(about).queryByRole('button', { name: 'Ada First' })).not.toBeInTheDocument()
+  })
+
+  it.each([null, []])('shows no authors for a loaded dataset whose seeds name none (%p)', (authors) => {
+    const about = renderAbout({ ...LOADED, authors, groups: [] })
+
+    expect(within(about).queryByText('Authors')).not.toBeInTheDocument()
+  })
+
+  it('leads with the first group when the seeds name only groups', async () => {
+    const user = userEvent.setup()
+    const about = renderAbout({ ...LOADED, authors: [], groups: ['Lab A', 'Lab B'] })
+
+    await user.click(within(about).getByRole('button', { name: 'Lab A and 1 more' }))
+
+    const everyone = await screen.findByRole('group', { name: 'Authors and groups' })
+    expect(within(everyone).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['Lab A', 'Lab B'])
+    expect(within(everyone).queryByText('Authors')).not.toBeInTheDocument()
   })
 
   it('shows authors only once the dataset is loaded', () => {
