@@ -320,7 +320,14 @@ def _save_authentication_record(*, authentication_record: Any, path: Path) -> No
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with ExitStack() as cleanup:
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as staged:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f"{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as staged:
                 temporary_path = Path(staged.name)
                 cleanup.callback(temporary_path.unlink, missing_ok=True)
                 staged.write(authentication_record.serialize())
