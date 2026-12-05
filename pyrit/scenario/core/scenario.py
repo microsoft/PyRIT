@@ -88,6 +88,7 @@ from pyrit.models.scenario_readiness import (
 from pyrit.prompt_target import PromptTarget, TargetRequirements
 from pyrit.registry import ScorerRegistry
 from pyrit.registry.resolution import resolve_declared_params, resolve_reference_value
+from pyrit.scenario.core._objective_failure_tracker import ObjectiveFailureTracker
 from pyrit.scenario.core._technique_resolution import (
     TechniqueResolutionError,
     resolve_technique_factories_for_techniques,
@@ -2873,6 +2874,7 @@ class Scenario(ABC):
             ValueError: If the scenario has no atomic attacks configured. If your scenario
                 requires initialization, call await scenario.initialize() first.
             ScenarioPartialFailureException: If an atomic attack only partially completes.
+            ExceptionGroup: If more than one atomic attack fails; it holds every failure.
             RuntimeError: If the scenario fails for any other reason while executing.
 
         Example:
@@ -3032,8 +3034,7 @@ class Scenario(ABC):
         # Semaphore(max_concurrency) so the global in-flight budget (parameter-build +
         # attack-execution units of work) never exceeds max_concurrency, regardless of
         # how work is distributed across atomic attacks. At max_concurrency=1 the pool
-        # reduces to a single worker, naturally giving serial execution with
-        # abort-on-first-failure.
+        # reduces to a single worker, naturally giving serial execution.
         try:
             await self._execute_atomic_attacks_parallel_async(
                 remaining_attacks=remaining_attacks,
@@ -3128,12 +3129,15 @@ class Scenario(ABC):
         budget never exceeds ``max_concurrency`` regardless of how work is distributed
         across atomic attacks.
 
-        Failure semantics: when an in-flight atomic attack raises or returns
-        ``has_incomplete``, the worker pool stops pulling new atomic attacks from the
-        queue. Already-started atomic attacks are allowed to finish (so their partial
-        work persists for resume). If more than one in-flight attack ends up failing,
-        every failure is surfaced: a single failure is re-raised as-is, multiple
-        failures are wrapped in an ``ExceptionGroup`` so callers see all of them.
+        Failure semantics: a failed objective is recorded and the remaining atomic attacks
+        still run, unless ``ObjectiveFailureTracker`` finds that the failure would fail
+        every remaining objective too: a system-wide error such as a rejected credential,
+        or the same error on several objectives. Then, or when an in-flight atomic attack
+        raises, the worker pool stops pulling new atomic attacks from the queue.
+        Already-started atomic attacks are allowed to finish (so their partial work
+        persists for resume). Every failure is surfaced: a single failure is re-raised
+        as-is, multiple failures are wrapped in an ``ExceptionGroup`` so callers see all
+        of them.
         Cancellation stops queue admission and cancels and drains all workers before
         propagating, including when it originates inside an atomic attack.
         Workers already processing cancellation are drained without a second request.
@@ -3182,6 +3186,7 @@ class Scenario(ABC):
             queue.put_nowait(atomic_attack)
 
         stop_event = asyncio.Event()
+        failure_tracker = ObjectiveFailureTracker()
         supervisor = asyncio.current_task()
         assert supervisor is not None, "Scenario worker pool requires a running task."
         initial_cancellations = supervisor.cancelling()
@@ -3205,7 +3210,9 @@ class Scenario(ABC):
                         operation_id=self._operation_id,
                     )
                     outcomes.append((atomic_attack, result))
-                    if result.has_incomplete:
+                    stop_reason = failure_tracker.record_failures(incomplete_objectives=result.incomplete_objectives)
+                    if stop_reason is not None:
+                        logger.warning(f"Scenario '{self._name}' won't start further atomic attacks: {stop_reason}.")
                         stop_event.set()
                 except Exception as exc:
                     exc.add_note(
@@ -3222,9 +3229,9 @@ class Scenario(ABC):
                     pbar.update(1)
 
         # Cap workers at max_concurrency: that's also the objective-budget cap, and it's
-        # the natural place to enforce "don't start new atomic attacks after a failure"
-        # without losing parallelism for the common case where remaining_attacks fits in
-        # the budget.
+        # the natural place to enforce "don't start new atomic attacks after a system-wide
+        # failure" without losing parallelism for the common case where remaining_attacks
+        # fits in the budget.
         worker_count = min(max_concurrency, len(remaining_attacks))
         # Workers and nested executors inherit this observation scope, not new scheduler state.
         with _observe_interrupted_executions(record_interrupted):
