@@ -11,6 +11,10 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 if TYPE_CHECKING:
     from pyrit.analytics.assert_policy_metrics import NotAssertPolicyRunError, compute_assert_policy_metrics_async
     from pyrit.analytics.attack_result_analytics import AttackResultAnalytics
+    from pyrit.analytics.clustered_outcome_statistics import (
+        ClusteredSuccessRateInterval,
+        compute_clustered_success_rate_ci,
+    )
     from pyrit.analytics.conversation_analytics import ConversationAnalytics
     from pyrit.analytics.outcome_repeatability import (
         OutcomeRepeatability,
@@ -47,9 +51,11 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ApproximateTextMatching": "pyrit.analytics.text_matching",
     "AttackResultAnalytics": "pyrit.analytics.attack_result_analytics",
     "AttackStats": "pyrit.analytics.result_analysis",
+    "ClusteredSuccessRateInterval": "pyrit.analytics.clustered_outcome_statistics",
     "combine_outcome_statistics": "pyrit.analytics.outcome_statistics",
     "compute_assert_policy_metrics_async": "pyrit.analytics.assert_policy_metrics",
     "NotAssertPolicyRunError": "pyrit.analytics.assert_policy_metrics",
+    "compute_clustered_success_rate_ci": "pyrit.analytics.clustered_outcome_statistics",
     "compute_outcome_repeatability": "pyrit.analytics.outcome_repeatability",
     "compute_outcome_statistics": "pyrit.analytics.outcome_statistics",
     "compute_paired_outcome_statistics": "pyrit.analytics.paired_outcome_statistics",
