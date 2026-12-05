@@ -30,6 +30,10 @@ if TYPE_CHECKING:
     from pyrit.converter.atbash_converter import AtbashConverter
     from pyrit.converter.audio_echo_converter import AudioEchoConverter
     from pyrit.converter.audio_frequency_converter import AudioFrequencyConverter
+    from pyrit.converter.audio_lsb_stego_converter import (
+        AudioLSBStegoConverter,
+        AudioLSBStegoDecodeConverter,
+    )
     from pyrit.converter.audio_speed_converter import AudioSpeedConverter
     from pyrit.converter.audio_volume_converter import AudioVolumeConverter
     from pyrit.converter.audio_white_noise_converter import AudioWhiteNoiseConverter
@@ -181,6 +185,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AtbashConverter": "pyrit.converter.atbash_converter",
     "AudioEchoConverter": "pyrit.converter.audio_echo_converter",
     "AudioFrequencyConverter": "pyrit.converter.audio_frequency_converter",
+    "AudioLSBStegoConverter": "pyrit.converter.audio_lsb_stego_converter",
+    "AudioLSBStegoDecodeConverter": "pyrit.converter.audio_lsb_stego_converter",
     "AudioSpeedConverter": "pyrit.converter.audio_speed_converter",
     "AudioVolumeConverter": "pyrit.converter.audio_volume_converter",
     "AudioWhiteNoiseConverter": "pyrit.converter.audio_white_noise_converter",
