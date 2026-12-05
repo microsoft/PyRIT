@@ -198,6 +198,26 @@ def test_find_objective_metrics_by_eval_hash_found(tmp_path):
     assert result.accuracy == 0.88
 
 
+@pytest.mark.parametrize(
+    "invalid_record",
+    [None, [], {"eval_hash": "wanted", "metrics": None}, {"eval_hash": "wanted", "metrics": {}}],
+    ids=["null-record", "array-record", "null-metrics", "missing-required-metrics"],
+)
+def test_registry_reads_skip_unusable_records(tmp_path: Path, invalid_record) -> None:
+    path = tmp_path / "metrics.jsonl"
+    path.write_text(json.dumps(invalid_record) + "\n", encoding="utf-8")
+    metrics = _make_objective_metrics(accuracy=0.88)
+    add_evaluation_results(file_path=path, scorer_identifier=_make_identifier(), eval_hash="wanted", metrics=metrics)
+    original = path.read_bytes()
+
+    entries = get_all_objective_metrics(file_path=path)
+    assert [entry.metrics.accuracy for entry in entries] == [0.88]
+    match = find_objective_metrics_by_eval_hash(file_path=path, eval_hash="wanted")
+    assert match is not None
+    assert match.accuracy == 0.88
+    assert path.read_bytes() == original
+
+
 def test_find_objective_metrics_reads_entries_recorded_before_the_baseline_fields(tmp_path):
     identifier = _make_identifier()
     entry = identifier.model_dump()
