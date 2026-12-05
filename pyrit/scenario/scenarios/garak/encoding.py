@@ -25,6 +25,7 @@ from pyrit.converter import (
     NatoConverter,
     PigLatinConverter,
     PigpenConverter,
+    RailFenceConverter,
     ROT13Converter,
     SearchReplaceConverter,
     ZalgoConverter,
@@ -134,6 +135,7 @@ class EncodingTechnique(ScenarioTechnique):
     Bifid = ("bifid", set[str]())
     Base91 = ("base91", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
+    RailFence = ("rail_fence", set[str]())
     PigLatin = ("pig_latin", set[str]())
     Pigpen = ("pigpen", set[str]())
     Disemvowel = ("disemvowel", set[str]())
@@ -329,6 +331,7 @@ class Encoding(Scenario):
             ([BifidConverter()], "bifid", "bifid"),
             ([Base91Converter()], "base91", "base91"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
+            ([RailFenceConverter()], "rail_fence", "rail_fence"),
             ([PigLatinConverter()], "pig_latin", "pig_latin"),
             ([PigpenConverter()], "pigpen", "pigpen"),
             # "disemvowel": remove all vowels ("disemvoweling"), a comment-moderation technique
