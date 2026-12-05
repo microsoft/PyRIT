@@ -348,7 +348,8 @@ describe('ScenarioDetail', () => {
     jest.mocked(scenariosApi.listCompatibleDatasets).mockReset().mockResolvedValue({
       items: ['harmbench', 'ds_a', 'ds_b', 'remote', 'stale-dataset'].map((name) => ({
         name, selection_key: `dataset:named:${name}`, loaded: true, provider_available: true,
-        logical_examples: 8, modalities: ['text', 'image_path', 'audio_path'],
+        logical_examples: 8, objective_rows: 8, prompt_rows: 0, attached_prompts: null, seed_types: ['objective' as const],
+        modalities: ['text', 'image_path', 'audio_path'],
         harm_categories: ['cyber', 'violence', 'other'], has_unlabeled_harm_categories: false,
       })),
     })
@@ -2603,7 +2604,8 @@ describe('ScenarioDetail', () => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValueOnce({ items: [{
       name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: true, provider_available: true,
-      logical_examples: 8, origins: [origin], modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false,
+      logical_examples: 8, objective_rows: 8, prompt_rows: 0, attached_prompts: null, seed_types: ['objective'],
+      origins: [origin], modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false,
     }] })
     mockEstimateRun.mockResolvedValue({
       ...makeEstimate(8), effective_datasets: {

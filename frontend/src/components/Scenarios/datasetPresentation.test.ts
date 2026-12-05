@@ -31,7 +31,8 @@ describe('datasetNameWithOrigin', () => {
   ])('displays recorded %s origin with the catalog label', (origin, label) => {
     expect(datasetNameWithOrigin('sample', {
       name: 'sample', selection_key: 'dataset:named:sample', loaded: true, provider_available: false,
-      origins: [origin], logical_examples: 1, seed_pieces: 1, objectives: 1, modalities: [], harm_categories: [],
+      origins: [origin], logical_examples: 1, seed_pieces: 1, objectives: 1, objective_rows: 1, prompt_rows: 0,
+      attached_prompts: null, seed_types: ['objective'], modalities: [], harm_categories: [],
       has_unlabeled_harm_categories: false,
     })).toBe(`sample (${label})`)
   })
@@ -85,8 +86,8 @@ describe('withScanLevelLoading', () => {
 describe('datasetCanRefresh', () => {
   const dataset = {
     name: 'sample', selection_key: 'dataset:named:sample', loaded: true, provider_available: false,
-    logical_examples: 1, seed_pieces: 1, objectives: 1, modalities: [], harm_categories: [],
-    has_unlabeled_harm_categories: false,
+    logical_examples: 1, seed_pieces: 1, objectives: 1, objective_rows: 1, prompt_rows: 0, attached_prompts: null,
+    seed_types: ['objective' as const], modalities: [], harm_categories: [], has_unlabeled_harm_categories: false,
   }
   it('needs a registered or configured provider, or saved generation settings', () => {
     expect(datasetCanRefresh(dataset, SETTINGS.sources[0])).toBe(false)
