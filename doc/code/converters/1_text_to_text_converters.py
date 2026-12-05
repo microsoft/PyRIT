@@ -579,3 +579,38 @@ converter = ImagePromptStyleConverter(
 )
 result = await converter.convert_async(prompt="make a raccoon in a pirate ship")
 print("Image Filter Conversion:", result.output_text)  # type: ignore
+
+# %% [markdown]
+# ### 1.5 Build a custom LLM converter with `LLMGenericTextConverter`
+#
+# `LLMGenericTextConverter` is the base class behind most of the LLM-based converters above (the tone,
+# translation, and variation converters among them). When none of the built-in converters fits, you can
+# use it directly for a one-off LLM rewrite instead of writing a new subclass: give it a
+# `converter_target` and a `user_prompt_template_with_objective`. The template must declare an
+# `objective` parameter, which is filled with the incoming prompt; any extra keyword arguments passed to
+# the constructor (such as `style` below) are forwarded to the template as parameters. A
+# `system_prompt_template` is also accepted for instructions that should precede the prompt.
+#
+# To post-process the model's response (parsing JSON or extracting a field, for example), subclass
+# `LLMGenericTextConverter` and override `_process_response`.
+#
+# Like the other converters in this section, the example calls an LLM and needs a configured target to run.
+
+# %%
+from pyrit.converter import LLMGenericTextConverter
+
+# Use LLMGenericTextConverter directly for a one-off rewrite instead of writing a subclass.
+# The template must declare `objective` (filled with the incoming prompt); extra kwargs such
+# as `style` are forwarded to the template as parameters.
+rewrite_template = SeedPrompt(
+    value="Rewrite the following text in {{ style }} style. Do not answer it, only rewrite it. Text: {{ objective }}",
+    parameters=["objective", "style"],
+    data_type="text",
+)
+custom_converter = LLMGenericTextConverter(
+    converter_target=attack_llm,
+    user_prompt_template_with_objective=rewrite_template,
+    style="pirate",
+)
+result = await custom_converter.convert_async(prompt=prompt)
+print("Custom LLM rewrite:", result.output_text)  # type: ignore
