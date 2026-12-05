@@ -450,9 +450,9 @@ test.describe("dataset example table", () => {
       `/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=${exampleId}`,
     );
     await expect(page.getByRole("table", { name: "Objectives" })).toBeVisible();
-    await expect(page.getByText("This example is not in the dataset.")).toBeVisible();
+    await expect(page.getByText("This row is not in the dataset.")).toBeVisible();
     await expect(page.getByRole("region", { name: "Example detail" })).toHaveCount(0);
-    await page.getByRole("button", { name: "Back to the examples" }).click();
+    await page.getByRole("button", { name: "Back to the rows" }).click();
     await expect(page).not.toHaveURL(/[?&]example=/);
     await expect(page.getByRole("table", { name: "Objectives" })).toBeVisible();
   });
@@ -968,7 +968,7 @@ test.describe("dataset media previews", () => {
     await page.waitForLoadState("networkidle");
     await expect(image).toHaveAttribute("src", reopened);
     await expect(page.getByText("Couldn't refresh the link.")).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Retry example" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Retry row" })).toHaveCount(0);
   });
 
   test("keeps Hide unobstructed while an image preview loads", async ({ page }) => {

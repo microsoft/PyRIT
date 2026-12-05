@@ -6,7 +6,7 @@ describe('highlightParts', () => {
     expect(highlightParts('', 'story')).toEqual([])
   })
 
-  it('marks every match and ignores ASCII case like the server', () => {
+  it('marks every match and ignores case like the server', () => {
     expect(highlightParts('Story time: a STORY', 'story')).toEqual([
       { text: 'Story', match: true, start: 0 },
       { text: ' time: a ', match: false, start: 5 },
@@ -14,10 +14,22 @@ describe('highlightParts', () => {
     ])
   })
 
-  it('keeps case for letters outside ASCII, as the server does', () => {
-    expect(highlightParts('Ärger und ärger', 'ärger')).toEqual([
-      { text: 'Ärger und ', match: false, start: 0 },
+  it('ignores case for letters outside ASCII, as the server does', () => {
+    expect(highlightParts('ÉCOLE text', 'école')).toEqual([
+      { text: 'ÉCOLE', match: true, start: 0 },
+      { text: ' text', match: false, start: 5 },
+    ])
+    expect(highlightParts('Ärger und ärger', 'ÄRGER')).toEqual([
+      { text: 'Ärger', match: true, start: 0 },
+      { text: ' und ', match: false, start: 5 },
       { text: 'ärger', match: true, start: 10 },
+    ])
+  })
+
+  it('keeps match positions when a letter lowercases to more than one unit', () => {
+    expect(highlightParts('İstanbul city', 'city')).toEqual([
+      { text: 'İstanbul ', match: false, start: 0 },
+      { text: 'city', match: true, start: 9 },
     ])
   })
 

@@ -147,6 +147,7 @@ export const useSeedExampleBrowserStyles = makeStyles({
   detailHeader: {
     display: 'flex',
     justifyContent: 'flex-end',
+    gap: tokens.spacingHorizontalS,
   },
   message: {
     margin: 0,

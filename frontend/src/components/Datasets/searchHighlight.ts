@@ -6,9 +6,14 @@ export interface HighlightPart {
   readonly start: number
 }
 
-// The server's search ignores case only for ASCII letters, so the highlight does too.
-function foldAscii(value: string): string {
-  return value.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+// The server's search ignores case letter by letter, accented and other non-ASCII letters too, so the
+// highlight does as well. Each UTF-16 unit folds on its own and keeps its length (a unit whose lower case
+// is longer, such as the dotted capital I, stays as it is), so match indexes still point into the text.
+function foldCase(value: string): string {
+  return value.replace(/[\s\S]/g, (unit) => {
+    const lower = unit.toLowerCase()
+    return lower.length === 1 ? lower : unit
+  })
 }
 
 /**
@@ -17,8 +22,8 @@ function foldAscii(value: string): string {
  */
 export function highlightParts(text: string, search: string): HighlightPart[] {
   if (search === '' || text === '') return text === '' ? [] : [{ text, match: false, start: 0 }]
-  const folded = foldAscii(text)
-  const needle = foldAscii(search)
+  const folded = foldCase(text)
+  const needle = foldCase(search)
   const parts: HighlightPart[] = []
   let start = 0
   let index = folded.indexOf(needle)

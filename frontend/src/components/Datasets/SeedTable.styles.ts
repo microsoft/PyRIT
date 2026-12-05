@@ -4,7 +4,7 @@ import { mobileTouchTarget, mobileTouchTargetHeight } from '@/styles/touchTarget
 
 // A clamped preview flows its line breaks as spaces, so a blank line doesn't use up a clamped
 // line; the expanded text keeps them.
-const clamp = (lines: number) => ({
+export const lineClamp = (lines: number) => ({
   display: '-webkit-box',
   WebkitBoxOrient: 'vertical' as const,
   WebkitLineClamp: lines,
@@ -73,8 +73,8 @@ export const useSeedTableStyles = makeStyles({
     overflowWrap: 'anywhere',
     wordBreak: 'break-word',
   },
-  clamp3: clamp(3),
-  clamp2: clamp(2),
+  clamp3: lineClamp(3),
+  clamp2: lineClamp(2),
   promptTag: {
     flexShrink: 0,
     marginTop: '2px',
@@ -102,7 +102,7 @@ export const useSeedTableStyles = makeStyles({
     flexWrap: 'wrap',
     gap: tokens.spacingHorizontalS,
     '& img, & video': {
-      maxWidth: '12rem',
+      maxWidth: 'min(12rem, 100%)',
       maxHeight: '8rem',
       objectFit: 'contain',
     },
@@ -187,6 +187,13 @@ export const useSeedTableStyles = makeStyles({
     margin: 0,
     paddingLeft: tokens.spacingHorizontalM,
     borderLeft: `2px solid ${tokens.colorBrandStroke2}`,
+  },
+  /** In the compact layout each label sits above its prompt, so the prompt keeps the table's width. */
+  attachedListStacked: {
+    gridTemplateColumns: 'minmax(0, 1fr)',
+    '& dt:empty': {
+      display: 'none',
+    },
   },
   attachedLabel: {
     margin: 0,

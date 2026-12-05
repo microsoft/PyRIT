@@ -426,9 +426,9 @@ test.describe("dataset examples against the real backend @seeded", () => {
     await page.goto(
       `/datasets/detail?selection_key=${encodeURIComponent(SELECTION_KEY)}&example=${mismatched}`,
     );
-    await expect(page.getByText("This example is not in the dataset.")).toBeVisible();
+    await expect(page.getByText("This row is not in the dataset.")).toBeVisible();
     await expect(page.getByRole("region", { name: "Example detail" })).toHaveCount(0);
-    await page.getByRole("button", { name: "Back to the examples" }).click();
+    await page.getByRole("button", { name: "Back to the rows" }).click();
     await expect(page).not.toHaveURL(/[?&]example=/);
     await expect(table).toBeVisible();
   });

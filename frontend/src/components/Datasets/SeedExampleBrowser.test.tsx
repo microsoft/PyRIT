@@ -480,6 +480,30 @@ describe('SeedExampleBrowser', () => {
     expect(within(screen.getByRole('table', { name: 'Objectives' })).getAllByRole('row')[1]).toHaveAttribute('aria-selected', 'false')
   })
 
+  it('offers Use in the details of a row that is not on this page, and only then', async () => {
+    const user = userEvent.setup()
+    const detail = { ...DETAIL, members: [member({ id: 'prompt', value: 'Template', sequence: 0, role: 'user' })] }
+    const successfulGet = mockGet.getMockImplementation()
+    mockGet.mockImplementation((url: string, ...args: unknown[]) => (
+      String(url).startsWith('/datasets/seeds/') ? Promise.resolve({ data: detail }) : successfulGet?.(url, ...args)
+    ))
+    renderBrowser('&example=example-1')
+    expect(await screen.findByRole('heading', { level: 2, name: 'alpha' })).toBeInTheDocument()
+    // The row's own menu is on the page, so the details add no second Use control.
+    expect(screen.queryByRole('button', { name: 'Use' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+    expect(await screen.findByText('later preview')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'More actions for alpha' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Use' }))
+    const useItem = await screen.findByTestId('import-new-attack-item')
+    expect(useItem).not.toHaveAttribute('aria-disabled', 'true')
+    await user.click(useItem)
+
+    await waitFor(() => expect(currentUrl().pathname).toBe('/attack/chat'))
+    expect(screen.getByLabelText('Pending import')).toHaveTextContent('waiting')
+  })
+
   it('moves focus to the search box when Details closes for an example that is not on this page', async () => {
     const user = userEvent.setup()
     renderBrowser('&example=example-1')
@@ -533,9 +557,31 @@ describe('SeedExampleBrowser', () => {
 
     expect(screen.getByText('short preview')).toBeInTheDocument()
     expect(screen.getByText('1–2 of 12')).toBeInTheDocument()
-    await act(async () => { pending.resolve({ data: listPage([SECOND]) }) })
-    expect(await screen.findByText('21–21 of 12')).toBeInTheDocument()
+    await act(async () => { pending.resolve({ data: listPage([SECOND], { total: 21 }) }) })
+    expect(await screen.findByText('21–21 of 21')).toBeInTheDocument()
     expect(screen.queryByText('short preview')).not.toBeInTheDocument()
+  })
+
+  it('shows why a new conversation could not be created and stages nothing', async () => {
+    const user = userEvent.setup()
+    jest.spyOn(attacksApi, 'createConversation').mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 503, data: { detail: 'The attack store is unavailable' } },
+    })
+    const detail = { ...DETAIL, members: [member({ id: 'prompt', value: 'Template', sequence: 0, role: 'user' })] }
+    mockGet.mockImplementation((url: string) => Promise.resolve({
+      data: url === '/datasets/seeds' ? listPage([FIRST, SECOND]) : detail,
+    }))
+    renderBrowser('', undefined, 'attack')
+    await openRowMenu(user, 'alpha')
+    const useItem = screen.getByTestId('import-new-conversation-item')
+    await waitForEnabled(useItem)
+
+    await user.click(useItem)
+
+    expect(await screen.findByTestId('import-error-bar')).toHaveTextContent('The attack store is unavailable')
+    expect(screen.getByLabelText('Pending import')).toHaveTextContent('none')
+    expect(currentUrl().pathname).toBe('/datasets/detail')
   })
 
   it('uses a row in a new attack from its menu without opening its details', async () => {
@@ -704,14 +750,14 @@ describe('SeedExampleBrowser', () => {
     const user = userEvent.setup()
     renderBrowser('&example=AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE')
 
-    expect(await screen.findByText('This example is not in the dataset.')).toBeInTheDocument()
+    expect(await screen.findByText('This row is not in the dataset.')).toBeInTheDocument()
     expect(screen.queryByRole('heading', { level: 2, name: 'alpha' })).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Example detail' })).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Back to the examples' }))
+    await user.click(screen.getByRole('button', { name: 'Back to the rows' }))
     await waitFor(() => expect(currentUrl().searchParams.get('example')).toBeNull())
     expect(screen.getByRole('table', { name: 'Objectives' })).toBeInTheDocument()
-    expect(screen.queryByText('This example is not in the dataset.')).not.toBeInTheDocument()
+    expect(screen.queryByText('This row is not in the dataset.')).not.toBeInTheDocument()
   })
 
   it('shows a way back when the example request is not found', async () => {
@@ -727,8 +773,8 @@ describe('SeedExampleBrowser', () => {
     })
     renderBrowser('&example=example-1')
 
-    expect(await screen.findByText('This example is not in the dataset.')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Back to the examples' })).toBeInTheDocument()
+    expect(await screen.findByText('This row is not in the dataset.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Back to the rows' })).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Example detail' })).not.toBeInTheDocument()
   })
 

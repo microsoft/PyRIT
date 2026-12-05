@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
@@ -241,7 +241,7 @@ describe('SeedTable', () => {
     expect(within(prompts).getAllByText('Prompt')).toHaveLength(1)
   })
 
-  it('marks search matches ignoring ASCII case', () => {
+  it('marks search matches ignoring case', () => {
     renderTable({ items: [summary({ example_id: 'story', preview: 'A Story inside a story' })], search: 'story' })
 
     const marks = document.querySelectorAll('mark')
@@ -345,6 +345,72 @@ describe('SeedTable', () => {
     expect(await screen.findByText("Couldn't copy the text.")).toBeInTheDocument()
   })
 
+  it('reports in a toast that the text could not be copied when the browser has no clipboard', async () => {
+    const user = userEvent.setup()
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+    const row = summary({ example_id: 'no-clipboard', preview: 'No clipboard' })
+    detailFor(row, [member({ id: 'no-clipboard-main', seed_type: 'objective', value: 'No clipboard' })])
+    renderTable({ items: [row] })
+
+    await openMenu(user, 'No clipboard')
+    const copy = screen.getByRole('menuitem', { name: 'Copy text' })
+    await waitFor(() => expect(copy).not.toHaveAttribute('aria-disabled', 'true'))
+    await user.click(copy)
+
+    expect(await screen.findByText("Couldn't copy the text.")).toBeInTheDocument()
+  })
+
+  it('offers no Copy text for a row led by an image, whose stored value is a file path', async () => {
+    const user = userEvent.setup()
+    const row = summary({
+      example_id: 'image-led',
+      preview: '',
+      objective_count: 0,
+      seed_types: ['prompt'],
+      modalities: ['image_path'],
+      preview_seed_id: 'image-led-image',
+      preview_media: [{ id: 'image-led-image', data_type: 'image_path', value_url: '/api/media?path=lock.png' }],
+    })
+    detailFor(row, [member({ id: 'image-led-image', value: 'C:/results/lock.png', data_type: 'image_path' })])
+    renderTable({ items: [row] })
+
+    await openMenu(user, 'image-led')
+    await waitFor(() => expect(screen.getByTestId('import-new-attack-item')).not.toHaveAttribute('aria-disabled', 'true'))
+    expect(screen.getByRole('menuitem', { name: 'Copy text' })).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('keeps a row\'s loaded attached prompts and Use actions when a background refresh fails', async () => {
+    jest.useFakeTimers()
+    let failing = false
+    const row = summary({ example_id: 'kept', preview: 'Kept objective', attached_prompts: 1, objective_count: 0, seed_types: ['prompt'] })
+    const members = [
+      member({ id: 'kept-main', value: 'Kept objective', sequence: 0 }),
+      member({ id: 'kept-turn', value: 'Attached turn text', sequence: 1, role: 'assistant' }),
+    ]
+    detailFor(row, members)
+    const getDetail = mockGet.getMockImplementation()
+    mockGet.mockImplementation((url: string) => (failing
+      ? Promise.reject({ isAxiosError: true, response: { status: 503, data: { detail: 'Service unavailable' }, headers: {} } })
+      : getDetail?.(url)))
+    const handlers = renderTable({ items: [row] })
+
+    fireEvent.click(screen.getByRole('button', { name: '1 attached prompt' }))
+    expect(await screen.findByText('Attached turn text')).toBeInTheDocument()
+    failing = true
+    await act(async () => { jest.advanceTimersByTime(60_000) })
+    await waitFor(() => expect(screen.getByText("Couldn't refresh this row; showing what was loaded.")).toBeInTheDocument())
+    jest.useRealTimers()
+
+    expect(screen.getByText('Attached turn text')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    const user = userEvent.setup()
+    await openMenu(user, 'Kept objective')
+    const useItem = screen.getByTestId('import-new-attack-item')
+    expect(useItem).not.toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(useItem)
+    expect(handlers.onUse).toHaveBeenCalledWith(members, 'new_attack')
+  })
+
   it('opens Details for the row', async () => {
     const user = userEvent.setup()
     const row = summary({ example_id: 'details', preview: 'Inspect me' })
@@ -416,16 +482,23 @@ describe('SeedTable', () => {
     expect(screen.getAllByAltText(/image/i)).toHaveLength(2)
   })
 
+  it('offers to expand text the clamp hides even when the row holds all of it, without loading details', async () => {
+    const user = userEvent.setup()
+    jest.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(120)
+    jest.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(60)
+    renderTable({ items: [summary({ example_id: 'lines', preview: 'Line one\nLine two\nLine three\nLine four' })] })
+
+    const expand = await screen.findByRole('button', { name: /^Show full text of Line one/ })
+    await user.click(expand)
+
+    expect(screen.getByRole('button', { name: /^Show less of Line one/ })).toHaveAttribute('aria-expanded', 'true')
+    expect(detailRequests()).toEqual([])
+  })
+
   describe('in a narrow table', () => {
-    let original: PropertyDescriptor | undefined
-
     beforeEach(() => {
-      original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
-      Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 600 })
-    })
-
-    afterEach(() => {
-      if (original) Object.defineProperty(HTMLElement.prototype, 'clientWidth', original)
+      // The outer afterEach restores it.
+      jest.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(600)
     })
 
     it('moves harm categories under the text so the row menu stays in view', () => {

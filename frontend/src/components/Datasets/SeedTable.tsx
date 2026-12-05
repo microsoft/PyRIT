@@ -22,8 +22,6 @@ import {
 } from '@fluentui/react-components'
 import {
   AttachRegular,
-  ChatAddRegular,
-  ChatRegular,
   ChevronDownRegular,
   ChevronRightRegular,
   ChevronUpRegular,
@@ -43,18 +41,13 @@ import { attachedGroups, rowMainMember } from './seedRows'
 import { highlightParts } from './searchHighlight'
 import SeedMedia from './SeedMedia'
 import { useSeedTableStyles } from './SeedTable.styles'
+import { SeedUseItems } from './SeedUseMenu'
 
 /** Below this table width, harm categories move under the text so the row menu stays in view. */
 export const COMPACT_TABLE_WIDTH = 760
 
-const MEDIA_NOUNS: Partial<Record<string, string>> = {
-  image_path: 'image',
-  audio_path: 'audio',
-  video_path: 'video',
-}
-
-/** Media sent with the row's own prompt is part of the row, so it is named by kind, not as attached. */
-const INLINE_MEDIA_LABELS: Partial<Record<string, string>> = {
+/** Media sent with the row's own prompt is part of the row, so it is named by kind; other media are attached. */
+const MEDIA_LABELS: Partial<Record<string, string>> = {
   image_path: 'Image',
   audio_path: 'Audio',
   video_path: 'Video',
@@ -163,24 +156,25 @@ function RowMenu({ item, label, detail, hasActiveAttack, hasActiveConversation, 
   const members = detail.detail?.members ?? null
   const outcome = useMemo(() => (members ? buildSeedImport(members) : null), [members])
   const main = members ? rowMainMember(members, item.preview_seed_id) : null
+  // A failed background refresh keeps the loaded members, so they stay usable.
   let reason: string | null = null
   if (detail.notFound) reason = ROW_GONE
-  else if (detail.loading || (members == null && detail.error == null)) reason = 'Loading this row…'
-  else if (detail.error) reason = "Couldn't load this row."
+  else if (members == null) reason = detail.error && !detail.loading ? "Couldn't load this row." : 'Loading this row…'
   else if (outcome?.type === 'unsupported') reason = outcome.reason
-  const canUse = members != null && reason == null
 
   const use = (destination: ImportDestinationType): void => {
     if (members) onUse(members, destination)
   }
+  // A row led by an image, audio, or video stores a path or URL, not text to copy.
+  const copyable = main?.data_type === 'text' ? main : null
   const copy = (): void => {
-    if (!main) return
+    if (!copyable) return
     const clipboard = navigator.clipboard
     if (!clipboard?.writeText) {
       toast("Couldn't copy the text.", 'error')
       return
     }
-    clipboard.writeText(main.value).then(
+    clipboard.writeText(copyable.value).then(
       () => { toast('Copied') },
       () => { toast("Couldn't copy the text.", 'error') },
     )
@@ -199,40 +193,15 @@ function RowMenu({ item, label, detail, hasActiveAttack, hasActiveConversation, 
       </MenuTrigger>
       <MenuPopover>
         <MenuList>
-          <MenuItem
-            data-testid="import-new-attack-item"
-            icon={<ChatAddRegular />}
-            disabled={!canUse}
-            onClick={() => { use('new_attack') }}
-          >
-            <span className={styles.menuItemText}>
-              Use in a new attack
-              {reason ? <span className={styles.menuReason}>{reason}</span> : null}
-            </span>
-          </MenuItem>
-          {hasActiveConversation ? (
-            <MenuItem
-              data-testid="import-current-conversation-item"
-              icon={<ChatRegular />}
-              disabled={!canUse}
-              onClick={() => { use('current_conversation') }}
-            >
-              Use in the current conversation
-            </MenuItem>
-          ) : null}
-          {hasActiveAttack ? (
-            <MenuItem
-              data-testid="import-new-conversation-item"
-              icon={<ChatAddRegular />}
-              disabled={!canUse}
-              onClick={() => { use('new_conversation') }}
-            >
-              Use in a new conversation
-            </MenuItem>
-          ) : null}
+          <SeedUseItems
+            reason={reason}
+            hasActiveAttack={hasActiveAttack}
+            hasActiveConversation={hasActiveConversation}
+            onUse={use}
+          />
           {detail.error ? <MenuItem onClick={detail.retry}>Try loading the row again</MenuItem> : null}
           <MenuDivider />
-          <MenuItem icon={<CopyRegular />} disabled={main == null} onClick={copy}>Copy text</MenuItem>
+          <MenuItem icon={<CopyRegular />} disabled={copyable == null} onClick={copy}>Copy text</MenuItem>
           <MenuItem icon={<TextBulletListSquareRegular />} onClick={() => { onDetails(item.example_id) }}>Details</MenuItem>
         </MenuList>
       </MenuPopover>
@@ -240,13 +209,15 @@ function RowMenu({ item, label, detail, hasActiveAttack, hasActiveConversation, 
   )
 }
 
-function AttachedPrompts({ item, detail, search }: {
+function AttachedPrompts({ item, detail, search, compact }: {
   item: SeedExampleSummary
   detail: ReturnType<typeof useSeedExampleDetail>
   search: string
+  compact: boolean
 }) {
   const styles = useSeedTableStyles()
-  if (detail.error) {
+  // A failed background refresh keeps the loaded prompts on screen.
+  if (detail.error && !detail.detail) {
     return (
       <div role="alert">
         <p className={styles.note}>{"Couldn't load the attached prompts."} {detail.error.detail}</p>
@@ -259,17 +230,20 @@ function AttachedPrompts({ item, detail, search }: {
   const shownIds = new Set([...item.preview_media.map((media) => media.id), ...(item.preview_seed_id ? [item.preview_seed_id] : [])])
   const groups = attachedGroups(detail.detail.members, shownIds)
   return (
-    <dl className={styles.attachedList} aria-label="Attached prompts">
-      {groups.flatMap((group) => group.members.map((member, index) => (
-        <AttachedMember
-          key={`${group.key}:${member.id}`}
-          label={index === 0 ? group.label : ''}
-          member={member}
-          search={search}
-          onRefreshUrl={() => detail.refreshDisplayUrls(member.id)}
-        />
-      )))}
-    </dl>
+    <>
+      {detail.error ? <p className={styles.note}>{"Couldn't refresh this row; showing what was loaded."}</p> : null}
+      <dl className={mergeClasses(styles.attachedList, compact && styles.attachedListStacked)} aria-label="Attached prompts">
+        {groups.flatMap((group) => group.members.map((member, index) => (
+          <AttachedMember
+            key={`${group.key}:${member.id}`}
+            label={index === 0 ? group.label : ''}
+            member={member}
+            search={search}
+            onRefreshUrl={() => detail.refreshDisplayUrls(member.id)}
+          />
+        )))}
+      </dl>
+    </>
   )
 }
 
@@ -283,14 +257,14 @@ function AttachedMember({ label, member, search, onRefreshUrl }: {
   let content: ReactNode
   if (member.seed_type === 'simulated_conversation') {
     content = <span className={styles.note}>{SEED_TYPE_DESCRIPTIONS.simulated_conversation}</span>
-  } else if (MEDIA_NOUNS[member.data_type] != null || member.data_type === 'binary_path') {
+  } else if (MEDIA_LABELS[member.data_type] != null || member.data_type === 'binary_path') {
     content = (
       <span className={styles.media}>
         <SeedMedia
           dataType={member.data_type}
           value={member.value}
           valueUrl={member.value_url}
-          label={`Attached ${MEDIA_NOUNS[member.data_type] ?? 'file'}`}
+          label={`Attached ${(MEDIA_LABELS[member.data_type] ?? 'file').toLowerCase()}`}
           onRefreshUrl={onRefreshUrl}
         />
       </span>
@@ -404,7 +378,7 @@ function SeedRow({
                     dataType={media.data_type}
                     value=""
                     valueUrl={media.value_url}
-                    label={INLINE_MEDIA_LABELS[media.data_type] ?? 'Media'}
+                    label={MEDIA_LABELS[media.data_type] ?? 'Media'}
                     onRefreshUrl={() => onRefreshPreviewMedia(item.example_id, media.id)}
                   />
                 ))}
@@ -435,7 +409,7 @@ function SeedRow({
             {expanded && item.preview_truncated && detail.notFound ? (
               <p className={styles.note} role="status">{ROW_GONE}</p>
             ) : null}
-            {expanded && item.preview_truncated && detail.error ? (
+            {expanded && item.preview_truncated && detail.error && !detail.detail ? (
               <p className={styles.note} role="alert">
                 {"Couldn't load the full text."}{' '}
                 <Button className={styles.touchTarget} size="small" appearance="transparent" onClick={detail.retry}>
@@ -499,7 +473,7 @@ function SeedRow({
       {attachedOpen ? (
         <TableRow id={panelId} className={styles.attachedRow}>
           <TableCell className={styles.cell} colSpan={columns}>
-            <AttachedPrompts item={item} detail={detail} search={search} />
+            <AttachedPrompts item={item} detail={detail} search={search} compact={compact} />
           </TableCell>
         </TableRow>
       ) : null}

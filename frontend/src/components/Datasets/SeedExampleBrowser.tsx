@@ -43,6 +43,7 @@ import {
 } from './seedExampleQuery'
 import { singleSeedExampleChoice } from './seedExampleSelection'
 import SeedTable from './SeedTable'
+import SeedUseMenu from './SeedUseMenu'
 import { useSeedExampleBrowserState, type SeedExampleBrowserState } from './useSeedExampleBrowserState'
 import { fluentRef } from '@/utils/fluentRef'
 
@@ -223,6 +224,11 @@ export function SeedExampleBrowserView({
     ? 'This page link has more than one cursor.'
     : exampleStatus(pageState.loading, pageState.error != null && pageState.page == null, pageState.page?.total ?? null, filtered, pageNumber)
   const hasObjectives = (dataset.objective_rows ?? 0) > 0
+  const hasActiveAttack = Boolean(effectiveAttackId)
+  const hasActiveConversation = Boolean(effectiveAttackId && effectiveConversationId)
+  // The open row's menu is on the page only when the row is; otherwise its details offer Use.
+  const detailOffPage = detailState.detail != null
+    && !items.some((item) => item.example_id === detailState.detail?.example_id)
   const modalityOptions = useMemo(() => toOptions(dataset.modalities), [dataset.modalities])
   const harmOptions = useMemo(() => toOptions(dataset.harm_categories), [dataset.harm_categories])
   const seedTypeOptions = SEED_TYPES
@@ -426,7 +432,7 @@ export function SeedExampleBrowserView({
       </div>
     )
   } else if (pageState.page == null) {
-    tableArea = pageState.loading ? <Spinner label="Loading examples..." /> : null
+    tableArea = pageState.loading ? <Spinner label="Loading rows..." /> : null
   } else if (pageState.page.total === 0 && !pageState.loading) {
     tableArea = filtered ? (
       <div className={styles.empty}>
@@ -437,7 +443,7 @@ export function SeedExampleBrowserView({
         </Button>
       </div>
     ) : (
-      <p className={styles.message}>This dataset has no stored examples.</p>
+      <p className={styles.message}>This dataset has no stored rows.</p>
     )
   } else {
     tableArea = (
@@ -451,8 +457,8 @@ export function SeedExampleBrowserView({
           hasObjectives={hasObjectives}
           selectedExampleId={choice?.exampleId ?? null}
           busy={pageState.loading}
-          hasActiveAttack={Boolean(effectiveAttackId)}
-          hasActiveConversation={Boolean(effectiveAttackId && effectiveConversationId)}
+          hasActiveAttack={hasActiveAttack}
+          hasActiveConversation={hasActiveConversation}
           onUse={handleUse}
           onDetails={showDetails}
           onRefreshPreviewMedia={pageState.refreshPreviewMedia}
@@ -594,32 +600,40 @@ export function SeedExampleBrowserView({
       {query.exampleRepeated && (
         <p className={styles.message}>This link names more than one example. Choose Details in a row's menu.</p>
       )}
-      {query.exampleId && detailState.loading && <Spinner label="Loading example..." />}
+      {query.exampleId && detailState.loading && <Spinner label="Loading row..." />}
       {query.exampleId && detailState.error && (
         <div>
           <MessageBar intent="error"><MessageBarBody>{detailState.error.detail}</MessageBarBody></MessageBar>
           <Button ref={fluentRef(detailRetryRef)} className={styles.touchTarget} appearance="primary" onClick={detailState.retry}>
-            Retry example
+            Retry row
           </Button>
         </div>
       )}
       {exampleMissing && (
         <div>
           <p ref={missingExampleRef} tabIndex={-1} className={styles.message}>
-            This example is not in the dataset.
+            This row is not in the dataset.
           </p>
           <Button
             className={styles.touchTarget}
             appearance="primary"
             onClick={() => { selectExample(null, false) }}
           >
-            Back to the examples
+            Back to the rows
           </Button>
         </div>
       )}
       {detailState.detail && query.exampleId === detailState.detail.example_id && (
         <>
           <div className={styles.detailHeader}>
+            {detailOffPage ? (
+              <SeedUseMenu
+                members={detailState.detail.members}
+                hasActiveAttack={hasActiveAttack}
+                hasActiveConversation={hasActiveConversation}
+                onUse={handleUse}
+              />
+            ) : null}
             <Button className={styles.touchTarget} appearance="subtle" icon={<DismissRegular />} onClick={closeDetails}>
               Close details
             </Button>
@@ -647,7 +661,7 @@ export function SeedExampleBrowserView({
           setPendingDirtyImport(null)
         }}
       >
-        You have unsent changes at this destination. Importing this example will replace your unsent draft.
+        You have unsent changes at this destination. Importing this row will replace your unsent draft.
       </ConfirmDialog>
     </div>
   )
