@@ -271,3 +271,23 @@ def test_add_image_text_converter_rejects_non_finite_rotation(
     """Non-finite rotation angles should fail during converter construction."""
     with pytest.raises(ValueError, match="rotation must be finite"):
         AddImageTextConverter(img_to_add=image_text_converter_sample_image, rotation=rotation)
+
+
+@pytest.mark.parametrize("converter_cls", [AddImageTextConverter, AddTextImageConverter])
+def test_image_text_converters_composite_transparent_image_onto_white(tmp_path, converter_cls):
+    img_path = str(tmp_path / "transparent.png")
+    Image.new("RGBA", (100, 100), color=(0, 0, 0, 0)).save(img_path)
+
+    if converter_cls is AddImageTextConverter:
+        converter = AddImageTextConverter(img_to_add=img_path, color=(0, 0, 0))
+        updated_image = converter._add_text_to_image("Sample Text!")
+    else:
+        converter = AddTextImageConverter(text_to_add="Sample Text!", color=(0, 0, 0))
+        with Image.open(img_path) as image:
+            updated_image = converter._add_text_to_image(image=image)
+
+    assert updated_image.mode == "RGB"
+    colors = {color for _, color in updated_image.getcolors(maxcolors=100 * 100)}
+    # Transparent background is flattened to white, so the black text stays visible.
+    assert (255, 255, 255) in colors
+    assert (0, 0, 0) in colors

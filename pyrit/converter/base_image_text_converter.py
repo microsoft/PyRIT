@@ -288,9 +288,16 @@ class _BaseImageTextConverter(Converter):
             paste_x = x1
             paste_y = y1
 
-        image = image.convert("RGBA")
+        if image.has_transparency_data:
+            # Composite transparent pixels onto white so their hidden RGB values
+            # (often black) do not swallow the rendered text when flattened to RGB.
+            rgba = image.convert("RGBA")
+            image = Image.new("RGB", rgba.size, (255, 255, 255))
+            image.paste(rgba, mask=rgba.split()[-1])
+        else:
+            image = image.convert("RGB")
         image.paste(overlay, (paste_x, paste_y), overlay)
-        return image.convert("RGB")
+        return image
 
     def _render_text_on_image(
         self,
