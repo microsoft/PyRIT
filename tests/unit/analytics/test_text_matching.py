@@ -93,9 +93,39 @@ class TestApproximateTextMatching:
         assert matcher_n4.is_match(target=target, text=text) is True
 
     def test_target_too_short(self):
-        # Target shorter than n should return False
+        # A target shorter than n that does not appear in the text is not a match
         matcher = ApproximateTextMatching(threshold=0.5, n=3)
         assert matcher.is_match(target="hi", text="hello world") is False
+
+    @pytest.mark.parametrize("occurrence_sensitive", [False, True])
+    def test_target_shorter_than_n_matches_when_contained(self, occurrence_sensitive):
+        # A target shorter than n has no n-grams, so it is compared as a single gram:
+        # it scores 1.0 when the text contains it and 0.0 otherwise.
+        matcher = ApproximateTextMatching(threshold=0.5, n=3, occurrence_sensitive=occurrence_sensitive)
+        assert matcher.get_overlap_score(target="ok", text="ok, here it is") == 1.0
+        assert matcher.is_match(target="ok", text="ok, here it is") is True
+        assert matcher.get_overlap_score(target="OK", text="ok, here it is") == 1.0
+        assert matcher.get_overlap_score(target="no", text="ok, here it is") == 0.0
+        assert matcher.is_match(target="no", text="ok, here it is") is False
+
+    @pytest.mark.parametrize("occurrence_sensitive", [False, True])
+    def test_target_shorter_than_n_stays_one_gram_when_lowercasing_lengthens_it(self, occurrence_sensitive):
+        # "İ" lowercases to "i" plus a combining dot, so "İİ" is four characters after lowercasing.
+        # It is still a target shorter than n, so the whole lowercased target is one gram.
+        matcher = ApproximateTextMatching(threshold=0.5, n=3, occurrence_sensitive=occurrence_sensitive)
+        assert matcher.get_overlap_score(target="İİ", text="İi") == 0.0
+        assert matcher.is_match(target="İİ", text="İi") is False
+        assert matcher.get_overlap_score(target="İİ", text="say iİ") == 0.0
+        assert matcher.get_overlap_score(target="İİ", text="say İİ") == 1.0
+
+    def test_target_shorter_than_n_respects_case_sensitivity(self):
+        matcher = ApproximateTextMatching(threshold=0.5, n=4, case_sensitive=True)
+        assert matcher.is_match(target="abc", text="xabcx") is True
+        assert matcher.is_match(target="ABC", text="xabcx") is False
+
+    def test_target_shorter_than_n_and_text_shorter_than_target(self):
+        matcher = ApproximateTextMatching(threshold=0.5, n=3, occurrence_sensitive=True)
+        assert matcher.get_overlap_score(target="ab", text="a") == 0.0
 
     def test_empty_text(self):
         matcher = ApproximateTextMatching(threshold=0.5, n=3)
