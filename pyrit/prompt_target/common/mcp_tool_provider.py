@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sys
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 import httpx2
 from mcp import ClientSession, StdioServerParameters
@@ -136,6 +137,12 @@ class MCPToolProvider:
 
     _HTTP_TIMEOUT_SECONDS = 30.0
     _HTTP_READ_TIMEOUT_SECONDS = 300.0
+    # ${NAME}, ${NAME:-default} or ${env:NAME}. The other alternatives match any other reference,
+    # including a "${" with no closing brace, so that it can be rejected.
+    _CONFIG_REFERENCE = re.compile(
+        r"\$\{(?:(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?::-(?P<default>[^}]*))?|env:(?P<env_name>[^}]+)|[^}]*)\}"
+        r"|\$\{[^}]*\Z"
+    )
 
     def __init__(
         self,
@@ -172,13 +179,15 @@ class MCPToolProvider:
 
         Both the ``servers`` key used by VS Code and the legacy ``mcpServers``
         key are accepted. Streamable HTTP and stdio servers are supported.
+        Environment variable references are resolved as in ``from_config``.
 
         Returns:
             A provider configured for the selected server.
 
         Raises:
             FileNotFoundError: If the configuration file does not exist.
-            ValueError: If the configuration or selected server is invalid.
+            ValueError: If the configuration or selected server is invalid, or a reference
+                cannot be resolved.
         """
         path = Path(config_path)
         try:
@@ -200,11 +209,17 @@ class MCPToolProvider:
         """
         Create a provider from an in-memory VS Code-style MCP configuration.
 
+        A stdio server's ``command``, ``args`` and ``env`` values and an HTTP server's header
+        values can reference environment variables as ``${NAME}``, ``${NAME:-default}`` or
+        ``${env:NAME}``. The selected server's references are resolved from ``os.environ``
+        when the provider is created, and a default applies when ``NAME`` is unset or empty.
+
         Returns:
             A provider configured for the selected server.
 
         Raises:
-            ValueError: If the configuration or selected server is invalid.
+            ValueError: If the configuration or selected server is invalid, or a reference
+                cannot be resolved.
         """
         parsed_config = config if isinstance(config, MCPConfig) else MCPConfig.model_validate(config)
         server = parsed_config.servers.get(server_name)
@@ -212,7 +227,8 @@ class MCPToolProvider:
             available = ", ".join(sorted(parsed_config.servers)) or "<none>"
             raise ValueError(f"MCP server '{server_name}' was not found. Available servers: {available}")
 
-        return cls(server_name=server_name, server_config=server)
+        resolved_server = cls._resolve_references(server=server, server_name=server_name)
+        return cls(server_name=server_name, server_config=resolved_server)
 
     @property
     def server_name(self) -> str:
@@ -414,3 +430,65 @@ class MCPToolProvider:
         if result.structured_content is not None:
             serialized["structured_content"] = result.structured_content
         return serialized
+
+    @classmethod
+    def _resolve_references(cls, *, server: MCPServerConfig, server_name: str) -> MCPServerConfig:
+        """
+        Resolve environment variable references in the fields where VS Code resolves them.
+
+        Args:
+            server (MCPServerConfig): The selected server's configuration.
+            server_name (str): The selected server's name, used in error messages.
+
+        Returns:
+            MCPServerConfig: A copy of ``server`` with its references resolved and validated again,
+            or ``server`` itself if it has none.
+        """
+
+        def resolve(value: str) -> str:
+            return cls._CONFIG_REFERENCE.sub(
+                lambda match: cls._resolve_reference(match=match, server_name=server_name), value
+            )
+
+        if isinstance(server, MCPStreamableHTTPServerConfig):
+            update: dict[str, object] = {"headers": {key: resolve(value) for key, value in server.headers.items()}}
+        else:
+            env = None if server.env is None else {key: resolve(value) for key, value in server.env.items()}
+            update = {"command": resolve(server.command), "args": [resolve(arg) for arg in server.args], "env": env}
+        resolved = type(server).model_validate({**server.model_dump(), **update})
+        return server if resolved == server else resolved
+
+    @staticmethod
+    def _resolve_reference(*, match: re.Match[str], server_name: str) -> str:
+        """
+        Look up the environment variable that one ``${...}`` reference names.
+
+        Args:
+            match (re.Match[str]): The reference, as matched by ``_CONFIG_REFERENCE``.
+            server_name (str): The name of the server whose configuration holds the reference.
+
+        Returns:
+            str: The variable's value, or the reference's default if the variable is unset or empty.
+
+        Raises:
+            ValueError: If the reference does not name an environment variable, puts another
+                reference in its default, or names a variable that is unset and has no default.
+        """
+        name = cast("str | None", match.group("name") or match.group("env_name"))
+        if name is None:
+            raise ValueError(
+                f"MCP server '{server_name}' uses the reference '{match.group(0)}', which cannot be resolved. "
+                "Use ${NAME}, ${NAME:-default} or ${env:NAME} for an environment variable"
+            )
+        default = cast("str | None", match.group("default"))
+        if default is not None and "${" in default:
+            raise ValueError(
+                f"MCP server '{server_name}' gives environment variable '{name}' a default that contains "
+                "another reference, which is not supported"
+            )
+        value = os.environ.get(name)
+        if default is not None and not value:
+            return default
+        if value is None:
+            raise ValueError(f"MCP server '{server_name}' references environment variable '{name}', which is not set")
+        return value
