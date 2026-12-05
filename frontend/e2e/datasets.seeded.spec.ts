@@ -272,7 +272,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
       });
       await page.getByRole('link', { name: 'browser_seed_journeys', exact: true }).click();
       const rows = page.getByRole('table', { name: 'Prompts' });
-      await expect(rows.getByRole('img', { name: 'Attached image' })).toBeVisible();
+      await expect(rows.getByRole('img', { name: 'Image', exact: true })).toBeVisible();
       await rows.getByRole('button', { name: 'More actions for Browser conversation with media', exact: true }).click();
       const useItem = page.getByTestId(`import-${destination}-item`);
       await expect(useItem).not.toHaveAttribute('aria-disabled', 'true');
@@ -512,7 +512,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
     const table = page.getByRole("table", { name: "Prompts" });
     const row = table.getByRole("row").nth(1);
     await expect(row).toContainText("Browser seed first turn.");
-    const image = row.getByRole("img", { name: "Attached image" });
+    const image = row.getByRole("img", { name: "Image", exact: true });
     await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
 
     // The first turn's image shows in the row, so only the later turns count as attached.

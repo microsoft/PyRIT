@@ -331,12 +331,12 @@ describe('SeedTable', () => {
     const handlers = renderTable({ items: [row] })
     handlers.onRefreshPreviewMedia.mockResolvedValue('/api/media?path=new.png')
 
-    const image = screen.getByAltText('Attached image')
+    const image = screen.getByAltText('Image')
     expect(image).toHaveAttribute('src', '/api/media?path=old.png')
     fireEvent.error(image)
     await user.click(await screen.findByRole('button', { name: 'Retry image' }))
 
-    await waitFor(() => expect(screen.getByAltText('Attached image')).toHaveAttribute('src', '/api/media?path=new.png'))
+    await waitFor(() => expect(screen.getByAltText('Image')).toHaveAttribute('src', '/api/media?path=new.png'))
     expect(handlers.onRefreshPreviewMedia).toHaveBeenCalledWith('picture', 'picture-image')
     expect(screen.getByText('1 attached prompt')).toBeInTheDocument()
   })
@@ -348,7 +348,7 @@ describe('SeedTable', () => {
       preview: 'What does this sign say?',
       objective_count: 0,
       seed_types: ['prompt'],
-      attached_prompts: 1,
+      attached_prompts: 2,
       preview_seed_id: 'turns-text',
       preview_media: [{ id: 'turns-image', data_type: 'image_path', value_url: '/api/media?path=sign.png' }],
     })
@@ -356,16 +356,24 @@ describe('SeedTable', () => {
       member({ id: 'turns-text', value: 'What does this sign say?', sequence: 0, role: 'user' }),
       member({ id: 'turns-image', value: 'sign.png', data_type: 'image_path', sequence: 0, role: 'user' }),
       member({ id: 'turns-reply', value: 'It says stop.', sequence: 1, role: 'assistant' }),
+      member({
+        id: 'turns-photo', value: 'stop.png', data_type: 'image_path', sequence: 2, role: 'user',
+        value_url: '/api/media?path=stop.png',
+      }),
     ])
     renderTable({ items: [row] })
 
-    await user.click(screen.getByRole('button', { name: '1 attached prompt' }))
+    await user.click(screen.getByRole('button', { name: '2 attached prompts' }))
 
     const list = await screen.findByLabelText('Attached prompts', { selector: 'dl' })
     expect(list).toHaveTextContent('Turn 2 · Assistant')
     expect(list).toHaveTextContent('It says stop.')
+    expect(list).toHaveTextContent('Turn 3 · User')
     expect(list).not.toHaveTextContent('Turn 1')
-    expect(screen.getAllByAltText('Attached image')).toHaveLength(1)
+    // The row's own image is named by its kind; only the list's images are attached.
+    expect(within(list).getByAltText('Attached image')).toHaveAttribute('src', '/api/media?path=stop.png')
+    expect(screen.getByAltText('Image')).toHaveAttribute('src', '/api/media?path=sign.png')
+    expect(screen.getAllByAltText(/image/i)).toHaveLength(2)
   })
 
   describe('in a narrow table', () => {

@@ -52,6 +52,13 @@ const MEDIA_NOUNS: Partial<Record<string, string>> = {
   video_path: 'video',
 }
 
+/** Media sent with the row's own prompt is part of the row, so it is named by kind, not as attached. */
+const INLINE_MEDIA_LABELS: Partial<Record<string, string>> = {
+  image_path: 'Image',
+  audio_path: 'Audio',
+  video_path: 'Video',
+}
+
 export interface SeedTableProps {
   readonly selectionKey: string
   readonly generation: string
@@ -402,7 +409,7 @@ function SeedRow({
                     dataType={media.data_type}
                     value=""
                     valueUrl={media.value_url}
-                    label={`Attached ${MEDIA_NOUNS[media.data_type] ?? 'file'}`}
+                    label={INLINE_MEDIA_LABELS[media.data_type] ?? 'Media'}
                     onRefreshUrl={() => onRefreshPreviewMedia(item.example_id, media.id)}
                   />
                 ))}
