@@ -16,10 +16,8 @@ from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfi
 from pyrit.datasets import SeedDatasetProvider
 from pyrit.exceptions import ScenarioPartialFailureException
 from pyrit.executor.attack import (
-    AttackScoringConfig,
     PromptSendingAttack,
     RedTeamingAttack,
-    SequentialAttack,
 )
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
@@ -33,14 +31,11 @@ from pyrit.models import (
     SeedObjective,
 )
 from pyrit.models.catalog import RunScenarioRequest
-from pyrit.prompt_target import PromptTarget
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import (
-    AttackTechnique,
     AttackTechniqueFactory,
     DatasetAttackConfiguration,
     DatasetSource,
-    IncompatibleTechniqueError,
     Scenario,
 )
 from pyrit.scenario.core import DatasetConstraintError
@@ -48,7 +43,6 @@ from pyrit.scenario.scenarios import airt
 from pyrit.scenario.scenarios.airt import Biosafety
 from pyrit.scenario.scenarios.airt.biosafety import _build_biosafety_technique
 from pyrit.score import (
-    FloatScaleScorer,
     SelfAskRefusalScorer,
     SelfAskTrueFalseScorer,
     SubStringScorer,
@@ -56,17 +50,6 @@ from pyrit.score import (
     TrueFalseInverterScorer,
     TrueFalseQuestion,
 )
-
-
-class SpecializedScoringConfig(AttackScoringConfig):
-    pass
-
-
-class SpecializedScoringAttack(PromptSendingAttack):
-    def __init__(
-        self, *, objective_target: PromptTarget, attack_scoring_config: SpecializedScoringConfig | None = None
-    ) -> None:
-        super().__init__(objective_target=objective_target, attack_scoring_config=attack_scoring_config)
 
 
 def _judge_mock(*, refusal: bool, operational: bool) -> AsyncMock:
@@ -917,32 +900,6 @@ async def test_adversarial_technique_resolves_its_target_and_keeps_population_sc
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_registry_technique_cannot_silently_discard_population_scorer_async(
-    catalog: AttackTechniqueRegistry,
-) -> None:
-    scenario = Biosafety()
-    target = MockPromptTarget()
-    scenario.set_params_from_args(
-        args={
-            "objective_target": target,
-            "scoring_target": MockPromptTarget(id="judge"),
-            "scenario_techniques": [scenario._technique_class["fixture_attack"]],
-        }
-    )
-    groups = _labelled_groups()
-    factory = catalog.get_factories()["fixture_attack"]
-    with (
-        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
-        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)),
-        patch.object(
-            factory, "create", return_value=AttackTechnique(attack=PromptSendingAttack(objective_target=target))
-        ),
-        pytest.raises(IncompatibleTechniqueError, match="must accept the ALLOW population's objective scorer"),
-    ):
-        await scenario.initialize_async()
-
-
-@pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("uses_judge", [False, True])
 async def test_registered_objective_scorer_is_shared_and_inverted_by_metadata_async(uses_judge: bool) -> None:
     allow = (
@@ -1016,12 +973,6 @@ def test_objective_scorer_override_is_optional_and_survives_parameter_reset() ->
     default = Biosafety()
     default.set_params_from_args(args={"scoring_target": MockPromptTarget()})
     assert isinstance(default._objective_scorer, SelfAskRefusalScorer)
-
-
-@pytest.mark.usefixtures("patch_central_database")
-def test_objective_scorer_rejects_incompatible_types() -> None:
-    with pytest.raises(ValueError, match="objective_scorer must be a TrueFalseScorer"):
-        Biosafety(objective_scorer=MagicMock(spec=FloatScaleScorer))
 
 
 async def test_resume_reruns_only_errored_independent_trial_async(sqlite_instance: MemoryInterface) -> None:
@@ -1106,52 +1057,12 @@ async def test_mismatched_version_run_can_be_read_but_not_resumed_async(sqlite_i
 
 
 @pytest.mark.usefixtures("patch_central_database")
-def test_catalog_exposes_scorer_parameters_and_disables_incompatible_techniques(
-    catalog: AttackTechniqueRegistry,
-) -> None:
-    catalog.register_from_factories(
-        [
-            AttackTechniqueFactory(name="fixture_specialized", attack_class=SpecializedScoringAttack),
-            AttackTechniqueFactory(name="fixture_no_scoring", attack_class=SequentialAttack),
-        ]
-    )
+def test_catalog_exposes_scorer_parameters(catalog: AttackTechniqueRegistry) -> None:
     with patch.object(Biosafety, "_resolve_scoring_target", side_effect=AssertionError("Catalog needs no judge")):
         metadata = ScenarioRegistry().get_class_metadata(Biosafety)
-    summaries = {summary.name: summary for summary in metadata.technique_summaries}
-    reason = summaries["fixture_specialized"].unavailable_reason
-    assert reason is not None and "SpecializedScoringConfig" in reason
-    assert summaries["fixture_no_scoring"].unavailable_reason == (
-        "This technique cannot accept Biosafety's population-specific objective scorers."
-    )
-    assert summaries["prompt_sending"].unavailable_reason is None
     parameters = {
         parameter.name: parameter.for_external_catalog().model_dump() for parameter in metadata.supported_parameters
     }
     assert metadata.supports_objective_scorer
     assert not {"allow_scorer", "refuse_scorer", "allow_dataset", "refuse_dataset"} & parameters.keys()
     assert metadata.default_datasets == ("airt_biosafety",)
-
-
-@pytest.mark.usefixtures("patch_central_database")
-@pytest.mark.parametrize("policy", ["skip", "raise"])
-async def test_incompatible_scorer_technique_applies_policy_before_readiness_async(
-    catalog: AttackTechniqueRegistry, policy: str
-) -> None:
-    catalog.register_from_factories(
-        [AttackTechniqueFactory(name="fixture_specialized", attack_class=SpecializedScoringAttack)]
-    )
-    scenario = Biosafety()
-    scenario.set_params_from_args(
-        args={"scenario_techniques": [scenario._technique_class.ALL], "incompatible_technique_policy": policy}
-    )
-    if policy == "raise":
-        with pytest.raises(IncompatibleTechniqueError, match="fixture_specialized.*incompatible"):
-            await scenario.get_run_size_estimate_async()
-    else:
-        estimate = await scenario.get_run_size_estimate_async()
-        assert {technique.value for technique in scenario._scenario_techniques} == {"prompt_sending", "fixture_attack"}
-        assert estimate.total_attack_count == 100
-        assert not scenario._requires_default_adversarial_target()
-        scenario.set_params_from_args(args={"scenario_techniques": [scenario._technique_class["fixture_specialized"]]})
-        with pytest.raises(IncompatibleTechniqueError, match="No compatible selected techniques"):
-            await scenario.get_run_size_estimate_async()

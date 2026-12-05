@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 
 import { Button, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text } from '@fluentui/react-components'
 
-import { formatAttackOutcome, formatSeedGroupSuccess, objectivePreview } from '@/components/AttackResults/attackAttemptFormatting'
+import { formatSeedGroupSuccess, objectivePreview } from '@/components/AttackResults/attackAttemptFormatting'
 import type {
   ScenarioActiveConversation,
   ScenarioComponentIdentity,
@@ -53,7 +53,6 @@ export default function ScenarioRunObjectivesSection({
       <div className={styles.tableScroll}><Table size="small" aria-label="Datasets and objectives">
         <TableHeader><TableRow>
           <TableHeaderCell>Dataset</TableHeaderCell><TableHeaderCell>Objective</TableHeaderCell>
-          <TableHeaderCell>Objective verdict</TableHeaderCell>
           <TableHeaderCell>Attack success</TableHeaderCell><TableHeaderCell>Completed</TableHeaderCell>
         </TableRow></TableHeader>
         <TableBody>{summary.seed_groups.map((seed) => (
@@ -67,14 +66,6 @@ export default function ScenarioRunObjectivesSection({
             }}>
               {objectivePreview(seed.objective ?? null, seed.id)}
             </Button></TableCell>
-            <TableCell>{seed.objective_summaries?.length
-              ? seed.objective_summaries.map((summary) => (
-                <div key={`${summary.technique_eval_hash}-${summary.atomic_group_ids[0]}`}>
-                  {summary.technique_name}: {summary.outcome === null ? 'Pending' : formatAttackOutcome(summary.outcome)}
-                  {summary.pending > 0 ? ` (${summary.pending} pending)` : ''}
-                </div>
-              ))
-              : 'Not recorded'}</TableCell>
             <TableCell>{formatSeedGroupSuccess(seed)}</TableCell>
             <TableCell>{seed.completed}{seed.planned === null ? '' : ` / ${seed.planned}`}</TableCell>
           </TableRow>

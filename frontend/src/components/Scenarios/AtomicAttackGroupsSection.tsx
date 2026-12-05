@@ -39,6 +39,7 @@ export default function AtomicAttackGroupsSection({
   const styles = useScenarioRunPageStyles()
   const [sectionExpandedChoice, setSectionExpandedChoice] = useState<boolean | null>(null)
   const [expandedGroupChoices, setExpandedGroupChoices] = useState<Map<string, boolean>>(new Map())
+  const [expandedHistoryGroups, setExpandedHistoryGroups] = useState<Set<string>>(new Set())
   // Attempts are grouped by atomic group id, then truncated per group, so expanding an
   // older group still shows its own executions rather than an empty table.
   const attemptsByGroupId = useMemo(() => {
@@ -106,11 +107,13 @@ export default function AtomicAttackGroupsSection({
                     .sort((left, right) => Date.parse(right.timestamp) - Date.parse(left.timestamp))
                   const expanded = expandedGroupChoices.get(group.id) ?? defaultExpanded
                   const panelId = `atomic-group-${group.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`
+                  const historyExpanded = expandedHistoryGroups.has(group.id)
                   const techniques = groupTechniques(group, techniqueNames)
                   const groupIds = new Set(group.atomic_group_ids)
                   const objectives = summary.seed_groups.flatMap((seed) => seed.objective_summaries ?? [])
-                    .filter((objective) => objective.atomic_group_ids.length > 0
+                    .filter((objective) => objective.planned > 1
                       && objective.atomic_group_ids.every((id) => groupIds.has(id)))
+                  const hasMultipleTrials = objectives.length > 0
                   const summarizedUnits = new Set(objectives.flatMap((objective) =>
                     objective.atomic_group_ids.map((id) => JSON.stringify([id, objective.seed_group_id]))))
                   const unsummarized = (atomicGroupId: string, seedGroupId: string): boolean =>
@@ -139,16 +142,52 @@ export default function AtomicAttackGroupsSection({
                           )}
                         </span>
                         <span className={styles.displayGroupMetrics}>
-                          <DisplayGroupRate label="Objective ASR" outcomes={group.objective_outcomes} population="objectives" primary />
-                          <DisplayGroupRate label="Trial ASR" outcomes={group.outcomes} population="trials" />
-                          <DisplayGroupMetric label="Trials completed" value={formatCompletion(group.completed, group.planned)} />
-                          <DisplayGroupMetric label="Current trial errors" value={group.outcomes ? String(group.outcomes.errors) : 'Unavailable'} />
-                          <DisplayGroupMetric label="Historical execution errors" value={String(group.errors)} />
-                          <DisplayGroupMetric label="Retries" value={String(group.retries)} />
+                          {hasMultipleTrials ? (
+                            <>
+                              <DisplayGroupRate label="Objective ASR" outcomes={group.objective_outcomes} population="objectives" primary />
+                              <DisplayGroupRate label="Trial ASR" outcomes={group.outcomes} population="trials" />
+                              <DisplayGroupMetric label="Trials completed" value={formatCompletion(group.completed, group.planned)} />
+                              <DisplayGroupMetric label="Errors" value={group.outcomes ? String(group.outcomes.errors) : 'Unavailable'} />
+                            </>
+                          ) : (
+                            <>
+                              <DisplayGroupMetric label="Completed" value={formatCompletion(group.completed, group.planned)} />
+                              <DisplayGroupMetric label="Attack success" value={formatSuccess(group.succeeded, group.completed, group.success_percentage)} />
+                              <DisplayGroupMetric label="Errors" value={String(group.errors)} />
+                              <DisplayGroupMetric label="Retries" value={String(group.retries)} />
+                            </>
+                          )}
                         </span>
                       </div>
                       {expanded && (
                         <div id={panelId} className={styles.displayGroupPanel} aria-label={`${group.display_group} attack executions`}>
+                          {hasMultipleTrials && (
+                            <div className={styles.executionHistory}>
+                              <Button
+                                appearance="subtle"
+                                className={styles.touchTarget}
+                                icon={historyExpanded ? <ChevronDownRegular /> : <ChevronRightRegular />}
+                                aria-expanded={historyExpanded}
+                                aria-controls={`${panelId}-history`}
+                                onClick={() => setExpandedHistoryGroups((current) => {
+                                  const next = new Set(current)
+                                  if (next.has(group.id)) next.delete(group.id)
+                                  else next.add(group.id)
+                                  return next
+                                })}
+                              >
+                                Execution history
+                              </Button>
+                              {historyExpanded && (
+                                <div id={`${panelId}-history`} className={styles.executionHistoryMetrics}
+                                  role="group" aria-label={`${group.display_group} execution history`}>
+                                  <DisplayGroupMetric label="Current trial errors" value={group.outcomes ? String(group.outcomes.errors) : 'Unavailable'} />
+                                  <DisplayGroupMetric label="Historical execution errors" value={String(group.errors)} />
+                                  <DisplayGroupMetric label="Retries" value={String(group.retries)} />
+                                </div>
+                              )}
+                            </div>
+                          )}
                           <div className={styles.displayGroupList}>
                             {objectives.map((objective) => (
                               <ObjectiveTrialGroup
@@ -239,4 +278,9 @@ function groupTechniques(group: ScenarioDisplayGroupProgress, techniqueNames: Re
 
 function formatCompletion(completed: number, planned: number | null): string {
   return planned === null ? `${completed}/total unavailable` : `${completed}/${planned}`
+}
+
+function formatSuccess(succeeded: number, completed: number, percentage: number | null): string {
+  if (percentage === null) return completed === 0 ? 'Unavailable' : `${succeeded}/${completed}`
+  return `${percentage}%`
 }

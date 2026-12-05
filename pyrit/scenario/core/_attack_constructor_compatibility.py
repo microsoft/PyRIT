@@ -38,11 +38,6 @@ class _ConstructorCompatibilityHelper:
         self.accepted_params = self._derive_accepted_params()
 
     @property
-    def accepts_attack_scoring_config(self) -> bool:
-        """Whether the attack constructor accepts an ``attack_scoring_config`` parameter."""
-        return "attack_scoring_config" in self.accepted_params
-
-    @property
     def scoring_config_type(self) -> type | None:
         """The required ``attack_scoring_config`` subtype, or ``None`` if any config is accepted."""
         return self._derive_scoring_config_type()
@@ -82,7 +77,7 @@ class _ConstructorCompatibilityHelper:
         Raises:
             ValueError: If the policy is RAISE and the config cannot be applied.
         """
-        if not self.accepts_attack_scoring_config:
+        if "attack_scoring_config" not in self.accepted_params:
             self._apply_scorer_policy(
                 f"Scorer config provided but {self._attack_class.__name__} does not accept 'attack_scoring_config'."
             )

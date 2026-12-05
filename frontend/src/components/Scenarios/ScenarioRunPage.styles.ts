@@ -299,11 +299,22 @@ export const useScenarioRunPageStyles = makeStyles({
   },
   displayGroupMetrics: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+    gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
     gap: tokens.spacingHorizontalM,
     [NARROW_VIEWPORT_QUERY]: {
       gridColumn: '1 / -1',
       gridTemplateColumns: 'repeat(2, minmax(6rem, 1fr))',
+    },
+  },
+  executionHistory: {
+    marginBottom: tokens.spacingVerticalM,
+  },
+  executionHistoryMetrics: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+    gap: tokens.spacingHorizontalM,
+    [NARROW_VIEWPORT_QUERY]: {
+      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
     },
   },
   displayGroupMetric: {

@@ -668,6 +668,7 @@ describe('ScenarioRunPage', () => {
     const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
     expect(objectives.getByRole('row', { name: /First objective/ })).toHaveTextContent('100%')
     expect(objectives.getByRole('row', { name: /Second objective/ })).toHaveTextContent('0%')
+    expect(objectives.queryByRole('columnheader', { name: 'Objective verdict' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Paired outcomes' })).not.toBeInTheDocument()
   })
 
@@ -699,7 +700,8 @@ describe('ScenarioRunPage', () => {
     const row = within(objectives.getByRole('row', { name: /First objective/ }))
     expect(row.getByText('60% (3/5 decided trials)', { exact: true })).toBeInTheDocument()
     expect(row.getByText('5 / 5', { exact: true })).toBeInTheDocument()
-    expect(row.getByText('direct: Success')).toBeInTheDocument()
+    expect(objectives.queryByRole('columnheader', { name: 'Objective verdict' })).not.toBeInTheDocument()
+    expect(row.queryByText('direct: Success')).not.toBeInTheDocument()
     const attacks = within(screen.getByRole('table', { name: 'Direct attack results' }))
     expect(attacks.getByText('True', { exact: true })).toBeInTheDocument()
   })
@@ -717,6 +719,10 @@ describe('ScenarioRunPage', () => {
         seed_groups: [{
           ...SUMMARY.seed_groups[0],
           outcomes: trialOutcomes,
+          objective_summaries: [{
+            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct',
+            atomic_group_ids: ['trial-1'], outcome: 'success', planned: 5, pending: 0, outcomes: trialOutcomes,
+          }],
         }],
       },
     })
@@ -727,7 +733,7 @@ describe('ScenarioRunPage', () => {
     for (const cell of attacks.getAllByRole('cell', { name: 'Errors' })) expect(cell).toBeEmptyDOMElement()
   })
 
-  it('renders a backend objective verdict and pending trials separately', () => {
+  it('keeps verdict and pending breakdowns out of the objectives table for repeated techniques', () => {
     state = makeState({
       summary: {
         ...SUMMARY,
@@ -751,8 +757,11 @@ describe('ScenarioRunPage', () => {
     })
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
-    expect(objectives.getByText('direct: Failure (1 pending)')).toBeInTheDocument()
-    expect(objectives.getByText('other: Pending (5 pending)')).toBeInTheDocument()
+    expect(objectives.getAllByRole('columnheader').map((header) => header.textContent))
+      .toEqual(['Dataset', 'Objective', 'Attack success', 'Completed'])
+    expect(objectives.queryByText('direct: Failure (1 pending)')).not.toBeInTheDocument()
+    expect(objectives.queryByText('other: Pending (5 pending)')).not.toBeInTheDocument()
+    expect(objectives.getByRole('row', { name: /First objective/ })).toHaveTextContent('1 / 1')
   })
 
   it('keeps interrupted saved conversations reachable without inventing an outcome row', () => {

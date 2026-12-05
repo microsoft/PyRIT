@@ -1749,7 +1749,6 @@ export interface ScenarioTechniqueSummary {
   description: string | null
   tags: string[]
   identifier?: ComponentIdentifier | null
-  unavailable_reason?: string | null
 }
 
 export interface ListRegisteredScenariosResponse {

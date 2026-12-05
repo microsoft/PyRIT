@@ -613,6 +613,7 @@ test.each([
 
   const row = await screen.findByRole('row', { name: 'View attack details for attack parent: objective parent' })
   const errorCell = within(row).getByRole('cell', { name: 'Errors' })
+  expect(within(row).getByRole('cell', { name: 'Retries' })).toHaveTextContent('No retries')
   if (errors > 0) {
     expect(errorCell).toHaveTextContent('1 error')
   } else {

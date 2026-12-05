@@ -1046,7 +1046,6 @@ class Scenario(ABC):
 
         Raises:
             ValueError: If required target or baseline constraints are not satisfied.
-            IncompatibleTechniqueError: If selected techniques violate a scenario restriction.
         """
         if not self._params_resolved:
             self.set_params_from_args(args=self.params)
@@ -1104,19 +1103,6 @@ class Scenario(ABC):
                     f"{type(self).__name__} accepts at most {limit} concrete technique(s); "
                     f"received {[technique.value for technique in self._scenario_techniques]}."
                 )
-        available: list[ScenarioTechnique] = []
-        for technique in self._scenario_techniques:
-            reason = self.get_technique_unavailable_reason(technique)
-            if reason is None:
-                available.append(technique)
-                continue
-            message = f"Technique '{technique.value}' is incompatible with {type(self).__name__}: {reason}"
-            if self._incompatible_technique_policy is IncompatibleTechniquePolicy.RAISE:
-                raise IncompatibleTechniqueError(message)
-            logger.warning("Skipping %s", message)
-        if self._scenario_techniques and not available:
-            raise IncompatibleTechniqueError("No compatible selected techniques remain for this scenario.")
-        self._scenario_techniques = available
         self._technique_converters = params.get("technique_converters") or {}
         self._resolved_default_dataset_config = self._resolve_default_dataset_config().with_overrides()
         self._dataset_config = (
@@ -1688,18 +1674,6 @@ class Scenario(ABC):
         if local_factory is not None:
             factories[local_factory.name] = local_factory
         return factories
-
-    def get_technique_unavailable_reason(self, technique: ScenarioTechnique) -> str | None:
-        """
-        Describe a scenario-owned technique restriction without constructing runtime roles.
-
-        Args:
-            technique (ScenarioTechnique): A concrete member of this scenario's catalog.
-
-        Returns:
-            str | None: Why the technique cannot be selected, or None when no restriction is known.
-        """
-        return None
 
     @staticmethod
     def _get_target_requirements(factory: "AttackTechniqueFactory") -> "TechniqueRequirements":

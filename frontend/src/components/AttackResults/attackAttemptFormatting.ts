@@ -15,7 +15,7 @@ export function formatProgressSuccess(counts: ScenarioProgressCounts): string {
 
 export function formatSeedGroupSuccess(seed: ScenarioSeedGroupProgress): string {
   const trials = seed.outcomes
-  if (!trials) return formatProgressSuccess(seed)
+  if (!trials || !seed.objective_summaries?.some((summary) => summary.planned > 1)) return formatProgressSuccess(seed)
   const rate = trials.success_rate_decided === null ? 'Undetermined' : formatAnalyticsPercent(trials.success_rate_decided)
   const details = [`${trials.successes}/${trials.total_decided} decided trials`]
   if (trials.errors > 0) details.push(`${trials.errors} ${trials.errors === 1 ? 'error' : 'errors'}`)
@@ -81,14 +81,18 @@ export function formatDuration(milliseconds: number): string {
   return `${seconds}s`
 }
 
-/** One line of attempt timing, omitting retries when there were none. */
+export function formatRetries(retries: number): string {
+  if (retries === 0) return 'No retries'
+  return `${retries} ${retries === 1 ? 'retry' : 'retries'}`
+}
+
+/** One line of attempt timing, such as "4m 30s · No retries · Jan 1, 2026, 12:00:05 AM". */
 export function formatAttemptTiming(
   attempt: Pick<ScenarioProgressResult, 'execution_time_ms' | 'total_retries' | 'timestamp'>,
 ): string {
-  const retries = attempt.total_retries
   return [
     formatDuration(attempt.execution_time_ms),
-    ...(retries > 0 ? [`${retries} ${retries === 1 ? 'retry' : 'retries'}`] : []),
+    formatRetries(attempt.total_retries),
     formatTimestamp(attempt.timestamp),
   ].join(' · ')
 }

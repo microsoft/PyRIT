@@ -329,32 +329,6 @@ describe('ScenarioDetail', () => {
     })
   })
 
-  it('disables scorer-incompatible techniques and excludes them from tag selections', async () => {
-    const user = userEvent.setup()
-    const reason = 'This technique cannot accept the population-specific scoring configuration.'
-    mockGetScenario.mockResolvedValue(makeScenario({
-      all_techniques: ['default_technique', 'crescendo', 'tap'],
-      technique_summaries: [
-        { name: 'default_technique', description: null, tags: ['single_turn'] },
-        { name: 'crescendo', description: null, tags: ['single_turn'] },
-        { name: 'tap', description: null, tags: ['single_turn'], unavailable_reason: reason },
-      ],
-    }))
-    renderDetail('/scanner/launch/foundry.red_team_agent')
-    const tap = await screen.findByRole('checkbox', { name: 'tap', exact: true })
-    expect(tap).toBeDisabled()
-    expect(tap).toHaveAccessibleDescription(reason)
-    await user.click(tap)
-    expect(tap).not.toBeChecked()
-    await user.click(screen.getAllByRole('button', { name: 'Select Single-turn techniques' })[0])
-    expect(screen.getByTestId('technique-default_technique')).toBeChecked()
-    expect(screen.getByTestId('technique-crescendo')).toBeChecked()
-    expect(tap).not.toBeChecked()
-    await waitFor(() => {
-      expect(mockEstimateRun.mock.calls.at(-1)?.[1].techniques).toEqual(['default_technique', 'crescendo'])
-    })
-  })
-
   it('keeps the existing component selectors without inline creation or readiness fields', async () => {
     const user = userEvent.setup()
     mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))

@@ -18,6 +18,7 @@ import { Link, useLocation } from 'react-router'
 
 import {
   formatDuration,
+  formatRetries,
   formatTimestamp,
   objectivePreview,
 } from '@/components/AttackResults/attackAttemptFormatting'
@@ -165,7 +166,6 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
     : null
   const error = result.outcome === 'error' ? result.error_message ?? result.error_type ?? 'Error' : null
   const errorCount = Number(result.outcome === 'error')
-  const retries = result.total_retries
 
   return (
     <>
@@ -226,7 +226,7 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
           {error && <Text as="p" size={200} className={styles.hint}>{error}</Text>}
         </TableCell>
         <TableCell aria-label="Retries" className={styles.nowrap}>
-          {retries > 0 && <Text>{retries} {retries === 1 ? 'retry' : 'retries'}</Text>}
+          <Text>{formatRetries(result.total_retries)}</Text>
         </TableCell>
         {options.showTimestamp && (
           <TableCell aria-label="Timestamp" className={styles.nowrap}>{formatTimestamp(result.timestamp)}</TableCell>

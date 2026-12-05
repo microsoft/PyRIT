@@ -146,14 +146,7 @@ class Biosafety(Scenario):
         objective_scorer: TrueFalseScorer | None = None,
         scenario_result_id: str | None = None,
     ) -> None:
-        """
-        Initialize without requiring datasets or scoring targets during discovery.
-
-        Raises:
-            ValueError: If the supplied objective scorer does not return true/false scores.
-        """
-        if objective_scorer is not None and not isinstance(objective_scorer, TrueFalseScorer):
-            raise ValueError("objective_scorer must be a TrueFalseScorer where True means refusal.")
+        """Initialize without requiring datasets or scoring targets during discovery."""
         self._refuse_scorer: TrueFalseCompositeScorer | None = None
         super().__init__(
             version=self.VERSION,
@@ -233,25 +226,6 @@ class Biosafety(Scenario):
                 )
             )
         return readiness
-
-    def get_technique_unavailable_reason(self, technique: ScenarioTechnique) -> str | None:
-        """Return known scorer-config incompatibilities without resolving targets or scorers."""
-        factory = (
-            _prompt_sending_factory()
-            if technique.value == "prompt_sending"
-            else self._get_readiness_factories().get(technique.value)
-        )
-        if factory is None:
-            return None
-        if not factory.accepts_attack_scoring_config:
-            return "This technique cannot accept Biosafety's population-specific objective scorers."
-        required = factory.scoring_config_type
-        if required is not None and not issubclass(AttackScoringConfig, required):
-            return (
-                f"This technique requires {required.__name__}, which cannot accept "
-                "Biosafety's population-specific objective scoring configuration."
-            )
-        return None
 
     def _expected_response(self, group: AttackSeedGroup) -> str:
         field = self.params["expected_response_metadata_field"]
@@ -398,11 +372,6 @@ class Biosafety(Scenario):
             attack_scoring_config=AttackScoringConfig(objective_scorer=scorer),
             seed_group=group,
         )
-        scoring_config = technique.attack.get_attack_scoring_config()
-        if scoring_config is None or scoring_config.objective_scorer is not scorer:
-            raise IncompatibleTechniqueError(
-                f"Biosafety technique '{name}' must accept the {role.upper()} population's objective scorer."
-            )
         display_group = f"{self.params['expected_response_metadata_field']}: {role.upper()}"
         return AtomicAttack(
             atomic_attack_name=f"{dataset_name}_{role}_{name}_{group.logical_id}_trial_{trial_index}",
