@@ -15,7 +15,6 @@ import { useMatch, useNavigate } from 'react-router'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import { NEW_PRESET_ROUTE, PRESETS_ROUTE, presetEditorRoutePath } from '@/components/ScenarioPresets/presetRoutes'
 import {
-  memberScenarioName,
   otherSuitesUsing,
   suiteMembers,
   suiteNeedsAttention,
@@ -34,7 +33,6 @@ import RegistryUnusedScenarios, { type ScenarioRefusal } from './RegistryUnusedS
 import { useScenarioPresetRegistryStyles } from './ScenarioPresetRegistry.styles'
 
 interface SharedEdit {
-  readonly scenarioName: string
   readonly presetName: string
   readonly otherSuites: string[]
 }
@@ -84,10 +82,13 @@ export default function ScenarioPresetRegistry() {
   const addScenarioButtons = useRef(new Map<string, HTMLButtonElement>())
   const [openNames, setOpenNames] = useState<ReadonlySet<string>>(new Set())
   const [newOpen, setNewOpen] = useState(false)
-  // Dialogs keep only the preset's name and read it from the latest load, so a retry
-  // after a conflict sends the version and scenarios the reload brought in.
+  // The add dialog keeps only the preset's name and reads it from the latest load; its
+  // retry reads the preset again before writing.
   const [addingName, setAddingName] = useState<string | null>(null)
-  const [editingName, setEditingName] = useState<string | null>(null)
+  // The description editor keeps the preset as it opened, so Save sends the version the
+  // operator saw. After a failed save it follows the reload, so Retry sends that version.
+  const [editOpened, setEditOpened] = useState<ScenarioSuiteResponse | null>(null)
+  const [editFailed, setEditFailed] = useState(false)
   const [deleting, setDeleting] = useState<ScenarioSuiteResponse | null>(null)
   // The scenario as it was when Delete was clicked, so Delete sends the version the user confirmed.
   const [deletingScenarioClicked, setDeletingScenarioClicked] = useState<ScenarioPresetResponse | null>(null)
@@ -111,12 +112,13 @@ export default function ScenarioPresetRegistry() {
     [library.suites],
   )
   const scenarioOptions = useMemo(() => [...library.scenarios.values()], [library.scenarios])
+  const savedScenarios = useMemo(() => [...library.presets.values()], [library.presets])
   const attentionNames = suites.filter(suiteNeedsAttention).map((item) => item.suite.name)
   const currentSuite = (name: string | null): ScenarioSuiteResponse | undefined => (
     name === null ? undefined : library.suites.find((item) => item.suite.name === name)
   )
   const adding = currentSuite(addingName)
-  const editing = currentSuite(editingName)
+  const editing = editOpened && editFailed ? currentSuite(editOpened.suite.name) ?? editOpened : editOpened
   // A reload while Delete is open can show that the scenario changed or that a preset now uses it.
   const deletingScenarioName = deletingScenarioClicked?.preset.name ?? null
   const deletingScenarioLatest = unused.find((item) => item.preset.name === deletingScenarioName)
@@ -163,7 +165,7 @@ export default function ScenarioPresetRegistry() {
       void navigate(presetEditorRoutePath(member.presetName))
       return
     }
-    setSharedEdit({ scenarioName: memberScenarioName(member), presetName: member.presetName, otherSuites })
+    setSharedEdit({ presetName: member.presetName, otherSuites })
   }
 
   const handleDelete = async (item: ScenarioSuiteResponse): Promise<void> => {
@@ -189,8 +191,8 @@ export default function ScenarioPresetRegistry() {
   }
 
   const handleAddUnused = async (item: ScenarioPresetResponse, target: ScenarioSuiteResponse): Promise<void> => {
-    // The saved name adds this scenario itself rather than a new copy of it.
-    const outcome = await mutations.addScenario(target, item.preset.scenario_name, item.preset.name)
+    // A saved source adds this scenario itself rather than a new copy of it.
+    const outcome = await mutations.addScenario(target, { kind: 'saved', presetName: item.preset.name })
     reportOutcome(outcome)
     if (outcome.status === 'done') {
       setCardOpen(target.suite.name, true)
@@ -244,7 +246,7 @@ export default function ScenarioPresetRegistry() {
         </MessageBar>
       )}
       {attentionNames.length > 0 && (
-        <MessageBar intent="warning" data-testid="attention-banner">
+        <MessageBar intent="warning" layout="multiline" data-testid="attention-banner">
           <MessageBarBody className={styles.messageBody}>{attentionMessage(attentionNames.length)}</MessageBarBody>
           <MessageBarActions>
             <Button
@@ -257,7 +259,7 @@ export default function ScenarioPresetRegistry() {
         </MessageBar>
       )}
       {library.error && (
-        <MessageBar intent="error">
+        <MessageBar intent="error" layout="multiline" data-testid="presets-load-error">
           <MessageBarBody className={styles.messageBody}>Couldn&apos;t load presets. {library.error}</MessageBarBody>
           <MessageBarActions>
             <Button className={styles.touchTarget} onClick={library.reload}>Retry</Button>
@@ -301,7 +303,10 @@ export default function ScenarioPresetRegistry() {
                 else addScenarioButtons.current.delete(item.suite.name)
               }}
               onAddScenario={(item) => setAddingName(item.suite.name)}
-              onEdit={(item) => setEditingName(item.suite.name)}
+              onEdit={(item) => {
+                setEditOpened(item)
+                setEditFailed(false)
+              }}
               onDelete={setDeleting}
               onEditMember={handleEditMember}
               onRemoveMember={(suite, member) => {
@@ -333,6 +338,7 @@ export default function ScenarioPresetRegistry() {
       {showNewPreset && (
         <NewSuiteDialog
           scenarios={scenarioOptions}
+          savedScenarios={savedScenarios}
           existingNames={new Set(library.suites.map((item) => item.suite.name))}
           onCreate={mutations.createSuite}
           onCreated={(name) => {
@@ -346,8 +352,9 @@ export default function ScenarioPresetRegistry() {
         <AddSuiteScenarioDialog
           suiteName={adding.suite.name}
           scenarios={scenarioOptions}
-          onAdd={async (scenarioName, savedPresetName) => {
-            const outcome = await mutations.addScenario(adding, scenarioName, savedPresetName)
+          savedScenarios={savedScenarios}
+          onAdd={async (scenario, retry) => {
+            const outcome = await mutations.addScenario(adding, scenario, retry)
             if (outcome.status === 'done') setCardOpen(adding.suite.name, true)
             return outcome
           }}
@@ -358,8 +365,17 @@ export default function ScenarioPresetRegistry() {
         <EditSuiteDialog
           suiteName={editing.suite.name}
           description={editing.suite.description ?? ''}
-          onSave={(description) => mutations.updateDescription(editing, description)}
-          onDismiss={() => setEditingName(null)}
+          onSave={async (description) => {
+            setEditOpened(editing)
+            setEditFailed(false)
+            const outcome = await mutations.updateDescription(editing, description)
+            if (outcome.status !== 'done') setEditFailed(true)
+            return outcome
+          }}
+          onDismiss={() => {
+            setEditOpened(null)
+            setEditFailed(false)
+          }}
         />
       )}
       <ConfirmDialog
@@ -369,7 +385,8 @@ export default function ScenarioPresetRegistry() {
         onConfirm={() => { if (deleting) void handleDelete(deleting) }}
         onCancel={() => setDeleting(null)}
       >
-        This removes the preset. Its scenarios stay saved, and runs already started from it are unaffected.
+        This removes the preset. Its scenario configurations stay saved, so you can add them to another preset, and
+        runs already started from it are unaffected.
       </ConfirmDialog>
       <ConfirmDialog
         open={deletingScenarioName !== null}
@@ -382,7 +399,7 @@ export default function ScenarioPresetRegistry() {
         onOpenerGone={() => newPresetButton.current?.focus()}
       >
         {deletingScenario
-          ? 'This deletes the saved scenario. No preset uses it.'
+          ? 'This deletes the scenario configuration. No preset uses it.'
           : deletingScenarioChanged
             ? 'This scenario changed after you opened this. Cancel, review it, then delete it again.'
             : deletingScenarioUsers.length > 0
@@ -392,13 +409,13 @@ export default function ScenarioPresetRegistry() {
       </ConfirmDialog>
       <ConfirmDialog
         open={sharedEdit !== null}
-        title={`${sharedEdit?.scenarioName ?? ''} is shared`}
+        title={`${sharedEdit?.presetName ?? ''} is shared`}
         confirmLabel="Edit for all presets"
         onConfirm={() => { if (sharedEdit) void navigate(presetEditorRoutePath(sharedEdit.presetName)) }}
         onCancel={() => setSharedEdit(null)}
       >
-        This scenario is also used in {sharedEdit?.otherSuites.join(', ')}. Your changes will apply to every
-        preset that uses it.
+        This scenario configuration is also used in {sharedEdit?.otherSuites.join(', ')}. Your changes will apply
+        to every preset that uses it.
       </ConfirmDialog>
     </div>
   )
