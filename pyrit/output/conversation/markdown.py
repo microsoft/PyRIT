@@ -5,7 +5,7 @@ import contextlib
 import logging
 import os
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, quote_from_bytes
 
 from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score
 from pyrit.output.conversation.base import ConversationPrinterBase
@@ -305,8 +305,9 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
     def _format_link_path(path: str) -> str:
         """Return a markdown-friendly link path for notebook renderers."""
         if path.lower().startswith(("http://", "https://")):
-            # Keep URL delimiters and existing escapes while quoting Markdown delimiters.
-            return quote(path, safe=":/?#[]@!$&'*+,;=%")
+            # Escape CommonMark delimiters without changing the URL sent to storage.
+            url = quote(path, safe=":/?#[]@!$&'()*+,;=%")
+            return url.replace("&", "&amp;").replace("(", r"\(").replace(")", r"\)")
         path_obj = Path(path).resolve()
         cwd = Path.cwd().resolve()
         try:
@@ -321,7 +322,10 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
                 return path_obj.as_uri()
             except ValueError:
                 return str(path_obj).replace("\\", "/")
-        return quote(Path(relative_path).as_posix())
+        posix_path = Path(relative_path).as_posix()
+        if os.name == "posix":
+            return quote_from_bytes(os.fsencode(posix_path))
+        return quote(posix_path)
 
     def _maybe_blur_image_on_disk(self, *, image_path: str) -> str | None:
         """
