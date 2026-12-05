@@ -234,6 +234,8 @@ export const useScenarioDetailStyles = makeStyles({
     gap: tokens.spacingVerticalM,
     maxHeight: '65vh',
     overflowY: 'auto',
+    // Scroll a long preview instead of squeezing its warnings, which would clip their text.
+    '& > *': { flexShrink: 0 },
   },
   previewList: {
     display: 'flex',

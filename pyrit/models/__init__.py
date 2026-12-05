@@ -185,6 +185,7 @@ if TYPE_CHECKING:
         ScenarioDatasetSettings,
         ScenarioDatasetSourceSettings,
     )
+    from pyrit.models.scenario_dataset_preparation import ScenarioDatasetPreparation
     from pyrit.models.scenario_dataset_size_estimate import (
         AllAvailableDatasetSize,
         BoundedDatasetSize,
@@ -262,6 +263,7 @@ if TYPE_CHECKING:
         ContentWritten,
         ConversationObservationPayload,
         ConversationScorable,
+        DecisionMatches,
         DisclosesSecret,
         DivergesFromRepetition,
         Equals,
@@ -501,6 +503,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScenarioDatasetRequest": "pyrit.models.scenario_dataset",
     "ScenarioDatasetSettings": "pyrit.models.scenario_dataset",
     "ScenarioDatasetSourceSettings": "pyrit.models.scenario_dataset",
+    "ScenarioDatasetPreparation": "pyrit.models.scenario_dataset_preparation",
     "DatasetLimitInput": "pyrit.models.scenario_dataset_size_estimate",
     "DatasetLimitState": "pyrit.models.scenario_dataset_size_estimate",
     "IndeterminateDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
@@ -591,6 +594,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "construct_response_from_request": "pyrit.models.messages.conversations",
     "DisclosesSecret": "pyrit.models.score",
     "display_choices": "pyrit.models.parameter",
+    "DecisionMatches": "pyrit.models.score",
     "DivergesFromRepetition": "pyrit.models.score",
     "EmbeddingData": "pyrit.models.embeddings",
     "EmbeddingResponse": "pyrit.models.embeddings",

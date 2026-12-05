@@ -85,7 +85,6 @@ export default function PromptEditor({
     {header && <div className={styles.editHeader}>{header}</div>}
     {setup}
     <input ref={fileInputRef} type="file" data-testid="file-input" multiple
-      accept="image/*,audio/*,video/*,.pdf,.doc,.docx,.txt"
       className={styles.hiddenInput} disabled={disabled} onChange={selectFiles} />
     <div className={styles.inputColumns}>
       <div className={styles.columnLeft}>
