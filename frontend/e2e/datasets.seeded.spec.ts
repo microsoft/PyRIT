@@ -564,8 +564,8 @@ test.describe("dataset examples against the real backend @seeded", () => {
     const text = row.getByTestId("seed-row-text");
     await expect(text).toContainText(long.preview.slice(0, 40));
     await expect(text).not.toContainText(ending);
-    await row.getByRole("button", { name: "Show full text", exact: true }).click();
+    await row.getByRole("button", { name: /^Show full text of / }).click();
     await expect(text).toContainText(ending);
-    await expect(row.getByRole("button", { name: "Show less", exact: true })).toHaveAttribute("aria-expanded", "true");
+    await expect(row.getByRole("button", { name: /^Show less of / })).toHaveAttribute("aria-expanded", "true");
   });
 });

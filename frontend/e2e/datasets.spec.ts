@@ -553,7 +553,7 @@ test.describe("dataset example touch targets", () => {
       page.getByRole("combobox", { name: "Rows per page" }),
       page.getByRole("button", { name: "Next page" }),
       page.getByRole("button", { name: "More actions for alpha" }),
-      page.getByRole("button", { name: "Attached prompts" }),
+      page.getByTestId("attached-prompts-arrow"),
       page.getByRole("button", { name: "1 attached prompt" }),
       page.getByRole("button", { name: LONG_HARM_CATEGORY }),
     ];

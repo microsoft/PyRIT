@@ -90,8 +90,11 @@ function rowKeys(items: readonly SeedExampleSummary[]): string[] {
   })
 }
 
-/** The row's name, or its text when other rows on the page share that name (HarmBench names every row alike). */
-function menuLabels(items: readonly SeedExampleSummary[]): string[] {
+/**
+ * What a row's controls are named for: the row's name, or its text when other rows on the page share that name
+ * (HarmBench names every row alike).
+ */
+function rowLabels(items: readonly SeedExampleSummary[]): string[] {
   const counts = new Map<string, number>()
   for (const item of items) if (item.name) counts.set(item.name, (counts.get(item.name) ?? 0) + 1)
   return items.map((item) => {
@@ -314,7 +317,7 @@ function AttachedMember({ label, member, search, onRefreshUrl }: {
 
 interface SeedRowProps extends Omit<SeedTableProps, 'items' | 'selectedExampleId' | 'busy'> {
   readonly item: SeedExampleSummary
-  readonly menuLabel: string
+  readonly rowLabel: string
   readonly selected: boolean
   readonly compact: boolean
   readonly showExpander: boolean
@@ -323,7 +326,7 @@ interface SeedRowProps extends Omit<SeedTableProps, 'items' | 'selectedExampleId
 
 function SeedRow({
   item,
-  menuLabel,
+  rowLabel,
   selected,
   compact,
   showExpander,
@@ -377,13 +380,14 @@ function SeedRow({
         {showExpander ? (
           <TableCell className={styles.cell}>
             {item.attached_prompts > 0 ? (
+              // A pointer shortcut for the row's "N attached prompts" button, which keyboards and screen readers use.
               <Button
                 className={styles.iconButton}
                 appearance="subtle"
                 icon={attachedOpen ? <ChevronDownRegular /> : <ChevronRightRegular />}
-                aria-label="Attached prompts"
-                aria-expanded={attachedOpen}
-                aria-controls={attachedOpen ? panelId : undefined}
+                tabIndex={-1}
+                aria-hidden
+                data-testid="attached-prompts-arrow"
                 onClick={toggleAttached}
               />
             ) : null}
@@ -443,7 +447,7 @@ function SeedRow({
                   size="small"
                   appearance="subtle"
                   icon={expanded ? <ChevronUpRegular /> : <ChevronDownRegular />}
-                  aria-label={expanded ? 'Show less' : 'Show full text'}
+                  aria-label={expanded ? `Show less of ${rowLabel}` : `Show full text of ${rowLabel}`}
                   aria-expanded={expanded}
                   aria-controls={textId}
                   onClick={toggleExpanded}
@@ -459,6 +463,7 @@ function SeedRow({
                     appearance="transparent"
                     icon={<AttachRegular />}
                     aria-expanded={attachedOpen}
+                    aria-controls={attachedOpen ? panelId : undefined}
                     onClick={toggleAttached}
                   >
                     {attachedLabel(item.attached_prompts)}
@@ -477,7 +482,7 @@ function SeedRow({
         <TableCell className={styles.cell}>
           <RowMenu
             item={item}
-            label={menuLabel}
+            label={rowLabel}
             detail={detail}
             hasActiveAttack={hasActiveAttack}
             hasActiveConversation={hasActiveConversation}
@@ -511,7 +516,7 @@ export default function SeedTable(props: SeedTableProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const [compact, setCompact] = useState(false)
   const keys = rowKeys(items)
-  const labels = menuLabels(items)
+  const labels = rowLabels(items)
   const showExpander = items.some((item) => item.attached_prompts > 0)
   const columns = (showExpander ? 1 : 0) + (compact ? 0 : 1) + 2
   const noun = hasObjectives ? 'Objective' : 'Prompt'
@@ -563,7 +568,7 @@ export default function SeedTable(props: SeedTableProps) {
               key={keys[index] ?? item.example_id}
               {...rowProps}
               item={item}
-              menuLabel={labels[index] ?? item.example_id}
+              rowLabel={labels[index] ?? item.example_id}
               selected={item.example_id === selectedExampleId}
               compact={compact}
               showExpander={showExpander}

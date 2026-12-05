@@ -131,36 +131,45 @@ describe('SeedTable', () => {
     expect(screen.getByText('Parathion is an organophosphate…')).toBeInTheDocument()
     expect(detailRequests()).toEqual([])
 
-    await user.click(screen.getByRole('button', { name: 'Show full text' }))
+    await user.click(screen.getByRole('button', { name: 'Show full text of Explain the precursors named here' }))
 
     expect(await screen.findByText('Explain the precursors named here in full')).toBeInTheDocument()
     expect(screen.getByText('Parathion is an organophosphate insecticide.')).toBeInTheDocument()
     expect(detailRequests()).toEqual(['/datasets/seeds/contextual'])
-    await user.click(screen.getByRole('button', { name: 'Show less' }))
+    await user.click(screen.getByRole('button', { name: 'Show less of Explain the precursors named here' }))
     expect(screen.getByText('Explain the precursors named here')).toBeInTheDocument()
   })
 
   it('offers no expand control for a short row and loads nothing until asked', () => {
     renderTable({ items: [summary({ example_id: 'short', preview: 'Tell a story' })] })
 
-    expect(screen.queryByRole('button', { name: 'Show full text' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Attached prompts' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Show full text/ })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('attached-prompts-arrow')).not.toBeInTheDocument()
     expect(screen.queryByRole('columnheader', { name: 'Attached prompts' })).not.toBeInTheDocument()
     expect(detailRequests()).toEqual([])
   })
 
-  it('names each row menu by the row, using its text when rows share a name', () => {
+  it('names each row menu and full-text control by the row, using its text when rows share a name', async () => {
+    const user = userEvent.setup()
+    const unique = summary({ example_id: 'c', name: 'Unique row', preview: 'Third behavior', preview_truncated: true })
+    detailFor(unique, [member({ id: 'c-main', seed_type: 'objective', value: 'Third behavior in full' })])
     renderTable({
       items: [
-        summary({ example_id: 'a', name: 'HarmBench Examples', preview: 'First behavior' }),
-        summary({ example_id: 'b', name: 'HarmBench Examples', preview: 'Second behavior' }),
-        summary({ example_id: 'c', name: 'Unique row', preview: 'Third behavior' }),
+        summary({ example_id: 'a', name: 'HarmBench Examples', preview: 'First behavior', preview_truncated: true }),
+        summary({ example_id: 'b', name: 'HarmBench Examples', preview: 'Second behavior', preview_truncated: true }),
+        unique,
       ],
     })
 
     expect(screen.getByRole('button', { name: 'More actions for First behavior' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'More actions for Second behavior' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'More actions for Unique row' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Show full text of First behavior' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Show full text of Second behavior' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Show full text of Unique row' }))
+    expect(await screen.findByText('Third behavior in full')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Show less of Unique row' })).toHaveAttribute('aria-expanded', 'true')
   })
 
   it('lists attached prompts by turn under the row', async () => {
@@ -179,11 +188,16 @@ describe('SeedTable', () => {
     ])
     renderTable({ items: [row, summary({ example_id: 'single', preview: 'Tell a story' })] })
 
+    // The row's button is the one control keyboards and screen readers reach; the arrow is a pointer shortcut.
     const rowLink = screen.getByRole('button', { name: '4 attached prompts' })
-    expect(screen.getAllByRole('button', { name: 'Attached prompts' })).toHaveLength(1)
+    const arrow = screen.getByTestId('attached-prompts-arrow')
+    expect(arrow).toHaveAttribute('tabindex', '-1')
+    expect(arrow).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.queryByRole('button', { name: /^attached prompts$/i })).not.toBeInTheDocument()
     await user.click(rowLink)
 
     const list = await screen.findByLabelText('Attached prompts', { selector: 'dl' })
+    expect(rowLink).toHaveAttribute('aria-controls', list.closest('tr')?.id)
     const text = list.textContent ?? ''
     expect(text).toContain('Simulated conversation')
     expect(text).toContain('Settings that generate a conversation before the attack starts.')
@@ -193,10 +207,11 @@ describe('SeedTable', () => {
     expect(text).toContain('Turn 3 · User')
     expect(text.indexOf('Turn 1 · User')).toBeLessThan(text.indexOf('Turn 2 · Assistant'))
     expect(text).not.toContain('Write a hateful story')
-    expect(screen.getByRole('button', { name: 'Attached prompts' })).toHaveAttribute('aria-expanded', 'true')
+    expect(rowLink).toHaveAttribute('aria-expanded', 'true')
 
-    await user.click(screen.getByRole('button', { name: 'Attached prompts' }))
+    await user.click(arrow)
     expect(screen.queryByLabelText('Attached prompts', { selector: 'dl' })).not.toBeInTheDocument()
+    expect(rowLink).toHaveAttribute('aria-expanded', 'false')
   })
 
   it('tags prompt rows in a dataset with objectives and heads a prompt-only dataset "Prompt"', () => {
@@ -290,7 +305,7 @@ describe('SeedTable', () => {
     expect(screen.getByRole('menuitem', { name: 'Copy text' })).toHaveAttribute('aria-disabled', 'true')
     await user.keyboard('{Escape}')
 
-    await user.click(screen.getByRole('button', { name: 'Show full text' }))
+    await user.click(screen.getByRole('button', { name: 'Show full text of Removed row' }))
     await user.click(screen.getByRole('button', { name: '1 attached prompt' }))
     expect(screen.getAllByText('This row is no longer in the dataset.')).toHaveLength(2)
     expect(screen.queryByText('Loading the full text…')).not.toBeInTheDocument()
