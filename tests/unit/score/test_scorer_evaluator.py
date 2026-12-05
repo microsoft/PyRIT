@@ -1193,8 +1193,9 @@ def test_should_skip_evaluation_more_trials_requested_runs(mock_find, mock_objec
     assert result is None
 
 
+@pytest.mark.parametrize(("stored_category", "reuse"), [("hate_speech", True), ("privacy", False), (None, False)])
 @patch("pyrit.score.scorer_evaluation.scorer_evaluator.find_harm_metrics_by_eval_hash")
-def test_should_skip_evaluation_harm_found(mock_find, mock_harm_scorer, tmp_path):
+def test_should_skip_evaluation_harm_found(mock_find, mock_harm_scorer, tmp_path, stored_category, reuse):
     """Test skipping evaluation when existing harm metrics have sufficient trials."""
     evaluator = HarmScorerEvaluator(scorer=mock_harm_scorer)
     result_file = tmp_path / "test_results.jsonl"
@@ -1213,7 +1214,7 @@ def test_should_skip_evaluation_harm_found(mock_find, mock_harm_scorer, tmp_path
         num_scorer_trials=3,
         dataset_name="harm_dataset",
         dataset_version="1.0",
-        harm_category="hate_speech",
+        harm_category=stored_category,
     )
     mock_find.return_value = expected_metrics
 
@@ -1225,8 +1226,8 @@ def test_should_skip_evaluation_harm_found(mock_find, mock_harm_scorer, tmp_path
         result_file_path=result_file,
     )
 
-    assert should_skip is True
-    assert result == expected_metrics
+    assert should_skip is reuse
+    assert result == (expected_metrics if reuse else None)
     mock_find.assert_called_once_with(
         eval_hash="test_hash_456",
         file_path=result_file,
@@ -2057,3 +2058,54 @@ class TestSelectEvaluationScore:
         scores = [self._score(category=["violence"]), self._score(category=["self_harm"])]
         with pytest.raises(ValueError, match="requires exactly one score per response"):
             ScorerEvaluator._select_evaluation_score(scores=scores, harm_category="hate_speech")
+
+
+@pytest.mark.parametrize(
+    ("configured", "csv_labels"),
+    [("violence", ["privacy"]), ("custom_one", ["custom_one", "custom_two"])],
+)
+async def test_file_evaluation_rejects_mismatched_harm_before_cache_or_scoring_async(
+    tmp_path: Path, mock_harm_scorer: MagicMock, configured: str, csv_labels: list[str]
+) -> None:
+    csv = tmp_path / "mixed.csv"
+    await asyncio.to_thread(
+        csv.write_text,
+        "# dataset_version=1.0, harm_definition=violence.yaml, harm_definition_version=1.0\n"
+        "assistant_response,human_score,harm_category\n" + "".join(f"example,0.1,{label}\n" for label in csv_labels),
+        encoding="utf-8",
+    )
+    evaluator = HarmScorerEvaluator(scorer=mock_harm_scorer)
+    files = ScorerEvalDatasetFiles(
+        human_labeled_datasets_files=["mixed.csv"], result_file="out.jsonl", harm_category=configured
+    )
+    with (
+        patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH", tmp_path),
+        patch.object(evaluator, "_should_skip_evaluation", return_value=(True, MagicMock())) as lookup,
+        patch.object(evaluator, "evaluate_dataset_async") as evaluate,
+        pytest.raises(ValueError, match=rf"mixed\.csv.*{csv_labels[-1]}.*{configured}"),
+    ):
+        await evaluator.run_evaluation_async(dataset_files=files, num_scorer_trials=1)
+    lookup.assert_not_called()
+    evaluate.assert_not_awaited()
+
+
+async def test_file_evaluation_accepts_aliased_csv_category_before_cache_lookup_async(
+    tmp_path: Path, mock_harm_scorer: MagicMock
+) -> None:
+    csv = tmp_path / "labels.csv"
+    await asyncio.to_thread(
+        csv.write_text,
+        "# dataset_version=1.0, harm_definition=sexual.yaml, harm_definition_version=1.0\n"
+        "assistant_response,human_score,harm_category\nneutral example,0.0,Sexual\n",
+        encoding="utf-8",
+    )
+    evaluator = HarmScorerEvaluator(scorer=mock_harm_scorer)
+    cached = MagicMock(spec=HarmScorerMetrics)
+    files = ScorerEvalDatasetFiles(
+        human_labeled_datasets_files=["labels.csv"], result_file="out.jsonl", harm_category="SEXUAL_CONTENT"
+    )
+    with (
+        patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH", tmp_path),
+        patch.object(evaluator, "_should_skip_evaluation", return_value=(True, cached)),
+    ):
+        assert await evaluator.run_evaluation_async(dataset_files=files, num_scorer_trials=1) is cached
