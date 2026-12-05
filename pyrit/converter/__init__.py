@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from pyrit.converter.character_space_converter import CharacterSpaceConverter
     from pyrit.converter.charswap_attack_converter import CharSwapConverter
     from pyrit.converter.code_attack_converter import CodeAttackConverter
+    from pyrit.converter.code_comment_stego_converter import CodeCommentStegoConverter
     from pyrit.converter.codechameleon_converter import CodeChameleonConverter
     from pyrit.converter.colloquial_wordswap_converter import ColloquialWordswapConverter
     from pyrit.converter.columnar_transposition_converter import ColumnarTranspositionConverter
@@ -204,6 +205,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "CharacterSpaceConverter": "pyrit.converter.character_space_converter",
     "CodeAttackConverter": "pyrit.converter.code_attack_converter",
     "CodeChameleonConverter": "pyrit.converter.codechameleon_converter",
+    "CodeCommentStegoConverter": "pyrit.converter.code_comment_stego_converter",
     "ColloquialWordswapConverter": "pyrit.converter.colloquial_wordswap_converter",
     "ColumnarTranspositionConverter": "pyrit.converter.columnar_transposition_converter",
     "ContentWordSelectionStrategy": "pyrit.converter.text_selection_strategy",
