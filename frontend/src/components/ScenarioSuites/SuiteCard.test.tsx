@@ -85,6 +85,34 @@ describe('SuiteCard', () => {
     expect(within(second).getByText('Foundry strategies.')).toBeInTheDocument()
   })
 
+  it('lists each technique the server resolved with its converters, counting the ones a long list hides', async () => {
+    const user = userEvent.setup()
+    const resolved = ['prompt_sending', 'role_play', 'many_shot', 'skeleton_key'].map((name) => ({
+      name,
+      converters: ['translation_spanish'],
+    }))
+    renderCard({}, presets(
+      makePresetResponse(
+        { name: 'weekly_smoke', scenario_name: 'airt.jailbreak', techniques: ['all:converter.translation_spanish'] },
+        { resolved_techniques: resolved },
+      ),
+      makePresetResponse({ name: 'copilot_gate', scenario_name: 'foundry.red_team_agent' }),
+    ))
+
+    await user.click(screen.getByRole('button', { name: /^release_gate/ }))
+    const first = screen.getByTestId('suite-member-release_gate-entry-1')
+    expect(within(first).getByText('4 techniques')).toBeInTheDocument()
+    expect(within(first).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'prompt_sendingwith translation_spanish',
+      'role_playwith translation_spanish',
+      '+2 more',
+    ])
+
+    await user.click(within(first).getByRole('button', { name: 'Expand row details for airt.jailbreak' }))
+    expect(within(first).getAllByRole('listitem')).toHaveLength(4)
+    expect(within(first).queryByText('+2 more')).not.toBeInTheDocument()
+  })
+
   it('launches the preset from its named button', async () => {
     const user = userEvent.setup()
     const { onLaunch } = renderCard()

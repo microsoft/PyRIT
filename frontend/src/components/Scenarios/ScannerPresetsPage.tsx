@@ -161,7 +161,7 @@ export default function ScannerPresetsPage({
       )}
 
       {library.error && (
-        <MessageBar intent="error">
+        <MessageBar intent="error" data-testid="presets-load-error">
           <MessageBarBody>Couldn&apos;t load presets. {library.error}</MessageBarBody>
           <MessageBarActions>
             <Button className={styles.touchTarget} onClick={library.reload}>Retry</Button>

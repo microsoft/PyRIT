@@ -51,17 +51,19 @@ export default function NewSuiteDialog({
   const [nameError, setNameError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [partial, setPartial] = useState(false)
-  // Set once a try may have created the preset, so Retry finishes that try.
-  const [retry, setRetry] = useState<SuiteAttempt>()
+  // Set once a try may have created the preset, so Retry finishes that try under its name.
+  const [retry, setRetry] = useState<{ readonly attempt: SuiteAttempt; readonly name: string }>()
   const [saving, setSaving] = useState(false)
   const scenario = sourceOf(source)
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
     const trimmedName = name.trim()
-    // A retry checks the name itself: the reload may list the preset the earlier try created.
+    // Retrying under the same name checks it itself, since the reload may list the preset the
+    // earlier try created. A new name is checked like any other.
+    const retryingSameName = retry?.name === trimmedName
     const validation = validateRegistryName(trimmedName)
-      ?? (retry === undefined && existingNames.has(trimmedName) ? `A preset named '${trimmedName}' already exists.` : null)
+      ?? (!retryingSameName && existingNames.has(trimmedName) ? `A preset named '${trimmedName}' already exists.` : null)
     if (validation) {
       setNameError(validation)
       return
@@ -69,14 +71,14 @@ export default function NewSuiteDialog({
     if (scenario === null) return
     setSaving(true)
     setError(null)
-    const outcome = await onCreate({ name: trimmedName, description, scenario }, retry)
+    const outcome = await onCreate({ name: trimmedName, description, scenario }, retry?.attempt)
     setSaving(false)
     if (outcome.status === 'done') {
       onCreated(trimmedName)
       return
     }
     setPartial(outcome.status === 'partial')
-    setRetry(outcome.retry)
+    setRetry(outcome.retry === undefined ? undefined : { attempt: outcome.retry, name: trimmedName })
     setError(outcome.error)
   }
 

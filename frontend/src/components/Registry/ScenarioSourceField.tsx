@@ -4,12 +4,12 @@ import ScenarioPicker from '@/components/Scenarios/ScenarioPicker'
 import { useScenarioPickerStyles } from '@/components/Scenarios/ScenarioPicker.styles'
 import type { RegisteredScenario, ScenarioPresetResponse } from '@/types'
 
-import type { ScenarioSourceDraft } from './scenarioSource'
+import { addBlockedReason, type ScenarioSourceDraft } from './scenarioSource'
 import { useSuiteDialogStyles } from './SuiteDialogs.styles'
 
 interface ScenarioSourceFieldProps {
   scenarios: RegisteredScenario[]
-  /** Scenarios already saved, stored or defined in code, that can be added as they are. */
+  /** Scenarios already saved, stored or defined in code; those with issues are listed but can't be picked. */
   saved: ScenarioPresetResponse[]
   value: ScenarioSourceDraft
   onChange: (value: ScenarioSourceDraft) => void
@@ -30,7 +30,8 @@ export default function ScenarioSourceField({ scenarios, saved, value, onChange,
           onChange={(_, data) => onChange({ ...value, kind: data.value === 'saved' ? 'saved' : 'new' })}
         >
           <Radio value="new" label="A new scenario with its defaults" />
-          <Radio value="saved" label="A saved scenario configuration" disabled={options.length === 0} />
+          {/* A radio's own disabled overrides the group's, so it repeats the group's. */}
+          <Radio value="saved" label="A saved scenario configuration" disabled={disabled || options.length === 0} />
         </RadioGroup>
       </Field>
       {value.kind === 'new' ? (
@@ -61,11 +62,19 @@ export default function ScenarioSourceField({ scenarios, saved, value, onChange,
               if (data.optionValue) onChange({ ...value, presetName: data.optionValue })
             }}
           >
-            {options.map((item) => (
-              <Option key={item.preset.name} value={item.preset.name} text={item.preset.name}>
-                {`${item.preset.name} (${item.preset.scenario_name})`}
-              </Option>
-            ))}
+            {options.map((item) => {
+              const blocked = addBlockedReason(item)
+              return (
+                <Option
+                  key={item.preset.name}
+                  value={item.preset.name}
+                  text={item.preset.name}
+                  disabled={blocked !== null}
+                >
+                  {`${item.preset.name} (${item.preset.scenario_name})${blocked === null ? '' : ` - ${blocked}`}`}
+                </Option>
+              )
+            })}
           </Combobox>
         </Field>
       )}

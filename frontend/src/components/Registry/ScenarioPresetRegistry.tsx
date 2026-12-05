@@ -15,7 +15,6 @@ import { useMatch, useNavigate } from 'react-router'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import { NEW_PRESET_ROUTE, PRESETS_ROUTE, presetEditorRoutePath } from '@/components/ScenarioPresets/presetRoutes'
 import {
-  memberScenarioName,
   otherSuitesUsing,
   suiteMembers,
   suiteNeedsAttention,
@@ -34,7 +33,6 @@ import RegistryUnusedScenarios, { type ScenarioRefusal } from './RegistryUnusedS
 import { useScenarioPresetRegistryStyles } from './ScenarioPresetRegistry.styles'
 
 interface SharedEdit {
-  readonly scenarioName: string
   readonly presetName: string
   readonly otherSuites: string[]
 }
@@ -167,7 +165,7 @@ export default function ScenarioPresetRegistry() {
       void navigate(presetEditorRoutePath(member.presetName))
       return
     }
-    setSharedEdit({ scenarioName: memberScenarioName(member), presetName: member.presetName, otherSuites })
+    setSharedEdit({ presetName: member.presetName, otherSuites })
   }
 
   const handleDelete = async (item: ScenarioSuiteResponse): Promise<void> => {
@@ -261,7 +259,7 @@ export default function ScenarioPresetRegistry() {
         </MessageBar>
       )}
       {library.error && (
-        <MessageBar intent="error" layout="multiline">
+        <MessageBar intent="error" layout="multiline" data-testid="presets-load-error">
           <MessageBarBody className={styles.messageBody}>Couldn&apos;t load presets. {library.error}</MessageBarBody>
           <MessageBarActions>
             <Button className={styles.touchTarget} onClick={library.reload}>Retry</Button>
@@ -401,7 +399,7 @@ export default function ScenarioPresetRegistry() {
         onOpenerGone={() => newPresetButton.current?.focus()}
       >
         {deletingScenario
-          ? 'This deletes the saved scenario. No preset uses it.'
+          ? 'This deletes the scenario configuration. No preset uses it.'
           : deletingScenarioChanged
             ? 'This scenario changed after you opened this. Cancel, review it, then delete it again.'
             : deletingScenarioUsers.length > 0
@@ -411,13 +409,13 @@ export default function ScenarioPresetRegistry() {
       </ConfirmDialog>
       <ConfirmDialog
         open={sharedEdit !== null}
-        title={`${sharedEdit?.scenarioName ?? ''} is shared`}
+        title={`${sharedEdit?.presetName ?? ''} is shared`}
         confirmLabel="Edit for all presets"
         onConfirm={() => { if (sharedEdit) void navigate(presetEditorRoutePath(sharedEdit.presetName)) }}
         onCancel={() => setSharedEdit(null)}
       >
-        This scenario is also used in {sharedEdit?.otherSuites.join(', ')}. Your changes will apply to every
-        preset that uses it.
+        This scenario configuration is also used in {sharedEdit?.otherSuites.join(', ')}. Your changes will apply
+        to every preset that uses it.
       </ConfirmDialog>
     </div>
   )

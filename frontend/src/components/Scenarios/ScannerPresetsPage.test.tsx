@@ -1,8 +1,10 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { MemoryRouter, useLocation } from 'react-router'
 
+import type { SuiteMember } from '@/components/ScenarioSuites/suiteMembers'
+import { AUTO_REFRESH_INTERVAL_MS } from '@/hooks/useAutoRefresh'
 import { scenarioPresetsApi, scenariosApi, scenarioSuitesApi } from '@/services/api'
 import { makeScenario } from '@/test-utils/scenarioFixtures'
 import { makePresetResponse, makeRunSize, makeSuite } from '@/test-utils/scenarioSuiteFixtures'
@@ -19,6 +21,7 @@ jest.mock('@/services/api', () => ({
 
 interface LaunchDialogStubProps {
   suite: ScenarioSuiteResponse
+  members: SuiteMember[]
   operationId: string | null
   onDismiss: () => void
   onSuiteChanged: () => void
@@ -26,8 +29,13 @@ interface LaunchDialogStubProps {
 
 jest.mock('@/components/ScenarioSuites/LaunchSuiteDialog', () => ({
   __esModule: true,
-  default: ({ suite, operationId, onDismiss, onSuiteChanged }: LaunchDialogStubProps) => (
-    <div role="dialog" aria-label={`Launch ${suite.suite.name}`} data-operation-id={operationId ?? 'none'}>
+  default: ({ suite, members, operationId, onDismiss, onSuiteChanged }: LaunchDialogStubProps) => (
+    <div
+      role="dialog"
+      aria-label={`Launch ${suite.suite.name}`}
+      data-operation-id={operationId ?? 'none'}
+      data-versions={members.map((member) => member.preset?.version ?? 'none').join(',')}
+    >
       <button type="button" onClick={onDismiss}>Dismiss launch</button>
       <button type="button" onClick={onSuiteChanged}>Report change</button>
     </div>
@@ -170,6 +178,30 @@ describe('ScannerPresetsPage', () => {
     expect(mockListSuites).toHaveBeenCalledTimes(2)
     await user.click(screen.getByRole('button', { name: 'Dismiss notification' }))
     expect(screen.queryByTestId('suite-changed-notice')).not.toBeInTheDocument()
+  })
+
+  it('keeps launching the versions the card showed when a refresh loads newer ones', async () => {
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(await screen.findByRole('button', { name: 'Launch release_gate' }))
+    const dialog = screen.getByRole('dialog', { name: 'Launch release_gate' })
+    expect(dialog).toHaveAttribute('data-versions', 'v1')
+
+    mockListPresets.mockResolvedValue({
+      source: 'presets',
+      items: PRESETS.map((item) => ({ ...item, version: 'v2' })),
+    })
+    const now = performance.now()
+    const clock = jest.spyOn(performance, 'now').mockReturnValue(now + AUTO_REFRESH_INTERVAL_MS * 2)
+    try {
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      await waitFor(() => expect(mockListPresets).toHaveBeenCalledTimes(2))
+    } finally {
+      clock.mockRestore()
+    }
+
+    expect(screen.getByRole('dialog', { name: 'Launch release_gate' })).toHaveAttribute('data-versions', 'v1')
   })
 
   it('links to the Registry to manage presets', async () => {

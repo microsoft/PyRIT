@@ -1,4 +1,4 @@
-import { Button, Text, useRestoreFocusTarget } from '@fluentui/react-components'
+import { Button, Text, Tooltip, useRestoreFocusTarget } from '@fluentui/react-components'
 import { EditRegular, SubtractCircleRegular } from '@fluentui/react-icons'
 
 import ScenarioCatalogTable, { type ScannerColumnLabels } from '@/components/Scenarios/ScenarioCatalogTable'
@@ -96,31 +96,30 @@ export default function RegistrySuiteMemberTable({
                 {hint && <Text size={200} className={styles.issue}>{hint}</Text>}
               </>
             )}
+            // Icon buttons, as on the preset's own header, keep both on one line beside the row.
             actions={editable && (
               <>
                 {canEdit(member) && (
+                  <Tooltip relationship="label" content={`Edit ${member.presetName}`}>
+                    <Button
+                      className={styles.touchTarget}
+                      appearance="subtle"
+                      icon={<EditRegular />}
+                      {...restoreFocusTarget}
+                      disabledFocusable={busy}
+                      onClick={() => onEdit(member)}
+                    />
+                  </Tooltip>
+                )}
+                <Tooltip relationship="label" content={`Remove ${member.presetName} from ${suiteName}`}>
                   <Button
                     className={styles.touchTarget}
                     appearance="subtle"
-                    icon={<EditRegular />}
-                    {...restoreFocusTarget}
+                    icon={<SubtractCircleRegular />}
                     disabledFocusable={busy}
-                    aria-label={`Edit ${member.presetName}`}
-                    onClick={() => onEdit(member)}
-                  >
-                    Edit
-                  </Button>
-                )}
-                <Button
-                  className={styles.touchTarget}
-                  appearance="subtle"
-                  icon={<SubtractCircleRegular />}
-                  disabledFocusable={busy}
-                  aria-label={`Remove ${member.presetName} from ${suiteName}`}
-                  onClick={() => onRemove(member)}
-                >
-                  Remove
-                </Button>
+                    onClick={() => onRemove(member)}
+                  />
+                </Tooltip>
               </>
             )}
           />

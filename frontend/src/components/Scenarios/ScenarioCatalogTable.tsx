@@ -14,11 +14,13 @@ import {
 import { ChevronDownRegular, ChevronUpRegular } from '@fluentui/react-icons'
 import { Link } from 'react-router'
 
-import type { ScenarioDatasetSizeEstimate, ScenarioDatasetSummary } from '@/types'
+import type { PresetTechnique, ScenarioDatasetSizeEstimate, ScenarioDatasetSummary } from '@/types'
 
 import { SCANNER_CELL_PADDING_CLASS, useScenarioCatalogTableStyles } from './ScenarioCatalogTable.styles'
 
 const DESCRIPTION_OVERFLOW_TOLERANCE_PX = 2
+/** A collapsed row lists this many techniques; with more, it lists one fewer and counts the rest. */
+const COLLAPSED_TECHNIQUE_LIMIT = 3
 
 /** Column headings, repeated as labels when rows stack on narrow screens. */
 export interface ScannerColumnLabels {
@@ -68,6 +70,57 @@ export function DatasetSummary({ datasets, declaredDatasets, datasetSize }: Data
     <div className={styles.compactStack}>
       {datasetSize && <Text weight="semibold">{formatSizeBound(datasetSize)}</Text>}
       <Text size={200} className={styles.secondaryText}>{datasetNames.join(' · ')}</Text>
+    </div>
+  )
+}
+
+/** Lets a long name such as `all:converter.translation_spanish` wrap after ':', '.', or '_' rather than mid-word. */
+function breakableName(text: string): ReactNode[] {
+  let offset = 0
+  return text.split(/(?<=[.:_])/).flatMap((part, index) => {
+    const start = offset
+    offset += part.length
+    return index === 0 ? [part] : [<wbr key={start} />, part]
+  })
+}
+
+interface TechniqueSummaryProps {
+  techniques: PresetTechnique[]
+  /** Lists every technique; otherwise a long list shows its first few and counts the rest. */
+  expanded: boolean
+  listId?: string
+}
+
+/** How many techniques run, each on its own line with the converters the run applies to it. */
+export function TechniqueSummary({ techniques, expanded, listId }: TechniqueSummaryProps) {
+  const styles = useScenarioCatalogTableStyles()
+  const shown = expanded || techniques.length <= COLLAPSED_TECHNIQUE_LIMIT
+    ? techniques
+    : techniques.slice(0, COLLAPSED_TECHNIQUE_LIMIT - 1)
+  const hiddenCount = techniques.length - shown.length
+
+  return (
+    <div className={styles.compactStack}>
+      <Text weight="semibold">
+        {techniques.length} technique{techniques.length === 1 ? '' : 's'}
+      </Text>
+      <ul id={listId} className={styles.techniqueList}>
+        {shown.map((technique) => (
+          <li key={technique.name} className={styles.techniqueItem}>
+            <Text size={200}>{breakableName(technique.name)}</Text>
+            {technique.converters.length > 0 && (
+              <Text size={200} className={styles.secondaryText}>
+                {breakableName(`with ${technique.converters.join(', ')}`)}
+              </Text>
+            )}
+          </li>
+        ))}
+        {hiddenCount > 0 && (
+          <li className={styles.techniqueItem}>
+            <Text size={200} className={styles.secondaryText}>+{hiddenCount} more</Text>
+          </li>
+        )}
+      </ul>
     </div>
   )
 }
@@ -134,7 +187,7 @@ interface ScannerRowProps {
   /** Changes with the description content so its overflow is measured again. */
   descriptionKey: string
   datasets: ReactNode
-  techniques: string[]
+  techniques: PresetTechnique[]
   runSize: ReactNode
   /** Row actions, shown when `columns` has an actions heading. */
   actions?: ReactNode
@@ -164,16 +217,12 @@ export function ScannerRow({
   const techniquesId = useId()
   const [expanded, setExpanded] = useState(false)
   const [descriptionClipped, setDescriptionClipped] = useState(false)
-  const [techniquesClipped, setTechniquesClipped] = useState(false)
   const handleDescriptionClippedChange = useCallback((clipped: boolean) => {
     setDescriptionClipped(clipped)
   }, [])
-  const handleTechniquesClippedChange = useCallback((clipped: boolean) => {
-    setTechniquesClipped(clipped)
-  }, [])
   const hasDescription = description !== null
   const hasTechniques = techniques.length > 0
-  const techniqueNames = techniques.join(' · ')
+  const techniquesClipped = techniques.length > COLLAPSED_TECHNIQUE_LIMIT
   const rowCanExpand = (hasDescription && descriptionClipped) || (hasTechniques && techniquesClipped)
   const controlledIds = [
     ...(hasDescription ? [descriptionId] : []),
@@ -250,20 +299,7 @@ export function ScannerRow({
           {columns.techniques}
         </Text>
         {hasTechniques ? (
-          <div className={styles.compactStack}>
-            <Text weight="semibold">
-              {techniques.length} technique{techniques.length === 1 ? '' : 's'}
-            </Text>
-            <CollapsibleContent
-              contentId={techniquesId}
-              contentKey={techniqueNames}
-              expanded={expanded}
-              collapsedClassName={styles.inlineSummaryCollapsed}
-              onClippedChange={handleTechniquesClippedChange}
-            >
-              <Text size={200} className={styles.secondaryText}>{techniqueNames}</Text>
-            </CollapsibleContent>
-          </div>
+          <TechniqueSummary techniques={techniques} expanded={expanded} listId={techniquesId} />
         ) : (
           <Text weight="semibold">No default techniques</Text>
         )}
@@ -304,7 +340,11 @@ export default function ScenarioCatalogTable({ label, columns, children }: Scena
 
   return (
     <div className={styles.tableContainer}>
-      <Table className={styles.table} size="small" aria-label={label}>
+      <Table
+        className={mergeClasses(styles.table, columns.actions !== undefined && styles.tableWithActions)}
+        size="small"
+        aria-label={label}
+      >
         <TableHeader className={styles.tableHeader}>
           <TableRow>
             <TableHeaderCell

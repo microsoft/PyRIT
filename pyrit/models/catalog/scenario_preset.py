@@ -222,3 +222,13 @@ class PresetIssue(BaseModel):
 
     field: str = Field(..., description="Preset field the issue applies to, e.g. 'scenario_name' or 'techniques'")
     message: str = Field(..., description="Human-readable description of why the reference does not resolve")
+
+
+class PresetTechnique(BaseModel):
+    """One concrete technique a preset runs, with the converters the run applies to it."""
+
+    name: str = Field(..., description="Concrete technique name")
+    converters: list[str] = Field(
+        default_factory=list,
+        description="Registered converter names applied to this technique, once per application, in token order",
+    )

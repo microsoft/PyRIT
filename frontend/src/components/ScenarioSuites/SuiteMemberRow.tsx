@@ -15,7 +15,7 @@ import {
   memberDatasetNames,
   memberDescription,
   memberScenarioName,
-  memberTechniqueNames,
+  memberTechniques,
   MEMBER_COLUMNS,
   type SuiteMember,
 } from './suiteMembers'
@@ -65,7 +65,7 @@ export default function SuiteMemberRow({
           datasetSize={runSize?.dataset_size ?? null}
         />
       )}
-      techniques={memberTechniqueNames(member)}
+      techniques={memberTechniques(member)}
       runSize={estimatesLoading ? (
         <Spinner size="tiny" label="Calculating..." labelPosition="after" />
       ) : runSize ? (

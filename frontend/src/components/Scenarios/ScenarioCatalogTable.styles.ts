@@ -10,6 +10,9 @@ import {
 /** Unhashed class on every Scanner table cell so tests can assert the shared cell spacing. */
 export const SCANNER_CELL_PADDING_CLASS = 'scenario-catalog-cell-padding'
 
+// Two icon buttons side by side, at touch size too, plus the cell padding.
+const ACTIONS_COLUMN_WIDTH = '8rem'
+
 export const useScenarioCatalogTableStyles = makeStyles({
   tableContainer: {
     minWidth: 0,
@@ -62,16 +65,19 @@ export const useScenarioCatalogTableStyles = makeStyles({
       display: 'block',
     },
   },
+  // Row actions make the table fit its card instead of scrolling them out of view.
+  tableWithActions: {
+    minWidth: 0,
+  },
   scenarioColumn: {
     width: '40%',
   },
-  // With an actions column the scenario column takes whatever width is left.
+  // The actions column comes out of the scenario column's share, so the data columns keep theirs.
   scenarioColumnWithActions: {
-    width: 'auto',
+    width: `calc(40% - ${ACTIONS_COLUMN_WIDTH})`,
   },
-  // Wide enough for Edit and Remove side by side, as the actions read as one group.
   actionsColumn: {
-    width: '14rem',
+    width: ACTIONS_COLUMN_WIDTH,
   },
   sizeColumn: {
     width: '20%',
@@ -187,9 +193,19 @@ export const useScenarioCatalogTableStyles = makeStyles({
     maxHeight: '3.75rem',
     overflow: 'hidden',
   },
-  inlineSummaryCollapsed: {
-    maxHeight: '2.75rem',
-    overflow: 'hidden',
+  techniqueList: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalXXS,
+    minWidth: 0,
+    margin: 0,
+    padding: 0,
+    listStyleType: 'none',
+  },
+  techniqueItem: {
+    display: 'flex',
+    flexDirection: 'column',
+    minWidth: 0,
   },
   descriptionToggle: {
     position: 'relative',
@@ -203,7 +219,7 @@ export const useScenarioCatalogTableStyles = makeStyles({
   },
   actions: {
     display: 'flex',
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
     gap: tokens.spacingHorizontalXS,
   },
   compactStack: {

@@ -1,7 +1,7 @@
 import type { ScannerColumnLabels } from '@/components/Scenarios/ScenarioCatalogTable'
-import { techniqueSetMembers } from '@/components/Scenarios/scenarioTechniqueSets'
 import type {
   PresetIssue,
+  PresetTechnique,
   RegisteredScenario,
   ScenarioPresetResponse,
   ScenarioSuiteEntryStatus,
@@ -66,29 +66,17 @@ export function memberDescription(member: SavedScenario): string | null {
 }
 
 /**
- * The concrete techniques a member runs, expanding any technique set it pins.
- *
- * A selection is a technique or set name with optional modifiers, such as
- * 'all:converter.base64' (see `pyrit/scenario/core/technique_tokens.py`). The run executes
- * each concrete technique once with every modifier that reaches it, applying a modifier as
- * often as selections repeat it, so each technique is listed once with those modifiers.
+ * The techniques a member runs, with their converters, as the server resolved them. A
+ * scenario this deployment can't resolve lists what it stores, and its issues say why.
  */
-export function memberTechniqueNames(member: SavedScenario): string[] {
+export function memberTechniques(member: SavedScenario): PresetTechnique[] {
   const { preset, scenario } = member
-  const selections = preset?.preset.techniques
-  if (!selections || selections.length === 0) {
-    return uniqueNames(scenario?.default_techniques ?? [])
+  if (preset?.resolved_techniques) {
+    return preset.resolved_techniques
   }
-  const modifiersByTechnique = new Map<string, string[]>()
-  for (const selection of selections) {
-    const [base = selection, ...rest] = selection.split(':')
-    const modifiers = rest.filter((modifier) => modifier.length > 0)
-    const members = scenario ? techniqueSetMembers(scenario, base) : []
-    for (const name of members.length > 0 ? members : [base]) {
-      modifiersByTechnique.set(name, [...(modifiersByTechnique.get(name) ?? []), ...modifiers])
-    }
-  }
-  return [...modifiersByTechnique].map(([name, modifiers]) => [name, ...modifiers].join(':'))
+  const stored = preset?.preset.techniques ?? []
+  const names = stored.length > 0 ? stored : scenario?.default_techniques ?? []
+  return uniqueNames(names).map((name) => ({ name, converters: [] }))
 }
 
 export function memberDatasetNames(member: SuiteMember): string[] {

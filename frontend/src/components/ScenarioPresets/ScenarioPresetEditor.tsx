@@ -314,7 +314,7 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
         <div className={styles.centeredState} data-testid="editor-error-state">
           <MessageBar intent="error">
             <MessageBarBody>
-              {status === 'not-found' ? `No saved scenario named "${decodedName}".` : loadError}
+              {status === 'not-found' ? `No scenario configuration named "${decodedName}".` : loadError}
             </MessageBarBody>
           </MessageBar>
           <Button appearance="primary" onClick={() => { void navigate(PRESETS_ROUTE) }}>

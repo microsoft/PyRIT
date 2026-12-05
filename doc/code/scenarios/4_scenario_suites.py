@@ -218,8 +218,10 @@ else:
 #
 # ### Without code
 #
-# In the GUI's **Registry > Scenario presets** page, save your presets, then create
-# an ordered suite in the **Scenario suites** section. Alternatively, use
+# In the GUI's **Registry > Scenario presets** page, a suite is called a preset.
+# **New preset** creates one with its first scenario, and **Add scenario** appends
+# more, each either new from its scenario's defaults or an already saved preset.
+# Alternatively, use
 # `POST /api/scenario-presets` and `POST /api/scenario-suites`.
 #
 # Presets are saved to `scenario_presets_source`; suites are saved to

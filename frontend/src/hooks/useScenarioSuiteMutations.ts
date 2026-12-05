@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 
 import { scenarioPresetsApi, scenarioSuitesApi } from '@/services/api'
 import { scenarioPresetInUse, toApiError } from '@/services/errors'
@@ -127,6 +127,9 @@ export function useScenarioSuiteMutations(
   onChanged: () => void,
 ): ScenarioSuiteMutations {
   const [busy, setBusy] = useState(false)
+  // Names the server refused as taken. A stored document this PyRIT can't read holds its name
+  // without ever being listed, so the reload alone would suggest the same name again.
+  const refusedNames = useRef(new Set<string>())
 
   const run = useCallback(async (
     write: () => Promise<SuiteMutationOutcome>,
@@ -148,17 +151,17 @@ export function useScenarioSuiteMutations(
   ): Promise<SuiteAttempt | { readonly error: string }> => {
     if (retry) return retry
     if (scenario.kind === 'saved') return { entryId: generateClientId(), presetName: scenario.presetName }
-    const name = suggestRegistryName(suiteName, new Set(presets.keys()), scenario.scenarioName)
+    const taken = new Set([...presets.keys(), ...refusedNames.current])
+    const name = suggestRegistryName(suiteName, taken, scenario.scenarioName)
     try {
       const saved = await scenarioPresetsApi.create({ name, scenario_name: scenario.scenarioName })
       return { entryId: generateClientId(), presetName: saved.preset.name }
     } catch (err: unknown) {
       const apiError = toApiError(err)
-      // The reload after this failure brings in the taken name, so the next try picks another.
+      if (apiError.status !== 409) return { error: apiError.detail }
+      refusedNames.current.add(name)
       return {
-        error: apiError.status === 409
-          ? `Couldn't save the scenario because the name '${name}' is already taken. Try again to save it under another name.`
-          : apiError.detail,
+        error: `Couldn't save the scenario because the name '${name}' is already taken. Try again to save it under another name.`,
       }
     }
   }, [presets])

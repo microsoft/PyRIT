@@ -229,6 +229,21 @@ describe('useScenarioSuiteMutations', () => {
     expect(mockUpdateSuite).not.toHaveBeenCalled()
   })
 
+  it('saves under another name after a refused one, even when the reload does not list it', async () => {
+    const { result } = renderMutations()
+    // A stored document this PyRIT can't read holds the name, so the presets never list it.
+    mockCreatePreset.mockRejectedValueOnce(apiError(409, "Preset 'release_gate_airt_jailbreak_2' already exists."))
+
+    await run(() => result.current.addScenario(SUITE, NEW_JAILBREAK))
+    const retried = await run(() => result.current.addScenario(SUITE, NEW_JAILBREAK))
+
+    expect(retried).toEqual({ status: 'done' })
+    expect(mockCreatePreset).toHaveBeenLastCalledWith({
+      name: 'release_gate_airt_jailbreak_3',
+      scenario_name: 'airt.jailbreak',
+    })
+  })
+
   it('refuses to change a preset defined in code', async () => {
     const { result } = renderMutations()
     const registered = makeSuite('builtin', ['smoke'], { origin: 'registered' })

@@ -6,8 +6,9 @@ import {
   formatScenarioCount,
   memberDatasetNames,
   memberDescription,
+  memberLaunchEntry,
   memberScenarioName,
-  memberTechniqueNames,
+  memberTechniques,
   otherSuitesUsing,
   suiteMembers,
   suiteNeedsAttention,
@@ -74,59 +75,36 @@ describe('suiteMembers', () => {
     expect(memberDescription(inherited)).toBe('Tries jailbreak templates.')
   })
 
-  it('expands pinned technique sets and falls back to the scenario defaults', () => {
-    const [pinned, defaults] = pair(membersFor([
-      makePresetResponse({ name: 'pinned', scenario_name: 'airt.jailbreak', techniques: ['all', 'crescendo'] }),
+  it('lists the techniques the server resolved, with the converters applied to each', () => {
+    const resolved = [
+      { name: 'skeleton_key', converters: ['base64', 'base64'] },
+      { name: 'prompt_sending', converters: ['base64'] },
+    ]
+    const [modified] = pair(membersFor([
+      makePresetResponse(
+        { name: 'modified', scenario_name: 'airt.jailbreak', techniques: ['skeleton_key:converter.base64', 'all:converter.base64'] },
+        { resolved_techniques: resolved },
+      ),
+      makePresetResponse({ name: 'other', scenario_name: 'airt.jailbreak' }),
+    ]))
+
+    expect(memberTechniques(modified)).toEqual(resolved)
+  })
+
+  it('lists what a scenario stores when the server could not resolve it, else the scenario defaults', () => {
+    const [unresolved, defaults] = pair(membersFor([
+      makePresetResponse(
+        { name: 'unresolved', scenario_name: 'airt.jailbreak', techniques: ['all:converter.missing', 'crescendo'] },
+        { resolved_techniques: null, issues: [{ field: 'techniques', message: 'No converter named missing.' }] },
+      ),
       makePresetResponse({ name: 'defaults', scenario_name: 'airt.jailbreak' }),
     ]))
 
-    expect(memberTechniqueNames(pinned)).toEqual(['prompt_sending', 'skeleton_key', 'crescendo'])
-    expect(memberTechniqueNames(defaults)).toEqual(['prompt_sending'])
-  })
-
-  it('expands a technique set that carries a modifier and keeps the modifier on each technique', () => {
-    const [modified, single] = pair(membersFor([
-      makePresetResponse({ name: 'modified', scenario_name: 'airt.jailbreak', techniques: ['all:converter.base64'] }),
-      makePresetResponse({ name: 'single', scenario_name: 'airt.jailbreak', techniques: ['crescendo:converter.base64'] }),
-    ]))
-
-    expect(memberTechniqueNames(modified)).toEqual([
-      'prompt_sending:converter.base64',
-      'skeleton_key:converter.base64',
+    expect(memberTechniques(unresolved)).toEqual([
+      { name: 'all:converter.missing', converters: [] },
+      { name: 'crescendo', converters: [] },
     ])
-    expect(memberTechniqueNames(single)).toEqual(['crescendo:converter.base64'])
-  })
-
-  it('lists a technique once with every modifier that reaches it, as the run applies them', () => {
-    const [overlapping] = pair(membersFor([
-      makePresetResponse({
-        name: 'overlapping',
-        scenario_name: 'airt.jailbreak',
-        techniques: ['prompt_sending', 'all:converter.base64'],
-      }),
-      makePresetResponse({ name: 'other', scenario_name: 'airt.jailbreak' }),
-    ]))
-
-    expect(memberTechniqueNames(overlapping)).toEqual([
-      'prompt_sending:converter.base64',
-      'skeleton_key:converter.base64',
-    ])
-  })
-
-  it('shows a converter as often as the run applies it to a technique', () => {
-    const [repeated] = pair(membersFor([
-      makePresetResponse({
-        name: 'repeated',
-        scenario_name: 'airt.jailbreak',
-        techniques: ['skeleton_key:converter.base64', 'all:converter.base64'],
-      }),
-      makePresetResponse({ name: 'other', scenario_name: 'airt.jailbreak' }),
-    ]))
-
-    expect(memberTechniqueNames(repeated)).toEqual([
-      'skeleton_key:converter.base64:converter.base64',
-      'prompt_sending:converter.base64',
-    ])
+    expect(memberTechniques(defaults)).toEqual([{ name: 'prompt_sending', converters: [] }])
   })
 
   it('names pinned datasets, else the scenario defaults', () => {
@@ -141,6 +119,33 @@ describe('suiteMembers', () => {
 
     expect(memberDatasetNames(pinned)).toEqual(['harmbench'])
     expect(memberDatasetNames(defaults)).toEqual(['airt_harms'])
+  })
+
+  it('launches the origin and version of the scenario the card shows, not the status read with the preset', () => {
+    // The scenario was stored when the preset was read; the card later shows the code-defined one.
+    const shown = makePresetResponse({ name: 'smoke', scenario_name: 'airt.jailbreak' }, { origin: 'registered', version: null })
+    const [member] = suiteMembers(makeSuite('release_gate', ['smoke']), new Map([['smoke', shown]]), SCENARIOS)
+    if (!member) throw new Error('Expected a member.')
+
+    expect(member.status.origin).toBe('stored')
+    expect(memberLaunchEntry(member)).toEqual({
+      entry_id: 'release_gate-entry-1',
+      preset_name: 'smoke',
+      origin: 'registered',
+      preset_version: null,
+    })
+  })
+
+  it('launches the status origin and version of a scenario the card cannot show', () => {
+    const [member] = suiteMembers(makeSuite('release_gate', ['smoke']), new Map(), SCENARIOS)
+    if (!member) throw new Error('Expected a member.')
+
+    expect(memberLaunchEntry(member)).toEqual({
+      entry_id: 'release_gate-entry-1',
+      preset_name: 'smoke',
+      origin: 'stored',
+      preset_version: 'v1',
+    })
   })
 })
 

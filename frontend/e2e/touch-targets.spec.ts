@@ -1008,8 +1008,9 @@ test.describe("Mobile touch targets", () => {
     // A failed auto-refresh keeps the loaded presets, so the error sits above a scrolling list.
     failSuiteReads = true;
     await page.clock.runFor(61_000);
-    const reloadError = page.locator(".fui-MessageBar", { hasText: "Couldn't load presets" });
+    const reloadError = page.getByTestId("presets-load-error");
     await expect(reloadError).toBeVisible();
+    await expect(reloadError).toContainText("Couldn't load presets");
     await expect(page.getByText("overflow_preset_9", { exact: true })).toBeVisible();
     await expectBannerUnclipped(reloadError, reloadError.getByRole("button", { name: "Retry" }));
   });

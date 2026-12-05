@@ -378,7 +378,7 @@ describe('ScenarioPresetEditor edit mode', () => {
     renderEdit()
 
     expect(await screen.findByTestId('editor-error-state')).toHaveTextContent(
-      'No saved scenario named "nightly_probe"',
+      'No scenario configuration named "nightly_probe"',
     )
   })
 

@@ -1801,6 +1801,12 @@ export interface PresetIssue {
   message: string
 }
 
+/** One concrete technique a preset runs, with the converters the run applies to it, once per application. */
+export interface PresetTechnique {
+  name: string
+  converters: string[]
+}
+
 export interface ScenarioPresetResponse {
   preset: ScenarioPreset
   /**
@@ -1812,6 +1818,12 @@ export interface ScenarioPresetResponse {
   version: string | null
   /** Empty when the preset is runnable here. Never blocks a save. */
   issues: PresetIssue[]
+  /**
+   * The techniques a run of this preset executes, in run order, as the server resolves them;
+   * the scenario's defaults when the preset pins none. Null when the preset doesn't resolve here,
+   * which `issues` explains.
+   */
+  resolved_techniques?: PresetTechnique[] | null
   /**
    * How much this preset runs with its own techniques, datasets, and limits.
    * List responses fill this in only when estimates are explicitly requested
