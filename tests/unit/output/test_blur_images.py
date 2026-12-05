@@ -224,6 +224,15 @@ def test_markdown_image_link_encodes_non_utf8_filesystem_bytes(tmp_path: Path, m
     assert _ConcreteMarkdown()._format_image_content(image_path=str(target)) == ["![Image](chart-%FF.png)\n"]
 
 
+def test_markdown_windows_image_link_uses_utf8_independently_of_the_filesystem_codec() -> None:
+    # Windows URLs use UTF-8 even when the legacy filesystem codec is enabled.
+    with patch("pyrit.output.conversation.markdown.os", wraps=os) as windows_os:
+        windows_os.name = "nt"
+        windows_os.fsencode.side_effect = AssertionError("unexpected filesystem encoding")
+        lines = _ConcreteMarkdown()._format_image_content(image_path="figure-図.png")
+    assert lines == ["![Image](figure-%E5%9B%B3.png)\n"]
+
+
 def test_markdown_format_image_content_handles_cross_drive_path(tmp_path):
     """Cross-drive fallback should emit a file URI, not a bare absolute path."""
     image_path = str(tmp_path / "img.png")
