@@ -35,7 +35,10 @@ export function attachedGroups(members: readonly SeedRecord[], shownIds: Readonl
   const simulated = attached.filter((member) => member.seed_type === 'simulated_conversation')
   if (simulated.length > 0) groups.push({ key: 'simulated', label: 'Simulated conversation', members: simulated })
   for (const [index, sequence] of turns.entries()) {
-    const turn = attached.filter((member) => member.seed_type === 'prompt' && member.sequence === sequence)
+    // Media go above the turn's text, as in the row itself; stored order within a turn follows random IDs.
+    const turn = attached
+      .filter((member) => member.seed_type === 'prompt' && member.sequence === sequence)
+      .sort((left, right) => Number(left.data_type === 'text') - Number(right.data_type === 'text'))
     if (turn.length === 0) continue
     const role = turn.find((member) => member.role != null)?.role
     groups.push({

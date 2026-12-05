@@ -59,6 +59,23 @@ describe('attachedGroups', () => {
     ])
   })
 
+  it('lists a turn\'s media above its text, whatever order they are stored in', () => {
+    const members = [
+      member({ id: 'main', seed_type: 'objective' }),
+      member({ id: 'question', sequence: 0, role: 'user' }),
+      member({ id: 'photo', sequence: 0, role: 'user', data_type: 'image_path' }),
+      member({ id: 'caption', sequence: 0, role: 'user' }),
+      member({ id: 'clip', sequence: 0, role: 'user', data_type: 'audio_path' }),
+    ]
+
+    expect(attachedGroups(members, new Set(['main']))[0]?.members.map((item) => item.id)).toEqual([
+      'photo',
+      'clip',
+      'question',
+      'caption',
+    ])
+  })
+
   it('lists further objectives and a simulated conversation before the turns', () => {
     const members = [
       member({ id: 'main', seed_type: 'objective' }),
