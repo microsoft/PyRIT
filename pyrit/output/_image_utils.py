@@ -14,7 +14,7 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-def blur_image_bytes(*, image_bytes: bytes, radius: int = 20) -> bytes:
+def blur_image_bytes(*, image_bytes: bytes, radius: int = 20, raise_on_error: bool = False) -> bytes:
     """
     Apply a Gaussian blur to the given image bytes and return blurred PNG bytes.
 
@@ -22,10 +22,11 @@ def blur_image_bytes(*, image_bytes: bytes, radius: int = 20) -> bytes:
         image_bytes (bytes): The original encoded image bytes.
         radius (int): The Gaussian blur radius. Larger values blur more.
             Defaults to 20.
+        raise_on_error (bool): Propagate conversion errors when the caller needs a fallback.
 
     Returns:
         bytes: The blurred image encoded as PNG. If blurring fails for any reason,
-        returns the original ``image_bytes`` unchanged and logs a warning.
+        returns the original bytes and logs a warning unless ``raise_on_error`` is set.
     """
     try:
         from PIL import Image, ImageFilter
@@ -37,5 +38,7 @@ def blur_image_bytes(*, image_bytes: bytes, radius: int = 20) -> bytes:
             blurred.save(buffer, format="PNG")
             return buffer.getvalue()
     except Exception as exc:
+        if raise_on_error:
+            raise
         logger.warning(f"Failed to blur image (radius={radius}); returning original bytes. Error: {exc}")
         return image_bytes
