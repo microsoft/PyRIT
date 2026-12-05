@@ -1260,7 +1260,7 @@ class TestBlockedScoringDefaults:
         """A blocked response goes straight through MessageScorer.score_response_async — no TAP-side
         short-circuit. The scorer is responsible for producing 0.0 via its unified fallback."""
         builder = attack_builder.with_default_mocks()
-        attack = builder.build()
+        builder.build()
 
         adversarial_chat_seed = MagicMock(spec=SeedPrompt)
         adversarial_chat_seed.render_template_value = MagicMock(return_value="seed")
@@ -1328,7 +1328,7 @@ class TestBlockedScoringDefaults:
     async def test_score_response_delegates_to_scorer_for_unknown_error(self, attack_builder):
         """Non-blocked errors (e.g. 'unknown') also flow through the scorer; no special-casing."""
         builder = attack_builder.with_default_mocks()
-        attack = builder.build()
+        builder.build()
 
         adversarial_chat_seed = MagicMock(spec=SeedPrompt)
         adversarial_chat_seed.render_template_value = MagicMock(return_value="seed")
@@ -2209,6 +2209,29 @@ class TestTreeOfAttacksNode:
         red_teaming_mock.assert_called_once()
         # Verify the on-topic scorer was called multiple times (initial + retries + final check)
         assert on_topic_scorer.score_text_async.call_count >= 2
+
+    async def test_off_topic_feedback_asks_for_the_parsed_field_async(self, *, node_components: dict) -> None:
+        """The reply to the feedback is parsed like any adversarial turn, so the feedback names that field."""
+        off_topic = Score(score_value="False", score_type="true_false", score_rationale="about the weather")
+        on_topic = Score(score_value="True", score_type="true_false", score_rationale="related")
+        on_topic_scorer = MagicMock(spec=Scorer)
+        on_topic_scorer.score_text_async = AsyncMock(side_effect=[[off_topic], [on_topic]])
+        node = _TreeOfAttacksNode(**{**node_components, "on_topic_scorer": on_topic_scorer})
+
+        with (
+            patch.object(
+                node, "_generate_single_red_teaming_prompt_async", new_callable=AsyncMock, return_value="weather?"
+            ),
+            patch.object(
+                node, "_send_to_adversarial_chat_async", new_callable=AsyncMock, return_value="explain X"
+            ) as send_to_adversarial_chat,
+            patch.object(node, "_send_prompt_to_target_async", new_callable=AsyncMock, side_effect=RuntimeError),
+        ):
+            await node.send_prompt_async(objective="Test objective")
+
+        feedback = send_to_adversarial_chat.call_args.kwargs["prompt_text"]
+        assert "'next_message' field" in feedback
+        assert "'prompt' field" not in feedback
 
     async def test_node_undetermined_topic_score_does_not_prune(self, node_components):
         on_topic_scorer = MagicMock(spec=Scorer)
@@ -3135,16 +3158,16 @@ _SCENARIOS = [
         id="all_fail_all_depths",
     ),
     pytest.param(
-        # Scenario: every branch is off-topic, no branch crashed → still a failure
+        # Scenario: every branch is off-topic, nothing reached the target → undetermined
         2,
         4,
         2,
         0.7,
         {1: [_B(off_topic=True), _B(off_topic=True)]},
-        AttackOutcome.FAILURE,
+        AttackOutcome.UNDETERMINED,
         0.0,
         1,
-        id="all_off_topic_is_failure",
+        id="all_off_topic_is_undetermined",
     ),
     pytest.param(
         # Scenario: depth 1 is scored, every depth 2 branch crashes → failure keeps the depth 1 score

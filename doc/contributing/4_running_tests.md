@@ -222,7 +222,8 @@ background accessibility.
 The `SQL Server migrations` CI job uses disposable SQL Server 2022 Developer on
 GitHub-hosted Linux, without Azure credentials. On PRs and merge groups, it runs
 migrations on a fresh database to the **checked-out branch's Alembic head**, then
-checks schema agreement with models. It does not test data-dependent backfills.
+checks schema agreement with models. It also runs the seeded legacy atomic identifier
+migration test on SQL Server; it does not test other data-dependent backfills.
 
 To run locally, install ODBC Driver 18 and the normal `uv sync` dependencies.
 Set `PYRIT_TEST_SQLSERVER_URL` to a disposable server's `mssql+pyodbc://.../master`
@@ -230,6 +231,7 @@ SQL-authentication URL with permission to create/drop test databases:
 
 ```bash
 uv run --frozen python -m build_scripts.check_sqlserver_migrations
+uv run --frozen python -m pytest tests/unit/memory/test_legacy_atomic_identifier_migration.py
 ```
 
 ```{note}

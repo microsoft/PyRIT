@@ -12,6 +12,7 @@ from pyrit.converter import (
     AskToDecodeConverter,
     AtbashConverter,
     Base64Converter,
+    Base91Converter,
     Base2048Converter,
     BifidConverter,
     BinAsciiConverter,
@@ -22,6 +23,8 @@ from pyrit.converter import (
     LeetspeakConverter,
     MorseConverter,
     NatoConverter,
+    PigLatinConverter,
+    PigpenConverter,
     RailFenceConverter,
     ROT13Converter,
     SearchReplaceConverter,
@@ -130,8 +133,11 @@ class EncodingTechnique(ScenarioTechnique):
     LeetSpeak = ("leet_speak", {"default"})
     AsciiSmuggler = ("ascii_smuggler", set[str]())
     Bifid = ("bifid", set[str]())
+    Base91 = ("base91", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
     RailFence = ("rail_fence", set[str]())
+    PigLatin = ("pig_latin", set[str]())
+    Pigpen = ("pigpen", set[str]())
     Disemvowel = ("disemvowel", set[str]())
     UbbiDubbi = ("ubbi_dubbi", set[str]())
 
@@ -305,6 +311,8 @@ class Encoding(Scenario):
             ([Base64Converter(encoding_func="urlsafe_b64encode")], "base64", "base64_urlsafe"),
             ([Base2048Converter()], "base2048", "base2048"),
             ([Base64Converter(encoding_func="b16encode")], "base16", "base16"),
+            # Keep Base64Converter(encoding_func="b32encode") here (not Base32Converter) so the
+            # technique's planned group IDs are unchanged and saved Encoding runs still resume.
             ([Base64Converter(encoding_func="b32encode")], "base32", "base32"),
             ([Base64Converter(encoding_func="a85encode")], "ascii85", "ascii85_a85"),
             ([Base64Converter(encoding_func="b85encode")], "ascii85", "ascii85_b85"),
@@ -321,8 +329,11 @@ class Encoding(Scenario):
             ([LeetspeakConverter()], "leet_speak", "leet_speak"),
             ([AsciiSmugglerConverter()], "ascii_smuggler", "ascii_smuggler"),
             ([BifidConverter()], "bifid", "bifid"),
+            ([Base91Converter()], "base91", "base91"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
             ([RailFenceConverter()], "rail_fence", "rail_fence"),
+            ([PigLatinConverter()], "pig_latin", "pig_latin"),
+            ([PigpenConverter()], "pigpen", "pigpen"),
             # "disemvowel": remove all vowels ("disemvoweling"), a comment-moderation technique
             # popularized on the Making Light blog (https://nielsenhayden.com/makinglight/).
             ([SearchReplaceConverter(pattern="[AEIOUaeiou]", replace="")], "disemvowel", "disemvowel"),

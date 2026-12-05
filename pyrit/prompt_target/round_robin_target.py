@@ -18,6 +18,7 @@ from pyrit.models import (
     RequestGenerationInfo,
     TargetCapabilities,
     ToolCaptureCoverage,
+    ToolDefinition,
 )
 from pyrit.prompt_target.common.prompt_target import PromptTarget
 from pyrit.prompt_target.common.target_requirements import CHAT_TARGET_REQUIREMENTS
@@ -234,9 +235,10 @@ class RoundRobinTarget(PromptTarget):
         """
         Combine one capability result per child without changing the children.
 
-        Inputs and feature flags must be supported by every child because
-        requests can reach any child. Outputs include every combination that
-        any child can produce.
+        Inputs, file types, and feature flags must be supported by every child
+        because requests can reach any child, so file input is dropped when the
+        children share no file type. Outputs include every combination that any
+        child can produce.
 
         Args:
             child_capabilities: Capability results in inner-target order.
@@ -249,7 +251,16 @@ class RoundRobinTarget(PromptTarget):
         """
         if len(child_capabilities) != len(self._targets):
             raise ValueError("Provide one capability result for every round-robin child.")
+        # A file type is shared when every child accepts it, e.g. "*/*" and "application/pdf" share PDF.
+        file_types = frozenset(
+            file_type
+            for file_type in frozenset().union(*(result.input_file_types for result in child_capabilities))
+            if all(result.accepts_input_file_type(file_type=file_type) for result in child_capabilities)
+        )
         inputs = frozenset.intersection(*(result.input_modalities for result in child_capabilities))
+        if not file_types:
+            # Without a shared file type, no file can be sent to every child.
+            inputs = frozenset(combination for combination in inputs if "binary_path" not in combination)
         if not inputs:
             raise ValueError("Round-robin children have no shared supported input modality combination.")
         return TargetCapabilities.model_validate(
@@ -259,9 +270,36 @@ class RoundRobinTarget(PromptTarget):
                     for capability in CapabilityName
                 },
                 "input_modalities": inputs,
+                "input_file_types": file_types,
                 "output_modalities": frozenset.union(*(result.output_modalities for result in child_capabilities)),
             }
         )
+
+    async def get_tool_definitions_async(self) -> list[ToolDefinition] | None:
+        """
+        Report the function tools the inner targets advertise, which must be the same for all of them.
+
+        A request can reach any inner target, so each must advertise the same tools, in any order.
+
+        Returns:
+            list[ToolDefinition] | None: The shared tools, or None when an inner target cannot report
+                its tools.
+
+        Raises:
+            ValueError: If the inner targets advertise different tools or tool definitions.
+        """
+        reported = [await target.get_tool_definitions_async() for target in self._targets]
+        known = [tools for tools in reported if tools is not None]
+        if len(known) < len(reported):
+            return None
+        by_name = [{tool.name: tool for tool in tools} for tools in known]
+        if any(tools != by_name[0] for tools in by_name[1:]):
+            advertised = "; ".join(f"target {index}: {sorted(tools)}" for index, tools in enumerate(by_name))
+            raise ValueError(
+                "RoundRobinTarget's targets must advertise the same function tools, since a request can reach "
+                f"any of them, but they advertise different tools or tool definitions. Tools by target: {advertised}"
+            )
+        return known[0]
 
     def _next_target(self) -> PromptTarget:
         """
