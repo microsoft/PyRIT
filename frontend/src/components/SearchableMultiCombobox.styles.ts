@@ -6,7 +6,7 @@ export const useSearchableMultiComboboxStyles = makeStyles({
     ...mobileTouchTargetHeight,
   },
   describedListbox: {
-    minWidth: '22rem',
+    minWidth: 'min(22rem, calc(100vw - 2rem))',
     maxWidth: 'min(28rem, calc(100vw - 2rem))',
   },
   describedOption: {
