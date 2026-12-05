@@ -190,7 +190,7 @@ function RowMenu({ item, label, detail, hasActiveAttack, hasActiveConversation, 
       <MenuTrigger disableButtonEnhancement>
         <Button
           ref={(node: HTMLButtonElement | null) => { registerMenuButton?.(item.example_id, node) }}
-          className={styles.iconButton}
+          className={styles.touchTarget}
           appearance="subtle"
           icon={<MoreHorizontalRegular />}
           aria-label={`More actions for ${label}`}
@@ -249,7 +249,7 @@ function AttachedPrompts({ item, detail, search }: {
     return (
       <div role="alert">
         <p className={styles.note}>{"Couldn't load the attached prompts."} {detail.error.detail}</p>
-        <Button size="small" onClick={detail.retry}>Try again</Button>
+        <Button className={styles.touchTarget} size="small" onClick={detail.retry}>Try again</Button>
       </div>
     )
   }
@@ -382,7 +382,7 @@ function SeedRow({
             {item.attached_prompts > 0 ? (
               // A pointer shortcut for the row's "N attached prompts" button, which keyboards and screen readers use.
               <Button
-                className={styles.iconButton}
+                className={styles.touchTarget}
                 appearance="subtle"
                 icon={attachedOpen ? <ChevronDownRegular /> : <ChevronRightRegular />}
                 tabIndex={-1}
@@ -437,13 +437,15 @@ function SeedRow({
             {expanded && item.preview_truncated && detail.error ? (
               <p className={styles.note} role="alert">
                 {"Couldn't load the full text."}{' '}
-                <Button size="small" appearance="transparent" onClick={detail.retry}>Try again</Button>
+                <Button className={styles.touchTarget} size="small" appearance="transparent" onClick={detail.retry}>
+                  Try again
+                </Button>
               </p>
             ) : null}
             {canExpand ? (
               <div className={styles.expandRow}>
                 <Button
-                  className={styles.expandButton}
+                  className={styles.touchTarget}
                   size="small"
                   appearance="subtle"
                   icon={expanded ? <ChevronUpRegular /> : <ChevronDownRegular />}

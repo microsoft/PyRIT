@@ -568,6 +568,35 @@ test.describe("dataset example touch targets", () => {
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });
+
+  test("keeps the retry controls at least 44px when a row's details fail", async ({ page }) => {
+    await mockDatasetExamples(page);
+    // Registered later, so it answers first: a shortened row whose details always fail.
+    await page.route("**/api/datasets/seeds**", async (route) => {
+      const failed = new URL(route.request().url()).pathname.startsWith("/api/datasets/seeds/");
+      await route.fulfill({
+        status: failed ? 500 : 200,
+        contentType: "application/json",
+        body: JSON.stringify(failed
+          ? { detail: "Simulated failure" }
+          : seedPage([{ ...FIRST_EXAMPLE, preview_truncated: true }], null, null)),
+      });
+    });
+    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+    await page.getByRole("button", { name: "Show full text of alpha" }).click();
+    await page.getByRole("button", { name: "1 attached prompt" }).click();
+
+    const retries = page.getByRole("button", { name: "Try again" });
+    await expect(retries).toHaveCount(2);
+    for (const retry of await retries.all()) {
+      const box = await retry.boundingBox();
+      if (!box) {
+        throw new Error("Expected a visible retry control");
+      }
+      expect(Math.round(box.width)).toBeGreaterThanOrEqual(44);
+      expect(Math.round(box.height)).toBeGreaterThanOrEqual(44);
+    }
+  });
 });
 
 const MEDIA_URLS = {

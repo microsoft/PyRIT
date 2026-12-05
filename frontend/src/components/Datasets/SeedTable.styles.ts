@@ -111,9 +111,6 @@ export const useSeedTableStyles = makeStyles({
     display: 'flex',
     justifyContent: 'center',
   },
-  expandButton: {
-    ...mobileTouchTarget,
-  },
   rowFooter: {
     display: 'flex',
     flexWrap: 'wrap',
@@ -163,7 +160,7 @@ export const useSeedTableStyles = makeStyles({
     whiteSpace: 'nowrap',
     border: 0,
   },
-  iconButton: {
+  touchTarget: {
     ...mobileTouchTarget,
   },
   menuItemText: {
