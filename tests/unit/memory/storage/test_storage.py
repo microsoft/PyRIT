@@ -4,6 +4,8 @@
 import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
+from threading import Event
+from typing import BinaryIO, Literal
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
@@ -13,7 +15,7 @@ from pyrit.memory import (
     DiskStorageIO,
     SupportedContentType,
 )
-from unit.async_utils import wait_for_event_async
+from unit.async_utils import TEST_WATCHDOG_SECONDS, wait_for_event_async
 
 
 @pytest.fixture
@@ -68,6 +70,36 @@ async def test_disk_stream_can_retry_after_interruption_async(tmp_path: Path, ca
     with pytest.raises(FileExistsError):
         await storage.write_stream_async(path=path, chunks=complete_async())
     assert await storage.read_file_async(path) == b"complete"
+
+
+def test_disk_stream_can_retry_after_shutdown_during_open(tmp_path: Path) -> None:
+    storage = DiskStorageIO()
+    path = tmp_path / "upload.bin"
+    release_open = Event()
+
+    async def chunks_async() -> AsyncIterator[bytes]:
+        yield b"complete"
+
+    async def start_upload_async() -> None:
+        loop = asyncio.get_running_loop()
+        opening = asyncio.Event()
+
+        def slow_open(path: Path, mode: Literal["xb"]) -> BinaryIO:
+            loop.call_soon_threadsafe(opening.set)
+            if not release_open.wait(timeout=TEST_WATCHDOG_SECONDS):
+                raise TimeoutError("event loop did not release open")
+            return open(path, mode)
+
+        with patch("pyrit.memory.storage.storage.open", slow_open):
+            upload = asyncio.create_task(storage.write_stream_async(path=path, chunks=chunks_async()))
+            await wait_for_event_async(event=opening, tasks=[upload])
+        # Let asyncio.run cancel all pending tasks while the worker is still opening the file.
+        upload.add_done_callback(lambda _: release_open.set())
+        loop.call_later(0.2, release_open.set)
+
+    asyncio.run(start_upload_async())
+    asyncio.run(storage.write_stream_async(path=path, chunks=chunks_async()))
+    assert path.read_bytes() == b"complete"
 
 
 async def test_blob_storage_deletion_closes_client_on_failure_async() -> None:
