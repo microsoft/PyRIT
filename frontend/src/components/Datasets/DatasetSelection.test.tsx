@@ -559,3 +559,108 @@ function unloadedProvider(): DatasetInfo {
     },
   })
 }
+
+describe('a dataset loaded on this page', () => {
+  beforeEach(() => {
+    generation = 'gen-1'
+    ready = true
+  })
+
+  function loadedProvider(notLoaded: DatasetInfo): DatasetInfo {
+    return {
+      ...notLoaded, loaded: true, logical_examples: 3, seed_pieces: 3, objectives: 3,
+      objective_rows: 3, prompt_rows: 0, attached_prompts: 0,
+    }
+  }
+
+  /** Serves the catalog from `catalog.current`, or holds the next read when `hold` is set. */
+  function mockCatalog(catalog: { current: DatasetInfo[] }, hold?: { next: Promise<unknown> | null }): void {
+    mockGet = jest.spyOn(apiClient, 'get').mockImplementation((url: string) => {
+      if (url.startsWith('/datasets/seeds')) return Promise.resolve({ data: EMPTY_SEED_PAGE })
+      if (url === '/prompt-generations/from-dataset') return Promise.reject(new Error('Not generated'))
+      const held = hold?.next
+      if (held) {
+        hold.next = null
+        return held
+      }
+      return Promise.resolve({ data: { items: catalog.current } })
+    })
+  }
+
+  async function loadOnPage(catalog: { current: DatasetInfo[] }) {
+    const user = userEvent.setup()
+    const notLoaded = unloadedProvider()
+    catalog.current = [notLoaded]
+    mockCatalog(catalog)
+    jest.spyOn(apiClient, 'post').mockResolvedValue({ data: loadedProvider(notLoaded) })
+    renderSelection(datasetDetailPath(notLoaded.selection_key))
+    await user.click(await screen.findByRole('button', { name: 'Load dataset' }))
+    catalog.current = [loadedProvider(notLoaded)]
+    expect(await screen.findByRole('textbox', { name: 'Search objectives and prompts' })).toBeInTheDocument()
+    return { user, notLoaded }
+  }
+
+  function catalogReads(): number {
+    return mockGet.mock.calls.filter((call) => call[0] === '/datasets').length
+  }
+
+  function expectNotLoadedCard(): void {
+    expect(screen.getByRole('region', { name: 'About public-provider' })).toHaveTextContent('medium (not loaded)')
+    expect(screen.getByRole('heading', { name: 'Not loaded yet' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Load dataset' })).toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Search objectives and prompts' })).not.toBeInTheDocument()
+  }
+
+  it('offers Load dataset again when the next runtime does not store the dataset', async () => {
+    const catalog = { current: [] as DatasetInfo[] }
+    const { user, notLoaded } = await loadOnPage(catalog)
+
+    catalog.current = [notLoaded]
+    const before = catalogReads()
+    generation = 'gen-2'
+    await user.click(screen.getByRole('button', { name: 'Apply runtime' }))
+    await waitFor(() => expect(catalogReads()).toBeGreaterThan(before))
+    expect(await screen.findByRole('heading', { name: 'Not loaded yet' })).toBeInTheDocument()
+
+    expectNotLoadedCard()
+  })
+
+  it('offers Load dataset again after a catalog read reports the dataset is gone', async () => {
+    const catalog = { current: [] as DatasetInfo[] }
+    const { notLoaded } = await loadOnPage(catalog)
+
+    catalog.current = [notLoaded]
+    const before = catalogReads()
+    await advanceAutoRefresh()
+    await waitFor(() => expect(catalogReads()).toBeGreaterThan(before))
+    expect(await screen.findByRole('heading', { name: 'Not loaded yet' })).toBeInTheDocument()
+
+    expectNotLoadedCard()
+  })
+
+  it('keeps the load when a catalog read begun before it answers afterwards', async () => {
+    const user = userEvent.setup()
+    const notLoaded = unloadedProvider()
+    const catalog = { current: [notLoaded] }
+    const early = deferred<{ data: { items: DatasetInfo[] } }>()
+    const hold: { next: Promise<unknown> | null } = { next: null }
+    mockCatalog(catalog, hold)
+    jest.spyOn(apiClient, 'post').mockResolvedValue({ data: loadedProvider(notLoaded) })
+    renderSelection(datasetDetailPath(notLoaded.selection_key))
+    const loadButton = await screen.findByRole('button', { name: 'Load dataset' })
+
+    // The minute's read starts before the load and stays unanswered.
+    hold.next = early.promise
+    await advanceAutoRefresh()
+    expect(hold.next).toBeNull()
+    catalog.current = [loadedProvider(notLoaded)]
+    await user.click(loadButton)
+    expect(await screen.findByRole('textbox', { name: 'Search objectives and prompts' })).toBeInTheDocument()
+
+    await act(async () => { early.resolve({ data: { items: [notLoaded] } }) })
+
+    expect(screen.queryByRole('button', { name: 'Load dataset' })).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'About public-provider' })).toHaveTextContent('3 objectives')
+    expect(screen.getByRole('textbox', { name: 'Search objectives and prompts' })).toBeInTheDocument()
+  })
+})

@@ -12,6 +12,11 @@ interface LoadedDatasetsState {
   readonly error: string | null
   /** Reloads catalog metadata without hiding a page that already has data. */
   readonly refresh: () => void
+  /**
+   * Shows a dataset as the caller just received it, such as after loading it, then reads the list again.
+   * A read begun before is dropped, so its older answer can't undo the change; later reads replace it.
+   */
+  readonly replace: (dataset: DatasetInfo) => void
 }
 
 /**
@@ -75,5 +80,13 @@ export function useLoadedDatasets(includeAvailable = false, selectionKey?: strin
   }, [])
   useAutoRefresh(refresh, !loading)
 
-  return { datasets, loading, error, refresh }
+  const replace = useCallback((dataset: DatasetInfo) => {
+    setDatasets((items) => items.some((item) => item.selection_key === dataset.selection_key)
+      ? items.map((item) => (item.selection_key === dataset.selection_key ? dataset : item))
+      : [...items, dataset])
+    // A new read aborts the pending one, whose answer may predate the change.
+    setRefetchCount((count) => count + 1)
+  }, [])
+
+  return { datasets, loading, error, refresh, replace }
 }

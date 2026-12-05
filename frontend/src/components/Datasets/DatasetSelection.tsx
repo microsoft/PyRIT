@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useRef } from 'react'
 
 import { MessageBar, MessageBarBody, Spinner, Text } from '@fluentui/react-components'
 import { ArrowLeftRegular } from '@fluentui/react-icons'
@@ -45,24 +45,19 @@ export default function DatasetSelection() {
   // is still compared with the generation that owned the current page.
   const seedBrowser = useSeedExampleBrowserState(selectionKey ?? '')
   // Requested for this dataset alone, since only that request counts its attached prompts.
-  const { datasets, loading, error, refresh } = useLoadedDatasets(true, selectionKey ?? undefined)
-  // A dataset loaded here shows at once, before the catalog reload lists it.
-  const [justLoaded, setJustLoaded] = useState<DatasetInfo | null>(null)
-  const listed = selectionKey == null
+  const { datasets, loading, error, refresh, replace } = useLoadedDatasets(true, selectionKey ?? undefined)
+  const dataset = selectionKey == null
     ? undefined
     : datasets.find((item) => item.selection_key === selectionKey)
-  const dataset = !listed?.loaded && justLoaded != null && justLoaded.selection_key === selectionKey
-    ? justLoaded
-    : listed
 
   const handleLoaded = useCallback((loaded: DatasetInfo) => {
-    setJustLoaded(loaded)
-    refresh()
+    // Shows at once; a later read, after a runtime change or a deletion, can still say it isn't loaded.
+    replace(loaded)
     toast(`Loaded ${loaded.name}`)
     // The rows replace Load dataset, so its focus moves to the page heading. Opening
     // the page moves no focus, like other pages, so a fresh load shows no focus ring.
     headingRef.current?.focus()
-  }, [refresh, toast])
+  }, [replace, toast])
 
   const title = loading
     ? 'Loading dataset'
