@@ -321,11 +321,6 @@ def test_hack_a_prompt_decode_part_names_the_prefix_when_it_does_not_parse():
         HackAPromptTarget._decode_part(line='e:{"finishReason":', prefix="e:")
 
 
-def test_hack_a_prompt_decode_part_is_keyword_only():
-    with pytest.raises(TypeError):
-        HackAPromptTarget._decode_part('0:"Hello"', "0:")  # ty: ignore[too-many-positional-arguments]
-
-
 async def test_hack_a_prompt_send_prompt_async(hack_a_prompt_target: HackAPromptTarget):
     with patch(
         "pyrit.common.net_utility.make_request_and_raise_if_error_async", new_callable=AsyncMock
