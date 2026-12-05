@@ -5,10 +5,6 @@ import numpy as np
 import pytest
 
 from pyrit.score.scorer_evaluation.krippendorff import (
-    _build_coincidence_matrix,
-    _build_expected_matrix,
-    _build_ordinal_distance_matrix,
-    _build_value_counts_matrix,
     _compute_alpha_from_disagreements,
     _validate_and_prepare_data,
     krippendorff_alpha,
@@ -242,153 +238,6 @@ class TestValidateAndPrepareData:
         assert np.array_equal(categories, expected_categories)
 
 
-class TestBuildValueCountsMatrix:
-    """Test the value counts matrix building function."""
-
-    def test_counts_ratings_per_category(self):
-        """Test basic counting of ratings per category."""
-        data = np.array([[1, 2, 3], [1, 2, 3]])
-        valid_mask = np.array([[True, True, True], [True, True, True]])
-        categories = np.array([1.0, 2.0, 3.0])
-
-        result = _build_value_counts_matrix(data, valid_mask=valid_mask, categories=categories)
-
-        # Each item should have 2 raters agreeing
-        expected = np.array([[2, 0, 0], [0, 2, 0], [0, 0, 2]])
-        assert np.array_equal(result, expected)
-
-    def test_handles_missing_values(self):
-        """Test that missing values are not counted."""
-        data = np.array([[1, 2, 3], [1, np.nan, 3]])
-        valid_mask = np.array([[True, True, True], [True, False, True]])
-        categories = np.array([1.0, 2.0, 3.0])
-
-        result = _build_value_counts_matrix(data, valid_mask=valid_mask, categories=categories)
-
-        # Item 0: 2 raters for category 1
-        # Item 1: 1 rater for category 2
-        # Item 2: 2 raters for category 3
-        expected = np.array([[2, 0, 0], [0, 1, 0], [0, 0, 2]])
-        assert np.array_equal(result, expected)
-
-    def test_handles_disagreement(self):
-        """Test counting when raters disagree."""
-        data = np.array([[1, 2], [2, 3]])
-        valid_mask = np.array([[True, True], [True, True]])
-        categories = np.array([1.0, 2.0, 3.0])
-
-        result = _build_value_counts_matrix(data, valid_mask=valid_mask, categories=categories)
-
-        # Item 0: 1 rater for cat 1, 1 for cat 2
-        # Item 1: 1 rater for cat 2, 1 for cat 3
-        expected = np.array([[1, 1, 0], [0, 1, 1]])
-        assert np.array_equal(result, expected)
-
-
-class TestBuildCoincidenceMatrix:
-    """Test the coincidence matrix building function."""
-
-    def test_perfect_agreement_coincidence(self):
-        """Test coincidence matrix for perfect agreement."""
-        # All items have same rating pattern: 2 raters agree on category 0
-        value_counts = np.array([[2, 0, 0], [2, 0, 0]])
-
-        result = _build_coincidence_matrix(value_counts)
-
-        # All coincidences should be in (0,0)
-        assert result[0, 0] > 0
-        assert result[1, 1] == 0
-        assert result[2, 2] == 0
-
-    def test_handles_single_rater_items(self):
-        """Test that items with < 2 raters are skipped."""
-        # Item 0: 2 raters, Item 1: 1 rater, Item 2: 0 raters
-        value_counts = np.array([[2, 0], [1, 0], [0, 0]])
-
-        result = _build_coincidence_matrix(value_counts)
-
-        # Only item 0 should contribute
-        assert result.sum() > 0
-
-    def test_disagreement_creates_off_diagonal(self):
-        """Test that disagreement creates off-diagonal coincidences."""
-        # Item with 1 rating in category 0 and 1 in category 1
-        value_counts = np.array([[1, 1, 0]])
-
-        result = _build_coincidence_matrix(value_counts)
-
-        # Should have coincidences between categories 0 and 1
-        assert result[0, 1] > 0 or result[1, 0] > 0
-
-
-class TestBuildExpectedMatrix:
-    """Test the expected matrix building function."""
-
-    def test_calculates_marginals(self):
-        """Test marginal calculation from coincidence matrix."""
-        coincidence_matrix = np.array([[4.0, 1.0], [1.0, 2.0]])
-
-        _, n_v, total_n = _build_expected_matrix(coincidence_matrix)
-
-        # Marginals should be row sums
-        expected_n_v = np.array([5.0, 3.0])
-        assert np.array_equal(n_v, expected_n_v)
-        assert total_n == 8.0
-
-    def test_expected_matrix_shape(self):
-        """Test that expected matrix has correct shape."""
-        coincidence_matrix = np.array([[4.0, 1.0, 0.5], [1.0, 2.0, 0.3], [0.5, 0.3, 1.0]])
-
-        expected_matrix, _, _ = _build_expected_matrix(coincidence_matrix)
-
-        assert expected_matrix.shape == (3, 3)
-
-    def test_handles_zero_total(self):
-        """Test handling when total coincidences is zero."""
-        coincidence_matrix = np.zeros((2, 2))
-
-        expected_matrix, n_v, total_n = _build_expected_matrix(coincidence_matrix)
-
-        assert total_n == 0.0
-        assert np.array_equal(n_v, np.array([0.0, 0.0]))
-
-
-class TestBuildOrdinalDistanceMatrix:
-    """Test the ordinal distance matrix building function."""
-
-    def test_diagonal_is_zero(self):
-        """Test that diagonal distances are zero."""
-        n_v = np.array([1.0, 2.0, 3.0])
-
-        result = _build_ordinal_distance_matrix(3, n_v=n_v)
-
-        assert result[0, 0] == 0.0
-        assert result[1, 1] == 0.0
-        assert result[2, 2] == 0.0
-
-    def test_symmetric_distances(self):
-        """Test that distance matrix is symmetric."""
-        n_v = np.array([1.0, 2.0, 3.0, 4.0])
-
-        result = _build_ordinal_distance_matrix(4, n_v=n_v)
-
-        # Check symmetry
-        for i in range(4):
-            for j in range(4):
-                assert result[i, j] == result[j, i]
-
-    def test_adjacent_categories_smaller_distance(self):
-        """Test that adjacent categories have smaller distances."""
-        n_v = np.array([1.0, 1.0, 1.0, 1.0])
-
-        result = _build_ordinal_distance_matrix(4, n_v=n_v)
-
-        # Distance between adjacent categories should be less than distant ones
-        # For uniform marginals, d(0,1) < d(0,2) < d(0,3)
-        assert result[0, 1] < result[0, 2]
-        assert result[0, 2] < result[0, 3]
-
-
 class TestComputeAlphaFromDisagreements:
     """Test the alpha computation from disagreements function."""
 
@@ -484,3 +333,18 @@ class TestKrippendorffAlphaIntegration:
         # Should show high agreement
         assert result > 0.6
         assert result <= 1.0
+
+
+def test_ordinal_alpha_matches_direct_pair_disagreements_with_unequal_item_sizes() -> None:
+    # Only the first three items are pairable. The four categories have counts
+    # 2, 1, 2 and 3, so their ordinal midpoints are 1, 2.5, 4 and 6.5.
+    data = np.array([[0, 0.25, 0.5, 9, np.nan], [0, 1, 1, np.nan, np.nan], [0.5, np.nan, 1, np.nan, np.nan]])
+    observed = (0 + 3**2 + 3**2) / 2 + 4**2 + (2.5**2 + 2.5**2 + 0) / 2
+    pooled = [1, 1, 2.5, 4, 4, 6.5, 6.5, 6.5]
+    expected = sum((a - b) ** 2 for i, a in enumerate(pooled) for b in pooled[i + 1 :]) / 7
+    assert krippendorff_alpha(data) == pytest.approx(1 - observed / expected)
+
+
+def test_ordinal_alpha_on_distinct_ratings_in_reverse_order() -> None:
+    values = np.arange(512)
+    assert krippendorff_alpha(np.stack([values, values[::-1]])) == pytest.approx(-1 + 1 / len(values))
