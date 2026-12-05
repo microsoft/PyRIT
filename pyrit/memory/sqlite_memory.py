@@ -180,6 +180,31 @@ class _SQLiteAsyncSession(AsyncSession):
             _sqlite_session_cleanup.reset(token)
 
 
+def _metadata_entry_matches(*, entries: Any, key: str, value: Any) -> list[Any]:
+    """
+    Build the conditions matching one metadata key and value in a json_each() table.
+
+    json_each() reports JSON true as the integer 1 and false as 0, so the value alone can't tell a
+    bool from a number. Its ``type`` column can, so a bool filter matches only JSON true or false,
+    an int filter only JSON integers, a float filter only JSON reals and a str filter only JSON
+    strings, as the SQL Server implementation does for bool, int and str.
+
+    Returns:
+        list[Any]: The SQLAlchemy conditions for the key, the value and its JSON kind.
+    """
+    conditions = [entries.c.key == key]
+    if isinstance(value, bool):
+        return [*conditions, entries.c.type == ("true" if value else "false")]
+    conditions.append(entries.c.value == value)
+    if isinstance(value, int):
+        conditions.append(entries.c.type == "integer")
+    elif isinstance(value, float):
+        conditions.append(entries.c.type == "real")
+    elif isinstance(value, str):
+        conditions.append(entries.c.type == "text")
+    return conditions
+
+
 class SQLiteMemory(MemoryInterface, metaclass=Singleton):
     """
     A memory interface that uses SQLite as the backend database.
@@ -428,17 +453,18 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
         Generate SQLAlchemy filter conditions for filtering conversation pieces by prompt metadata.
 
         Match literal object keys through json_each(), without interpreting keys as JSON paths.
+        Each filter value matches only stored values of its own JSON kind, as on SQL Server.
 
         Returns:
             list: A list of SQLAlchemy conditions.
         """
         conditions = []
-        metadata_entries = func.json_each(PromptMemoryEntry.prompt_metadata).table_valued("key", "value")
+        metadata_entries = func.json_each(PromptMemoryEntry.prompt_metadata).table_valued("key", "value", "type")
         for key, value in prompt_metadata.items():
             conditions.append(
                 select(1)
                 .select_from(metadata_entries)
-                .where(metadata_entries.c.key == key, metadata_entries.c.value == value)
+                .where(*_metadata_entry_matches(entries=metadata_entries, key=key, value=value))
                 .correlate(PromptMemoryEntry)
                 .exists()
             )
@@ -449,15 +475,16 @@ class SQLiteMemory(MemoryInterface, metaclass=Singleton):
         Generate SQLAlchemy filter conditions for filtering seed prompts by metadata.
 
         Match literal object keys through json_each(), without interpreting keys as JSON paths.
+        Each filter value matches only stored values of its own JSON kind, as on SQL Server.
 
         Returns:
             Any: A SQLAlchemy condition matching every requested metadata key and value.
         """
-        metadata_entries = func.json_each(SeedEntry.prompt_metadata).table_valued("key", "value")
+        metadata_entries = func.json_each(SeedEntry.prompt_metadata).table_valued("key", "value", "type")
         conditions = [
             select(1)
             .select_from(metadata_entries)
-            .where(metadata_entries.c.key == key, metadata_entries.c.value == value)
+            .where(*_metadata_entry_matches(entries=metadata_entries, key=key, value=value))
             .correlate(SeedEntry)
             .exists()
             for key, value in metadata.items()
