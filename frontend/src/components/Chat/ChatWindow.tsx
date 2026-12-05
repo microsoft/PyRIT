@@ -1051,7 +1051,7 @@ export default function ChatWindow({
               || piece.prompt_metadata?.pyrit_target_request))) {
             importInFlightRef.current = null
             importFailedRef.current = snapshotPendingId
-            setEditorError('This conversation contains sent evidence. Choose Import to new conversation or Import to new attack instead.')
+            setEditorError('This conversation contains sent evidence. Choose "Use in a new conversation" or "Use in a new attack" instead.')
             return
           }
           try {

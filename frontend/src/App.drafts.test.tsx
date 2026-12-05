@@ -1589,7 +1589,9 @@ describe('App draft handoff with the real chat and composer', () => {
     renderChat('/attack/chat/saved/conversations/main')
     await waitFor(() => expect(screen.getByPlaceholderText('Type prompt here')).toBeEnabled())
     await user.click(screen.getByRole('button', { name: 'Stage saved conversation import' }))
-    expect(await screen.findByText(/This conversation contains sent evidence/)).toBeVisible()
+    expect(await screen.findByText(
+      'This conversation contains sent evidence. Choose "Use in a new conversation" or "Use in a new attack" instead.',
+    )).toBeVisible()
     expect(screen.getByLabelText('Pending import')).toHaveTextContent('waiting')
     expect(screen.queryByTestId('conversation-editor')).not.toBeInTheDocument()
     expect(attacksApi.saveConversation).not.toHaveBeenCalled()
