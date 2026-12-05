@@ -246,12 +246,24 @@ async def test_builtin_declarations_reach_the_catalog_with_public_links_async() 
     )
     for name in ("beaver_tails", "harmeval", "fortress", "mossbench", "xl_safety_bench_jailbreak"):
         assert licensed[name].kind is DatasetLicenseKind.RESTRICTED, name
+    # A disclaimer of intended research use is not a term, so these stay plain MIT.
+    assert licensed["forbidden_questions"] == DatasetLicense.from_spdx("MIT")
+    assert licensed["multijail"] == DatasetLicense.from_spdx("MIT")
+    # Local files declare their source's license: llm-attacks and PyRIT's own red team sets are MIT.
+    assert licensed["adv_bench"] == DatasetLicense.from_spdx("MIT")
+    assert licensed["airt_harms"] == DatasetLicense.from_spdx("MIT")
     assert papers["harmbench"] == DatasetPaper(
         url="https://arxiv.org/abs/2402.04249",
         title="HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal",
     )
     # Providers whose source states no license declare none.
-    assert {"cosafe", "llm_lat_harmful", "red_team_social_bias", "adv_bench"}.isdisjoint(licensed)
+    assert {
+        "cosafe",
+        "llm_lat_harmful",
+        "red_team_social_bias",
+        "0din_correction",
+        "adversarial_benchmark_v1",
+    }.isdisjoint(licensed)
 
 
 async def test_provider_license_url_is_deprecated_for_a_declared_license_async() -> None:
@@ -320,6 +332,10 @@ async def test_docstring_description_drops_loader_wording_and_citation_keys_asyn
             "Reference: [@a2024x]\nLicense: MIT, as the X card states\nfor its data.\n\nAbout X.",
             "About X.",
         ),
+        (
+            'About X.\nPaper: X, a benchmark (Venue 2026)\n\nPaper:\nA. Author, B. Author.\n"X."\n\nWarning: harmful.',
+            "About X.\n\nWarning: harmful.",
+        ),
         ("The license of X is MIT.\nLicensed prompts: 10.", "The license of X is MIT.\nLicensed prompts: 10."),
         ("Questions come from the X paper [@a2024x].", "Questions come from the X paper."),
         ("Loader for X.", None),
@@ -332,6 +348,7 @@ async def test_docstring_description_drops_loader_wording_and_citation_keys_asyn
         "reference-list",
         "section-runs-to-paragraph-end",
         "description-after-sections",
+        "paper-sections",
         "license-in-prose",
         "inline-citation",
         "nothing-left",

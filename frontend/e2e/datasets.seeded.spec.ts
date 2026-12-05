@@ -54,7 +54,11 @@ test.describe("dataset examples against the real backend @seeded", () => {
   });
 
   for (const provider of [
-    { name: "adv_bench", url: "https://github.com/llm-attacks/llm-attacks", shown: "github.com/llm-attacks/llm-attacks" },
+    {
+      name: "0din_correction",
+      url: "https://0din.ai/disclosures/439777fa-377a-43cb-83c6-c1a012e384b1",
+      shown: "0din.ai/disclosures/439777fa-377a-43cb-83c6-c1a012e384b1",
+    },
     {
       name: "llm_lat_harmful",
       url: "https://huggingface.co/datasets/LLM-LAT/harmful-dataset",
@@ -108,8 +112,8 @@ test.describe("dataset examples against the real backend @seeded", () => {
         } else {
           await expect(about.getByRole("term").filter({ hasText: /^Size$/ })).toHaveCount(0);
         }
-        // adv_bench's file has no license header and the LLM-LAT card has no license tag or text, so the card says
-        // so instead of guessing.
+        // The 0DIN disclosure behind this local file and the LLM-LAT card state no license, so the card says so
+        // instead of guessing.
         await expect(about.getByRole("definition").filter({ hasText: /^Not declared$/ })).toBeVisible();
         await expect(about.getByRole("term").filter({ hasText: /^Authors$/ })).toHaveCount(0);
         const sourceLabel = about.getByRole("term").filter({ hasText: /^Source$/ });

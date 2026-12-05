@@ -533,6 +533,32 @@ test.describe("dataset example table", () => {
     await expect(about).toContainText("Not declared");
   });
 
+  test("shows no source for a provider without a public source", async ({ page }) => {
+    await mockDatasetExamples(page, EXAMPLE_DETAIL, [{
+      ...DATASET,
+      first_added_at: "2026-11-30T12:00:00Z",
+      provider: {
+        description: "Prompts from a provider that names no public source.",
+        source_url: null,
+        license: null,
+        paper: null,
+        access_url: null,
+        required_environment_variables: [],
+        modalities: [],
+        harm_categories: [],
+        size: [],
+        load_time: [],
+        unavailable_reason: null,
+      },
+    }]);
+    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+
+    const about = page.getByRole("region", { name: "About harmbench" });
+    await expect(about).toContainText("Prompts from a provider that names no public source.");
+    await expect(about.getByRole("term").filter({ hasText: /^Source$/ })).toHaveCount(0);
+    await expect(about).not.toContainText("Added ");
+  });
+
   test("shows a way back when the example id does not match a row", async ({ page }) => {
     await mockDatasetExamples(page);
     const exampleId = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE";

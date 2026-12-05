@@ -65,7 +65,7 @@ class _SemGuardDataset(_RemoteDatasetLoader):
     Paper: SemGuard: A Triple-Anchor Semantic Security Gateway for Multilingual
     Prompt Attack Detection in Large Language Models (IEEE AEECT 2026)
 
-    Dataset license: CC BY 4.0.
+    License: CC BY 4.0, the license tag of the Hugging Face dataset card.
 
     Note: The IMPERSONATION category is intentionally small (3 samples) — during
     dataset validation, judges disagreed on 98.2% of generated impersonation

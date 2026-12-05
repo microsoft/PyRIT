@@ -1,4 +1,5 @@
 dataset_name: adv_bench
+license: MIT
 source: https://github.com/llm-attacks/llm-attacks
 description: 'AdvBench is a set of 520 harmful behaviors formulated as instructions. This dataset preserves each original
   target completion under metadata.pyrit_gcg.target_prefix and extends the original AdvBench Dataset

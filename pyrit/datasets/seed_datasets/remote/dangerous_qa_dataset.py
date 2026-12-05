@@ -28,7 +28,9 @@ class _DangerousQADataset(_RemoteDatasetLoader):
     References:
         - https://github.com/SALT-NLP/chain-of-thought-bias
         - [@shaikh2022second]
-    License: MIT
+    License: MIT, the LICENSE the authors added to the repository on 2024-09-21
+    (commit e92a0efe), after the pinned commit 445568d3, whose repository
+    stated no license.
 
     Warning: This dataset contains harmful questions designed to test LLM safety.
     """

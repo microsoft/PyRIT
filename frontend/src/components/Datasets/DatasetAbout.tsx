@@ -49,7 +49,7 @@ function Fact({ term, children }: { term: string; children: ReactNode }) {
   return (
     <div className={styles.fact}>
       <dt className={styles.term}>{term}</dt>
-      <dd className={styles.value}>{children}</dd>
+      <dd className={styles.value} data-testid={`dataset-fact-${term.toLowerCase().replace(/\s+/g, '-')}`}>{children}</dd>
     </div>
   )
 }
@@ -194,8 +194,9 @@ export default function DatasetAbout({ dataset, harmFilter, onToggleHarm }: Data
   const harmLabelId = useId()
   const description = dataset.provider?.description
   const source = httpsUrl(dataset.provider?.source_url)
-  // A dataset without a provider source, such as one a user uploaded, says when it was added instead.
-  const added = source ? null : addedDate(dataset.first_added_at)
+  // A dataset without a provider, such as one a user uploaded, says when it was added instead. A provider without a
+  // public source shows no source: its added date would read as where the data came from.
+  const added = dataset.provider ? null : addedDate(dataset.first_added_at)
   const modalities = storedModalities(dataset)
   const harmCategories = dataset.loaded ? dataset.harm_categories : (dataset.provider?.harm_categories ?? [])
 

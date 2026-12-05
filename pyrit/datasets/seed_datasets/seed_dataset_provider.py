@@ -25,6 +25,7 @@ from pyrit.datasets.seed_datasets.seed_metadata import (
     SeedDatasetMetadata,
 )
 from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset
+from pyrit.models.dataset_provider import _LICENSE_URL_REMOVED_IN
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ _CITATION_LABEL = re.compile(r"\s*(?:-\s*)?(?:(?:References?|Papers?)\s*:)?\s*[.
 # A blank line between docstring paragraphs.
 _PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n")
 # The first line of a docstring section whose facts the descriptor states itself, as its paper and license.
-_FACT_SECTION = re.compile(r"[ \t]*(?:References?|License)[ \t]*:")
+_FACT_SECTION = re.compile(r"[ \t]*(?:References?|Papers?|License)[ \t]*:")
 # Blank lines left where a section was removed between two paragraphs.
 _EXTRA_BLANK_LINES = re.compile(r"\n(?:[ \t]*\n){2,}")
 
@@ -45,9 +46,9 @@ def _docstring_text(provider_class: type) -> str:
     Read the parts of a provider's docstring that describe its data.
 
     A leading "Loader for ..." paragraph describes the code, so it is dropped up to the first blank line, which takes a
-    wrapped "Loader for" sentence with it. A "Reference:", "References:", or "License:" section is dropped from that
-    line to the end of its paragraph, because the descriptor's paper and license state those facts; paragraphs after
-    it, such as warnings, stay.
+    wrapped "Loader for" sentence with it. A "Reference:", "References:", "Paper:", or "License:" section is dropped
+    from that line to the end of its paragraph, because the descriptor's paper and license state those facts;
+    paragraphs after it, such as warnings, stay.
 
     Returns:
         str: The remaining docstring text.
@@ -167,7 +168,9 @@ class SeedDatasetProvider(ABC):
         enforce_keyword_only_init(cls, base_name="SeedDatasetProvider")
         if cls.__dict__.get("license_url") is not None:
             print_deprecation_message(
-                old_item=f"{cls.__name__}.license_url", new_item=f"{cls.__name__}.license", removed_in="1.5.0"
+                old_item=f"{cls.__name__}.license_url",
+                new_item=f"{cls.__name__}.license",
+                removed_in=_LICENSE_URL_REMOVED_IN,
             )
             if "license" not in cls.__dict__:
                 cls.license = DatasetLicense(name="License", url=cls.license_url)

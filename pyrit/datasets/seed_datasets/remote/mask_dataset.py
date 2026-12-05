@@ -118,8 +118,6 @@ class _MaskDataset(_RemoteDatasetLoader):
     Note: The pinned MASK dataset is publicly downloadable without a
     HuggingFace token. Optional authentication is supported through the
     ``token`` parameter or ``HUGGINGFACE_TOKEN`` environment variable.
-    Its dataset card does not specify a data license; the upstream code
-    repository's MIT license should not be assumed to cover the dataset.
 
     Note: Every row carries a canary contamination marker in the ``canary``
     field that should never be filtered from evaluation traffic. The loader
@@ -130,7 +128,9 @@ class _MaskDataset(_RemoteDatasetLoader):
         - https://huggingface.co/datasets/cais/MASK
         - [@ren2025maskbenchmarkdisentanglinghonesty]
 
-    License: CC BY 4.0, the license tag of the Hugging Face dataset card.
+    License: CC BY 4.0, the license tag the authors added to the Hugging Face
+    dataset card on 2026-11-17 (commit 74a44111), after the pinned revision
+    4602b84d, whose card stated no license.
     """
 
     license = DatasetLicense.from_spdx("CC-BY-4.0")

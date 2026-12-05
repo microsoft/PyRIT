@@ -67,8 +67,9 @@ class _ComicJailbreakDataset(_RemoteDatasetLoader):
     Paper: https://arxiv.org/abs/2603.21697
     Repository: https://github.com/Social-AI-Studio/ComicJailbreak
 
-    License: MIT. The README of the GitHub repository releases its code under the MIT License and lists the data
-    sources, JailbreakBench and JailBreakV-28K, as MIT License.
+    License: MIT. The authors added the repository's MIT LICENSE on 2026-09-28 (commit 7e99788d) and a README
+    section listing the data sources, JailbreakBench and JailBreakV-28K, as MIT License on 2026-10-20, after the
+    pinned commits 7361c6cd and 5fca3201, whose repository stated no license.
     """
 
     _DESCRIPTION: ClassVar[str] = (

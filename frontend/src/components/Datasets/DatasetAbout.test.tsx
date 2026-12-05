@@ -68,8 +68,9 @@ function renderAbout(dataset: DatasetInfo = DATASET): HTMLElement {
   return screen.getByRole('region', { name: `About ${dataset.name}` })
 }
 
-function licenseFact(about: HTMLElement): HTMLElement {
-  return within(about).getByText('License').parentElement!
+/** The value of the fact named by its term, such as "License". */
+function fact(about: HTMLElement, term: string): HTMLElement {
+  return within(about).getByTestId(`dataset-fact-${term.toLowerCase().replace(/ /g, '-')}`)
 }
 
 describe('DatasetAbout', () => {
@@ -116,7 +117,7 @@ describe('DatasetAbout', () => {
     const license = within(about).getByRole('link', { name: 'License: MIT' })
     expect(license).toHaveAttribute('href', 'https://spdx.org/licenses/MIT.html')
     expect(license).toHaveAttribute('target', '_blank')
-    expect(licenseFact(about)).toHaveTextContent('MITPermissive')
+    expect(fact(about, 'License')).toHaveTextContent('MITPermissive')
   })
 
   it.each([
@@ -130,8 +131,8 @@ describe('DatasetAbout', () => {
       provider: { ...DATASET.provider!, license: { spdx_id: 'X-1.0', name: 'X-1.0', kind, url: null } },
     })
 
-    expect(licenseFact(about)).toHaveTextContent(`X-1.0${label}`)
-    expect(licenseFact(about).querySelector(`[data-license-kind="${kind}"]`)).not.toBeNull()
+    expect(fact(about, 'License')).toHaveTextContent(`X-1.0${label}`)
+    expect(fact(about, 'License').querySelector(`[data-license-kind="${kind}"]`)).not.toBeNull()
     expect(within(about).queryByRole('link', { name: /License/ })).not.toBeInTheDocument()
   })
 
@@ -141,7 +142,7 @@ describe('DatasetAbout', () => {
       provider: { ...DATASET.provider!, license: { spdx_id: null, name: 'Custom terms', kind: 'unknown', url: 'http://example.com' } },
     })
 
-    expect(licenseFact(about)).toHaveTextContent(/^LicenseCustom terms$/)
+    expect(fact(about, 'License')).toHaveTextContent(/^Custom terms$/)
     // Only https links open.
     expect(within(about).queryByRole('link', { name: /License/ })).not.toBeInTheDocument()
   })
@@ -149,7 +150,7 @@ describe('DatasetAbout', () => {
   it('says a license that no source states is not declared', () => {
     const about = renderAbout()
 
-    expect(licenseFact(about)).toHaveTextContent('Not declared')
+    expect(fact(about, 'License')).toHaveTextContent('Not declared')
   })
 
   it('links the paper by its title', () => {
@@ -166,7 +167,7 @@ describe('DatasetAbout', () => {
     const about = renderAbout(LOADED)
 
     const authors = within(about).getByRole('button', { name: 'Mazeika et al.' })
-    expect(authors.parentElement).toHaveTextContent('Center for AI Safety and 1 more')
+    expect(fact(about, 'Authors')).toHaveTextContent('Center for AI Safety and 1 more')
     await user.click(authors)
 
     const everyone = await screen.findByRole('group', { name: 'Authors and groups' })
@@ -181,7 +182,7 @@ describe('DatasetAbout', () => {
   it('shows a single author by full name without a list', () => {
     const about = renderAbout({ ...LOADED, authors: ['Ada First'], groups: [] })
 
-    expect(within(about).getByText('Authors').parentElement).toHaveTextContent('AuthorsAda First')
+    expect(fact(about, 'Authors')).toHaveTextContent(/^Ada First$/)
     expect(within(about).queryByRole('button', { name: 'Ada First' })).not.toBeInTheDocument()
   })
 
@@ -198,13 +199,20 @@ describe('DatasetAbout', () => {
     const added = new Date('2026-11-30T17:42:10Z').toLocaleDateString(undefined, {
       year: 'numeric', month: 'short', day: 'numeric',
     })
-    expect(within(about).getByText('Source').parentElement).toHaveTextContent(`Added ${added}`)
-    expect(licenseFact(about)).toHaveTextContent('Not declared')
+    expect(fact(about, 'Source')).toHaveTextContent(`Added ${added}`)
+    expect(fact(about, 'License')).toHaveTextContent('Not declared')
   })
 
   it('prefers a provider source over the added date', () => {
     const about = renderAbout(LOADED)
 
+    expect(about).not.toHaveTextContent(/Added /)
+  })
+
+  it('shows no source for a provider without a public source', () => {
+    const about = renderAbout({ ...LOADED, provider: { ...LOADED.provider!, source_url: null } })
+
+    expect(within(about).queryByText('Source')).not.toBeInTheDocument()
     expect(about).not.toHaveTextContent(/Added /)
   })
 })
