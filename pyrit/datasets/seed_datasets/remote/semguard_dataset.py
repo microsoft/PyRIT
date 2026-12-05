@@ -9,7 +9,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -72,6 +72,8 @@ class _SemGuardDataset(_RemoteDatasetLoader):
     candidates, reflecting genuine ambiguity between impersonation and legitimate
     role-play. Included for completeness rather than statistical coverage.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0")
 
     HARM_CATEGORY_ALIAS_OVERRIDES: dict[str, list[HarmCategory]] = {
         "injection_jailbreak": [HarmCategory.DECEPTION],

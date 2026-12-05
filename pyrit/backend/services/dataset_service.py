@@ -151,9 +151,9 @@ class DatasetService:
         population instead. Named and unnamed selections live in distinct namespaces so a
         stored dataset named ``__unnamed__`` cannot collide with the unnamed population.
 
-        Only a response for one selection key counts ``attached_prompts``; the full listing
-        leaves it null, because counting groups every stored row's seeds and the catalog
-        does not show it.
+        Only a response for one selection key counts ``attached_prompts`` and reads ``authors``,
+        ``groups``, and ``first_added_at``; the full listing leaves them null, because counting
+        groups every stored row's seeds and the catalog does not show them.
 
         Args:
             loaded_only (bool): When True, return only datasets that have seeds in memory.
@@ -556,6 +556,9 @@ class DatasetService:
             "modalities": list(summary.modalities),
             "harm_categories": list(summary.harm_categories),
             "has_unlabeled_harm_categories": summary.has_unlabeled_harm_categories,
+            "authors": None if summary.authors is None else list(summary.authors),
+            "groups": None if summary.groups is None else list(summary.groups),
+            "first_added_at": summary.first_added_at,
         }
 
     @classmethod
@@ -634,6 +637,14 @@ class DatasetService:
         if not unnamed:
             return None
         inline_media = [summary.inline_media for summary in unnamed if summary.inline_media is not None]
+        # Provenance is merged only when every summary read it, earliest-added summary first.
+        added = sorted(
+            ((summary.first_added_at, summary) for summary in unnamed if summary.first_added_at is not None),
+            key=lambda pair: pair[0],
+        )
+        read = len(added) == len(unnamed)
+        authors = SeedDatasetSummary.merge_names(summary.authors for _, summary in added) if read else None
+        groups = SeedDatasetSummary.merge_names(summary.groups for _, summary in added) if read else None
         return SeedDatasetSummary(
             dataset_name=None,
             logical_examples=sum(summary.logical_examples for summary in unnamed),
@@ -647,6 +658,9 @@ class DatasetService:
             seed_types=tuple(sorted({seed_type for summary in unnamed for seed_type in summary.seed_types})),
             # Counted only when every merged summary counted it.
             inline_media=sum(inline_media) if len(inline_media) == len(unnamed) else None,
+            authors=authors,
+            groups=groups,
+            first_added_at=added[0][0] if read else None,
         )
 
 

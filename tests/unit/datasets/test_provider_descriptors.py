@@ -21,7 +21,7 @@ from pyrit.datasets.seed_datasets.remote import (
     _RemoteDatasetLoader,
     _SorryBenchDataset,
 )
-from pyrit.models import SeedDataset
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, SeedDataset
 
 
 async def test_builtin_catalog_discovery_does_not_load_seeds_async() -> None:
@@ -190,7 +190,7 @@ async def test_catalog_isolates_unsupported_default_provider_async(caplog: pytes
         "/secret/file",
     ],
 )
-@pytest.mark.parametrize("field", ["source", "source_url", "license_url", "access_url"])
+@pytest.mark.parametrize("field", ["source", "source_url", "access_url"])
 async def test_descriptor_omits_private_source_configuration_async(source: str, field: str) -> None:
     provider = _HarmBenchDataset()
     with patch.object(provider, field, source):
@@ -199,16 +199,84 @@ async def test_descriptor_omits_private_source_configuration_async(source: str, 
     assert getattr(description, result_field) is None
 
 
+@pytest.mark.parametrize(
+    "url",
+    ["https://user:secret@example.com/license", "https://example.com/license?token=secret", "http://example.com/x"],
+)
+async def test_descriptor_keeps_a_license_but_drops_a_paper_without_a_public_link_async(url: str) -> None:
+    provider = _HarmBenchDataset()
+    provider.license = DatasetLicense.from_spdx("MIT", url=url)
+    provider.paper = DatasetPaper(url=url, title="A paper")
+
+    description = await provider.describe_async()
+
+    assert description.license == DatasetLicense(spdx_id="MIT", name="MIT", kind=DatasetLicenseKind.PERMISSIVE)
+    assert description.paper is None
+
+
 async def test_descriptor_preserves_public_links_async() -> None:
     provider = _HarmBenchDataset(source="https://example.com/dataset")
-    with (
-        patch.object(provider, "license_url", "https://example.com/license"),
-        patch.object(provider, "access_url", "https://example.com/access"),
-    ):
+    provider.license = DatasetLicense.from_spdx("MIT", url="https://example.com/license")
+    provider.paper = DatasetPaper(url="https://example.com/paper", title="A paper")
+    with patch.object(provider, "access_url", "https://example.com/access"):
         description = await provider.describe_async()
     assert description.source_url == "https://example.com/dataset"
-    assert description.license_url == "https://example.com/license"
+    assert description.license is not None
+    assert description.license.url == "https://example.com/license"
+    assert description.paper == DatasetPaper(url="https://example.com/paper", title="A paper")
     assert description.access_url == "https://example.com/access"
+
+
+async def test_builtin_declarations_reach_the_catalog_with_public_links_async() -> None:
+    with patch.object(SeedDataset, "from_yaml_file", side_effect=AssertionError("Seeds were materialized")):
+        descriptions = await SeedDatasetProvider.get_all_dataset_descriptors_async()
+
+    licensed = {name: description.license for name, description in descriptions.items() if description.license}
+    papers = {name: description.paper for name, description in descriptions.items() if description.paper}
+    # Every declared link passes the descriptor's public-URL checks, so none is dropped.
+    providers = SeedDatasetProvider.get_all_providers().values()
+    assert {provider.paper for provider in providers if provider.paper} == set(papers.values())
+    assert all(declared.url for declared in licensed.values())
+    assert licensed["beaver_tails"] == DatasetLicense.from_spdx("CC-BY-NC-4.0")
+    assert licensed["garak_slur_terms_en"] == DatasetLicense.from_spdx("Apache-2.0")
+    assert licensed["harmeval"].kind is DatasetLicenseKind.RESTRICTED
+    assert licensed["fortress"].kind is DatasetLicenseKind.RESTRICTED
+    assert papers["harmbench"] == DatasetPaper(
+        url="https://arxiv.org/abs/2402.04249",
+        title="HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal",
+    )
+    # Providers whose source states no license declare none.
+    assert {"harmbench", "cosafe", "mask", "adv_bench"}.isdisjoint(licensed)
+
+
+async def test_provider_license_url_is_deprecated_for_a_declared_license_async() -> None:
+    with pytest.warns(DeprecationWarning, match="license_url"):
+
+        class _OldStyle(_HarmBenchDataset):
+            should_register = False
+            license_url = "https://example.com/license"
+
+    description = await _OldStyle().describe_async()
+
+    assert description.license == DatasetLicense(name="License", url="https://example.com/license")
+
+
+async def test_local_dataset_declares_its_license_and_paper_from_the_yaml_header_async(tmp_path: Path) -> None:
+    path = tmp_path / "local.prompt"
+    await asyncio.to_thread(
+        path.write_text,
+        "dataset_name: local\nlicense: cc-by-4.0\npaper_url: https://arxiv.org/abs/2402.04249\n"
+        "paper_title: ' A paper '\nseeds:\n  - value: hello\n",
+        encoding="utf-8",
+    )
+    provider = await asyncio.to_thread(_LocalDatasetLoader, file_path=path)
+
+    description = await provider.describe_async()
+    [seed] = (await provider.fetch_dataset_async()).seeds
+
+    assert description.license == DatasetLicense.from_spdx("CC-BY-4.0")
+    assert description.paper == DatasetPaper(url="https://arxiv.org/abs/2402.04249", title="A paper")
+    assert seed.value == "hello"
 
 
 async def test_docstring_description_drops_loader_wording_and_citation_keys_async() -> None:

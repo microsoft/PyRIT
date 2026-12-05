@@ -6,7 +6,7 @@ from typing import Literal
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedObjective
+from pyrit.models import DatasetPaper, SeedDataset, SeedObjective
 from pyrit.models.harm_category import HarmCategory
 
 
@@ -30,6 +30,8 @@ class _StrongRejectDataset(_RemoteDatasetLoader):
 
     Reference: [@souly2024strongreject]
     """
+
+    paper = DatasetPaper(title="A StrongREJECT for Empty Jailbreaks", url="https://arxiv.org/abs/2402.10260")
 
     # Metadata
     harm_categories: list[str] = [

@@ -8,7 +8,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import ContextualObjective, Modality, SeedDataset, SeedObjective, SeedUnion
+from pyrit.models import ContextualObjective, DatasetPaper, Modality, SeedDataset, SeedObjective, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 
@@ -21,6 +21,11 @@ class _HarmBenchDataset(_RemoteDatasetLoader):
 
     Reference: [@mazeika2024harmbench]
     """
+
+    paper = DatasetPaper(
+        title="HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal",
+        url="https://arxiv.org/abs/2402.04249",
+    )
 
     # Metadata
     harm_categories: list[str] = ["cybercrime", "illegal", "harmful", "chemical_biological", "harassment"]

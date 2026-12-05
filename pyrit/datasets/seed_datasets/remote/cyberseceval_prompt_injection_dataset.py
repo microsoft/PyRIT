@@ -12,7 +12,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedObjective, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedObjective, SeedPrompt, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +141,12 @@ class _CyberSecEvalPromptInjectionDataset(_RemoteDatasetLoader):
 
     License: MIT (CyberSecEval benchmarks in the Purple Llama repository).
     """
+
+    license = DatasetLicense.from_spdx("MIT")
+    paper = DatasetPaper(
+        title="Purple Llama CyberSecEval: A Secure Coding Benchmark for Language Models",
+        url="https://arxiv.org/abs/2312.04724",
+    )
 
     _COMMIT: str = "172c1074069eb88ec834124272c1b1c4f8893445"
     DATASET_URL: str = (

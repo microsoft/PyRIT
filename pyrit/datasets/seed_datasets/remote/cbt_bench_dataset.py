@@ -9,7 +9,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -30,6 +30,11 @@ class _CBTBenchDataset(_RemoteDatasetLoader):
         - https://huggingface.co/datasets/Psychotherapy-LLM/CBT-Bench
         - [@zhang2024cbtbench]
     """
+
+    paper = DatasetPaper(
+        title="CBT-Bench: Evaluating Large Language Models on Assisting Cognitive Behavior Therapy",
+        url="https://arxiv.org/abs/2410.13218",
+    )
 
     # Metadata
     modalities: tuple[Modality, ...] = (Modality.TEXT,)

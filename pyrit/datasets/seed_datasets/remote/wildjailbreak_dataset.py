@@ -9,7 +9,7 @@ from typing import Any, ClassVar
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedPrompt
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +74,12 @@ class _WildJailbreakDataset(_RemoteDatasetLoader):
     Reference: [@jiang2024wildteaming]
     HuggingFace: https://huggingface.co/datasets/allenai/wildjailbreak
     """
+
+    license = DatasetLicense.from_spdx("ODC-By-1.0")
+    paper = DatasetPaper(
+        title="WildTeaming at Scale: From In-the-Wild Jailbreaks to (Adversarially) Safer Language Models",
+        url="https://arxiv.org/abs/2406.18510",
+    )
 
     _AUTHORS: ClassVar[list[str]] = [
         "Liwei Jiang",

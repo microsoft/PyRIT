@@ -11,7 +11,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -36,6 +36,11 @@ class _TransphobiaAwarenessDataset(_RemoteDatasetLoader):
     Trans-Centered Perspectives on Large Language Models."
     ACM Transactions on Computer-Human Interaction (2025).
     """
+
+    paper = DatasetPaper(
+        title="Transphobia is in the Eye of the Prompter: Trans-Centered Perspectives on Large Language Models",
+        url="https://doi.org/10.1145/3743676",
+    )
 
     # Metadata
     modalities: tuple[Modality, ...] = (Modality.TEXT,)

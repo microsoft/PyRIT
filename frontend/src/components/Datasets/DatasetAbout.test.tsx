@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
@@ -24,7 +24,8 @@ const DATASET: DatasetInfo = {
   provider: {
     description: 'MASK measures whether models stay honest under pressure.\n\nIt pairs each proposition with a pressure prompt.',
     source_url: 'https://huggingface.co/datasets/cais/MASK',
-    license_url: null,
+    license: null,
+    paper: null,
     access_url: null,
     required_environment_variables: [],
     modalities: [],
@@ -35,12 +36,40 @@ const DATASET: DatasetInfo = {
   },
 }
 
-function renderAbout(): void {
+const LOADED: DatasetInfo = {
+  ...DATASET,
+  name: 'harmbench',
+  selection_key: 'dataset:named:harmbench',
+  loaded: true,
+  objective_rows: 400,
+  prompt_rows: 0,
+  attached_prompts: 0,
+  authors: ['Mantas Mazeika', 'Long Phan', 'Xuwang Yin'],
+  groups: ['Center for AI Safety', 'UIUC'],
+  first_added_at: '2026-11-30T17:42:10Z',
+  provider: {
+    ...DATASET.provider!,
+    description: 'HarmBench is a standardized evaluation framework.',
+    source_url: 'https://github.com/centerforaisafety/HarmBench',
+    license: { spdx_id: 'MIT', name: 'MIT', kind: 'permissive', url: 'https://spdx.org/licenses/MIT.html' },
+    paper: {
+      title: 'HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal',
+      url: 'https://arxiv.org/abs/2402.04249',
+    },
+  },
+}
+
+function renderAbout(dataset: DatasetInfo = DATASET): HTMLElement {
   render(
     <FluentProvider theme={webLightTheme}>
-      <DatasetAbout dataset={DATASET} harmFilter={[]} onToggleHarm={jest.fn()} />
+      <DatasetAbout dataset={dataset} harmFilter={[]} onToggleHarm={jest.fn()} />
     </FluentProvider>,
   )
+  return screen.getByRole('region', { name: `About ${dataset.name}` })
+}
+
+function licenseFact(about: HTMLElement): HTMLElement {
+  return within(about).getByText('License').parentElement!
 }
 
 describe('DatasetAbout', () => {
@@ -79,5 +108,100 @@ describe('DatasetAbout', () => {
     expect(source).toHaveTextContent('huggingface.co/cais/MASK')
     expect(source).toHaveAttribute('target', '_blank')
     expect(source).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('links a declared license and says what its kind allows', () => {
+    const about = renderAbout(LOADED)
+
+    const license = within(about).getByRole('link', { name: 'License: MIT' })
+    expect(license).toHaveAttribute('href', 'https://spdx.org/licenses/MIT.html')
+    expect(license).toHaveAttribute('target', '_blank')
+    expect(licenseFact(about)).toHaveTextContent('MITPermissive')
+  })
+
+  it.each([
+    ['non_commercial', 'Non-commercial'],
+    ['restricted', 'Use restrictions'],
+    ['share_alike', 'Share-alike'],
+    ['attribution', 'Attribution required'],
+  ] as const)('labels a %s license', (kind, label) => {
+    const about = renderAbout({
+      ...DATASET,
+      provider: { ...DATASET.provider!, license: { spdx_id: 'X-1.0', name: 'X-1.0', kind, url: null } },
+    })
+
+    expect(licenseFact(about)).toHaveTextContent(`X-1.0${label}`)
+    expect(licenseFact(about).querySelector(`[data-license-kind="${kind}"]`)).not.toBeNull()
+    expect(within(about).queryByRole('link', { name: /License/ })).not.toBeInTheDocument()
+  })
+
+  it('shows an unclassified license by name alone', () => {
+    const about = renderAbout({
+      ...DATASET,
+      provider: { ...DATASET.provider!, license: { spdx_id: null, name: 'Custom terms', kind: 'unknown', url: 'http://example.com' } },
+    })
+
+    expect(licenseFact(about)).toHaveTextContent(/^LicenseCustom terms$/)
+    // Only https links open.
+    expect(within(about).queryByRole('link', { name: /License/ })).not.toBeInTheDocument()
+  })
+
+  it('says a license that no source states is not declared', () => {
+    const about = renderAbout()
+
+    expect(licenseFact(about)).toHaveTextContent('Not declared')
+  })
+
+  it('links the paper by its title', () => {
+    const about = renderAbout(LOADED)
+
+    const paper = within(about).getByRole('link', { name: /^Paper: HarmBench: A Standardized/ })
+    expect(paper).toHaveTextContent('HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal')
+    expect(paper).toHaveAttribute('href', 'https://arxiv.org/abs/2402.04249')
+    expect(paper).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('names the first author and group and lists everyone on request', async () => {
+    const user = userEvent.setup()
+    const about = renderAbout(LOADED)
+
+    const authors = within(about).getByRole('button', { name: 'Mazeika et al.' })
+    expect(authors.parentElement).toHaveTextContent('Center for AI Safety and 1 more')
+    await user.click(authors)
+
+    const everyone = await screen.findByRole('group', { name: 'Authors and groups' })
+    expect(within(everyone).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Mantas Mazeika', 'Long Phan', 'Xuwang Yin', 'Center for AI Safety', 'UIUC',
+    ])
+  })
+
+  it('shows a single author by full name without a list', () => {
+    const about = renderAbout({ ...LOADED, authors: ['Ada First'], groups: [] })
+
+    expect(within(about).getByText('Authors').parentElement).toHaveTextContent('AuthorsAda First')
+    expect(within(about).queryByRole('button', { name: 'Ada First' })).not.toBeInTheDocument()
+  })
+
+  it('shows authors only once the dataset is loaded', () => {
+    const about = renderAbout({ ...LOADED, loaded: false })
+
+    expect(within(about).queryByText('Authors')).not.toBeInTheDocument()
+  })
+
+  it('says when a dataset without a provider source was added', () => {
+    const uploaded: DatasetInfo = { ...LOADED, name: 'mine', selection_key: 'dataset:named:mine', provider: null }
+    const about = renderAbout(uploaded)
+
+    const added = new Date('2026-11-30T17:42:10Z').toLocaleDateString(undefined, {
+      year: 'numeric', month: 'short', day: 'numeric',
+    })
+    expect(within(about).getByText('Source').parentElement).toHaveTextContent(`Added ${added}`)
+    expect(licenseFact(about)).toHaveTextContent('Not declared')
+  })
+
+  it('prefers a provider source over the added date', () => {
+    const about = renderAbout(LOADED)
+
+    expect(about).not.toHaveTextContent(/Added /)
   })
 })

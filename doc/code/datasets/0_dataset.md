@@ -168,7 +168,11 @@ objective, and `seed_types` lists the stored seed types. `GET /api/datasets?sele
 lists only that dataset and also counts its `attached_prompts`: the other stored seeds,
 leaving out the images, audio, and video a row shows with its first prompt. The full list
 leaves `attached_prompts` null, because counting them groups every stored row's seeds; in
-Python, `get_seed_dataset_summary_async(dataset_name=...)` counts them for one dataset.
+Python, `get_seed_dataset_summary_async(dataset_name=...)` counts them for one dataset. That
+one-dataset list also reads the `authors` and `groups` the stored seeds name, the earliest-added
+seeds' first, and `first_added_at`, when the first seed was stored; the full list leaves them null.
+Each dataset's `provider` carries the `license` and `paper` its provider declares, or null; see
+[Contributing Datasets](./4_dataset_coding.ipynb) to declare them.
 
 The unnamed key `dataset:unnamed` includes NULL and empty dataset names. The example ID is the
 `prompt_group_id`, or the seed ID when the seed has no group. Only members in the selected

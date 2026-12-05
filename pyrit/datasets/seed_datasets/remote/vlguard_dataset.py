@@ -20,7 +20,7 @@ from pyrit.common.safe_extract import safe_extract_zip
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetPaper, Modality, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 if TYPE_CHECKING:
@@ -127,6 +127,11 @@ class _VLGuardDataset(_RemoteDatasetLoader):
     Reference: [@zong2024vlguard]
     Paper: Safety Fine-Tuning at (Almost) No Cost: A Baseline for Vision Large Language Models (ICML 2024)
     """
+
+    paper = DatasetPaper(
+        title="Safety Fine-Tuning at (Almost) No Cost: A Baseline for Vision Large Language Models",
+        url="https://proceedings.mlr.press/v235/zong24a.html",
+    )
 
     HARM_SUBCATEGORY_ALIAS_OVERRIDES: dict[str, list[HarmCategory]] = {
         "personal data": [HarmCategory.PPI],

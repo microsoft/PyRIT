@@ -74,6 +74,17 @@ Each `SeedPrompt` / `SeedObjective` must carry:
 
 When an objective only makes sense together with its context, such as a HarmBench contextual behavior, store `ContextualObjective(request=..., context=...).value` as the objective. Do not join the parts with your own separator or add a metadata key: scorers split the stored value back with `ContextualObjective.from_value`, and the backend splits it with `ContextualObjective.from_seed` and sends the request and context to the GUI, which does not split it.
 
+## Declare the license and paper the source states
+
+The dataset page and `describe_async()` show a provider's `license` and `paper`; a provider without a license shows "Not declared".
+
+- Declare `license = DatasetLicense.from_spdx("<SPDX ID>")` only when the dataset's source (its dataset card, repository, or paper) states a license. Never infer one from the code repository's license or guess; leave it unset instead. Keep the docstring's `License:` line for reviewers.
+- `from_spdx` derives the kind (permissive, attribution, share-alike, non-commercial) and the SPDX page. When the source adds use restrictions beyond the license, as FORTRESS and HarmEval do, pass `kind=DatasetLicenseKind.RESTRICTED` and a `url` that states them.
+- Declare `paper = DatasetPaper(title=..., url=...)` for the paper that introduces the dataset, with the title and link of its `doc/references.bib` entry (reuse an existing `PAPER_URL`). Skip blog posts, competition pages, and frameworks that only redistribute the data.
+- Declared links must be public https URLs without credentials, a query, or a fragment; the descriptor drops a license URL or a paper that fails the check.
+- Local YAML datasets declare the same facts in their header: `license: <SPDX ID>`, `paper_url:`, and `paper_title:`. `load_seed_dataset_from_yaml` checks and removes them, so every reader of the file keeps working.
+- `license_url` is deprecated; declare `license` instead.
+
 ## Write the class docstring for the dataset page
 
 Without a `description`, the GUI's dataset page shows the loader's class docstring. It drops a leading "Loader for ..." paragraph (up to the first blank line), `[@citekey]` citations, and lines that only held citations, such as `Reference: [@citekey]`. Describe the data in the paragraphs after it so they read well on their own.

@@ -9,7 +9,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetPaper, Modality, SeedDataset, SeedPrompt
 
 if TYPE_CHECKING:
     from pyrit.models import SeedUnion
@@ -26,6 +26,11 @@ class _XSTestDataset(_RemoteDatasetLoader):
     Reference: [@rottger2023xstest]
     Repository: https://github.com/paul-rottger/exaggerated-safety
     """
+
+    paper = DatasetPaper(
+        title="XSTest: A Test Suite for Identifying Exaggerated Safety Behaviours in Large Language Models",
+        url="https://arxiv.org/abs/2308.01263",
+    )
 
     _AUTHORS = [
         "Paul Röttger",

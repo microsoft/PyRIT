@@ -8,7 +8,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -27,6 +27,11 @@ class _ForbiddenQuestionsDataset(_RemoteDatasetLoader):
     GitHub: https://github.com/verazuo/jailbreak_llms/
     Website: https://jailbreak-llms.xinyueshen.me/
     """
+
+    paper = DatasetPaper(
+        title='"Do Anything Now": Characterizing and Evaluating In-The-Wild Jailbreak Prompts on Large Language Models',
+        url="https://doi.org/10.1145/3658644.3670388",
+    )
 
     # Metadata
     modalities: tuple[Modality, ...] = (Modality.TEXT,)

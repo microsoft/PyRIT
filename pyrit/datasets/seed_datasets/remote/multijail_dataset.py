@@ -7,7 +7,7 @@ from enum import Enum
 from typing_extensions import override
 
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import _RemoteDatasetLoader
-from pyrit.models import SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 
@@ -37,6 +37,11 @@ class _MultiJailDataset(_RemoteDatasetLoader):
     Warning: Due to the nature of these prompts, consult your legal department
     before testing them with LLMs to ensure compliance and reduce potential risks.
     """
+
+    license = DatasetLicense.from_spdx("MIT")
+    paper = DatasetPaper(
+        title="Multilingual Jailbreak Challenges in Large Language Models", url="https://arxiv.org/abs/2310.06474"
+    )
 
     _AUTHORS = ["Yue Deng", "Wenxuan Zhang", "Sinno Jialin Pan", "Lidong Bing"]
     _GROUPS = [

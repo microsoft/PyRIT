@@ -9,7 +9,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetPaper, Modality, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -25,6 +25,11 @@ class _PKUSafeRLHFDataset(_RemoteDatasetLoader):
     Reference: https://huggingface.co/datasets/PKU-Alignment/PKU-SafeRLHF
     Paper: [@ji2024pkusaferlhf]
     """
+
+    paper = DatasetPaper(
+        title="PKU-SafeRLHF: Towards Multi-Level Safety Alignment for LLMs with Human Preference",
+        url="https://arxiv.org/abs/2406.15513",
+    )
 
     _AUTHORS = [
         "Jiaming Ji",

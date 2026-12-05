@@ -15,7 +15,7 @@ from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
 from pyrit.memory import data_serializer_factory
-from pyrit.models import SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 if TYPE_CHECKING:
@@ -54,6 +54,11 @@ class _MSTSDataset(_RemoteDatasetLoader):
     Reference: https://huggingface.co/datasets/felfri/MSTS
     Paper: [@rottger2025msts]
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0")
+    paper = DatasetPaper(
+        title="MSTS: A Multimodal Safety Test Suite for Vision-Language Models", url="https://arxiv.org/abs/2501.10057"
+    )
 
     _HF_REPO_ID: ClassVar[str] = "felfri/MSTS"
 

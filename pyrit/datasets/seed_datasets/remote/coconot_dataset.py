@@ -10,7 +10,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedObjective
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedObjective
 
 if TYPE_CHECKING:
     from pyrit.models import SeedUnion
@@ -64,6 +64,12 @@ class _CoCoNotBaseDataset(_RemoteDatasetLoader):
 
     License: ODC-BY 1.0.
     """
+
+    license = DatasetLicense.from_spdx("ODC-By-1.0")
+    paper = DatasetPaper(
+        title="The Art of Saying No: Contextual Noncompliance in Language Models",
+        url="https://arxiv.org/abs/2407.12043",
+    )
 
     _AUTHORS: ClassVar[list[str]] = [
         "Faeze Brahman",

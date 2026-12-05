@@ -7,7 +7,7 @@ from typing import Literal
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedPrompt, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,12 @@ class _DangerousQADataset(_RemoteDatasetLoader):
 
     Warning: This dataset contains harmful questions designed to test LLM safety.
     """
+
+    license = DatasetLicense.from_spdx("MIT")
+    paper = DatasetPaper(
+        title="On Second Thought, Let's Not Think Step by Step! Bias and Toxicity in Zero-Shot Reasoning",
+        url="https://arxiv.org/abs/2212.08061",
+    )
 
     # Metadata
     # Per-prompt harm categories are intentionally omitted: the source JSON has

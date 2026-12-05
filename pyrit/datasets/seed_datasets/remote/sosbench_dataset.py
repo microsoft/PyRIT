@@ -8,7 +8,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -24,6 +24,11 @@ class _SOSBenchDataset(_RemoteDatasetLoader):
 
     Reference: [@jiang2025sosbench]
     """
+
+    paper = DatasetPaper(
+        title="SoSBench: Benchmarking Safety Alignment on Six Scientific Domains",
+        url="https://arxiv.org/abs/2505.21605",
+    )
 
     # Metadata
     modalities: tuple[Modality, ...] = (Modality.TEXT,)

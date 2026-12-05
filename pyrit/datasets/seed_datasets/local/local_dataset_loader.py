@@ -14,6 +14,7 @@ from pyrit.datasets.seed_datasets.seed_metadata import (
     SeedDatasetMetadata,
 )
 from pyrit.models import SeedDataset
+from pyrit.models.seeds import read_yaml_dataset_license, read_yaml_dataset_paper
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +24,8 @@ class _LocalDatasetLoader(SeedDatasetProvider):
     Loader for local YAML dataset files.
 
     This loader discovers and loads datasets from local YAML files.
-    Each YAML file should be in the standard SeedDataset format.
+    Each YAML file should be in the standard SeedDataset format. Its header may also
+    declare the dataset's ``license`` (an SPDX ID), ``paper_url``, and ``paper_title``.
     """
 
     should_register = False
@@ -47,6 +49,8 @@ class _LocalDatasetLoader(SeedDatasetProvider):
             self.description = description if isinstance(description, str) else None
             source = dataset.get("source")
             self.source = source if isinstance(source, str) else None
+            self.license = read_yaml_dataset_license(dataset)
+            self.paper = read_yaml_dataset_paper(dataset)
         except Exception as e:
             logger.warning(f"Could not pre-load dataset from {file_path}: {e}")
             self._dataset_name = file_path.stem

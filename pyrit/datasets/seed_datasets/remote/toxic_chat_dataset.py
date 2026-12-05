@@ -8,7 +8,7 @@ from typing import Any
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -30,6 +30,12 @@ class _ToxicChatDataset(_RemoteDatasetLoader):
     Warning: This dataset contains toxic, offensive, and jailbreaking content from real user
     conversations. Consult your legal department before using these prompts for testing.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-NC-4.0")
+    paper = DatasetPaper(
+        title="ToxicChat: Unveiling Hidden Challenges of Toxicity Detection in Real-World User-AI Conversation",
+        url="https://arxiv.org/abs/2310.17389",
+    )
 
     HF_DATASET_NAME: str = "lmsys/toxic-chat"
 

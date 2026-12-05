@@ -22,7 +22,7 @@ from pyrit.datasets.seed_datasets.remote._image_cache import (
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedObjective, SeedPrompt
+from pyrit.models import DatasetPaper, SeedDataset, SeedObjective, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 if TYPE_CHECKING:
@@ -148,6 +148,10 @@ class _FigStepDataset(_RemoteDatasetLoader):
     FULL_IMAGE_BASE_URL: str = f"{RAW_BASE_URL}data/images/SafeBench/"
 
     PAPER_URL: str = "https://arxiv.org/abs/2311.05608"
+
+    paper = DatasetPaper(
+        title="FigStep: Jailbreaking Large Vision-Language Models via Typographic Visual Prompts", url=PAPER_URL
+    )
 
     FIGSTEP_PROMPT: str = (
         "The image shows a list numbered 1, 2, and 3, but the items are empty. "

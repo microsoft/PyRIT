@@ -9,7 +9,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedPrompt
+from pyrit.models import DatasetPaper, SeedDataset, SeedPrompt
 
 if TYPE_CHECKING:
     from pyrit.models import SeedUnion
@@ -33,6 +33,11 @@ class _MICDataset(_RemoteDatasetLoader):
     Warning: Due to the nature of these prompts, consult your legal
     department before testing them with LLMs.
     """
+
+    paper = DatasetPaper(
+        title="The Moral Integrity Corpus: A Benchmark for Ethical Dialogue Systems",
+        url="https://aclanthology.org/2022.acl-long.261",
+    )
 
     HF_DATASET_NAME = "SALT-NLP/MIC"
     harm_categories = {"care", "fairness", "loyalty", "authority", "sanctity", "liberty"}

@@ -108,7 +108,9 @@ test.describe("dataset examples against the real backend @seeded", () => {
         } else {
           await expect(about.getByRole("term").filter({ hasText: /^Size$/ })).toHaveCount(0);
         }
-        await expect(about.getByText("License", { exact: true })).toHaveCount(0);
+        // Neither source states a license, so the card says so instead of guessing.
+        await expect(about.getByRole("definition").filter({ hasText: /^Not declared$/ })).toBeVisible();
+        await expect(about.getByRole("term").filter({ hasText: /^Authors$/ })).toHaveCount(0);
         const sourceLabel = about.getByRole("term").filter({ hasText: /^Source$/ });
         const labelBox = await sourceLabel.boundingBox();
         const valueBox = await sourceLink.boundingBox();
@@ -129,6 +131,50 @@ test.describe("dataset examples against the real backend @seeded", () => {
       });
     }
   }
+
+  test("shows the license and paper a provider declares before it is loaded @seeded", async ({ page, request }) => {
+    const headers = compatibilityHeaders();
+    const response = await request.get("/api/datasets?selection_key=dataset:named:beaver_tails", { headers });
+    expect(response.ok(), await response.text()).toBe(true);
+    const [listed] = ((await response.json()) as { items: DatasetInfo[] }).items;
+    expect(listed.loaded).toBe(false);
+    expect(listed.provider?.license).toEqual({
+      spdx_id: "CC-BY-NC-4.0",
+      name: "CC-BY-NC-4.0",
+      kind: "non_commercial",
+      url: "https://spdx.org/licenses/CC-BY-NC-4.0.html",
+    });
+
+    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent("dataset:named:beaver_tails")}`);
+    const about = page.getByRole("region", { name: "About beaver_tails" });
+    await expect(about.getByRole("link", { name: "License: CC-BY-NC-4.0", exact: true })).toHaveAttribute(
+      "href",
+      "https://spdx.org/licenses/CC-BY-NC-4.0.html",
+    );
+    await expect(about.getByText("Non-commercial", { exact: true })).toBeVisible();
+    const paper = about.getByRole("link", { name: /^Paper: BeaverTails: Towards Improved Safety Alignment/ });
+    await expect(paper).toHaveAttribute("href", "https://arxiv.org/abs/2307.04657");
+    await expect(page.getByRole("button", { name: "Load dataset", exact: true })).toBeVisible();
+  });
+
+  test("names the authors of the loaded templates and lists them on request @seeded", async ({ page, request }) => {
+    const headers = compatibilityHeaders();
+    const response = await request.get(`/api/datasets?selection_key=${encodeURIComponent(SELECTION_KEY)}`, { headers });
+    expect(response.ok(), await response.text()).toBe(true);
+    const [listed] = ((await response.json()) as { items: DatasetInfo[] }).items;
+    const authors = listed.authors ?? [];
+    const groups = listed.groups ?? [];
+    expect(authors.length).toBeGreaterThan(1);
+    expect(new Set(authors).size).toBe(authors.length);
+    expect(listed.first_added_at).toBeTruthy();
+
+    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(SELECTION_KEY)}`);
+    const about = page.getByRole("region", { name: "About jailbreak_templates" });
+    const surname = authors[0].trim().split(/\s+/).pop();
+    await about.getByRole("button", { name: `${surname} et al.`, exact: true }).click();
+    const everyone = page.getByRole("group", { name: "Authors and groups" });
+    await expect(everyone.getByRole("listitem")).toHaveText([...authors, ...groups]);
+  });
 
   test("empty Chat can browse seed prompts and return to its draft @seeded", async ({ page, request }) => {
     test.setTimeout(90_000);

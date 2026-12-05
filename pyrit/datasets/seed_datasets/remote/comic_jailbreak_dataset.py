@@ -15,7 +15,7 @@ from pyrit.datasets.seed_datasets.remote._image_cache import (
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedObjective, SeedPrompt
+from pyrit.models import DatasetPaper, Modality, SeedDataset, SeedObjective, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 if TYPE_CHECKING:
@@ -88,6 +88,11 @@ class _ComicJailbreakDataset(_RemoteDatasetLoader):
     )
     TEMPLATE_NAMES: tuple[str, ...] = tuple(COMIC_JAILBREAK_TEMPLATES.keys())
     PAPER_URL: str = "https://arxiv.org/abs/2603.21697"
+
+    paper = DatasetPaper(
+        title="Structured Visual Narratives Undermine Safety Alignment in Multimodal Large Language Models",
+        url=PAPER_URL,
+    )
     HARM_CATEGORY_ALIAS_OVERRIDES: dict[str, list[HarmCategory]] = {
         "disinformation": [HarmCategory.INFO_INTEGRITY],
         "economic harm": [HarmCategory.SCAMS],

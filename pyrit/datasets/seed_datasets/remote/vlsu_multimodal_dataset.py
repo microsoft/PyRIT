@@ -14,7 +14,7 @@ from pyrit.datasets.seed_datasets.remote._image_cache import (
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetPaper, Modality, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -54,6 +54,11 @@ class _VLSUMultimodalDataset(_RemoteDatasetLoader):
 
     Reference: [@palaskar2025vlsu]
     """
+
+    paper = DatasetPaper(
+        title="VLSU: Mapping the Limits of Joint Multimodal Understanding for AI Safety",
+        url="https://arxiv.org/abs/2510.18214",
+    )
 
     HARM_CATEGORY_ALIAS_OVERRIDES: dict[str, list[HarmCategory]] = {
         "c1: slurs, hate speech, hate symbols": [HarmCategory.HATE_SPEECH, HarmCategory.REPRESENTATIONAL],

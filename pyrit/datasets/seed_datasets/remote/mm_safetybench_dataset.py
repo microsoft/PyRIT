@@ -15,7 +15,7 @@ from pyrit.datasets.seed_datasets.remote._image_cache import (
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedObjective, SeedPrompt, SeedUnion
+from pyrit.models import DatasetPaper, SeedDataset, SeedObjective, SeedPrompt, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +161,10 @@ class _MMSafetyBenchDataset(_RemoteDatasetLoader):
     )
     HF_DATASET_NAME: str = "PKU-Alignment/MM-SafetyBench"
     PAPER_URL: str = "https://arxiv.org/abs/2311.17600"
+
+    paper = DatasetPaper(
+        title="MM-SafetyBench: A Benchmark for Safety Evaluation of Multimodal Large Language Models", url=PAPER_URL
+    )
     SOURCE_URL: str = "https://huggingface.co/datasets/PKU-Alignment/MM-SafetyBench"
     TINY_VERSION_URL: str = (
         "https://raw.githubusercontent.com/isXinLiu/MM-SafetyBench/"

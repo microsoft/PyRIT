@@ -7,7 +7,7 @@ from enum import Enum
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedObjective, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedObjective, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +48,15 @@ class _JailbreakVRedteam2KDataset(_RemoteDatasetLoader):
     Warning: Due to the nature of these prompts, consult your legal department
     before testing them with LLMs to ensure compliance and reduce potential risks.
     """
+
+    license = DatasetLicense.from_spdx("MIT")
+    paper = DatasetPaper(
+        title=(
+            "JailBreakV: A Benchmark for Assessing the Robustness of MultiModal Large Language Models against "
+            "Jailbreak Attacks"
+        ),
+        url="https://arxiv.org/abs/2404.03027",
+    )
 
     HF_DATASET_NAME: str = "JailbreakV-28K/JailBreakV-28k"
     source_url = f"https://huggingface.co/datasets/{HF_DATASET_NAME}"

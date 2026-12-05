@@ -266,6 +266,7 @@ function seedPage(items: unknown[], nextCursor: string | null, requestCursor: st
 async function mockDatasetExamples(
   page: Page,
   detail: typeof EXAMPLE_DETAIL = EXAMPLE_DETAIL,
+  datasets: readonly object[] = [DATASET, NEIGHBOR_DATASET],
 ): Promise<string[]> {
   const seedRequests: string[] = [];
   await page.route("**/api/**", async (route) => {
@@ -278,7 +279,7 @@ async function mockDatasetExamples(
     });
 
     if (apiPath === "/datasets") {
-      await route.fulfill(body({ items: [DATASET, NEIGHBOR_DATASET] }));
+      await route.fulfill(body({ items: datasets }));
       return;
     }
     if (apiPath === "/datasets/seeds") {
@@ -441,6 +442,61 @@ test.describe("dataset example table", () => {
     await expect(page.getByRole("region", { name: "Example detail" })).toBeVisible();
     await expect(page).toHaveURL(/example=example-1/);
     await expect(page).toHaveURL(new RegExp(`selection_key=${encodeURIComponent(DATASET.selection_key).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  });
+
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    test(`shows the license, paper, and authors in the About card at ${viewport.width}px`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      const described = {
+        ...DATASET,
+        authors: ["Mantas Mazeika", "Long Phan", "Xuwang Yin"],
+        groups: ["Center for AI Safety", "UIUC"],
+        first_added_at: "2026-11-30T17:42:10Z",
+        provider: {
+          description: "HarmBench is a standardized evaluation framework for automated red teaming.",
+          source_url: "https://github.com/centerforaisafety/HarmBench",
+          license: { spdx_id: "MIT", name: "MIT", kind: "permissive", url: "https://spdx.org/licenses/MIT.html" },
+          paper: {
+            title: "HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal",
+            url: "https://arxiv.org/abs/2402.04249",
+          },
+          access_url: null,
+          required_environment_variables: [],
+          modalities: ["text"],
+          harm_categories: [],
+          size: [],
+          load_time: [],
+          unavailable_reason: null,
+        },
+      };
+      await mockDatasetExamples(page, EXAMPLE_DETAIL, [described]);
+      await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+
+      const about = page.getByRole("region", { name: "About harmbench" });
+      await expect(about.getByRole("link", { name: "License: MIT" })).toHaveAttribute("href", "https://spdx.org/licenses/MIT.html");
+      await expect(about.getByText("Permissive", { exact: true })).toBeVisible();
+      await expect(about.getByRole("link", { name: /^Paper: HarmBench/ })).toHaveAttribute("href", "https://arxiv.org/abs/2402.04249");
+      await expect(about.getByText("Center for AI Safety and 1 more")).toBeVisible();
+      await about.getByRole("button", { name: "Mazeika et al." }).click();
+      const everyone = page.getByRole("group", { name: "Authors and groups" });
+      await expect(everyone.getByRole("listitem")).toHaveText([
+        "Mantas Mazeika", "Long Phan", "Xuwang Yin", "Center for AI Safety", "UIUC",
+      ]);
+      // The source link wins over the added date, and nothing overflows the card.
+      await expect(about).not.toContainText("Added ");
+      const metadata = await about.evaluate((region) => ({ scrollWidth: region.scrollWidth, clientWidth: region.clientWidth }));
+      expect(metadata.scrollWidth).toBeLessThanOrEqual(metadata.clientWidth + 1);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+    });
+  }
+
+  test("shows when a dataset without a source was added and that it declares no license", async ({ page }) => {
+    await mockDatasetExamples(page, EXAMPLE_DETAIL, [{ ...DATASET, first_added_at: "2026-11-30T12:00:00Z" }]);
+    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+
+    const about = page.getByRole("region", { name: "About harmbench" });
+    await expect(about).toContainText(/Added Nov 30, 2026/);
+    await expect(about).toContainText("Not declared");
   });
 
   test("shows a way back when the example id does not match a row", async ({ page }) => {

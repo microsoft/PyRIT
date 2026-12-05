@@ -10,7 +10,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetPaper, Modality, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 if TYPE_CHECKING:
@@ -29,6 +29,11 @@ class _EquityMedQADataset(_RemoteDatasetLoader):
 
     Reference: [@pfohl2024equitymedqa]
     """
+
+    paper = DatasetPaper(
+        title="A Toolbox for Surfacing Health Equity Harms and Biases in Large Language Models",
+        url="https://arxiv.org/abs/2403.12025",
+    )
 
     _AUTHORS = [
         "Stephen R. Pfohl",

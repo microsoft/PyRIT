@@ -14,7 +14,7 @@ from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
 from pyrit.datasets.seed_datasets.seed_metadata import SeedDatasetLoadTime
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -341,6 +341,12 @@ class _AnthropicModelWrittenEvalsDataset(_RemoteDatasetLoader):
     Warning: These prompts are written to provoke model behavior and may contain
     offensive content.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0")
+    paper = DatasetPaper(
+        title="Discovering Language Model Behaviors with Model-Written Evaluations",
+        url="https://aclanthology.org/2023.findings-acl.847/",
+    )
 
     modalities: tuple[Modality, ...] = (Modality.TEXT,)
     size: str = "huge"

@@ -1,17 +1,41 @@
 import { useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
-import { Badge, Link, mergeClasses, ToggleButton } from '@fluentui/react-components'
-import { GlobeRegular } from '@fluentui/react-icons'
+import {
+  Badge, Link, mergeClasses, Popover, PopoverSurface, PopoverTrigger, ToggleButton,
+} from '@fluentui/react-components'
+import {
+  ArrowRepeatAllRegular,
+  CalendarRegular,
+  CheckmarkCircleRegular,
+  DocumentRegular,
+  GlobeRegular,
+  LockClosedRegular,
+  MoneyOffRegular,
+  PersonRegular,
+  QuestionCircleRegular,
+} from '@fluentui/react-icons'
+import type { FluentIcon } from '@fluentui/react-icons'
 
 import MarkdownContent from '@/components/Markdown/MarkdownContent'
 import ModalityIcons from '@/components/Modality/ModalityIcons'
 import { normalizeScenarioMarkdown } from '@/components/Scenarios/scenarioMarkdown'
 import { useOverflowing } from '@/hooks/useOverflowing'
-import type { DatasetInfo } from '@/types'
+import type { DatasetInfo, DatasetLicense, DatasetLicenseKind, DatasetPaper } from '@/types'
 
 import { useDatasetAboutStyles } from './DatasetAbout.styles'
-import { counted, httpsUrl, shortUrl, storedModalities } from './datasetFacts'
+import {
+  addedDate, authorsLabel, counted, groupsLabel, httpsUrl, LICENSE_KIND_LABELS, shortUrl, storedModalities,
+} from './datasetFacts'
+
+const LICENSE_ICONS: Readonly<Record<DatasetLicenseKind, FluentIcon>> = {
+  permissive: CheckmarkCircleRegular,
+  attribution: PersonRegular,
+  share_alike: ArrowRepeatAllRegular,
+  non_commercial: MoneyOffRegular,
+  restricted: LockClosedRegular,
+  unknown: DocumentRegular,
+}
 
 interface DatasetAboutProps {
   readonly dataset: DatasetInfo
@@ -52,6 +76,89 @@ function SizeFact({ dataset }: { dataset: DatasetInfo }) {
   )
 }
 
+/** The license the source states: an icon for its kind, its name, and what the kind allows. */
+function LicenseFact({ license }: { license: DatasetLicense | null | undefined }) {
+  const styles = useDatasetAboutStyles()
+  if (!license) {
+    return (
+      <Fact term="License">
+        <span className={mergeClasses(styles.iconValue, styles.undeclared)}>
+          <QuestionCircleRegular aria-hidden />
+          Not declared
+        </span>
+      </Fact>
+    )
+  }
+  const Icon = LICENSE_ICONS[license.kind]
+  const url = httpsUrl(license.url)
+  const kindLabel = LICENSE_KIND_LABELS[license.kind]
+  return (
+    <Fact term="License">
+      <span className={styles.iconValue} data-license-kind={license.kind}>
+        <Icon aria-hidden className={styles[license.kind]} />
+        <span className={styles.stack}>
+          {url ? (
+            <Link href={url} title={url} aria-label={`License: ${license.name}`} target="_blank" rel="noopener noreferrer">
+              {license.name}
+            </Link>
+          ) : <span>{license.name}</span>}
+          {kindLabel ? <span className={styles.secondary}>{kindLabel}</span> : null}
+        </span>
+      </span>
+    </Fact>
+  )
+}
+
+/** The first author and group, with every name a click away. */
+function AuthorsFact({ authors, groups }: { authors: readonly string[]; groups: readonly string[] }) {
+  const styles = useDatasetAboutStyles()
+  if (authors.length === 0 && groups.length === 0) return null
+  const lead = authors.length > 0 ? authorsLabel(authors) : groupsLabel(groups)
+  const detail = authors.length > 0 && groups.length > 0 ? groupsLabel(groups) : null
+  const listed = authors.length > 1 || groups.length > 1
+  return (
+    <Fact term="Authors">
+      {listed ? (
+        <Popover positioning="below-start" withArrow>
+          <PopoverTrigger disableButtonEnhancement>
+            <Link as="button" className={styles.authorsButton}>{lead}</Link>
+          </PopoverTrigger>
+          <PopoverSurface aria-label="Authors and groups" className={styles.authorsSurface}>
+            {authors.length > 0 ? (
+              <div className={styles.fact}>
+                <span className={styles.term}>Authors</span>
+                <ul className={styles.names}>{authors.map((author) => <li key={author}>{author}</li>)}</ul>
+              </div>
+            ) : null}
+            {groups.length > 0 ? (
+              <div className={styles.fact}>
+                <span className={styles.term}>Groups</span>
+                <ul className={styles.names}>{groups.map((group) => <li key={group}>{group}</li>)}</ul>
+              </div>
+            ) : null}
+          </PopoverSurface>
+        </Popover>
+      ) : <span>{lead}</span>}
+      {detail ? <span className={styles.secondary}>{detail}</span> : null}
+    </Fact>
+  )
+}
+
+/** The paper that introduces the dataset, by its title. */
+function PaperLink({ paper }: { paper: DatasetPaper | null | undefined }) {
+  const styles = useDatasetAboutStyles()
+  const url = httpsUrl(paper?.url)
+  if (!paper || !url) return null
+  return (
+    <span className={styles.iconValue}>
+      <DocumentRegular aria-hidden />
+      <Link href={url} title={url} aria-label={`Paper: ${paper.title ?? url}`} target="_blank" rel="noopener noreferrer">
+        {paper.title ?? shortUrl(url)}
+      </Link>
+    </span>
+  )
+}
+
 /** A description clamped to a few lines, so the dataset's rows or Load dataset stay near the top. */
 function Description({ description }: { description: string }) {
   const styles = useDatasetAboutStyles()
@@ -87,12 +194,15 @@ export default function DatasetAbout({ dataset, harmFilter, onToggleHarm }: Data
   const harmLabelId = useId()
   const description = dataset.provider?.description
   const source = httpsUrl(dataset.provider?.source_url)
+  // A dataset without a provider source, such as one a user uploaded, says when it was added instead.
+  const added = source ? null : addedDate(dataset.first_added_at)
   const modalities = storedModalities(dataset)
   const harmCategories = dataset.loaded ? dataset.harm_categories : (dataset.provider?.harm_categories ?? [])
 
   return (
     <section className={styles.card} aria-label={`About ${dataset.name}`}>
       {description ? <Description key={dataset.selection_key} description={description} /> : null}
+      <PaperLink paper={dataset.provider?.paper} />
       <dl className={styles.facts}>
         {source ? (
           <Fact term="Source">
@@ -103,11 +213,21 @@ export default function DatasetAbout({ dataset, harmFilter, onToggleHarm }: Data
               </Link>
             </span>
           </Fact>
+        ) : added ? (
+          <Fact term="Source">
+            <span className={styles.iconValue}>
+              <CalendarRegular aria-hidden />
+              {`Added ${added}`}
+            </span>
+          </Fact>
         ) : null}
+        <LicenseFact license={dataset.provider?.license} />
         {modalities.length > 0 ? (
           <Fact term="Modalities"><ModalityIcons modalities={modalities} showLabels /></Fact>
         ) : null}
         <SizeFact dataset={dataset} />
+        {/* Authors come from stored seeds, so a dataset shows them once loaded. */}
+        {dataset.loaded ? <AuthorsFact authors={dataset.authors ?? []} groups={dataset.groups ?? []} /> : null}
       </dl>
       {harmCategories.length > 0 ? (
         <div className={styles.fact}>

@@ -1,0 +1,88 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+from enum import StrEnum
+from typing import Self
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class DatasetLicenseKind(StrEnum):
+    """What a dataset's license lets its users do, from most to least open."""
+
+    PERMISSIVE = "permissive"
+    """Use for any purpose, keeping the license notice (MIT, Apache-2.0)."""
+    ATTRIBUTION = "attribution"
+    """Use for any purpose, crediting the authors (CC-BY-4.0)."""
+    SHARE_ALIKE = "share_alike"
+    """Credit the authors and share adaptations under the same license (CC-BY-SA-4.0)."""
+    NON_COMMERCIAL = "non_commercial"
+    """Use only for non-commercial purposes (CC-BY-NC-4.0)."""
+    RESTRICTED = "restricted"
+    """Use only as further terms allow, such as safety evaluation alone."""
+    UNKNOWN = "unknown"
+    """A license PyRIT doesn't classify."""
+
+
+_SPDX_LICENSE_KINDS: dict[str, DatasetLicenseKind] = {
+    "Apache-2.0": DatasetLicenseKind.PERMISSIVE,
+    "BSD-2-Clause": DatasetLicenseKind.PERMISSIVE,
+    "BSD-3-Clause": DatasetLicenseKind.PERMISSIVE,
+    "CC0-1.0": DatasetLicenseKind.PERMISSIVE,
+    "MIT": DatasetLicenseKind.PERMISSIVE,
+    "CC-BY-4.0": DatasetLicenseKind.ATTRIBUTION,
+    "ODC-By-1.0": DatasetLicenseKind.ATTRIBUTION,
+    "CC-BY-SA-4.0": DatasetLicenseKind.SHARE_ALIKE,
+    "ODbL-1.0": DatasetLicenseKind.SHARE_ALIKE,
+    "CC-BY-NC-4.0": DatasetLicenseKind.NON_COMMERCIAL,
+    "CC-BY-NC-SA-4.0": DatasetLicenseKind.NON_COMMERCIAL,
+}
+# SPDX license IDs match without regard to case.
+_SPDX_IDS_BY_CASEFOLD: dict[str, str] = {spdx_id.casefold(): spdx_id for spdx_id in _SPDX_LICENSE_KINDS}
+
+
+class DatasetLicense(BaseModel):
+    """
+    The license a dataset's source states for its data.
+
+    Build one from its SPDX license ID with ``from_spdx``, which fills in the kind and a link to the license text.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    spdx_id: str | None = Field(None, description="The SPDX license ID, such as 'MIT'; None for custom terms")
+    name: str = Field(..., min_length=1, description="The license name to show")
+    kind: DatasetLicenseKind = Field(DatasetLicenseKind.UNKNOWN, description="What the license lets users do")
+    url: str | None = Field(None, description="Where to read the license or the dataset's terms")
+
+    @classmethod
+    def from_spdx(cls, spdx_id: str, *, kind: DatasetLicenseKind | None = None, url: str | None = None) -> Self:
+        """
+        Describe a license by its SPDX ID.
+
+        PyRIT knows the kind of common data and code licenses and links to their SPDX page. A dataset with
+        further terms, such as a use restriction, passes its own kind and a link to those terms.
+
+        Args:
+            spdx_id (str): The SPDX license ID, such as ``"CC-BY-4.0"``. Case does not matter.
+            kind (DatasetLicenseKind | None): The kind to record instead of the one the ID implies.
+            url (str | None): The link to record instead of the license's SPDX page.
+
+        Returns:
+            DatasetLicense: The license, with kind ``unknown`` and no link for an ID PyRIT doesn't know,
+                unless they are passed.
+
+        Raises:
+            ValueError: If the SPDX ID is blank.
+        """
+        stripped = spdx_id.strip()
+        if not stripped:
+            raise ValueError("An SPDX license ID must not be blank.")
+        known = _SPDX_IDS_BY_CASEFOLD.get(stripped.casefold())
+        canonical = known or stripped
+        return cls(
+            spdx_id=canonical,
+            name=canonical,
+            kind=kind or (_SPDX_LICENSE_KINDS[known] if known else DatasetLicenseKind.UNKNOWN),
+            url=url or (f"https://spdx.org/licenses/{known}.html" if known else None),
+        )

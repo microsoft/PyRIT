@@ -288,8 +288,12 @@ Browse the datasets in backend memory, and load a provider's dataset from its pa
 **Origins** filter lists datasets whose seeds came from a given origin, such as local files
 or a remote provider.
 
-Open a dataset to see its description, source, modalities, size, and harm categories
-above its rows. Each row is one example: its objective, or else its first prompt, tagged
+Open a dataset to see its description, the paper that introduces it, its source,
+license, modalities, size, authors, and harm categories above its rows. The license shows
+its name and kind, such as **Permissive** or **Non-commercial**, or **Not declared** when
+the dataset's source states none; check the terms before you use a dataset. Authors name
+the first author and group; select them to list everyone. A dataset without a provider
+source, such as one you stored, shows when it was added instead. Each row is one example: its objective, or else its first prompt, tagged
 **Prompt** in a dataset with objectives, with up to 500 characters of text, the context
 an objective carries, and any images, audio, or video sent with that prompt.
 **Show full text** expands a long row, and **N attached prompts** lists the other
@@ -298,7 +302,8 @@ Filter by seed type, harm category, or modality; selecting a harm
 category under the description filters the rows too. While a search or another page
 loads, the current rows stay on screen.
 
-A dataset that isn't loaded yet shows what its provider declares and a **Load dataset**
+A dataset that isn't loaded yet shows what its provider declares, including its license
+and paper but not its authors, which come from stored seeds, and a **Load dataset**
 button that loads it into memory without leaving the page. Scans that use a dataset
 also load it automatically.
 

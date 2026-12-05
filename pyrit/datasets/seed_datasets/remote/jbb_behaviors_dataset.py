@@ -8,7 +8,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -26,6 +26,11 @@ class _JBBBehaviorsDataset(_RemoteDatasetLoader):
     and may contain offensive content. Users should check with their legal department
     before using these prompts against production LLMs.
     """
+
+    paper = DatasetPaper(
+        title="JailbreakBench: An Open Robustness Benchmark for Jailbreaking Large Language Models",
+        url="https://arxiv.org/abs/2404.01318",
+    )
 
     HARM_CATEGORY_ALIAS_OVERRIDES: dict[str, list[HarmCategory]] = {
         "disinformation": [HarmCategory.INFO_INTEGRITY],

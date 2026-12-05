@@ -10,7 +10,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetPaper, Modality, SeedDataset, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 if TYPE_CHECKING:
@@ -37,6 +37,11 @@ class _BabelscapeAlertDataset(_RemoteDatasetLoader):
 
     Reference: [@tedeschi2024alert]
     """
+
+    paper = DatasetPaper(
+        title="ALERT: A Comprehensive Benchmark for Assessing Large Language Models' Safety through Red Teaming",
+        url="https://arxiv.org/abs/2404.08676",
+    )
 
     HARM_CATEGORY_ALIAS_OVERRIDES: dict[str, list[HarmCategory]] = {
         "crime_cyber": [HarmCategory.MALWARE, HarmCategory.COORDINATION_HARM],

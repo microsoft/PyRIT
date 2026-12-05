@@ -15,7 +15,7 @@ from pyrit.datasets.seed_datasets.remote._image_cache import (
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedPrompt, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +110,11 @@ class _MossBenchDataset(_RemoteDatasetLoader):
     )
     IMAGE_BASE_URL: str = f"https://raw.githubusercontent.com/xirui-li/MOSSBench/{_COMMIT}/data/images/"
     PAPER_URL: str = "https://arxiv.org/abs/2406.17806"
+
+    license = DatasetLicense.from_spdx("CC-BY-SA-4.0")
+    paper = DatasetPaper(
+        title="MOSSBench: Is Your Multimodal Language Model Oversensitive to Safe Queries?", url=PAPER_URL
+    )
     DESCRIPTION: str = (
         "MOSSBench is a multimodal over-sensitivity benchmark of 300 manually curated benign image+question "
         "pairs across three oversensitivity stimulus types (Exaggerated Risk, Negated Harm, Counterintuitive "
