@@ -97,7 +97,6 @@ pyrit.memory.attack_analytics:AttackAnalyticsReader._session_async.<locals>.befo
 pyrit.memory.attack_analytics:AttackAnalyticsReader._session_async.<locals>.before_statement
 pyrit.memory.azure_sql_memory:AzureSQLMemory._enable_azure_authorization.<locals>.provide_token
 pyrit.memory.azure_sql_memory:AzureSQLMemory._resolve_sas_token
-pyrit.memory.dataset_lifecycle:_media_keys
 pyrit.memory.memory_interface:MemoryInterface._dispatch_memory_operation
 pyrit.memory.memory_session:_release_dataset_lock_state
 pyrit.memory.migration:_include_name_for_memory_schema

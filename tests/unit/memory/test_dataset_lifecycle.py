@@ -5,6 +5,7 @@
 
 import asyncio
 import hashlib
+import inspect
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -13,14 +14,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import event, insert, select, update
+from sqlalchemy import create_engine, event, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import Session
 
 from pyrit.backend.models.datasets import DatasetUploadManifest
 from pyrit.backend.services.dataset_upload_service import _validated_seeds
 from pyrit.common import Singleton
 from pyrit.memory import CentralMemory, PromptMemoryEntry, SeedEntry, SQLiteMemory
-from pyrit.memory.dataset_lifecycle import DatasetNameConflictError, entry_references_dataset_assets
+from pyrit.memory.dataset_lifecycle import (
+    DatasetNameConflictError,
+    _media_keys,
+    entry_references_dataset_assets,
+    media_key,
+)
 from pyrit.memory.dataset_mutation import DatasetVersionConflictError, dataset_version, editable_seed
 from pyrit.memory.memory_models import DatasetLifecycleEntry, ScenarioPlanSeedGroupEntry
 from pyrit.models import (
@@ -39,6 +46,15 @@ from unit.mocks import get_mock_target_identifier, make_scenario_result
 
 if TYPE_CHECKING:
     from sqlalchemy.sql.dml import Insert, Update
+
+
+def test_media_keys_requires_named_values_and_deduplicates_aliases(tmp_path: Path) -> None:
+    assert inspect.signature(_media_keys).parameters["values"].kind is inspect.Parameter.KEYWORD_ONLY
+    asset = str(tmp_path / "image.png")
+    alias = str(tmp_path / "subdirectory" / ".." / "image.png")
+    with Session(bind=create_engine("sqlite://")) as session:
+        assert _media_keys(session, values=[asset, alias]) == {media_key(asset)}
+        assert _media_keys(session, values=[]) == set()
 
 
 async def _open_memory_async(path: Path) -> SQLiteMemory:
