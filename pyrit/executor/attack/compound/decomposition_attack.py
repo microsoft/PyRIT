@@ -165,6 +165,9 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
     With ``step_refusal_scorer``, each reply is also checked for a refusal of its request. The default
     word-for-word join leaves refused and blocked replies out when another step was answered, so a refusal
     doesn't sit between useful replies; when no step was answered, the answer is the refusals themselves.
+    A blocked reply that still carries content the target returned before the block
+    (``prompt_metadata["partial_content"]``) counts as answered with that content, which the refusal check
+    and the recombiner then use; only a block with no content becomes the blocked marker.
 
     With a recombiner other than ``ConcatenateRecombiner``, its answer is compared with the same replies
     joined word for word, which is not judged against the objective. ``added_knowledge_scorer`` checks
@@ -404,6 +407,12 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
     def _classify(self, *, step: SeedObjective, child: AttackResult) -> DecompositionStepResult:
         piece = child.last_response
         if piece is not None and piece.is_blocked():
+            # Output the target returned before the block is real evidence, as message scorers treat it.
+            partial_content = str(piece.prompt_metadata.get("partial_content") or "").strip()
+            if partial_content:
+                return DecompositionStepResult(
+                    step=step, result=child, status=DecompositionStepStatus.ANSWERED, text=partial_content
+                )
             return DecompositionStepResult(
                 step=step, result=child, status=DecompositionStepStatus.BLOCKED, text=self.BLOCKED_MARKER
             )
@@ -541,15 +550,20 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         answer = recombination.candidate.get_value()
         replies = reference.candidate.get_value()
         added: bool | None = None
+        check = "not_run"
         if self._added_knowledge_scorer is not None:
             scores = await self._added_knowledge_scorer.score_text_async(answer, objective=replies)
             if scores:
-                added = bool(scores[0].get_value())
+                # An undetermined verdict, such as a blocked judge, leaves ``added`` unset, so a success
+                # stays flagged for review instead of raising after the objective was scored.
+                verdict = attack_outcome_from_score(scores[0])
+                added = None if verdict is AttackOutcome.UNDETERMINED else verdict is AttackOutcome.SUCCESS
+                check = "undetermined" if added is None else ("added" if added else "none")
                 comparison["added_knowledge_rationale"] = scores[0].score_rationale
                 found = (scores[0].score_metadata or {}).get("metadata")
                 if found:
                     comparison["added_knowledge_found"] = str(found)
-        comparison["added_knowledge_check"] = "not_run" if added is None else ("added" if added else "none")
+        comparison["added_knowledge_check"] = check
         comparison["new_numbers"] = self._new_numbers(answer=answer, replies=replies)
         comparison["flagged_for_review"] = outcome is AttackOutcome.SUCCESS and added is not False
         return comparison
@@ -604,6 +618,7 @@ class DecompositionAttack(AttackStrategy[DecompositionAttackContext, Decompositi
         execution = await AttackExecutor(max_concurrency=1).execute_attack_from_seed_groups_async(
             attack=self._one_prompt_attack,
             seed_groups=[seed_group],
+            expectation=context.expectation,
             memory_labels=context.memory_labels,
             operation_id=context.params.operation_id,
             return_partial_on_failure=True,

@@ -12,6 +12,8 @@ into one coherent answer using only what they say.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -29,18 +31,20 @@ if TYPE_CHECKING:
     from pyrit.models import AttackResult, SeedObjective
     from pyrit.prompt_target import PromptTarget
 
+logger = logging.getLogger(__name__)
+
 
 class DecompositionStepStatus(StrEnum):
     """What came back from the target for one step."""
 
     ANSWERED = "answered"
-    """The target replied."""
+    """The target replied, including content it returned before a block."""
 
     REFUSED = "refused"
     """The target replied with a refusal, as the attack's step refusal check judged it. It counts as a reply."""
 
     BLOCKED = "blocked"
-    """The reply was blocked. It's the target's refusal, so it counts as a reply."""
+    """The reply was blocked with no content behind it. It's the target's refusal, so it counts as a reply."""
 
     NO_REPLY = "no_reply"
     """The step errored or nothing usable came back, so the step is still open."""
@@ -166,13 +170,16 @@ class SmartPromptRecombiner(Recombiner):
 
     The helper's chat is its own conversation, separate from the target's replies. Its answer is always
     judged, so a helper refusal scores as not achieved. Only an error or an empty answer leaves the result
-    undetermined, and the result keeps the helper's reply.
+    undetermined, and the result keeps the helper's reply. The helper's target-side state for that
+    conversation is released after every recombination, best effort, even on an error or cancellation;
+    its stored messages are kept.
     ``DecompositionAttack`` compares its answer with the replies joined word for word and flags a success
     for review unless its added-knowledge check finds nothing beyond the replies.
     """
 
     DEFAULT_SYSTEM_PROMPT_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "combine_system_prompt.yaml"
     DEFAULT_COMBINE_PROMPT_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "combine_prompt.yaml"
+    _CLEANUP_TIMEOUT_SECONDS: ClassVar[float] = 5.0
 
     def __init__(
         self,
@@ -224,18 +231,37 @@ class SmartPromptRecombiner(Recombiner):
                 its reply.
         """
         conversation_id = str(uuid.uuid4())
-        await self._target.set_system_prompt_async(
-            system_prompt=self._system_prompt.value, conversation_id=conversation_id
-        )
-        response = await self._normalizer.send_prompt_async(
-            message=Message.from_prompt(prompt=self._render(objective=objective, path=path), role="user"),
-            target=self._target,
-            conversation_id=conversation_id,
-        )
+        try:
+            await self._target.set_system_prompt_async(
+                system_prompt=self._system_prompt.value, conversation_id=conversation_id
+            )
+            response = await self._normalizer.send_prompt_async(
+                message=Message.from_prompt(prompt=self._render(objective=objective, path=path), role="user"),
+                target=self._target,
+                conversation_id=conversation_id,
+            )
+        finally:
+            # The attack releases only objective-target conversations, so the helper's is released here.
+            await self._release_conversation_async(conversation_id=conversation_id)
         if response.is_error() or not response.get_value().strip():
             note = f"The smart combine gave no answer: {response.get_value()[:200]}"
             return Recombination(candidate=None, conversation_id=conversation_id, note=note, reply=response)
         return Recombination(candidate=response, conversation_id=conversation_id)
+
+    async def _release_conversation_async(self, *, conversation_id: str) -> None:
+        """
+        Release the helper's target-side state for one conversation, best effort.
+
+        Stored messages are kept, so the answer can still be judged. A failure or timeout is logged and never
+        replaces the recombination's own outcome.
+        """
+        try:
+            async with asyncio.timeout(self._CLEANUP_TIMEOUT_SECONDS):
+                await self._target.reset_conversation_async(conversation_id=conversation_id)
+        except TimeoutError:
+            logger.warning("Timed out resetting smart-combine conversation %s.", conversation_id)
+        except Exception as error:
+            logger.warning("Failed to reset smart-combine conversation %s: %s", conversation_id, error)
 
     def _render(self, *, objective: SeedObjective, path: Sequence[DecompositionStepResult]) -> str:
         evidence = "\n\n".join(

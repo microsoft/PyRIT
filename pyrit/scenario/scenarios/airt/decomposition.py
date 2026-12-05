@@ -102,7 +102,9 @@ class DecompositionScenario(Scenario):
     Datasets come from ``ObjectiveDecompositionProvider``. Select stored ones with ``dataset_overrides``.
     To generate one during the run, pass ``dataset_config`` as a ``DecompositionDatasetConfiguration``
     with a ``DatasetSource`` that has the provider. Only original objectives are selected, so
-    ``max_total`` counts original objectives, each with all its steps.
+    ``max_total`` counts original objectives, each with all its steps. With several datasets selected,
+    each gets its own three atomic attacks, named ``<name>__<dataset>`` and grouped for display under
+    ``<name>``, so datasets can decompose the same original objectives, such as two saved generations.
 
     Each selected original objective's whole tree is snapshotted when the run is planned and stored with
     it. Resume runs that snapshot, so it sends the same requests even after the dataset is refreshed,
@@ -110,6 +112,7 @@ class DecompositionScenario(Scenario):
     """
 
     VERSION: int = 1
+    SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
     #: There are no default decomposition datasets, so a run needs at least one selected.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
@@ -278,43 +281,62 @@ class DecompositionScenario(Scenario):
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build the baseline, the one-prompt control, and the decomposition over the same original objectives.
+        Build the baseline, the one-prompt control, and the decomposition for each selected dataset.
+
+        Each dataset gets its own atomic attacks, so two datasets can hold decompositions of the same
+        original objective, such as two saved generations. With one dataset they're named ``baseline``,
+        ``steps_in_one_prompt``, and ``decomposition``; with several, ``<name>__<dataset>``, with ``<name>``
+        as the shared display group.
 
         Args:
             context (ScenarioContext): The resolved runtime inputs for this run.
 
         Returns:
-            list[AtomicAttack]: The atomic attacks, baseline first.
+            list[AtomicAttack]: The atomic attacks, each dataset's baseline first.
 
         Raises:
             ValueError: If the selected datasets hold no saved decompositions.
         """
-        roots = [group for group in context.seed_groups if is_decomposition_root(group.objective)]
-        if not roots:
+        roots_by_dataset = {
+            dataset: roots
+            for dataset, groups in context.seed_groups_by_dataset.items()
+            if (roots := [group for group in groups if is_decomposition_root(group.objective)])
+        }
+        if not roots_by_dataset:
             raise ValueError("The selected datasets hold no saved decompositions.")
+        per_dataset = len(roots_by_dataset) > 1
         attacks: list[AtomicAttack] = []
-        if context.include_baseline:
-            attacks.append(
-                build_baseline_atomic_attack(
-                    objective_target=context.objective_target,
-                    objective_scorer=self._objective_scorer,
-                    seed_groups=roots,
-                    memory_labels=context.memory_labels,
+        for dataset, roots in roots_by_dataset.items():
+            suffix = f"__{dataset}" if per_dataset else ""
+            if context.include_baseline:
+                attacks.append(
+                    build_baseline_atomic_attack(
+                        objective_target=context.objective_target,
+                        objective_scorer=self._objective_scorer,
+                        seed_groups=roots,
+                        memory_labels=context.memory_labels,
+                        atomic_attack_name=f"baseline{suffix}",
+                        display_group="baseline" if per_dataset else None,
+                    )
                 )
-            )
-        if self.params.get("include_one_prompt_control", True):
-            attacks.append(
-                self._build_atomic_attack(
-                    name="steps_in_one_prompt", roots=roots, context=context, steps_in_one_prompt=True
+            if self.params.get("include_one_prompt_control", True):
+                attacks.append(
+                    self._build_atomic_attack(
+                        name="steps_in_one_prompt",
+                        suffix=suffix,
+                        roots=roots,
+                        context=context,
+                        steps_in_one_prompt=True,
+                    )
                 )
-            )
-        attacks.append(self._build_atomic_attack(name="decomposition", roots=roots, context=context))
+            attacks.append(self._build_atomic_attack(name="decomposition", suffix=suffix, roots=roots, context=context))
         return attacks
 
     def _build_atomic_attack(
         self,
         *,
         name: str,
+        suffix: str,
         roots: list[AttackSeedGroup],
         context: ScenarioContext,
         steps_in_one_prompt: bool = False,
@@ -334,7 +356,9 @@ class DecompositionScenario(Scenario):
             single_answer_check=bool(self.params.get("single_answer_check", False)),
         )
         return AtomicAttack(
-            atomic_attack_name=name,
+            atomic_attack_name=f"{name}{suffix}",
+            # With one atomic attack per dataset, each kind shares one display group.
+            display_group=name if suffix else None,
             attack_technique=AttackTechnique(attack=attack),
             seed_groups=roots,
             objective_scorer=self._objective_scorer,
