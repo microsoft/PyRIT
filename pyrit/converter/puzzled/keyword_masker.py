@@ -442,12 +442,16 @@ def mask_prompt(
         # Nothing to mask (e.g. num_to_mask == 0); return the prompt unchanged.
         return MaskResult(masked_prompt=prompt, masked_words=[])
 
+    # Both passes below scan with the chosen words counted as essential, so a copy of one that
+    # stands alone on another line (a list item or heading in Chinese, Japanese, Thai, ...) is
+    # masked too and counts toward where that word first appears.
+    scan_keys = frozenset(_word_key(w) for w in (essential_words or [])) | {_word_key(w) for w in chosen}
+
     # Number placeholders by where each chosen word first appears (case-insensitively), so
     # [WORD1] is the leftmost masked word. Candidates come from the same scan, so every
     # chosen word has an entry here.
-    essential_keys = frozenset(_word_key(w) for w in (essential_words or []))
     first_index: dict[str, int] = {}
-    for word in _iter_words(prompt, essential_keys=essential_keys):
+    for word in _iter_words(prompt, essential_keys=scan_keys):
         first_index.setdefault(_word_key(word.text), word.start)
     ordered = sorted(chosen, key=lambda w: first_index[_word_key(w)])
 
@@ -464,7 +468,7 @@ def mask_prompt(
     # Building the result in one pass means an inserted placeholder can never be matched again.
     pieces: list[str] = []
     last_end = 0
-    for word in _iter_words(prompt, essential_keys=essential_keys):
+    for word in _iter_words(prompt, essential_keys=scan_keys):
         placeholder = placeholders.get(_word_key(word.text))
         if placeholder is None:
             continue
