@@ -114,12 +114,19 @@ async def test_convert_async_budget_inserts_exactly_budget_characters(budget: in
     assert _strip_zero_width(result.output_text) == "Hello world"
 
 
-async def test_convert_async_budget_larger_than_boundaries_fills_every_boundary() -> None:
-    converter = ZeroWidthConverter(budget=10, seed=0)
+async def test_convert_async_budget_equal_to_boundaries_fills_every_boundary() -> None:
+    converter = ZeroWidthConverter(budget=4, seed=0)
 
     result = await converter.convert_async(prompt="abc")
 
     assert result.output_text == "\u200ba\u200bb\u200bc\u200b"
+
+
+async def test_convert_async_budget_larger_than_boundaries_raises() -> None:
+    converter = ZeroWidthConverter(budget=5, seed=0)
+
+    with pytest.raises(ValueError, match="ZeroWidthConverter cannot apply budget=5 .* only 4 insertion positions"):
+        await converter.convert_async(prompt="abc")
 
 
 async def test_convert_async_budget_keeps_grapheme_clusters() -> None:
@@ -155,7 +162,7 @@ async def test_convert_async_budget_different_seeds_change_positions() -> None:
 
 
 async def test_convert_async_budget_uses_only_given_characters() -> None:
-    converter = ZeroWidthConverter(budget=20, characters=[ZeroWidthConverter.ZERO_WIDTH_JOINER], seed=0)
+    converter = ZeroWidthConverter(budget=12, characters=[ZeroWidthConverter.ZERO_WIDTH_JOINER], seed=0)
 
     result = await converter.convert_async(prompt="Hello world")
 
@@ -180,7 +187,7 @@ def test_init_rejects_invalid_budget(budget: int) -> None:
         ZeroWidthConverter(budget=budget)
 
 
-@pytest.mark.parametrize("characters", [[], [""], ["\u200b", ""]])
+@pytest.mark.parametrize("characters", [[], [""], ["\u200b", ""], ["\\u200b"], ["hello"], ["a"], ["\u200b\u200c"]])
 def test_init_rejects_invalid_characters(characters: list[str]) -> None:
     with pytest.raises(ValueError, match="characters must be a non-empty sequence"):
         ZeroWidthConverter(characters=characters)
