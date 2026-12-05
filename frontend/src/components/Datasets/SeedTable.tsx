@@ -260,7 +260,8 @@ function AttachedPrompts({ item, detail, search }: {
     )
   }
   if (!detail.detail) return <Spinner size="tiny" label="Loading attached prompts…" />
-  const groups = attachedGroups(detail.detail.members, item.preview_seed_id)
+  const shownIds = new Set([...item.preview_media.map((media) => media.id), ...(item.preview_seed_id ? [item.preview_seed_id] : [])])
+  const groups = attachedGroups(detail.detail.members, shownIds)
   return (
     <dl className={styles.attachedList} aria-label="Attached prompts">
       {groups.flatMap((group) => group.members.map((member, index) => (

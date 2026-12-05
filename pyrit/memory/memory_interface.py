@@ -48,7 +48,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.engine.base import Engine
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import aliased, joinedload
 from sqlalchemy.orm.attributes import InstrumentedAttribute, flag_modified
 from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.orm.session import Session
@@ -205,6 +205,7 @@ from pyrit.models import (
 )
 from pyrit.models.operation import operation_name_key
 from pyrit.models.results.attack_result import ATTRIBUTION_FIELDS, ATTRIBUTION_VALUE_MAX_LENGTH
+from pyrit.models.seeds.seed_dataset_summary import INLINE_MEDIA_DATA_TYPES
 
 if TYPE_CHECKING:
     from sqlalchemy.sql import SQLColumnExpression
@@ -6744,6 +6745,70 @@ class MemoryInterface(abc.ABC):
             self._execute_get_seed_dataset_group_profiles, metadata_keys=tuple(metadata_keys)
         )
 
+    @staticmethod
+    def _seed_inline_media_counts() -> Any:
+        """
+        Build a subquery counting, per dataset, the media prompts rows show with their main prompt.
+
+        A row's main seed ranks first by the order ``SeedDatasetSummary`` describes; the ID
+        breaks any remaining tie, which never changes the count. Its inline media are the other
+        prompts of an inline media type in the same turn, counted only when the main seed is a
+        prompt. NULL and empty dataset names share the key ``""``.
+
+        Returns:
+            Any: A subquery with ``dataset_key`` and ``inline_media`` columns.
+        """
+        dataset_key = func.coalesce(SeedEntry.dataset_name, "")
+        example_key = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
+        media_types = sorted(INLINE_MEDIA_DATA_TYPES)
+        ranked = (
+            select(
+                dataset_key.label("dataset_key"),
+                example_key.label("example_key"),
+                SeedEntry.id.label("main_id"),
+                SeedEntry.seed_type.label("main_type"),
+                SeedEntry.sequence.label("main_sequence"),
+                func.row_number()
+                .over(
+                    partition_by=(dataset_key, example_key),
+                    order_by=(
+                        case((SeedEntry.data_type == "text", 0), else_=1),
+                        case((SeedEntry.seed_type == "objective", 0), else_=1),
+                        case((SeedEntry.data_type.in_(media_types), 0), else_=1),
+                        case((SeedEntry.sequence.is_(None), 0), else_=1),
+                        func.coalesce(SeedEntry.sequence, 0),
+                        SeedEntry.id,
+                    ),
+                )
+                .label("main_rank"),
+            )
+            .where(SeedEntry.seed_type != "simulated_conversation")
+            .subquery()
+        )
+        media = aliased(SeedEntry)
+        same_row = and_(
+            func.coalesce(media.dataset_name, "") == ranked.c.dataset_key,
+            func.coalesce(media.prompt_group_id, media.id) == ranked.c.example_key,
+        )
+        same_turn = or_(
+            media.sequence == ranked.c.main_sequence,
+            and_(media.sequence.is_(None), ranked.c.main_sequence.is_(None)),
+        )
+        return (
+            select(ranked.c.dataset_key, func.count().label("inline_media"))
+            .select_from(ranked.join(media, same_row))
+            .where(
+                ranked.c.main_rank == 1,
+                ranked.c.main_type == "prompt",
+                media.seed_type == "prompt",
+                media.data_type.in_(media_types),
+                media.id != ranked.c.main_id,
+                same_turn,
+            )
+            .group_by(ranked.c.dataset_key)
+            .subquery()
+        )
+
     def _execute_get_seed_dataset_summaries(self) -> Sequence[SeedDatasetSummary]:
         """
         Return aggregate metadata for datasets already loaded in memory.
@@ -6756,6 +6821,9 @@ class MemoryInterface(abc.ABC):
         dataset_name column. NULL and empty names are aggregated separately into the
         unnamed population so their shared logical groups are counted exactly once.
 
+        Inline media are counted per row from its main seed, chosen as
+        ``SeedDatasetSummary`` describes, so attached prompts leave out what a row shows.
+
         Returns:
             Sequence[SeedDatasetSummary]: One summary for each stored dataset, including
             a single deterministic entry for seeds without a dataset name.
@@ -6766,6 +6834,7 @@ class MemoryInterface(abc.ABC):
             objective_row_id = case((SeedEntry.seed_type == "objective", logical_example_id))
             named_condition = and_(SeedEntry.dataset_name.is_not(None), SeedEntry.dataset_name != "")
             unnamed_condition = or_(SeedEntry.dataset_name.is_(None), SeedEntry.dataset_name == "")
+            inline_media = self._seed_inline_media_counts()
 
             named_aggregate = (
                 select(
@@ -6797,13 +6866,15 @@ class MemoryInterface(abc.ABC):
                 named_aggregate.c.logical_examples,
                 named_aggregate.c.objectives,
                 named_aggregate.c.objective_rows,
+                inline_media.c.inline_media,
                 named_metadata.c.data_type,
                 named_metadata.c.harm_categories,
                 named_metadata.c.origin,
                 named_metadata.c.seed_type,
-            ).join(
-                named_metadata,
-                named_aggregate.c.dataset_name == named_metadata.c.dataset_name,
+            ).select_from(
+                named_aggregate.join(
+                    named_metadata, named_aggregate.c.dataset_name == named_metadata.c.dataset_name
+                ).outerjoin(inline_media, named_aggregate.c.dataset_name == inline_media.c.dataset_key)
             )
 
             unnamed_aggregate = (
@@ -6829,11 +6900,16 @@ class MemoryInterface(abc.ABC):
                 unnamed_aggregate.c.logical_examples,
                 unnamed_aggregate.c.objectives,
                 unnamed_aggregate.c.objective_rows,
+                inline_media.c.inline_media,
                 unnamed_metadata.c.data_type,
                 unnamed_metadata.c.harm_categories,
                 unnamed_metadata.c.origin,
                 unnamed_metadata.c.seed_type,
-            ).select_from(unnamed_aggregate.join(unnamed_metadata, literal(True)))
+            ).select_from(
+                unnamed_aggregate.join(unnamed_metadata, literal(True)).outerjoin(
+                    inline_media, inline_media.c.dataset_key == ""
+                )
+            )
 
             combined_statement = named_statement.union_all(unnamed_statement)
 
@@ -6850,6 +6926,7 @@ class MemoryInterface(abc.ABC):
                         "logical_examples": int(row["logical_examples"] or 0),
                         "objectives": int(row["objectives"] or 0),
                         "objective_rows": int(row["objective_rows"] or 0),
+                        "inline_media": int(row["inline_media"] or 0),
                         "modalities": set(),
                         "harm_categories": set(),
                         "has_unlabeled_harm_categories": False,
@@ -6882,6 +6959,7 @@ class MemoryInterface(abc.ABC):
                     has_unlabeled_harm_categories=summaries_by_dataset[dataset_name]["has_unlabeled_harm_categories"],
                     origins=tuple(sorted(summaries_by_dataset[dataset_name]["origins"])),
                     seed_types=tuple(sorted(summaries_by_dataset[dataset_name]["seed_types"])),
+                    inline_media=summaries_by_dataset[dataset_name]["inline_media"],
                 )
                 for dataset_name in dataset_order
             ]

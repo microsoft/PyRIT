@@ -515,15 +515,16 @@ test.describe("dataset examples against the real backend @seeded", () => {
     const image = row.getByRole("img", { name: "Attached image" });
     await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
 
-    await row.getByRole("button", { name: "4 attached prompts", exact: true }).click();
+    // The first turn's image shows in the row, so only the later turns count as attached.
+    await row.getByRole("button", { name: "3 attached prompts", exact: true }).click();
     const attached = table.locator('dl[aria-label="Attached prompts"]');
     await expect(attached).toBeVisible();
-    await expect(attached).toContainText("Turn 1 · User");
+    await expect(attached).not.toContainText("Turn 1");
     await expect(attached).toContainText("Turn 2 · Assistant");
     await expect(attached).toContainText("Browser seed simulated reply.");
     await expect(attached).toContainText("Turn 3 · User");
     await expect(attached).toContainText("Browser seed final unsent turn.");
-    await expect(attached.getByRole("img", { name: "Attached image" })).toHaveCount(2);
+    await expect(attached.getByRole("img", { name: "Attached image" })).toHaveCount(1);
     await expect(page).not.toHaveURL(/[?&]example=/);
     expect(mutations).toEqual([]);
   });

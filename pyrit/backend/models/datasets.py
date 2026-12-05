@@ -52,7 +52,9 @@ class DatasetInfo(BaseModel):
     objectives: int | None = Field(None, description="Number of stored objective seeds")
     objective_rows: int | None = Field(None, description="Rows (logical examples) with an objective")
     prompt_rows: int | None = Field(None, description="Rows without an objective, led by a prompt")
-    attached_prompts: int | None = Field(None, description="Stored seeds beyond each row's objective or first prompt")
+    attached_prompts: int | None = Field(
+        None, description="Stored seeds beyond each row's objective or first prompt and the media shown with it"
+    )
     seed_types: list[SeedType] = Field(default_factory=list, description="Distinct stored seed types")
     modalities: list[str] = Field(default_factory=list, description="Distinct stored data types")
     modality_aliases: dict[str, str] = Field(
@@ -235,7 +237,7 @@ class SeedExampleSummary(BaseModel):
     seed_types: list[SeedType]
     piece_count: int
     objective_count: int
-    attached_prompts: int = Field(..., description="Seeds beyond the previewed one")
+    attached_prompts: int = Field(..., description="Seeds beyond the previewed one and preview_media")
     harm_categories: list[str]
     has_unlabeled_harm: bool = Field(..., description="Whether any member has no harm category")
     editable_seeds: list[dict[str, Any]] | None = Field(None, description="Opt-in submit-ready seed replacements")

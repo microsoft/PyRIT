@@ -33,15 +33,29 @@ describe('attachedGroups', () => {
   it('numbers turns by their place among the prompts, counting the row\'s own turn', () => {
     const members = [
       member({ id: 'text', sequence: 3, role: 'user' }),
-      member({ id: 'image', sequence: 3, role: 'user', data_type: 'image_path' }),
+      member({ id: 'file', sequence: 3, role: 'user', data_type: 'binary_path' }),
       member({ id: 'reply', sequence: 8, role: 'simulated_assistant' }),
       member({ id: 'unordered' }),
     ]
 
-    expect(attachedGroups(members, 'text').map((group) => [group.label, group.members.map((item) => item.id)])).toEqual([
-      ['Turn 1 · User', ['image']],
+    expect(attachedGroups(members, new Set(['text'])).map((group) => [group.label, group.members.map((item) => item.id)])).toEqual([
+      ['Turn 1 · User', ['file']],
       ['Turn 2 · Simulated assistant', ['reply']],
       ['Prompt', ['unordered']],
+    ])
+  })
+
+  it('leaves out the media the row already shows with its prompt', () => {
+    const members = [
+      member({ id: 'text', sequence: 0, role: 'user' }),
+      member({ id: 'image', sequence: 0, role: 'user', data_type: 'image_path' }),
+      member({ id: 'reply', sequence: 1, role: 'assistant' }),
+      member({ id: 'later-image', sequence: 2, role: 'user', data_type: 'image_path' }),
+    ]
+
+    expect(attachedGroups(members, new Set(['text', 'image'])).map((group) => [group.label, group.members.map((item) => item.id)])).toEqual([
+      ['Turn 2 · Assistant', ['reply']],
+      ['Turn 3 · User', ['later-image']],
     ])
   })
 
@@ -53,7 +67,7 @@ describe('attachedGroups', () => {
       member({ id: 'turn', sequence: 0 }),
     ]
 
-    expect(attachedGroups(members, 'main').map((group) => group.label)).toEqual([
+    expect(attachedGroups(members, new Set(['main'])).map((group) => group.label)).toEqual([
       'Objective',
       'Simulated conversation',
       'Turn 1',

@@ -22,12 +22,13 @@ export function rowMainMember(members: readonly SeedRecord[], previewSeedId: str
  * Group a row's attached prompts for display: further objectives, then any
  * simulated conversation, then each turn numbered by its place among the row's
  * prompt turns, so the row's own prompt keeps "Turn 1" even though it is not listed.
+ * The seeds the row already shows, its main seed and inline media, are left out.
  */
-export function attachedGroups(members: readonly SeedRecord[], mainId: string | null): AttachedGroup[] {
+export function attachedGroups(members: readonly SeedRecord[], shownIds: ReadonlySet<string>): AttachedGroup[] {
   const turns = [...new Set(
     members.filter((member) => member.seed_type === 'prompt' && member.sequence != null).map((member) => member.sequence as number),
   )].sort((left, right) => left - right)
-  const attached = members.filter((member) => member.id !== mainId)
+  const attached = members.filter((member) => !shownIds.has(member.id))
   const groups: AttachedGroup[] = []
   const objectives = attached.filter((member) => member.seed_type === 'objective')
   if (objectives.length > 0) groups.push({ key: 'objective', label: 'Objective', members: objectives })

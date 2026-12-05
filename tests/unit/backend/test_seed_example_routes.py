@@ -350,6 +350,7 @@ async def test_list_rows_show_media_sent_in_the_turn_of_their_first_prompt_async
         await _store(sqlite_instance, text, picture, followup, objective, beside_objective)
 
         listed = (await client.get(URL, params={"selection_key": NAMED})).json()["items"]
+        [dataset] = (await client.get("/api/datasets", params={"loaded_only": True})).json()["items"]
 
     rows = {item["example_id"]: item for item in listed}
     prompt_row, objective_row = rows[str(prompt_group)], rows[str(objective_group)]
@@ -357,9 +358,34 @@ async def test_list_rows_show_media_sent_in_the_turn_of_their_first_prompt_async
     assert prompt_row["preview_media"] == [
         {"id": str(picture.id), "data_type": "image_path", "value_url": f"/api/media?path={quote(str(first))}"}
     ]
-    assert (prompt_row["piece_count"], prompt_row["attached_prompts"]) == (3, 2)
+    # The picture shows with the row's prompt, so only the next turn's image is attached.
+    assert (prompt_row["piece_count"], prompt_row["attached_prompts"]) == (3, 1)
     assert (objective_row["preview_seed_id"], objective_row["preview_media"]) == (str(objective.id), [])
     assert objective_row["attached_prompts"] == 1
+    # The dataset counts attached prompts the same way its rows do.
+    assert dataset["attached_prompts"] == prompt_row["attached_prompts"] + objective_row["attached_prompts"]
+
+
+async def test_list_rows_led_by_media_count_their_other_media_in_that_turn_async(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    group = uuid4()
+    with tempfile.TemporaryDirectory() as directory:
+        paths = [Path(directory) / name for name in ("a.png", "b.png", "c.bin")]
+        for path in paths:
+            path.write_bytes(b"png")
+        first = _prompt(str(paths[0]), data_type="image_path", prompt_group_id=group, sequence=0)
+        second = _prompt(str(paths[1]), data_type="image_path", prompt_group_id=group, sequence=0)
+        attachment = _prompt(str(paths[2]), data_type="binary_path", prompt_group_id=group, sequence=0)
+        await _store(sqlite_instance, attachment, first, second)
+
+        [row] = (await client.get(URL, params={"selection_key": NAMED})).json()["items"]
+        [dataset] = (await client.get("/api/datasets", params={"loaded_only": True})).json()["items"]
+
+    # An image, not the file, leads the row; both images show and only the file is attached.
+    assert row["preview_seed_id"] in {str(first.id), str(second.id)}
+    assert {media["id"] for media in row["preview_media"]} == {str(first.id), str(second.id)}
+    assert (row["piece_count"], row["attached_prompts"], dataset["attached_prompts"]) == (3, 1, 1)
 
 
 async def test_list_rows_take_their_name_from_the_previewed_seed_async(

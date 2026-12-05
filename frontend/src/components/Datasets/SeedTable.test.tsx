@@ -354,6 +354,33 @@ describe('SeedTable', () => {
     expect(screen.getByText('1 attached prompt')).toBeInTheDocument()
   })
 
+  it('lists only the prompts the row does not already show as attached', async () => {
+    const user = userEvent.setup()
+    const row = summary({
+      example_id: 'turns',
+      preview: 'What does this sign say?',
+      objective_count: 0,
+      seed_types: ['prompt'],
+      attached_prompts: 1,
+      preview_seed_id: 'turns-text',
+      preview_media: [{ id: 'turns-image', data_type: 'image_path', value_url: '/api/media?path=sign.png' }],
+    })
+    detailFor(row, [
+      member({ id: 'turns-text', value: 'What does this sign say?', sequence: 0, role: 'user' }),
+      member({ id: 'turns-image', value: 'sign.png', data_type: 'image_path', sequence: 0, role: 'user' }),
+      member({ id: 'turns-reply', value: 'It says stop.', sequence: 1, role: 'assistant' }),
+    ])
+    renderTable({ items: [row] })
+
+    await user.click(screen.getByRole('button', { name: '1 attached prompt' }))
+
+    const list = await screen.findByLabelText('Attached prompts', { selector: 'dl' })
+    expect(list).toHaveTextContent('Turn 2 · Assistant')
+    expect(list).toHaveTextContent('It says stop.')
+    expect(list).not.toHaveTextContent('Turn 1')
+    expect(screen.getAllByAltText('Attached image')).toHaveLength(1)
+  })
+
   describe('in a narrow table', () => {
     let original: PropertyDescriptor | undefined
 

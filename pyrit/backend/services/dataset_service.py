@@ -51,14 +51,13 @@ from pyrit.models import (
     SeedType,
 )
 from pyrit.models.harm_category import HarmCategory
+from pyrit.models.seeds.seed_dataset_summary import INLINE_MEDIA_DATA_TYPES
 from pyrit.scenario import DatasetConfiguration, DatasetSource
 
 logger = logging.getLogger(__name__)
 
 _PREVIEW_MAX_LEN = 500
 _CONTEXT_PREVIEW_MAX_LEN = 300
-# Media a list row shows inline; other binary files stay attached prompts only.
-_INLINE_MEDIA_TYPES = frozenset({"image_path", "audio_path", "video_path"})
 
 if TYPE_CHECKING:
     from pyrit.memory.dataset_mutation import DatasetEditingSnapshot
@@ -562,6 +561,7 @@ class DatasetService:
     async def _summarize_async(cls, *, example_id: UUID, seeds: Sequence[SeedRecord]) -> SeedExampleSummary:
         main = cls._main_seed(seeds)
         preview, context_preview, truncated = cls._preview(main)
+        preview_media = await cls._preview_media_async(main=main, seeds=seeds)
         return SeedExampleSummary(
             example_id=example_id,
             # Members in one turn tie on sequence, so the first named member can change between reads.
@@ -570,12 +570,16 @@ class DatasetService:
             context_preview=context_preview,
             preview_truncated=truncated,
             preview_seed_id=main.id if main else None,
-            preview_media=await cls._preview_media_async(main=main, seeds=seeds),
+            preview_media=preview_media,
             modalities=sorted({seed.data_type for seed in seeds}),
             seed_types=sorted({seed.seed_type for seed in seeds}),
             piece_count=len(seeds),
             objective_count=sum(seed.seed_type == "objective" for seed in seeds),
-            attached_prompts=SeedDatasetSummary.count_attached_prompts(seed_pieces=len(seeds), rows=1),
+            attached_prompts=SeedDatasetSummary.count_attached_prompts(
+                seed_pieces=len(seeds),
+                rows=1,
+                inline_media=sum(media.id != (main.id if main else None) for media in preview_media),
+            ),
             harm_categories=sorted({category for seed in seeds for category in seed.harm_categories or []}),
             has_unlabeled_harm=any(not seed.harm_categories for seed in seeds),
         )
@@ -583,16 +587,25 @@ class DatasetService:
     @staticmethod
     def _main_seed(seeds: Sequence[SeedRecord]) -> SeedRecord | None:
         """
-        Pick the seed a row shows: its objective, or else its first prompt, preferring text.
+        Pick the seed a row shows in the order ``SeedDatasetSummary`` defines.
 
-        Seeds arrive objectives first, then by sequence. A simulated-conversation configuration is
+        Seeds arrive objectives first, then by sequence, so the first seed by text, then
+        objective, then inline media is the main one. A simulated-conversation configuration is
         not a prompt, so a row of only that has no main seed.
 
         Returns:
             SeedRecord | None: The main seed, or None.
         """
         shown = [seed for seed in seeds if seed.seed_type != "simulated_conversation"]
-        return next((seed for seed in shown if seed.data_type == "text"), shown[0] if shown else None)
+        return min(
+            shown,
+            key=lambda seed: (
+                seed.data_type != "text",
+                seed.seed_type != "objective",
+                seed.data_type not in INLINE_MEDIA_DATA_TYPES,
+            ),
+            default=None,
+        )
 
     @classmethod
     def _preview(cls, seed: SeedRecord | None) -> tuple[str, str | None, bool]:
@@ -640,7 +653,9 @@ class DatasetService:
                 id=seed.id, data_type=seed.data_type, value_url=await DatasetService._display_url_async(seed)
             )
             for seed in seeds
-            if seed.seed_type == "prompt" and seed.sequence == main.sequence and seed.data_type in _INLINE_MEDIA_TYPES
+            if seed.seed_type == "prompt"
+            and seed.sequence == main.sequence
+            and seed.data_type in INLINE_MEDIA_DATA_TYPES
         ]
 
     @staticmethod
@@ -672,6 +687,7 @@ class DatasetService:
             has_unlabeled_harm_categories=any(summary.has_unlabeled_harm_categories for summary in unnamed),
             origins=tuple(sorted({origin for summary in unnamed for origin in summary.origins})),
             seed_types=tuple(sorted({seed_type for summary in unnamed for seed_type in summary.seed_types})),
+            inline_media=sum(summary.inline_media for summary in unnamed),
         )
 
 

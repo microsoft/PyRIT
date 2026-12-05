@@ -2,9 +2,9 @@
 # Licensed under the MIT license.
 
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from pyrit.memory import MemoryInterface
+from pyrit.memory import MemoryInterface, SeedEntry
 from pyrit.memory.memory_session import MemorySession
 from pyrit.models import SeedDatasetSummary, SeedObjective, SeedOrigin, SeedPrompt, SeedSimulatedConversation
 
@@ -110,3 +110,61 @@ async def test_summary_counts_rows_by_their_main_seed(sqlite_instance: MemoryInt
     assert (summary.objective_rows, summary.prompt_rows, summary.attached_prompts) == (2, 2, 4)
     assert summary.seed_types == ("objective", "prompt", "simulated_conversation")
     assert SeedDatasetSummary.count_attached_prompts(seed_pieces=3, rows=1) == 2
+    assert SeedDatasetSummary.count_attached_prompts(seed_pieces=3, rows=1, inline_media=1) == 1
+
+
+async def test_summary_leaves_media_shown_with_a_main_prompt_out_of_attached_prompts(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    """Media in the main prompt's turn show with the row; media elsewhere or beside an objective stay attached."""
+    text_and_image, images_only, objective_and_image, unsequenced = uuid4(), uuid4(), uuid4(), uuid4()
+
+    def image(group: UUID, sequence: int, name: str = "picture.png", dataset_name: str = "media") -> SeedPrompt:
+        return SeedPrompt(
+            value=f"/tmp/{name}",
+            data_type="image_path",
+            prompt_group_id=group,
+            sequence=sequence,
+            dataset_name=dataset_name,
+        )
+
+    unnamed_group = uuid4()
+    seeds = [
+        SeedPrompt(value="describe it", dataset_name="media", prompt_group_id=text_and_image, sequence=0),
+        image(text_and_image, 0),
+        image(text_and_image, 1, "later.png"),
+        image(images_only, 0, "a.png"),
+        image(images_only, 0, "b.png"),
+        SeedPrompt(
+            value="/tmp/file.bin",
+            data_type="binary_path",
+            dataset_name="media",
+            prompt_group_id=images_only,
+            sequence=0,
+        ),
+        SeedObjective(value="goal", dataset_name="media", prompt_group_id=objective_and_image),
+        image(objective_and_image, 0),
+        SeedPrompt(value="no turn", dataset_name="media", prompt_group_id=unsequenced),
+        image(unsequenced, 0),
+        SeedPrompt(value="unnamed text", prompt_group_id=unnamed_group, sequence=0),
+        image(unnamed_group, 0, dataset_name=""),
+    ]
+    for seed in seeds:
+        seed.added_by = "tester"
+    entries = [SeedEntry(entry=seed) for seed in seeds]
+    # Legacy rows can store no sequence; a turn without one still matches its main prompt's.
+    for entry in entries:
+        if entry.prompt_group_id == unsequenced:
+            entry.sequence = None
+    # Stored directly: the media files don't exist, and only the stored rows matter here.
+    async with await sqlite_instance.get_session_async() as session:
+        session.add_all(entries)
+        await session.commit()
+
+    summaries = {summary.dataset_name: summary for summary in await sqlite_instance.get_seed_dataset_summaries_async()}
+
+    media = summaries["media"]
+    # Rows: text + its image (1 inline), two images + a file (1 inline), objective + image (0), text + image (1).
+    assert (media.logical_examples, media.seed_pieces, media.inline_media) == (4, 10, 3)
+    assert media.attached_prompts == 3
+    assert (summaries[None].inline_media, summaries[None].attached_prompts) == (1, 0)
