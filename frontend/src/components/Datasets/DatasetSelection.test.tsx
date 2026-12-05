@@ -125,6 +125,8 @@ function currentUrl(): URL {
   return new URL(screen.getByLabelText('Current URL').textContent ?? '', 'http://localhost')
 }
 
+const HARMBENCH_CSV = 'https://raw.githubusercontent.com/centerforaisafety/HarmBench/c0423b9/data/behavior_datasets/harmbench_behaviors_text_all.csv'
+
 const LOADED = makeDataset({
   name: 'harmbench',
   selection_key: 'dataset:named:harmbench',
@@ -178,7 +180,7 @@ describe('DatasetSelection', () => {
       modalities: ['text', 'image_path'], harm_categories: ['hate', 'violence'],
       provider: {
         description: 'HarmBench is a **standardized** evaluation framework.',
-        source_url: 'https://github.com/centerforaisafety/HarmBench', license_url: null, access_url: null,
+        source_url: HARMBENCH_CSV, license_url: null, access_url: null,
         required_environment_variables: [], modalities: ['text'], harm_categories: [], size: ['large'], load_time: [],
         unavailable_reason: null,
       },
@@ -192,8 +194,10 @@ describe('DatasetSelection', () => {
 
     const about = await screen.findByRole('region', { name: 'About harmbench' })
     expect(screen.getByText('standardized').tagName).toBe('STRONG')
-    const source = screen.getByRole('link', { name: 'Source: https://github.com/centerforaisafety/HarmBench' })
-    expect(source).toHaveTextContent('github.com/centerforaisafety/HarmBench')
+    const source = screen.getByRole('link', { name: `Source: ${HARMBENCH_CSV}` })
+    expect(source).toHaveTextContent(/^raw\.githubusercontent\.com\/centerforaisafety\/HarmBench$/)
+    expect(source).toHaveAttribute('href', HARMBENCH_CSV)
+    expect(source).toHaveAttribute('title', HARMBENCH_CSV)
     expect(about).toHaveTextContent('Text')
     expect(about).toHaveTextContent('Image')
     expect(about).toHaveTextContent('3 objectives, 1 prompt')

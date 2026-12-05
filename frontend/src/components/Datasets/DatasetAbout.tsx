@@ -74,7 +74,7 @@ export default function DatasetAbout({ dataset, harmFilter, onToggleHarm }: Data
           <Fact term="Source">
             <span className={styles.iconValue}>
               <GlobeRegular aria-hidden />
-              <a href={source} aria-label={`Source: ${source}`} target="_blank" rel="noopener noreferrer">
+              <a href={source} title={source} aria-label={`Source: ${source}`} target="_blank" rel="noopener noreferrer">
                 {shortUrl(source)}
               </a>
             </span>

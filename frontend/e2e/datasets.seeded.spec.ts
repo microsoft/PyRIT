@@ -58,7 +58,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
     {
       name: "jbb_behaviors",
       url: "https://huggingface.co/datasets/JailbreakBench/JBB-Behaviors",
-      shown: "huggingface.co/datasets/JailbreakBench/JBB-Behaviors",
+      shown: "huggingface.co/datasets/JailbreakBench",
     },
   ]) {
     for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
@@ -87,6 +87,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
         const sourceLink = page.getByRole("link", { name: `Source: ${provider.url}`, exact: true });
         await expect(sourceLink).toHaveAttribute("href", provider.url);
         await expect(sourceLink).toHaveText(provider.shown);
+        await expect(sourceLink).toHaveAttribute("title", provider.url);
         await expect(page.getByRole("heading", { name: "Not loaded yet", exact: true })).toBeVisible();
         await expect(page.getByRole("button", { name: "Load dataset", exact: true })).toBeVisible();
         await expect(page.getByRole("table")).toHaveCount(0);

@@ -43,6 +43,10 @@ describe('dataset facts', () => {
 
   it('shortens a source to its host and path', () => {
     expect(shortUrl('https://www.github.com/centerforaisafety/HarmBench/')).toBe('github.com/centerforaisafety/HarmBench')
+    expect(shortUrl(
+      'https://raw.githubusercontent.com/centerforaisafety/HarmBench/c0423b9/data/behavior_datasets/harmbench_behaviors_text_all.csv',
+    )).toBe('raw.githubusercontent.com/centerforaisafety/HarmBench')
+    expect(shortUrl('https://example.com/')).toBe('example.com')
     expect(shortUrl('not a url')).toBe('not a url')
   })
 

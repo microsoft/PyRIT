@@ -10,11 +10,15 @@ export function httpsUrl(url: string | null | undefined): string | null {
   return url != null && /^https:\/\//.test(url) ? url : null
 }
 
-/** A source URL shortened to its host and path, such as "github.com/centerforaisafety/HarmBench". */
+/**
+ * A source URL shortened to its host and first two path segments, such as
+ * "raw.githubusercontent.com/centerforaisafety/HarmBench" for a file deep in that repository.
+ */
 export function shortUrl(url: string): string {
   try {
     const parsed = new URL(url)
-    return `${parsed.hostname.replace(/^www\./, '')}${parsed.pathname.replace(/\/$/, '')}`
+    const segments = parsed.pathname.split('/').filter((segment) => segment !== '').slice(0, 2)
+    return [parsed.hostname.replace(/^www\./, ''), ...segments].join('/')
   } catch {
     return url
   }
