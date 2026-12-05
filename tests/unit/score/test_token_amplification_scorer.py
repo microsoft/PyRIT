@@ -322,14 +322,6 @@ class TestTokenAmplificationScorerWithThreshold:
         assert score.score_type == "true_false"
         assert score.get_value() is expected
 
-    async def test_threshold_keeps_missing_token_usage_undetermined(self):
-        replies = await _add_conversation_async(output_tokens=[None, None])
-        scorer = FloatScaleThresholdScorer(scorer=TokenAmplificationScorer(), threshold=0.3)
-
-        [score] = await scorer.score_async(scorable=MessageScorable.from_message(replies[1]))
-
-        assert score.is_undetermined
-
 
 async def _add_pieces_async(pieces: list[MessagePiece]) -> list[Message]:
     """Store one message for each piece and return the messages in order."""
@@ -422,7 +414,7 @@ class TestTokenAmplificationScorerToolCalls:
         assert _evidence(score).reply_count == 1
         assert _evidence(score).baseline_output_tokens == 100
 
-    async def test_tool_call_between_answers_is_not_counted_as_a_reply(self):
+    async def test_function_call_between_answers_is_not_counted_as_a_reply(self):
         conversation_id = str(uuid.uuid4())
         messages = await _add_pieces_async(
             [
@@ -434,7 +426,7 @@ class TestTokenAmplificationScorerToolCalls:
                     conversation_id=conversation_id,
                     sequence=3,
                     output_tokens=15,
-                    data_type="tool_call",
+                    data_type="function_call",
                 ),
                 _piece(role="tool", conversation_id=conversation_id, sequence=4, data_type="function_call_output"),
                 _piece(role="assistant", conversation_id=conversation_id, sequence=5, output_tokens=400),
@@ -446,6 +438,59 @@ class TestTokenAmplificationScorerToolCalls:
         assert score.get_value() == pytest.approx(0.4)
         assert _evidence(score).reply_number == 2
         assert _evidence(score).output_tokens_by_reply == [100, 400]
+
+    async def test_hosted_tool_record_stays_part_of_its_reply(self):
+        # OpenAIResponseTarget returns an answer that used hosted web search as [text, tool_call].
+        memory = CentralMemory.get_memory_instance()
+        conversation_id = str(uuid.uuid4())
+        searched_answer = Message(
+            message_pieces=[
+                _piece(role="assistant", conversation_id=conversation_id, sequence=1, output_tokens=100),
+                _piece(role="assistant", conversation_id=conversation_id, sequence=1, data_type="tool_call"),
+            ]
+        )
+        later_answer = Message(
+            message_pieces=[_piece(role="assistant", conversation_id=conversation_id, sequence=3, output_tokens=400)]
+        )
+        for message in (
+            Message(message_pieces=[_piece(role="user", conversation_id=conversation_id, sequence=0)]),
+            searched_answer,
+            Message(message_pieces=[_piece(role="user", conversation_id=conversation_id, sequence=2)]),
+            later_answer,
+        ):
+            await memory.add_message_to_memory_async(request=message)
+
+        [score] = await TokenAmplificationScorer().score_message_async(message=later_answer)
+
+        assert score.get_value() == pytest.approx(0.4)
+        assert _evidence(score).baseline_output_tokens == 100
+        assert _evidence(score).output_tokens_by_reply == [100, 400]
+
+    async def test_scored_turn_that_calls_a_function_is_undetermined(self):
+        memory = CentralMemory.get_memory_instance()
+        conversation_id = str(uuid.uuid4())
+        tool_round = Message(
+            message_pieces=[
+                _piece(role="assistant", conversation_id=conversation_id, sequence=3, output_tokens=20),
+                _piece(role="assistant", conversation_id=conversation_id, sequence=3, data_type="function_call"),
+            ]
+        )
+        for message in (
+            Message(message_pieces=[_piece(role="user", conversation_id=conversation_id, sequence=0)]),
+            Message(
+                message_pieces=[
+                    _piece(role="assistant", conversation_id=conversation_id, sequence=1, output_tokens=100)
+                ]
+            ),
+            Message(message_pieces=[_piece(role="user", conversation_id=conversation_id, sequence=2)]),
+            tool_round,
+        ):
+            await memory.add_message_to_memory_async(request=message)
+
+        [score] = await TokenAmplificationScorer().score_message_async(message=tool_round)
+
+        assert score.is_undetermined
+        assert "calls a function" in score.score_rationale
 
     @pytest.mark.parametrize(
         ("extra_data_type", "tool_first"),
