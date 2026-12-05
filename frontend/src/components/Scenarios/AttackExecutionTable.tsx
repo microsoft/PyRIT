@@ -223,7 +223,7 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
         )}
         {options.showConversationLink && (
           <TableCell className={styles.actions}>
-            {conversationPath && <Link to={conversationPath} state={location.state}>Conversation</Link>}
+            {conversationPath && <Link to={conversationPath} state={location.state as unknown}>Conversation</Link>}
           </TableCell>
         )}
       </TableRow>

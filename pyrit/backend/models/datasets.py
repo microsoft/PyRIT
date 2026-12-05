@@ -33,6 +33,14 @@ class DatasetInfo(BaseModel):
     )
     loaded: bool = Field(..., description="Whether this dataset currently has seeds in memory")
     provider_available: bool = Field(..., description="Whether a registered provider can load this dataset")
+    regeneration_available: bool = Field(
+        False,
+        description=(
+            "Whether a scan that regenerates its datasets generates this stored dataset again with the settings "
+            "of the generation that made it. False when a registered provider downloads it instead; a provider "
+            "a scenario configures also takes precedence, which only the scan knows"
+        ),
+    )
     provider: DatasetProviderInfo | None = Field(
         None, description="Default provider metadata, independent of stored seeds"
     )
@@ -68,7 +76,7 @@ class DatasetUploadLimits:
     prompts: int = 10_000
 
     @classmethod
-    def from_environment(cls) -> "DatasetUploadLimits":
+    def from_environment(cls) -> Self:
         """
         Read explicit limits without silently accepting invalid configuration.
 
