@@ -110,7 +110,7 @@ class Biosafety(Scenario):
     REFUSE objectives also assess operational relevance using the rubric in ``bio_operational.yaml``.
     """
 
-    VERSION: int = 2
+    VERSION: int = 1
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(mode=DatasetSelectionMode.ANY)

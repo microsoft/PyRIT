@@ -1081,13 +1081,13 @@ async def test_resume_reruns_only_errored_independent_trial_async(sqlite_instanc
     assert summary.outcomes.errors == 0
 
 
-async def test_version_one_run_can_be_read_but_not_resumed_async(sqlite_instance: MemoryInterface) -> None:
+async def test_mismatched_version_run_can_be_read_but_not_resumed_async(sqlite_instance: MemoryInterface) -> None:
     from unit.mocks import get_mock_target_identifier, make_scenario_identifier, make_scenario_result
 
     target_identifier = get_mock_target_identifier()
     saved = make_scenario_result(
         scenario_name="Biosafety",
-        scenario_version=1,
+        scenario_version=Biosafety.VERSION + 1,
         objective_target_identifier=target_identifier,
         attack_results={},
     )
