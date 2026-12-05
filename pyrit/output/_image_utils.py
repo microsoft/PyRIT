@@ -32,7 +32,16 @@ def blur_image_bytes(*, image_bytes: bytes, radius: int = 20) -> bytes:
 
         with Image.open(io.BytesIO(image_bytes)) as image:
             image.load()
-            blurred = image.filter(ImageFilter.GaussianBlur(radius=radius))
+            blur = ImageFilter.GaussianBlur(radius=radius)
+            if image.mode in ("1", "P"):
+                # Blur rendered colors, not palette indices. Premultiplied alpha
+                # keeps colors from fully transparent pixels out of visible edges.
+                if image.has_transparency_data:
+                    blurred = image.convert("RGBA").convert("RGBa").filter(blur).convert("RGBA")
+                else:
+                    blurred = image.convert("RGB").filter(blur)
+            else:
+                blurred = image.filter(blur)
             buffer = io.BytesIO()
             blurred.save(buffer, format="PNG")
             return buffer.getvalue()
