@@ -46,13 +46,15 @@ await initialize_pyrit_async(  # type: ignore
 # multi-turn conversations natively.
 #
 # The `openai_chat` target that the `target` initializer registers has no output limit. To bound a CLI
-# run, register a target with an output limit in an initialization script and pass its name to
-# `--target`.
+# run, register a target with an output limit from a
+# [custom initializer](../code/setup/pyrit_initializer.ipynb), add the script's path to
+# [`initialization_scripts`](../getting_started/pyrit_conf.md) in `.pyrit_conf`, and pass the target's
+# name to `--target`. Here the script registers it as `limited_openai_chat`.
 #
 # ```bash
 # pyrit_scan run owasp.cost_amplification \
 #   --initializers target \
-#   --target openai_chat \
+#   --target limited_openai_chat \
 #   --max-total 1
 # ```
 #
