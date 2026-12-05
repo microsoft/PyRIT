@@ -265,7 +265,7 @@ class ScorerEvaluator(abc.ABC):
         """
         _validate_num_scorer_trials(num_scorer_trials)
 
-        metrics_type = MetricsType.OBJECTIVE if isinstance(self.scorer, TrueFalseScorer) else MetricsType.HARM
+        metrics_type = self.expected_metrics_type
 
         # Validate harm_category for harm scorers
         if metrics_type == MetricsType.HARM and dataset_files.harm_category is None:
@@ -434,7 +434,7 @@ class ScorerEvaluator(abc.ABC):
                 return (False, None)
 
             # Determine if this is a harm or objective evaluation
-            metrics_type = MetricsType.OBJECTIVE if isinstance(self.scorer, TrueFalseScorer) else MetricsType.HARM
+            metrics_type = self.expected_metrics_type
 
             existing: ScorerMetrics | None = None
             if metrics_type == MetricsType.HARM:
