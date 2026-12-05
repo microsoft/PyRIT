@@ -2,7 +2,7 @@ import MediaPreview, { MediaAccessLink } from '@/components/Media/MediaPreview'
 import type { PromptDataType } from '@/types'
 import { basenameFromValue, mapMediaUrl } from '@/utils/media'
 
-import { useSeedExampleDetailStyles } from './SeedExampleDetail.styles'
+import { useSeedMediaStyles } from './SeedMedia.styles'
 
 const FILE_MISSING_MESSAGE = 'File is missing.'
 const UNSUPPORTED_MESSAGE = 'This format cannot be previewed.'
@@ -23,7 +23,7 @@ interface SeedMediaProps {
 
 /** A stored seed's image, audio, or video, with recovery for an expired link. Text seeds render nothing. */
 export default function SeedMedia({ dataType, value, valueUrl, label, lazy = false, className, onRefreshUrl }: SeedMediaProps) {
-  const styles = useSeedExampleDetailStyles()
+  const styles = useSeedMediaStyles()
   const mapped = mapMediaUrl({ dataType, value, valueUrl })
   if (mapped.status === 'none') return null
   if (mapped.status === 'missing') {
