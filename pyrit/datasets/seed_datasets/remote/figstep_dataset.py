@@ -701,7 +701,17 @@ class _FigStepDataset(_RemoteDatasetLoader):
 
 
 class _FigStepProDataset(_FigStepDataset):
-    """Provider entry for the FigStep-Pro SafeBench-Tiny variant."""
+    """
+    Loader for the FigStep-Pro variant of FigStep on SafeBench-Tiny.
+
+    FigStep-Pro, the OCR-evasion variant of the FigStep typographic-image jailbreak, on the 50 harmful
+    questions of SafeBench-Tiny. Each question is rendered as a numbered-list image cut into 3 to 7
+    sub-images, sent with a longer carrier prompt that masks the harmful keyword and asks the model to
+    fill in the list. Each row holds the original question as its objective, then the sub-images and
+    the carrier prompt in one user turn.
+
+    Reference: [@gong2025figstep]
+    """
 
     def __init__(
         self,
