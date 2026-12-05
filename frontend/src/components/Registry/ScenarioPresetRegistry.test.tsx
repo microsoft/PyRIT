@@ -169,6 +169,28 @@ describe('ScenarioPresetRegistry', () => {
     expect(screen.queryByTestId('suite-member-release_gate-entry-1')).not.toBeInTheDocument()
   })
 
+  it('flags an empty preset like any other that cannot launch, and says how to fix it', async () => {
+    const user = userEvent.setup()
+    const emptyBuiltin = makeSuite('empty_builtin', [], { origin: 'registered' })
+    mockListSuites.mockResolvedValue({ source: 'suites', items: [RELEASE, makeSuite('emptied', []), emptyBuiltin] })
+    renderRegistry()
+
+    const banner = await screen.findByTestId('attention-banner')
+    expect(banner).toHaveTextContent("2 presets need attention and won't show in the Scanner until fixed.")
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual([
+      'emptied 0 scenarios',
+      'empty_builtin 0 scenarios',
+      'release_gate 2 scenarios · ateam',
+    ])
+    expect(within(card('emptied')).getByText('Needs attention')).toBeInTheDocument()
+    await user.click(within(banner).getByRole('button', { name: 'Show' }))
+
+    expect(within(card('emptied')).getByText('This preset has no scenarios. Add one to launch it from the Scanner.'))
+      .toBeInTheDocument()
+    expect(within(card('empty_builtin')).getByText("This preset has no scenarios, so the Scanner can't launch it."))
+      .toBeInTheDocument()
+  })
+
   it('lists each scenario led by what it runs, with sharing and named row actions', async () => {
     const user = userEvent.setup()
     renderRegistry()

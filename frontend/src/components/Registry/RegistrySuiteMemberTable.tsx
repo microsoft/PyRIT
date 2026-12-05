@@ -58,8 +58,15 @@ export default function RegistrySuiteMemberTable({
   // Edit may open the shared-scenario warning, which returns focus here when it closes.
   const restoreFocusTarget = useRestoreFocusTarget()
 
+  // An empty preset needs attention; this is its fix, since it has no scenario issues to show.
   if (members.length === 0) {
-    return <Text size={200}>This preset has no scenarios yet. Add one to launch it from the Scanner.</Text>
+    return (
+      <Text size={200} className={styles.issue}>
+        {editable
+          ? 'This preset has no scenarios. Add one to launch it from the Scanner.'
+          : "This preset has no scenarios, so the Scanner can't launch it."}
+      </Text>
+    )
   }
 
   const columns = editable ? EDITABLE_COLUMNS : MEMBER_COLUMNS

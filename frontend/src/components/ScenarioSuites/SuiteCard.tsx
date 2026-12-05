@@ -1,4 +1,4 @@
-import { Button, Text, Tooltip } from '@fluentui/react-components'
+import { Button, Tooltip } from '@fluentui/react-components'
 import { PlayRegular } from '@fluentui/react-icons'
 
 import CollapsibleCard from '@/components/CollapsibleCard'
@@ -18,7 +18,7 @@ interface SuiteCardProps {
   onLaunch: (item: ScenarioSuiteResponse) => void
 }
 
-/** A launchable preset in the Scanner: what it runs and one button to launch it all. */
+/** A launchable preset in the Scanner, so never empty: what it runs and one button to launch it all. */
 export default function SuiteCard({ item, members, estimatesLoading, launchBlockedReason, onLaunch }: SuiteCardProps) {
   const styles = useSuiteCardStyles()
   const { suite } = item
@@ -49,15 +49,11 @@ export default function SuiteCard({ item, members, estimatesLoading, launchBlock
         </Tooltip>
       )}
     >
-      {members.length === 0 ? (
-        <Text size={200}>This preset has no scenarios yet.</Text>
-      ) : (
-        <ScenarioCatalogTable label={`Scenarios in ${suite.name}`} columns={MEMBER_COLUMNS}>
-          {members.map((member) => (
-            <SuiteMemberRow key={member.entryId} member={member} estimatesLoading={estimatesLoading} />
-          ))}
-        </ScenarioCatalogTable>
-      )}
+      <ScenarioCatalogTable label={`Scenarios in ${suite.name}`} columns={MEMBER_COLUMNS}>
+        {members.map((member) => (
+          <SuiteMemberRow key={member.entryId} member={member} estimatesLoading={estimatesLoading} />
+        ))}
+      </ScenarioCatalogTable>
     </CollapsibleCard>
   )
 }

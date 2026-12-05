@@ -65,18 +65,30 @@ export function memberDescription(member: SavedScenario): string | null {
   return member.preset?.preset.description || member.scenario?.description || null
 }
 
-/** The concrete techniques a member runs, expanding any technique set it pins. */
+/**
+ * The concrete techniques a member runs, expanding any technique set it pins.
+ *
+ * A selection is a technique or set name with optional modifiers, such as
+ * 'all:converter.base64' (see `pyrit/scenario/core/technique_tokens.py`). The run executes
+ * each concrete technique once with every modifier that reaches it, so each is listed once
+ * with those modifiers.
+ */
 export function memberTechniqueNames(member: SavedScenario): string[] {
   const { preset, scenario } = member
   const selections = preset?.preset.techniques
   if (!selections || selections.length === 0) {
     return uniqueNames(scenario?.default_techniques ?? [])
   }
-  return uniqueNames(selections.flatMap((name) => {
-    // A set selector may carry a modifier, such as 'all:<converter>'; its base names the set.
-    const members = scenario ? techniqueSetMembers(scenario, name.split(':')[0] ?? name) : []
-    return members.length > 0 ? members : [name]
-  }))
+  const modifiersByTechnique = new Map<string, string[]>()
+  for (const selection of selections) {
+    const [base = selection, ...rest] = selection.split(':')
+    const modifiers = rest.filter((modifier) => modifier.length > 0)
+    const members = scenario ? techniqueSetMembers(scenario, base) : []
+    for (const name of members.length > 0 ? members : [base]) {
+      modifiersByTechnique.set(name, uniqueNames([...(modifiersByTechnique.get(name) ?? []), ...modifiers]))
+    }
+  }
+  return [...modifiersByTechnique].map(([name, modifiers]) => [name, ...modifiers].join(':'))
 }
 
 export function memberDatasetNames(member: SuiteMember): string[] {
@@ -90,9 +102,9 @@ function suiteIssues(item: ScenarioSuiteResponse): PresetIssue[] {
   return item.entry_statuses.flatMap((status) => status.issues)
 }
 
-/** A preset with issues cannot launch here, so only the Registry lists it. */
+/** A preset with no scenarios or with issues cannot launch, so only the Registry lists it. */
 export function suiteNeedsAttention(item: ScenarioSuiteResponse): boolean {
-  return suiteIssues(item).length > 0
+  return item.suite.entries.length === 0 || suiteIssues(item).length > 0
 }
 
 /**

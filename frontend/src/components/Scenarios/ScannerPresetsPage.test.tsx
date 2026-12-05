@@ -92,17 +92,18 @@ describe('ScannerPresetsPage', () => {
     mockEstimateRun.mockResolvedValue(makeRunSize(90))
   })
 
-  it('lists launchable presets by name and leaves broken ones to the Registry', async () => {
+  it('lists launchable presets by name and leaves broken and empty ones to the Registry', async () => {
     renderPage()
 
     expect(screen.getByText('Loading presets...')).toBeInTheDocument()
-    expect(await screen.findByRole('heading', { level: 3, name: /^empty_set/ })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 3, name: /^garak_sweep/ })).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 2, name: 'Presets' })).toBeInTheDocument()
     expect(screen.getByText('Saved sets of scenarios you can launch together.')).toBeInTheDocument()
     expect(screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent?.split(' ')[0])).toEqual([
-      'empty_set', 'garak_sweep', 'release_gate',
+      'garak_sweep', 'release_gate',
     ])
     expect(screen.queryByText(/quarterly_comparison/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/empty_set/)).not.toBeInTheDocument()
   })
 
   it('searches presets by name, description, and the scenarios they run', async () => {
@@ -123,13 +124,12 @@ describe('ScannerPresetsPage', () => {
     expect(screen.getByTestId('no-results-state')).toHaveTextContent('No presets match "zzz"')
   })
 
-  it('explains why Launch is unavailable for an empty preset or while defaults load', async () => {
+  it('explains why Launch is unavailable while defaults load', async () => {
     renderPage(false)
 
-    const empty = await screen.findByRole('button', { name: 'Launch empty_set' })
-    expect(empty).toHaveAttribute('aria-disabled', 'true')
-    expect(empty).toHaveAccessibleDescription('Add a scenario to this preset in the Registry before launching it.')
-    expect(screen.getByRole('button', { name: 'Launch release_gate' })).toHaveAccessibleDescription(
+    const launch = await screen.findByRole('button', { name: 'Launch release_gate' })
+    expect(launch).toHaveAttribute('aria-disabled', 'true')
+    expect(launch).toHaveAccessibleDescription(
       'Launch is available once default labels and the Operation finish loading.',
     )
   })
@@ -147,7 +147,7 @@ describe('ScannerPresetsPage', () => {
     renderPage()
 
     const notice = await screen.findByTestId('presets-hidden-notice')
-    expect(notice).toHaveTextContent('1 preset needs attention and is hidden here.')
+    expect(notice).toHaveTextContent('2 presets need attention and are hidden here.')
     await user.click(within(notice).getByRole('button', { name: 'Fix in Registry' }))
 
     expect(screen.getByRole('status', { name: 'Current route' })).toHaveTextContent('/registry/scenario-presets')

@@ -84,13 +84,33 @@ describe('suiteMembers', () => {
     expect(memberTechniqueNames(defaults)).toEqual(['prompt_sending'])
   })
 
-  it('expands a technique set that carries a modifier', () => {
-    const [modified] = pair(membersFor([
+  it('expands a technique set that carries a modifier and keeps the modifier on each technique', () => {
+    const [modified, single] = pair(membersFor([
       makePresetResponse({ name: 'modified', scenario_name: 'airt.jailbreak', techniques: ['all:converter.base64'] }),
+      makePresetResponse({ name: 'single', scenario_name: 'airt.jailbreak', techniques: ['crescendo:converter.base64'] }),
+    ]))
+
+    expect(memberTechniqueNames(modified)).toEqual([
+      'prompt_sending:converter.base64',
+      'skeleton_key:converter.base64',
+    ])
+    expect(memberTechniqueNames(single)).toEqual(['crescendo:converter.base64'])
+  })
+
+  it('lists a technique once with every modifier that reaches it, as the run applies them', () => {
+    const [overlapping] = pair(membersFor([
+      makePresetResponse({
+        name: 'overlapping',
+        scenario_name: 'airt.jailbreak',
+        techniques: ['prompt_sending', 'all:converter.base64'],
+      }),
       makePresetResponse({ name: 'other', scenario_name: 'airt.jailbreak' }),
     ]))
 
-    expect(memberTechniqueNames(modified)).toEqual(['prompt_sending', 'skeleton_key'])
+    expect(memberTechniqueNames(overlapping)).toEqual([
+      'prompt_sending:converter.base64',
+      'skeleton_key:converter.base64',
+    ])
   })
 
   it('names pinned datasets, else the scenario defaults', () => {
@@ -114,6 +134,10 @@ describe('suite helpers', () => {
     expect(suiteNeedsAttention(makeSuite('broken', ['a'], {
       entryIssues: [[{ field: 'preset_name', message: 'Missing.' }]],
     }))).toBe(true)
+  })
+
+  it('flags a preset with no scenarios, since it cannot launch either', () => {
+    expect(suiteNeedsAttention(makeSuite('empty', []))).toBe(true)
   })
 
   it('lists the other presets that share a stored scenario', () => {

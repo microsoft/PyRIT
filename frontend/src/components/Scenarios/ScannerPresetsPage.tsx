@@ -27,7 +27,6 @@ import type { ScenarioSuiteResponse, TargetInstance } from '@/types'
 import { useScannerPresetsPageStyles } from './ScannerPresetsPage.styles'
 
 const DEFAULTS_LOADING_REASON = 'Launch is available once default labels and the Operation finish loading.'
-const NO_SCENARIOS_REASON = 'Add a scenario to this preset in the Registry before launching it.'
 
 interface ScannerPresetsPageProps {
   targets: TargetInstance[]
@@ -45,17 +44,6 @@ interface ScannerPresetsPageProps {
 interface Launching {
   readonly item: ScenarioSuiteResponse
   readonly members: SuiteMember[]
-}
-
-function launchBlockedReason(
-  item: ScenarioSuiteResponse,
-  defaultsReady: boolean,
-  operationBlockedReason: string | null,
-): string | null {
-  if (item.suite.entries.length === 0) {
-    return NO_SCENARIOS_REASON
-  }
-  return defaultsReady ? null : operationBlockedReason ?? DEFAULTS_LOADING_REASON
 }
 
 function hiddenMessage(count: number): string {
@@ -102,6 +90,7 @@ export default function ScannerPresetsPage({
     setChangedNotice(`'${name}' or one of its scenarios changed while you were launching it. Review it and launch again.`)
   }
 
+  const launchBlockedReason = defaultsReady ? null : operationBlockedReason ?? DEFAULTS_LOADING_REASON
   const hasPresets = launchable.length > 0
   const hiddenCount = library.suites.length - launchable.length
   const showHidden = hasPresets && hiddenCount > 0
@@ -222,7 +211,7 @@ export default function ScannerPresetsPage({
               item={item}
               members={members}
               estimatesLoading={library.estimatesLoading}
-              launchBlockedReason={launchBlockedReason(item, defaultsReady, operationBlockedReason)}
+              launchBlockedReason={launchBlockedReason}
               onLaunch={() => setLaunching({ item, members })}
             />
           ))}
