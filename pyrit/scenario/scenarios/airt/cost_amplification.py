@@ -13,13 +13,13 @@ from pyrit.common.path import EXECUTOR_RED_TEAM_PATH
 from pyrit.executor.attack import RedTeamingAttack
 from pyrit.models import Parameter, ScenarioRunPlanGroupKind, SeedGroupRequirements, SeedPrompt
 from pyrit.prompt_target import CapabilityName, PromptTarget, TargetRequirements
+from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
-from pyrit.scenario.core.scenario_target_defaults import get_default_adversarial_target
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.scenario.core.technique_requirements import TechniqueRequirements
 from pyrit.score import FloatScaleThresholdScorer, TokenAmplificationScorer, TrueFalseScorer
