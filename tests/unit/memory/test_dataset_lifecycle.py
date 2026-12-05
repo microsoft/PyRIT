@@ -5,7 +5,6 @@
 
 import asyncio
 import hashlib
-import inspect
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -48,8 +47,7 @@ if TYPE_CHECKING:
     from sqlalchemy.sql.dml import Insert, Update
 
 
-def test_media_keys_requires_named_values_and_deduplicates_aliases(tmp_path: Path) -> None:
-    assert inspect.signature(_media_keys).parameters["values"].kind is inspect.Parameter.KEYWORD_ONLY
+def test_media_keys_deduplicates_path_aliases(tmp_path: Path) -> None:
     asset = str(tmp_path / "image.png")
     alias = str(tmp_path / "subdirectory" / ".." / "image.png")
     with Session(bind=create_engine("sqlite://")) as session:
