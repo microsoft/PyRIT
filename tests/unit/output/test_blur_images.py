@@ -198,6 +198,20 @@ def test_markdown_blur_failure_emits_text_link_to_original(tmp_path, monkeypatch
     assert not lines[0].startswith("!")
 
 
+def test_markdown_image_link_encodes_local_filename(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "figure #1 (50%).png"
+    path.write_bytes(_make_image_bytes())
+    lines = _ConcreteMarkdown()._format_image_content(image_path=str(path))
+    assert lines == ["![Image](figure%20%231%20%2850%25%29.png)\n"]
+
+
+def test_markdown_image_link_preserves_remote_storage_url():
+    url = "https://example.test/images/figure%201.png?version=2"
+    lines = _ConcreteMarkdown()._format_image_content(image_path=url)
+    assert lines == [f"![Image]({url})\n"]
+
+
 def test_markdown_format_image_content_handles_cross_drive_path(tmp_path):
     """Cross-drive fallback should emit a file URI, not a bare absolute path."""
     image_path = str(tmp_path / "img.png")
