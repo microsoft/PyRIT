@@ -499,6 +499,8 @@ export interface TargetCapabilities {
   supports_web_search?: boolean
   supported_input_modalities: string[]
   supported_output_modalities: string[]
+  /** File types accepted as file input: MIME types, `type/*` families, or `*\/*` for any file. */
+  input_file_types?: string[]
 }
 
 export interface TargetIdentifier {
@@ -1531,6 +1533,8 @@ export interface DatasetInfo {
   selection_key: string
   loaded: boolean
   provider_available: boolean
+  /** Whether Regenerate generates this stored dataset again with its saved generation settings. */
+  regeneration_available?: boolean
   provider?: DatasetProviderInfo | null
   origins?: string[]
   logical_examples: number | null

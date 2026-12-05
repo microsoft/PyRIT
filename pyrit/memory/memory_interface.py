@@ -1142,6 +1142,76 @@ class MemoryInterface(abc.ABC):
         async with await self.get_session_async() as session:
             return [entry.get_prompt_generation() for entry in (await session.scalars(statement)).all()]
 
+    async def get_newest_completed_prompt_generations_async(
+        self, *, dataset_names: Collection[str]
+    ) -> dict[str, PromptGenerationRecord]:
+        """
+        Read the most recently completed prompt generation of each named dataset, without checkpoints or summaries.
+
+        A dataset's stored seeds come from the generation that completed last, which isn't always the one
+        created last: a cancelled generation can be retried after a newer one completed. A completed
+        generation's request and targets are enough to run it again; leaving out the checkpoints, which can
+        be large, keeps the read small.
+
+        Args:
+            dataset_names (Collection[str]): The dataset names.
+
+        Returns:
+            dict[str, PromptGenerationRecord]: The generation of each name that has a completed one, keyed by
+                dataset name. Every field is read except ``checkpoint`` and ``summary``, which are None.
+        """
+        names = list(dict.fromkeys(dataset_names))
+        generations: dict[str, PromptGenerationRecord] = {}
+        async with await self.get_session_async() as session:
+            for start in range(0, len(names), self._MAX_BIND_VARS):
+                statement = self._newest_completed_prompt_generations_statement(
+                    dataset_names=names[start : start + self._MAX_BIND_VARS]
+                )
+                for row in (await session.execute(statement)).all():
+                    generation = PromptGenerationRecord.model_validate(
+                        {**row._asdict(), "status": PromptGenerationStatus.COMPLETED}
+                    )
+                    generations[generation.dataset_name] = generation
+        return generations
+
+    @staticmethod
+    def _newest_completed_prompt_generations_statement(*, dataset_names: Sequence[str]) -> Select[*tuple[Any, ...]]:
+        entry = PromptGenerationEntry
+        ranked = (
+            select(
+                entry.id.label("id"),
+                func.row_number()
+                .over(partition_by=entry.dataset_name, order_by=(entry.completed_at.desc(), entry.id))
+                .label("rank"),
+            )
+            .where(entry.status == PromptGenerationStatus.COMPLETED.value, entry.dataset_name.in_(dataset_names))
+            .subquery()
+        )
+        return (
+            select(
+                entry.id,
+                entry.generator,
+                entry.dataset_name,
+                entry.execution_id,
+                entry.request,
+                entry.targets,
+                entry.pause_for_review,
+                entry.review_completed,
+                entry.group_id,
+                entry.group_label,
+                entry.group_index,
+                entry.progress,
+                entry.error,
+                entry.created_by,
+                entry.created_at,
+                entry.updated_at,
+                entry.started_at,
+                entry.completed_at,
+            )
+            .join(ranked, ranked.c.id == entry.id)
+            .where(ranked.c.rank == 1)
+        )
+
     async def get_prompt_generation_async(self, *, generation_id: uuid.UUID) -> PromptGenerationRecord | None:
         """
         Read one prompt generation.
@@ -6956,6 +7026,77 @@ class MemoryInterface(abc.ABC):
             next_after = DecodedKeysetCursor(timestamp=last["first_added"], identifier=str(last["example_id"]))
         return seeds, total, next_after
 
+    def _execute_get_newest_objective_examples(self, *, dataset_names: Sequence[str]) -> dict[str, list[SeedRecord]]:
+        """
+        Read the newest logical example with an objective in each named dataset, without counting or paging.
+
+        Returns:
+            dict[str, list[SeedRecord]]: The stored members of each dataset's example, objectives first.
+        """
+        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
+        logical_id_key = func.lower(sql_cast(logical_id, String(36)))
+        examples: dict[str, list[SeedRecord]] = {}
+        with closing(self._get_session()) as session:
+            # The member read binds a name and an example ID per dataset, so half the bind limit fits both.
+            batch = max(1, self._MAX_BIND_VARS // 2)
+            for start in range(0, len(dataset_names), batch):
+                names = list(dataset_names[start : start + batch])
+                with_objective = (
+                    select(SeedEntry.dataset_name.label("dataset_name"), logical_id.label("example_id"))
+                    .where(SeedEntry.dataset_name.in_(names), SeedEntry.seed_type == "objective")
+                    .distinct()
+                    .subquery()
+                )
+                grouped = (
+                    select(
+                        SeedEntry.dataset_name.label("dataset_name"),
+                        logical_id.label("example_id"),
+                        logical_id_key.label("example_id_key"),
+                        func.min(SeedEntry.date_added).label("first_added"),
+                    )
+                    .join(
+                        with_objective,
+                        and_(
+                            SeedEntry.dataset_name == with_objective.c.dataset_name,
+                            logical_id == with_objective.c.example_id,
+                        ),
+                    )
+                    .where(SeedEntry.dataset_name.in_(names))
+                    .group_by(SeedEntry.dataset_name, logical_id, logical_id_key)
+                    .subquery()
+                )
+                ranked = select(
+                    grouped.c.dataset_name,
+                    grouped.c.example_id,
+                    func.row_number()
+                    .over(
+                        partition_by=grouped.c.dataset_name,
+                        order_by=(grouped.c.first_added.desc(), grouped.c.example_id_key.desc()),
+                    )
+                    .label("rank"),
+                ).subquery()
+                newest = {
+                    row.dataset_name: row.example_id
+                    for row in session.execute(
+                        select(ranked.c.dataset_name, ranked.c.example_id).where(ranked.c.rank == 1)
+                    )
+                }
+                if not newest:
+                    continue
+                entries = session.scalars(
+                    select(SeedEntry)
+                    .where(SeedEntry.dataset_name.in_(list(newest)), logical_id.in_(list(newest.values())))
+                    .order_by(
+                        case((SeedEntry.seed_type == "objective", 0), else_=1),
+                        SeedEntry.sequence,
+                        func.lower(sql_cast(SeedEntry.id, String(36))),
+                    )
+                ).all()
+                for entry in entries:
+                    if newest[entry.dataset_name] == (entry.prompt_group_id or entry.id):
+                        examples.setdefault(entry.dataset_name, []).append(entry.get_seed_record())
+        return examples
+
     def _execute_get_seed_example(self, *, dataset_name: str | None, example_id: uuid.UUID) -> list[SeedRecord]:
         """
         Read one complete logical seed example.
@@ -7244,16 +7385,24 @@ class MemoryInterface(abc.ABC):
         # If we have filtered seeds, we want to get all seeds in the same group
         # This allows us to filter by one modality (e.g. audio) and get the whole group (e.g. audio + text)
         if seeds:
-            related_prompt_group_ids = {seed.prompt_group_id for seed in seeds if seed.prompt_group_id}
+            # A de-duplicated list, so the ids can be sliced into chunks.
+            related_prompt_group_ids = list(
+                dict.fromkeys(seed.prompt_group_id for seed in seeds if seed.prompt_group_id)
+            )
             if related_prompt_group_ids:
                 # Seeds without a group can't be found by group ID, so keep them as matched.
                 ungrouped_seeds = [seed for seed in seeds if not seed.prompt_group_id]
-                seeds = [
-                    *self._dispatch_memory_operation(
-                        "get_seeds", self._execute_get_seeds, prompt_group_ids=list(related_prompt_group_ids)
-                    ),
-                    *ungrouped_seeds,
+                # One query per chunk, so a large match stays under the backend's bind variable limit.
+                grouped_seeds = [
+                    seed
+                    for start in range(0, len(related_prompt_group_ids), self._MAX_BIND_VARS)
+                    for seed in self._dispatch_memory_operation(
+                        "get_seeds",
+                        self._execute_get_seeds,
+                        prompt_group_ids=related_prompt_group_ids[start : start + self._MAX_BIND_VARS],
+                    )
                 ]
+                seeds = [*grouped_seeds, *ungrouped_seeds]
 
         # Deduplicate seeds to ensure we don't have duplicate prompts in the groups
         if seeds:
@@ -12567,6 +12716,30 @@ class MemoryInterface(abc.ABC):
             seed_types=seed_types,
             value_search=value_search,
             value_pattern=value_pattern,
+        )
+
+    async def get_newest_objective_examples_async(
+        self, *, dataset_names: Collection[str]
+    ) -> dict[str, list[SeedRecord]]:
+        """
+        Read the newest logical example that contains an objective in each of several datasets, in one batch.
+
+        For each name, the example is the one ``get_seed_examples_async(dataset_name=name, limit=1,
+        seed_types=["objective"])`` returns first, with the same members in the same order, but nothing is
+        counted or paged.
+
+        Args:
+            dataset_names (Collection[str]): Non-empty dataset names.
+
+        Returns:
+            dict[str, list[SeedRecord]]: The stored members of each dataset's example, objectives first. A dataset
+                with no objective, or with no seeds, is left out.
+        """
+        names = list(dict.fromkeys(dataset_names))
+        if not names:
+            return {}
+        return await self._run_database_operation_async(
+            self._execute_get_newest_objective_examples, dataset_names=names
         )
 
     async def get_seed_example_async(self, *, dataset_name: str | None, example_id: uuid.UUID) -> list[SeedRecord]:

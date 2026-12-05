@@ -74,8 +74,8 @@ import ScenarioEstimateSection from './ScenarioEstimateSection'
 import ScenarioRunPreviewDialog from './ScenarioRunPreviewDialog'
 import ScenarioTechniqueSection from './ScenarioTechniqueSection'
 import {
-  datasetCanRefresh, datasetLoadingChoice, datasetsNeedingImport, datasetTotalLimit, scenarioDatasetDefaults,
-  scenarioDatasetOptions,
+  datasetCanRefresh, datasetLoadingChoice, datasetRegenerates, datasetsNeedingImport, datasetTotalLimit,
+  scenarioDatasetDefaults, scenarioDatasetOptions,
 } from './datasetPresentation'
 import { formatCarriedParameterPreview } from './scenarioLaunchPresentation'
 import { normalizeScenarioMarkdown } from './scenarioMarkdown'
@@ -707,13 +707,17 @@ function ScenarioLaunchForm({
   const checkingRefreshPolicies = supportsDatasets && selectedDatasetNames.length > 0 && currentDatasetEstimate === null
   const unconfirmedRefreshPolicies = supportsDatasets && selectedDatasetNames.length > 0
     && !checkingRefreshPolicies && confirmedDatasetSettings === undefined
-  // A stored dataset with no provider keeps its copy under Regenerate, so only datasets that can refresh are
+  // A stored dataset that can't refresh keeps its copy under Regenerate, so only datasets that can refresh are
   // named. One the listing can't describe yet stays named, and is reported below as unchecked.
-  const refreshDatasets = [...new Set((confirmedDatasetSettings?.sources ?? [])
-    .filter((source) => {
-      const metadata = datasetMetadata.items.find((item) => item.name === source.name)
-      return source.fetch === 'always' && (metadata === undefined || datasetCanRefresh(metadata, source))
-    }).map((source) => source.name))]
+  const refreshSources = (confirmedDatasetSettings?.sources ?? []).filter((source) => {
+    const metadata = datasetMetadata.items.find((item) => item.name === source.name)
+    return source.fetch === 'always' && (metadata === undefined || datasetCanRefresh(metadata, source))
+  })
+  const refreshDatasets = [...new Set(refreshSources.map((source) => source.name))]
+  // Regenerating runs generation again, which costs model calls, so these datasets are named on their own.
+  const regeneratedDatasets = [...new Set(refreshSources.filter((source) => datasetRegenerates(
+    datasetMetadata.items.find((item) => item.name === source.name), source,
+  )).map((source) => source.name))]
   const editedRefreshDatasets = refreshDatasets.filter((name) => {
     const metadata = datasetMetadata.items.find((item) => item.name === name)
     return metadata?.loaded && (!metadata.origins?.length
@@ -1271,6 +1275,7 @@ function ScenarioLaunchForm({
               // A rejected request cannot launch, so its refresh effects do not apply.
               unconfirmed: unconfirmedRefreshPolicies && runEstimate.rejection === null,
               refreshed: refreshDatasets,
+              regenerated: regeneratedDatasets,
               edited: editedRefreshDatasets,
               unchecked: uncheckedRefreshDatasets,
             }}

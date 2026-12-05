@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 
 import { Badge, Text, Tooltip } from '@fluentui/react-components'
 import type { TargetInstance } from '../../types'
+import { describeFileTypes } from '../../utils/fileTypes'
 import { targetEndpoint, targetModelName, targetType, targetUnderlyingModelName } from '../../utils/targetIdentity'
 import { formatTargetParams } from '../../utils/targetParams'
 import { useTargetBadgeStyles } from './TargetBadge.styles'
@@ -55,6 +56,7 @@ export default function TargetBadge({ target, picker, emptyLabel = 'No target se
     ? CAPABILITY_LABELS.filter(c => target?.capabilities?.[c.key]).map(c => c.label)
     : []
   const inputModalities = target?.capabilities?.supported_input_modalities ?? []
+  const fileTypes = target?.capabilities?.input_file_types
   const outputModalities = target?.capabilities?.supported_output_modalities ?? []
   const params = formatParams(target?.target_specific_params)
 
@@ -83,6 +85,9 @@ export default function TargetBadge({ target, picker, emptyLabel = 'No target se
           <span className={styles.sectionLabel}>Modalities</span>
           {inputModalities.length > 0 && (
             <Text size={200}>In: {inputModalities.join(', ')}</Text>
+          )}
+          {inputModalities.includes('binary_path') && fileTypes && (
+            <Text size={200}>Files: {describeFileTypes(fileTypes)}</Text>
           )}
           {outputModalities.length > 0 && (
             <Text size={200}>Out: {outputModalities.join(', ')}</Text>

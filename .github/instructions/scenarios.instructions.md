@@ -167,8 +167,10 @@ Options:
 - Set the fetch policy on the configuration, for the whole scan.
   `fetch=DatasetFetchPolicy.IF_MISSING` prepares absent configured or registered datasets.
   `ALWAYS` fetches with `cache=False` and atomically replaces the complete stored dataset for
-  a new run. A stored dataset with no configured or registered provider keeps its stored copy,
-  and a warning names it; a missing one still fails. A filter miss must never trigger another fetch.
+  a new run. A stored dataset with no configured or registered provider is generated again from
+  the settings its prompt generation recorded (`get_recorded_generation_providers_async`) when it
+  can be; otherwise it keeps its stored copy, and a warning names it and why. A missing one still
+  fails. A filter miss must never trigger another fetch.
 - With `IF_MISSING`, stored rows win even if a configured provider's inputs change.
   Refresh can remove manual edits; started runs keep their planned seeds. All provider results
   are fetched and checked before any dataset write. Candidates and retained sources must
