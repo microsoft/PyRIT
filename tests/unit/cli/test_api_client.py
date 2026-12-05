@@ -869,7 +869,9 @@ async def test_list_converters_async(client, mock_httpx_client):
         ("list_converters_async", {"items": [{"converter_id": "local"}]}, "identifier"),
     ],
 )
-async def test_catalog_list_rejects_incomplete_responses(client, mock_httpx_client, method, payload, field):
+async def test_catalog_list_rejects_incomplete_responses_async(
+    client: PyRITApiClient, mock_httpx_client: AsyncMock, method: str, payload: dict[str, Any], field: str
+) -> None:
     mock_httpx_client.get.return_value = _make_response(json_data=payload)
     with pytest.raises(ValidationError, match=field):
         await getattr(client, method)()
