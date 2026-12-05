@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from pyrit.converter.text_selection_strategy import WordSelectionStrategy
 from pyrit.converter.word_level_converter import WordLevelConverter
 
 _SQUARE = "ABCDEFGHIKLMNOPQRSTUVWXYZ"  # 25 letters, I/J merged (no J)
@@ -47,6 +48,18 @@ class PolybiusConverter(WordLevelConverter):
     # Each letter -> its two-digit (row, column) coordinate on the 5x5 square; J shares I's cell.
     _ENCODING = {letter: f"{index // 5 + 1}{index % 5 + 1}" for index, letter in enumerate(_SQUARE)}
     _ENCODING["J"] = _ENCODING["I"]
+
+    def __init__(self, *, word_selection_strategy: WordSelectionStrategy | None = None) -> None:
+        """
+        Initialize the Polybius converter.
+
+        Args:
+            word_selection_strategy (WordSelectionStrategy | None): Strategy for selecting which words
+                to convert. If None, all words will be converted.
+        """
+        # ``join_words`` always writes the ``<space>`` token, so words are always split on a single
+        # space; a custom separator would be relabelled as a space and make the encoding ambiguous.
+        super().__init__(word_selection_strategy=word_selection_strategy, word_split_separator=" ")
 
     async def convert_word_async(self, word: str) -> str:
         """

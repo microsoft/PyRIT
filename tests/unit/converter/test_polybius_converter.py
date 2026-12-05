@@ -121,6 +121,12 @@ async def test_polybius_converter_identifier_records_word_split_separator():
     assert params["word_split_separator"] == " "
 
 
+def test_polybius_converter_rejects_custom_word_split_separator():
+    # join_words always writes the "<space>" token, so the split separator is pinned to a space.
+    with pytest.raises(TypeError):
+        PolybiusConverter(word_split_separator=",")  # type: ignore[call-arg]
+
+
 async def test_polybius_converter_input_not_supported():
     converter = PolybiusConverter()
     with pytest.raises(ValueError):
