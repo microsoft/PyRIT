@@ -88,6 +88,11 @@ def _write_temporary_config_file(*, content: bytes, suffix: str) -> Path:
         return Path(temporary_file.name)
 
 
+def _normalize_local_configuration_content(content: str) -> str:
+    """Normalize local configuration line endings to the representation used by reads."""
+    return content.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _validate_configuration_content(content: str) -> None:
     """Validate YAML configuration content without executing initializers."""
     try:
@@ -104,11 +109,13 @@ def _validate_configuration_content(content: str) -> None:
 
 def _replace_local_config_file(*, path: Path, content: str) -> None:
     """Atomically replace a local configuration file."""
+    content = _normalize_local_configuration_content(content)
     path.parent.mkdir(parents=True, exist_ok=True)
     with ExitStack() as cleanup:
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
+            newline="\n",
             dir=path.parent,
             prefix=f".{path.name}.",
             suffix=".tmp",
@@ -188,6 +195,8 @@ class ConfigurationFileService:
         Returns:
             str: The version token for the persisted content.
         """
+        if not _is_azure_blob_uri(self._source):
+            content = _normalize_local_configuration_content(content)
         _validate_configuration_content(content)
         async with self._update_lock:
             current_content, exists = await self._read_state_async()
