@@ -971,6 +971,64 @@ from `frontend`. Set `PYRIT_PYTHON` to this worktree's Python interpreter if Vit
 find `python` (for example, `<worktree>\.venv\Scripts\python.exe` on Windows).
 Stop these test-owned servers after the run.
 
+### Agent conversations
+
+The Agent pane talks to the agent through these endpoints. A registered target can act as
+the agent if its type runs tool calls itself, as `OpenAIResponseTarget` does. Its model must also be
+known to support tool calls, system prompts, and multi-turn conversations, and the backend
+must be able to copy it. The status endpoint lists each target that can't, with the reason.
+
+- `GET /api/agent/status` - Which targets can act as the agent, and why the others can't.
+- `POST /api/agent/conversations` - Start a conversation with its first message. The body
+  takes `message`, `agent_target_registry_name`, `operator`, and an optional `page_reference`
+  (the attack, scan, or page the operator is viewing), saved with the message and named to the
+  agent in a note before it. Returns **202** with `conversation_id` and `turn_id` before the
+  reply arrives, or **400**, with nothing saved, for a blank message or a target that can't act
+  as the agent, including one whose settings rule out a copy for the turn (such as `n` above 1).
+- `POST /api/agent/conversations/{id}/turns` - Send the next message, with the same body.
+  Returns **202**, or **409** while a reply is still running.
+- `GET /api/agent/conversations?operator=&limit=&cursor=` - Saved conversations, most recently
+  updated first, each with its `last_state`: `responding` while a turn runs; `stopped`, `failed`,
+  or `interrupted` when the last turn ended without a reply, including one cut off as after a
+  crash; and null otherwise. Repeat `operator` to list any of several operators' conversations.
+  A cursor works only with the operators it was listed with; another returns **400**.
+- `GET /api/agent/conversations/{id}?after=&wait_ms=` - The messages after sequence `after`,
+  in the same format as attack messages, plus the running turn (`active_turn`), `interrupted`,
+  and `can_continue`. `interrupted` is true when the last reply was cut off and nothing was saved,
+  as after a crash. `can_continue` is true when the caller owns the conversation. `wait_ms`
+  (0-1000) waits for the reply to finish, without cancelling it. Keep reading until
+  `active_turn` is null.
+- `POST /api/agent/conversations/{id}/turns/{turn_id}/stop` - Stop the reply. Returns
+  **204** once the turn has ended, or **404** if it already ended, for example because the
+  reply just finished. Read the conversation again to see how it ended.
+
+Anyone can list and read conversations, but only a conversation's owner can send or stop
+(others get **403**). The owner is whoever started it: the signed-in user, or, in local mode,
+the local user. `operator` only labels a new conversation and is ignored with sign-in.
+
+Agent conversations are saved in their own tables, never in attack memory. When a turn ends
+without a reply, because it was stopped, failed, hit the five-minute limit, or was
+interrupted, it is saved as an assistant error message with
+`prompt_metadata.agent_turn_outcome`. A failed turn's message names the error that ended
+it, and the backend logs it with its traceback. If the target's tool loop stops early, after 10
+rounds of tool calls or on a malformed call, the calls it made are saved and the turn ends as
+failed.
+
+Each turn sends through a copy of its agent target whose tools are this server's
+[REST tools](#rest-tools), the operations the [MCP endpoint](#mcp) serves, called in-process with the
+caller's `Authorization` header, so lookups see what the caller can. The copy runs those tools
+itself and keeps none of the target's own tools or tool settings. The model's tool calls
+and their results are saved in the conversation, and later turns send them back to the model.
+While a turn runs, `active_turn.lookups` lists the lookups it has finished; a turn that ends
+without a reply saves only its turn end. A scan the agent starts with `start_scenario_run` is
+labeled with the conversation's `operator`, replacing any the model passed. A turn end still
+records any scan the agent started, in `prompt_metadata.agent_turn_scans` (`null` if the start
+never returned) and in its text, and the next turn tells the model, so it isn't started twice.
+
+Each conversation runs one turn at a time, inside this backend process. Live runtime
+reinitialization waits for running turns, and shutdown saves them as interrupted. Nothing
+retries a turn.
+
 ### REST tools
 
 MCP tools are generated from this server's OpenAPI document; none are hand-written. To offer

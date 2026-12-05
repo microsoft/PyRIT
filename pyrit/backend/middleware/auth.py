@@ -187,6 +187,24 @@ def caller_principal(request: Request) -> str | None:
     return f"entra:{policy.tenant_id}:{user.oid}"
 
 
+def current_user_alias(request: Request) -> str | None:
+    """
+    Return the signed-in user's alias, the lowercased part of their email before the ``@``.
+
+    Routes use it as the operator, ignoring any operator the request body names.
+
+    Args:
+        request (Request): The request whose authenticated user to read.
+
+    Returns:
+        str | None: The alias, or None when nobody is signed in.
+    """
+    user: object = getattr(request.state, "user", None)
+    if not isinstance(user, AuthenticatedUser):
+        return None
+    return user.email.split("@", 1)[0].lower()
+
+
 class EntraAuthMiddleware(BaseHTTPMiddleware):
     """Authenticate API requests through Microsoft Graph."""
 

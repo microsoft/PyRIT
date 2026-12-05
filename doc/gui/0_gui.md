@@ -39,6 +39,36 @@ to new work; changes do not alter saved results.
 
 ![Home page with workflows and recent work](images/home.png)
 
+## Agent pane
+
+Select **Agent** in the header to open the Agent pane from any page. It sits
+beside the page when there's room and opens over it in narrow windows. If the window
+narrows while the pane is beside the page, the pane closes, and it returns once
+there's room again. A message you type stays while you move between pages; after a
+refresh, the pane reopens if you left it open and returns to the conversation you had
+open, still following a reply in progress, but unsent text is cleared. Drag the pane's
+edge to resize it, or click the edge to step through three widths; the pane keeps its
+width after a refresh.
+
+The **Agent target** list shows only registered targets that can act as the agent.
+Send a message to get a reply from the agent target; while it replies, **Stop** ends
+only that reply, and the target can't be changed until the reply ends. The agent
+looks up Co-PyRIT data as you, and starts a scan only after describing it and getting
+your confirmation; the scan carries your operator label, and each reply shows what it
+looked up in a summary you can expand. Stopping a reply doesn't cancel a scan the
+agent already started; the conversation shows the scan's ID.
+
+Above the message box, a chip names the attack, scan, or page you're viewing, which
+your next message shares with the agent; remove it to leave the page out, or select
+**Share this page** to add it back. A reply's links to an attack, scan, or operation
+open that page in this tab and keep the conversation and your draft; its other links
+open in a new tab. In narrow windows, the pane closes whenever you open another page.
+
+Select **History** in the pane's header to return to a past conversation or start a
+**New conversation**; the **Operator** filter starts on you, and clearing or changing
+it lists other operators' conversations. Another operator's conversation opens read
+only: a banner replaces the message box, so only its owner can send or stop a reply.
+
 ## Chat
 
 Select **Attacks** in the sidebar to open Chat (`/attack/chat`), the manual conversation
@@ -53,6 +83,10 @@ While viewing dataset detail, the sidebar's **Datasets** action returns to the c
 Opening Datasets from another workspace does not select an unrelated Chat destination.
 Add an objective and
 select a chat scorer if you want automated assessment of responses.
+
+In a narrow chat area, the **Conversations** panel opens over the chat instead of
+beside it. If the area narrows while the panel is beside the chat, the panel closes,
+and it returns once there's room again unless you open it in the meantime.
 
 To score a saved response, open the objective outcome, expand **Automated scorer**,
 and select a scorer. **Apply scorer** evaluates only the latest saved assistant

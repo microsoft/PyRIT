@@ -76,6 +76,7 @@ async function mockNumericControlApis(page: Page): Promise<void> {
       '/api/auth/access': { isAdmin: true },
       '/api/health': { status: 'healthy' },
       '/api/runtime': READY_RUNTIME,
+      '/api/agent/status': { eligible_target_names: [], excluded_targets: [] },
       '/api/version': mockVersion({ display: 'Mock PyRIT', default_labels: { operator: 'test' } }),
       '/api/targets': {
         items: [makeTarget({ target_registry_name: 'mock-target' })],

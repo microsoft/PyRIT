@@ -166,6 +166,10 @@ async function installTouchTargetMocks(page: Page): Promise<void> {
       await route.fulfill(jsonResponse(READY_RUNTIME));
       return;
     }
+    if (apiPath === "/agent/status") {
+      await route.fulfill(jsonResponse({ eligible_target_names: [], excluded_targets: [] }));
+      return;
+    }
     if (apiPath === "/version") {
       await route.fulfill(
         jsonResponse({

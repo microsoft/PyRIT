@@ -436,6 +436,107 @@ export interface TargetPreferences {
 /** A saved Operation, or a name kept from before Operations were saved records. */
 export type OperationSelection = { readonly id: string } | { readonly name: string }
 
+/** Agent pane settings kept across refreshes. The draft is never saved. */
+export interface AgentPanePreferences {
+  readonly open: boolean
+  /** In pixels, at least 240. */
+  readonly width: number
+  readonly target: TargetReference | null
+  /** The open conversation, reopened after a refresh; null for a new one. */
+  readonly conversationId: string | null
+}
+
+export interface ExcludedAgentTarget {
+  readonly name: string
+  readonly reason: string
+}
+
+export interface AgentStatus {
+  readonly eligible_target_names: string[]
+  readonly excluded_targets: ExcludedAgentTarget[]
+}
+
+/**
+ * The attack, scan, or other page the operator is viewing. Attack and scan IDs are UUIDs; a page
+ * name is its navigation label. The agent gets only this and reads the record through lookups.
+ */
+export type AgentPageReference =
+  | { readonly kind: 'attack' | 'scan'; readonly id: string }
+  | { readonly kind: 'page'; readonly name: string }
+
+export interface AgentTurnRequest {
+  readonly message: string
+  readonly agent_target_registry_name: string
+  /** The labels bar's operator label, shown on a new conversation; the backend ignores it with sign-in. */
+  readonly operator: string | null
+  /** Left out when the operator removed it or the page has none. */
+  readonly page_reference?: AgentPageReference
+}
+
+export interface AgentTurnStarted {
+  readonly conversation_id: string
+  readonly turn_id: string
+}
+
+export interface AgentConversationSummary {
+  readonly id: string
+  readonly title: string
+  readonly operator: string | null
+  readonly created_at: string
+  readonly updated_at: string
+}
+
+/** A turn that's running, or how the last turn ended without a reply. */
+export type AgentLastState = 'responding' | 'stopped' | 'failed' | 'interrupted'
+
+export interface AgentConversationListItem extends AgentConversationSummary {
+  /** Null after a normal reply. */
+  readonly last_state: AgentLastState | null
+}
+
+/** A page of agent conversations, most recently updated first. */
+export interface AgentConversationListResponse {
+  readonly items: AgentConversationListItem[]
+  readonly pagination: PaginationInfo
+}
+
+export interface AgentLookup {
+  readonly name: string
+  readonly arguments: Record<string, unknown>
+  /** Whether the call didn't run, or ran and reported an error. */
+  readonly failed: boolean
+}
+
+export interface ActiveAgentTurn {
+  readonly id: string
+  readonly target_registry_name: string
+  /** The lookups the turn has finished so far, oldest first; absent until the backend reports them. */
+  readonly lookups?: AgentLookup[]
+}
+
+export interface AgentConversationResponse {
+  readonly conversation: AgentConversationSummary
+  readonly messages: BackendMessage[]
+  readonly active_turn: ActiveAgentTurn | null
+  /** Whether the last turn ended without a reply or a saved turn end, as after a crash. */
+  readonly interrupted: boolean
+  /** Whether the caller owns the conversation, so can send and stop. */
+  readonly can_continue: boolean
+}
+
+export type AgentConversationItem =
+  | {
+      readonly kind: 'operator' | 'reply' | 'turnEnd' | 'targetSwitch'
+      readonly key: string
+      readonly text: string
+    }
+  | {
+      /** All of one turn's tool calls, saved or still running, shown as one summary. */
+      readonly kind: 'lookups'
+      readonly key: string
+      readonly lookups: readonly AgentLookup[]
+    }
+
 export interface UserPreferences {
   readonly targets: Pick<TargetPreferences, 'adversarial'>
   readonly lastUsedTargets?: TargetPreferences
@@ -448,6 +549,7 @@ export interface UserPreferences {
   readonly chatMarkdown: boolean
   readonly chatScorer?: RegisteredComponentReference | null | undefined
   readonly sidebarExpanded?: boolean
+  readonly agentPane?: AgentPanePreferences
 }
 
 export interface RegisteredComponentReference {

@@ -1,8 +1,9 @@
-import { memo } from 'react'
+import { memo, useMemo } from 'react'
 
 import { mergeClasses } from '@fluentui/react-components'
 import Markdown from 'react-markdown'
 import type { Components } from 'react-markdown'
+import { Link } from 'react-router'
 import remarkGfm from 'remark-gfm'
 
 import { useMarkdownContentStyles } from './MarkdownContent.styles'
@@ -14,6 +15,11 @@ interface MarkdownContentProps {
   testId?: string
   /** Optional themed class for the surface embedding the shared renderer. */
   className?: string
+  /**
+   * The allowlist for same-tab links: maps a link's href to an app path the router opens, or
+   * returns null to keep the new-tab link. Without it, every link opens in a new tab.
+   */
+  appLink?: (href: string) => string | null
 }
 
 // Render every link in a new tab. `rel="noopener noreferrer"` prevents the
@@ -58,14 +64,26 @@ const REMARK_PLUGINS = [remarkGfm]
  * model-generated content.
  *
  * Memoized because Markdown parsing is comparatively expensive and message
- * content is stable across the frequent re-renders of the message list.
+ * content is stable across the frequent re-renders of the message list; pass
+ * a stable `appLink` function to keep it that way.
  */
-function MarkdownContent({ content, testId, className }: MarkdownContentProps) {
+function MarkdownContent({ content, testId, className, appLink }: MarkdownContentProps) {
   const styles = useMarkdownContentStyles()
+  // A link `appLink` maps is a router link to the path it returned, never to the source's href, so `appLink`
+  // alone decides which links open in this tab. Images stay new-tab links.
+  const components = useMemo((): Components => (appLink === undefined ? MARKDOWN_COMPONENTS : {
+    ...MARKDOWN_COMPONENTS,
+    a: ({ href, children }) => {
+      const path = href ? appLink(href) : null
+      return path === null
+        ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+        : <Link to={path}>{children}</Link>
+    },
+  }), [appLink])
 
   return (
     <div className={mergeClasses(styles.root, className)} data-testid={testId}>
-      <Markdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>
+      <Markdown remarkPlugins={REMARK_PLUGINS} components={components}>
         {content}
       </Markdown>
     </div>

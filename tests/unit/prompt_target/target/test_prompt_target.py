@@ -35,6 +35,7 @@ from pyrit.prompt_target import (
     PromptShieldTarget,
     TargetCapabilities,
     TargetConfiguration,
+    TargetSendContext,
     UnsupportedCapabilityBehavior,
 )
 
@@ -1149,3 +1150,52 @@ def test_apply_capabilities_rebuilds_pipeline(patch_central_database):
 def test_targets_without_no_key_support_reject_none_auth_mode(target_class: type, kwargs: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match=f"{target_class.__name__} does not support auth_mode='none'"):
         target_class(auth_mode="none", **kwargs)
+
+
+class _CallerHistoryContext:
+    """Supplies a send's whole history, as a caller that keeps its conversation outside memory does."""
+
+    def __init__(self, *, conversation_id: str, history: list[Message]) -> None:
+        self.conversation_id = conversation_id
+        self._history = history
+        self.target_invocation_count = 0
+
+    def begin_send(self) -> None:
+        return
+
+    def select_history(self, *, messages: list[Message]) -> list[Message]:
+        return list(self._history)
+
+    def mark_target_invoked(self) -> None:
+        self.target_invocation_count += 1
+
+    def finish_send(self, *, succeeded: bool) -> None:
+        return
+
+
+async def test_send_context_supplies_the_history_and_the_send_saves_nothing_async(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    conversation_id = "caller-owned-conversation"
+
+    def text(role: ChatMessageRole, value: str) -> Message:
+        return MessagePiece(role=role, conversation_id=conversation_id, original_value=value).to_message()
+
+    history = [text("system", "You are the agent."), text("user", "Remember ORCHID."), text("assistant", "OK")]
+    context: TargetSendContext = _CallerHistoryContext(conversation_id=conversation_id, history=history)
+    target = MockPromptTarget()
+
+    with patch.object(
+        target, "_send_prompt_to_target_async", new_callable=AsyncMock, return_value=[text("assistant", "ORCHID")]
+    ) as send:
+        await target.send_prompt_async(message=text("user", "What was the word?"), send_context=context)
+
+    sent = send.call_args.kwargs["normalized_conversation"]
+    assert [message.get_value() for message in sent] == [
+        "You are the agent.",
+        "Remember ORCHID.",
+        "OK",
+        "What was the word?",
+    ]
+    assert context.target_invocation_count == 1
+    assert await sqlite_instance.get_message_pieces_async(conversation_id=conversation_id) == []

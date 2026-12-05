@@ -6,6 +6,11 @@ import { compatibility, COMPATIBILITY_HEADER } from './compatibility'
 import { getGraphScopes } from '../auth/msalConfig'
 import { MAX_SEED_SEARCH_LENGTH } from './seedSearch'
 import type {
+  AgentConversationListResponse,
+  AgentConversationResponse,
+  AgentStatus,
+  AgentTurnRequest,
+  AgentTurnStarted,
   ApplyChatScorerRequest,
   ApplyChatScorerResponse,
   AssertPolicyMetrics,
@@ -133,6 +138,8 @@ import type {
 } from '../types'
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api'
+// The longest the server waits for a running send or agent turn to end before answering a progress read.
+const PROGRESS_WAIT_MS = 1_000
 
 function withConfig(opts: {
   signal?: AbortSignal | undefined
@@ -431,6 +438,49 @@ export const runtimeApi = {
   },
 }
 
+export const agentApi = {
+  getStatus: async (): Promise<AgentStatus> => {
+    return (await apiClient.get('/agent/status')).data
+  },
+
+  startConversation: async (request: AgentTurnRequest): Promise<AgentTurnStarted> => {
+    return (await apiClient.post('/agent/conversations', request)).data
+  },
+
+  startTurn: async (conversationId: string, request: AgentTurnRequest): Promise<AgentTurnStarted> => {
+    return (await apiClient.post(`/agent/conversations/${encodeURIComponent(conversationId)}/turns`, request)).data
+  },
+
+  /** Lists conversations of any of `operators`, or everyone's when there are none; a cursor works only with its operators. */
+  listConversations: async ({ operators, limit, cursor }: {
+    readonly operators?: readonly string[]
+    readonly limit?: number
+    readonly cursor?: string
+  } = {}): Promise<AgentConversationListResponse> => {
+    const response = await apiClient.get('/agent/conversations', {
+      params: { operator: operators, limit, cursor },
+      paramsSerializer: { indexes: null },
+    })
+    return response.data
+  },
+
+  /** Reads messages after `after` (all when null), waiting up to `waitMs` for a running turn to end; 0 answers at once. */
+  getConversation: async (
+    conversationId: string, after: number | null, signal?: AbortSignal, waitMs: number = PROGRESS_WAIT_MS,
+  ): Promise<AgentConversationResponse> => {
+    const response = await apiClient.get(`/agent/conversations/${encodeURIComponent(conversationId)}`, withConfig({
+      params: after === null ? { wait_ms: waitMs } : { after, wait_ms: waitMs }, signal,
+    }))
+    return response.data
+  },
+
+  stopTurn: async (conversationId: string, turnId: string): Promise<void> => {
+    await apiClient.post(
+      `/agent/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}/stop`,
+    )
+  },
+}
+
 export const targetsApi = {
   detectCapabilities: async (target: TargetInstance): Promise<TargetInstance> => {
     const response = await apiClient.post<TargetInstance>(
@@ -630,7 +680,7 @@ export const attacksApi = {
   ): Promise<MessageSendStatus> => {
     const response = await apiClient.get(
       `/attacks/${encodeURIComponent(attackResultId)}/message-sends/${encodeURIComponent(sendId)}`,
-      withConfig({ params: { wait_ms: 1000 }, signal }),
+      withConfig({ params: { wait_ms: PROGRESS_WAIT_MS }, signal }),
     )
     return response.data
   },
@@ -720,7 +770,7 @@ export const scorersApi = {
 
 export const labelsApi = {
   getLabels: async (
-    source: 'attacks' | 'scenarios' = 'attacks',
+    source: 'attacks' | 'scenarios' | 'agent_conversations' = 'attacks',
     filters?: {
       operator?: string[]
       operation?: string[]

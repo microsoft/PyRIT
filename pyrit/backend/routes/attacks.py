@@ -15,6 +15,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import Field
 
+from pyrit.backend.middleware.auth import current_user_alias
 from pyrit.backend.models import (
     AddMessageRequest,
     AddMessageResponse,
@@ -87,9 +88,9 @@ async def save_conversation_async(*, body: SaveConversationRequest, request: Req
     Returns:
         The stored attack and conversation.
     """
-    user = getattr(request.state, "user", None)
-    if user is not None:
-        body.operator = user.email.split("@", 1)[0].lower()
+    alias = current_user_alias(request)
+    if alias is not None:
+        body.operator = alias
     try:
         return await get_attack_service().save_conversation_async(request=body)
     except PermissionError as exc:

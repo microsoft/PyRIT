@@ -14,6 +14,9 @@ export const useChatTargetPickerStyles = makeStyles({
       ...mobileTouchTarget,
     },
   },
+  labelHidden: {
+    flexWrap: 'nowrap',
+  },
   select: {
     position: 'absolute',
     inset: 0,

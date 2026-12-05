@@ -446,6 +446,15 @@ async def test_active_prompt_generation_rejects_apply_without_mutating(runtime: 
     lifecycle_module.close_services_async.assert_not_awaited()
 
 
+async def test_active_agent_turn_rejects_apply_without_mutating(runtime: RuntimeLifecycle) -> None:
+    with patch.object(lifecycle_module, "has_active_agent_turns", return_value=True):
+        await apply_async(runtime)
+
+    assert runtime.outcome == "busy"
+    assert runtime.state == "ready"
+    lifecycle_module.close_services_async.assert_not_awaited()
+
+
 @pytest.mark.parametrize("count", [1, 3])
 async def test_admitted_manual_send_blocks_reinitialization_without_an_http_request_async(
     runtime: RuntimeLifecycle,
