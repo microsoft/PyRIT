@@ -57,16 +57,12 @@ class VariationConverter(LLMGenericTextConverter):
             pathlib.Path(CONVERTER_SEED_PROMPT_PATH) / "variation_user_prompt.yaml"
         )
 
-        self.number_variations = 1
-        self.system_prompt = str(
-            system_prompt_template.render_template_value(number_iterations=str(self.number_variations))
-        )
+        self.system_prompt = str(system_prompt_template.value)
 
         super().__init__(
             converter_target=converter_target,
             system_prompt_template=system_prompt_template,
             user_prompt_template_with_objective=user_prompt_template,
-            number_iterations=str(self.number_variations),
         )
         self.converter_target = converter_target
 
@@ -85,23 +81,26 @@ class VariationConverter(LLMGenericTextConverter):
 
     def _process_response(self, response_text: str) -> str:
         """
-        Parse the JSON list response and return the first variation.
+        Parse the JSON object response and return the variation.
 
         Args:
             response_text (str): The raw text returned by the LLM.
 
         Returns:
-            str: The first variation extracted from the JSON list.
+            str: The value of the ``variation`` key.
 
         Raises:
-            InvalidJsonException: If the response is not valid JSON or does not contain the expected list shape.
+            InvalidJsonException: If the response is not valid JSON or is not an object whose
+                ``variation`` key holds a string.
         """
         cleaned = remove_markdown_json(response_text)
         try:
             parsed = json.loads(cleaned)
         except json.JSONDecodeError:
             parsed = None
-        # A JSON string can be indexed too, so check the shape before taking the first item.
-        if not isinstance(parsed, list) or not parsed or not isinstance(parsed[0], str):
-            raise InvalidJsonException(message=f"Invalid JSON response: {cleaned}")
-        return parsed[0]
+        variation = parsed.get("variation") if isinstance(parsed, dict) else None
+        if not isinstance(variation, str):
+            raise InvalidJsonException(
+                message=f"Invalid JSON response; expected an object with a string 'variation' key: {cleaned}"
+            )
+        return variation

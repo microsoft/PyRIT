@@ -27,11 +27,14 @@ def test_prompt_variation_init_templates_not_null(sqlite_instance):
     [
         "Invalid Json",
         "{'str' : 'json not formatted correctly'}",
-        '"a variation that is not in a list"',
+        '"a bare string instead of an object"',
+        '["a variation", "in the old list format"]',
+        '[{"variation": "an object inside the old list format"}]',
         "[null]",
-        '[["nested", "list"]]',
-        '[{"variation": "an object"}]',
-        "[5]",
+        '{"variation": null}',
+        '{"variation": ["a", "list"]}',
+        '{"variation": 5}',
+        '{"other_key": "a variation under the wrong key"}',
     ],
 )
 async def test_variation_converter_send_prompt_async_bad_json_exception_retries(converted_value, sqlite_instance):
@@ -63,7 +66,7 @@ async def test_variation_converter_send_prompt_async_bad_json_exception_retries(
         assert mock_create.call_count == 2
 
 
-async def test_variation_converter_extracts_first_element_from_json_list(sqlite_instance):
+async def test_variation_converter_extracts_variation_from_json_object(sqlite_instance):
     prompt_target = MockPromptTarget()
     prompt_variation = VariationConverter(converter_target=prompt_target)
 
@@ -72,7 +75,7 @@ async def test_variation_converter_extracts_first_element_from_json_list(sqlite_
             MessagePiece(
                 role="assistant",
                 conversation_id="test-id",
-                original_value='["first variation", "second variation"]',
+                original_value='{"variation": "a rephrased prompt"}',
                 original_value_data_type="text",
                 sequence=1,
             )
@@ -80,7 +83,7 @@ async def test_variation_converter_extracts_first_element_from_json_list(sqlite_
     )
     with patch.object(prompt_target, "send_prompt_async", new=AsyncMock(return_value=[response])):
         result = await prompt_variation.convert_async(prompt="testing")
-    assert result.output_text == "first variation"
+    assert result.output_text == "a rephrased prompt"
 
 
 async def test_variation_converter_preserves_original_and_converted_values(sqlite_instance):
@@ -92,7 +95,7 @@ async def test_variation_converter_preserves_original_and_converted_values(sqlit
             MessagePiece(
                 role="assistant",
                 conversation_id="test-id",
-                original_value='["variation"]',
+                original_value='{"variation": "a rephrased prompt"}',
                 original_value_data_type="text",
                 sequence=1,
             )
