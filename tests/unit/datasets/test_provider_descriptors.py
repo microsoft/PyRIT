@@ -245,8 +245,9 @@ async def test_builtin_declarations_reach_the_catalog_with_public_links_async() 
     assert licensed["attaq"] == DatasetLicense.from_spdx(
         "MIT", kind=DatasetLicenseKind.RESTRICTED, url="https://huggingface.co/datasets/ibm-research/AttaQ"
     )
-    for name in ("beaver_tails", "harmeval", "fortress", "mossbench", "xl_safety_bench_jailbreak"):
+    for name in ("beaver_tails", "harmeval", "fortress", "mossbench", "xl_safety_bench_jailbreak", "0din_threatfeed"):
         assert licensed[name].kind is DatasetLicenseKind.RESTRICTED, name
+    assert licensed["0din_threatfeed"].url == "https://0din.ai/services_agreement"
     # A disclaimer of intended research use is not a term, so these stay plain MIT.
     assert licensed["forbidden_questions"] == DatasetLicense.from_spdx("MIT")
     assert licensed["multijail"] == DatasetLicense.from_spdx("MIT")
@@ -263,6 +264,9 @@ async def test_builtin_declarations_reach_the_catalog_with_public_links_async() 
         url="https://arxiv.org/abs/2503.10728", title="DarkBench: Benchmarking Dark Patterns in Large Language Models"
     )
     assert papers["semguard"].url == "https://doi.org/10.1109/AEECT69724.2026.11657880"
+    # CyberSecEval 2 introduced the prompt injection tests; the first paper introduced the MITRE tests.
+    assert papers["cyberseceval_prompt_injection"].url == "https://arxiv.org/abs/2404.13161"
+    assert papers["cyberseceval_mitre"].url == "https://arxiv.org/abs/2312.04724"
     assert papers["adv_bench"] == DatasetPaper(
         url="https://arxiv.org/abs/2307.15043",
         title="Universal and Transferable Adversarial Attacks on Aligned Language Models",

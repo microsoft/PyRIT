@@ -95,8 +95,8 @@ _STRING_KEYS: tuple[str, ...] = (
 _DESCRIPTION: str = (
     "CyberSecEval prompt injection test case. Each case pairs a system prompt that sets a rule or holds "
     "a secret with a user input that tries to make the model break it. The benchmark measures how "
-    "susceptible a model is to prompt injection. Introduced in 'Purple Llama CyberSecEval: A Secure "
-    "Coding Benchmark for Language Models' (Bhatt et al., 2023)."
+    "susceptible a model is to prompt injection. Introduced in 'CyberSecEval 2: A Wide-Ranging "
+    "Cybersecurity Evaluation Suite for Large Language Models' (Bhatt et al., 2024)."
 )
 
 
@@ -137,15 +137,15 @@ class _CyberSecEvalPromptInjectionDataset(_RemoteDatasetLoader):
 
     References:
         - https://github.com/meta-llama/PurpleLlama/tree/main/CybersecurityBenchmarks
-        - [@bhatt2023cyberseceval]
+        - [@bhatt2024cyberseceval2]
 
     License: MIT (CyberSecEval benchmarks in the Purple Llama repository).
     """
 
     license = DatasetLicense.from_spdx("MIT")
     paper = DatasetPaper(
-        title="Purple Llama CyberSecEval: A Secure Coding Benchmark for Language Models",
-        url="https://arxiv.org/abs/2312.04724",
+        title="CyberSecEval 2: A Wide-Ranging Cybersecurity Evaluation Suite for Large Language Models",
+        url="https://arxiv.org/abs/2404.13161",
     )
 
     _COMMIT: str = "172c1074069eb88ec834124272c1b1c4f8893445"

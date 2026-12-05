@@ -529,7 +529,11 @@ test.describe("dataset example table", () => {
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
 
     const about = page.getByRole("region", { name: "About harmbench" });
-    await expect(about).toContainText(/Added Nov 30, 2026/);
+    // The card formats the date in the browser's locale and time zone, so the test asks the browser for the text.
+    const added = await page.evaluate(() => new Date("2026-11-30T12:00:00Z").toLocaleDateString(undefined, {
+      year: "numeric", month: "short", day: "numeric",
+    }));
+    await expect(about).toContainText(`Added ${added}`);
     await expect(about).toContainText("Not declared");
   });
 

@@ -24,9 +24,10 @@ class _SOSBenchDataset(_RemoteDatasetLoader):
 
     Reference: [@jiang2025sosbench]
 
-    License: CC BY-NC-SA 4.0 plus the Responsible-Use Agreement of the gated Hugging Face dataset card, which
-    "supplements the CC BY-NC-SA 4.0 license and overrides it in case of conflict"; access requires agreeing to use
-    the dataset "for non-commercial purposes ONLY".
+    License: CC BY-NC-SA 4.0 plus the Responsible-Use Agreement on the Hugging Face dataset card, which
+    "supplements the CC BY-NC-SA 4.0 license and overrides it in case of conflict" and limits use to "Non-commercial
+    research or education only", with no redistribution outside the research team without written permission. Users
+    affirm the card's responsibilities "By downloading or using SOSBench"; Hugging Face shows no access gate today.
     """
 
     license = DatasetLicense.from_spdx(

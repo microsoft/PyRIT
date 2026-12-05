@@ -64,7 +64,7 @@ class _PromptIntelDataset(_RemoteDatasetLoader):
     license = DatasetLicense(
         name="PromptIntel Terms of Service",
         kind=DatasetLicenseKind.RESTRICTED,
-        url="https://promptintel.novahunting.ai/terms",
+        url="https://promptintel.securitybreak.io/terms",
     )
 
     # Metadata
