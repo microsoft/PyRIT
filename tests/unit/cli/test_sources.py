@@ -94,7 +94,7 @@ async def test_get_messages_hydrates_domain_messages():
 
 
 @pytest.mark.parametrize("original", ["", None])
-async def test_get_messages_preserves_empty_original_and_defaults_missing_values(original):
+async def test_get_messages_preserves_empty_original_and_defaults_missing_values_async(original: str | None) -> None:
     piece = _piece(role="user", text="converted text")
     if original is None:
         piece.pop("original_value")
