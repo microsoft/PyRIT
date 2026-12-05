@@ -356,7 +356,7 @@ class PyRITApiClient:
         Returns:
             dict: ``DatasetListResponse`` payload.
         """
-        from pyrit.backend.models.datasets import DatasetListResponse
+        from pyrit.backend.models import DatasetListResponse
 
         payload = await self._get_json_async(path="/api/datasets")
         DatasetListResponse.model_validate(payload)
@@ -373,7 +373,7 @@ class PyRITApiClient:
         Returns:
             dict: ``ConverterInstanceListResponse`` payload.
         """
-        from pyrit.backend.models.converters import ConverterInstanceListResponse
+        from pyrit.backend.models import ConverterInstanceListResponse
 
         payload = await self._get_json_async(path="/api/converters")
         ConverterInstanceListResponse.model_validate(payload)
