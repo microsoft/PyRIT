@@ -518,6 +518,26 @@ describe('SeedExampleBrowser', () => {
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
   })
 
+  it('keeps the range on the rows shown until the next page arrives', async () => {
+    const user = userEvent.setup()
+    renderBrowser()
+    await screen.findByText('short preview')
+    expect(screen.getByText('1–2 of 12')).toBeInTheDocument()
+    const pending = deferred<{ data: SeedExampleListResponse }>()
+    const successfulGet = mockGet.getMockImplementation()
+    mockGet.mockImplementation((url: string, ...args: unknown[]) => (
+      url === '/datasets/seeds' ? pending.promise : successfulGet?.(url, ...args)
+    ))
+
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+
+    expect(screen.getByText('short preview')).toBeInTheDocument()
+    expect(screen.getByText('1–2 of 12')).toBeInTheDocument()
+    await act(async () => { pending.resolve({ data: listPage([SECOND]) }) })
+    expect(await screen.findByText('21–21 of 12')).toBeInTheDocument()
+    expect(screen.queryByText('short preview')).not.toBeInTheDocument()
+  })
+
   it('uses a row in a new attack from its menu without opening its details', async () => {
     const user = userEvent.setup()
     const detail = { ...DETAIL, members: [member({ id: 'prompt', value: 'Template', sequence: 0, role: 'user' })] }

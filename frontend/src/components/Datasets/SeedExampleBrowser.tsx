@@ -214,6 +214,11 @@ export function SeedExampleBrowserView({
   const filtered = seedFiltersActive(query)
   const cursorRejected = query.cursorRepeated || (pageState.error?.status === 400 && query.cursor != null)
   const pageNumber = seedPageNumber(query, visitedCursors)
+  // The range counts the rows on screen, which stay while another page loads, so it follows them.
+  const [shownRange, setShownRange] = useState({ page: pageState.page, number: pageNumber, limit: query.limit })
+  if (shownRange.page !== pageState.page) {
+    setShownRange({ page: pageState.page, number: pageNumber, limit: query.limit })
+  }
   const status = query.cursorRepeated
     ? 'This page link has more than one cursor.'
     : exampleStatus(pageState.loading, pageState.error != null && pageState.page == null, pageState.page?.total ?? null, filtered, pageNumber)
@@ -565,7 +570,7 @@ export function SeedExampleBrowserView({
             </Select>
           </div>
           <div className={styles.pageNav}>
-            <span>{pageRange(pageNumber, query.limit, items.length, pageState.page.total)}</span>
+            <span>{pageRange(shownRange.number, shownRange.limit, items.length, pageState.page.total)}</span>
             <Button
               className={styles.touchTarget}
               appearance="subtle"
