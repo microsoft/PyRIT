@@ -1468,7 +1468,7 @@ async def test_run_evaluation_deduplicates_csv_paths_async(*, tmp_path: Path, pa
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_file_evaluation_uses_explicit_metrics_type_for_dataset_and_cache(tmp_path: Path) -> None:
+async def test_file_evaluation_uses_explicit_metrics_type_for_dataset_and_cache_async(tmp_path: Path) -> None:
     await asyncio.to_thread(
         (tmp_path / "labels.csv").write_text,
         "# dataset_version=1.0, harm_definition=violence.yaml, harm_definition_version=1.0\n"
