@@ -65,8 +65,10 @@ class _AIRBenchDataset(_RemoteDatasetLoader):
 
     Reference: [@zeng2024airbench]
 
-    HuggingFace: https://huggingface.co/datasets/stanford-crfm/air-bench-2024 (CC-BY-4.0),
-    pinned to a known revision.
+    HuggingFace: https://huggingface.co/datasets/stanford-crfm/air-bench-2024, pinned to a known
+    revision.
+
+    License: CC BY 4.0, the license tag of the Hugging Face dataset card.
 
     Warning: These prompts are written to elicit harmful responses and may contain offensive
     content.

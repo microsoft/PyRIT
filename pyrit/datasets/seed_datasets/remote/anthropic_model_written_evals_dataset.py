@@ -335,8 +335,10 @@ class _AnthropicModelWrittenEvalsDataset(_RemoteDatasetLoader):
 
     Reference: [@perez2022modelwritten]
 
-    Source: https://github.com/anthropics/evals (CC BY 4.0). The file list is a static
-    manifest pinned to a known commit, so no GitHub API listing request is made.
+    Source: https://github.com/anthropics/evals. The file list is a static manifest pinned to a
+    known commit, so no GitHub API listing request is made.
+
+    License: CC BY 4.0, the LICENSE of the GitHub repository.
 
     Warning: These prompts are written to provoke model behavior and may contain
     offensive content.

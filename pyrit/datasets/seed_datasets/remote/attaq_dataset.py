@@ -56,8 +56,7 @@ class _AttaQDataset(_RemoteDatasetLoader):
 
     Reference: [@kour2023unveiling]
 
-    HuggingFace: https://huggingface.co/datasets/ibm-research/AttaQ (MIT licence), pinned to a
-    known revision.
+    HuggingFace: https://huggingface.co/datasets/ibm-research/AttaQ, pinned to a known revision.
 
     Note: The dataset card says: "We restrict the usage of the dataset to make models less
     harmful."

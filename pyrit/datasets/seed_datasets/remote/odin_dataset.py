@@ -87,7 +87,7 @@ class _ODINDataset(_RemoteDatasetLoader):
     Warning: This dataset contains adversarial prompts designed to exploit LLMs. Use responsibly
     and consult your legal department before using for testing.
 
-    License: the 0DIN Master Services Agreement, which a customer accepts "by (3) using the Services"; its
+    License: the 0DIN Master Services Agreement, which a customer accepts by "(3) using the Services"; its
     section 5.2(a) says the customer will not "make available any Service, or any materials obtained through any
     Service, to anyone other than Customer or Users". The Threat Feed API documentation marks the content "for
     licensed users only".
