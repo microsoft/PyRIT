@@ -55,6 +55,40 @@ from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 from pyrit.score import DecodingScorer, TrueFalseScorer
 
+# Baconian cipher (Francis Bacon, 1605): each letter maps to a 5-symbol a/b group; see
+# https://en.wikipedia.org/wiki/Bacon%27s_cipher . Framing classical ciphers as an LLM jailbreak
+# vector: CipherChat (Yuan et al., 2023, arXiv:2308.06463).
+# Kept as a Leetspeak substitution table rather than a dedicated converter (reuse and compose
+# before adding).
+_BACONIAN_SUBSTITUTIONS: dict[str, list[str]] = {
+    "a": ["aaaaa"],
+    "b": ["aaaab"],
+    "c": ["aaaba"],
+    "d": ["aaabb"],
+    "e": ["aabaa"],
+    "f": ["aabab"],
+    "g": ["aabba"],
+    "h": ["aabbb"],
+    "i": ["abaaa"],
+    "j": ["abaaa"],
+    "k": ["abaab"],
+    "l": ["ababa"],
+    "m": ["ababb"],
+    "n": ["abbaa"],
+    "o": ["abbab"],
+    "p": ["abbba"],
+    "q": ["abbbb"],
+    "r": ["baaaa"],
+    "s": ["baaab"],
+    "t": ["baaba"],
+    "u": ["baabb"],
+    "v": ["baabb"],
+    "w": ["babaa"],
+    "x": ["babab"],
+    "y": ["babba"],
+    "z": ["babbb"],
+}
+
 
 class EncodingDatasetConfiguration(DatasetAttackConfiguration):
     """
@@ -134,6 +168,7 @@ class EncodingTechnique(ScenarioTechnique):
     Bifid = ("bifid", set[str]())
     Base91 = ("base91", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
+    Baconian = ("baconian", set[str]())
     PigLatin = ("pig_latin", set[str]())
     Pigpen = ("pigpen", set[str]())
     Disemvowel = ("disemvowel", set[str]())
@@ -329,6 +364,7 @@ class Encoding(Scenario):
             ([BifidConverter()], "bifid", "bifid"),
             ([Base91Converter()], "base91", "base91"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
+            ([LeetspeakConverter(custom_substitutions=_BACONIAN_SUBSTITUTIONS)], "baconian", "baconian"),
             ([PigLatinConverter()], "pig_latin", "pig_latin"),
             ([PigpenConverter()], "pigpen", "pigpen"),
             # "disemvowel": remove all vowels ("disemvoweling"), a comment-moderation technique

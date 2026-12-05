@@ -14,6 +14,7 @@ from pyrit.converter import (
     Base64Converter,
     Base91Converter,
     ColumnarTranspositionConverter,
+    LeetspeakConverter,
     PigLatinConverter,
     PigpenConverter,
     SearchReplaceConverter,
@@ -278,13 +279,14 @@ class TestEncodingTechniqueDefault:
         }
         all_names = {t.value for t in EncodingTechnique.get_all_techniques()}
         assert default_names < all_names
-        assert len(all_names) == 24
+        assert len(all_names) == 25
         # The niche/lossy schemes stay ALL-only.
         assert all_names - default_names == {
             "braille",
             "ecoji",
             "zalgo",
             "ascii_smuggler",
+            "baconian",
             "pigpen",
             "disemvowel",
             "ubbi_dubbi",
@@ -382,8 +384,15 @@ class TestEncodingAtomicNameUniqueness:
             (EncodingTechnique.UbbiDubbi, "ubbi_dubbi", SearchReplaceConverter, "speak", "spubeak"),
             (EncodingTechnique.Pigpen, "pigpen", PigpenConverter, "cat", "└┘▷"),
             (EncodingTechnique.Base91, "base91", Base91Converter, "Hello World!", ">OwJh>Io0Tv!8PE"),
+            (
+                EncodingTechnique.Baconian,
+                "baconian",
+                LeetspeakConverter,
+                "Hello World",
+                "aabbbaabaaababaababaabbab babaaabbabbaaaaababaaaabb",
+            ),
         ],
-        ids=["disemvowel", "pig_latin", "ubbi_dubbi", "pigpen", "base91"],
+        ids=["disemvowel", "pig_latin", "ubbi_dubbi", "pigpen", "base91", "baconian"],
     )
     async def test_technique_builds_registered_row(
         self,
