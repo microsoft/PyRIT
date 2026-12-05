@@ -16,13 +16,12 @@ interface SeedMediaProps {
   readonly label?: string | null | undefined
   /** Mount the media only when the user asks. */
   readonly lazy?: boolean
-  readonly className?: string | undefined
   /** Refetch a signed display URL after the current one expires. The stored value stays unchanged. */
   readonly onRefreshUrl?: (() => Promise<string | null | undefined>) | undefined
 }
 
 /** A stored seed's image, audio, or video, with recovery for an expired link. Text seeds render nothing. */
-export default function SeedMedia({ dataType, value, valueUrl, label, lazy = false, className, onRefreshUrl }: SeedMediaProps) {
+export default function SeedMedia({ dataType, value, valueUrl, label, lazy = false, onRefreshUrl }: SeedMediaProps) {
   const styles = useSeedMediaStyles()
   const mapped = mapMediaUrl({ dataType, value, valueUrl })
   if (mapped.status === 'none') return null
@@ -59,7 +58,6 @@ export default function SeedMedia({ dataType, value, valueUrl, label, lazy = fal
       lazy={lazy}
       recovery
       onRetry={refreshUrl}
-      {...(className ? { className } : {})}
     />
   )
 }
