@@ -57,6 +57,7 @@ import type {
   CreateConversationResponse,
   ChangeMainConversationResponse,
   ListRegisteredScenariosResponse,
+  ListScenarioModulesResponse,
   RegisteredScenario,
   RunScenarioRequest,
   ScenarioPreset,
@@ -305,7 +306,7 @@ apiClient.interceptors.response.use(
       (error?.response?.status === 409 && problem?.type === 'urn:pyrit:compatibility:mismatch')
     ) {
       compatibility.block('The backend rejected this frontend build identity.', problem.expected, problem.actual)
-      return Promise.reject(error)
+      throw error
     }
     const originalRequest = error?.config
     if (
@@ -330,7 +331,7 @@ apiClient.interceptors.response.use(
         `requestId=${requestId} | ${apiError.detail}`
     )
 
-    return Promise.reject(error)
+    throw error
   }
 )
 
@@ -764,6 +765,11 @@ export const scenariosApi = {
     if (cursor) params.cursor = cursor
     if (!includeEstimates) params.include_estimates = false
     const response = await apiClient.get('/scenarios/catalog', { params })
+    return response.data
+  },
+
+  listModules: async (): Promise<ListScenarioModulesResponse> => {
+    const response = await apiClient.get('/scenarios/modules')
     return response.data
   },
 
