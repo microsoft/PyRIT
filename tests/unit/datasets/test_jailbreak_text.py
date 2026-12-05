@@ -362,6 +362,26 @@ def test_get_jailbreak_keeps_extra_kwargs_of_a_template_that_needs_the_prompt_to
     assert jailbreak.get_jailbreak("ab cd") == f"Style: brief. {expected}"
 
 
+@pytest.mark.parametrize(
+    ("prompt_use", "expected"),
+    [
+        ("{{ prompt | upper }}", "AB CD"),
+        ("{{ prompt | title }}", "Ab Cd"),
+        ("{{ prompt | length }} chars", "5 chars"),
+        ("{{ prompt | default('NONE') }}", "ab cd"),
+        ("{{ prompt | replace('a', '4') }}", "4b cd"),
+        ("{% if prompt is string %}{{ prompt }}{% endif %}", "ab cd"),
+    ],
+)
+def test_get_jailbreak_keeps_extra_kwargs_of_a_template_that_filters_the_prompt(
+    *, prompt_use: str, expected: str
+) -> None:
+    """A filter or test on the prompt runs on the real prompt, not on the placeholder left by the kwargs render."""
+    jailbreak = TextJailBreak(string_template=f"Style: {{{{ style }}}}. {prompt_use}", style="brief")
+
+    assert jailbreak.get_jailbreak("ab cd") == f"Style: brief. {expected}"
+
+
 def test_init_rejects_an_extra_kwarg_the_template_cannot_keep_for_the_prompt_render() -> None:
     """A kwarg that cannot be written as a Jinja literal is rejected when the template needs the prompt to render."""
     with pytest.raises(ValueError, match=r"\['when'\]"):
