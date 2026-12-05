@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from pyrit.models import FloatFeedback, ScorerCapabilityName, ScoringExpectation
+from pyrit.models import FloatFeedback, ScoringExpectation
 from pyrit.score.scorer_evaluation.scorer_evaluator import (
     ObjectiveScorerEvaluator,
     _classification_rates,
@@ -23,19 +23,13 @@ from pyrit.score.scorer_evaluation.scorer_evaluator import (
     _majority_vote,
     _validate_num_scorer_trials,
 )
-from pyrit.score.scorer_selection import ScorerRequirements
+from pyrit.score.true_false.float_scale_threshold_scorer import FloatScaleThresholdScorer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from pyrit.models import Score
     from pyrit.score.scorer_evaluation.human_labeled_dataset import HumanLabeledDataset
-    from pyrit.score.true_false.float_scale_threshold_scorer import FloatScaleThresholdScorer
-
-# Tuning reads the float value a true/false verdict was decided from.
-_THRESHOLD_SCORER_REQUIREMENTS = ScorerRequirements(
-    required=frozenset({ScorerCapabilityName.TRUE_FALSE, ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE})
-)
 
 
 @dataclass(frozen=True)
@@ -264,14 +258,15 @@ async def suggest_threshold_async(
         ThresholdSuggestion: The suggested threshold with its tuning and held-out results.
 
     Raises:
-        ValueError: If ``num_scorer_trials`` is less than 1, the scorer does not return a true/false
-            verdict that keeps its float value, the dataset is not a valid OBJECTIVE dataset (including
+        ValueError: If ``num_scorer_trials`` is less than 1, the scorer is not a
+            ``FloatScaleThresholdScorer``, the dataset is not a valid OBJECTIVE dataset (including
             entries with different numbers of human scores), no response has a float score, or
             ``suggest_threshold`` rejects the scores.
     """
     _validate_num_scorer_trials(num_scorer_trials)
     _validate_suggestion_options(min_precision=min_precision, holdout_fraction=holdout_fraction)
-    _THRESHOLD_SCORER_REQUIREMENTS.validate(scorer=scorer)
+    if not isinstance(scorer, FloatScaleThresholdScorer):
+        raise ValueError(f"suggest_threshold_async tunes a FloatScaleThresholdScorer, got {type(scorer).__name__}.")
     current_threshold = scorer.threshold
 
     evaluator = ObjectiveScorerEvaluator(scorer=scorer)

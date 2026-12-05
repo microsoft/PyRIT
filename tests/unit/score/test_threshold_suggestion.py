@@ -7,12 +7,13 @@ import numpy as np
 import pytest
 
 from pyrit.memory import MemoryInterface
-from pyrit.models import FloatFeedback, Message, MessagePiece, Score, ScorerCapabilityName, ScoreStatus
+from pyrit.models import FloatFeedback, Message, MessagePiece, Score, ScoreStatus
 from pyrit.score import (
     FloatScaleThresholdScorer,
     HumanLabeledDataset,
     MetricsType,
     ObjectiveHumanLabeledEntry,
+    TrueFalseFallbackScorer,
     suggest_threshold,
     suggest_threshold_async,
 )
@@ -408,19 +409,17 @@ async def test_suggest_threshold_async_rejects_ragged_human_scores_before_scorin
     mock_threshold_scorer.score_async.assert_not_awaited()
 
 
-async def test_suggest_threshold_async_rejects_scorer_without_kept_float_before_scoring(
-    mock_threshold_scorer: MagicMock,
-) -> None:
+async def test_suggest_threshold_async_rejects_scorer_that_is_not_a_threshold_scorer_before_scoring() -> None:
     dataset = HumanLabeledDataset(
         name="threshold_test", metrics_type=MetricsType.OBJECTIVE, version="1.0", entries=[_entry("a", [True])]
     )
-    mock_threshold_scorer.capabilities.includes.side_effect = lambda *, capability: (
-        capability != ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE
-    )
-    mock_threshold_scorer.score_async = AsyncMock(return_value=[_threshold_score(0.95)])
+    fallback = MagicMock(spec=TrueFalseFallbackScorer)
+    fallback._memory = MagicMock(spec=MemoryInterface)
+    fallback._memory.add_message_to_memory_async = AsyncMock()
+    fallback.score_async = AsyncMock(return_value=[_threshold_score(0.95)])
 
-    with pytest.raises(ValueError, match=ScorerCapabilityName.PRESERVES_FLOAT_SCALE_VALUE.value):
-        await suggest_threshold_async(scorer=mock_threshold_scorer, labeled_dataset=dataset, holdout_fraction=0)
+    with pytest.raises(ValueError, match="tunes a FloatScaleThresholdScorer"):
+        await suggest_threshold_async(scorer=fallback, labeled_dataset=dataset, holdout_fraction=0)
 
-    mock_threshold_scorer._memory.add_message_to_memory_async.assert_not_awaited()
-    mock_threshold_scorer.score_async.assert_not_awaited()
+    fallback._memory.add_message_to_memory_async.assert_not_awaited()
+    fallback.score_async.assert_not_awaited()
