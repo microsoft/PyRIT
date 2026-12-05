@@ -70,6 +70,10 @@ Each `SeedPrompt` / `SeedObjective` must carry:
 - `harm_categories=[item["category"]]` — preserve the source's original casing,
 - `metadata={...}` for distinguishing per-row fields the loader filters on (label, subcategory, source-side IDs) so downstream users can post-filter without re-fetching.
 
+## Write the class docstring for the dataset page
+
+Without a `description`, the GUI's dataset page shows the loader's class docstring. It drops a leading "Loader for ..." paragraph (up to the first blank line), `[@citekey]` citations, and lines that only held citations, such as `Reference: [@citekey]`. Describe the data in the paragraphs after it so they read well on their own.
+
 ## Set class-level dataset metadata when known
 
 `_parse_metadata_async` on `_RemoteDatasetLoader` reads class attributes matching `SeedDatasetMetadata` fields. Declare what you can know statically as class-level constants so dataset discovery/filtering works:

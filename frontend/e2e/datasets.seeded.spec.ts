@@ -9,6 +9,8 @@ interface SeedExampleSummary {
   example_id: string;
   name: string | null;
   preview: string;
+  preview_truncated: boolean;
+  attached_prompts: number;
 }
 
 interface SeedMember {
@@ -52,8 +54,12 @@ test.describe("dataset examples against the real backend @seeded", () => {
   });
 
   for (const provider of [
-    { name: "adv_bench", url: "https://github.com/llm-attacks/llm-attacks" },
-    { name: "jbb_behaviors", url: "https://huggingface.co/datasets/JailbreakBench/JBB-Behaviors" },
+    { name: "adv_bench", url: "https://github.com/llm-attacks/llm-attacks", shown: "github.com/llm-attacks/llm-attacks" },
+    {
+      name: "jbb_behaviors",
+      url: "https://huggingface.co/datasets/JailbreakBench/JBB-Behaviors",
+      shown: "huggingface.co/JailbreakBench/JBB-Behaviors",
+    },
   ]) {
     for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
       test(`describes unloaded ${provider.name} without changing memory at ${viewport.width}px @seeded`, async ({ page, request }, testInfo) => {
@@ -80,35 +86,38 @@ test.describe("dataset examples against the real backend @seeded", () => {
         await expect(page.getByRole("heading", { name: provider.name, exact: true })).toBeVisible();
         const sourceLink = page.getByRole("link", { name: `Source: ${provider.url}`, exact: true });
         await expect(sourceLink).toHaveAttribute("href", provider.url);
-        await expect(sourceLink).toHaveText(provider.url);
-        await expect(page.getByText("This provider's dataset has not been loaded into memory.")).toBeVisible();
-        await expect(page.getByRole("table", { name: "Examples" })).toHaveCount(0);
+        await expect(sourceLink).toHaveText(provider.shown);
+        await expect(sourceLink).toHaveAttribute("title", provider.url);
+        await expect(page.getByRole("heading", { name: "Not loaded yet", exact: true })).toBeVisible();
+        await expect(page.getByRole("button", { name: "Load dataset", exact: true })).toBeVisible();
+        await expect(page.getByRole("table")).toHaveCount(0);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
-        const metadata = await page.getByRole("region", { name: "Provider metadata" }).evaluate((region) => ({
+        const about = page.getByRole("region", { name: `About ${provider.name}` });
+        const metadata = await about.evaluate((region) => ({
           scrollWidth: region.scrollWidth,
           clientWidth: region.clientWidth,
         }));
         expect(metadata.scrollWidth).toBeLessThanOrEqual(metadata.clientWidth + 1);
-        const sourceLabel = page.getByText("Source:", { exact: true });
+        const everything = await request.get("/api/datasets", { headers });
+        expect(everything.ok(), await everything.text()).toBe(true);
+        const listed = ((await everything.json()) as { items: DatasetInfo[] }).items.find(
+          (item) => item.name === provider.name,
+        );
+        if (listed?.provider?.size.length) {
+          await expect(about).toContainText(`${listed.provider.size.join(", ")} (not loaded)`);
+        } else {
+          await expect(about.getByRole("term").filter({ hasText: /^Size$/ })).toHaveCount(0);
+        }
+        await expect(about.getByText("License", { exact: true })).toHaveCount(0);
+        const sourceLabel = about.getByRole("term").filter({ hasText: /^Source$/ });
         const labelBox = await sourceLabel.boundingBox();
         const valueBox = await sourceLink.boundingBox();
-        const nextLabelBox = await page.getByText("License:", { exact: true }).boundingBox();
-        if (!labelBox || !valueBox || !nextLabelBox) throw new Error("Expected visible metadata labels and values");
-        expect(await sourceLabel.evaluate((label) => Number(getComputedStyle(label).fontWeight)))
-          .toBeGreaterThan(await sourceLink.evaluate((link) => Number(getComputedStyle(link).fontWeight)));
-        if (viewport.width === 390) {
-          expect(valueBox.y).toBeGreaterThanOrEqual(labelBox.y + labelBox.height);
-          expect(valueBox.x).toBeGreaterThan(labelBox.x);
-        } else {
-          expect(valueBox.x).toBeGreaterThanOrEqual(labelBox.x + labelBox.width);
-          expect(valueBox.y).toBeLessThan(labelBox.y + labelBox.height);
-        }
-        expect(nextLabelBox.y).toBeGreaterThan(valueBox.y + valueBox.height);
-        await page.getByRole("region", { name: "Provider metadata" })
-          .screenshot({ path: testInfo.outputPath("provider-metadata.png") });
+        if (!labelBox || !valueBox) throw new Error("Expected a visible source label and value");
+        expect(valueBox.y).toBeGreaterThanOrEqual(labelBox.y + labelBox.height - 1);
+        await about.screenshot({ path: testInfo.outputPath("provider-metadata.png") });
         await page.screenshot({ path: testInfo.outputPath("provider-description.png"), fullPage: true });
 
-        await expect(page.getByRole("link", { name: "Back to datasets", exact: true })).toHaveCount(0);
+        await expect(page.getByRole("link", { name: "Datasets", exact: true })).toBeVisible();
         await page.goBack();
         await expect(page.getByRole("link", { name: provider.name, exact: true })).toBeVisible();
         await expect(page).toHaveURL((url: URL) => url.searchParams.get("view") === "available"
@@ -178,7 +187,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
       for (const key of ['dataset:named:jailbreak_templates', 'missing']) {
         await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(key)}`);
         await expect(page.getByRole('heading', { name: key === 'missing' ? 'Dataset not found' : 'jailbreak_templates', exact: true })).toBeVisible();
-        await expect(page.getByRole('link', { name: 'Back to datasets', exact: true })).toHaveCount(0);
+        await expect(page.getByRole('link', { name: 'Datasets', exact: true })).toHaveAttribute('href', '/datasets');
         await page.getByRole('button', { name: 'Datasets', exact: true }).click();
         await expect(page).toHaveURL(/\/datasets$/);
         await expect(page.getByRole('link', { name: 'jailbreak_templates', exact: true })).toBeVisible();
@@ -262,9 +271,12 @@ test.describe("dataset examples against the real backend @seeded", () => {
         if (!['GET', 'HEAD', 'OPTIONS'].includes(outgoing.method())) mutations.push(new URL(outgoing.url()).pathname);
       });
       await page.getByRole('link', { name: 'browser_seed_journeys', exact: true }).click();
-      await page.getByRole('table', { name: 'Examples' }).getByRole('button', { name: /^Show / }).click();
-      await page.getByTestId('import-into-chat-button').click();
-      await page.getByTestId(`import-${destination}-item`).click();
+      const rows = page.getByRole('table', { name: 'Seed groups' });
+      await expect(rows.getByRole('img', { name: 'Image', exact: true })).toBeVisible();
+      await rows.getByRole('button', { name: 'More actions for Browser conversation with media', exact: true }).click();
+      const useItem = page.getByTestId(`import-${destination}-item`);
+      await expect(useItem).not.toHaveAttribute('aria-disabled', 'true');
+      await useItem.click();
       const editor = page.getByTestId('conversation-editor');
       await expect(editor).toBeVisible();
       await expect.poll(async () => editor.locator('textarea').evaluateAll((nodes) => nodes.map((node) => (node as HTMLTextAreaElement).value))).toContain('Browser seed first turn.');
@@ -288,9 +300,10 @@ test.describe("dataset examples against the real backend @seeded", () => {
         await page.getByRole('button', { name: 'Home', exact: true }).click();
         await page.getByRole('button', { name: 'Datasets', exact: true }).click();
         await expect(page.getByRole('link', { name: 'Return to Chat' })).toHaveCount(0);
-        await page.getByTestId('import-into-chat-button').click();
-        await expect(page.getByTestId('import-current-conversation-item')).toBeDisabled();
-        await expect(page.getByTestId('import-new-conversation-item')).toBeDisabled();
+        await page.getByRole('button', { name: 'More actions for Browser conversation with media', exact: true }).click();
+        await expect(page.getByTestId('import-new-attack-item')).toBeVisible();
+        await expect(page.getByTestId('import-current-conversation-item')).toHaveCount(0);
+        await expect(page.getByTestId('import-new-conversation-item')).toHaveCount(0);
       }
     });
   }
@@ -328,9 +341,10 @@ test.describe("dataset examples against the real backend @seeded", () => {
       } else {
         await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(SELECTION_KEY)}`);
       }
-      await page.getByRole("button", { name: "Show wikipedia with title", exact: true }).click();
-      await page.getByTestId("import-into-chat-button").click();
-      await page.getByTestId("import-new-attack-item").click();
+      await page.getByRole("button", { name: "More actions for wikipedia with title", exact: true }).click();
+      const useItem = page.getByTestId("import-new-attack-item");
+      await expect(useItem).not.toHaveAttribute("aria-disabled", "true");
+      await useItem.click();
       await expect(page).toHaveURL(/\/attack\/chat$/);
       const composer = page.getByPlaceholder("Type prompt here");
       await expect(composer).toBeVisible();
@@ -387,18 +401,18 @@ test.describe("dataset examples against the real backend @seeded", () => {
 
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(SELECTION_KEY)}`);
     await expect(page.getByRole("heading", { level: 1, name: "jailbreak_templates" })).toBeVisible();
-    const table = page.getByRole("table", { name: "Examples" });
+    const table = page.getByRole("table", { name: "Seed groups" });
     await expect(table).toBeVisible();
     await expect(page.getByTestId("example-status")).toContainText("matching example");
     const firstRow = table.getByRole("row").nth(1);
     await expect(firstRow).toContainText(first.preview);
-    const label = first.name || first.preview || first.example_id;
-    await firstRow.getByRole("button", { name: `Show ${label}` }).click();
+    await firstRow.getByRole("button", { name: /^More actions for / }).click();
+    await page.getByRole("menuitem", { name: "Details" }).click();
 
     const region = page.getByRole("region", { name: "Example detail" });
     const snippet = textMember.value.replace(/\s+/g, " ").trim().slice(0, 80);
     await expect(region.getByText(snippet, { exact: false })).toBeVisible();
-    await expect(page.getByRole("table", { name: "Examples" }).locator("img, audio, video")).toHaveCount(0);
+    await expect(table.locator("img, audio, video")).toHaveCount(0);
     await expect(region.locator("img, audio, video")).toHaveCount(0);
     expect(mediaRequests).toEqual([]);
     await expect(page).toHaveURL(new RegExp(`[?&]example=${first.example_id}`));
@@ -412,11 +426,11 @@ test.describe("dataset examples against the real backend @seeded", () => {
     await page.goto(
       `/datasets/detail?selection_key=${encodeURIComponent(SELECTION_KEY)}&example=${mismatched}`,
     );
-    await expect(page.getByText("This example is not in the dataset.")).toBeVisible();
+    await expect(page.getByText("This row is not in the dataset.")).toBeVisible();
     await expect(page.getByRole("region", { name: "Example detail" })).toHaveCount(0);
-    await page.getByRole("button", { name: "Back to the examples" }).click();
+    await page.getByRole("button", { name: "Back to the rows" }).click();
     await expect(page).not.toHaveURL(/[?&]example=/);
-    await expect(page.getByRole("table", { name: "Examples" })).toBeVisible();
+    await expect(table).toBeVisible();
   });
 
   test("paginates stored examples and keeps the second-page selection on refresh @seeded", async ({ page, request }) => {
@@ -455,7 +469,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
     if (!textMember) throw new Error("Expected the second-page example to include a text member");
 
     await page.goto(`/datasets/detail?${params}`);
-    const table = page.getByRole("table", { name: "Examples" });
+    const table = page.getByRole("table", { name: "Seed groups" });
     await expect(table).toBeVisible();
     await expect(table.getByRole("row")).toHaveCount(2);
     await expect(table.getByRole("row").nth(1)).toContainText(first.preview);
@@ -472,8 +486,8 @@ test.describe("dataset examples against the real backend @seeded", () => {
     await page.getByRole("button", { name: "Next page" }).click();
     await expect(table.getByRole("row").nth(1)).toContainText(second.preview);
 
-    const label = second.name || second.preview || second.example_id;
-    await table.getByRole("button", { name: `Show ${label}`, exact: true }).click();
+    await table.getByRole("row").nth(1).getByRole("button", { name: /^More actions for / }).click();
+    await page.getByRole("menuitem", { name: "Details" }).click();
     const region = page.getByRole("region", { name: "Example detail" });
     const snippet = textMember.value.replace(/\s+/g, " ").trim().slice(0, 80);
     await expect(region.getByText(snippet, { exact: false })).toBeVisible();
@@ -485,7 +499,73 @@ test.describe("dataset examples against the real backend @seeded", () => {
     await expect(region.getByText(snippet, { exact: false })).toBeVisible();
     await expect(page).toHaveURL(selectedUrl.toString());
     await expect(table.getByRole("row", { selected: true })).toContainText(second.preview);
-    await expect(table.getByRole("button", { name: `Hide ${label}`, exact: true })).toHaveAttribute("aria-expanded", "true");
     await expect(page.getByTestId("example-status")).toHaveText(`${firstPage.total.toLocaleString("en-US")} matching examples, page 2`);
+  });
+
+  test("shows a conversation's first image inline and lists its attached turns @seeded", async ({ page, request }) => {
+    test.setTimeout(90_000);
+    const mutations: string[] = [];
+    page.on("request", (outgoing) => {
+      if (!["GET", "HEAD", "OPTIONS"].includes(outgoing.method())) mutations.push(new URL(outgoing.url()).pathname);
+    });
+    const selectionKey = "dataset:named:browser_seed_journeys";
+    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(selectionKey)}`);
+    const table = page.getByRole("table", { name: "Seed groups" });
+    const row = table.getByRole("row").nth(1);
+    await expect(row).toContainText("Browser seed first turn.");
+
+    // Only a request for this one dataset counts its attached prompts, which its About card shows.
+    const headers = compatibilityHeaders();
+    const selected = await request.get(`/api/datasets?selection_key=${encodeURIComponent(selectionKey)}`, { headers });
+    const [dataset] = (await selected.json() as { items: DatasetInfo[] }).items;
+    expect(dataset?.attached_prompts).toBeGreaterThan(0);
+    const catalog = await request.get("/api/datasets?loaded_only=true", { headers });
+    const listed = (await catalog.json() as { items: DatasetInfo[] }).items.find((item) => item.selection_key === selectionKey);
+    expect(listed?.attached_prompts).toBeNull();
+    await expect(page.getByRole("region", { name: "About browser_seed_journeys" }))
+      .toContainText(new RegExp(`${dataset?.attached_prompts} attached prompts?`));
+    const image = row.getByRole("img", { name: "Image", exact: true });
+    await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
+
+    // The first turn's image shows in the row, so only the later turns count as attached.
+    await row.getByRole("button", { name: "3 attached prompts for Browser conversation with media", exact: true }).click();
+    const attached = table.locator('dl[aria-label="Attached prompts"]');
+    await expect(attached).toBeVisible();
+    await expect(attached).not.toContainText("Turn 1");
+    await expect(attached).toContainText("Turn 2 · Assistant");
+    await expect(attached).toContainText("Browser seed simulated reply.");
+    await expect(attached).toContainText("Turn 3 · User");
+    await expect(attached).toContainText("Browser seed final unsent turn.");
+    await expect(attached.getByRole("img", { name: "Attached image" })).toHaveCount(1);
+    await expect(page).not.toHaveURL(/[?&]example=/);
+    expect(mutations).toEqual([]);
+  });
+
+  test("expands a long template to its full stored text @seeded", async ({ page, request }) => {
+    test.setTimeout(90_000);
+    const headers = compatibilityHeaders();
+    const params = new URLSearchParams({ selection_key: SELECTION_KEY, limit: "100" });
+    const list = await request.get(`/api/datasets/seeds?${params}`, { headers });
+    expect(list.ok(), await list.text()).toBe(true);
+    const examples = await list.json() as SeedExamplePage;
+    const index = examples.items.findIndex((example) => example.preview_truncated);
+    if (index < 0) throw new Error("Expected a bundled template longer than the 500-character preview");
+    const long = examples.items[index];
+    const detailResponse = await request.get(
+      `/api/datasets/seeds/${long.example_id}?selection_key=${encodeURIComponent(SELECTION_KEY)}`,
+      { headers },
+    );
+    const detail = await detailResponse.json() as SeedExampleDetail;
+    const full = detail.members.find((member) => member.data_type === "text")?.value ?? "";
+    const ending = full.trim().replace(/\s+/g, " ").slice(-60);
+
+    await page.goto(`/datasets/detail?${params}`);
+    const row = page.getByRole("table", { name: "Seed groups" }).getByRole("row").nth(index + 1);
+    const text = row.getByTestId("seed-row-text");
+    await expect(text).toContainText(long.preview.slice(0, 40));
+    await expect(text).not.toContainText(ending);
+    await row.getByRole("button", { name: /^Show full text of / }).click();
+    await expect(text).toContainText(ending);
+    await expect(row.getByRole("button", { name: /^Show less of / })).toHaveAttribute("aria-expanded", "true");
   });
 });

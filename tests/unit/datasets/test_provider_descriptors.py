@@ -209,3 +209,42 @@ async def test_descriptor_preserves_public_links_async() -> None:
     assert description.source_url == "https://example.com/dataset"
     assert description.license_url == "https://example.com/license"
     assert description.access_url == "https://example.com/access"
+
+
+async def test_docstring_description_drops_loader_wording_and_citation_keys_async() -> None:
+    description = await _HarmBenchDataset().describe_async()
+
+    assert description.description == (
+        "HarmBench is a standardized evaluation framework for automated red teaming.\n"
+        "It consists of a dataset of harmful behaviors across multiple categories."
+    )
+
+
+@pytest.mark.parametrize(
+    ("docstring", "expected"),
+    [
+        ("Loader for X.\n\nAbout X.\n\nReference: [@a2024x]", "About X."),
+        ("Loader for X, a set of prompts\nfrom the Y lab.\n\nAbout X.", "About X."),
+        ("About X.\nReference: [@a2024x; @b2024x].\nPaper: [@c2024x]", "About X."),
+        (
+            "About X.\n\nReferences:\n    - https://example.com/x\n    - [@a2024x], [@b2024x]",
+            "About X.\n\nReferences:\n    - https://example.com/x",
+        ),
+        ("Questions come from the X paper [@a2024x].", "Questions come from the X paper."),
+        ("Loader for X.", None),
+    ],
+    ids=["loader-line", "wrapped-loader-sentence", "marker-lines", "reference-list", "inline-citation", "nothing-left"],
+)
+async def test_description_cleaning_keeps_only_reader_text_async(docstring: str, expected: str | None) -> None:
+    class _Described(_HarmBenchDataset):
+        __doc__ = docstring
+        should_register = False
+
+    assert (await _Described().describe_async()).description == expected
+
+
+async def test_explicit_description_keeps_its_wording_without_citation_keys_async() -> None:
+    provider = _HarmBenchDataset()
+    provider.description = "Loader for prompts from the X paper [@a2024x]."
+
+    assert (await provider.describe_async()).description == "Loader for prompts from the X paper."

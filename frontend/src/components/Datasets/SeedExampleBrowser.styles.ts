@@ -7,6 +7,7 @@ import {
   TOUCH_INPUT_QUERY,
   MINIMUM_TOUCH_TARGET_SIZE,
 } from '@/styles/touchTargets'
+import { WORKSPACE_CANVAS_BACKGROUND } from '@/styles/workspaceBackground'
 
 export const useSeedExampleBrowserStyles = makeStyles({
   root: {
@@ -16,20 +17,28 @@ export const useSeedExampleBrowserStyles = makeStyles({
     width: '100%',
     minWidth: 0,
   },
-  filters: {
+  toolbar: {
+    position: 'sticky',
+    top: 0,
+    zIndex: 2,
     display: 'flex',
     flexWrap: 'wrap',
     gap: tokens.spacingHorizontalS,
     alignItems: 'center',
+    paddingTop: tokens.spacingVerticalS,
+    paddingBottom: tokens.spacingVerticalS,
+    backgroundColor: WORKSPACE_CANVAS_BACKGROUND,
     [NARROW_VIEWPORT_QUERY]: {
       alignItems: 'stretch',
     },
   },
   search: {
+    flex: '1 1 20rem',
     minWidth: '16rem',
-    maxWidth: '100%',
+    maxWidth: '32rem',
     [NARROW_VIEWPORT_QUERY]: {
       minWidth: 0,
+      maxWidth: 'none',
       flex: '1 1 100%',
     },
     [TOUCH_INPUT_QUERY]: {
@@ -43,7 +52,8 @@ export const useSeedExampleBrowserStyles = makeStyles({
     },
   },
   filterControl: {
-    minWidth: '12rem',
+    // Wide enough for "Harm categories: " and one short selected value.
+    minWidth: '16rem',
     maxWidth: '100%',
     ...mobileTouchTargetHeight,
     '& > input, & select': {
@@ -61,69 +71,82 @@ export const useSeedExampleBrowserStyles = makeStyles({
     ...mobileTouchTarget,
     maxWidth: '100%',
   },
-  help: {
-    margin: 0,
-    maxWidth: '70ch',
-    color: tokens.colorNeutralForeground3,
+  visuallyHidden: {
+    position: 'absolute',
+    width: '1px',
+    height: '1px',
+    padding: 0,
+    margin: '-1px',
+    overflow: 'hidden',
+    clip: 'rect(0, 0, 0, 0)',
+    whiteSpace: 'nowrap',
+    border: 0,
   },
-  status: {
-    margin: 0,
-    color: tokens.colorNeutralForeground2,
-  },
-  tableWrap: {
-    width: '100%',
-    minWidth: 0,
-    overflowX: 'auto',
-  },
-  table: {
-    width: '100%',
-    minWidth: '64rem',
-    tableLayout: 'fixed',
-  },
-  cell: {
-    minWidth: 0,
-    whiteSpace: 'normal',
-    overflowWrap: 'anywhere',
-    wordBreak: 'break-word',
-    verticalAlign: 'top',
-  },
-  preview: {
-    margin: 0,
-    whiteSpace: 'pre-wrap',
-    overflowWrap: 'anywhere',
-    wordBreak: 'break-word',
-  },
-  badges: {
+  tableArea: {
+    position: 'relative',
     display: 'flex',
-    flexWrap: 'wrap',
-    gap: tokens.spacingHorizontalXS,
+    flexDirection: 'column',
     minWidth: 0,
-    maxWidth: '100%',
   },
-  valueBadge: {
-    '&&': {
-      maxWidth: '100%',
-      minWidth: 0,
-      height: 'auto',
-      minHeight: '20px',
-      whiteSpace: 'normal',
-      overflowWrap: 'anywhere',
-      wordBreak: 'break-word',
-      textAlign: 'start',
-    },
+  progress: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 1,
   },
-  showButton: {
-    '&&': {
-      maxWidth: '100%',
-      height: 'auto',
-      whiteSpace: 'normal',
-      ...mobileTouchTargetHeight,
-    },
+  empty: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    gap: tokens.spacingVerticalS,
+    padding: tokens.spacingVerticalXL,
+    border: `1px solid ${tokens.colorNeutralStroke2}`,
+    borderRadius: tokens.borderRadiusLarge,
+    backgroundColor: tokens.colorNeutralBackground1,
+  },
+  emptyTitle: {
+    margin: 0,
+    fontSize: tokens.fontSizeBase400,
+    lineHeight: tokens.lineHeightBase400,
+    fontWeight: tokens.fontWeightSemibold,
   },
   pagination: {
     display: 'flex',
     flexWrap: 'wrap',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: tokens.spacingHorizontalM,
+    paddingLeft: tokens.spacingHorizontalS,
+    paddingRight: tokens.spacingHorizontalS,
+  },
+  pageSize: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalS,
+    color: tokens.colorNeutralForeground2,
+    fontSize: tokens.fontSizeBase200,
+  },
+  pageSizeSelect: {
+    minWidth: '5rem',
+    ...mobileTouchTargetHeight,
+    '& select': {
+      [TOUCH_INPUT_QUERY]: {
+        height: MINIMUM_TOUCH_TARGET_SIZE,
+        minHeight: MINIMUM_TOUCH_TARGET_SIZE,
+      },
+    },
+  },
+  pageNav: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalXS,
+    color: tokens.colorNeutralForeground2,
+    fontSize: tokens.fontSizeBase200,
+  },
+  detailHeader: {
+    display: 'flex',
+    justifyContent: 'flex-end',
     gap: tokens.spacingHorizontalS,
   },
   message: {

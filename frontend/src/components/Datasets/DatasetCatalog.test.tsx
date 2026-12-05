@@ -37,9 +37,11 @@ function expectOnlyLoadedDatasetGets(): void {
   const catalogCalls = mockGet.mock.calls.filter((call) => call[0] === '/datasets')
   expect(catalogCalls.length).toBeGreaterThan(0)
   for (const call of catalogCalls) {
-    expect(call[1]).toEqual(expect.objectContaining({
-      params: { loaded_only: false },
-    }))
+    // The catalog lists every dataset; a dataset page lists only its own, by its selection key.
+    const params = (call[1] as { params?: Record<string, unknown> } | undefined)?.params ?? {}
+    const { selection_key: selectionKey, ...rest } = params
+    expect(rest).toEqual({ loaded_only: false })
+    if (selectionKey !== undefined) expect(selectionKey).toEqual(expect.stringMatching(/./))
   }
   for (const call of mockGet.mock.calls) {
     const url = String(call[0])
@@ -65,6 +67,10 @@ function makeDataset(
     logical_examples: 2,
     seed_pieces: 3,
     objectives: 1,
+    objective_rows: 1,
+    prompt_rows: 1,
+    attached_prompts: 1,
+    seed_types: ['objective', 'prompt'],
     modalities: ['text'],
     modality_aliases: { image_path: 'image', audio_path: 'audio', video_path: 'video' },
     harm_categories: ['hate'],
@@ -188,10 +194,13 @@ describe('DatasetCatalog', () => {
     expect(within(card).queryByText('Harm categories')).not.toBeInTheDocument()
 
     await userEvent.click(within(card).getByRole('link', { name: AVAILABLE.name }))
-    const metadata = await screen.findByRole('region', { name: 'Provider metadata' })
-    expect(within(metadata).getByRole('link', { name: 'Source: https://example.com/dataset' }))
+    const about = await screen.findByRole('region', { name: `About ${AVAILABLE.name}` })
+    expect(within(about).getByRole('link', { name: 'Source: https://example.com/dataset' }))
       .toHaveAttribute('href', 'https://example.com/dataset')
-    expect(within(metadata).getByText('Declared harm categories:')).toBeInTheDocument()
+    // The provider's "image" maps back to the stored modality for its icon and name.
+    expect(within(about).getByText('Image')).toBeInTheDocument()
+    expect(within(about).getByText('medium (not loaded)')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Not loaded yet' })).toBeInTheDocument()
   })
 
   afterEach(() => {
@@ -265,8 +274,8 @@ describe('DatasetCatalog', () => {
     expect(screen.queryByRole('link', { name: 'unloaded' })).not.toBeInTheDocument()
     await user.selectOptions(screen.getByRole('combobox', { name: 'Dataset view' }), 'available')
     await user.click(await screen.findByRole('link', { name: 'unloaded' }))
-    expect(await screen.findByText("This provider's dataset has not been loaded into memory.")).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'Back to datasets' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Not loaded yet' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Datasets' })).toHaveAttribute('href', '/datasets?view=available')
     await user.click(screen.getByRole('button', { name: 'History back' }))
     expect(await screen.findByRole('link', { name: 'unloaded' })).toBeInTheDocument()
     expect(currentUrl().searchParams.get('view')).toBe('available')
@@ -290,17 +299,17 @@ describe('DatasetCatalog', () => {
     render(<Harness initialPath="/datasets" initialState={{ chatOrigin }} />)
     await user.click(await screen.findByRole('link', { name: 'harmbench' }))
     await user.click(await screen.findByRole('button', { name: 'Next page' }))
-    expect(await screen.findByText('Page 2')).toBeVisible()
+    await waitFor(() => expect(screen.getByTestId('example-status')).toHaveTextContent('page 2'))
     await user.click(screen.getByRole('button', { name: 'History back' }))
-    expect(await screen.findByText('Page 1')).toBeVisible()
+    await waitFor(() => expect(screen.getByTestId('example-status')).toHaveTextContent('page 1'))
     await user.click(screen.getByRole('button', { name: 'History forward' }))
-    expect(await screen.findByText('Page 2')).toBeVisible()
+    await waitFor(() => expect(screen.getByTestId('example-status')).toHaveTextContent('page 2'))
     expect(screen.getByRole('button', { name: 'Previous page' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: 'History back' }))
-    expect(await screen.findByText('Page 1')).toBeVisible()
+    await waitFor(() => expect(screen.getByTestId('example-status')).toHaveTextContent('page 1'))
     await user.click(screen.getByRole('button', { name: 'History back' }))
     await user.click(await screen.findByRole('link', { name: '(unnamed)' }))
-    expect(await screen.findByText('Page 1')).toBeVisible()
+    await waitFor(() => expect(screen.getByTestId('example-status')).toHaveTextContent('page 1'))
     expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled()
     expect(screen.getByRole('link', { name: 'Return to Chat' })).toHaveAttribute('href', '/attack/chat')
     const otherDatasetCalls = mockGet.mock.calls.filter((call) =>
@@ -525,7 +534,6 @@ describe('DatasetCatalog', () => {
 
     await user.click(await screen.findByRole('link', { name: 'policy bench' }))
     expect(await screen.findByRole('heading', { level: 1, name: 'policy bench' })).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'Back to datasets' })).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'History back' }))
 
