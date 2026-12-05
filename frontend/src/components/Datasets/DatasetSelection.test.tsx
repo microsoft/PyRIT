@@ -316,14 +316,6 @@ describe('DatasetSelection', () => {
     expect(seedCalls()).toEqual([])
   })
 
-  it("says the provider isn't installed instead of offering Load dataset", async () => {
-    const orphan = { ...unloadedProvider(), provider_available: false, provider: null }
-    mockGet.mockResolvedValue({ data: { items: [orphan] } })
-    renderSelection(datasetDetailPath(orphan.selection_key))
-
-    expect(await screen.findByText(/provider isn't installed/)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Load dataset' })).not.toBeInTheDocument()
-  })
   it('links to a pre-filled generation form when a generator made the dataset', async () => {
     mockGet.mockImplementation((url: string) => {
       if (url === '/prompt-generations/from-dataset') {

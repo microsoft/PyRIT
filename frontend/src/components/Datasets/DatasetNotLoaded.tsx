@@ -24,14 +24,10 @@ export default function DatasetNotLoaded({ dataset, onLoaded }: DatasetNotLoaded
   return (
     <section className={styles.notLoaded} aria-labelledby="dataset-not-loaded-title">
       <h2 id="dataset-not-loaded-title" className={styles.notLoadedTitle}>Not loaded yet</h2>
-      {dataset.provider_available ? (
-        <p className={styles.paragraph}>
-          Load it to browse its objectives and prompts here. Scans that use it also load it automatically.
-          {loadTime.length > 0 ? ` Estimated load time: ${loadTime.join(', ')}.` : null}
-        </p>
-      ) : (
-        <p className={styles.paragraph}>{"This dataset's provider isn't installed, so it can't be loaded here."}</p>
-      )}
+      <p className={styles.paragraph}>
+        Load it to browse its objectives and prompts here. Scans that use it also load it automatically.
+        {loadTime.length > 0 ? ` Estimated load time: ${loadTime.join(', ')}.` : null}
+      </p>
       {provider?.unavailable_reason ? <p className={styles.paragraph}>{provider.unavailable_reason}</p> : null}
       {access ? (
         <p className={styles.paragraph}>
@@ -50,18 +46,16 @@ export default function DatasetNotLoaded({ dataset, onLoaded }: DatasetNotLoaded
           <MessageBarBody>{`Couldn't load ${dataset.name}. ${error.detail}`}</MessageBarBody>
         </MessageBar>
       ) : null}
-      {dataset.provider_available ? (
-        // The button stays mounted while loading so keyboard focus stays on it.
-        <Button
-          className={styles.touchTarget}
-          appearance="primary"
-          icon={loading ? <Spinner size="tiny" /> : <ArrowDownloadRegular />}
-          disabledFocusable={loading}
-          onClick={load}
-        >
-          {loading ? `Loading ${dataset.name}…` : 'Load dataset'}
-        </Button>
-      ) : null}
+      {/* The button stays mounted while loading so keyboard focus stays on it. */}
+      <Button
+        className={styles.touchTarget}
+        appearance="primary"
+        icon={loading ? <Spinner size="tiny" /> : <ArrowDownloadRegular />}
+        disabledFocusable={loading}
+        onClick={load}
+      >
+        {loading ? `Loading ${dataset.name}…` : 'Load dataset'}
+      </Button>
     </section>
   )
 }
