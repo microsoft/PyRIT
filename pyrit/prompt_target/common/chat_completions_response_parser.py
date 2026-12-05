@@ -422,18 +422,30 @@ def token_usage_from_chat_completion(usage: Any) -> TokenUsage:
     reasoning_tokens = read_usage_int(source=completion_details, name="reasoning_tokens")
 
     extra: dict[str, int] = {}
-    _add_extra(extra, "input_audio_tokens", read_usage_int(source=prompt_details, name="audio_tokens"))
-    _add_extra(extra, "cache_write_tokens", read_usage_int(source=usage, name="cache_creation_input_tokens"))
-    _add_extra(extra, "output_audio_tokens", read_usage_int(source=completion_details, name="audio_tokens"))
     _add_extra(
         extra,
-        "accepted_prediction_tokens",
-        read_usage_int(source=completion_details, name="accepted_prediction_tokens"),
+        name="input_audio_tokens",
+        value=read_usage_int(source=prompt_details, name="audio_tokens"),
     )
     _add_extra(
         extra,
-        "rejected_prediction_tokens",
-        read_usage_int(source=completion_details, name="rejected_prediction_tokens"),
+        name="cache_write_tokens",
+        value=read_usage_int(source=usage, name="cache_creation_input_tokens"),
+    )
+    _add_extra(
+        extra,
+        name="output_audio_tokens",
+        value=read_usage_int(source=completion_details, name="audio_tokens"),
+    )
+    _add_extra(
+        extra,
+        name="accepted_prediction_tokens",
+        value=read_usage_int(source=completion_details, name="accepted_prediction_tokens"),
+    )
+    _add_extra(
+        extra,
+        name="rejected_prediction_tokens",
+        value=read_usage_int(source=completion_details, name="rejected_prediction_tokens"),
     )
 
     return TokenUsage(
@@ -446,7 +458,7 @@ def token_usage_from_chat_completion(usage: Any) -> TokenUsage:
     )
 
 
-def _add_extra(target: dict[str, int], name: str, value: int | None) -> None:
+def _add_extra(target: dict[str, int], *, name: str, value: int | None) -> None:
     """
     Insert ``name``->``value`` into ``target`` only when ``value`` is not None.
 
