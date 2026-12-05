@@ -30,8 +30,7 @@ from pyrit.scenario import (
     IncompatibleTechniqueError,
     IncompatibleTechniquePolicy,
 )
-from pyrit.scenario.core import override_default_adversarial_target
-from pyrit.scenario.core.dataset_configuration import DatasetConstraintError
+from pyrit.scenario.core import DatasetConstraintError, override_default_adversarial_target
 from pyrit.scenario.core.scenario_context import ScenarioContext
 from pyrit.scenario.scenarios.owasp import CostAmplification, CostAmplificationTechnique
 from pyrit.scenario.scenarios.owasp.cost_amplification import (
