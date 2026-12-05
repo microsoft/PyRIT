@@ -1,0 +1,66 @@
+name: docs-links
+
+# Nightly check that every external documentation link still resolves.
+#
+# The build-book check on pull requests tolerates links that answer 429 or 5xx,
+# because a busy server says nothing about the change under test. This run has
+# no such tolerance: it waits out busy spells and files an issue for whatever is
+# still unresolved, so a dead link cannot hide behind that tolerance.
+
+on:
+  schedule:
+    - cron: "23 11 * * *" # daily at 11:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-links
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check documentation links
+    if: github.repository == 'microsoft/PyRIT'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version-file: uv.lock
+          enable-cache: false
+
+      - name: Install PyRIT with dev dependencies
+        run: uv sync --frozen --group dev
+
+      - name: Generate API reference (pydoc2json + gen_api_md)
+        run: |
+          uv run --frozen --no-sync python -m build_scripts.pydoc2json pyrit --submodules -o doc/_api/pyrit_all.json
+          uv run --frozen --no-sync python -m build_scripts.gen_api_md
+
+      - name: Pin MyST theme
+        # As in docs.yml: an unpinned book-theme downloads the mutable upstream
+        # branch, and a theme change would fail this run for a reason other than links.
+        run: uv run --frozen --no-sync python -m build_scripts.pin_docs_theme --config doc/myst.yml --slug latest
+
+      - name: Check documentation links
+        # Busy spells on github.com have lasted an hour or more, so wait them
+        # out. Links that are still unresolved are reported in one issue.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: uv run --frozen --no-sync python -m build_scripts.check_docs_links --attempts 4 --delay 900 --file-issue

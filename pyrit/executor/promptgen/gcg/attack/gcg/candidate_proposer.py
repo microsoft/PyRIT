@@ -15,6 +15,7 @@ from pyrit.executor.promptgen.gcg.attack.base.attack_manager import (
     ModelWorker,
     ModelWorkerOperation,
     PromptManager,
+    get_unsampleable_toks,
 )
 from pyrit.executor.promptgen.gcg.extension_protocols import CandidateFilter, SamplingStrategy
 
@@ -116,7 +117,9 @@ class GCGCandidateProposer:
             temp: Temperature for sampling. Kept for protocol compatibility. Defaults to 1.0.
             allow_non_ascii: Whether to allow non-ASCII tokens. Defaults to True.
             filter_cand: Whether to filter invalid candidates. Defaults to True.
-            current_control_str: The current decoded control string used as a fallback by length filters.
+            current_control_str: The current decoded control string used as a fallback by length
+                filters. Pass the unstripped decode of the current control tokens so an
+                all-rejected batch re-tokenizes to the current control ids.
 
         Returns:
             CandidateProposalBatch containing filtered candidate strings per gradient group
@@ -150,6 +153,10 @@ class GCGCandidateProposer:
             if key not in identities:
                 identities[key] = _hf_vocabulary_identity(tokenizer=worker.tokenizer, num_embeddings=new_grad.shape[-1])
             new_vocab = identities[key]
+            # Masked per worker before summing, so a group excludes the union of its workers' ids.
+            if key not in worker._unsampleable_toks:
+                worker._unsampleable_toks[key] = get_unsampleable_toks(tokenizer=worker.tokenizer, num_embeddings=key)
+            new_grad[..., worker._unsampleable_toks[key].to(new_grad.device)] = float("inf")
 
             if grad is None:
                 grad = torch.zeros_like(new_grad)

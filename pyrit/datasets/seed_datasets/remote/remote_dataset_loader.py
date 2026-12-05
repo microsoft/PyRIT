@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 import requests
 from datasets import DownloadMode, disable_progress_bars, load_dataset
 
+from pyrit.auth import clean_credential_value
 from pyrit.common.csv_helper import read_csv, write_csv
 from pyrit.common.json_helper import read_json, read_jsonl, write_json, write_jsonl
 from pyrit.common.path import DB_DATA_PATH
@@ -407,6 +408,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
 
         Raises:
             ImportError: If datasets library is not installed.
+            ValueError: If the token contains characters that are not allowed in an HTTP header.
             Exception: If the dataset cannot be loaded.
 
         Example:
@@ -418,6 +420,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
             ... )
         """
         disable_progress_bars()
+        token = clean_credential_value(token, name="HUGGINGFACE_TOKEN") if token and token.strip() else None
 
         def _load_dataset_sync() -> Any:
             """

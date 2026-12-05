@@ -57,6 +57,7 @@ import type {
   CreateConversationResponse,
   ChangeMainConversationResponse,
   ListRegisteredScenariosResponse,
+  ListScenarioModulesResponse,
   RegisteredScenario,
   RunScenarioRequest,
   ScenarioPreset,
@@ -294,22 +295,44 @@ apiClient.interceptors.request.use(async (config) => {
 // Response interceptor: retry once on 401 with forced token refresh
 // ---------------------------------------------------------------------------
 
+interface RetryableRequestConfig extends InternalAxiosRequestConfig {
+  _retried?: boolean
+}
+
+interface CompatibilityProblem {
+  type?: unknown
+  expected?: unknown
+  actual?: unknown
+}
+
+interface InterceptorError {
+  response?: {
+    status?: number
+    data?: unknown
+  }
+  config?: RetryableRequestConfig
+}
+
 apiClient.interceptors.response.use(
   (response) => response,
-  async (error) => {
+  async (error: unknown) => {
     // File downloads receive error bodies as Blobs; read them before any check below.
     await decodeBlobErrorAsync(error)
-    const problem = error?.response?.data
+    const err = typeof error === 'object' && error !== null ? (error as InterceptorError) : undefined
+    const problemData = err?.response?.data
+    const problem = typeof problemData === 'object' && problemData !== null
+      ? (problemData as CompatibilityProblem)
+      : undefined
     if (
-      (error?.response?.status === 400 && problem?.type === 'urn:pyrit:compatibility:invalid') ||
-      (error?.response?.status === 409 && problem?.type === 'urn:pyrit:compatibility:mismatch')
+      (err?.response?.status === 400 && problem?.type === 'urn:pyrit:compatibility:invalid') ||
+      (err?.response?.status === 409 && problem?.type === 'urn:pyrit:compatibility:mismatch')
     ) {
       compatibility.block('The backend rejected this frontend build identity.', problem.expected, problem.actual)
-      return Promise.reject(error)
+      throw error
     }
-    const originalRequest = error?.config
+    const originalRequest = err?.config
     if (
-      error?.response?.status === 401 && originalRequest && !originalRequest._retried
+      err?.response?.status === 401 && originalRequest && !originalRequest._retried
       && !originalRequest.url?.endsWith('/message-sends')
     ) {
       originalRequest._retried = true
@@ -321,16 +344,17 @@ apiClient.interceptors.response.use(
     }
 
     const apiError = toApiError(error)
-    const method = error?.config?.method?.toUpperCase() ?? '?'
-    const url = error?.config?.url ?? '?'
-    const requestId = error?.config?.headers?.['X-Request-ID'] ?? ''
+    const method = err?.config?.method?.toUpperCase() ?? '?'
+    const url = err?.config?.url ?? '?'
+    const rawRequestId: unknown = err?.config?.headers?.['X-Request-ID']
+    const requestId = typeof rawRequestId === 'string' ? rawRequestId : ''
 
     console.error(
       `[API] ${method} ${url} failed | status=${apiError.status ?? 'N/A'} | ` +
         `requestId=${requestId} | ${apiError.detail}`
     )
 
-    return Promise.reject(error)
+    throw error
   }
 )
 
@@ -374,9 +398,18 @@ export const healthApi = {
   },
 }
 
+export interface VersionResponse {
+  version: string
+  display?: string | null
+  commit?: string | null
+  database_info?: string | null
+  default_labels?: Record<string, string> | null
+  default_operation?: string | null
+}
+
 export const versionApi = {
-  getVersion: async () => {
-    const response = await apiClient.get('/version')
+  getVersion: async (): Promise<VersionResponse> => {
+    const response = await apiClient.get<VersionResponse>('/version')
     return response.data
   },
 }
@@ -764,6 +797,11 @@ export const scenariosApi = {
     if (cursor) params.cursor = cursor
     if (!includeEstimates) params.include_estimates = false
     const response = await apiClient.get('/scenarios/catalog', { params })
+    return response.data
+  },
+
+  listModules: async (): Promise<ListScenarioModulesResponse> => {
+    const response = await apiClient.get('/scenarios/modules')
     return response.data
   },
 
