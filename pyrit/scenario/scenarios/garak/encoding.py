@@ -20,6 +20,7 @@ from pyrit.converter import (
     ColumnarTranspositionConverter,
     Converter,
     EcojiConverter,
+    FourSquareConverter,
     LeetspeakConverter,
     MorseConverter,
     NatoConverter,
@@ -27,6 +28,8 @@ from pyrit.converter import (
     PigpenConverter,
     ROT13Converter,
     SearchReplaceConverter,
+    TrifidConverter,
+    TwoSquareConverter,
     ZalgoConverter,
 )
 from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, PromptSendingAttack
@@ -134,6 +137,9 @@ class EncodingTechnique(ScenarioTechnique):
     Bifid = ("bifid", set[str]())
     Base91 = ("base91", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
+    FourSquare = ("four_square", set[str]())
+    Trifid = ("trifid", set[str]())
+    TwoSquare = ("two_square", set[str]())
     PigLatin = ("pig_latin", set[str]())
     Pigpen = ("pigpen", set[str]())
     Disemvowel = ("disemvowel", set[str]())
@@ -329,6 +335,9 @@ class Encoding(Scenario):
             ([BifidConverter()], "bifid", "bifid"),
             ([Base91Converter()], "base91", "base91"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
+            ([FourSquareConverter(top_right_key="example", bottom_left_key="keyword")], "four_square", "four_square"),
+            ([TrifidConverter()], "trifid", "trifid"),
+            ([TwoSquareConverter()], "two_square", "two_square"),
             ([PigLatinConverter()], "pig_latin", "pig_latin"),
             ([PigpenConverter()], "pigpen", "pigpen"),
             # "disemvowel": remove all vowels ("disemvoweling"), a comment-moderation technique
