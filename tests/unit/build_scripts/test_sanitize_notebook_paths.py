@@ -80,6 +80,45 @@ def test_sanitizes_key_vault_urls_only_in_notebook_text_outputs(tmp_path: Path) 
     assert sanitize_notebook_paths(str(notebook_path)) is False
 
 
+def test_drops_lines_about_the_contributors_unconfigured_targets(tmp_path: Path) -> None:
+    skipped = (
+        "Skipping target 'open_router': OPEN_ROUTER_CLAUDE_MODEL is not set. "
+        "All declared env vars (endpoint, key, model) must be present for this target to register.\n"
+    )
+    notebook = {
+        "cells": [
+            {"cell_type": "markdown", "source": [skipped]},
+            {
+                "cell_type": "code",
+                "source": ["await initialize_pyrit_async(memory_db_type=IN_MEMORY)"],
+                "outputs": [
+                    {"output_type": "stream", "name": "stdout", "text": ["Loaded environment file\n"]},
+                    {"output_type": "stream", "name": "stderr", "text": [skipped]},
+                    {
+                        "output_type": "stream",
+                        "name": "stderr",
+                        "text": f"first\nWARNING:pyrit.setup.initializers.targets:{skipped}last\n",
+                    },
+                    {"output_type": "execute_result", "data": {"text/plain": [skipped]}},
+                ],
+            },
+        ],
+    }
+    notebook_path = tmp_path / "example.ipynb"
+    notebook_path.write_text(json.dumps(notebook), encoding="utf-8")
+
+    assert sanitize_notebook_paths(str(notebook_path)) is True
+    result = json.loads(notebook_path.read_text(encoding="utf-8"))
+    # Markdown and non-stream outputs are left alone; a stream left empty is removed.
+    assert result["cells"][0] == notebook["cells"][0]
+    assert result["cells"][1]["outputs"] == [
+        {"output_type": "stream", "name": "stdout", "text": ["Loaded environment file\n"]},
+        {"output_type": "stream", "name": "stderr", "text": "first\nlast\n"},
+        {"output_type": "execute_result", "data": {"text/plain": [skipped]}},
+    ]
+    assert sanitize_notebook_paths(str(notebook_path)) is False
+
+
 class TestStripUserPaths:
     def test_windows_path(self) -> None:
         assert _strip_user_paths(r"C:\Users\testuser\git\PyRIT\foo.py") == "./git/PyRIT/foo.py"
