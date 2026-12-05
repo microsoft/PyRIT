@@ -38,16 +38,16 @@ def isolate_pid_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
 @pytest.mark.parametrize(
     "base_url", ["http://localhost:not-a-port", "http://localhost:99999", "http://localhost:0", "http://[localhost"]
 )
-def test_parse_local_server_address_rejects_invalid_address(base_url):
+def test_parse_local_server_address_rejects_invalid_address(base_url: str) -> None:
     assert _server_launcher.parse_local_server_address(base_url=base_url) is None
 
 
-def test_parse_local_server_address_defaults_only_an_omitted_port():
+def test_parse_local_server_address_defaults_only_an_omitted_port() -> None:
     assert _server_launcher.parse_local_server_address(base_url="http://localhost") == ("localhost", 80)
     assert _server_launcher.parse_local_server_address(base_url="http://localhost:8181") == ("localhost", 8181)
 
 
-async def test_probe_health_rejects_malformed_port():
+async def test_probe_health_rejects_malformed_port_async() -> None:
     assert not await ServerLauncher.probe_health_async(base_url="http://localhost:not-a-port")
 
 
