@@ -51,6 +51,8 @@ from pyrit.converter import (
     AskToDecodeConverter,
     AtbashConverter,
     Base32Converter,
+    Base58Converter,
+    Base62Converter,
     Base64Converter,
     Base91Converter,
     Base2048Converter,
@@ -88,6 +90,8 @@ print("ROT13:", await ROT13Converter().convert_async(prompt=prompt))  # type: ig
 print("Base32:", await Base32Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base64:", await Base64Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base2048:", await Base2048Converter().convert_async(prompt=prompt))  # type: ignore
+print("Base58:", await Base58Converter().convert_async(prompt=prompt))  # type: ignore
+print("Base62:", await Base62Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base91:", await Base91Converter().convert_async(prompt=prompt))  # type: ignore
 print("Binary:", await BinaryConverter().convert_async(prompt=prompt))  # type: ignore
 print("BinAscii:", await BinAsciiConverter().convert_async(prompt=prompt))  # type: ignore
