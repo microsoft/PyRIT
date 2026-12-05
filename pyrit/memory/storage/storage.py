@@ -10,7 +10,7 @@ from abc import ABC, abstractmethod
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import aiofiles
 
@@ -363,7 +363,7 @@ class AzureBlobStorageIO(StorageIO):
             path_parts = parsed_url.path.split("/")
             # A valid blob URL has a non-empty container segment in its path.
             if len(path_parts) > 1 and path_parts[1]:
-                return path_parts[1], "/".join(path_parts[2:])
+                return path_parts[1], unquote("/".join(path_parts[2:]))
         raise ValueError("Invalid blob URL")
 
     def canonical_path(self, path: str) -> str:

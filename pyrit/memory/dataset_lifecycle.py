@@ -105,7 +105,7 @@ def media_key(value: str, *, storage: StorageIO | None = None) -> str:
     elif parsed.scheme in {"http", "https"} and (parsed.hostname or "").endswith(".blob.core.windows.net"):
         # AzureBlobStorageIO resolves the URL's blob name against its configured container,
         # not against the supplied hostname/container. Match that effective storage identity.
-        canonical = "blob:" + "/".join(parsed.path.split("/")[2:])
+        canonical = "blob:" + unquote("/".join(parsed.path.split("/")[2:]))
     elif parsed.scheme in {"http", "https"}:
         canonical = parsed._replace(
             netloc=parsed.netloc.lower(), path=unquote(parsed.path), query="", fragment=""
