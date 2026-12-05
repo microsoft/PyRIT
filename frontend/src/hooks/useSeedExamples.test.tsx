@@ -145,6 +145,24 @@ describe('visible seed revalidation', () => {
     expect(result.current.detail.notFound).toBe(true)
     expect(result.current.detail.error).toBeNull()
   })
+
+  it('should clear the previous rows when a new search fails after a background check', async () => {
+    const searched = { ...QUERY, search: 'policy' }
+    const { result, rerender } = renderHook(
+      ({ current }: { current: SeedBrowserQuery }) => useSeedExamples('dataset-key', current, 'one'),
+      { initialProps: { current: QUERY } },
+    )
+    await advance(0)
+    await advance()
+    expect(mockList).toHaveBeenCalledTimes(2)
+    mockList.mockRejectedValueOnce({ isAxiosError: true, response: { status: 500, data: { detail: 'Unavailable' } } })
+
+    rerender({ current: searched })
+    await advance(0)
+
+    expect(result.current.error?.status).toBe(500)
+    expect(result.current.page).toBeNull()
+  })
 })
 
 describe('useSeedExamples', () => {

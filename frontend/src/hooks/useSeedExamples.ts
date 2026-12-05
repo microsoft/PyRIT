@@ -66,6 +66,8 @@ export function useSeedExamples(
     if (activeScope !== scope || query.cursorRepeated) setPage(null)
     setError(null)
     setLoading(selectionKey !== '' && !query.cursorRepeated)
+    // Only a re-read of the shown request is quiet; a new request that fails must not keep the old rows.
+    if (refresh.quiet) setRefresh((current) => ({ ...current, quiet: false }))
   }
 
   useEffect(() => {
