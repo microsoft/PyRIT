@@ -101,6 +101,9 @@ function menuLabels(items: readonly SeedExampleSummary[]): string[] {
   })
 }
 
+/** A row's details 404 when the dataset was deleted or its rows replaced since the page loaded. */
+const ROW_GONE = 'This row is no longer in the dataset.'
+
 function attachedLabel(count: number): string {
   return count === 1 ? '1 attached prompt' : `${count.toLocaleString('en-US')} attached prompts`
 }
@@ -157,7 +160,8 @@ function RowMenu({ item, label, detail, hasActiveAttack, hasActiveConversation, 
   const outcome = useMemo(() => (members ? buildSeedImport(members) : null), [members])
   const main = members ? rowMainMember(members, item.preview_seed_id) : null
   let reason: string | null = null
-  if (detail.loading || (members == null && detail.error == null)) reason = 'Loading this row…'
+  if (detail.notFound) reason = ROW_GONE
+  else if (detail.loading || (members == null && detail.error == null)) reason = 'Loading this row…'
   else if (detail.error) reason = "Couldn't load this row."
   else if (outcome?.type === 'unsupported') reason = outcome.reason
   const canUse = members != null && reason == null
@@ -246,6 +250,7 @@ function AttachedPrompts({ item, detail, search }: {
       </div>
     )
   }
+  if (detail.notFound) return <p className={styles.note} role="status">{ROW_GONE}</p>
   if (!detail.detail) return <Spinner size="tiny" label="Loading attached prompts…" />
   const shownIds = new Set([...item.preview_media.map((media) => media.id), ...(item.preview_seed_id ? [item.preview_seed_id] : [])])
   const groups = attachedGroups(detail.detail.members, shownIds)
@@ -351,7 +356,7 @@ function SeedRow({
   const fullText = expanded && item.preview_truncated && main?.data_type === 'text'
   const text = fullText && main ? (main.request ?? main.value) : item.preview
   const context = fullText && main ? (main.context ?? null) : item.context_preview
-  const loadingFullText = expanded && item.preview_truncated && !detail.detail && detail.error == null
+  const loadingFullText = expanded && item.preview_truncated && !detail.detail && detail.error == null && !detail.notFound
   const promptTag = hasObjectives && item.objective_count === 0
   const mediaIds = new Set(item.preview_media.map((media) => media.id))
   const showText = item.preview_seed_id == null || !mediaIds.has(item.preview_seed_id)
@@ -422,6 +427,9 @@ function SeedRow({
               </div>
             ) : null}
             {loadingFullText ? <Spinner size="extra-tiny" label="Loading the full text…" /> : null}
+            {expanded && item.preview_truncated && detail.notFound ? (
+              <p className={styles.note} role="status">{ROW_GONE}</p>
+            ) : null}
             {expanded && item.preview_truncated && detail.error ? (
               <p className={styles.note} role="alert">
                 {"Couldn't load the full text."}{' '}

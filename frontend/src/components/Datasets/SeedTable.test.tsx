@@ -272,6 +272,31 @@ describe('SeedTable', () => {
     expect(handlers.onUse).toHaveBeenCalledWith(members, 'current_conversation')
   })
 
+  it('says a row is gone, not loading, when its details are no longer in the dataset', async () => {
+    const user = userEvent.setup()
+    mockGet.mockImplementation(() => Promise.reject({ isAxiosError: true, response: { status: 404, data: { detail: 'missing' } } }))
+    const row = summary({
+      example_id: 'gone',
+      preview: 'Removed row',
+      preview_truncated: true,
+      attached_prompts: 1,
+    })
+    renderTable({ items: [row] })
+
+    await openMenu(user, 'Removed row')
+    const useItem = screen.getByTestId('import-new-attack-item')
+    await waitFor(() => expect(useItem).toHaveTextContent('This row is no longer in the dataset.'))
+    expect(useItem).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('menuitem', { name: 'Copy text' })).toHaveAttribute('aria-disabled', 'true')
+    await user.keyboard('{Escape}')
+
+    await user.click(screen.getByRole('button', { name: 'Show full text' }))
+    await user.click(screen.getByRole('button', { name: '1 attached prompt' }))
+    expect(screen.getAllByText('This row is no longer in the dataset.')).toHaveLength(2)
+    expect(screen.queryByText('Loading the full text…')).not.toBeInTheDocument()
+    expect(screen.queryByText('Loading attached prompts…')).not.toBeInTheDocument()
+  })
+
   it('copies the full stored value and confirms it with a toast', async () => {
     const user = userEvent.setup()
     const writeText = jest.fn().mockResolvedValue(undefined)
