@@ -345,7 +345,7 @@ function SeedRow({
   const contextRef = useRef<HTMLSpanElement>(null)
   const clampRefs = useMemo(() => [textRef, contextRef], [])
   // A clamped preview that hides no lines gets no expand button.
-  const overflowing = useOverflowing(clampRefs, !expanded,`${item.preview}\n${item.context_preview ?? ''}`)
+  const overflowing = useOverflowing(clampRefs, !expanded, `${item.preview}\n${item.context_preview ?? ''}`)
 
   const main = detail.detail ? rowMainMember(detail.detail.members, item.preview_seed_id) : null
   const fullText = expanded && item.preview_truncated && main?.data_type === 'text'
