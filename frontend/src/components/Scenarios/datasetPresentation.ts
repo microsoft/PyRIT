@@ -75,11 +75,27 @@ export function withScanLevelLoading(request: ScenarioDatasetRequest): ScenarioD
   return result
 }
 
-/** Whether a dataset has something to download a fresh copy from: a registered or configured provider. */
-export function datasetCanRefresh(
+function datasetCanDownload(
   dataset: DatasetInfo | undefined, settings: ScenarioDatasetSourceSettings | undefined,
 ): boolean {
   return Boolean(dataset?.provider_available || settings?.configured_provider)
+}
+
+/**
+ * Whether Regenerate gets a fresh copy of a dataset: from a registered or configured provider, or by
+ * generating it again with its saved settings.
+ */
+export function datasetCanRefresh(
+  dataset: DatasetInfo | undefined, settings: ScenarioDatasetSourceSettings | undefined,
+): boolean {
+  return datasetCanDownload(dataset, settings) || Boolean(dataset?.regeneration_available)
+}
+
+/** Whether Regenerate generates a dataset again with its saved settings, because no provider downloads it. */
+export function datasetRegenerates(
+  dataset: DatasetInfo | undefined, settings: ScenarioDatasetSourceSettings | undefined,
+): boolean {
+  return Boolean(dataset?.regeneration_available) && !datasetCanDownload(dataset, settings)
 }
 
 /**

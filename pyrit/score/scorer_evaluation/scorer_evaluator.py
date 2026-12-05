@@ -30,7 +30,6 @@ from pyrit.score.scorer_evaluation.scorer_metrics_io import (
     find_objective_metrics_by_eval_hash,
     replace_evaluation_results,
 )
-from pyrit.score.true_false.multi_label_true_false_scorer import MultiLabelTrueFalseScorer
 from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
 
 if TYPE_CHECKING:
@@ -146,12 +145,7 @@ class ScorerEvaluator(abc.ABC):
 
         Args:
             scorer (Scorer): The scorer to evaluate.
-
-        Raises:
-            ValueError: If a multi-label scorer has no explicit single-label projection.
         """
-        if isinstance(scorer, MultiLabelTrueFalseScorer):
-            raise ValueError("Select a label with TrueFalseScoreSelector before evaluating a multi-label scorer.")
         self.scorer = scorer
 
     @classmethod
@@ -197,7 +191,7 @@ class ScorerEvaluator(abc.ABC):
         The update_registry_behavior parameter controls how existing registry entries are handled:
 
         - SKIP_IF_EXISTS (default): Check registry for existing results matching scorer config,
-            dataset version, and num_scorer_trials. If found, return cached metrics.
+            dataset name and version, and num_scorer_trials. If found, return cached metrics.
             If not found, run evaluation and write to registry.
         - ALWAYS_UPDATE: Always run evaluation and overwrite any existing registry entry.
         - NEVER_UPDATE: Always run evaluation but never write to registry (for debugging).
@@ -316,6 +310,7 @@ class ScorerEvaluator(abc.ABC):
         # Check for existing metrics only in SKIP_IF_EXISTS mode
         if reuse_existing_metrics:
             should_skip, existing_metrics = self._should_skip_evaluation(
+                dataset_name=dataset_name,
                 dataset_version=combined_version,
                 harm_definition_version=combined_harm_definition_version,
                 num_scorer_trials=num_scorer_trials,
@@ -348,6 +343,7 @@ class ScorerEvaluator(abc.ABC):
     def _should_skip_evaluation(
         self,
         *,
+        dataset_name: str,
         dataset_version: str,
         harm_definition_version: str | None = None,
         num_scorer_trials: int,
@@ -359,12 +355,14 @@ class ScorerEvaluator(abc.ABC):
 
         Decision logic (only one entry per scorer hash is maintained):
         - If no existing entry: run evaluation
+        - If existing dataset_name differs from requested: run and replace (different CSV files)
         - If existing dataset_version differs from requested: run and replace (assume newer dataset)
         - If existing harm_definition_version differs from requested: run and replace (scoring criteria changed)
         - If versions match and existing num_scorer_trials >= requested: skip (existing is sufficient)
         - If versions match and existing num_scorer_trials < requested: run and replace (higher fidelity)
 
         Args:
+            dataset_name (str): The name of the dataset, built from the sorted input CSV file names.
             dataset_version (str): The version of the dataset.
             harm_definition_version (str | None): Version of the harm definition YAML. For harm evaluations.
             num_scorer_trials (int): Number of scorer trials requested.
@@ -403,6 +401,14 @@ class ScorerEvaluator(abc.ABC):
 
             if not existing:
                 logger.debug(f"No existing metrics found for hash {scorer_hash[:8]}...")
+                return (False, None)
+
+            # Check if the evaluated CSV files differ - if so, run and replace
+            if existing.dataset_name != dataset_name:
+                logger.info(
+                    f"Dataset files changed ({existing.dataset_name} -> {dataset_name}). "
+                    f"Will re-run evaluation and replace existing entry."
+                )
                 return (False, None)
 
             # Check if dataset_version differs - if so, run and replace (assume newer dataset)
