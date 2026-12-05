@@ -107,7 +107,7 @@ def _strip_private_lines(output: dict) -> bool:
     text = output.get("text") if output.get("output_type") == "stream" else None
     if text is None:
         return False
-    lines = text.splitlines(keepends=True) if isinstance(text, str) else text
+    lines = ("".join(text) if isinstance(text, list) else text).splitlines(keepends=True)
     kept = [line for line in lines if not (isinstance(line, str) and _PRIVATE_LINE_PATTERN.search(line))]
     if len(kept) == len(lines):
         return False

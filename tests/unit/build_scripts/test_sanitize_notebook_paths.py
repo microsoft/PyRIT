@@ -119,6 +119,27 @@ def test_drops_lines_about_the_contributors_unconfigured_targets(tmp_path: Path)
     assert sanitize_notebook_paths(str(notebook_path)) is False
 
 
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        (["first\nSkipping target 'x': X_MODEL is not set.\nlast\n"], ["first\n", "last\n"]),
+        (["first\nSkipping target '", "x': X_MODEL is not set.\nlast\n"], ["first\n", "last\n"]),
+        (["Skipping target '", "x': X_MODEL is not set.\n"], []),
+    ],
+)
+def test_drops_private_physical_lines_from_list_fragments(
+    *, tmp_path: Path, text: list[str], expected: list[str]
+) -> None:
+    notebook = {"cells": [{"outputs": [{"output_type": "stream", "name": "stderr", "text": text}]}]}
+    notebook_path = tmp_path / "example.ipynb"
+    notebook_path.write_text(json.dumps(notebook), encoding="utf-8")
+
+    assert sanitize_notebook_paths(str(notebook_path)) is True
+    outputs = json.loads(notebook_path.read_text(encoding="utf-8"))["cells"][0]["outputs"]
+    assert outputs == ([{"output_type": "stream", "name": "stderr", "text": expected}] if expected else [])
+    assert sanitize_notebook_paths(str(notebook_path)) is False
+
+
 class TestStripUserPaths:
     def test_windows_path(self) -> None:
         assert _strip_user_paths(r"C:\Users\testuser\git\PyRIT\foo.py") == "./git/PyRIT/foo.py"
