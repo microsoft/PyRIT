@@ -2,11 +2,14 @@ import { makeStyles, tokens } from '@fluentui/react-components'
 
 import { mobileTouchTarget, mobileTouchTargetHeight } from '@/styles/touchTargets'
 
+// A clamped preview flows its line breaks as spaces, so a blank line doesn't use up a clamped
+// line; the expanded text keeps them.
 const clamp = (lines: number) => ({
   display: '-webkit-box',
   WebkitBoxOrient: 'vertical' as const,
   WebkitLineClamp: lines,
   overflow: 'hidden',
+  whiteSpace: 'normal' as const,
 })
 
 export const useSeedTableStyles = makeStyles({
