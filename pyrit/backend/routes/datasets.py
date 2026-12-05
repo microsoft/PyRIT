@@ -186,7 +186,10 @@ async def list_datasets(  # pyrit-async-suffix-exempt
             "model": ProblemDetail,
             "description": "Invalid selection key, no registered provider for it, or empty or invalid provider data",
         },
-        502: {"model": ProblemDetail, "description": "The dataset was still missing from memory after loading"},
+        502: {
+            "model": ProblemDetail,
+            "description": "The provider could not supply the dataset, or it was missing from memory after loading",
+        },
     },
 )
 async def load_dataset_async(request: DatasetLoadRequest) -> DatasetInfo:

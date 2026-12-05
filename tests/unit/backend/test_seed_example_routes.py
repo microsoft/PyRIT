@@ -11,6 +11,7 @@ from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import pytest
+import requests
 from httpx import ASGITransport, AsyncClient
 
 from pyrit.backend.main import app
@@ -482,6 +483,32 @@ async def test_load_dataset_rejects_provider_data_for_another_dataset_async(clie
 
     assert response.status_code == 400
     assert "non-empty seeds" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        requests.ConnectionError("Max retries exceeded"),
+        Exception("Failed to fetch examples from public URL. Status code: 404"),
+    ],
+)
+async def test_load_dataset_names_a_provider_fetch_failure_async(client: AsyncClient, error: Exception) -> None:
+    provider = _loading_provider()
+    provider.fetch_dataset_async.side_effect = error
+    with (
+        patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={"loadable": provider}),
+        patch.object(
+            SeedDatasetProvider,
+            "get_all_dataset_descriptors_async",
+            return_value={"loadable": SeedDatasetDescriptor(name="loadable")},
+        ),
+    ):
+        response = await client.post("/api/datasets/load", json={"selection_key": "dataset:named:loadable"})
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == (
+        f"Couldn't fetch 'loadable' from its provider: {type(error).__name__}: {error}"
+    )
 
 
 async def test_get_seed_example_returns_objective_conditions(client: AsyncClient, sqlite_instance):

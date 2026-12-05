@@ -537,6 +537,7 @@ class TestLoadDataset:
         assert raised.value.status_code == 502
 
 
+@pytest.mark.usefixtures("patch_central_database")
 def test_get_dataset_service_is_singleton():
     get_dataset_service.cache_clear()
     with patch("pyrit.backend.services.dataset_service.CentralMemory"):

@@ -220,8 +220,9 @@ class DatasetService:
             DatasetInfo: The dataset as listed after loading.
 
         Raises:
-            DatasetAPIException: If the selection is the unnamed population, or the dataset is
-                still missing from memory after the load.
+            DatasetAPIException: If the selection is the unnamed population, the provider could not supply
+                the dataset (502, naming the provider's error), or the dataset is still missing from memory
+                after the load.
             ValueError: If the selection key is not valid, no registered provider supplies the dataset,
                 or the provider's data is empty or invalid.
         """
@@ -229,7 +230,16 @@ class DatasetService:
         if name is None:
             raise DatasetAPIException(status_code=400, message="The unnamed aggregate has no provider to load.")
         configuration = DatasetConfiguration(sources=[DatasetSource(name=name)])
-        await configuration.prepare_async(fetch=DatasetFetchPolicy.IF_MISSING)
+        try:
+            await configuration.prepare_async(fetch=DatasetFetchPolicy.IF_MISSING)
+        except (ValueError, DatasetAPIException):
+            raise
+        except Exception as error:
+            logger.exception("Couldn't fetch dataset '%s' from its provider", name)
+            raise DatasetAPIException(
+                status_code=502,
+                message=f"Couldn't fetch '{name}' from its provider: {type(error).__name__}: {error}",
+            ) from error
         listing = await self.list_datasets_async(loaded_only=True, selection_key=selection_key)
         loaded = next(iter(listing.items), None)
         if loaded is None:
