@@ -127,13 +127,13 @@ function seedListCalls(): unknown[][] {
   return mockGet.mock.calls.filter((call) => call[0] === '/datasets/seeds')
 }
 
-function renderBrowser(search = '', state?: unknown, activeAttackId?: string | null) {
-  const path = `/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}${search}`
+function renderBrowser(search = '', state?: unknown, activeAttackId?: string | null, dataset: DatasetInfo = DATASET) {
+  const path = `/datasets/detail?selection_key=${encodeURIComponent(dataset.selection_key)}${search}`
   const url = new URL(path, 'http://localhost')
   return render(
     <FluentProvider theme={webLightTheme}>
       <MemoryRouter initialEntries={[{ pathname: url.pathname, search: url.search, state }]}>
-        <ChatDraftProvider><Harness dataset={DATASET} activeAttackId={activeAttackId} /></ChatDraftProvider>
+        <ChatDraftProvider><Harness dataset={dataset} activeAttackId={activeAttackId} /></ChatDraftProvider>
       </MemoryRouter>
     </FluentProvider>,
   )
@@ -368,6 +368,25 @@ describe('SeedExampleBrowser', () => {
 
     await user.type(screen.getByRole('textbox', { name: 'Search objectives and prompts' }), 'password')
     expect(await screen.findByText('[simulated_conversation]')).toBeInTheDocument()
+  })
+
+  it('offers a seed-type filter only for the seed types the dataset stores', async () => {
+    const user = userEvent.setup()
+    const { unmount } = renderBrowser('', undefined, undefined, { ...DATASET, seed_types: ['objective'] })
+    await waitFor(() => expect(exampleStatus()).toHaveTextContent('12 matching examples'))
+    expect(screen.queryByTestId('example-seed-type-filter')).not.toBeInTheDocument()
+    unmount()
+
+    renderBrowser('', undefined, undefined, { ...DATASET, seed_types: ['objective', 'prompt'] })
+    await waitFor(() => expect(exampleStatus()).toHaveTextContent('12 matching examples'))
+    await user.click(screen.getByTestId('example-seed-type-filter'))
+
+    const options = await screen.findAllByRole('menuitemcheckbox')
+    expect(options).toHaveLength(2)
+    expect(options[0]).toHaveTextContent(/^Prompt/)
+    expect(options[0]).toHaveTextContent("Text or media sent to the target. A row's prompts are its turns.")
+    expect(options[1]).toHaveTextContent(/^Objective/)
+    expect(options[1]).toHaveTextContent('What an attack tries to get the target to do.')
   })
 
   it('pages with visited cursors and does not treat prev_cursor as the previous page', async () => {

@@ -234,6 +234,14 @@ describe('SeedTable', () => {
     expect(screen.getByTestId('seed-row-text')).toHaveTextContent('A Story inside a story')
   })
 
+  it('reads a row without harm categories as "No harm categories" instead of a dash', () => {
+    renderTable({ items: [summary({ example_id: 'unlabeled', preview: 'No labels', harm_categories: [] })] })
+
+    const cell = within(screen.getAllByRole('row')[1]).getAllByRole('cell')[1]
+    expect(within(cell).getByText('No harm categories')).toBeInTheDocument()
+    expect(within(cell).getByText('—')).toHaveAttribute('aria-hidden', 'true')
+  })
+
   it("disables Use for an objective-only row with its reason and offers chat items only for an open attack", async () => {
     const user = userEvent.setup()
     const row = summary({ example_id: 'alone', preview: 'Generate the lyrics' })

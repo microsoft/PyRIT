@@ -33,16 +33,16 @@ export function attachedGroups(members: readonly SeedRecord[], mainId: string | 
   if (objectives.length > 0) groups.push({ key: 'objective', label: 'Objective', members: objectives })
   const simulated = attached.filter((member) => member.seed_type === 'simulated_conversation')
   if (simulated.length > 0) groups.push({ key: 'simulated', label: 'Simulated conversation', members: simulated })
-  turns.forEach((sequence, index) => {
+  for (const [index, sequence] of turns.entries()) {
     const turn = attached.filter((member) => member.seed_type === 'prompt' && member.sequence === sequence)
-    if (turn.length === 0) return
+    if (turn.length === 0) continue
     const role = turn.find((member) => member.role != null)?.role
     groups.push({
       key: `turn:${sequence}`,
       label: role ? `Turn ${index + 1} · ${roleLabel(role)}` : `Turn ${index + 1}`,
       members: turn,
     })
-  })
+  }
   const unordered = attached.filter((member) => member.seed_type === 'prompt' && member.sequence == null)
   if (unordered.length > 0) groups.push({ key: 'prompt', label: 'Prompt', members: unordered })
   return groups

@@ -112,7 +112,15 @@ function Highlighted({ text, search }: { text: string; search: string }) {
 
 function HarmChips({ categories }: { categories: readonly string[] }) {
   const styles = useSeedTableStyles()
-  if (categories.length === 0) return <span className={styles.none} aria-label="No harm categories">—</span>
+  if (categories.length === 0) {
+    // A span's aria-label isn't read, so screen readers get hidden text instead of the dash.
+    return (
+      <span className={styles.none}>
+        <span aria-hidden>—</span>
+        <span className={styles.visuallyHidden}>No harm categories</span>
+      </span>
+    )
+  }
   return (
     <span className={styles.badges}>
       {categories.map((category, index) => (
