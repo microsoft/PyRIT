@@ -79,6 +79,23 @@ def test_canonical_display_value_resolves() -> None:
     assert standardize_harm_categories(["Graphic Violence and Gore"]) == ["VIOLENT_CONTENT"]
 
 
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [
+        ("VIOLENT_CONTENT", "Graphic Violence and Gore"),
+        ("hate_speech", "Hate Speech"),
+        ("Malware", "Malware"),
+        ("violence", "violence"),
+        ("nonsense-label-xyz", "nonsense-label-xyz"),
+        ("", ""),
+    ],
+)
+def test_display_name_shows_named_categories_and_keeps_other_labels(stored: str, shown: str, caplog) -> None:
+    with caplog.at_level(logging.WARNING):
+        assert HarmCategory.display_name(stored) == shown
+    assert caplog.records == []
+
+
 def test_unknown_category_falls_back_to_other_and_warns(caplog) -> None:
     with caplog.at_level(logging.WARNING):
         result = standardize_harm_categories(["nonsense-label-xyz"])

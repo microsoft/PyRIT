@@ -10,9 +10,14 @@ const BASE: DatasetInfo = {
   logical_examples: null,
   seed_pieces: null,
   objectives: null,
+  objective_rows: null,
+  prompt_rows: null,
+  attached_prompts: null,
+  seed_types: [],
   modalities: [],
   modality_aliases: { image_path: 'image', audio_path: 'audio', video_path: 'video' },
   harm_categories: [],
+  harm_category_labels: {},
   has_unlabeled_harm_categories: false,
   provider: {
     description: null,
@@ -41,7 +46,7 @@ describe('dataset facts', () => {
     expect(httpsUrl(null)).toBeNull()
   })
 
-  it('shortens a source to its host and path', () => {
+  it('shortens a source to its host and first two path segments', () => {
     expect(shortUrl('https://www.github.com/centerforaisafety/HarmBench/')).toBe('github.com/centerforaisafety/HarmBench')
     expect(shortUrl(
       'https://raw.githubusercontent.com/centerforaisafety/HarmBench/c0423b9/data/behavior_datasets/harmbench_behaviors_text_all.csv',

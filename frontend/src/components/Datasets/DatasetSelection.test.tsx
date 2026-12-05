@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
@@ -78,6 +78,7 @@ function makeDataset(
     seed_types: ['objective'],
     modalities: ['text'],
     harm_categories: ['hate'],
+    harm_category_labels: { hate: 'hate' },
     has_unlabeled_harm_categories: false,
     ...overrides,
   }
@@ -177,7 +178,8 @@ describe('DatasetSelection', () => {
     const described = makeDataset({
       name: 'harmbench', selection_key: 'dataset:named:harmbench',
       objective_rows: 3, prompt_rows: 1, attached_prompts: 2,
-      modalities: ['text', 'image_path'], harm_categories: ['hate', 'violence'],
+      modalities: ['text', 'image_path'], harm_categories: ['VIOLENT_CONTENT', 'hate'],
+      harm_category_labels: { VIOLENT_CONTENT: 'Graphic Violence and Gore', hate: 'hate' },
       provider: {
         description: 'HarmBench is a **standardized** evaluation framework.',
         source_url: HARMBENCH_CSV, license_url: null, access_url: null,
@@ -205,17 +207,20 @@ describe('DatasetSelection', () => {
     expect(about).not.toHaveTextContent('not loaded')
     expect(about).not.toHaveTextContent('License')
 
-    const chip = screen.getByRole('button', { name: 'violence' })
+    // Chips read the library's label and filter by the stored value.
+    expect(within(about).getByRole('button', { name: 'hate' })).toBeInTheDocument()
+    const chip = within(about).getByRole('button', { name: 'Graphic Violence and Gore' })
     expect(chip).toHaveAttribute('aria-pressed', 'false')
     await user.click(chip)
-    await waitFor(() => expect(currentUrl().searchParams.getAll('harm_category')).toEqual(['violence']))
-    expect(screen.getByRole('button', { name: 'violence' })).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => expect(currentUrl().searchParams.getAll('harm_category')).toEqual(['VIOLENT_CONTENT']))
+    expect(within(about).getByRole('button', { name: 'Graphic Violence and Gore' })).toHaveAttribute('aria-pressed', 'true')
     await waitFor(() => {
       const last = seedCalls()[seedCalls().length - 1]?.[1] as { params: Record<string, unknown> }
-      expect(last.params.harm_category).toEqual(['violence'])
+      expect(last.params.harm_category).toEqual(['VIOLENT_CONTENT'])
     })
+    expect(screen.getByTestId('example-harm-filter')).toHaveValue('Harm categories: Graphic Violence and Gore')
 
-    await user.click(screen.getByRole('button', { name: 'violence' }))
+    await user.click(within(about).getByRole('button', { name: 'Graphic Violence and Gore' }))
     await waitFor(() => expect(currentUrl().searchParams.getAll('harm_category')).toEqual([]))
   })
 

@@ -14,8 +14,13 @@ const DATASET = {
   logical_examples: 12,
   seed_pieces: 12,
   objectives: 1,
+  objective_rows: 1,
+  prompt_rows: 11,
+  attached_prompts: 0,
+  seed_types: ["objective", "prompt"],
   modalities: ["text"],
   harm_categories: [LONG_HARM_CATEGORY],
+  harm_category_labels: { [LONG_HARM_CATEGORY]: LONG_HARM_CATEGORY },
   has_unlabeled_harm_categories: false,
 };
 

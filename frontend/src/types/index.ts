@@ -1543,14 +1543,16 @@ export interface DatasetInfo {
   seed_pieces: number | null
   objectives: number | null
   /** Rows with an objective, rows led by a prompt, and seeds beyond each row's first; the library counts them. */
-  objective_rows?: number | null
-  prompt_rows?: number | null
-  attached_prompts?: number | null
+  objective_rows: number | null
+  prompt_rows: number | null
+  attached_prompts: number | null
   /** Stored seed types; the seed-type filter offers only these. */
-  seed_types?: SeedType[]
+  seed_types: SeedType[]
   modalities: string[]
   modality_aliases?: Readonly<Record<string, string>>
   harm_categories: string[]
+  /** Display label of each stored and provider-declared harm category, keyed by its stored value. */
+  harm_category_labels: Readonly<Record<string, string>>
   has_unlabeled_harm_categories: boolean
 }
 

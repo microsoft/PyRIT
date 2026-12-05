@@ -59,6 +59,7 @@ export default function DatasetAbout({ dataset, harmFilter, onToggleHarm }: Data
   const source = httpsUrl(dataset.provider?.source_url)
   const modalities = storedModalities(dataset)
   const harmCategories = dataset.loaded ? dataset.harm_categories : (dataset.provider?.harm_categories ?? [])
+  const harmLabel = (category: string): string => dataset.harm_category_labels[category] ?? category
 
   return (
     <section className={styles.card} aria-label={`About ${dataset.name}`}>
@@ -101,13 +102,13 @@ export default function DatasetAbout({ dataset, harmFilter, onToggleHarm }: Data
                   checked={harmFilter.includes(category)}
                   onClick={() => { onToggleHarm(category) }}
                 >
-                  {category}
+                  {harmLabel(category)}
                 </ToggleButton>
               ))}
             </div>
           ) : (
             <div className={styles.chips}>
-              {harmCategories.map((category) => <Badge key={category} appearance="outline">{category}</Badge>)}
+              {harmCategories.map((category) => <Badge key={category} appearance="outline">{harmLabel(category)}</Badge>)}
             </div>
           )}
         </div>

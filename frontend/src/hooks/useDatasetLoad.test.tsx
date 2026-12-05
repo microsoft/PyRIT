@@ -21,8 +21,13 @@ function dataset(name: string): DatasetInfo {
     logical_examples: 1,
     seed_pieces: 1,
     objectives: 1,
+    objective_rows: 1,
+    prompt_rows: 0,
+    attached_prompts: 0,
+    seed_types: ['objective'],
     modalities: ['text'],
     harm_categories: [],
+    harm_category_labels: {},
     has_unlabeled_harm_categories: false,
   }
 }

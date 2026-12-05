@@ -31,9 +31,15 @@ const DATASET: DatasetInfo = {
   seed_pieces: 14,
   objectives: 2,
   objective_rows: 2,
+  prompt_rows: 10,
+  attached_prompts: 2,
   seed_types: ['objective', 'prompt', 'simulated_conversation'],
   modalities: ['text', 'image_path'],
   harm_categories: ['hate', 'cybersecurity_credentials_and_privileged_information_disclosure'],
+  harm_category_labels: {
+    hate: 'hate',
+    cybersecurity_credentials_and_privileged_information_disclosure: 'cybersecurity_credentials_and_privileged_information_disclosure',
+  },
   has_unlabeled_harm_categories: false,
 }
 

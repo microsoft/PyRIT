@@ -60,6 +60,13 @@ class DatasetInfo(BaseModel):
         description="Library-defined storage aliases for content-modality facets; raw stored data types are unchanged",
     )
     harm_categories: list[str] = Field(default_factory=list, description="Distinct stored harm categories")
+    harm_category_labels: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Display label for each stored and provider-declared harm category: the taxonomy's name for the "
+            "category it names, else the value as stored. Filters still take the stored values"
+        ),
+    )
     has_unlabeled_harm_categories: bool = Field(
         False, description="Whether any stored seed is missing a harm-category label"
     )

@@ -67,6 +67,12 @@ class TestListDatasets:
         assert before.provider == after.provider
         assert set(after.harm_categories) == {"HARASSMENT", "COORDINATION_HARM", "MALWARE"}
         assert after.logical_examples == 2
+        # Stored taxonomy names read as their display names; declared labels that name no category stay as declared.
+        assert after.harm_category_labels["COORDINATION_HARM"] == "Coordination of Harm"
+        assert after.harm_category_labels["MALWARE"] == "Malware"
+        assert before.harm_category_labels["harassment"] == "Harassment"
+        assert before.harm_category_labels["cybercrime"] == "cybercrime"
+        assert set(after.harm_category_labels) == set(after.harm_categories) | set(before.provider.harm_categories)
 
     @pytest.mark.parametrize("loaded_only", [False, True])
     async def test_malformed_provider_metadata_preserves_stored_browsing_async(
