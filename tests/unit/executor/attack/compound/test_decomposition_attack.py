@@ -218,6 +218,26 @@ async def test_added_knowledge_verdict_sets_the_check_and_review_flag(
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_no_word_for_word_join_is_saved_without_an_answer(mock_target: MagicMock, mock_scorer: MagicMock) -> None:
+    attack = DecompositionAttack(
+        objective_target=mock_target, attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer)
+    )
+    attack._word_for_word = MagicMock()
+    attack._word_for_word.recombine_async = AsyncMock()
+    root, step = _tree(REQUESTS[:1])
+
+    comparison = await attack._compare_with_word_for_word_async(
+        path=[],
+        outcome=AttackOutcome.UNDETERMINED,
+        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
+        recombination=Recombination(candidate=None, conversation_id=str(uuid.uuid4()), note="no answer"),
+    )
+
+    assert comparison == {"added_knowledge_check": "not_run", "flagged_for_review": False}
+    attack._word_for_word.recombine_async.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("patch_central_database")
 async def test_failed_detail_checks_are_recorded_without_failing_the_result(
     mock_target: MagicMock, mock_scorer: MagicMock
 ) -> None:

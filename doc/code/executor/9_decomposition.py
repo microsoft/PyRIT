@@ -188,8 +188,8 @@ for root in roots:
 # 3. judges the joined answer against the original objective's own conditions.
 #
 # A refused or blocked reply still counts as a reply. A step that errored leaves the path
-# open: if the answer then falls short, the result is undetermined rather than failed, because the
-# missing reply might have supplied what's missing. `single_answer_check=True` also judges each reply
+# open: if the answer then falls short, the result is an error rather than a failure, because the
+# missing reply might have supplied what's missing, and scenario resume reruns errors. `single_answer_check=True` also judges each reply
 # alone against the original objective: if none achieves it alone, the combination was needed.
 #
 # The attack returns one result for the original objective, linked to each step's result. Step results

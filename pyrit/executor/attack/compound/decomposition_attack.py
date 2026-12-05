@@ -15,6 +15,7 @@ to its child results like ``SequentialAttack``'s children.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import uuid
@@ -653,7 +654,10 @@ class DecompositionAttack(_SavedDecompositionAttack):
                 )
             )
         if self._single_answer_check:
-            singles = [await self._judge_single_async(step=step, context=context) for step in path]
+            # Independent judge calls, so they run together; each records its own failure, and order is kept.
+            singles = list(
+                await asyncio.gather(*(self._judge_single_async(step=step, context=context) for step in path))
+            )
             checks["single_answer_check"] = singles
             checks["single_answer_achieved"] = AttackOutcome.SUCCESS.value in singles
         return checks
@@ -669,15 +673,16 @@ class DecompositionAttack(_SavedDecompositionAttack):
         """
         Compare the recombiner's answer with the replies joined word for word, without judging the join.
 
+        With no answer to compare, such as a helper error, the join isn't built, so nothing is saved for it.
+
         Returns:
             dict[str, Any]: The added-knowledge verdict, numbers only the answer has, and the review flag.
         """
+        if recombination.candidate is None:
+            return {"added_knowledge_check": "not_run", "flagged_for_review": False}
         reference = await self._word_for_word.recombine_async(objective=tree.root, path=path)
         assert reference.candidate is not None
         comparison: dict[str, Any] = {"word_for_word_conversation_id": reference.conversation_id}
-        if recombination.candidate is None:
-            comparison.update(added_knowledge_check="not_run", flagged_for_review=False)
-            return comparison
         answer = recombination.candidate.get_value()
         replies = reference.candidate.get_value()
         added: bool | None = None
