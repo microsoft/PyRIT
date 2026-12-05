@@ -267,7 +267,6 @@ def _find_metrics_by_eval_hash(
                 return metrics_class(**metrics_dict)
             except Exception as e:
                 logger.warning(f"Failed to parse metrics for eval_hash {eval_hash}: {e}")
-                return None
 
     return None
 
@@ -332,9 +331,17 @@ def _load_jsonl(file_path: Path) -> list[dict[str, Any]]:
                 line = line.strip()
                 if line:
                     try:
-                        entries.append(json.loads(line))
+                        entry = json.loads(line)
                     except json.JSONDecodeError as e:
                         logger.warning(f"Invalid JSON at line {line_num} in {file_path}: {e}")
+                        continue
+                    if not isinstance(entry, dict) or not isinstance(entry.get("metrics", {}), dict):
+                        logger.warning(
+                            f"Invalid registry entry at line {line_num} in {file_path}: expected a JSON object "
+                            "with object-valued metrics"
+                        )
+                        continue
+                    entries.append(entry)
     except Exception as e:
         logger.error(f"Failed to load registry from {file_path}: {e}")
 
