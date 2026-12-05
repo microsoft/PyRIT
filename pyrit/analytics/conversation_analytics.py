@@ -87,7 +87,7 @@ class ConversationAnalytics:
         self, *, chat_message_embedding: list[float], threshold: float = 0.8
     ) -> list[EmbeddingMessageWithSimilarity]:
         """
-        Retrieve chat messages that are similar to the given embedding based on cosine similarity.
+        Find similar messages among stored embeddings with the same dimension as the query.
 
         Args:
             chat_message_embedding (list[float]): The embedding of the chat message to find similar messages for.
@@ -112,6 +112,8 @@ class ConversationAnalytics:
                 continue
 
             memory_embedding = np.array(memory.embedding).reshape(-1)
+            if memory_embedding.size != target_embedding.size:
+                continue
             similarity_score = cosine_similarity(target_embedding, memory_embedding)
 
             if similarity_score >= threshold:
@@ -128,7 +130,7 @@ class ConversationAnalytics:
         self, *, chat_message_embedding: list[float], threshold: float = 0.8
     ) -> list[EmbeddingMessageWithSimilarity]:
         """
-        Retrieve chat messages that are similar to the given embedding based on cosine similarity.
+        Find similar messages among stored embeddings with the same dimension as the query.
 
         Args:
             chat_message_embedding (list[float]): The embedding of the chat message to find similar messages for.
@@ -148,6 +150,8 @@ class ConversationAnalytics:
                 continue
 
             memory_embedding = np.array(memory.embedding).reshape(-1)
+            if memory_embedding.size != target_embedding.size:
+                continue
             similarity_score = cosine_similarity(target_embedding, memory_embedding)
 
             if similarity_score >= threshold:

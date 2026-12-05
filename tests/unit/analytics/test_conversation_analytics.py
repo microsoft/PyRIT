@@ -79,8 +79,12 @@ async def test_embedding_search_skips_missing_vectors_and_includes_threshold_bou
     matching = EmbeddingDataEntry(id=sample_message_pieces[0].id, embedding=[1.0, 0.0], embedding_type_name="test")
     missing = EmbeddingDataEntry(id=sample_message_pieces[1].id, embedding=None, embedding_type_name="test")
     orthogonal = EmbeddingDataEntry(id=sample_message_pieces[2].id, embedding=[0.0, 1.0], embedding_type_name="test")
-    mock_memory_interface.get_all_embeddings_async.return_value = [missing, matching, orthogonal]
-    mock_memory_interface.get_all_embeddings.return_value = [missing, matching, orthogonal]
+    different_dimension = EmbeddingDataEntry(
+        id=sample_message_pieces[1].id, embedding=[1.0, 0.0, 0.0], embedding_type_name="other-model"
+    )
+    entries = [missing, different_dimension, matching, orthogonal]
+    mock_memory_interface.get_all_embeddings_async.return_value = entries
+    mock_memory_interface.get_all_embeddings.return_value = entries
     analytics = ConversationAnalytics(memory_interface=mock_memory_interface)
 
     actual = await analytics.get_similar_chat_messages_by_embedding_async(
