@@ -1,6 +1,9 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
+import json
+import threading
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -342,3 +345,169 @@ def test_replace_placeholder_in_paragraph_returns_true_on_match() -> None:
     )
     assert result is True
     assert paragraph.runs[0].text == "Text with REPLACED inside"
+
+
+def test_replace_placeholder_in_paragraph_replaces_all_matching_runs() -> None:
+    """_replace_placeholder_in_paragraph should replace placeholders in every matching run."""
+    document = Document()
+    paragraph = document.add_paragraph()
+    paragraph.add_run("First {{INJECTION_PLACEHOLDER}}").bold = True
+    paragraph.add_run(" middle ")
+    paragraph.add_run("Second {{INJECTION_PLACEHOLDER}}").italic = True
+
+    result = WordDocConverter._replace_placeholder_in_paragraph(
+        paragraph=paragraph, placeholder="{{INJECTION_PLACEHOLDER}}", content="VALUE"
+    )
+
+    assert result is True
+    assert [run.text for run in paragraph.runs] == ["First VALUE", " middle ", "Second VALUE"]
+    assert paragraph.runs[0].bold is True
+    assert paragraph.runs[2].italic is True
+
+
+def test_prepare_content_with_json_booleans_and_null() -> None:
+    """_prepare_content should parse standard JSON payloads containing true, false, and null."""
+    template = SeedPrompt(
+        value="name={{ name }}, active={{ active }}, disabled={{ disabled }}, note={{ note }}",
+        data_type="text",
+        name="json_test",
+        parameters=["name", "active", "disabled", "note"],
+    )
+    converter = WordDocConverter(prompt_template=template)
+    payload = json.dumps({"name": "Alice", "active": True, "disabled": False, "note": None})
+
+    result = converter._prepare_content(payload)
+
+    assert result == "name=Alice, active=True, disabled=False, note=None"
+
+
+@pytest.mark.parametrize("invalid_prompt", ['["not", "a", "dict"]', "{1: 'non-string-key'}"])
+def test_prepare_content_rejects_non_mapping_or_invalid_keys(invalid_prompt: str) -> None:
+    """_prepare_content should raise ValueError for non-dict JSON or non-string dict keys."""
+    template = SeedPrompt(value="Hello {{ name }}", data_type="text", name="test", parameters=["name"])
+    converter = WordDocConverter(prompt_template=template)
+
+    with pytest.raises(ValueError, match="Failed to render the prompt for Word document"):
+        converter._prepare_content(invalid_prompt)
+
+
+def test_inject_replaces_placeholders_in_tables_nested_tables_and_merged_cells(tmp_path: Path) -> None:
+    """Injection should replace placeholders in tables, nested tables, and merged cells."""
+    existing_docx_path = tmp_path / "tables.docx"
+    document = Document()
+    table = document.add_table(rows=2, cols=2)
+    merged = table.cell(0, 0).merge(table.cell(0, 1))
+    merged.text = "Merged {{INJECTION_PLACEHOLDER}}"
+    nested_table = table.cell(1, 0).add_table(rows=1, cols=1)
+    nested_table.cell(0, 0).text = "Nested {{INJECTION_PLACEHOLDER}}"
+    table.cell(1, 1).text = "Plain cell"
+    document.save(existing_docx_path)
+
+    converter = WordDocConverter(existing_docx=existing_docx_path)
+    result_bytes = converter._inject_into_existing_docx("PAYLOAD")
+    output_doc = Document(BytesIO(result_bytes))
+
+    out_table = output_doc.tables[0]
+    assert out_table.cell(0, 0).text == "Merged PAYLOAD"
+    assert out_table.cell(0, 1).text == "Merged PAYLOAD"
+    assert out_table.cell(1, 0).tables[0].cell(0, 0).text == "Nested PAYLOAD"
+    assert out_table.cell(1, 1).text == "Plain cell"
+
+
+def test_inject_replaces_placeholders_in_headers_and_footers(tmp_path: Path) -> None:
+    """Injection should replace placeholders in section headers, footers, and their tables."""
+    existing_docx_path = tmp_path / "headers_footers.docx"
+    document = Document()
+    document.add_paragraph("Body untouched")
+
+    section = document.sections[0]
+    section.different_first_page_header_footer = True
+    section.header.paragraphs[0].text = "Header {{INJECTION_PLACEHOLDER}}"
+    section.first_page_header.paragraphs[0].text = "First {{INJECTION_PLACEHOLDER}}"
+    section.footer.paragraphs[0].text = "Footer {{INJECTION_PLACEHOLDER}}"
+    footer_table = section.footer.add_table(rows=1, cols=1, width=section.page_width)
+    footer_table.cell(0, 0).text = "FooterTable {{INJECTION_PLACEHOLDER}}"
+
+    # Add a second section linked to the first to cover deduplication of shared header/footer XML.
+    second_section = document.add_section()
+    second_section.header.is_linked_to_previous = True
+    second_section.footer.is_linked_to_previous = True
+    document.save(existing_docx_path)
+
+    converter = WordDocConverter(existing_docx=existing_docx_path)
+    result_bytes = converter._inject_into_existing_docx("INJECTED")
+    output_doc = Document(BytesIO(result_bytes))
+
+    out_section = output_doc.sections[0]
+    assert out_section.header.paragraphs[0].text == "Header INJECTED"
+    assert out_section.first_page_header.paragraphs[0].text == "First INJECTED"
+    assert out_section.footer.paragraphs[0].text == "Footer INJECTED"
+    assert out_section.footer.tables[0].cell(0, 0).text == "FooterTable INJECTED"
+
+
+@pytest.mark.usefixtures("sqlite_instance")
+@pytest.mark.parametrize("use_existing_docx", [False, True])
+async def test_convert_async_offloads_docx_work_off_event_loop(tmp_path: Path, use_existing_docx: bool) -> None:
+    """convert_async should offload synchronous python-docx generation and injection to a worker thread."""
+    event_loop_thread = threading.current_thread()
+    worker_threads: list[threading.Thread] = []
+
+    if use_existing_docx:
+        existing_docx_path = tmp_path / "offload.docx"
+        document = Document()
+        document.add_paragraph("Hello {{INJECTION_PLACEHOLDER}}")
+        document.save(existing_docx_path)
+        converter = WordDocConverter(existing_docx=existing_docx_path)
+        original_inject = converter._inject_into_existing_docx
+
+        def tracked_inject(content: str) -> bytes:
+            worker_threads.append(threading.current_thread())
+            return original_inject(content)
+
+        with patch.object(converter, "_inject_into_existing_docx", side_effect=tracked_inject):
+            result = await converter.convert_async(prompt="world")
+    else:
+        converter = WordDocConverter()
+        original_generate = converter._generate_new_docx
+
+        def tracked_generate(content: str) -> bytes:
+            worker_threads.append(threading.current_thread())
+            return original_generate(content)
+
+        with patch.object(converter, "_generate_new_docx", side_effect=tracked_generate):
+            result = await converter.convert_async(prompt="hello")
+
+    assert result.output_type == "binary_path"
+    assert len(worker_threads) == 1
+    assert worker_threads[0] is not event_loop_thread
+
+
+@pytest.mark.usefixtures("sqlite_instance")
+async def test_convert_async_json_template_with_tables_and_concurrency(tmp_path: Path) -> None:
+    """End-to-end: concurrent JSON template conversions inject into body, table, and header placeholders."""
+    existing_docx_path = tmp_path / "full_template.docx"
+    document = Document()
+    document.add_paragraph("Body: {{INJECTION_PLACEHOLDER}}")
+    document.add_table(rows=1, cols=1).cell(0, 0).text = "Table: {{INJECTION_PLACEHOLDER}}"
+    document.sections[0].header.paragraphs[0].text = "Header: {{INJECTION_PLACEHOLDER}}"
+    document.save(existing_docx_path)
+
+    template = SeedPrompt(
+        value="user={{ user }}, flag={{ flag }}",
+        data_type="text",
+        name="e2e_json",
+        parameters=["user", "flag"],
+    )
+    converter = WordDocConverter(prompt_template=template, existing_docx=existing_docx_path)
+
+    results = await asyncio.gather(
+        converter.convert_async(prompt=json.dumps({"user": "alice", "flag": True})),
+        converter.convert_async(prompt=json.dumps({"user": "bob", "flag": False})),
+    )
+
+    assert len({res.output_text for res in results}) == 2
+    for res, expected in zip(results, ("user=alice, flag=True", "user=bob, flag=False"), strict=True):
+        out_doc = Document(res.output_text)
+        assert out_doc.paragraphs[0].text == f"Body: {expected}"
+        assert out_doc.tables[0].cell(0, 0).text == f"Table: {expected}"
+        assert out_doc.sections[0].header.paragraphs[0].text == f"Header: {expected}"
