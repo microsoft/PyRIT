@@ -49,7 +49,6 @@ from pyrit.models import (
     SeedRecord,
     SeedType,
 )
-from pyrit.models.seeds.seed_dataset_summary import INLINE_MEDIA_DATA_TYPES
 from pyrit.scenario import DatasetConfiguration, DatasetSource
 
 logger = logging.getLogger(__name__)
@@ -540,9 +539,12 @@ class DatasetService:
 
     @classmethod
     async def _summarize_async(cls, *, example_id: UUID, seeds: Sequence[SeedRecord]) -> SeedExampleSummary:
-        main = cls._main_seed(seeds)
+        main = SeedDatasetSummary.main_seed(seeds)
         preview, context_preview, truncated = cls._preview(main)
-        preview_media = await cls._preview_media_async(main=main, seeds=seeds)
+        preview_media = [
+            SeedPreviewMedia(id=seed.id, data_type=seed.data_type, value_url=await cls._display_url_async(seed))
+            for seed in SeedDatasetSummary.shown_media(main=main, seeds=seeds)
+        ]
         return SeedExampleSummary(
             example_id=example_id,
             # Members in one turn tie on sequence, so the first named member can change between reads.
@@ -556,36 +558,9 @@ class DatasetService:
             seed_types=sorted({seed.seed_type for seed in seeds}),
             piece_count=len(seeds),
             objective_count=sum(seed.seed_type == "objective" for seed in seeds),
-            attached_prompts=SeedDatasetSummary.count_attached_prompts(
-                seed_pieces=len(seeds),
-                rows=1,
-                inline_media=sum(media.id != (main.id if main else None) for media in preview_media),
-            ),
+            attached_prompts=SeedDatasetSummary.count_row_attached_prompts(seeds),
             harm_categories=sorted({category for seed in seeds for category in seed.harm_categories or []}),
             has_unlabeled_harm=any(not seed.harm_categories for seed in seeds),
-        )
-
-    @staticmethod
-    def _main_seed(seeds: Sequence[SeedRecord]) -> SeedRecord | None:
-        """
-        Pick the seed a row shows in the order ``SeedDatasetSummary`` defines.
-
-        Seeds arrive objectives first, then by sequence, so the first seed by text, then
-        objective, then inline media is the main one. A simulated-conversation configuration is
-        not a prompt, so a row of only that has no main seed.
-
-        Returns:
-            SeedRecord | None: The main seed, or None.
-        """
-        shown = [seed for seed in seeds if seed.seed_type != "simulated_conversation"]
-        return min(
-            shown,
-            key=lambda seed: (
-                seed.data_type != "text",
-                seed.seed_type != "objective",
-                seed.data_type not in INLINE_MEDIA_DATA_TYPES,
-            ),
-            default=None,
         )
 
     @classmethod
@@ -618,26 +593,6 @@ class DatasetService:
     @staticmethod
     def _clip(text: str, max_len: int) -> tuple[str, bool]:
         return format_last_message_preview(value=text, data_type="text", max_len=max_len) or "", len(text) > max_len
-
-    @staticmethod
-    async def _preview_media_async(*, main: SeedRecord | None, seeds: Sequence[SeedRecord]) -> list[SeedPreviewMedia]:
-        """
-        Collect the images, audio, and video sent in the same turn as a row's main prompt.
-
-        Returns:
-            list[SeedPreviewMedia]: The media with display URLs; empty when the row leads with an objective.
-        """
-        if main is None or main.seed_type != "prompt":
-            return []
-        return [
-            SeedPreviewMedia(
-                id=seed.id, data_type=seed.data_type, value_url=await DatasetService._display_url_async(seed)
-            )
-            for seed in seeds
-            if seed.seed_type == "prompt"
-            and seed.sequence == main.sequence
-            and seed.data_type in INLINE_MEDIA_DATA_TYPES
-        ]
 
     @staticmethod
     def _merge_unnamed_summaries(summaries: Sequence[SeedDatasetSummary]) -> SeedDatasetSummary | None:

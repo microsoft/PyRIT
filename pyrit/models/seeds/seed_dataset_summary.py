@@ -1,7 +1,12 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pyrit.models.seeds.seed_record import SeedRecord
 
 # Media a row shows with its main prompt rather than as an attached prompt. Other files stay attached.
 INLINE_MEDIA_DATA_TYPES: frozenset[str] = frozenset({"image_path", "audio_path", "video_path"})
@@ -18,17 +23,20 @@ class SeedDatasetSummary:
     objectives before prompts, inline media (``INLINE_MEDIA_DATA_TYPES``) before other files, then
     unsequenced before sequenced, then by sequence. When the main seed is a prompt, the row shows the
     inline media prompts of the same turn with it. Every other seed in the row is an attached prompt.
+    ``main_seed``, ``shown_media``, and ``count_row_attached_prompts`` apply this definition to one
+    row's stored seeds; memory's summary query applies it in SQL.
     """
 
     dataset_name: str | None
     logical_examples: int
     seed_pieces: int
     objectives: int
-    objective_rows: int
     modalities: tuple[str, ...]
     harm_categories: tuple[str, ...]
     has_unlabeled_harm_categories: bool
     origins: tuple[str, ...] = ()
+    objective_rows: int = 0
+    """Rows whose main seed is an objective."""
     seed_types: tuple[str, ...] = ()
     inline_media: int = 0
     """Media prompts the rows show with their main prompt, besides the main seed itself."""
@@ -48,7 +56,7 @@ class SeedDatasetSummary:
     @staticmethod
     def count_attached_prompts(*, seed_pieces: int, rows: int, inline_media: int = 0) -> int:
         """
-        Count the attached prompts among the seeds of some rows, such as one row of a dataset.
+        Count the attached prompts among the seeds of some rows.
 
         Args:
             seed_pieces (int): The stored seeds in the rows.
@@ -59,6 +67,73 @@ class SeedDatasetSummary:
             int: The seeds beyond each row's main seed and the media shown with it.
         """
         return seed_pieces - rows - inline_media
+
+    @staticmethod
+    def main_seed(seeds: Sequence["SeedRecord"]) -> "SeedRecord | None":
+        """
+        Pick the main seed of one row's stored seeds.
+
+        Args:
+            seeds (Sequence[SeedRecord]): All stored seeds of the row.
+
+        Returns:
+            SeedRecord | None: The main seed, or None when the row holds only a simulated-conversation
+                configuration, which is not a prompt.
+        """
+        shown = [seed for seed in seeds if seed.seed_type != "simulated_conversation"]
+        return min(
+            shown,
+            key=lambda seed: (
+                seed.data_type != "text",
+                seed.seed_type != "objective",
+                seed.data_type not in INLINE_MEDIA_DATA_TYPES,
+                seed.sequence is not None,
+                seed.sequence or 0,
+            ),
+            default=None,
+        )
+
+    @staticmethod
+    def shown_media(*, main: "SeedRecord | None", seeds: Sequence["SeedRecord"]) -> list["SeedRecord"]:
+        """
+        Select the media a row shows with its main prompt: the inline media prompts of the same turn.
+
+        Args:
+            main (SeedRecord | None): The row's main seed, from ``main_seed``.
+            seeds (Sequence[SeedRecord]): All stored seeds of the row.
+
+        Returns:
+            list[SeedRecord]: The media in seed order, including the main seed when it is media; empty
+                when the main seed is not a prompt.
+        """
+        if main is None or main.seed_type != "prompt":
+            return []
+        return [
+            seed
+            for seed in seeds
+            if seed.seed_type == "prompt"
+            and seed.sequence == main.sequence
+            and seed.data_type in INLINE_MEDIA_DATA_TYPES
+        ]
+
+    @classmethod
+    def count_row_attached_prompts(cls, seeds: Sequence["SeedRecord"]) -> int:
+        """
+        Count one row's attached prompts, as ``attached_prompts`` counts them for a dataset.
+
+        Args:
+            seeds (Sequence[SeedRecord]): All stored seeds of the row.
+
+        Returns:
+            int: The seeds beyond the row's main seed and the media shown with it.
+        """
+        main = cls.main_seed(seeds)
+        media = cls.shown_media(main=main, seeds=seeds)
+        return cls.count_attached_prompts(
+            seed_pieces=len(seeds),
+            rows=1,
+            inline_media=sum(seed.id != main.id for seed in media) if main else 0,
+        )
 
 
 @dataclass(frozen=True, slots=True)
