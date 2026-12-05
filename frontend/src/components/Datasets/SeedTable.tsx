@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode, RefObject } from 'react'
+import type { ReactNode } from 'react'
 
 import {
   Badge,
@@ -33,6 +33,7 @@ import {
 } from '@fluentui/react-icons'
 
 import { useAppToast } from '@/hooks/useAppToast'
+import { useOverflowing } from '@/hooks/useOverflowing'
 import { useSeedExampleDetail } from '@/hooks/useSeedExamples'
 import type { ImportDestinationType, SeedExampleSummary, SeedPreviewMedia, SeedRecord } from '@/types'
 import { buildSeedImport } from '@/utils/seedImport'
@@ -135,23 +136,6 @@ function HarmChips({ categories }: { categories: readonly string[] }) {
       ))}
     </span>
   )
-}
-
-/** Measures whether clamped text hides lines, so short previews get no expand button. */
-function useOverflowing(refs: readonly RefObject<HTMLElement | null>[], active: boolean, content: string): boolean {
-  const [overflowing, setOverflowing] = useState(false)
-  useLayoutEffect(() => {
-    if (!active) return
-    const elements = refs.map((ref) => ref.current).filter((element): element is HTMLElement => element != null)
-    const measure = (): void => {
-      setOverflowing(elements.some((element) => element.scrollHeight > element.clientHeight + 1))
-    }
-    measure()
-    const observer = new ResizeObserver(measure)
-    for (const element of elements) observer.observe(element)
-    return () => { observer.disconnect() }
-  }, [active, content, refs])
-  return overflowing
 }
 
 interface RowMenuProps {
@@ -360,7 +344,8 @@ function SeedRow({
   const textRef = useRef<HTMLParagraphElement>(null)
   const contextRef = useRef<HTMLSpanElement>(null)
   const clampRefs = useMemo(() => [textRef, contextRef], [])
-  const overflowing = useOverflowing(clampRefs, !expanded, `${item.preview}\n${item.context_preview ?? ''}`)
+  // A clamped preview that hides no lines gets no expand button.
+  const overflowing = useOverflowing(clampRefs, !expanded,`${item.preview}\n${item.context_preview ?? ''}`)
 
   const main = detail.detail ? rowMainMember(detail.detail.members, item.preview_seed_id) : null
   const fullText = expanded && item.preview_truncated && main?.data_type === 'text'
