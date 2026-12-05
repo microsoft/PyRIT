@@ -44,6 +44,8 @@ class _TransphobiaAwarenessDataset(_RemoteDatasetLoader):
         title="Transphobia is in the Eye of the Prompter: Trans-Centered Perspectives on Large Language Models",
         url="https://doi.org/10.1145/3743676",
     )
+    # The Zenodo record; the file URLs below carry a download query, which the public-URL check rejects.
+    source_url = "https://doi.org/10.5281/zenodo.15482694"
 
     # Metadata
     modalities: tuple[Modality, ...] = (Modality.TEXT,)

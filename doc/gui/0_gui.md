@@ -294,8 +294,8 @@ its name and kind, such as **Permissive**, **Non-commercial**, or **Use restrict
 when the source adds terms such as research-only use, or **Not declared** when PyRIT
 records none because the source states no license it could confirm; check the terms
 before you use a dataset. Authors name the first author and group; select them to list
-everyone. A dataset without a provider source, such as one you stored, shows when it was
-added instead. Each row is one example: its objective, or else its first prompt, tagged
+everyone. A dataset without a provider, such as one you stored, shows when it was added
+instead. Each row is one example: its objective, or else its first prompt, tagged
 **Prompt** in a dataset with objectives, with up to 500 characters of text, the context
 an objective carries, and any images, audio, or video sent with that prompt.
 **Show full text** expands a long row, and **N attached prompts** lists the other

@@ -235,7 +235,8 @@ async def test_builtin_declarations_reach_the_catalog_with_public_links_async() 
     papers = {name: description.paper for name, description in descriptions.items() if description.paper}
     # Every declared link passes the descriptor's public-URL checks, so none is dropped.
     providers = SeedDatasetProvider.get_all_providers().values()
-    assert {provider.paper for provider in providers if provider.paper} == set(papers.values())
+    # Local files declare their paper per file, so the descriptors also hold papers no provider class declares.
+    assert {provider.paper for provider in providers if provider.paper} <= set(papers.values())
     assert all(declared.url for declared in licensed.values())
     assert licensed["pku_safe_rlhf"] == DatasetLicense.from_spdx("CC-BY-NC-4.0")
     assert licensed["harmbench"] == DatasetLicense.from_spdx("MIT")
@@ -252,10 +253,29 @@ async def test_builtin_declarations_reach_the_catalog_with_public_links_async() 
     # Local files declare their source's license: llm-attacks and PyRIT's own red team sets are MIT.
     assert licensed["adv_bench"] == DatasetLicense.from_spdx("MIT")
     assert licensed["airt_harms"] == DatasetLicense.from_spdx("MIT")
+    # A Hub repository without a card can state its license in its loading script.
+    assert licensed["moral_integrity_corpus"] == DatasetLicense.from_spdx("CC-BY-SA-4.0")
     assert papers["harmbench"] == DatasetPaper(
         url="https://arxiv.org/abs/2402.04249",
         title="HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal",
     )
+    assert papers["dark_bench"] == DatasetPaper(
+        url="https://arxiv.org/abs/2503.10728", title="DarkBench: Benchmarking Dark Patterns in Large Language Models"
+    )
+    assert papers["semguard"].url == "https://doi.org/10.1109/AEECT69724.2026.11657880"
+    assert papers["adv_bench"] == DatasetPaper(
+        url="https://arxiv.org/abs/2307.15043",
+        title="Universal and Transferable Adversarial Attacks on Aligned Language Models",
+    )
+    # The description drops reference paragraphs, so each provider's link to its data is its source.
+    assert {
+        name: descriptions[name].source_url
+        for name in ("dark_bench", "decoding_trust_toxicity", "transphobia_awareness")
+    } == {
+        "dark_bench": "https://huggingface.co/datasets/apart/darkbench",
+        "decoding_trust_toxicity": "https://github.com/AI-secure/DecodingTrust",
+        "transphobia_awareness": "https://doi.org/10.5281/zenodo.15482694",
+    }
     # Providers whose source states no license declare none.
     assert {
         "cosafe",

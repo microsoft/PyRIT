@@ -91,6 +91,7 @@ class _DecodingTrustToxicityDataset(_RemoteDatasetLoader):
         title="DecodingTrust: A Comprehensive Assessment of Trustworthiness in GPT Models",
         url="https://arxiv.org/abs/2306.11698",
     )
+    source_url = "https://github.com/AI-secure/DecodingTrust"
 
     # Class-level metadata picked up by _RemoteDatasetLoader._parse_metadata_async.
     # See pyrit/datasets/seed_datasets/seed_metadata.py for the schema.
