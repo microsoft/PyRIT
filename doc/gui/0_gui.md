@@ -314,6 +314,9 @@ Each row's **…** menu copies its full text, opens **Details** below the table,
 stages the row in Chat without copying text or reattaching files. **Use in a new
 attack** starts one; while an attack is open, **Use in the current conversation** and
 **Use in a new conversation** add to it. A row with only an objective can't be sent yet.
+
+Staging a row in Chat works as follows:
+
 - **Single prompt or multimodal message**: loads the text and attachments into the
   editable composer.
 - **Multi-turn conversation**: opens the conversation editor with all turns intact,
