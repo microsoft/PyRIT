@@ -109,7 +109,6 @@ pyrit.memory.storage.storage:AzureBlobStorageIO.write_file_async
 pyrit.memory.storage.storage:DiskStorageIO.write_file_async
 pyrit.memory.storage.storage:StorageIO.write_file_async
 pyrit.message_normalizer.message_normalizer:apply_system_message_behavior_async
-pyrit.message_normalizer.tokenizer_template_normalizer:TokenizerTemplateNormalizer._load_tokenizer
 pyrit.models.identifiers.identifier_projection:field_marker
 pyrit.models.messages.conversations:construct_response_from_request
 pyrit.models.score.expectation:ScoringExpectation._require_persisted_schema_version
