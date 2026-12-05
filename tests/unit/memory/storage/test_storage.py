@@ -397,6 +397,23 @@ def test_azure_storage_io_parse_blob_url_valid(azure_blob_storage_io):
     assert blob_name == "dir1/dir2/blob_name.txt"
 
 
+@pytest.mark.parametrize("name", ["figures/résumé 1#.png", "figures/literal%20plus+.png"])
+def test_sdk_blob_url_round_trips(name: str, azure_blob_storage_io: AzureBlobStorageIO) -> None:
+    from azure.storage.blob import ContainerClient
+
+    from pyrit.memory.dataset_lifecycle import media_key
+
+    url = "https://example.blob.core.windows.net/container"
+    with ContainerClient.from_container_url(url) as sdk:
+        blob_url = sdk.get_blob_client(name).url
+        signed_url = blob_url + "?sv=example"
+        container, parsed = azure_blob_storage_io.parse_blob_url(signed_url)
+        assert container == "container"
+        assert sdk.get_blob_client(parsed).url == blob_url
+        assert azure_blob_storage_io.canonical_path(signed_url) == azure_blob_storage_io.canonical_path(name)
+        assert media_key(signed_url) == media_key(name, storage=azure_blob_storage_io)
+
+
 def test_azure_storage_io_parse_blob_url_invalid(azure_blob_storage_io):
     with pytest.raises(ValueError, match="Invalid blob URL"):
         azure_blob_storage_io.parse_blob_url("invalid_url")
