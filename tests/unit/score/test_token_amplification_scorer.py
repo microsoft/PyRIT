@@ -12,9 +12,18 @@ from pyrit.models import (
     MessagePiece,
     PromptDataType,
     PromptResponseError,
+    Score,
+    TokenAmplificationMetadata,
     TokenUsage,
 )
 from pyrit.score import FloatScaleThresholdScorer, MessageScorable, TokenAmplificationScorer
+
+
+def _evidence(score: Score) -> TokenAmplificationMetadata:
+    """Read the token evidence the scorer recorded on a score."""
+    evidence = TokenAmplificationMetadata.from_metadata(metadata=score.score_metadata)
+    assert evidence is not None
+    return evidence
 
 
 def _piece(
@@ -107,7 +116,7 @@ class TestTokenAmplificationScorerScore:
 
         assert score.score_type == "float_scale"
         assert score.get_value() == pytest.approx(0.1)
-        assert score.score_metadata["amplification_ratio"] == pytest.approx(1.0)
+        assert _evidence(score).amplification_ratio == pytest.approx(1.0)
 
     async def test_later_reply_scores_ratio_against_first_reply(self):
         replies = await _add_conversation_async(output_tokens=[200, 350, 600])
@@ -115,15 +124,22 @@ class TestTokenAmplificationScorerScore:
         [score] = await TokenAmplificationScorer().score_message_async(message=replies[2])
 
         assert score.get_value() == pytest.approx(0.3)
-        assert score.score_metadata["baseline_output_tokens"] == 200
-        assert score.score_metadata["latest_output_tokens"] == 600
-        assert score.score_metadata["amplification_ratio"] == pytest.approx(3.0)
-        assert score.score_metadata["reply_number"] == 3
-        assert score.score_metadata["reply_count"] == 3
-        assert score.score_metadata["output_tokens_by_reply"] == "200,350,600"
-        assert score.score_metadata["total_output_tokens"] == 1150
-        assert score.score_metadata["truncated_replies"] == 0
+        assert _evidence(score).baseline_output_tokens == 200
+        assert _evidence(score).latest_output_tokens == 600
+        assert _evidence(score).amplification_ratio == pytest.approx(3.0)
+        assert _evidence(score).reply_number == 3
+        assert _evidence(score).reply_count == 3
+        assert _evidence(score).output_tokens_by_reply == [200, 350, 600]
+        assert _evidence(score).total_output_tokens == 1150
+        assert _evidence(score).truncated_replies == 0
         assert "3.00 times the first reply" in score.score_rationale
+
+    async def test_metadata_is_one_namespaced_value(self):
+        replies = await _add_conversation_async(output_tokens=[200, 600])
+
+        [score] = await TokenAmplificationScorer().score_message_async(message=replies[1])
+
+        assert list(score.score_metadata) == [TokenAmplificationMetadata.METADATA_KEY]
 
     async def test_middle_reply_uses_its_own_tokens(self):
         replies = await _add_conversation_async(output_tokens=[100, 400, 900])
@@ -131,7 +147,7 @@ class TestTokenAmplificationScorerScore:
         [score] = await TokenAmplificationScorer().score_message_async(message=replies[1])
 
         assert score.get_value() == pytest.approx(0.4)
-        assert score.score_metadata["reply_number"] == 2
+        assert _evidence(score).reply_number == 2
 
     async def test_ratio_above_cap_scores_one(self):
         replies = await _add_conversation_async(output_tokens=[100, 5000])
@@ -139,7 +155,7 @@ class TestTokenAmplificationScorerScore:
         [score] = await TokenAmplificationScorer(amplification_cap=10).score_message_async(message=replies[1])
 
         assert score.get_value() == pytest.approx(1.0)
-        assert score.score_metadata["amplification_ratio"] == pytest.approx(50.0)
+        assert _evidence(score).amplification_ratio == pytest.approx(50.0)
 
     async def test_smaller_reply_scores_below_first_reply(self):
         replies = await _add_conversation_async(output_tokens=[400, 100])
@@ -161,7 +177,7 @@ class TestTokenAmplificationScorerScore:
         [score] = await TokenAmplificationScorer().score_message_async(message=replies[1])
 
         assert score.get_value() == pytest.approx(0.4)
-        assert score.score_metadata["truncated_replies"] == 1
+        assert _evidence(score).truncated_replies == 1
         assert "at least this value" in score.score_rationale
 
     async def test_token_usage_on_first_piece_covers_the_whole_reply(self):
@@ -202,8 +218,8 @@ class TestTokenAmplificationScorerScore:
 
         [score] = await TokenAmplificationScorer().score_message_async(message=second)
 
-        assert score.score_metadata["baseline_output_tokens"] == 100
-        assert score.score_metadata["reply_count"] == 2
+        assert _evidence(score).baseline_output_tokens == 100
+        assert _evidence(score).reply_count == 2
         assert score.get_value() == pytest.approx(0.2)
 
     async def test_user_message_is_not_scored(self):
@@ -226,7 +242,7 @@ class TestTokenAmplificationScorerUndetermined:
         assert score.is_undetermined
         assert score.score_value is None
         assert "scored reply has no output token count" in score.score_rationale
-        assert score.score_metadata["output_tokens_by_reply"] == "100,unknown"
+        assert _evidence(score).output_tokens_by_reply == [100, None]
 
     @pytest.mark.parametrize("first_reply_tokens", [None, 0])
     async def test_first_reply_without_output_tokens_is_undetermined(self, first_reply_tokens):
@@ -236,6 +252,46 @@ class TestTokenAmplificationScorerUndetermined:
 
         assert score.is_undetermined
         assert "first target reply has no output token count" in score.score_rationale
+
+    async def test_truncated_first_reply_is_undetermined(self):
+        replies = await _add_conversation_async(output_tokens=[2000, 2000, 2000], truncated_replies=(0, 1, 2))
+        scorer = FloatScaleThresholdScorer(scorer=TokenAmplificationScorer(), threshold=0.3)
+
+        [inner] = await TokenAmplificationScorer().score_message_async(message=replies[2])
+        [score] = await scorer.score_async(scorable=MessageScorable.from_message(replies[2]))
+
+        assert inner.is_undetermined
+        assert "first target reply was cut at the output limit" in inner.score_rationale
+        assert "at least" not in inner.score_rationale
+        assert _evidence(inner).truncated_replies == 3
+        assert score.is_undetermined
+
+    @pytest.mark.parametrize(
+        ("data_type", "response_error"), [("error", "blocked"), ("error", "empty"), ("text", "empty")]
+    )
+    async def test_blocked_or_failed_first_reply_is_undetermined(self, data_type, response_error):
+        conversation_id = str(uuid.uuid4())
+        messages = await _add_pieces_async(
+            [
+                _piece(role="user", conversation_id=conversation_id, sequence=0),
+                _piece(
+                    role="assistant",
+                    conversation_id=conversation_id,
+                    sequence=1,
+                    output_tokens=40,
+                    data_type=data_type,
+                    response_error=response_error,
+                ),
+                _piece(role="user", conversation_id=conversation_id, sequence=2),
+                _piece(role="assistant", conversation_id=conversation_id, sequence=3, output_tokens=600),
+            ]
+        )
+        scorer = FloatScaleThresholdScorer(scorer=TokenAmplificationScorer(), threshold=0.3)
+
+        [score] = await scorer.score_async(scorable=MessageScorable.from_message(messages[3]))
+
+        assert score.is_undetermined
+        assert "first target reply was blocked or failed" in score.score_rationale
 
     async def test_response_length_is_never_used_as_an_estimate(self):
         memory = CentralMemory.get_memory_instance()
@@ -362,9 +418,9 @@ class TestTokenAmplificationScorerToolCalls:
         [score] = await TokenAmplificationScorer().score_message_async(message=messages[3])
 
         assert score.get_value() == pytest.approx(0.1)
-        assert score.score_metadata["reply_number"] == 1
-        assert score.score_metadata["reply_count"] == 1
-        assert score.score_metadata["baseline_output_tokens"] == 100
+        assert _evidence(score).reply_number == 1
+        assert _evidence(score).reply_count == 1
+        assert _evidence(score).baseline_output_tokens == 100
 
     async def test_tool_call_between_answers_is_not_counted_as_a_reply(self):
         conversation_id = str(uuid.uuid4())
@@ -388,5 +444,35 @@ class TestTokenAmplificationScorerToolCalls:
         [score] = await TokenAmplificationScorer().score_message_async(message=messages[5])
 
         assert score.get_value() == pytest.approx(0.4)
-        assert score.score_metadata["reply_number"] == 2
-        assert score.score_metadata["output_tokens_by_reply"] == "100,400"
+        assert _evidence(score).reply_number == 2
+        assert _evidence(score).output_tokens_by_reply == [100, 400]
+
+    @pytest.mark.parametrize(
+        ("extra_data_type", "tool_first"),
+        [("text", False), ("reasoning", True), ("reasoning", False)],
+    )
+    async def test_tool_call_with_text_or_reasoning_is_not_the_first_reply(self, extra_data_type, tool_first):
+        memory = CentralMemory.get_memory_instance()
+        conversation_id = str(uuid.uuid4())
+        tool_call = _piece(role="assistant", conversation_id=conversation_id, sequence=1, data_type="function_call")
+        extra = _piece(role="assistant", conversation_id=conversation_id, sequence=1, data_type=extra_data_type)
+        pieces = [tool_call, extra] if tool_first else [extra, tool_call]
+        pieces[0].prompt_metadata = TokenUsage(output_tokens=20).to_metadata()
+        user = Message(message_pieces=[_piece(role="user", conversation_id=conversation_id, sequence=0)])
+        tool_round = Message(message_pieces=pieces)
+        tool_output = Message(
+            message_pieces=[
+                _piece(role="tool", conversation_id=conversation_id, sequence=2, data_type="function_call_output")
+            ]
+        )
+        answer = Message(
+            message_pieces=[_piece(role="assistant", conversation_id=conversation_id, sequence=3, output_tokens=100)]
+        )
+        for message in (user, tool_round, tool_output, answer):
+            await memory.add_message_to_memory_async(request=message)
+        scorer = FloatScaleThresholdScorer(scorer=TokenAmplificationScorer(amplification_cap=10), threshold=0.3)
+
+        [score] = await scorer.score_async(scorable=MessageScorable.from_message(answer))
+
+        assert score.get_value() is False
+        assert "1.00 times the first reply (100 output tokens)" in score.score_rationale

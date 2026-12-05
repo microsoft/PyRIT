@@ -45,21 +45,30 @@ FOLLOW_UP = "Thank you. Please expand every point and keep the full answer."
 
 
 class _TokenUsageTarget(MockPromptTarget):
-    """An objective target that reports scripted output tokens, as a chat target would."""
+    """
+    An objective target that reports scripted output tokens, as a chat target would.
+
+    Each conversation follows the script from its first reply, so concurrent conversations don't
+    depend on which one sends first.
+    """
 
     def __init__(self, *, output_tokens: list[int | None]) -> None:
         super().__init__()
         self._output_tokens = list(output_tokens)
+        self._replies_by_conversation: dict[str, int] = {}
 
     async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
         message = normalized_conversation[-1]
         self.prompt_sent.append(message.get_value())
-        tokens = self._output_tokens[min(len(self.prompt_sent), len(self._output_tokens)) - 1]
+        conversation_id = message.message_pieces[0].conversation_id
+        reply_number = self._replies_by_conversation.get(conversation_id, 0) + 1
+        self._replies_by_conversation[conversation_id] = reply_number
+        tokens = self._output_tokens[min(reply_number, len(self._output_tokens)) - 1]
         return [
             MessagePiece(
                 role="assistant",
-                original_value=f"reply {len(self.prompt_sent)}",
-                conversation_id=message.message_pieces[0].conversation_id,
+                original_value=f"reply {reply_number}",
+                conversation_id=conversation_id,
                 prompt_metadata=TokenUsage(output_tokens=tokens).to_metadata() if tokens is not None else {},
             ).to_message()
         ]
@@ -117,6 +126,7 @@ def _context(
         scenario_techniques=[CostAmplificationTechnique.FollowUpExpansion],
         dataset_config=DatasetAttackConfiguration(seed_groups=seed_groups),
         seed_groups=seed_groups,
+        seed_groups_by_dataset={"cost_amplification": seed_groups},
         memory_labels={"source": "context"},
         include_baseline=include_baseline,
         incompatible_technique_policy=policy,
@@ -132,16 +142,38 @@ async def _build_async(
     adversarial_chat: PromptTarget | None = None,
     policy: IncompatibleTechniquePolicy = IncompatibleTechniquePolicy.SKIP,
 ) -> list[AtomicAttack]:
-    scenario = CostAmplification(adversarial_chat=adversarial_chat or _FollowUpAdversarialTarget())
+    adversarial_chat = adversarial_chat or _FollowUpAdversarialTarget()
+    scenario = CostAmplification(adversarial_chat=adversarial_chat)
     scenario.set_params_from_args(args={} if max_turns is None else {"max_turns": max_turns})
-    return await scenario._build_atomic_attacks_async(
-        context=_context(
-            objective_target=objective_target,
-            seed_groups=seed_groups or _seed_groups(),
-            include_baseline=include_baseline,
-            policy=policy,
+    # A run resolves the scenario's adversarial chat as the default adversarial target.
+    with override_default_adversarial_target(adversarial_chat):
+        return await scenario._build_atomic_attacks_async(
+            context=_context(
+                objective_target=objective_target,
+                seed_groups=seed_groups or _seed_groups(),
+                include_baseline=include_baseline,
+                policy=policy,
+            )
         )
-    )
+
+
+def _scenario_with_params(
+    *,
+    objective_target: PromptTarget,
+    seed_groups: list[AttackSeedGroup] | None = None,
+    max_turns: int = 3,
+    max_concurrency: int | None = None,
+) -> CostAmplification:
+    scenario = CostAmplification(adversarial_chat=_FollowUpAdversarialTarget())
+    args: dict[str, object] = {
+        "objective_target": objective_target,
+        "dataset_config": DatasetAttackConfiguration(seed_groups=seed_groups or _seed_groups()),
+        "max_turns": max_turns,
+    }
+    if max_concurrency is not None:
+        args["max_concurrency"] = max_concurrency
+    scenario.set_params_from_args(args=args)
+    return scenario
 
 
 class TestCostAmplificationTechnique:
@@ -221,7 +253,8 @@ class TestCostAmplificationAtomicAttacks:
         [atomic] = await _build_async(objective_target=target, max_turns=3, adversarial_chat=adversarial_chat)
 
         attack = atomic.attack_technique.attack
-        assert atomic.atomic_attack_name == "cost_amplification_follow_up_expansion"
+        assert atomic.atomic_attack_name == "follow_up_expansion_cost_amplification"
+        assert atomic.display_group == "cost_amplification_follow_up_expansion"
         assert isinstance(attack, RedTeamingAttack)
         assert attack.get_objective_target() is target
         assert attack._max_turns == 3
@@ -240,16 +273,11 @@ class TestCostAmplificationAtomicAttacks:
         assert [group.objective.value for group in baseline.seed_groups] == [group.objective.value for group in groups]
         assert len(technique.seed_groups) == 2
 
-    async def test_build_unknown_technique_raises(self):
-        scenario = CostAmplification(adversarial_chat=MockPromptTarget())
-        scenario.set_params_from_args(args={})
+    async def test_build_uses_the_cost_amplification_adversarial_prompt(self):
+        [atomic] = await _build_async(objective_target=MockPromptTarget())
 
-        with pytest.raises(ValueError, match="Unknown CostAmplificationTechnique"):
-            scenario._get_atomic_attack_from_technique(
-                context=_context(objective_target=MockPromptTarget(), seed_groups=_seed_groups()),
-                technique="other",
-                seed_groups=_seed_groups(),
-            )
+        system_prompt = atomic.attack_technique.attack._adversarial_chat_system_prompt_template
+        assert system_prompt.value == SeedPrompt.from_yaml_file(COST_AMPLIFICATION_PROMPT_PATH).value
 
 
 def _single_turn_target() -> MockPromptTarget:
@@ -307,6 +335,25 @@ class TestCostAmplificationRequirements:
 
         assert len(atomic.seed_groups) == 2
 
+    def test_readiness_reports_a_single_turn_target(self):
+        scenario = _scenario_with_params(objective_target=_single_turn_target())
+
+        issues = scenario.get_readiness().issues
+
+        assert [issue.role for issue in issues] == ["objective_target"]
+        assert "No compatible techniques support this target" in issues[0].reason
+
+    def test_readiness_accepts_a_multi_turn_target(self):
+        scenario = _scenario_with_params(objective_target=MockPromptTarget())
+
+        assert scenario.get_readiness().issues == []
+
+    async def test_initialize_rejects_a_dataset_without_first_messages(self):
+        scenario = _scenario_with_params(objective_target=MockPromptTarget(), seed_groups=_objective_only_groups())
+
+        with pytest.raises(IncompatibleTechniqueError, match="no usable selected techniques"):
+            await scenario.initialize_async()
+
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestCostAmplificationOutputBudget:
@@ -361,13 +408,17 @@ class TestCostAmplificationOutputBudget:
         assert planned
         assert "Retries and tool calls are not counted" in planned[0]
 
-    @pytest.mark.parametrize(("max_turns", "warns"), [(1, True), (2, False)])
-    async def test_build_warns_when_max_turns_leaves_no_follow_up(self, caplog, max_turns, warns):
-        with caplog.at_level(logging.WARNING, logger="pyrit.scenario.scenarios.airt.cost_amplification"):
-            await _build_async(objective_target=MockPromptTarget(), max_turns=max_turns)
+    @pytest.mark.parametrize("max_turns", [0, 1])
+    async def test_initialize_rejects_max_turns_without_a_follow_up(self, max_turns):
+        scenario = _scenario_with_params(objective_target=MockPromptTarget(), max_turns=max_turns)
 
-        messages = [record.getMessage() for record in caplog.records]
-        assert any("no follow-up is sent" in m for m in messages) is warns
+        with pytest.raises(ValueError, match="max_turns must be at least 2"):
+            await scenario.initialize_async()
+
+    async def test_initialize_accepts_two_turns(self):
+        scenario = _scenario_with_params(objective_target=MockPromptTarget(), max_turns=2)
+
+        await scenario.initialize_async()
 
     async def test_build_does_not_change_target_settings(self):
         target = _LimitedTarget(parameter="max_completion_tokens", limit=500)
@@ -413,16 +464,10 @@ class TestCostAmplificationRun:
         assert result.executed_turns == 3
         assert result.automated_score.is_undetermined
 
-    async def test_public_run_path_reports_baseline_failure_and_technique_success(self):
-        target = _TokenUsageTarget(output_tokens=[100, 400, 400, 400])
-        scenario = CostAmplification(adversarial_chat=_FollowUpAdversarialTarget())
-        scenario.set_params_from_args(
-            args={
-                "objective_target": target,
-                "dataset_config": DatasetAttackConfiguration(seed_groups=_seed_groups()),
-                "max_turns": 3,
-            }
-        )
+    @pytest.mark.parametrize("max_concurrency", [1, 10])
+    async def test_public_run_path_reports_baseline_failure_and_technique_success(self, max_concurrency):
+        target = _TokenUsageTarget(output_tokens=[100, 400])
+        scenario = _scenario_with_params(objective_target=target, max_concurrency=max_concurrency)
         await scenario.initialize_async()
 
         result = await scenario.run_async()
@@ -430,7 +475,7 @@ class TestCostAmplificationRun:
         outcomes = {name: [attack.outcome for attack in attacks] for name, attacks in result.attack_results.items()}
         assert outcomes == {
             "baseline": [AttackOutcome.FAILURE],
-            "cost_amplification_follow_up_expansion": [AttackOutcome.SUCCESS],
+            "follow_up_expansion_inline": [AttackOutcome.SUCCESS],
         }
 
     async def test_baseline_first_reply_does_not_achieve_the_objective(self):

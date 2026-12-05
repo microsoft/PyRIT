@@ -2,27 +2,26 @@
 # Licensed under the MIT license.
 
 import logging
+from collections.abc import Sequence
+from functools import cache
 from pathlib import Path
 from typing import ClassVar
 
 from pyrit.common import apply_defaults
+from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.path import EXECUTOR_RED_TEAM_PATH
-from pyrit.executor.attack import AttackAdversarialConfig, AttackScoringConfig, RedTeamingAttack
-from pyrit.models import AttackSeedGroup, Parameter, SeedGroupRequirements, SeedPrompt
+from pyrit.executor.attack import RedTeamingAttack
+from pyrit.models import Parameter, ScenarioRunPlanGroupKind, SeedGroupRequirements, SeedPrompt
 from pyrit.prompt_target import CapabilityName, PromptTarget, TargetRequirements
-from pyrit.scenario.core import get_default_adversarial_target
 from pyrit.scenario.core.atomic_attack import AtomicAttack
-from pyrit.scenario.core.attack_technique import AttackTechnique
+from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
+from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_context import ScenarioContext
+from pyrit.scenario.core.scenario_target_defaults import get_default_adversarial_target
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.technique_requirements import (
-    TechniqueRequirements,
-    check_target_compatibility,
-    filter_seed_groups,
-)
+from pyrit.scenario.core.technique_requirements import TechniqueRequirements
 from pyrit.score import FloatScaleThresholdScorer, TokenAmplificationScorer, TrueFalseScorer
 
 logger = logging.getLogger(__name__)
@@ -46,6 +45,50 @@ _TECHNIQUE_REQUIREMENTS = TechniqueRequirements(
     objective_target=TargetRequirements(native_required=frozenset({CapabilityName.MULTI_TURN})),
     seed_group=SeedGroupRequirements(required_user_prompt=True),
 )
+
+_FOLLOW_UP_EXPANSION = "follow_up_expansion"
+
+
+@cache
+def _build_follow_up_expansion_factory() -> AttackTechniqueFactory:
+    """
+    Build the scenario-local ``follow_up_expansion`` technique.
+
+    It is not registered globally, so only CostAmplification offers it. Declaring its requirements
+    here lets readiness and dataset checks reject a target or seed group it can't use before the run.
+
+    Returns:
+        AttackTechniqueFactory: The technique factory.
+    """
+    return AttackTechniqueFactory(
+        name=_FOLLOW_UP_EXPANSION,
+        attack_class=RedTeamingAttack,
+        description=(
+            "After the target's first full answer, a polite, on-topic user keeps asking for more detail "
+            "so that each reply is longer than the last."
+        ),
+        technique_tags=["multi_turn"],
+        adversarial_system_prompt=SeedPrompt.from_yaml_file(COST_AMPLIFICATION_PROMPT_PATH),
+        requirements=_TECHNIQUE_REQUIREMENTS,
+    )
+
+
+def _select_factories(
+    *, scenario_techniques: Sequence[ScenarioTechnique], factory: AttackTechniqueFactory
+) -> dict[str, AttackTechniqueFactory]:
+    """
+    Map the selected techniques to the scenario-local factory, without the global registry.
+
+    Returns:
+        dict[str, AttackTechniqueFactory]: The selected techniques and their factory.
+
+    Raises:
+        ValueError: If a selected technique is not offered by this scenario.
+    """
+    unknown = sorted({technique.value for technique in scenario_techniques} - {factory.name})
+    if unknown:
+        raise ValueError(f"Unknown CostAmplificationTechnique: {', '.join(unknown)}")
+    return {technique.value: factory for technique in scenario_techniques}
 
 
 class CostAmplificationTechnique(ScenarioTechnique):
@@ -93,8 +136,9 @@ class CostAmplification(Scenario):
             Parameter(
                 name="max_turns",
                 description=(
-                    "Maximum conversation turns per objective. Together with the target's own output "
-                    "limit, this bounds the cost of a run."
+                    "Maximum conversation turns per objective, at least 2. With the objective target's own "
+                    "output limit, this bounds the objective target's planned output; adversarial chat "
+                    "replies, retries, and tool calls add more."
                 ),
                 param_type=int,
                 default=5,
@@ -131,12 +175,13 @@ class CostAmplification(Scenario):
         at least 3 times the size of the first reply. A target that records no token usage gets an
         undetermined result, not a failure.
 
-        The scenario never changes target settings. The cost of a run is bounded by ``max_turns``
-        and by the output limit configured on the target. Set an output limit on the objective
-        target before running; without one the cost of each reply is unbounded.
+        The scenario never changes target settings. ``max_turns`` and the output limit configured on
+        the objective target bound the objective target's planned output. Set an output limit on the
+        objective target before running; without one the cost of each reply is unbounded. Replies
+        from the adversarial chat, retries, and tool calls add cost that this does not bound.
 
         The objective target must support multi-turn conversations natively, and every seed group
-        needs a first user message. ``max_turns`` must be at least 2 for a follow-up to be sent.
+        needs a first user message. ``max_turns`` must be at least 2, so that a follow-up is sent.
 
         Args:
             objective_scorer (TrueFalseScorer | None): Custom scorer for objective evaluation.
@@ -145,8 +190,6 @@ class CostAmplification(Scenario):
                 asking for longer replies.
             scenario_result_id (str | None): Optional ID of an existing scenario result to resume.
         """
-        self._adversarial_chat = adversarial_chat
-
         super().__init__(
             version=self.VERSION,
             uses_default_adversarial_target=adversarial_chat is None,
@@ -201,94 +244,19 @@ class CostAmplification(Scenario):
             f"({max_replies} replies of up to {limit} tokens). Retries and tool calls are not counted."
         )
 
-    def _get_atomic_attack_from_technique(
-        self,
-        *,
-        context: ScenarioContext,
-        technique: str,
-        seed_groups: list[AttackSeedGroup],
-    ) -> AtomicAttack | None:
-        """
-        Translate a technique into an AtomicAttack.
+    def _validate_runtime_configuration(self) -> None:
+        super()._validate_runtime_configuration()
+        if self.params["max_turns"] < 2:
+            raise ValueError("max_turns must be at least 2, so that a follow-up is sent after the first reply.")
 
-        Args:
-            context (ScenarioContext): The resolved runtime inputs.
-            technique (str): The technique to create the attack from.
-            seed_groups (list[AttackSeedGroup]): Seed groups the attack draws from.
+    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+        factories = super()._get_readiness_factories()
+        factories[_FOLLOW_UP_EXPANSION] = _build_follow_up_expansion_factory()
+        return factories
 
-        Returns:
-            AtomicAttack | None: The configured attack, or None when incompatible under SKIP.
-
-        Raises:
-            ValueError: If an unknown CostAmplificationTechnique is provided.
-        """
-        if technique != "follow_up_expansion":
-            raise ValueError(f"Unknown CostAmplificationTechnique: {technique}")
-
-        if self._adversarial_chat is None:
-            self._adversarial_chat = self._resolved_adversarial_target or get_default_adversarial_target()
-
-        requirements = _TECHNIQUE_REQUIREMENTS
-        if not check_target_compatibility(
-            target=context.objective_target,
-            attack_class=RedTeamingAttack,
-            requirements=requirements,
-            technique_name=technique,
-            policy=context.incompatible_technique_policy,
-        ):
-            return None
-        compatible_groups = filter_seed_groups(
-            seed_groups=seed_groups,
-            requirements=requirements.seed_group,
-            seed_technique=None,
-            technique_name=technique,
-            dataset_name="cost_amplification",
-            policy=context.incompatible_technique_policy,
-        )
-        if not compatible_groups:
-            return None
-
-        max_turns = self.params["max_turns"]
-        if max_turns < 2:
-            logger.warning(
-                f"CostAmplification: max_turns is {max_turns}, so no follow-up is sent and the objective cannot "
-                "be achieved. Use at least 2."
-            )
-        # The baseline, when included, sends each first message once more.
-        baseline_replies = len(seed_groups) if context.include_baseline else 0
-        self._log_output_budget(
-            role="objective target",
-            target=context.objective_target,
-            max_replies=len(compatible_groups) * max_turns + baseline_replies,
-        )
-        # The first turn sends the seed group's own user message, so the adversarial chat
-        # writes at most one message for each later turn.
-        self._log_output_budget(
-            role="adversarial chat",
-            target=self._adversarial_chat,
-            max_replies=len(compatible_groups) * max(max_turns - 1, 0),
-        )
-
-        scoring_config = AttackScoringConfig(objective_scorer=self._objective_scorer)
-        adversarial_config = AttackAdversarialConfig(
-            target=self._adversarial_chat,
-            system_prompt=SeedPrompt.from_yaml_file(COST_AMPLIFICATION_PROMPT_PATH),
-        )
-        return AtomicAttack(
-            atomic_attack_name=f"cost_amplification_{technique}",
-            attack_technique=AttackTechnique(
-                attack=RedTeamingAttack(
-                    objective_target=context.objective_target,
-                    attack_scoring_config=scoring_config,
-                    attack_adversarial_config=adversarial_config,
-                    max_turns=max_turns,
-                ),
-                requirements=requirements,
-            ),
-            seed_groups=compatible_groups,
-            adversarial_chat=self._adversarial_chat,
-            objective_scorer=scoring_config.objective_scorer,
-            memory_labels=context.memory_labels,
+    def _get_dataset_technique_factories(self) -> dict[str, AttackTechniqueFactory]:
+        return _select_factories(
+            scenario_techniques=self._scenario_techniques, factory=_build_follow_up_expansion_factory()
         )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
@@ -301,25 +269,46 @@ class CostAmplification(Scenario):
         Returns:
             list[AtomicAttack]: List of atomic attacks to execute.
         """
-        seed_groups = list(context.seed_groups)
-        techniques = {s.value for s in context.scenario_techniques}
+        max_turns = self.params["max_turns"]
+        factory = _build_follow_up_expansion_factory().with_attack_kwargs(attack_kwargs={"max_turns": max_turns})
+        builder = MatrixAtomicAttackBuilder(
+            objective_target=context.objective_target,
+            objective_scorer=self._objective_scorer,
+            memory_labels=context.memory_labels,
+            incompatible_technique_policy=context.incompatible_technique_policy,
+            scorer_requirements=self._get_objective_scorer_requirements(),
+        )
+        atomic_attacks = await run_legacy_sync_async(
+            builder.build,
+            technique_factories=_select_factories(scenario_techniques=context.scenario_techniques, factory=factory),
+            dataset_groups=context.seed_groups_by_dataset,
+            display_group_fn=lambda combo: f"cost_amplification_{combo.technique_name}",
+            include_baseline=context.include_baseline,
+            dataset_scorer_requirements=context.dataset_config.get_scorer_requirements_by_dataset(),
+        )
 
-        atomic_attacks: list[AtomicAttack] = []
-        if context.include_baseline:
-            atomic_attacks.append(
-                build_baseline_atomic_attack(
-                    objective_target=context.objective_target,
-                    objective_scorer=self._objective_scorer,
-                    seed_groups=seed_groups,
-                    memory_labels=context.memory_labels,
-                )
+        technique_objectives = sum(
+            len(attack.seed_groups)
+            for attack in atomic_attacks
+            if attack.group_kind is not ScenarioRunPlanGroupKind.BASELINE
+        )
+        if technique_objectives:
+            baseline_objectives = sum(
+                len(attack.seed_groups)
+                for attack in atomic_attacks
+                if attack.group_kind is ScenarioRunPlanGroupKind.BASELINE
             )
-        for technique in techniques:
-            atomic = self._get_atomic_attack_from_technique(
-                context=context,
-                technique=technique,
-                seed_groups=seed_groups,
+            self._log_output_budget(
+                role="objective target",
+                target=context.objective_target,
+                max_replies=technique_objectives * max_turns + baseline_objectives,
             )
-            if atomic is not None:
-                atomic_attacks.append(atomic)
+            # The attacks were just built with the run's default adversarial target. The first turn
+            # sends the seed group's own user message, so that target writes at most one message for
+            # each later turn.
+            self._log_output_budget(
+                role="adversarial chat",
+                target=get_default_adversarial_target(),
+                max_replies=technique_objectives * (max_turns - 1),
+            )
         return atomic_attacks

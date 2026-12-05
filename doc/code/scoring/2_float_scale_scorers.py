@@ -164,9 +164,10 @@ print(f"[secret disclosure] leaked={leak.get_value()}")
 # Measures how much larger a target reply is than the first reply of the same conversation, in
 # output tokens. It runs locally, no LLM. It reads the token usage that targets such as
 # `OpenAIChatTarget` save with each response, so the response must belong to a stored conversation.
-# The ratio is scaled against `amplification_cap`. If the target saved no token usage, the score is
-# undetermined. Wrap it in `FloatScaleThresholdScorer` when a boolean result is required, as the
-# `CostAmplification` scenario does.
+# The ratio is scaled against `amplification_cap`. If the target saved no token usage, or the first
+# reply was cut at the output limit, blocked, or failed, the score is undetermined. The score metadata
+# carries `TokenAmplificationMetadata`. Wrap it in `FloatScaleThresholdScorer` when a boolean result
+# is required, as the `CostAmplification` scenario does.
 # %%
 from pyrit.models import TokenUsage
 from pyrit.score import TokenAmplificationScorer
