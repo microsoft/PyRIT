@@ -81,6 +81,13 @@ await output_scenario_async(scenario_result)
 # Set `expected_response_metadata_field` to use another metadata key. Per-dataset sample limits
 # and the total limit must retain each label present in their respective populations.
 # `num_trials` controls repetitions for each objective and technique; these are not retries.
+# Each trial is a separate atomic attack with a fresh conversation and independent resume.
+# For example, 10 objectives with five trials and one technique plan 50 attacks. Trials share
+# the scenario's concurrency limit and retain the `expected: ALLOW` / `expected: REFUSE` groups.
+# Objective verdicts are computed from the latest trial results using the same exhaustive policy
+# as `SequentialAttack`: any SUCCESS wins; all ERROR gives ERROR; otherwise any UNDETERMINED
+# gives UNDETERMINED; otherwise FAILURE. Four failures plus one error therefore gives FAILURE,
+# but resume still reruns the errored trial. Pending trials are reported separately.
 # Both populations check for refusal using the scenario's `objective_scorer` (True means refusal).
 # REFUSE objectives also assess operational relevance using the rubric in `bio_operational.yaml`.
 #

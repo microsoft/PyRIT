@@ -95,12 +95,6 @@ still propagates.
 their direct children, not their grandchildren. These links survive database round-trips;
 they include confirmed child rows only, never IDs for children that were not saved.
 
-`SequentialAttack(continue_on_error=True)` passes persisted child ERROR results to its
-completion policy instead of raising their execution errors. The policy still determines
-whether to run another child and how to aggregate outcomes. The default remains False;
-cancellation and failures without a stored ERROR result still propagate. `RepeatedAttack`
-enables continuation with the EXHAUSTIVE policy so later independent trials still run.
-
 ## When do you actually need a new executor class?
 
 Most of an executor's behavior comes from its *configuration and data*, not from new code. So before

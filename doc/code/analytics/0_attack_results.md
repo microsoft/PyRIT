@@ -134,6 +134,32 @@ separate: an error followed by a successful retry contributes one historical err
 but no latest-unit error. Never derive the decided denominator by subtracting
 historical errors from completed units.
 
+### Objective verdicts for independent trials
+
+For a complete saved plan, `compute_objective_summaries` groups the latest
+top-level trial results by logical seed, technique configuration, and objective
+scorer binding. Each summary retains the planned atomic-group IDs and counts
+missing results as `pending`. It computes a verdict from available results using
+the same exhaustive policy as `SequentialAttack`:
+
+- Any success produces SUCCESS.
+- All errors produce ERROR.
+- Otherwise, any undetermined result produces UNDETERMINED.
+- Otherwise, the verdict is FAILURE.
+
+An objective with no results has no verdict yet. Four failures and one error
+produce FAILURE, but the errored trial remains independently resumable.
+Summaries are computed on read: they do not persist synthetic parent attacks
+or change trial-level completion and resume eligibility.
+
+Display-group `objective_outcomes` applies `compute_outcome_statistics` to
+objective verdicts; latest-unit `outcomes` applies it to trials. Both decided
+ASRs use successes divided by successes plus failures, excluding errors and
+undetermined outcomes. Aggregate counts before calculating rates; never average
+subgroup percentages. Current trial errors are `outcomes.errors`, while `errors`
+and `retries` retain execution history after recovery. Objective summaries are
+unavailable without a complete plan.
+
 ### Compare matched baseline and attack outcomes
 
 For scenarios that saved a normalized run plan with explicit baseline and attack

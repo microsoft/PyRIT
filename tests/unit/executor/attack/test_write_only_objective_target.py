@@ -37,7 +37,6 @@ from pyrit.executor.attack import (
     MultiPromptSendingAttack,
     PromptSendingAttack,
     RedTeamingAttack,
-    RepeatedAttack,
     SequentialAttack,
     SkeletonKeyAttack,
     TreeOfAttacksWithPruningAttack,
@@ -343,7 +342,6 @@ _WRITE_ONLY_CAPABLE_ATTACKS = {
     ManyShotJailbreakAttack,
     SkeletonKeyAttack,
     SequentialAttack,
-    RepeatedAttack,
 }
 
 

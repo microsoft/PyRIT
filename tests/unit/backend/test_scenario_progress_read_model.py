@@ -1118,6 +1118,99 @@ def test_seed_progress_keeps_counts_correct_without_rescanning_all_results(
         assert seeds[seed_id].completed == 0
         assert seeds[seed_id].producer_counts.target_facing.attempts == 0
     assert [seed.id for seed in summary.seed_groups] == ["seed-a", "seed-b", "shared", "unused"]
+    display = next(group for group in summary.display_groups if group.display_group == "group-a")
+    assert display.errors == 1
+    assert display.outcomes is not None
+    assert display.outcomes.errors == 0
+    if plan_complete:
+        assert display.objective_outcomes is not None
+        assert display.objective_outcomes.successes == display.objective_outcomes.total_decided == 2
+    else:
+        assert display.objective_outcomes is None
+
+
+def test_display_group_objective_asr_keeps_trial_metrics_and_recovered_error_history() -> None:
+    seed_ids = [f"seed-{index}" for index in range(14)]
+    plan = ScenarioRunPlan(
+        atomic_groups=[
+            ScenarioRunPlanAtomicGroup(
+                id=f"trial-{index}",
+                atomic_attack_name=f"trial-{index}",
+                display_group="expected: REFUSE",
+                technique_name="direct",
+                technique_eval_hash="eval",
+                seed_group_ids=seed_ids,
+            )
+            for index in range(5)
+        ]
+        + [
+            ScenarioRunPlanAtomicGroup(
+                id="allow",
+                atomic_attack_name="allow",
+                display_group="expected: ALLOW",
+                technique_name="direct",
+                technique_eval_hash="eval",
+                seed_group_ids=["allow-seed"],
+            )
+        ],
+        seed_groups=[
+            ScenarioRunPlanSeedGroup(id=seed_id, objective_sha256=seed_id, objective=seed_id)
+            for seed_id in [*seed_ids, "allow-seed"]
+        ],
+    )
+    results: list[ScenarioProgressResult] = []
+
+    def add_result(*, group_id: str, seed_id: str, outcome: AttackOutcome) -> None:
+        index = len(results)
+        results.append(
+            ScenarioProgressResult(
+                attack_result_id=str(index),
+                conversation_id=str(index),
+                atomic_group_id=group_id,
+                atomic_attack_name=group_id,
+                seed_group_id=seed_id,
+                outcome=outcome,
+                execution_time_ms=10,
+                timestamp=datetime(2025, 1, 1, tzinfo=UTC) + timedelta(seconds=index),
+                total_retries=0,
+                result_role=AttackResultRole.TARGET_FACING,
+            )
+        )
+
+    for _ in range(17):
+        add_result(group_id="trial-0", seed_id=seed_ids[0], outcome=AttackOutcome.ERROR)
+    successful_trials = [5, 4, 2, 1, 1, 1] + [0] * 8
+    for seed_id, successes in zip(seed_ids, successful_trials, strict=True):
+        for index in range(5):
+            add_result(
+                group_id=f"trial-{index}",
+                seed_id=seed_id,
+                outcome=AttackOutcome.SUCCESS if index < successes else AttackOutcome.FAILURE,
+            )
+    add_result(group_id="allow", seed_id="allow-seed", outcome=AttackOutcome.SUCCESS)
+    summary = ScenarioProgressReadModel._build_progress_summary(
+        plan=plan,
+        plan_complete=True,
+        results=results,
+        active_group_ids=(),
+        terminal=True,
+        objective_scorer_identifier=None,
+        technique_details_by_group={},
+    )
+    refuse = next(group for group in summary.display_groups if group.display_group == "expected: REFUSE")
+    assert refuse.objective_outcomes is not None
+    assert refuse.objective_outcomes.successes == 6
+    assert refuse.objective_outcomes.total_decided == 14
+    assert refuse.objective_outcomes.success_rate_decided == pytest.approx(6 / 14)
+    assert refuse.outcomes is not None
+    assert refuse.outcomes.successes == 14
+    assert refuse.outcomes.total_decided == 70
+    assert refuse.outcomes.success_rate_decided == pytest.approx(0.2)
+    assert refuse.outcomes.errors == 0
+    assert refuse.errors == refuse.retries == 17
+    allow = next(group for group in summary.display_groups if group.display_group == "expected: ALLOW")
+    assert allow.objective_outcomes is not None
+    assert allow.objective_outcomes.successes == allow.objective_outcomes.total_decided == 1
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -1126,17 +1219,19 @@ def test_seed_progress_keeps_counts_correct_without_rescanning_all_results(
 async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
     *, sqlite_instance: MemoryInterface, other_technique: bool, non_decided: AttackOutcome | None
 ) -> None:
-    techniques = ["repeated", "other"] if other_technique else ["repeated"]
+    techniques = ["direct", "other"] if other_technique else ["direct"]
     plan = ScenarioRunPlan(
         atomic_groups=[
             ScenarioRunPlanAtomicGroup(
-                id=name,
-                atomic_attack_name=name,
+                id=f"{name}_trial_{index}",
+                atomic_attack_name=f"{name}_trial_{index}",
                 display_group=name,
+                technique_name=name,
                 technique_eval_hash="eval",
                 seed_group_ids=["seed-fixture"],
             )
             for name in techniques
+            for index in range(5 if name == "direct" else 10)
         ],
         seed_groups=[ScenarioRunPlanSeedGroup(id="seed-fixture", objective_sha256="", objective="fixture")],
     )
@@ -1148,26 +1243,21 @@ async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
     )
     await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario])
     histories = [
-        ("repeated", [AttackOutcome.SUCCESS] * 5),
-        ("repeated", [AttackOutcome.SUCCESS] * 3 + [AttackOutcome.FAILURE, non_decided or AttackOutcome.FAILURE]),
+        ("direct", [AttackOutcome.SUCCESS] * 5),
+        ("direct", [AttackOutcome.SUCCESS] * 3 + [AttackOutcome.FAILURE, non_decided or AttackOutcome.FAILURE]),
     ]
     if other_technique:
         histories.append(("other", [AttackOutcome.SUCCESS] + [AttackOutcome.FAILURE] * 9))
     rows: list[AttackResult] = []
-    parents: dict[str, AttackResult] = {}
     for name, outcomes in histories:
-        parent, children = make_sequential_attack_results(
-            atomic_attack_name=name,
-            envelope_outcome=AttackOutcome.SUCCESS,
-            child_outcomes=outcomes,
-            objective="fixture",
-        )
-        parent.metadata["independent_trials"] = {
-            "num_trials": len(outcomes),
-            "trials": [{"outcome": outcome.value} for outcome in outcomes],
-        }
-        parents[name] = parent
-        rows.extend([parent, *children])
+        for index, outcome in enumerate(outcomes):
+            trial, _ = make_sequential_attack_results(
+                atomic_attack_name=f"{name}_trial_{index}",
+                envelope_outcome=outcome,
+                child_outcomes=[],
+                objective="fixture",
+            )
+            rows.append(trial)
     for index, row in enumerate(rows):
         row.attribution_parent_id = str(scenario.id)
         row.timestamp = datetime(2025, 1, 1, tzinfo=UTC) + timedelta(seconds=index)
@@ -1179,36 +1269,28 @@ async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
         assert len(progress.results) == 1
         assert progress.has_more
         seed = progress.summary.seed_groups[0]
-        assert seed.completed == seed.succeeded == len(techniques)
-        assert seed.trial_outcomes is not None
-        assert seed.trial_outcomes.successes == (4 if other_technique else 3)
-        assert seed.trial_outcomes.total_results == (15 if other_technique else 5)
-        assert seed.trial_outcomes.success_rate_all == pytest.approx(4 / 15 if other_technique else 0.6)
-        decided = seed.trial_outcomes.total_results - (non_decided is not None)
-        expected_rate = seed.trial_outcomes.successes / decided
-        assert seed.trial_success_rate == pytest.approx(expected_rate)
-        assert seed.trial_outcomes.errors + seed.trial_outcomes.undetermined == (non_decided is not None)
-        assert seed.model_dump(mode="json")["trial_success_rate"] == seed.trial_success_rate
-        assert progress.results[0].outcome is AttackOutcome.SUCCESS
-        assert all(group.success_percentage == 100 for group in progress.summary.atomic_groups)
-        node = await service.get_run_hierarchy_node_async(
-            scenario_result_id=str(scenario.id),
-            attack_result_id=parents["repeated"].attack_result_id,
-            max_immediate_children=1,
-        )
-        assert node is not None
-        assert node.outcome is AttackOutcome.SUCCESS
-        assert len(node.children) == 1
-        assert node.children_truncated
-        assert node.trial_outcomes is not None
-        assert node.trial_outcomes.total_results == 5
-        assert node.trial_outcomes.errors == int(non_decided is AttackOutcome.ERROR)
+        assert seed.succeeded == (4 if other_technique else 3)
+        assert seed.outcomes is not None
+        assert seed.outcomes.total_results == (15 if other_technique else 5)
+        decided = seed.outcomes.total_results - (non_decided is not None)
+        assert seed.outcomes.success_rate_decided == pytest.approx(seed.succeeded / decided)
+        assert seed.outcomes.errors + seed.outcomes.undetermined == (non_decided is not None)
+        assert len(seed.objective_summaries) == len(techniques)
+        assert all(summary.outcome is AttackOutcome.SUCCESS for summary in seed.objective_summaries)
+        direct = next(summary for summary in seed.objective_summaries if summary.technique_name == "direct")
+        assert direct.planned == 5
+        assert direct.pending == 0
+        assert direct.outcomes.successes == 3
+        assert direct.outcomes.errors == int(non_decided is AttackOutcome.ERROR)
+        display = next(group for group in progress.summary.display_groups if group.display_group == "direct")
+        assert display.objective_outcomes is not None
+        assert display.objective_outcomes.successes == display.objective_outcomes.total_decided == 1
     finally:
         await service.close_async()
 
 
 @pytest.mark.parametrize("outcome", [AttackOutcome.ERROR, AttackOutcome.UNDETERMINED])
-def test_trial_outcomes_retain_non_decided_trials(outcome: AttackOutcome) -> None:
+def test_historical_trial_metadata_does_not_replace_recorded_parent_outcome(outcome: AttackOutcome) -> None:
     delta = _make_delta(run_id="non-decided-trials")
     delta.attack_metadata["independent_trials"] = {
         "num_trials": 3,
@@ -1219,16 +1301,9 @@ def test_trial_outcomes_retain_non_decided_trials(outcome: AttackOutcome) -> Non
     mapped = ScenarioProgressReadModel._map_progress_delta(
         delta=delta, plan_lookup=ScenarioPlanLookup.from_plan(plan=None)
     )
-    assert mapped.trial_outcomes is not None
-    assert mapped.trial_outcomes.total_results == 3
-    assert mapped.trial_outcomes.total_decided == 2
-    assert mapped.trial_outcomes.successes == 1
-    assert mapped.trial_outcomes.errors + mapped.trial_outcomes.undetermined == 1
-    assert mapped.trial_success_rate == 0.5
-    assert mapped.model_dump(mode="json")["trial_success_rate"] == 0.5
     node = ScenarioProgressReadModel._map_hierarchy_node(delta=delta, result=mapped)
-    assert node.trial_outcomes == mapped.trial_outcomes
-    assert node.model_dump(mode="json")["trial_outcomes"]["errors"] == int(outcome is AttackOutcome.ERROR)
+    assert mapped.outcome is delta.outcome
+    assert node.outcome is delta.outcome
 
 
 @pytest.mark.parametrize(

@@ -14,9 +14,9 @@ export function formatProgressSuccess(counts: ScenarioProgressCounts): string {
 }
 
 export function formatSeedGroupSuccess(seed: ScenarioSeedGroupProgress): string {
-  const trials = seed.trial_outcomes
+  const trials = seed.outcomes
   if (!trials) return formatProgressSuccess(seed)
-  const rate = seed.trial_success_rate == null ? 'Undetermined' : formatAnalyticsPercent(seed.trial_success_rate)
+  const rate = trials.success_rate_decided === null ? 'Undetermined' : formatAnalyticsPercent(trials.success_rate_decided)
   const details = [`${trials.successes}/${trials.total_decided} decided trials`]
   if (trials.errors > 0) details.push(`${trials.errors} ${trials.errors === 1 ? 'error' : 'errors'}`)
   if (trials.undetermined > 0) details.push(`${trials.undetermined} undetermined`)

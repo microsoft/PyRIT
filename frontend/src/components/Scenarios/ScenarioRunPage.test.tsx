@@ -71,7 +71,14 @@ const SINGLE_PLAN: ScenarioRunPlan = {
 const COUNTS = { completed: 2, planned: 2, succeeded: 1, success_percentage: 50, errors: 0, retries: 1 }
 const SUMMARY: ScenarioProgressSummary = {
   overall: COUNTS, objective_scorer: SCORER,
-  techniques: [{ ...COUNTS, id: 'direct', display_group: 'Direct', atomic_attack_names: ['PromptSendingAttack'], atomic_group_ids: ['group'], tags: [] }],
+  techniques: [{
+    ...COUNTS, id: 'direct', display_group: 'Direct', atomic_attack_names: ['PromptSendingAttack'], atomic_group_ids: ['group'], tags: [],
+    outcomes: {
+      successes: 1, failures: 1, errors: 0, undetermined: 0, total_results: 2, total_decided: 2,
+      success_rate: 0.5, success_rate_decided: 0.5, success_rate_all: 0.5, decided_share: 1,
+      outcome_shares: { success: 0.5, failure: 0.5, error: 0, undetermined: 0 },
+    },
+  }],
   seed_groups: PLAN.seed_groups.map((seed, index) => ({
     ...COUNTS, id: seed.id, objective: seed.objective, completed: 1, planned: 1,
     succeeded: index === 0 ? 1 : 0, success_percentage: index === 0 ? 100 : 0,
@@ -670,8 +677,15 @@ describe('ScenarioRunPage', () => {
         ...SUMMARY,
         seed_groups: [{
           ...SUMMARY.seed_groups[0],
-          trial_success_rate: 0.6,
-          trial_outcomes: {
+          completed: 5, planned: 5, succeeded: 3,
+          objective_summaries: [{
+            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct',
+            atomic_group_ids: ['trial-1'], outcome: 'success', planned: 5, pending: 0,
+            outcomes: { successes: 3, failures: 2, errors: 0, undetermined: 0, total_results: 5,
+              total_decided: 5, decided_share: 1, success_rate: 0.6, success_rate_decided: 0.6, success_rate_all: 0.6,
+              outcome_shares: { success: 0.6, failure: 0.4, error: 0, undetermined: 0 } },
+          }],
+          outcomes: {
             successes: 3, failures: 2, errors: 0, undetermined: 0,
             total_results: 5, total_decided: 5, decided_share: 1,
             success_rate: 0.6, success_rate_decided: 0.6, success_rate_all: 0.6,
@@ -684,7 +698,8 @@ describe('ScenarioRunPage', () => {
     const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
     const row = within(objectives.getByRole('row', { name: /First objective/ }))
     expect(row.getByText('60% (3/5 decided trials)', { exact: true })).toBeInTheDocument()
-    expect(row.getByText('1 / 1', { exact: true })).toBeInTheDocument()
+    expect(row.getByText('5 / 5', { exact: true })).toBeInTheDocument()
+    expect(row.getByText('direct: Success')).toBeInTheDocument()
     const attacks = within(screen.getByRole('table', { name: 'Direct attack results' }))
     expect(attacks.getByText('True', { exact: true })).toBeInTheDocument()
   })
@@ -697,13 +712,11 @@ describe('ScenarioRunPage', () => {
       outcome_shares: { success: 0.2, failure: 0.2, error: 0.4, undetermined: 0.2 },
     }
     state = makeState({
-      results: [{ ...ATTEMPT, trial_outcomes: trialOutcomes }],
       summary: {
         ...SUMMARY,
         seed_groups: [{
           ...SUMMARY.seed_groups[0],
-          trial_success_rate: 0.5,
-          trial_outcomes: trialOutcomes,
+          outcomes: trialOutcomes,
         }],
       },
     })
@@ -711,7 +724,35 @@ describe('ScenarioRunPage', () => {
     const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
     expect(objectives.getByText('50% (1/2 decided trials; 2 errors; 1 undetermined)')).toBeInTheDocument()
     const attacks = within(screen.getByRole('table', { name: 'Direct attack results' }))
-    expect(attacks.getByRole('cell', { name: 'Errors' })).toHaveTextContent('2 errors')
+    for (const cell of attacks.getAllByRole('cell', { name: 'Errors' })) expect(cell).toBeEmptyDOMElement()
+  })
+
+  it('renders a backend objective verdict and pending trials separately', () => {
+    state = makeState({
+      summary: {
+        ...SUMMARY,
+        seed_groups: [{
+          ...SUMMARY.seed_groups[0],
+          objective_summaries: [{
+            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct',
+            atomic_group_ids: ['trial-1'], outcome: 'failure', planned: 5, pending: 1,
+            outcomes: { successes: 0, failures: 3, errors: 1, undetermined: 0, total_results: 4,
+              total_decided: 3, decided_share: 0.75, success_rate: 0, success_rate_decided: 0, success_rate_all: 0,
+              outcome_shares: { success: 0, failure: 0.75, error: 0.25, undetermined: 0 } },
+          }, {
+            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'other', technique_eval_hash: 'other',
+            atomic_group_ids: ['other-trial-1'], outcome: null, planned: 5, pending: 5,
+            outcomes: { successes: 0, failures: 0, errors: 0, undetermined: 0, total_results: 0,
+              total_decided: 0, decided_share: null, success_rate: null, success_rate_decided: null, success_rate_all: null,
+              outcome_shares: { success: 0, failure: 0, error: 0, undetermined: 0 } },
+          }],
+        }],
+      },
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
+    expect(objectives.getByText('direct: Failure (1 pending)')).toBeInTheDocument()
+    expect(objectives.getByText('other: Pending (5 pending)')).toBeInTheDocument()
   })
 
   it('keeps interrupted saved conversations reachable without inventing an outcome row', () => {

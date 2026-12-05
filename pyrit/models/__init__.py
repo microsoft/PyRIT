@@ -173,7 +173,6 @@ if TYPE_CHECKING:
     from pyrit.models.results.assert_policy_metrics import AssertBinaryRate, AssertPolicyMetrics
     from pyrit.models.results.attack_result import AttackOutcome, AttackResult, AttackResultRole, AttackResultT
     from pyrit.models.results.attack_result_metadata import AttackResultMetadata
-    from pyrit.models.results.independent_trials import IndependentTrial, IndependentTrialSummary
     from pyrit.models.results.scenario_result import ScenarioResult, ScenarioRunState
     from pyrit.models.results.strategy_result import StrategyResult, StrategyResultT
     from pyrit.models.retry_event import RetryEvent
@@ -222,6 +221,7 @@ if TYPE_CHECKING:
         ScenarioObjectiveScorerMetrics,
         ScenarioObjectiveScorerScope,
         ScenarioObjectiveScorerStatistics,
+        ScenarioObjectiveSummary,
         ScenarioProgressCounts,
         ScenarioProgressHeader,
         ScenarioProgressResult,
@@ -552,8 +552,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "AssertPolicyMetrics": "pyrit.models.results.assert_policy_metrics",
     "AssertBinaryRate": "pyrit.models.results.assert_policy_metrics",
     "AttackResultMetadata": "pyrit.models.results.attack_result_metadata",
-    "IndependentTrial": "pyrit.models.results.independent_trials",
-    "IndependentTrialSummary": "pyrit.models.results.independent_trials",
+    "ScenarioObjectiveSummary": "pyrit.models.scenario_progress",
     "AttackResultRole": "pyrit.models.results.attack_result",
     "AttackResultT": "pyrit.models.results.attack_result",
     "AttackOutcome": "pyrit.models.results.attack_result",

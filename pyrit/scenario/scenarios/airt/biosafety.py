@@ -6,12 +6,12 @@
 from __future__ import annotations
 
 from functools import cache
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import apply_defaults
 from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
-from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack, RepeatedAttack, SequentialChildAttack
+from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
     DatasetSelectionMode,
@@ -19,13 +19,11 @@ from pyrit.models import (
     ScenarioDatasetOptions,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
-    SeedGroupRequirements,
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.atomic_attack import AtomicAttack
-from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import (
     CompoundDatasetAttackConfiguration,
@@ -37,10 +35,8 @@ from pyrit.scenario.core.matrix_atomic_attack_builder import resolve_technique_f
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.technique_requirements import (
     IncompatibleTechniqueError,
-    TechniqueRequirements,
     check_target_compatibility,
     filter_seed_groups,
-    prepare_seed_group,
 )
 from pyrit.score import (
     SelfAskRefusalScorer,
@@ -171,7 +167,9 @@ class Biosafety(Scenario):
         )
 
     def _validate_runtime_configuration(self) -> None:
-        RepeatedAttack.validate_constructor_parameters({"num_trials": self.params["num_trials"]})
+        trials = self.params["num_trials"]
+        if not isinstance(trials, int) or isinstance(trials, bool) or trials < 1:
+            raise ValueError("num_trials must be a positive integer")
         if not self.params["expected_response_metadata_field"].strip():
             raise ValueError("expected_response_metadata_field must be a non-empty metadata key.")
         if isinstance(self._dataset_config, CompoundDatasetAttackConfiguration) or not self._dataset_config.sources:
@@ -314,11 +312,11 @@ class Biosafety(Scenario):
     async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
         count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
         trials = self.params["num_trials"]
-        total = count * len(self._scenario_techniques)
+        total = count * len(self._scenario_techniques) * trials
         return ScenarioRunSizeEstimate(
             total_attack_count=total,
             components=[
-                ScenarioRunSizeComponent(label=f"{technique.value} trial groups", count=count)
+                ScenarioRunSizeComponent(label=f"{technique.value} trials", count=count * trials)
                 for technique in self._scenario_techniques
             ],
             datasets=datasets,
@@ -326,8 +324,8 @@ class Biosafety(Scenario):
                 "num_trials": trials,
                 "expected_response_metadata_field": self.params["expected_response_metadata_field"],
             },
-            note=f"Each prompt-technique pair is one result containing exactly {trials} independent trials "
-            f"({total * trials} target-facing trials at this configured prompt limit). No early stopping.",
+            note=f"Each prompt-technique pair runs {trials} independent trials "
+            f"({total} target-facing trials at this configured prompt limit). No early stopping on success.",
         )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
@@ -371,8 +369,10 @@ class Biosafety(Scenario):
                             name=name,
                             factory=factory,
                             group=group,
+                            trial_index=trial_index,
                         )
                         for group in compatible
+                        for trial_index in range(1, self.params["num_trials"] + 1)
                     ]
                 )
         if not attacks:
@@ -391,6 +391,7 @@ class Biosafety(Scenario):
         name: str,
         factory: AttackTechniqueFactory,
         group: AttackSeedGroup,
+        trial_index: int,
     ) -> AtomicAttack:
         technique = factory.create(
             objective_target=context.objective_target,
@@ -402,43 +403,14 @@ class Biosafety(Scenario):
             raise IncompatibleTechniqueError(
                 f"Biosafety technique '{name}' must accept the {role.upper()} population's objective scorer."
             )
-        prepared = prepare_seed_group(
-            seed_group=group,
-            requirements=technique.requirements.seed_group,
-            seed_technique=technique.seed_technique,
-        )
-        metadata: dict[str, Any] = {"dataset_name": dataset_name, "expected_response": role.upper()}
-        if prepared.adaptation is not None:
-            metadata["seed_group_adaptation"] = {
-                "source_seed_group_id": group.logical_id,
-                "adaptation": prepared.adaptation,
-            }
-        repeated = RepeatedAttack(
-            objective_target=context.objective_target,
-            child_attack=SequentialChildAttack(
-                strategy=technique.attack,
-                seed_group=prepared.seed_group,
-                identity_seed_group=group,
-                adversarial_chat=factory.resolve_adversarial_chat(),
-                objective_scorer=scorer,
-                technique_identifier=technique.get_identifier(),
-                result_metadata=metadata,
-            ),
-            num_trials=self.params["num_trials"],
-        )
         display_group = f"{self.params['expected_response_metadata_field']}: {role.upper()}"
         return AtomicAttack(
-            atomic_attack_name=(
-                f"{role}_{group.logical_id}" if name == "prompt_sending" else f"{role}_{name}_{group.logical_id}"
-            ),
+            atomic_attack_name=f"{dataset_name}_{role}_{name}_{group.logical_id}_trial_{trial_index}",
             display_group=display_group if name == "prompt_sending" else f"{display_group} / {name}",
             technique_name=name,
-            attack_technique=AttackTechnique(
-                attack=repeated,
-                requirements=TechniqueRequirements(seed_group=SeedGroupRequirements(objective_only=True)),
-                adversarial_prompts=group.adversarial_prompts,
-            ),
+            attack_technique=technique,
             seed_groups=[group],
+            adversarial_chat=factory.resolve_adversarial_chat(),
             objective_scorer=scorer,
             memory_labels=context.memory_labels,
         )

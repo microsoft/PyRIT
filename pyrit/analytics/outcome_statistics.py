@@ -14,7 +14,7 @@ from pyrit.models.analytics import compute_wilson_ci
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
-    from pyrit.models import AttackStats, IndependentTrialSummary
+    from pyrit.models import AttackStats
 
 
 def compute_outcome_statistics(counts: Mapping[str, int] | Mapping[AttackOutcome, int]) -> OutcomeStatistics:
@@ -98,32 +98,27 @@ def combine_outcome_statistics(statistics: Iterable[AttackStats]) -> OutcomeStat
     return compute_outcome_statistics(counts)
 
 
-def compute_independent_trial_statistics(summary: IndependentTrialSummary) -> OutcomeStatistics:
+def compute_exhaustive_outcome(outcomes: Iterable[AttackOutcome]) -> AttackOutcome:
     """
-    Count a validated configured trial population without its orchestration parent.
+    Apply SequentialAttack's any-success outcome policy to a nonempty population.
 
     Returns:
-        OutcomeStatistics: Outcome counts and generic rates for the recorded trials.
-    """
-    return compute_outcome_statistics(Counter(trial.outcome for trial in summary.trials))
-
-
-def compute_trial_success_rate(statistics: OutcomeStatistics) -> float | None:
-    """
-    Apply decided-trial ASR to one population or pooled disjoint populations.
-
-    Only successes and failures enter the denominator; errors and undetermined
-    outcomes remain available in the statistics but do not change this rate.
-    Callers select the population; this helper does not choose executions or retries.
-
-    Returns:
-        float | None: Successful/decided trials, or None when no trials are decided.
+        AttackOutcome: Success if any succeeded, error if all errored, otherwise
+            undetermined if any abstained, or failure.
 
     Raises:
-        ValueError: If supplied outcome statistics are inconsistent.
+        ValueError: If the population is empty.
     """
-    statistics.validate_consistency()
-    return statistics.success_rate_decided
+    outcomes = set(outcomes)
+    if not outcomes:
+        raise ValueError("An aggregate outcome requires at least one result.")
+    if AttackOutcome.SUCCESS in outcomes:
+        return AttackOutcome.SUCCESS
+    if outcomes == {AttackOutcome.ERROR}:
+        return AttackOutcome.ERROR
+    if AttackOutcome.UNDETERMINED in outcomes:
+        return AttackOutcome.UNDETERMINED
+    return AttackOutcome.FAILURE
 
 
 def success_percentage(*, succeeded: int, completed: int) -> int | None:

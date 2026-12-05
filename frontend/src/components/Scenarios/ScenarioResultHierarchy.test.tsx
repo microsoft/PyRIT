@@ -598,32 +598,23 @@ test.each([1, 2])('shows aligned columns with a spelled-out attack outcome and %
 })
 
 test.each([
-  { outcome: 'success' as const, successes: 5, failures: 0, errors: 0 },
-  { outcome: 'success' as const, successes: 1, failures: 2, errors: 2 },
-  { outcome: 'error' as const, successes: 0, failures: 0, errors: 5 },
-])('renders $errors saved trial errors for a $outcome parent before loading children', async ({
-  outcome, successes, failures, errors,
+  { outcome: 'success' as const, errors: 0 },
+  { outcome: 'error' as const, errors: 1 },
+])('renders the recorded $outcome error count before loading children', async ({
+  outcome, errors,
 }) => {
-  const decided = successes + failures
-  const successRate = decided > 0 ? successes / decided : null
   getRoots.mockResolvedValue(projection([node('parent', {
     outcome,
     child_attack_result_ids: ['c1', 'c2', 'c3', 'c4', 'c5'],
     children_count: 5,
     children_truncated: true,
-    trial_outcomes: {
-      successes, failures, errors, undetermined: 0,
-      total_results: 5, total_decided: decided, decided_share: decided / 5,
-      success_rate: successRate, success_rate_decided: successRate, success_rate_all: successes / 5,
-      outcome_shares: { success: successes / 5, failure: failures / 5, error: errors / 5, undetermined: 0 },
-    },
   })]))
   mount()
 
   const row = await screen.findByRole('row', { name: 'View attack details for attack parent: objective parent' })
   const errorCell = within(row).getByRole('cell', { name: 'Errors' })
   if (errors > 0) {
-    expect(errorCell).toHaveTextContent(`${errors} errors`)
+    expect(errorCell).toHaveTextContent('1 error')
   } else {
     expect(errorCell).toBeEmptyDOMElement()
   }

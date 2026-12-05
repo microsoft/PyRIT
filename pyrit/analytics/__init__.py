@@ -19,9 +19,8 @@ if TYPE_CHECKING:
     )
     from pyrit.analytics.outcome_statistics import (
         combine_outcome_statistics,
-        compute_independent_trial_statistics,
+        compute_exhaustive_outcome,
         compute_outcome_statistics,
-        compute_trial_success_rate,
     )
     from pyrit.analytics.paired_outcome_statistics import (
         PairedOutcomeChildConversation,
@@ -40,6 +39,7 @@ if TYPE_CHECKING:
         get_cached_results_for_technique_async,
     )
     from pyrit.analytics.scenario_statistics import (
+        compute_objective_summaries,
         compute_producer_counts,
         compute_scenario_statistics,
         count_execution_units,
@@ -53,16 +53,16 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AttackResultAnalytics": "pyrit.analytics.attack_result_analytics",
     "AttackStats": "pyrit.analytics.result_analysis",
     "combine_outcome_statistics": "pyrit.analytics.outcome_statistics",
-    "compute_independent_trial_statistics": "pyrit.analytics.outcome_statistics",
+    "compute_exhaustive_outcome": "pyrit.analytics.outcome_statistics",
     "compute_assert_policy_metrics_async": "pyrit.analytics.assert_policy_metrics",
     "NotAssertPolicyRunError": "pyrit.analytics.assert_policy_metrics",
     "compute_outcome_repeatability": "pyrit.analytics.outcome_repeatability",
     "compute_outcome_statistics": "pyrit.analytics.outcome_statistics",
-    "compute_trial_success_rate": "pyrit.analytics.outcome_statistics",
     "compute_paired_outcome_statistics": "pyrit.analytics.paired_outcome_statistics",
     "get_paired_outcome_details": "pyrit.analytics.paired_outcome_statistics",
     "compute_producer_counts": "pyrit.analytics.scenario_statistics",
     "compute_scenario_statistics": "pyrit.analytics.scenario_statistics",
+    "compute_objective_summaries": "pyrit.analytics.scenario_statistics",
     "compute_technique_stats_async": "pyrit.analytics.technique_analysis",
     "count_execution_units": "pyrit.analytics.scenario_statistics",
     "ConversationAnalytics": "pyrit.analytics.conversation_analytics",

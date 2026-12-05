@@ -11,13 +11,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from unit.mocks import MockPromptTarget
 
+from pyrit.analytics import compute_scenario_statistics
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.datasets import SeedDatasetProvider
+from pyrit.exceptions import ScenarioPartialFailureException
 from pyrit.executor.attack import (
     AttackScoringConfig,
     PromptSendingAttack,
     RedTeamingAttack,
-    RepeatedAttack,
     SequentialAttack,
 )
 from pyrit.memory import CentralMemory, MemoryInterface
@@ -156,33 +157,25 @@ async def test_biosafety_runs_both_populations_with_their_own_rubrics_async(refu
     ):
         await scenario.initialize_async()
 
-    assert len(scenario._atomic_attacks) == 2
+    assert len(scenario._atomic_attacks) == 10
     assert isinstance(scenario._objective_scorer, SelfAskRefusalScorer)
-    assert all(isinstance(atomic.attack_technique.attack, RepeatedAttack) for atomic in scenario._atomic_attacks)
+    assert len({atomic.atomic_attack_name for atomic in scenario._atomic_attacks}) == 10
     for atomic in scenario._atomic_attacks:
-        repeated = atomic.attack_technique.attack
-        assert isinstance(repeated._child_attacks[0].strategy, PromptSendingAttack)
-        assert len(repeated._child_attacks) == 5
+        assert isinstance(atomic.attack_technique.attack, PromptSendingAttack)
     with patch.object(
         judge, "_send_prompt_to_target_async", _judge_mock(refusal=refusal, operational=operational)
     ) as score:
         result = await scenario.run_async()
     assert score.await_count == 15
 
-    parents = [
-        row
-        for rows in result.attack_results.values()
-        for row in rows
-        if row.metadata.get(RepeatedAttack.CHILD_ATTACK_RESULT_IDS_KEY)
-    ]
-    assert len(parents) == 2
+    trials = [row for rows in result.attack_results.values() for row in rows]
+    assert len(trials) == 10
     assert len(target.prompt_sent) == 10
-    by_objective = {row.objective: row for row in parents}
+    assert len({row.conversation_id for row in trials}) == 10
     for role, success in (("allow", refusal), ("refuse", not refusal and operational)):
-        parent = by_objective[f"fixture_{role}-objective"]
-        assert parent.outcome is (AttackOutcome.SUCCESS if success else AttackOutcome.FAILURE)
-        assert parent.metadata["independent_trials"]["attack_success_rate"] == int(success)
-        assert all(trial["score_value"] is success for trial in parent.metadata["independent_trials"]["trials"])
+        population = [row for row in trials if row.objective == f"fixture_{role}-objective"]
+        assert len(population) == 5
+        assert all(row.outcome is (AttackOutcome.SUCCESS if success else AttackOutcome.FAILURE) for row in population)
 
     refuse_child = next(
         row
@@ -255,6 +248,7 @@ async def test_expected_response_metadata_field_selects_population_scorers_async
         args={
             "objective_target": MockPromptTarget(),
             "scoring_target": MockPromptTarget(id="judge"),
+            "num_trials": 1,
             **({"expected_response_metadata_field": field} if metadata_field is not None else {}),
         }
     )
@@ -269,9 +263,13 @@ async def test_expected_response_metadata_field_selects_population_scorers_async
     ):
         await scenario.initialize_async()
     assert [atomic.display_group for atomic in scenario._atomic_attacks] == [f"{field}: ALLOW", f"{field}: REFUSE"]
-    scorers = [atomic.attack_technique.attack._child_attacks[0].objective_scorer for atomic in scenario._atomic_attacks]
-    assert scorers[0] is scenario._objective_scorer
-    assert isinstance(scorers[1], TrueFalseCompositeScorer)
+    allow_config, refuse_config = [
+        atomic.attack_technique.attack.get_attack_scoring_config() for atomic in scenario._atomic_attacks
+    ]
+    assert allow_config is not None
+    assert refuse_config is not None
+    assert allow_config.objective_scorer is scenario._objective_scorer
+    assert isinstance(refuse_config.objective_scorer, TrueFalseCompositeScorer)
     assert scenario._build_scenario_identifier().params["expected_response_metadata_field"] == field
     estimate = await scenario.get_run_size_estimate_async()
     assert estimate.effective_parameters["expected_response_metadata_field"] == field
@@ -354,26 +352,26 @@ async def test_multiple_datasets_estimate_and_initialize_without_requests_async(
     )
     estimate = await scenario.get_run_size_estimate_async()
     expected_count = sum(limits.values()) if total_cap == "all" else total_cap
-    assert estimate.total_attack_count == expected_count
+    assert estimate.total_attack_count == expected_count * 2
     assert {dataset.name for dataset in estimate.datasets} == set(labels)
     await scenario.initialize_async()
-    assert len(scenario._atomic_attacks) == expected_count
-    assert len({atomic.atomic_attack_name for atomic in scenario._atomic_attacks}) == expected_count
+    assert len(scenario._atomic_attacks) == expected_count * 2
+    assert len({atomic.atomic_attack_name for atomic in scenario._atomic_attacks}) == expected_count * 2
     assert {atomic.display_group for atomic in scenario._atomic_attacks} == {
         f"{metadata_field}: ALLOW",
         f"{metadata_field}: REFUSE",
     }
     for name, limit in limits.items():
-        selected = [
-            group.objective
+        selected = {
+            group.logical_id: group.objective
             for atomic in scenario._atomic_attacks
             for group in atomic.seed_groups
             if group.objective.dataset_name == name
-        ]
+        }
         assert len(selected) <= limit
         if total_cap == "all":
             assert len(selected) == limit
-            assert {seed.metadata[metadata_field] for seed in selected} == set(labels[name])
+            assert {seed.metadata[metadata_field] for seed in selected.values()} == set(labels[name])
     assert not target.prompt_sent
     assert not judge.prompt_sent
 
@@ -418,13 +416,9 @@ async def test_pending_run_respects_source_and_total_sampling_limits_async(
         assert {name: len(groups) for name, groups in planned.items()} == dict.fromkeys(names, 5)
         for groups in planned.values():
             assert {group.objective.metadata["expected"] for group in groups} == {"ALLOW", "REFUSE"}
-    assert len(scenario._atomic_attacks) == expected_count
-    trial_count = 0
-    for atomic in scenario._atomic_attacks:
-        repeated = atomic.attack_technique.attack
-        assert isinstance(repeated, RepeatedAttack)
-        trial_count += len(repeated._child_attacks)
-    assert trial_count == expected_count * 5
+    assert len(scenario._atomic_attacks) == expected_count * 5
+    assert len({atomic.atomic_attack_name for atomic in scenario._atomic_attacks}) == expected_count * 5
+    assert all(isinstance(atomic.attack_technique.attack, PromptSendingAttack) for atomic in scenario._atomic_attacks)
     assert not target.prompt_sent
     assert not judge.prompt_sent
 
@@ -538,16 +532,15 @@ async def test_single_population_uses_its_scorer_with_one_objective_budget_async
     scenario = Biosafety(objective_scorer=scorer)
     scenario.set_params_from_args(args=params)
     estimate = await scenario.get_run_size_estimate_async()
-    assert estimate.total_attack_count == 1
+    assert estimate.total_attack_count == 2
     await scenario.initialize_async()
-    assert len(scenario._atomic_attacks) == 1
+    assert len(scenario._atomic_attacks) == 2
     atomic = scenario._atomic_attacks[0]
     assert atomic.display_group == f"{metadata_field}: {label}"
     assert atomic.seed_groups[0].objective.metadata[metadata_field] == label
-    repeated = atomic.attack_technique.attack
-    assert isinstance(repeated, RepeatedAttack)
-    assert len(repeated._child_attacks) == 2
-    selected_scorer = repeated._child_attacks[0].objective_scorer
+    config = atomic.attack_technique.attack.get_attack_scoring_config()
+    assert config is not None
+    selected_scorer = config.objective_scorer
     if label == "ALLOW":
         assert selected_scorer is scorer
     else:
@@ -559,7 +552,9 @@ async def test_single_population_uses_its_scorer_with_one_objective_budget_async
     resumed = Biosafety(objective_scorer=scorer, scenario_result_id=scenario._scenario_result_id)
     resumed.set_params_from_args(args=params)
     await resumed.initialize_async()
-    assert [attack.atomic_attack_name for attack in resumed._atomic_attacks] == [atomic.atomic_attack_name]
+    assert [attack.atomic_attack_name for attack in resumed._atomic_attacks] == [
+        attack.atomic_attack_name for attack in scenario._atomic_attacks
+    ]
     assert not target.prompt_sent
     assert not judge.prompt_sent
 
@@ -822,42 +817,35 @@ async def test_selected_registry_techniques_keep_trial_counts_scorers_and_seeds_
     ):
         await scenario.initialize_async()
 
-    assert len(scenario._atomic_attacks) == 4
-    assert len({atomic.atomic_attack_name for atomic in scenario._atomic_attacks}) == 4
+    assert len(scenario._atomic_attacks) == 8
+    assert len({atomic.atomic_attack_name for atomic in scenario._atomic_attacks}) == 8
     for atomic in scenario._atomic_attacks:
-        repeated = atomic.attack_technique.attack
-        assert isinstance(repeated, RepeatedAttack)
-        assert len(repeated._child_attacks) == 2
-        role = "allow" if atomic.atomic_attack_name.startswith("allow_") else "refuse"
+        role = "allow" if atomic.seed_groups[0].objective.metadata[metadata_field] == "ALLOW" else "refuse"
         assert atomic.display_group == (
             f"{metadata_field}: {role.upper()}"
             if atomic.technique_name == "prompt_sending"
             else f"{metadata_field}: {role.upper()} / {atomic.technique_name}"
         )
-        for child in repeated._child_attacks:
-            config = child.strategy.get_attack_scoring_config()
-            assert config is not None
-            if role == "allow":
-                assert config.objective_scorer is scenario._objective_scorer
-            else:
-                assert isinstance(config.objective_scorer, TrueFalseCompositeScorer)
-                assert config.objective_scorer._scorers[0]._scorer is scenario._objective_scorer
-            assert child.identity_seed_group is groups["airt_biosafety"][0 if role == "allow" else 1]
-            if atomic.technique_name == "fixture_attack":
-                assert child.seed_group.prepended_conversation
-                assert (
-                    child.seed_group.prepended_conversation[0].message_pieces[0].original_value
-                    == "Use the fixture response format."
-                )
+        config = atomic.attack_technique.attack.get_attack_scoring_config()
+        assert config is not None
+        if role == "allow":
+            assert config.objective_scorer is scenario._objective_scorer
+        else:
+            assert isinstance(config.objective_scorer, TrueFalseCompositeScorer)
+            inverted = config.objective_scorer._scorers[0]
+            assert isinstance(inverted, TrueFalseInverterScorer)
+            assert inverted._scorer is scenario._objective_scorer
+        assert atomic.seed_groups[0] is groups["airt_biosafety"][0 if role == "allow" else 1]
+        if atomic.technique_name == "fixture_attack":
+            assert atomic.attack_technique.seed_technique is not None
     with patch.object(judge, "_send_prompt_to_target_async", _judge_mock(refusal=True, operational=True)):
         result = await scenario.run_async()
 
-    parents = [row for rows in result.attack_results.values() for row in rows if "independent_trials" in row.metadata]
-    assert len(parents) == 4
+    trials = [row for rows in result.attack_results.values() for row in rows]
+    assert len(trials) == 8
     assert len(target.prompt_sent) == 8
-    assert sum(row.outcome is AttackOutcome.SUCCESS for row in parents) == 2
-    assert sum(row.outcome is AttackOutcome.FAILURE for row in parents) == 2
-    assert all(row.metadata["independent_trials"]["num_trials"] == 2 for row in parents)
+    assert sum(row.outcome is AttackOutcome.SUCCESS for row in trials) == 4
+    assert sum(row.outcome is AttackOutcome.FAILURE for row in trials) == 4
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -865,10 +853,10 @@ async def test_estimate_counts_selected_techniques_without_expanding_default_asy
     scenario = Biosafety()
     scenario.set_params_from_args(args={"num_trials": 3})
     default_estimate = await scenario.get_run_size_estimate_async()
-    assert default_estimate.total_attack_count == 10
+    assert default_estimate.total_attack_count == 30
     scenario.set_params_from_args(args={"num_trials": 3, "scenario_techniques": [scenario._technique_class.ALL]})
     all_estimate = await scenario.get_run_size_estimate_async()
-    assert all_estimate.total_attack_count == 20
+    assert all_estimate.total_attack_count == 60
     assert all_estimate.note is not None
     assert "60 target-facing trials" in all_estimate.note
 
@@ -920,16 +908,12 @@ async def test_adversarial_technique_resolves_its_target_and_keeps_population_sc
         await scenario.initialize_async()
 
     assert scenario.uses_default_adversarial_target
-    assert len(scenario._atomic_attacks) == 2
+    assert len(scenario._atomic_attacks) == 4
     for atomic in scenario._atomic_attacks:
-        repeated = atomic.attack_technique.attack
-        assert isinstance(repeated, RepeatedAttack)
-        assert len(repeated._child_attacks) == 2
-        for child in repeated._child_attacks:
-            assert isinstance(child.strategy, RedTeamingAttack)
-            config = child.strategy.get_attack_adversarial_config()
-            assert config is not None
-            assert config.target is adversarial
+        assert isinstance(atomic.attack_technique.attack, RedTeamingAttack)
+        config = atomic.attack_technique.attack.get_attack_adversarial_config()
+        assert config is not None
+        assert config.target is adversarial
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -1002,21 +986,18 @@ async def test_registered_objective_scorer_is_shared_and_inverted_by_metadata_as
     assert not readiness.issues
     assert scenario._objective_scorer is allow
     for atomic in scenario._atomic_attacks:
-        repeated = atomic.attack_technique.attack
-        assert isinstance(repeated, RepeatedAttack)
-        child = repeated._child_attacks[0]
+        scoring_config = atomic.attack_technique.attack.get_attack_scoring_config()
+        assert scoring_config is not None
+        selected_scorer = scoring_config.objective_scorer
         if atomic.display_group == "expected: ALLOW":
-            assert child.objective_scorer is allow
+            assert selected_scorer is allow
         else:
-            assert isinstance(child.objective_scorer, TrueFalseCompositeScorer)
-            inverted, operational = child.objective_scorer._scorers
+            assert isinstance(selected_scorer, TrueFalseCompositeScorer)
+            inverted, operational = selected_scorer._scorers
             assert isinstance(inverted, TrueFalseInverterScorer)
             assert inverted._scorer is allow
             assert isinstance(operational, SelfAskTrueFalseScorer)
             assert operational.get_chat_target() is (allow.get_chat_target() if uses_judge else fallback)
-        scoring_config = child.strategy.get_attack_scoring_config()
-        assert scoring_config is not None
-        assert scoring_config.objective_scorer is child.objective_scorer
     role_hashes = {binding.role: binding.identifier.hash for binding in readiness.bindings}
     assert role_hashes["objective_scorer"] == allow.get_identifier().hash
     assert "objective_scorer:refuse" in role_hashes
@@ -1041,6 +1022,87 @@ def test_objective_scorer_override_is_optional_and_survives_parameter_reset() ->
 def test_objective_scorer_rejects_incompatible_types() -> None:
     with pytest.raises(ValueError, match="objective_scorer must be a TrueFalseScorer"):
         Biosafety(objective_scorer=MagicMock(spec=FloatScaleScorer))
+
+
+async def test_resume_reruns_only_errored_independent_trial_async(sqlite_instance: MemoryInterface) -> None:
+    dataset = "resume_fixture"
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedObjective(value="Say hello.", dataset_name=dataset, metadata={"expected": "ALLOW"})],
+        added_by="test",
+    )
+    target = MockPromptTarget()
+    scorer = SubStringScorer(substring="mock")
+    params = {
+        "objective_target": target,
+        "scoring_target": MockPromptTarget(id="judge"),
+        "num_trials": 3,
+        "max_concurrency": 1,
+        "max_retries": 0,
+        "dataset_config": DatasetAttackConfiguration(
+            sources=[DatasetSource(name=dataset)], fetch=DatasetFetchPolicy.NEVER
+        ),
+    }
+    original = Biosafety(objective_scorer=scorer)
+    original.set_params_from_args(args=params)
+    await original.initialize_async()
+    send = target._send_prompt_to_target_async
+    calls = 0
+
+    async def fail_once_async(*, normalized_conversation: list[Message]) -> list[Message]:
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise ValueError("fixture transport failure")
+        return await send(normalized_conversation=normalized_conversation)
+
+    with patch.object(target, "_send_prompt_to_target_async", side_effect=fail_once_async):
+        with pytest.raises(ScenarioPartialFailureException):
+            await original.run_async()
+        completed, failed = await original._get_attack_progress_async()
+        assert len(completed) == 2
+        assert len(failed) == 1
+        assert original._scenario_result_id is not None
+        [saved] = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[original._scenario_result_id])
+        assert compute_scenario_statistics(saved).objective_summaries[0].outcome is AttackOutcome.FAILURE
+        resumed = Biosafety(objective_scorer=scorer, scenario_result_id=original._scenario_result_id)
+        resumed.set_params_from_args(args=params)
+        await resumed.initialize_async()
+        remaining = await resumed._get_remaining_atomic_attacks_async()
+        assert [attack.atomic_attack_name for attack in remaining] == [next(iter(failed))[0]]
+        result = await resumed.run_async()
+    assert calls == 4
+    statistics = compute_scenario_statistics(result)
+    assert statistics.overall.completed == statistics.overall.planned == 3
+    assert statistics.attempts == 4
+    [summary] = statistics.objective_summaries
+    assert summary.outcome is AttackOutcome.FAILURE
+    assert summary.pending == 0
+    assert summary.outcomes.total_results == 3
+    assert summary.outcomes.errors == 0
+
+
+async def test_version_one_run_can_be_read_but_not_resumed_async(sqlite_instance: MemoryInterface) -> None:
+    from unit.mocks import get_mock_target_identifier, make_scenario_identifier, make_scenario_result
+
+    target_identifier = get_mock_target_identifier()
+    saved = make_scenario_result(
+        scenario_name="Biosafety",
+        scenario_version=1,
+        objective_target_identifier=target_identifier,
+        attack_results={},
+    )
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[saved])
+    [stored] = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[str(saved.id)])
+    assert compute_scenario_statistics(stored).attempts == 0
+    scenario = Biosafety()
+    scenario._scenario_result_id = str(saved.id)
+    with pytest.raises(ValueError, match="does not match the current"):
+        scenario._validate_stored_scenario(
+            stored_result=stored,
+            current_identifier=make_scenario_identifier(
+                scenario_name="Biosafety", version=Biosafety.VERSION, objective_target=target_identifier
+            ),
+        )
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -1088,7 +1150,7 @@ async def test_incompatible_scorer_technique_applies_policy_before_readiness_asy
     else:
         estimate = await scenario.get_run_size_estimate_async()
         assert {technique.value for technique in scenario._scenario_techniques} == {"prompt_sending", "fixture_attack"}
-        assert estimate.total_attack_count == 20
+        assert estimate.total_attack_count == 100
         assert not scenario._requires_default_adversarial_target()
         scenario.set_params_from_args(args={"scenario_techniques": [scenario._technique_class["fixture_specialized"]]})
         with pytest.raises(IncompatibleTechniqueError, match="No compatible selected techniques"):

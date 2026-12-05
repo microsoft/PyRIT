@@ -43,6 +43,8 @@ interface AttackExecutionTableProps {
   readonly onOpenDetails: (result: AttackExecution, trigger: HTMLElement) => void
   /** Technique shorthand per atomic group, shown under each objective instead of the attack class. */
   readonly techniqueNames?: ReadonlyMap<string, string>
+  /** Stable trial labels from the objective summary's planned atomic groups, not loaded row positions. */
+  readonly trialLabels?: ReadonlyMap<string, string>
   readonly showTimestamp?: boolean
   readonly showConversationLink?: boolean
   readonly booleanOutcome?: boolean
@@ -54,6 +56,7 @@ interface RowOptions {
   readonly hierarchy: UseScenarioResultHierarchyResult
   readonly onOpenDetails: AttackExecutionTableProps['onOpenDetails']
   readonly techniqueNames?: ReadonlyMap<string, string> | undefined
+  readonly trialLabels?: ReadonlyMap<string, string> | undefined
   readonly showTimestamp: boolean
   readonly showConversationLink: boolean
   readonly booleanOutcome: boolean
@@ -71,13 +74,14 @@ export default function AttackExecutionTable({
   seedObjectives,
   onOpenDetails,
   techniqueNames,
+  trialLabels,
   showTimestamp = true,
   showConversationLink = false,
   booleanOutcome = false,
 }: AttackExecutionTableProps) {
   const styles = useAttackExecutionTableStyles()
   const options: RowOptions = {
-    scenarioResultId, hierarchy, onOpenDetails, techniqueNames, showTimestamp, showConversationLink, booleanOutcome,
+    scenarioResultId, hierarchy, onOpenDetails, techniqueNames, trialLabels, showTimestamp, showConversationLink, booleanOutcome,
     columnCount: 5 + Number(showTimestamp) + Number(showConversationLink),
   }
   const savedRelationships = hierarchy.roots.status === 'ready'
@@ -103,7 +107,7 @@ export default function AttackExecutionTable({
       <Table size="small" className={styles.table} aria-label={label}>
         <TableHeader className={styles.semanticHeader}>
           <TableRow>
-            <TableHeaderCell scope="col">Objective</TableHeaderCell>
+            <TableHeaderCell scope="col">{trialLabels ? 'Trial' : 'Objective'}</TableHeaderCell>
             <TableHeaderCell scope="col">Outcome</TableHeaderCell>
             <TableHeaderCell scope="col">Duration</TableHeaderCell>
             <TableHeaderCell scope="col">Errors</TableHeaderCell>
@@ -154,12 +158,13 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
   const isExpanded = hierarchy.expanded.has(nodeKey)
   const expandable = node !== null && hasChildReferences(node)
   const preview = objectivePreview(objective || null, result.seed_group_id)
-  const label = resultLabel(result, preview, position)
+  const trialLabel = position === null ? options.trialLabels?.get(result.atomic_group_id) : undefined
+  const label = trialLabel ? `${trialLabel}: ${preview}` : resultLabel(result, preview, position)
   const conversationPath = result.conversation_id
     ? attackConversationRoutePath(result.attack_result_id, result.conversation_id, options.scenarioResultId)
     : null
   const error = result.outcome === 'error' ? result.error_message ?? result.error_type ?? 'Error' : null
-  const errorCount = result.trial_outcomes?.errors ?? Number(result.outcome === 'error')
+  const errorCount = Number(result.outcome === 'error')
   const retries = result.total_retries
 
   return (
@@ -198,7 +203,7 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
             )}
             {position !== null && <Text className={styles.position}>#{position + 1}</Text>}
             <div className={styles.identity}>
-              <Text weight="semibold" title={objective}>{preview}</Text>
+              <Text weight="semibold" title={trialLabel ? result.atomic_attack_name : objective}>{trialLabel ?? preview}</Text>
               <Text size={200} className={styles.hint}>
                 {options.techniqueNames?.get(result.atomic_group_id) ?? result.atomic_attack_name}
               </Text>

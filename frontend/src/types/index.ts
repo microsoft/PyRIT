@@ -2317,9 +2317,6 @@ export interface ScenarioProgressResult {
   score?: ScenarioProgressScore | null
   seed_identifiers?: ScenarioComponentIdentity[]
   related_conversation_ids?: string[]
-  trial_outcomes?: OutcomeStatistics | null
-  /** Backend-defined successful/decided trial ASR; null when no trials are decided. */
-  trial_success_rate?: number | null
 }
 
 export interface ScenarioRunPlanSeedGroup {
@@ -2458,15 +2455,25 @@ export interface ScenarioDisplayGroupProgress extends ScenarioProgressCounts {
   display_group: string
   atomic_attack_names: string[]
   atomic_group_ids: string[]
+  /** Library-computed objective verdict counts, unavailable without a complete saved plan. */
+  objective_outcomes?: OutcomeStatistics | null
 }
 
 export interface ScenarioSeedGroupProgress extends ScenarioProgressCounts {
   id: string
   objective?: string | null
-  /** Latest executions expanded into independent trials, not logical parent outcomes. */
-  trial_outcomes?: OutcomeStatistics | null
-  /** Backend-defined successful/decided trial ASR for pooled latest executions. */
-  trial_success_rate?: number | null
+  objective_summaries?: ScenarioObjectiveSummary[]
+}
+
+export interface ScenarioObjectiveSummary {
+  seed_group_id: string
+  technique_name: string
+  technique_eval_hash: string
+  atomic_group_ids: string[]
+  outcome: AttackOutcome | null
+  planned: number
+  pending: number
+  outcomes: OutcomeStatistics
 }
 
 export interface ScenarioAtomicGroupProgress extends ScenarioProgressCounts {
@@ -2517,7 +2524,6 @@ export interface ScenarioHierarchyNode {
   executed_turns: number
   timestamp: string
   score?: ScenarioProgressScore | null
-  trial_outcomes?: OutcomeStatistics | null
   error_type?: string | null
   error_message?: string | null
   total_retries: number

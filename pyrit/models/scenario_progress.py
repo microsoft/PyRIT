@@ -238,10 +238,6 @@ class ScenarioProgressResult(BaseModel):
     related_conversation_ids: list[str] = Field(default_factory=list)
     #: 1-based position of this result among its orchestration parent's children.
     attempt_index: int | None = Field(default=None, ge=1)
-    #: Independent trial outcomes recorded by this result, without its orchestration envelope.
-    trial_outcomes: OutcomeStatistics | None = None
-    #: Canonical successful/decided trial ASR; None when no trials are decided.
-    trial_success_rate: float | None = Field(default=None, ge=0, le=1)
 
 
 class ScenarioProgressCounts(BaseModel):
@@ -361,6 +357,19 @@ class ScenarioObjectiveScorerStatistics(BaseModel):
     atomic_attacks: dict[str, ScenarioProgressCounts] = Field(default_factory=dict)
 
 
+class ScenarioObjectiveSummary(BaseModel):
+    """Read-time verdict and latest trial counts for one seed and technique configuration."""
+
+    seed_group_id: str
+    technique_name: str
+    technique_eval_hash: str
+    atomic_group_ids: list[str]
+    outcome: AttackOutcome | None = None
+    planned: int = Field(ge=1)
+    pending: int = Field(ge=0)
+    outcomes: OutcomeStatistics
+
+
 class ScenarioExecutionStatistics(BaseModel):
     """
     Effective execution-unit statistics for one scenario run, calculated by ``pyrit.analytics``.
@@ -386,6 +395,7 @@ class ScenarioExecutionStatistics(BaseModel):
     objective_scorers: list[ScenarioObjectiveScorerStatistics] = Field(default_factory=list)
     #: Whether one identified scorer judged every completed unit.
     objective_scorer_scope: ScenarioObjectiveScorerScope = ScenarioObjectiveScorerScope.NO_RESULTS
+    objective_summaries: list[ScenarioObjectiveSummary] = Field(default_factory=list)
 
 
 class ScenarioTechniqueProgress(ScenarioProgressCounts):
@@ -408,6 +418,8 @@ class ScenarioDisplayGroupProgress(ScenarioProgressCounts):
     atomic_attack_names: list[str]
     #: Member atomic group IDs, so clients can attribute attempts without matching display text.
     atomic_group_ids: list[str] = Field(default_factory=list)
+    #: Objective-verdict statistics from the complete saved plan, separate from trial outcomes.
+    objective_outcomes: OutcomeStatistics | None = None
 
 
 class ScenarioSeedGroupProgress(ScenarioProgressCounts):
@@ -415,10 +427,7 @@ class ScenarioSeedGroupProgress(ScenarioProgressCounts):
 
     id: str
     objective: str | None = None
-    #: Latest executions expanded into independent trials, separate from logical-unit counts.
-    trial_outcomes: OutcomeStatistics | None = None
-    #: Successful/decided trial ASR for the latest executions' pooled trial population.
-    trial_success_rate: float | None = Field(default=None, ge=0, le=1)
+    objective_summaries: list[ScenarioObjectiveSummary] = Field(default_factory=list)
 
 
 class ScenarioAtomicGroupProgress(ScenarioProgressCounts):

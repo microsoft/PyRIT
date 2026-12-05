@@ -25,8 +25,10 @@ from pyrit.backend.services.scenario_run_service import ScenarioRunConflictError
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     SCENARIO_RUN_PLAN_METADATA_KEY,
+    AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
+    ComponentIdentifier,
     MessagePiece,
     ScenarioProgressCounts,
     ScenarioProgressHeader,
@@ -672,6 +674,11 @@ class TestGetScenarioRunArtifactsRoute:
                 for index, child in enumerate(children, start=1)
             ],
         }
+        parent.atomic_attack_identifier = AtomicAttackIdentifier.build(
+            attack_identifier=ComponentIdentifier(
+                class_name="RepeatedAttack", class_module="pyrit.executor.attack.compound.repeated_attack"
+            )
+        )
         response_piece = MessagePiece(
             role="assistant", original_value="Synthetic trial response", conversation_id=children[0].conversation_id
         )
@@ -702,6 +709,15 @@ class TestGetScenarioRunArtifactsRoute:
 
         service = _svc_mod.ScenarioRunService()
         try:
+            node = await service.get_run_hierarchy_node_async(
+                scenario_result_id=str(selected.id),
+                attack_result_id=parent.attack_result_id,
+                max_immediate_children=1,
+            )
+            assert node is not None
+            assert node.outcome is AttackOutcome.SUCCESS
+            assert len(node.children) == 1
+            assert node.children_truncated
             with patch("pyrit.backend.routes.scenarios.get_scenario_run_service", return_value=service):
                 async with AsyncClient(
                     transport=ASGITransport(app=app), base_url="http://test", headers=compatibility_headers

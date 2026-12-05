@@ -7,7 +7,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -16,18 +16,15 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pyrit.analytics import (
-    combine_outcome_statistics,
-    compute_independent_trial_statistics,
+    compute_objective_summaries,
     compute_outcome_statistics,
     compute_scenario_statistics,
-    compute_trial_success_rate,
     count_execution_units,
 )
 from pyrit.analytics.scenario_statistics import (
     ScenarioPlanLookup,
     resolve_attack_result_attempt,
     resolve_execution_unit,
-    retry_attempt_count,
     retry_pressure,
 )
 from pyrit.common.path import SCORER_EVALS_PATH
@@ -41,8 +38,6 @@ from pyrit.models import (
     AttackTechniqueIdentifier,
     ComponentIdentifier,
     ConversationSummary,
-    IndependentTrialSummary,
-    OutcomeStatistics,
     ScenarioAtomicGroupProgress,
     ScenarioAttackResultDelta,
     ScenarioAttackTechniqueDetails,
@@ -55,6 +50,7 @@ from pyrit.models import (
     ScenarioHierarchyProjection,
     ScenarioObjectiveScorer,
     ScenarioObjectiveScorerMetrics,
+    ScenarioObjectiveSummary,
     ScenarioOrchestrationParentSummary,
     ScenarioProgressCounts,
     ScenarioProgressResult,
@@ -595,11 +591,18 @@ class ScenarioProgressReadModel:
 
         groups_by_technique: dict[str, list[ScenarioRunPlanAtomicGroup]] = {}
         groups_by_display: dict[str, list[ScenarioRunPlanAtomicGroup]] = {}
+        objective_summaries = (
+            compute_objective_summaries(plan=plan, attempts_by_unit=attempts_by_unit) if plan_complete else []
+        )
         for group in plan.atomic_groups:
             groups_by_technique.setdefault(group.technique_label, []).append(group)
             groups_by_display.setdefault(group.display_group, []).append(group)
         display_groups: list[ScenarioDisplayGroupProgress] = []
         for display_group, groups in groups_by_display.items():
+            group_ids = {group.id for group in groups}
+            group_objectives = [
+                summary for summary in objective_summaries if set(summary.atomic_group_ids).issubset(group_ids)
+            ]
             units = [unit for group in groups for unit in group_units[group.id]]
             counts = aggregate(
                 units=units,
@@ -612,6 +615,13 @@ class ScenarioProgressReadModel:
                     display_group=display_group,
                     atomic_attack_names=list(dict.fromkeys(group.atomic_attack_name for group in groups)),
                     atomic_group_ids=[group.id for group in groups],
+                    objective_outcomes=(
+                        compute_outcome_statistics(
+                            Counter(summary.outcome for summary in group_objectives if summary.outcome is not None)
+                        )
+                        if group_objectives
+                        else None
+                    ),
                     **counts.model_dump(),
                 )
             )
@@ -641,32 +651,21 @@ class ScenarioProgressReadModel:
         techniques.sort(key=lambda technique: technique.display_group)
 
         seed_by_id = {seed.id: seed for seed in plan.seed_groups}
+        summaries_by_seed: dict[str, list[ScenarioObjectiveSummary]] = {}
+        for summary in objective_summaries:
+            summaries_by_seed.setdefault(summary.seed_group_id, []).append(summary)
         seed_groups: list[ScenarioSeedGroupProgress] = []
         for seed_id, seed in seed_by_id.items():
             units = units_by_seed.get(seed_id, [])
-            latest = [latest_by_unit[unit] for unit in units if unit in latest_by_unit]
             counts = aggregate(
                 units=units,
                 planned=len(units) if plan_complete else None,
-            )
-            trial_outcomes = (
-                combine_outcome_statistics(
-                    result.trial_outcomes
-                    if result.trial_outcomes is not None
-                    else compute_outcome_statistics({result.outcome: 1})
-                    for result in latest
-                )
-                if any(result.trial_outcomes is not None for result in latest)
-                else None
             )
             seed_groups.append(
                 ScenarioSeedGroupProgress(
                     id=seed_id,
                     objective=seed.objective,
-                    trial_outcomes=trial_outcomes,
-                    trial_success_rate=(
-                        compute_trial_success_rate(trial_outcomes) if trial_outcomes is not None else None
-                    ),
+                    objective_summaries=summaries_by_seed.get(seed_id, []),
                     **counts.model_dump(),
                 )
             )
@@ -915,7 +914,6 @@ class ScenarioProgressReadModel:
         atomic_group_id = unit.atomic_group_id
         seed_group_id = unit.seed_group_id
         result_metadata = AttackResultMetadata.from_metadata(metadata=delta.attribution_data)
-        trial_outcomes = ScenarioProgressReadModel._read_trial_outcomes(attack_metadata=delta.attack_metadata)
         return ScenarioProgressResult(
             attack_result_id=delta.attack_result_id,
             conversation_id=delta.conversation_id,
@@ -942,23 +940,7 @@ class ScenarioProgressReadModel:
             ),
             related_conversation_ids=ScenarioProgressReadModel._read_related_conversation_ids(delta=delta),
             attempt_index=result_metadata.attempt_index,
-            trial_outcomes=trial_outcomes,
-            trial_success_rate=compute_trial_success_rate(trial_outcomes) if trial_outcomes is not None else None,
         )
-
-    @staticmethod
-    def _read_trial_outcomes(*, attack_metadata: dict[str, Any]) -> OutcomeStatistics | None:
-        """
-        Project persisted independent trials without loading their child rows.
-
-        Returns:
-            OutcomeStatistics | None: Recorded trial outcomes, or None for ordinary attacks.
-
-        Raises:
-            ValueError: If independent-trial metadata is malformed or incomplete.
-        """
-        summary = IndependentTrialSummary.from_metadata(metadata=attack_metadata)
-        return compute_independent_trial_statistics(summary) if summary is not None else None
 
     @staticmethod
     def _read_related_conversation_ids(*, delta: ScenarioAttackResultDelta) -> list[str]:
@@ -1325,9 +1307,7 @@ class ScenarioProgressReadModel:
             diagnostic_retries = max(
                 snapshot.summary.overall.retries,
                 ScenarioProgressReadModel.total_retry_pressure(
-                    attempts_per_unit=(
-                        retry_attempt_count(attempts=attempts) for attempts in raw_attempts_by_unit.values()
-                    ),
+                    attempts_per_unit=(len(attempts) for attempts in raw_attempts_by_unit.values()),
                     persisted_retries=(r.total_retries for r in snapshot.results),
                 ),
             )
@@ -1522,7 +1502,6 @@ class ScenarioProgressReadModel:
             executed_turns=executed_turns,
             timestamp=result.timestamp,
             score=result.score,
-            trial_outcomes=result.trial_outcomes,
             error_type=result.error_type,
             error_message=result.error_message,
             total_retries=result.total_retries,

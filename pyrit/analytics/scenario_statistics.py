@@ -29,7 +29,7 @@ from pydantic import ValidationError
 
 from pyrit.analytics.outcome_statistics import (
     combine_outcome_statistics,
-    compute_independent_trial_statistics,
+    compute_exhaustive_outcome,
     compute_outcome_statistics,
     success_percentage,
 )
@@ -42,13 +42,12 @@ from pyrit.models import (
     AttackResultMetadata,
     AttackResultRole,
     ComponentIdentifier,
-    IndependentTrialSummary,
-    OutcomeStatistics,
     ScenarioExecutionStatistics,
     ScenarioExecutionUnit,
     ScenarioObjectiveScorerAttribution,
     ScenarioObjectiveScorerScope,
     ScenarioObjectiveScorerStatistics,
+    ScenarioObjectiveSummary,
     ScenarioProducerCategoryCounts,
     ScenarioProducerCounts,
     ScenarioProgressCounts,
@@ -88,7 +87,7 @@ class _CountableAttempt(Protocol):
     def child_attack_result_ids(self) -> Sequence[str]: ...
 
     @property
-    def trial_outcomes(self) -> OutcomeStatistics | None: ...
+    def timestamp(self) -> datetime: ...
 
 
 _AttemptT = TypeVar("_AttemptT", bound=_CountableAttempt)
@@ -173,7 +172,6 @@ class ScenarioAttempt:
     attempt_index: int | None = None
     child_attack_result_ids: tuple[str, ...] = ()
     objective_scorer: ComponentIdentifier | None = None
-    trial_outcomes: OutcomeStatistics | None = None
 
     @property
     def attack_result_id(self) -> str:
@@ -282,7 +280,6 @@ def resolve_attack_result_attempt(
     )
     # Hydrated rows (and test doubles) may carry a non-integer retry count; treat it as zero.
     retries = getattr(attack_result, "total_retries", 0)
-    trial_summary = IndependentTrialSummary.from_metadata(metadata=attack_result.metadata)
     return ScenarioAttempt(
         unit=resolve_execution_unit(
             atomic_attack_name=atomic_attack_name,
@@ -302,7 +299,6 @@ def resolve_attack_result_attempt(
         attempt_index=AttackResultMetadata.from_metadata(metadata=attribution_data).attempt_index,
         child_attack_result_ids=tuple(attack_result.metadata.get("child_attack_result_ids", ())),
         objective_scorer=recorded_objective_scorer_identifier(attack_result),
-        trial_outcomes=compute_independent_trial_statistics(trial_summary) if trial_summary is not None else None,
     )
 
 
@@ -449,30 +445,6 @@ def retry_pressure(*, attempts_per_unit: Iterable[int], persisted_retries: Itera
     return within_attempts + repeated_units
 
 
-def retry_attempt_count(
-    *,
-    attempts: Sequence[_CountableAttempt],
-    execution_attempts: Sequence[_CountableAttempt] | None = None,
-) -> int:
-    """
-    Count retry pressure without treating independent trial repetitions as retries.
-
-    Returns:
-        int: Attempt count after collapsing independent trial boundaries.
-    """
-    counted = attempts if execution_attempts is None else execution_attempts
-    counted_ids = {attempt.attack_result_id for attempt in counted}
-    present_ids = {attempt.attack_result_id for attempt in attempts}
-    discount = 0
-    for attempt in attempts:
-        if attempt.trial_outcomes is None:
-            continue
-        children = sum(child_id in present_ids for child_id in attempt.child_attack_result_ids)
-        if children:
-            discount += children - 1 + int(attempt.attack_result_id in counted_ids)
-    return max(0, len(counted) - discount)
-
-
 def compute_producer_counts(attempts: Iterable[_CountableAttempt]) -> ScenarioProducerCounts:
     """
     Compute role-aware attempt, error, and retry accounting across attempts.
@@ -563,7 +535,7 @@ def count_execution_units(
         execution_attempts = select_execution_attempts(attempts)
         errors += sum(int(attempt.outcome == AttackOutcome.ERROR) for attempt in execution_attempts)
         retries += retry_pressure(
-            attempts_per_unit=[retry_attempt_count(attempts=attempts, execution_attempts=execution_attempts)],
+            attempts_per_unit=[len(execution_attempts)],
             persisted_retries=[attempt.total_retries for attempt in execution_attempts],
         )
         unit_attempts.extend(attempts)
@@ -635,6 +607,57 @@ def combine_execution_counts(counts: Iterable[ScenarioProgressCounts]) -> Scenar
         producer_counts=producer_counts,
         outcomes=outcomes,
     )
+
+
+def compute_objective_summaries(
+    *,
+    plan: ScenarioRunPlan,
+    attempts_by_unit: Mapping[ScenarioExecutionUnit, Sequence[_CountableAttempt]],
+) -> list[ScenarioObjectiveSummary]:
+    """
+    Group planned units by seed and technique, selecting each trial's latest top-level result.
+
+    The saved plan supplies missing trials, not a loaded result page or stored parent counts.
+    Verdicts use the same any-success policy as SequentialAttack; pending and error counts
+    describe completion independently of that verdict.
+
+    Returns:
+        list[ScenarioObjectiveSummary]: Computed summaries without synthetic attack results.
+    """
+    buckets: dict[tuple[str, str, str, str | None], list[ScenarioRunPlanAtomicGroup]] = {}
+    for group in plan.atomic_groups:
+        binding = group.objective_scorer_binding
+        for seed_id in group.seed_group_ids:
+            key = (
+                seed_id,
+                group.technique_label,
+                group.technique_eval_hash,
+                config_hash(binding.model_dump(mode="json")) if binding else None,
+            )
+            buckets.setdefault(key, []).append(group)
+    summaries: list[ScenarioObjectiveSummary] = []
+    for (seed_id, name, eval_hash, _), groups in buckets.items():
+        latest: list[AttackOutcome] = []
+        for group in groups:
+            unit = ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id=seed_id)
+            completions = [attempt for attempt in attempts_by_unit.get(unit, ()) if attempt.attempt_index is None]
+            if completions:
+                latest.append(
+                    max(completions, key=lambda attempt: (attempt.timestamp, attempt.attack_result_id)).outcome
+                )
+        summaries.append(
+            ScenarioObjectiveSummary(
+                seed_group_id=seed_id,
+                technique_name=name,
+                technique_eval_hash=eval_hash,
+                atomic_group_ids=[group.id for group in groups],
+                outcome=compute_exhaustive_outcome(latest) if latest else None,
+                planned=len(groups),
+                pending=len(groups) - len(latest),
+                outcomes=compute_outcome_statistics(Counter(latest)),
+            )
+        )
+    return summaries
 
 
 def compute_scenario_statistics(
@@ -781,6 +804,9 @@ def compute_scenario_statistics(
         unattributed_attempts=unattributed_attempts,
         objective_scorers=objective_scorers,
         objective_scorer_scope=objective_scorer_scope(objective_scorers),
+        objective_summaries=(
+            compute_objective_summaries(plan=plan, attempts_by_unit=attempts_by_unit) if plan is not None else []
+        ),
     )
 
 

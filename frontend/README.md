@@ -181,6 +181,23 @@ longer in the registry. This is separate from the individual attack score in
 the outcome popover and the scan's attack-success rate. Missing evaluation
 metrics have an explicit unavailable state and a link to the scorer-metrics guide.
 
+For independent trials, **Atomic attack groups** groups results by objective.
+Each objective card shows its verdict and expands into numbered trials, with
+older executions available separately. **Datasets & objectives** also shows
+objective verdicts alongside trial counts. Group headers emphasize objective ASR
+and show trial ASR separately, followed by completion, current trial errors,
+historical execution errors, and retries. Successful resume clears current
+errors without erasing execution history. Metrics use server summaries, not
+the currently loaded result rows. See the shared
+[scenario analytics policy](../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
+for populations and verdict rules.
+
+Result rows open attack details with a click or Enter; an explicit expansion
+button loads a compound result's saved children. The Conversation link opens
+Chat with a return breadcrumb to the run. Execution rows show Errors between
+Duration and Retries, and omit zero-retry badges. Flat rows remain available
+while relationships load or fail, with an explicit notice.
+
 ## Dataset catalog
 
 Chat drafts stay in memory while you visit Datasets and return. Text, attachments,
