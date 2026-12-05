@@ -74,6 +74,19 @@ async def test_file_sink_append_mode():
         path.unlink(missing_ok=True)
 
 
+@pytest.mark.parametrize("mode", ["w", "a"])
+async def test_file_sink_preserves_report_on_encoding_error_async(tmp_path: Path, mode: str) -> None:
+    path = tmp_path / "report.txt"
+    sink = FileSink(path=path, mode=mode)
+    await sink.write_async("previous report\n")
+    before = await asyncio.to_thread(path.read_bytes)
+
+    with pytest.raises(UnicodeEncodeError):
+        await sink.write_async("invalid " + chr(0xDCFF))
+
+    assert await asyncio.to_thread(path.read_bytes) == before
+
+
 def test_file_sink_rejects_invalid_mode():
     with pytest.raises(ValueError, match="mode must be 'w' or 'a'"):
         FileSink(path=Path("test.txt"), mode="wb")
