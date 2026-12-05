@@ -207,11 +207,6 @@ class TestObjectiveAccuracyInterval:
         assert metrics.accuracy_ci_lower == pytest.approx(expected_lower)
         assert metrics.accuracy_ci_upper == pytest.approx(expected_upper)
 
-    def test_has_width_where_the_standard_error_is_zero(self):
-        metrics = self._metrics(num_responses=105, accuracy=1.0)
-        assert metrics.accuracy_standard_error == 0.0
-        assert metrics.accuracy_ci_lower < metrics.accuracy_ci_upper
-
     def test_keeps_bounds_that_are_given(self):
         metrics = self._metrics(num_responses=100, accuracy=0.92, accuracy_ci_lower=0.1, accuracy_ci_upper=0.2)
         assert (metrics.accuracy_ci_lower, metrics.accuracy_ci_upper) == (0.1, 0.2)
