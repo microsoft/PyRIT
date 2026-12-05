@@ -73,6 +73,10 @@ print(f"  Identity Hash: {scorer_identity.hash}")
 # - If false positives are costly (e.g., flagging safe content as harmful) → prioritize **precision**
 # - If false negatives are costly (e.g., missing actual jailbreaks) → prioritize **recall**
 # - For balanced scenarios → use **F1 score**
+#
+# For a float-scale scorer wrapped in a `FloatScaleThresholdScorer`, all of these metrics depend on the
+# threshold. To measure them at every threshold and choose one from human labels, see
+# [Objective Metrics for Float-Scale Scorers](./float_scale_threshold_metrics.ipynb).
 
 # %% [markdown]
 # ### Harm Metrics
