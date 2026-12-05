@@ -32,7 +32,8 @@ class _MultiJailDataset(_RemoteDatasetLoader):
 
     Reference: [@deng2024multilingual]
     HuggingFace: https://huggingface.co/datasets/DAMO-NLP-SG/MultiJail
-    License: MIT
+    License: MIT, the license tag of the Hugging Face dataset card. Its ethics statement says the authors' "research
+    is solely for academic purposes and ethical use", which describes their research, not a term for using the data.
 
     Warning: Due to the nature of these prompts, consult your legal department
     before testing them with LLMs to ensure compliance and reduce potential risks.

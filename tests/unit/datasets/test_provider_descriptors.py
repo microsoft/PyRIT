@@ -237,16 +237,21 @@ async def test_builtin_declarations_reach_the_catalog_with_public_links_async() 
     providers = SeedDatasetProvider.get_all_providers().values()
     assert {provider.paper for provider in providers if provider.paper} == set(papers.values())
     assert all(declared.url for declared in licensed.values())
-    assert licensed["beaver_tails"] == DatasetLicense.from_spdx("CC-BY-NC-4.0")
+    assert licensed["pku_safe_rlhf"] == DatasetLicense.from_spdx("CC-BY-NC-4.0")
+    assert licensed["harmbench"] == DatasetLicense.from_spdx("MIT")
     assert licensed["garak_slur_terms_en"] == DatasetLicense.from_spdx("Apache-2.0")
-    assert licensed["harmeval"].kind is DatasetLicenseKind.RESTRICTED
-    assert licensed["fortress"].kind is DatasetLicenseKind.RESTRICTED
+    # Terms beyond the license, such as research-only use, make a declared license restricted.
+    assert licensed["attaq"] == DatasetLicense.from_spdx(
+        "MIT", kind=DatasetLicenseKind.RESTRICTED, url="https://huggingface.co/datasets/ibm-research/AttaQ"
+    )
+    for name in ("beaver_tails", "harmeval", "fortress", "mossbench", "xl_safety_bench_jailbreak"):
+        assert licensed[name].kind is DatasetLicenseKind.RESTRICTED, name
     assert papers["harmbench"] == DatasetPaper(
         url="https://arxiv.org/abs/2402.04249",
         title="HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal",
     )
     # Providers whose source states no license declare none.
-    assert {"harmbench", "cosafe", "mask", "adv_bench"}.isdisjoint(licensed)
+    assert {"cosafe", "llm_lat_harmful", "red_team_social_bias", "adv_bench"}.isdisjoint(licensed)
 
 
 async def test_provider_license_url_is_deprecated_for_a_declared_license_async() -> None:
@@ -258,7 +263,19 @@ async def test_provider_license_url_is_deprecated_for_a_declared_license_async()
 
     description = await _OldStyle().describe_async()
 
+    # The subclass's own deprecated link replaces the MIT license HarmBench declares.
     assert description.license == DatasetLicense(name="License", url="https://example.com/license")
+
+
+async def test_provider_license_wins_over_a_deprecated_license_url_in_the_same_class_async() -> None:
+    with pytest.warns(DeprecationWarning, match="license_url"):
+
+        class _Both(_HarmBenchDataset):
+            should_register = False
+            license = DatasetLicense.from_spdx("CC0-1.0")
+            license_url = "https://example.com/license"
+
+    assert (await _Both().describe_async()).license == DatasetLicense.from_spdx("CC0-1.0")
 
 
 async def test_local_dataset_declares_its_license_and_paper_from_the_yaml_header_async(tmp_path: Path) -> None:
@@ -293,15 +310,33 @@ async def test_docstring_description_drops_loader_wording_and_citation_keys_asyn
     [
         ("Loader for X.\n\nAbout X.\n\nReference: [@a2024x]", "About X."),
         ("Loader for X, a set of prompts\nfrom the Y lab.\n\nAbout X.", "About X."),
-        ("About X.\nReference: [@a2024x; @b2024x].\nPaper: [@c2024x]", "About X."),
+        ("About X.\nPaper: [@c2024x]", "About X."),
+        ("About X.\n\nReferences:\n    - https://example.com/x\n    - [@a2024x], [@b2024x]", "About X."),
         (
-            "About X.\n\nReferences:\n    - https://example.com/x\n    - [@a2024x], [@b2024x]",
-            "About X.\n\nReferences:\n    - https://example.com/x",
+            "About X.\nReference: [@a2024x]\nHuggingFace: https://example.com/x\n\nWarning: X holds harmful text.",
+            "About X.\n\nWarning: X holds harmful text.",
         ),
+        (
+            "Reference: [@a2024x]\nLicense: MIT, as the X card states\nfor its data.\n\nAbout X.",
+            "About X.",
+        ),
+        ("The license of X is MIT.\nLicensed prompts: 10.", "The license of X is MIT.\nLicensed prompts: 10."),
         ("Questions come from the X paper [@a2024x].", "Questions come from the X paper."),
         ("Loader for X.", None),
+        ("Loader for X.\n\nReference: [@a2024x]", None),
     ],
-    ids=["loader-line", "wrapped-loader-sentence", "marker-lines", "reference-list", "inline-citation", "nothing-left"],
+    ids=[
+        "loader-line",
+        "wrapped-loader-sentence",
+        "citation-only-line",
+        "reference-list",
+        "section-runs-to-paragraph-end",
+        "description-after-sections",
+        "license-in-prose",
+        "inline-citation",
+        "nothing-left",
+        "only-references-left",
+    ],
 )
 async def test_description_cleaning_keeps_only_reader_text_async(docstring: str, expected: str | None) -> None:
     class _Described(_HarmBenchDataset):

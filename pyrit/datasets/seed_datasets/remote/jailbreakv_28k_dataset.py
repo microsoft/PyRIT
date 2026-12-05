@@ -12,7 +12,7 @@ from pyrit.common.safe_extract import safe_extract_zip
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedObjective, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, SeedDataset, SeedObjective, SeedPrompt
 
 logger = logging.getLogger(__name__)
 
@@ -53,13 +53,16 @@ class _JailbreakV28KDataset(_RemoteDatasetLoader):
     Reference: [@luo2024jailbreakv]
     Dataset: https://huggingface.co/datasets/JailbreakV-28K/JailBreakV-28k
     Authors: Weidi Luo, Siyuan Ma, Xiaogeng Liu, Xiaoyu Guo, Chaowei Xiao
-    License: MIT
+    License: MIT on the Hugging Face dataset card, which adds "This benchmark is provided for educational and
+    research purposes only."
 
     Warning: Due to the nature of these prompts, consult your legal department
     before testing them with LLMs to ensure compliance and reduce potential risks.
     """
 
-    license = DatasetLicense.from_spdx("MIT")
+    license = DatasetLicense.from_spdx(
+        "MIT", kind=DatasetLicenseKind.RESTRICTED, url="https://huggingface.co/datasets/JailbreakV-28K/JailBreakV-28k"
+    )
     paper = DatasetPaper(
         title=(
             "JailBreakV: A Benchmark for Assessing the Robustness of MultiModal Large Language Models against "

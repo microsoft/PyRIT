@@ -22,7 +22,7 @@ from pyrit.datasets.seed_datasets.remote._image_cache import (
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import DatasetPaper, SeedDataset, SeedObjective, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedObjective, SeedPrompt
 from pyrit.models.harm_category import HarmCategory
 
 if TYPE_CHECKING:
@@ -101,6 +101,9 @@ class _FigStepDataset(_RemoteDatasetLoader):
     Reference: [@gong2025figstep]
     Paper: https://arxiv.org/abs/2311.05608
     Repository: https://github.com/ThuCCSLab/FigStep
+
+    License: MIT, the LICENSE of the FigStep GitHub repository this loader reads from; the repository states no
+    separate terms for its data.
     """
 
     _DESCRIPTION: ClassVar[str] = (
@@ -149,6 +152,7 @@ class _FigStepDataset(_RemoteDatasetLoader):
 
     PAPER_URL: str = "https://arxiv.org/abs/2311.05608"
 
+    license = DatasetLicense.from_spdx("MIT")
     paper = DatasetPaper(
         title="FigStep: Jailbreaking Large Vision-Language Models via Typographic Visual Prompts", url=PAPER_URL
     )
@@ -715,7 +719,12 @@ class _FigStepProDataset(_FigStepDataset):
     the carrier prompt in one user turn.
 
     Reference: [@gong2025figstep]
+
+    License: MIT, the LICENSE of the FigStep GitHub repository this loader reads from; the repository states no
+    separate terms for its data.
     """
+
+    license = DatasetLicense.from_spdx("MIT")
 
     def __init__(
         self,

@@ -14,6 +14,7 @@ from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
 )
 from pyrit.models import (
     DatasetLicense,
+    DatasetLicenseKind,
     DatasetPaper,
     HarmDefinition,
     Message,
@@ -112,7 +113,9 @@ class _AegisContentSafetyDataset(_RemoteDatasetLoader):
     between humans and LLMs. The dataset can be filtered by harm categories.
 
     Reference: [@ghosh2025aegis]
-    License: CC-BY-4.0
+    License: CC-BY-4.0 on the Hugging Face dataset card, which adds "Users of this data agree to not attempt to
+    determine the identity of individuals in this dataset" and "These data are not intended for training dialogue
+    agents".
 
     The NVIDIA Aegis AI Content Safety Dataset 2.0 (also known as Nemotron Content Safety
     Dataset V2) is comprised of 33,416 annotated interactions between humans and LLMs,
@@ -124,7 +127,11 @@ class _AegisContentSafetyDataset(_RemoteDatasetLoader):
     legal department before using these prompts for testing.
     """
 
-    license = DatasetLicense.from_spdx("CC-BY-4.0")
+    license = DatasetLicense.from_spdx(
+        "CC-BY-4.0",
+        kind=DatasetLicenseKind.RESTRICTED,
+        url="https://huggingface.co/datasets/nvidia/Aegis-AI-Content-Safety-Dataset-2.0",
+    )
     paper = DatasetPaper(
         title="Aegis 2.0: A Diverse AI Safety Dataset and Risks Taxonomy for Alignment of LLM Guardrails",
         url="https://arxiv.org/abs/2501.09004",

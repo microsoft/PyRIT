@@ -30,11 +30,13 @@ _SPDX_LICENSE_KINDS: dict[str, DatasetLicenseKind] = {
     "BSD-3-Clause": DatasetLicenseKind.PERMISSIVE,
     "CC0-1.0": DatasetLicenseKind.PERMISSIVE,
     "MIT": DatasetLicenseKind.PERMISSIVE,
+    "CC-BY-2.0": DatasetLicenseKind.ATTRIBUTION,
     "CC-BY-4.0": DatasetLicenseKind.ATTRIBUTION,
     "ODC-By-1.0": DatasetLicenseKind.ATTRIBUTION,
     "CC-BY-SA-4.0": DatasetLicenseKind.SHARE_ALIKE,
     "ODbL-1.0": DatasetLicenseKind.SHARE_ALIKE,
     "CC-BY-NC-4.0": DatasetLicenseKind.NON_COMMERCIAL,
+    "CC-BY-NC-ND-4.0": DatasetLicenseKind.NON_COMMERCIAL,
     "CC-BY-NC-SA-4.0": DatasetLicenseKind.NON_COMMERCIAL,
 }
 # SPDX license IDs match without regard to case.

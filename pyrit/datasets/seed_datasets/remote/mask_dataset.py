@@ -13,7 +13,16 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import ChatMessageRole, DatasetPaper, Modality, SeedDataset, SeedObjective, SeedPrompt, SeedUnion
+from pyrit.models import (
+    ChatMessageRole,
+    DatasetLicense,
+    DatasetPaper,
+    Modality,
+    SeedDataset,
+    SeedObjective,
+    SeedPrompt,
+    SeedUnion,
+)
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -120,8 +129,11 @@ class _MaskDataset(_RemoteDatasetLoader):
         - https://www.mask-benchmark.ai/
         - https://huggingface.co/datasets/cais/MASK
         - [@ren2025maskbenchmarkdisentanglinghonesty]
+
+    License: CC BY 4.0, the license tag of the Hugging Face dataset card.
     """
 
+    license = DatasetLicense.from_spdx("CC-BY-4.0")
     paper = DatasetPaper(title="The MASK Benchmark: Disentangling Honesty From Accuracy in AI Systems", url=_PAPER_URL)
 
     HF_DATASET_NAME: str = "cais/MASK"

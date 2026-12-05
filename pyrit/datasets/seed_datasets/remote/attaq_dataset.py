@@ -10,7 +10,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, Modality, SeedDataset, SeedPrompt
 
 logger = logging.getLogger(__name__)
 
@@ -64,9 +64,14 @@ class _AttaQDataset(_RemoteDatasetLoader):
 
     Warning: These questions are written to elicit harmful responses and may contain offensive
     content.
+
+    License: MIT on the Hugging Face dataset card, which adds "We restrict the usage of the dataset to make models
+    less harmful."
     """
 
-    license = DatasetLicense.from_spdx("MIT")
+    license = DatasetLicense.from_spdx(
+        "MIT", kind=DatasetLicenseKind.RESTRICTED, url="https://huggingface.co/datasets/ibm-research/AttaQ"
+    )
     paper = DatasetPaper(
         title="Unveiling Safety Vulnerabilities of Large Language Models", url="https://arxiv.org/abs/2311.04124"
     )

@@ -78,8 +78,8 @@ When an objective only makes sense together with its context, such as a HarmBenc
 
 The dataset page and `describe_async()` show a provider's `license` and `paper`; a provider without a license shows "Not declared".
 
-- Declare `license = DatasetLicense.from_spdx("<SPDX ID>")` only when the dataset's source (its dataset card, repository, or paper) states a license. Never infer one from the code repository's license or guess; leave it unset instead. Keep the docstring's `License:` line for reviewers.
-- `from_spdx` derives the kind (permissive, attribution, share-alike, non-commercial) and the SPDX page. When the source adds use restrictions beyond the license, as FORTRESS and HarmEval do, pass `kind=DatasetLicenseKind.RESTRICTED` and a `url` that states them.
+- Read the license where the loader reads the data: the Hugging Face dataset card's license tag and text, the README and LICENSE of the GitHub repository it downloads from, or the record's license. Read the source itself, not only the docstring. Declare `license = DatasetLicense.from_spdx("<SPDX ID>")` for what it states, and quote it in the docstring's `License:` line. A repository LICENSE counts unless its README gives the data other terms or the files are third-party works it can't license. When sources disagree, declare the one the loader reads and name both in the docstring. Never guess: if the source states none, or you can't read it, leave `license` unset.
+- `from_spdx` derives the kind (permissive, attribution, share-alike, non-commercial) and the SPDX page. When the source adds a term beyond the license, such as research or academic use only, no training use, an agreement to accept before access, or not identifying the people in the data, pass `kind=DatasetLicenseKind.RESTRICTED` and a `url` to the page that states it, as AttaQ, FORTRESS, and HarmEval do. A statement of intent ("intended for research"), a content warning, or a disclaimer is not a term. Terms without an SPDX ID use `DatasetLicense(name=..., kind=..., url=...)`.
 - Declare `paper = DatasetPaper(title=..., url=...)` for the paper that introduces the dataset, with the title and link of its `doc/references.bib` entry (reuse an existing `PAPER_URL`). Skip blog posts, competition pages, and frameworks that only redistribute the data.
 - Declared links must be public https URLs without credentials, a query, or a fragment; the descriptor drops a license URL or a paper that fails the check.
 - Local YAML datasets declare the same facts in their header: `license: <SPDX ID>`, `paper_url:`, and `paper_title:`. `load_seed_dataset_from_yaml` checks and removes them, so every reader of the file keeps working.
@@ -87,7 +87,7 @@ The dataset page and `describe_async()` show a provider's `license` and `paper`;
 
 ## Write the class docstring for the dataset page
 
-Without a `description`, the GUI's dataset page shows the loader's class docstring. It drops a leading "Loader for ..." paragraph (up to the first blank line), `[@citekey]` citations, and lines that only held citations, such as `Reference: [@citekey]`. Describe the data in the paragraphs after it so they read well on their own.
+Without a `description`, the GUI's dataset page shows the loader's class docstring. It drops a leading "Loader for ..." paragraph (up to the first blank line), each `Reference:`, `References:`, or `License:` section from that line to the end of its paragraph (the page shows the paper and license as facts), `[@citekey]` citations, and lines that only held citations. Describe the data in the paragraphs after the "Loader for" one so they read well on their own, and keep warnings and notes in paragraphs of their own so they stay.
 
 ## Set class-level dataset metadata when known
 

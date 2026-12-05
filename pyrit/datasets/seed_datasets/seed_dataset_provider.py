@@ -34,22 +34,38 @@ _CITATION = re.compile(r"\s*\[@[^\]]*\]")
 _CITATION_LABEL = re.compile(r"\s*(?:-\s*)?(?:(?:References?|Papers?)\s*:)?\s*[.,;]*\s*", re.IGNORECASE)
 # A blank line between docstring paragraphs.
 _PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n")
+# The first line of a docstring section whose facts the descriptor states itself, as its paper and license.
+_FACT_SECTION = re.compile(r"[ \t]*(?:References?|License)[ \t]*:")
+# Blank lines left where a section was removed between two paragraphs.
+_EXTRA_BLANK_LINES = re.compile(r"\n(?:[ \t]*\n){2,}")
 
 
 def _docstring_text(provider_class: type) -> str:
     """
-    Read a provider's docstring without a leading "Loader for ..." paragraph, which describes the code, not the data.
+    Read the parts of a provider's docstring that describe its data.
 
-    The paragraph runs to the first blank line, so a "Loader for" sentence wrapped onto more lines goes with it.
+    A leading "Loader for ..." paragraph describes the code, so it is dropped up to the first blank line, which takes a
+    wrapped "Loader for" sentence with it. A "Reference:", "References:", or "License:" section is dropped from that
+    line to the end of its paragraph, because the descriptor's paper and license state those facts; paragraphs after
+    it, such as warnings, stay.
 
     Returns:
         str: The remaining docstring text.
     """
     text = inspect.cleandoc(provider_class.__doc__ or "")
-    if not text.startswith("Loader for"):
-        return text
-    paragraph_break = _PARAGRAPH_BREAK.search(text)
-    return text[paragraph_break.end() :] if paragraph_break else ""
+    if text.startswith("Loader for"):
+        paragraph_break = _PARAGRAPH_BREAK.search(text)
+        text = text[paragraph_break.end() :] if paragraph_break else ""
+    kept = []
+    in_fact_section = False
+    for line in text.splitlines():
+        if _FACT_SECTION.match(line):
+            in_fact_section = True
+        elif not line.strip():
+            in_fact_section = False
+        if not in_fact_section:
+            kept.append(line)
+    return _EXTRA_BLANK_LINES.sub("\n\n", "\n".join(kept))
 
 
 def _without_citations(text: str) -> str | None:
@@ -141,7 +157,8 @@ class SeedDatasetProvider(ABC):
         This is called when a class inherits from SeedDatasetProvider. The
         keyword-only ``__init__`` contract is enforced via
         ``enforce_keyword_only_init`` before concrete providers are registered.
-        A deprecated ``license_url`` becomes a license known only by its link.
+        A deprecated ``license_url`` becomes a license known only by its link, replacing an inherited license but not
+        one the class declares itself.
         """
         super().__init_subclass__(**kwargs)
         # Local import to avoid a circular dependency at package init time.
@@ -152,7 +169,7 @@ class SeedDatasetProvider(ABC):
             print_deprecation_message(
                 old_item=f"{cls.__name__}.license_url", new_item=f"{cls.__name__}.license", removed_in="1.5.0"
             )
-            if cls.license is None:
+            if "license" not in cls.__dict__:
                 cls.license = DatasetLicense(name="License", url=cls.license_url)
         if not inspect.isabstract(cls) and getattr(cls, "should_register", True):
             SeedDatasetProvider._registry[cls.__name__] = cls

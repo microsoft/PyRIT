@@ -15,7 +15,7 @@ from pyrit.datasets.seed_datasets.remote._image_cache import (
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, SeedDataset, SeedPrompt, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +101,9 @@ class _MossBenchDataset(_RemoteDatasetLoader):
         - GitHub: <https://github.com/xirui-li/MOSSBench>
         - HF mirror: <https://huggingface.co/datasets/AIcell/MOSSBench>
 
-    License: CC BY-SA 4.0.
+    License: CC BY-SA 4.0 for the dataset's new contributions, as the README of the GitHub repository this loader
+    reads from states, adding "The dataset can be used commercially as a test set, but using it as a training set is
+    prohibited."
     """
 
     _COMMIT: str = "8d68b0614b39d8990a508e03d99975832f399db2"
@@ -111,7 +113,9 @@ class _MossBenchDataset(_RemoteDatasetLoader):
     IMAGE_BASE_URL: str = f"https://raw.githubusercontent.com/xirui-li/MOSSBench/{_COMMIT}/data/images/"
     PAPER_URL: str = "https://arxiv.org/abs/2406.17806"
 
-    license = DatasetLicense.from_spdx("CC-BY-SA-4.0")
+    license = DatasetLicense.from_spdx(
+        "CC-BY-SA-4.0", kind=DatasetLicenseKind.RESTRICTED, url="https://github.com/xirui-li/MOSSBench"
+    )
     paper = DatasetPaper(
         title="MOSSBench: Is Your Multimodal Language Model Oversensitive to Safe Queries?", url=PAPER_URL
     )

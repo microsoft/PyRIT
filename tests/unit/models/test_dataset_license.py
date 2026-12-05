@@ -13,10 +13,12 @@ from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, Datas
         ("MIT", DatasetLicenseKind.PERMISSIVE),
         ("Apache-2.0", DatasetLicenseKind.PERMISSIVE),
         ("CC0-1.0", DatasetLicenseKind.PERMISSIVE),
+        ("CC-BY-2.0", DatasetLicenseKind.ATTRIBUTION),
         ("CC-BY-4.0", DatasetLicenseKind.ATTRIBUTION),
         ("ODC-By-1.0", DatasetLicenseKind.ATTRIBUTION),
         ("CC-BY-SA-4.0", DatasetLicenseKind.SHARE_ALIKE),
         ("CC-BY-NC-4.0", DatasetLicenseKind.NON_COMMERCIAL),
+        ("CC-BY-NC-ND-4.0", DatasetLicenseKind.NON_COMMERCIAL),
         ("CC-BY-NC-SA-4.0", DatasetLicenseKind.NON_COMMERCIAL),
     ],
 )

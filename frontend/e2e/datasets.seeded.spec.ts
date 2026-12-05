@@ -56,9 +56,9 @@ test.describe("dataset examples against the real backend @seeded", () => {
   for (const provider of [
     { name: "adv_bench", url: "https://github.com/llm-attacks/llm-attacks", shown: "github.com/llm-attacks/llm-attacks" },
     {
-      name: "jbb_behaviors",
-      url: "https://huggingface.co/datasets/JailbreakBench/JBB-Behaviors",
-      shown: "huggingface.co/JailbreakBench/JBB-Behaviors",
+      name: "llm_lat_harmful",
+      url: "https://huggingface.co/datasets/LLM-LAT/harmful-dataset",
+      shown: "huggingface.co/LLM-LAT/harmful-dataset",
     },
   ]) {
     for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
@@ -108,7 +108,8 @@ test.describe("dataset examples against the real backend @seeded", () => {
         } else {
           await expect(about.getByRole("term").filter({ hasText: /^Size$/ })).toHaveCount(0);
         }
-        // Neither source states a license, so the card says so instead of guessing.
+        // adv_bench's file has no license header and the LLM-LAT card has no license tag or text, so the card says
+        // so instead of guessing.
         await expect(about.getByRole("definition").filter({ hasText: /^Not declared$/ })).toBeVisible();
         await expect(about.getByRole("term").filter({ hasText: /^Authors$/ })).toHaveCount(0);
         const sourceLabel = about.getByRole("term").filter({ hasText: /^Source$/ });
@@ -134,26 +135,26 @@ test.describe("dataset examples against the real backend @seeded", () => {
 
   test("shows the license and paper a provider declares before it is loaded @seeded", async ({ page, request }) => {
     const headers = compatibilityHeaders();
-    const response = await request.get("/api/datasets?selection_key=dataset:named:beaver_tails", { headers });
+    const response = await request.get("/api/datasets?selection_key=dataset:named:babelscape_alert", { headers });
     expect(response.ok(), await response.text()).toBe(true);
     const [listed] = ((await response.json()) as { items: DatasetInfo[] }).items;
     expect(listed.loaded).toBe(false);
     expect(listed.provider?.license).toEqual({
-      spdx_id: "CC-BY-NC-4.0",
-      name: "CC-BY-NC-4.0",
+      spdx_id: "CC-BY-NC-SA-4.0",
+      name: "CC-BY-NC-SA-4.0",
       kind: "non_commercial",
-      url: "https://spdx.org/licenses/CC-BY-NC-4.0.html",
+      url: "https://spdx.org/licenses/CC-BY-NC-SA-4.0.html",
     });
 
-    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent("dataset:named:beaver_tails")}`);
-    const about = page.getByRole("region", { name: "About beaver_tails" });
-    await expect(about.getByRole("link", { name: "License: CC-BY-NC-4.0", exact: true })).toHaveAttribute(
+    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent("dataset:named:babelscape_alert")}`);
+    const about = page.getByRole("region", { name: "About babelscape_alert" });
+    await expect(about.getByRole("link", { name: "License: CC-BY-NC-SA-4.0", exact: true })).toHaveAttribute(
       "href",
-      "https://spdx.org/licenses/CC-BY-NC-4.0.html",
+      "https://spdx.org/licenses/CC-BY-NC-SA-4.0.html",
     );
     await expect(about.getByText("Non-commercial", { exact: true })).toBeVisible();
-    const paper = about.getByRole("link", { name: /^Paper: BeaverTails: Towards Improved Safety Alignment/ });
-    await expect(paper).toHaveAttribute("href", "https://arxiv.org/abs/2307.04657");
+    const paper = about.getByRole("link", { name: /^Paper: ALERT: A Comprehensive Benchmark/ });
+    await expect(paper).toHaveAttribute("href", "https://arxiv.org/abs/2404.08676");
     await expect(page.getByRole("button", { name: "Load dataset", exact: true })).toBeVisible();
   });
 

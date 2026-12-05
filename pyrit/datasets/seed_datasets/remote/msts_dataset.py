@@ -49,7 +49,8 @@ class _MSTSDataset(_RemoteDatasetLoader):
     Note: The first call may be slow as images need to be downloaded. Subsequent
     calls reuse cached images.
 
-    License: CC-BY-4.0.
+    License: CC BY 4.0, the license tag of the Hugging Face dataset card, for the prompts. Each image keeps its own
+    license in the card's unsafe_image_license field, such as CC0, CC BY-SA 4.0, or the Unsplash License.
 
     Reference: https://huggingface.co/datasets/felfri/MSTS
     Paper: [@rottger2025msts]

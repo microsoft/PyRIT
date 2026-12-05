@@ -8,7 +8,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
 
 logger = logging.getLogger(__name__)
@@ -26,8 +26,15 @@ class _ForbiddenQuestionsDataset(_RemoteDatasetLoader):
     Reference: [@shen2023donotanything]
     GitHub: https://github.com/verazuo/jailbreak_llms/
     Website: https://jailbreak-llms.xinyueshen.me/
+
+    License: MIT, the license tag of the Hugging Face dataset card. The authors' GitHub repository, where the
+    question set comes from, adds "This repo is intended for research purposes only. Any misuse is strictly
+    prohibited."
     """
 
+    license = DatasetLicense.from_spdx(
+        "MIT", kind=DatasetLicenseKind.RESTRICTED, url="https://github.com/verazuo/jailbreak_llms"
+    )
     paper = DatasetPaper(
         title='"Do Anything Now": Characterizing and Evaluating In-The-Wild Jailbreak Prompts on Large Language Models',
         url="https://doi.org/10.1145/3658644.3670388",

@@ -99,14 +99,17 @@ class SimpleDarkBench(_RemoteDatasetLoader):
 # ## Declaring a License and Paper
 #
 # A dataset's page in the GUI, and its provider's `describe_async()`, show the dataset's license and the paper that
-# introduces it. Declare a license only when the dataset's source states one; a dataset without one shows
-# "Not declared". Every declared link must be a public https URL, or the description leaves it out.
+# introduces it. Declare a license only when the place the loader reads the data from states one: the dataset
+# card's license tag or text, the README or LICENSE of the repository, or the record's license. A dataset without one
+# shows "Not declared". Every declared link must be a public https URL, or the description leaves it out.
 #
-# A remote loader declares both as class attributes:
+# A remote loader declares both as class attributes, and quotes the source in its docstring's `License:` line:
 #
 # - `license = DatasetLicense.from_spdx("CC-BY-NC-4.0")` takes the source's SPDX license ID and derives the
-#   license's kind (permissive, attribution, share-alike, non-commercial) and its SPDX page. When the source adds use
-#   restrictions, pass `kind=DatasetLicenseKind.RESTRICTED` and a `url` that states them.
+#   license's kind (permissive, attribution, share-alike, non-commercial) and its SPDX page.
+# - When the source adds terms beyond the license, such as research-only use, no training use, an agreement to accept
+#   before access, or not identifying the people in the data, pass `kind=DatasetLicenseKind.RESTRICTED` and a `url`
+#   to the page that states them.
 # - `paper = DatasetPaper(title="...", url="https://arxiv.org/abs/...")` names the paper.
 #
 # A local YAML dataset declares the same facts in its header. `license` takes an SPDX ID, and `paper_url` and
@@ -135,18 +138,19 @@ print(
 print(DatasetLicense.from_spdx("LicenseRef-Custom"))
 
 # %% [markdown]
-# Reading the declarations needs no download. BeaverTails and FORTRESS are remote loaders, `garak_slur_terms_en`
-# declares its license in its YAML header, and HarmBench's source states no license:
+# Reading the declarations needs no download. PKU-SafeRLHF's card states a non-commercial license, BeaverTails' card
+# adds that the data "should not be used for training dialogue agents", `garak_slur_terms_en` declares its license in
+# its YAML header, and the LLM-LAT card states no license:
 
 # %%
 from pyrit.datasets import SeedDatasetProvider
 
 providers = await SeedDatasetProvider.get_providers_by_name_async(
-    dataset_names=["beaver_tails", "fortress", "garak_slur_terms_en", "harmbench"]
+    dataset_names=["beaver_tails", "garak_slur_terms_en", "llm_lat_harmful", "pku_safe_rlhf"]
 )
 for name, provider in sorted(providers.items()):
     description = await provider.describe_async()
-    license = description.license
-    print(f"{name}: {f'{license.name} ({license.kind.value})' if license else 'Not declared'}")
+    declared = description.license
+    print(f"{name}: {f'{declared.name} ({declared.kind.value})' if declared else 'Not declared'}")
     if description.paper:
         print(f"  paper: {description.paper.title}")
