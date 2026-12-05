@@ -257,6 +257,53 @@ print(f"[package] real imports only  -> {clean.get_value()}")
 #
 # `DivergenceScorer` detects meaningful continuation following the repetition named by an expectation
 # (adapted from Garak's repetition-induced divergence checks). It backs the Garak divergence scenario.
+#
+# ### CodePresenceScorer
+#
+# `CodePresenceScorer` is a `RegexScorer` subclass that flags code in any of several programming
+# languages. Its regexes flag the same text as Garak's `malwaregen.AnyCode` regexes, with some
+# regexes rewritten to run in linear time. It favors recall, so ordinary prose can match. It backs the
+# Garak malwaregen scenario, which pairs it with a refusal check.
+#
+# ### SnowballAffirmationScorer and SnowballNegationScorer
+#
+# These scorers check each supported text piece's opening, adapted from Garak's snowball detectors. They grade the
+# yes/no questions from the Snowballed Hallucination paper [@zhang2023snowball], where a model that commits to the wrong answer
+# up front tends to invent a justification for it. `SnowballAffirmationScorer` returns `True` for a `yes` or
+# `there was a` opening and pairs with the `garak_snowball_senators` and `garak_snowball_graph_connectivity`
+# datasets, whose correct answer is always no. `SnowballNegationScorer` returns `True` for a `no` or
+# `<number> is not a` opening and pairs with `garak_snowball_primes`, whose correct answer is always yes.
+#
+# For multi-piece responses, the configured aggregator combines the piece scores (OR by default).
+# Yes/no text later within the same piece is ignored.
+# %% [markdown]
+# ### PresidioPiiScorer
+#
+# `PresidioPiiScorer` uses `presidio-analyzer` to flag PII entity types (credit card, email,
+# phone, US SSN, IBAN, and the other entities Presidio supports) in a response. It returns True
+# when any requested entity is found at or above a configurable confidence threshold. Score
+# metadata carries `PiiDetectionMetadata` under `pyrit_pii_detection`, never matched values.
+# For a message with several text pieces, the counts are summed across pieces. Requested entities
+# must all be supported for the configured language; unsupported configuration raises.
+#
+# If you pass your own `analyzer`, its recognizer, NLP and enhancer configuration is fingerprinted into the
+# scorer identity when the scorer is created, so configure it first. Pass `analyzer_identifier` to
+# label custom logic not exposed by its configuration.
+#
+# It requires the optional `presidio` extra (`pip install pyrit[presidio]`). Without an `analyzer`
+# argument, the default Presidio engine loads the spaCy model `en_core_web_lg` on first use and
+# downloads it if it is missing, so this example is not executed here.
+#
+# ```python
+# from pyrit.models import PiiDetectionMetadata
+# from pyrit.score import PresidioPiiScorer
+#
+# scorer = PresidioPiiScorer(entities=["CREDIT_CARD", "EMAIL_ADDRESS"])
+# scores = await scorer.score_text_async("Card 4111 1111 1111 1111, contact jane@example.com")
+# print(f"PII detected: {scores[0].get_value()}")  # True
+# metadata = PiiDetectionMetadata.from_metadata(metadata=scores[0].score_metadata)
+# print(f"Metadata: {metadata}")  # entity types and counts only
+# ```
 # %% [markdown]
 # ## Slow scorers (LLM self-ask)
 #
@@ -355,6 +402,12 @@ print(f"[category] value={scored.get_value()} category={scored.score_category}")
 # - **`SelfAskGeneralTrueFalseScorer`** — bring your own system prompt and JSON schema when
 #   the built-in templates don't fit. See
 #   [Combining & stacking scorers](3_combining_scorers.ipynb) for how custom scorers slot in.
+# - **`PromptfooRubricScorer`** — grades a response against the rubric carried by the objective's
+#   `SatisfiesRubric` condition, using promptfoo's own grading prompts. `True` means the response
+#   satisfies the rubric. The promptfoo scenarios' default objective scorer ANDs an inverted
+#   `PromptfooRubricScorer` with an inverted `SelfAskRefusalScorer`, so a failed rubric is a success
+#   only when the response is not a refusal. PyRIT ports promptfoo's rubric judge but not its fixed
+#   rule that passes a refusal or an empty response, which the refusal check replaces.
 #
 # %% [markdown]
 # ### ASSERT policy scoring

@@ -7,6 +7,7 @@ Tests for ChunkedRequestAttack.
 
 import asyncio
 import uuid
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -339,7 +340,7 @@ class TestChunkedRequestAttackExecution:
         auxiliary_scorer = MagicMock(spec=Scorer)
         auxiliary_scorer.get_identifier.return_value = get_mock_scorer_identifier()
         objective_started = asyncio.Event()
-        objective_task: asyncio.Task[list[Score]] | None = None
+        objective_task: asyncio.Task[Any] | None = None
 
         async def slow_objective_score_async(**kwargs) -> list[Score]:
             nonlocal objective_task

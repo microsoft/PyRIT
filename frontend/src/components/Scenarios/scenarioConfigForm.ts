@@ -10,23 +10,7 @@ import type {
   ScenarioTechniqueSummary,
 } from '@/types'
 
-/**
- * Common/opaque parameters every scenario declares via
- * `Scenario._common_scenario_parameters` — the launch form already exposes a
- * purpose-built control for each of these (target, techniques, datasets,
- * labels, concurrency, retries, baseline), and `technique_converters` has no
- * UI at all. They're hidden from the dynamic scenario-specific parameter list.
- */
-const COMMON_SCENARIO_PARAMETER_NAMES = new Set([
-  'objective_target',
-  'scenario_techniques',
-  'technique_converters',
-  'dataset_config',
-  'memory_labels',
-  'max_concurrency',
-  'max_retries',
-  'include_baseline',
-])
+import { scenarioDynamicParameters } from './scenarioLaunchRequest'
 
 export const BASELINE_TECHNIQUE: ScenarioTechniqueSummary = {
   name: 'baseline',
@@ -72,7 +56,7 @@ interface TechniqueOptions {
  * would write `{max_per_dataset: 'default', max_total: 'default'}` into every stored
  * document. A preset that says nothing about datasets should stay silent about them.
  */
-export function datasetRequestIsEmpty(request: ScenarioDatasetRequest): boolean {
+function datasetRequestIsEmpty(request: ScenarioDatasetRequest): boolean {
   const isDefaultLimit = (value: ScenarioDatasetRequest['max_total']) => value === undefined || value === 'default'
   return (
     (request.sources ?? []).length === 0 &&
@@ -104,13 +88,6 @@ export function uniqueTechniqueOptions(scenario: RegisteredScenario): TechniqueO
   return { techniques, defaultTechniques }
 }
 
-/** Scenario-specific parameters, excluding the common ones that already have a purpose-built control. */
-export function dynamicScenarioParameters(scenario: RegisteredScenario): Parameter[] {
-  return scenario.supported_parameters.filter(
-    (parameter) => !COMMON_SCENARIO_PARAMETER_NAMES.has(parameter.name),
-  )
-}
-
 export function buildSelectableTechniques(
   techniqueOptions: ScenarioTechniqueSummary[],
   isBaselineForbidden: boolean,
@@ -126,7 +103,7 @@ export function initialScenarioConfigState(scenario: RegisteredScenario): Scenar
     techniques: uniqueTechniqueOptions(scenario).defaultTechniques,
     includeBaseline: scenario.baseline_policy !== 'forbidden' && scenario.include_baseline_by_default,
     datasets: {},
-    scenarioParamValues: getInitialFormValues(dynamicScenarioParameters(scenario)),
+    scenarioParamValues: getInitialFormValues(scenarioDynamicParameters(scenario)),
   }
 }
 
