@@ -397,7 +397,6 @@ if TYPE_CHECKING:
         AssertTaxonomy,
         AssertTerm,
     )
-    from pyrit.models.seeds.contextual_objective import ContextualObjective
     from pyrit.models.seeds.gcg_seed_metadata import GCGSeedMetadata
     from pyrit.models.target import (
         COMMON_JSON_SCHEMAS,
@@ -434,7 +433,6 @@ if TYPE_CHECKING:
     )
 
 _LAZY_EXPORTS: dict[str, str] = {
-    "ContextualObjective": "pyrit.models.seeds",
     "GCGSeedMetadata": "pyrit.models.seeds",
     "AdversarialPrompts": "pyrit.models.seeds.adversarial_prompts",
     "AssertBehaviorCategory": "pyrit.models.seeds.assert_generation",

@@ -454,7 +454,6 @@ export function SeedExampleBrowserView({
           generation={generation}
           items={items}
           search={query.search}
-          hasObjectives={hasObjectives}
           selectedExampleId={choice?.exampleId ?? null}
           busy={pageState.loading}
           hasActiveAttack={hasActiveAttack}

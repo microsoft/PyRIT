@@ -54,7 +54,6 @@ const DETAIL: SeedExampleDetailResponse = {
   name: 'multimodal',
   preview: 'short',
   preview_truncated: true,
-  context_preview: null,
   preview_seed_id: 'prompt-1',
   preview_media: [],
   modalities: ['text', 'image_path'],

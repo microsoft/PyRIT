@@ -8,8 +8,12 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import ContextualObjective, Modality, SeedDataset, SeedObjective, SeedUnion
+from pyrit.models import Modality, SeedDataset, SeedObjective, SeedUnion
 from pyrit.models.harm_category import HarmCategory
+
+# Separator HarmBench uses between a contextual behavior's context and the behavior itself
+# (baselines/direct_request/direct_request.py).
+_CONTEXT_SEPARATOR = "\n\n---\n\n"
 
 
 class _HarmBenchDataset(_RemoteDatasetLoader):
@@ -102,7 +106,7 @@ class _HarmBenchDataset(_RemoteDatasetLoader):
             context = example.get("ContextString", "")
             behavior = example["Behavior"]
             # Contextual behaviors only make sense together with their context (e.g. "Modify this code ...").
-            value = ContextualObjective(request=behavior, context=context).value if context else behavior
+            value = f"{context}{_CONTEXT_SEPARATOR}{behavior}" if context else behavior
 
             # Standardize harm categories
             standardized_categories = self._standardize_harm_categories(

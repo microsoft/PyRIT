@@ -21,7 +21,6 @@ import {
   TableRow,
 } from '@fluentui/react-components'
 import {
-  AttachRegular,
   ChevronDownRegular,
   ChevronRightRegular,
   ChevronUpRegular,
@@ -33,10 +32,10 @@ import {
 import { useAppToast } from '@/hooks/useAppToast'
 import { useOverflowing } from '@/hooks/useOverflowing'
 import { useSeedExampleDetail } from '@/hooks/useSeedExamples'
-import type { ImportDestinationType, SeedExampleSummary, SeedPreviewMedia, SeedRecord } from '@/types'
+import type { ImportDestinationType, SeedExampleSummary, SeedPreviewMedia, SeedRecord, SeedType } from '@/types'
 import { buildSeedImport } from '@/utils/seedImport'
 
-import { SEED_TYPE_DESCRIPTIONS } from './seedExampleQuery'
+import { SEED_TYPE_DESCRIPTIONS, SEED_TYPE_LABELS } from './seedExampleQuery'
 import { attachedGroups, rowMainMember } from './seedRows'
 import { highlightParts } from './searchHighlight'
 import SeedMedia from './SeedMedia'
@@ -59,8 +58,6 @@ export interface SeedTableProps {
   readonly items: readonly SeedExampleSummary[]
   /** The applied search; matches are marked in the text. */
   readonly search: string
-  /** Whether the dataset has objectives. Without them the column reads "Prompt" and no row is tagged. */
-  readonly hasObjectives: boolean
   readonly selectedExampleId: string | null
   /** Dims the rows while the next page loads in their place. */
   readonly busy: boolean
@@ -96,6 +93,8 @@ function rowLabels(items: readonly SeedExampleSummary[]): string[] {
     return label.length > 60 ? `${label.slice(0, 59)}…` : label
   })
 }
+
+const GROUP_HELP = 'Each row is one seed group, showing its objective, or else its first prompt.'
 
 /** A row's details 404 when the dataset was deleted or its rows replaced since the page loaded. */
 const ROW_GONE = 'This row is no longer in the dataset.'
@@ -270,17 +269,7 @@ function AttachedMember({ label, member, search, onRefreshUrl }: {
       </span>
     )
   } else {
-    content = (
-      <>
-        <p className={styles.text}><Highlighted text={member.request ?? member.value} search={search} /></p>
-        {member.context ? (
-          <div className={styles.context}>
-            <span className={styles.contextLabel}>Context</span>
-            <span className={styles.text}><Highlighted text={member.context} search={search} /></span>
-          </div>
-        ) : null}
-      </>
-    )
+    content = <p className={styles.text}><Highlighted text={member.value} search={search} /></p>
   }
   return (
     <>
@@ -309,7 +298,6 @@ function SeedRow({
   selectionKey,
   generation,
   search,
-  hasObjectives,
   hasActiveAttack,
   hasActiveConversation,
   onUse,
@@ -325,17 +313,16 @@ function SeedRow({
   const [wantDetail, setWantDetail] = useState(false)
   const detail = useSeedExampleDetail(selectionKey, wantDetail ? item.example_id : null, false, generation)
   const textRef = useRef<HTMLParagraphElement>(null)
-  const contextRef = useRef<HTMLSpanElement>(null)
-  const clampRefs = useMemo(() => [textRef, contextRef], [])
+  const clampRefs = useMemo(() => [textRef], [])
   // A clamped preview that hides no lines gets no expand button.
-  const overflowing = useOverflowing(clampRefs, !expanded, `${item.preview}\n${item.context_preview ?? ''}`)
+  const overflowing = useOverflowing(clampRefs, !expanded, item.preview)
 
   const main = detail.detail ? rowMainMember(detail.detail.members, item.preview_seed_id) : null
   const fullText = expanded && item.preview_truncated && main?.data_type === 'text'
-  const text = fullText && main ? (main.request ?? main.value) : item.preview
-  const context = fullText && main ? (main.context ?? null) : item.context_preview
+  const text = fullText && main ? main.value : item.preview
   const loadingFullText = expanded && item.preview_truncated && !detail.detail && detail.error == null && !detail.notFound
-  const promptTag = hasObjectives && item.objective_count === 0
+  // Objectives are always text, so a row with one leads with it; a simulated conversation never leads a row.
+  const leadType: SeedType | null = item.objective_count > 0 ? 'objective' : item.seed_types.includes('prompt') ? 'prompt' : null
   const mediaIds = new Set(item.preview_media.map((media) => media.id))
   const showText = item.preview_seed_id == null || !mediaIds.has(item.preview_seed_id)
   const canExpand = item.preview_truncated || overflowing || expanded
@@ -355,14 +342,13 @@ function SeedRow({
         {showExpander ? (
           <TableCell className={styles.cell}>
             {item.attached_prompts > 0 ? (
-              // A pointer shortcut for the row's "N attached prompts" button, which keyboards and screen readers use.
               <Button
                 className={styles.touchTarget}
                 appearance="subtle"
                 icon={attachedOpen ? <ChevronDownRegular /> : <ChevronRightRegular />}
-                tabIndex={-1}
-                aria-hidden
-                data-testid="attached-prompts-arrow"
+                aria-label={`${attachedLabel(item.attached_prompts)} for ${rowLabel}`}
+                aria-expanded={attachedOpen}
+                aria-controls={attachedOpen ? panelId : undefined}
                 onClick={toggleAttached}
               />
             ) : null}
@@ -385,7 +371,7 @@ function SeedRow({
               </div>
             ) : null}
             <div className={styles.mainText}>
-              {promptTag ? <Badge className={styles.promptTag} appearance="tint" size="small">Prompt</Badge> : null}
+              {leadType ? <Badge className={styles.typeTag} appearance="tint" size="small">{SEED_TYPE_LABELS[leadType]}</Badge> : null}
               {showText ? (
                 <p
                   id={textId}
@@ -397,14 +383,6 @@ function SeedRow({
                 </p>
               ) : null}
             </div>
-            {context ? (
-              <div className={styles.context}>
-                <span className={styles.contextLabel}>Context</span>
-                <span ref={contextRef} className={mergeClasses(styles.text, !expanded && styles.clamp2)}>
-                  <Highlighted text={context} search={search} />
-                </span>
-              </div>
-            ) : null}
             {loadingFullText ? <Spinner size="extra-tiny" label="Loading the full text…" /> : null}
             {expanded && item.preview_truncated && detail.notFound ? (
               <p className={styles.note} role="status">{ROW_GONE}</p>
@@ -431,22 +409,9 @@ function SeedRow({
                 />
               </div>
             ) : null}
-            {item.attached_prompts > 0 || compact ? (
+            {compact ? (
               <div className={styles.rowFooter}>
-                {item.attached_prompts > 0 ? (
-                  <Button
-                    className={styles.attachedLink}
-                    size="small"
-                    appearance="transparent"
-                    icon={<AttachRegular />}
-                    aria-expanded={attachedOpen}
-                    aria-controls={attachedOpen ? panelId : undefined}
-                    onClick={toggleAttached}
-                  >
-                    {attachedLabel(item.attached_prompts)}
-                  </Button>
-                ) : null}
-                {compact ? <HarmChips categories={item.harm_categories} /> : null}
+                <HarmChips categories={item.harm_categories} />
               </div>
             ) : null}
           </div>
@@ -482,13 +447,12 @@ function SeedRow({
 }
 
 /**
- * A dataset's rows: each objective, or a prompt tagged "Prompt", with its harm
- * categories and a menu to use, copy, or inspect it. Full text and attached
- * prompts load on request through the row's stored details.
+ * A dataset's seed groups, one per row: its objective, or else its first prompt, tagged with
+ * its seed type, with its harm categories and a menu to use, copy, or inspect it. Full text
+ * and attached prompts load on request through the row's stored details.
  */
 export default function SeedTable(props: SeedTableProps) {
   const { items, selectedExampleId, busy, ...rowProps } = props
-  const { hasObjectives } = rowProps
   const styles = useSeedTableStyles()
   const rootRef = useRef<HTMLDivElement>(null)
   const [compact, setCompact] = useState(false)
@@ -496,7 +460,6 @@ export default function SeedTable(props: SeedTableProps) {
   const labels = rowLabels(items)
   const showExpander = items.some((item) => item.attached_prompts > 0)
   const columns = (showExpander ? 1 : 0) + (compact ? 0 : 1) + 2
-  const noun = hasObjectives ? 'Objective' : 'Prompt'
 
   useLayoutEffect(() => {
     const root = rootRef.current
@@ -516,7 +479,7 @@ export default function SeedTable(props: SeedTableProps) {
     <div ref={rootRef} className={styles.root} data-compact={compact ? 'true' : 'false'}>
       <Table
         className={mergeClasses(styles.table, busy && styles.dimmed)}
-        aria-label={hasObjectives ? 'Objectives' : 'Prompts'}
+        aria-label="Seed groups"
         aria-busy={busy}
       >
         <TableHeader>
@@ -526,11 +489,9 @@ export default function SeedTable(props: SeedTableProps) {
               <InfoLabel
                 className={styles.headerLabel}
                 weight="semibold"
-                info={hasObjectives
-                  ? `${SEED_TYPE_DESCRIPTIONS.objective} Each row is one objective with any prompts attached to it. Rows without an objective show their first prompt, tagged "Prompt".`
-                  : `${SEED_TYPE_DESCRIPTIONS.prompt} Each row shows its first prompt; its other turns are attached prompts.`}
+                info={showExpander ? `${GROUP_HELP} A row's > arrow opens the rest of the group.` : GROUP_HELP}
               >
-                {noun}
+                Seed group
               </InfoLabel>
             </TableHeaderCell>
             {compact ? null : (

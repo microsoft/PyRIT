@@ -132,13 +132,11 @@ export function buildSeedImport(members: readonly SeedRecord[]): SeedImportOutco
     .filter(Boolean)
     .join('\n\n') || undefined
 
-  // 3. Extract prompt members
+  // 3. Extract prompt members. Without one, the objective is what an attack sends.
   const promptRecords = members.filter((m) => m.seed_type === 'prompt')
   if (promptRecords.length === 0) {
-    return {
-      type: 'unsupported',
-      reason: "Needs a prompt; an objective alone can't be sent yet",
-    }
+    if (!objective) return { type: 'unsupported', reason: 'This example has no prompt or objective text to send.' }
+    return { type: 'single_prompt', text: objective, attachments: [], objective }
   }
 
   // 4. Validate roles & check for ambiguity

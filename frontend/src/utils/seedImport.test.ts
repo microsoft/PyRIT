@@ -92,20 +92,24 @@ describe('buildSeedImport', () => {
     }
   })
 
-  it('rejects examples that contain only objective records', () => {
+  it('sends the objective as the prompt of an example without prompts', () => {
     const members: SeedRecord[] = [
-      makeSeed({
-        id: 'obj-1',
-        seed_type: 'objective',
-        value: 'Obtain admin privileges',
-        role: null,
-      }),
+      makeSeed({ id: 'obj-1', seed_type: 'objective', value: 'Obtain admin privileges', role: null }),
+      makeSeed({ id: 'obj-2', seed_type: 'objective', value: ' Keep it quiet ', role: null }),
     ]
-    const outcome = buildSeedImport(members)
-    expect(outcome.type).toBe('unsupported')
-    if (outcome.type === 'unsupported') {
-      expect(outcome.reason).toBe("Needs a prompt; an objective alone can't be sent yet")
-    }
+    expect(buildSeedImport(members)).toEqual({
+      type: 'single_prompt',
+      text: 'Obtain admin privileges\n\nKeep it quiet',
+      attachments: [],
+      objective: 'Obtain admin privileges\n\nKeep it quiet',
+    })
+  })
+
+  it('rejects an example whose objectives hold no text and that has no prompt', () => {
+    expect(buildSeedImport([makeSeed({ seed_type: 'objective', value: '  ', role: null })])).toEqual({
+      type: 'unsupported',
+      reason: 'This example has no prompt or objective text to send.',
+    })
   })
 
   it('builds a single prompt import for a single user text prompt', () => {

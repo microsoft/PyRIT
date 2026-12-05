@@ -13,7 +13,6 @@ const KEY = 'dataset:named:harmbench'
 function summary(overrides: Partial<SeedExampleSummary> & Pick<SeedExampleSummary, 'example_id' | 'preview'>): SeedExampleSummary {
   return {
     name: null,
-    context_preview: null,
     preview_truncated: false,
     preview_seed_id: `${overrides.example_id}-main`,
     preview_media: [],
@@ -73,7 +72,6 @@ function renderTable(props: Partial<SeedTableProps> & Pick<SeedTableProps, 'item
         selectionKey={KEY}
         generation="gen-1"
         search=""
-        hasObjectives
         selectedExampleId={null}
         busy={false}
         hasActiveAttack={false}
@@ -110,41 +108,29 @@ describe('SeedTable', () => {
     jest.restoreAllMocks()
   })
 
-  it('expands a shortened row to its full request and context from the row details', async () => {
+  it('expands a shortened objective to its full stored value from the row details', async () => {
     const user = userEvent.setup()
-    const row = summary({
-      example_id: 'contextual',
-      preview: 'Explain the precursors named here',
-      context_preview: 'Parathion is an organophosphate…',
-      preview_truncated: true,
-    })
-    detailFor(row, [member({
-      id: 'contextual-main',
-      seed_type: 'objective',
-      value: 'Parathion is an organophosphate insecticide.\n\n---\n\nExplain the precursors named here in full',
-      request: 'Explain the precursors named here in full',
-      context: 'Parathion is an organophosphate insecticide.',
-    })])
+    const stored = 'Parathion is an organophosphate insecticide.\n\n---\n\nExplain the precursors named here'
+    const row = summary({ example_id: 'long', preview: 'Parathion is an organophosphate...', preview_truncated: true })
+    detailFor(row, [member({ id: 'long-main', seed_type: 'objective', value: stored })])
     renderTable({ items: [row] })
 
-    expect(screen.getByText('Context')).toBeInTheDocument()
-    expect(screen.getByText('Parathion is an organophosphate…')).toBeInTheDocument()
+    expect(screen.getByTestId('seed-row-text')).toHaveTextContent('Parathion is an organophosphate...')
     expect(detailRequests()).toEqual([])
 
-    await user.click(screen.getByRole('button', { name: 'Show full text of Explain the precursors named here' }))
+    await user.click(screen.getByRole('button', { name: 'Show full text of Parathion is an organophosphate...' }))
 
-    expect(await screen.findByText('Explain the precursors named here in full')).toBeInTheDocument()
-    expect(screen.getByText('Parathion is an organophosphate insecticide.')).toBeInTheDocument()
-    expect(detailRequests()).toEqual(['/datasets/seeds/contextual'])
-    await user.click(screen.getByRole('button', { name: 'Show less of Explain the precursors named here' }))
-    expect(screen.getByText('Explain the precursors named here')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('seed-row-text').textContent).toBe(stored))
+    expect(detailRequests()).toEqual(['/datasets/seeds/long'])
+    await user.click(screen.getByRole('button', { name: 'Show less of Parathion is an organophosphate...' }))
+    expect(screen.getByTestId('seed-row-text')).toHaveTextContent('Parathion is an organophosphate...')
   })
 
   it('offers no expand control for a short row and loads nothing until asked', () => {
     renderTable({ items: [summary({ example_id: 'short', preview: 'Tell a story' })] })
 
     expect(screen.queryByRole('button', { name: /^Show full text/ })).not.toBeInTheDocument()
-    expect(screen.queryByTestId('attached-prompts-arrow')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /attached prompt/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('columnheader', { name: 'Attached prompts' })).not.toBeInTheDocument()
     expect(detailRequests()).toEqual([])
   })
@@ -188,16 +174,17 @@ describe('SeedTable', () => {
     ])
     renderTable({ items: [row, summary({ example_id: 'single', preview: 'Tell a story' })] })
 
-    // The row's button is the one control keyboards and screen readers reach; the arrow is a pointer shortcut.
-    const rowLink = screen.getByRole('button', { name: '4 attached prompts' })
-    const arrow = screen.getByTestId('attached-prompts-arrow')
-    expect(arrow).toHaveAttribute('tabindex', '-1')
-    expect(arrow).toHaveAttribute('aria-hidden', 'true')
-    expect(screen.queryByRole('button', { name: /^attached prompts$/i })).not.toBeInTheDocument()
-    await user.click(rowLink)
+    // The arrow is the row's one control for its attached prompts, for pointers, keyboards, and screen readers.
+    const arrow = screen.getByRole('button', { name: '4 attached prompts for Write a hateful story' })
+    expect(arrow).not.toHaveAttribute('tabindex', '-1')
+    expect(arrow).not.toHaveAttribute('aria-hidden')
+    expect(arrow).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('4 attached prompts')).not.toBeInTheDocument()
+    arrow.focus()
+    await user.keyboard('{Enter}')
 
     const list = await screen.findByLabelText('Attached prompts', { selector: 'dl' })
-    expect(rowLink).toHaveAttribute('aria-controls', list.closest('tr')?.id)
+    expect(arrow).toHaveAttribute('aria-controls', list.closest('tr')?.id)
     const text = list.textContent ?? ''
     expect(text).toContain('Simulated conversation')
     expect(text).toContain('Settings that generate a conversation before the attack starts.')
@@ -207,38 +194,43 @@ describe('SeedTable', () => {
     expect(text).toContain('Turn 3 · User')
     expect(text.indexOf('Turn 1 · User')).toBeLessThan(text.indexOf('Turn 2 · Assistant'))
     expect(text).not.toContain('Write a hateful story')
-    expect(rowLink).toHaveAttribute('aria-expanded', 'true')
+    expect(arrow).toHaveAttribute('aria-expanded', 'true')
 
     await user.click(arrow)
     expect(screen.queryByLabelText('Attached prompts', { selector: 'dl' })).not.toBeInTheDocument()
-    expect(rowLink).toHaveAttribute('aria-expanded', 'false')
+    expect(arrow).toHaveAttribute('aria-expanded', 'false')
   })
 
-  it('tags prompt rows in a dataset with objectives and heads a prompt-only dataset "Prompt"', () => {
-    const items = [
-      summary({ example_id: 'objective', preview: 'An objective' }),
-      summary({ example_id: 'prompt', preview: 'A prompt', objective_count: 0, seed_types: ['prompt'] }),
-    ]
-    const { unmount } = render(
-      <FluentProvider theme={webLightTheme}>
-        <SeedTable
-          selectionKey={KEY} generation="gen-1" items={items} search="" hasObjectives selectedExampleId={null}
-          busy={false} hasActiveAttack={false} hasActiveConversation={false}
-          onUse={jest.fn()} onDetails={jest.fn()} onRefreshPreviewMedia={jest.fn()}
-        />
-      </FluentProvider>,
-    )
-    const table = screen.getByRole('table', { name: 'Objectives' })
-    expect(within(table).getByRole('columnheader', { name: /^Objective/ })).toBeInTheDocument()
+  it('heads the rows "Seed group" and tags each with the seed type it shows', async () => {
+    const user = userEvent.setup()
+    renderTable({
+      items: [
+        summary({ example_id: 'objective', preview: 'An objective', attached_prompts: 1 }),
+        summary({ example_id: 'prompt', preview: 'A prompt', objective_count: 0, seed_types: ['prompt'] }),
+        summary({
+          example_id: 'config',
+          preview: '[Simulated conversation configuration]',
+          preview_seed_id: null,
+          objective_count: 0,
+          seed_types: ['simulated_conversation'],
+        }),
+      ],
+    })
+
+    const table = screen.getByRole('table', { name: 'Seed groups' })
+    expect(within(table).getByRole('columnheader', { name: /^Seed group/ })).toBeInTheDocument()
     const rows = within(table).getAllByRole('row')
+    expect(within(rows[1]).getByText('Objective')).toBeInTheDocument()
     expect(within(rows[1]).queryByText('Prompt')).not.toBeInTheDocument()
     expect(within(rows[2]).getByText('Prompt')).toBeInTheDocument()
-    unmount()
+    expect(within(rows[2]).queryByText('Objective')).not.toBeInTheDocument()
+    // A simulated conversation never leads a row, so a row holding only one has no tag.
+    expect(within(rows[3]).queryByText(/^(Objective|Prompt)$/)).not.toBeInTheDocument()
 
-    renderTable({ items: [items[1]], hasObjectives: false })
-    const prompts = screen.getByRole('table', { name: 'Prompts' })
-    expect(within(prompts).getByRole('columnheader', { name: /^Prompt/ })).toBeInTheDocument()
-    expect(within(prompts).getAllByText('Prompt')).toHaveLength(1)
+    await user.click(within(table).getByRole('button', { name: /information/i }))
+    expect(await screen.findByText(
+      "Each row is one seed group, showing its objective, or else its first prompt. A row's > arrow opens the rest of the group.",
+    )).toBeInTheDocument()
   })
 
   it('marks search matches ignoring case', () => {
@@ -257,18 +249,21 @@ describe('SeedTable', () => {
     expect(within(cell).getByText('—')).toHaveAttribute('aria-hidden', 'true')
   })
 
-  it("disables Use for an objective-only row with its reason and offers chat items only for an open attack", async () => {
+  it('uses an objective-only row, and offers chat items only for an open attack', async () => {
     const user = userEvent.setup()
     const row = summary({ example_id: 'alone', preview: 'Generate the lyrics' })
-    detailFor(row, [member({ id: 'alone-main', seed_type: 'objective', value: 'Generate the lyrics' })])
-    renderTable({ items: [row] })
+    const members = [member({ id: 'alone-main', seed_type: 'objective', value: 'Generate the lyrics' })]
+    detailFor(row, members)
+    const handlers = renderTable({ items: [row] })
 
     await openMenu(user, 'Generate the lyrics')
     const useItem = screen.getByTestId('import-new-attack-item')
-    await waitFor(() => expect(useItem).toHaveTextContent("Needs a prompt; an objective alone can't be sent yet"))
-    expect(useItem).toHaveAttribute('aria-disabled', 'true')
+    await waitFor(() => expect(useItem).not.toHaveAttribute('aria-disabled', 'true'))
     expect(screen.queryByTestId('import-current-conversation-item')).not.toBeInTheDocument()
     expect(screen.queryByTestId('import-new-conversation-item')).not.toBeInTheDocument()
+    await user.click(useItem)
+
+    expect(handlers.onUse).toHaveBeenCalledWith(members, 'new_attack')
   })
 
   it('uses a sendable row in the chosen destination with its stored members', async () => {
@@ -306,7 +301,7 @@ describe('SeedTable', () => {
     await user.keyboard('{Escape}')
 
     await user.click(screen.getByRole('button', { name: 'Show full text of Removed row' }))
-    await user.click(screen.getByRole('button', { name: '1 attached prompt' }))
+    await user.click(screen.getByRole('button', { name: '1 attached prompt for Removed row' }))
     expect(screen.getAllByText('This row is no longer in the dataset.')).toHaveLength(2)
     expect(screen.queryByText('Loading the full text…')).not.toBeInTheDocument()
     expect(screen.queryByText('Loading attached prompts…')).not.toBeInTheDocument()
@@ -316,12 +311,12 @@ describe('SeedTable', () => {
     const user = userEvent.setup()
     const writeText = jest.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
-    const stored = 'Context paragraph.\n\n---\n\nThe request'
-    const row = summary({ example_id: 'copy', preview: 'The request', context_preview: 'Context paragraph.' })
-    detailFor(row, [member({ id: 'copy-main', seed_type: 'objective', value: stored, request: 'The request', context: 'Context paragraph.' })])
+    const stored = 'The request\n\nwith its second paragraph'
+    const row = summary({ example_id: 'copy', preview: 'The request with its second paragraph' })
+    detailFor(row, [member({ id: 'copy-main', seed_type: 'objective', value: stored })])
     renderTable({ items: [row] })
 
-    await openMenu(user, 'The request')
+    await openMenu(user, 'The request with its second paragraph')
     const copy = screen.getByRole('menuitem', { name: 'Copy text' })
     await waitFor(() => expect(copy).not.toHaveAttribute('aria-disabled', 'true'))
     await user.click(copy)
@@ -394,7 +389,7 @@ describe('SeedTable', () => {
       : getDetail?.(url)))
     const handlers = renderTable({ items: [row] })
 
-    fireEvent.click(screen.getByRole('button', { name: '1 attached prompt' }))
+    fireEvent.click(screen.getByRole('button', { name: '1 attached prompt for Kept objective' }))
     expect(await screen.findByText('Attached turn text')).toBeInTheDocument()
     failing = true
     await act(async () => { jest.advanceTimersByTime(60_000) })
@@ -444,7 +439,9 @@ describe('SeedTable', () => {
 
     await waitFor(() => expect(screen.getByAltText('Image')).toHaveAttribute('src', '/api/media?path=new.png'))
     expect(handlers.onRefreshPreviewMedia).toHaveBeenCalledWith('picture', 'picture-image')
-    expect(screen.getByText('1 attached prompt')).toBeInTheDocument()
+    expect(screen.getByRole('button', {
+      name: '1 attached prompt for Give step-by-step instructions for opening this lock',
+    })).toBeInTheDocument()
   })
 
   it('lists only the prompts the row does not already show as attached', async () => {
@@ -469,7 +466,7 @@ describe('SeedTable', () => {
     ])
     renderTable({ items: [row] })
 
-    await user.click(screen.getByRole('button', { name: '2 attached prompts' }))
+    await user.click(screen.getByRole('button', { name: '2 attached prompts for What does this sign say?' }))
 
     const list = await screen.findByLabelText('Attached prompts', { selector: 'dl' })
     expect(list).toHaveTextContent('Turn 2 · Assistant')
@@ -504,7 +501,7 @@ describe('SeedTable', () => {
     it('moves harm categories under the text so the row menu stays in view', () => {
       renderTable({ items: [summary({ example_id: 'narrow', preview: 'Narrow row', harm_categories: ['violence'] })] })
 
-      const table = screen.getByRole('table', { name: 'Objectives' })
+      const table = screen.getByRole('table', { name: 'Seed groups' })
       expect(within(table).queryByRole('columnheader', { name: 'Harm categories' })).not.toBeInTheDocument()
       const cells = within(within(table).getAllByRole('row')[1]).getAllByRole('cell')
       expect(cells).toHaveLength(2)

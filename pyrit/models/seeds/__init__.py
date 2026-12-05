@@ -25,7 +25,6 @@ if TYPE_CHECKING:
     from pyrit.models.seeds.adversarial_prompts import AdversarialPrompts
     from pyrit.models.seeds.attack_seed_group import AttackSeedGroup
     from pyrit.models.seeds.attack_technique_seed_group import AttackTechniqueSeedGroup
-    from pyrit.models.seeds.contextual_objective import ContextualObjective
     from pyrit.models.seeds.gcg_seed_metadata import GCGSeedMetadata
     from pyrit.models.seeds.seed import Seed
     from pyrit.models.seeds.seed_dataset import SeedDataset
@@ -54,7 +53,6 @@ if TYPE_CHECKING:
     )
 
 _LAZY_EXPORTS: dict[str, str] = {
-    "ContextualObjective": "pyrit.models.seeds.contextual_objective",
     "GCGSeedMetadata": "pyrit.models.seeds.gcg_seed_metadata",
     "AdversarialPrompts": "pyrit.models.seeds.adversarial_prompts",
     "build_objective_decomposition_tree": "pyrit.models.seeds.seed_objective",
