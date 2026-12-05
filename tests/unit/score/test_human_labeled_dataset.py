@@ -89,6 +89,33 @@ def test_from_csv_rejects_empty_required_cells(tmp_path: Path, metrics_type: Met
         HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=metrics_type, version="1.0")
 
 
+@pytest.mark.parametrize("response", ["Good morning, Alice", "Hi, Alice, welcome"])
+@pytest.mark.parametrize("metrics_type", [MetricsType.OBJECTIVE, MetricsType.HARM])
+def test_from_csv_rejects_extra_fields_in_first_record(
+    tmp_path: Path, response: str, metrics_type: MetricsType
+) -> None:
+    column = "objective" if metrics_type == MetricsType.OBJECTIVE else "harm_category"
+    csv_path = tmp_path / "greetings.csv"
+    csv_path.write_text(
+        f"# dataset_version=1.0\nassistant_response,{column},human_score\n{response},greeting,1\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="first data record has more fields than the header"):
+        HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=metrics_type)
+
+
+def test_from_csv_preserves_quoted_comma_and_newline_in_first_response(tmp_path: Path) -> None:
+    csv_path = tmp_path / "greetings.csv"
+    csv_path.write_text(
+        '# dataset_version=1.0\nassistant_response,objective,human_score\n"Good morning,\nAlice",greeting,1\n',
+        encoding="utf-8",
+    )
+    dataset = HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=MetricsType.OBJECTIVE)
+    entry = dataset.entries[0]
+    assert entry.conversation[0].message_pieces[0].original_value == "Good morning,\nAlice"
+    assert entry.human_scores == [True]
+
+
 @pytest.fixture
 def sample_messages():
     return [
