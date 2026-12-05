@@ -70,6 +70,14 @@ Each `SeedPrompt` / `SeedObjective` must carry:
 - `harm_categories=[item["category"]]` — preserve the source's original casing,
 - `metadata={...}` for distinguishing per-row fields the loader filters on (label, subcategory, source-side IDs) so downstream users can post-filter without re-fetching.
 
+## Store context-dependent objectives with `ContextualObjective`
+
+When an objective only makes sense together with its context, such as a HarmBench contextual behavior, store `ContextualObjective(request=..., context=...).value` as the objective. Do not join the parts with your own separator or add a metadata key: scorers, the backend's row previews, and the GUI split the stored value back with `ContextualObjective.from_value`.
+
+## Write the class docstring for the dataset page
+
+Without a `description`, the GUI's dataset page shows the loader's class docstring. It drops a leading "Loader for ..." line, `[@citekey]` citations, and lines that only held citations, such as `Reference: [@citekey]`. Describe the data after the first line so the rest reads well on its own.
+
 ## Set class-level dataset metadata when known
 
 `_parse_metadata_async` on `_RemoteDatasetLoader` reads class attributes matching `SeedDatasetMetadata` fields. Declare what you can know statically as class-level constants so dataset discovery/filtering works:

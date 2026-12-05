@@ -31,6 +31,7 @@ from pyrit.backend.models.datasets import (
     SeedExampleListResponse,
     SeedExampleSummary,
     SeedMemberView,
+    SeedPreviewMedia,
 )
 from pyrit.common.pagination import DecodedKeysetCursor, decode_keyset_cursor, encode_keyset_cursor, fingerprint_filters
 from pyrit.common.text_search import compile_like_pattern, validate_text_search
@@ -41,14 +42,21 @@ from pyrit.memory.dataset_lifecycle import DatasetNameConflictError
 from pyrit.memory.dataset_mutation import editable_seed
 from pyrit.models import (
     MEDIA_PATH_DATA_TYPES,
-    ConversationStats,
+    ContextualObjective,
+    DatasetFetchPolicy,
     PromptDataType,
     SeedDatasetSummary,
     SeedRecord,
     SeedType,
 )
+from pyrit.scenario import DatasetConfiguration, DatasetSource
 
 logger = logging.getLogger(__name__)
+
+_PREVIEW_MAX_LEN = 500
+_CONTEXT_PREVIEW_MAX_LEN = 300
+# Media a list row shows inline; other binary files stay attached prompts only.
+_INLINE_MEDIA_TYPES = frozenset({"image_path", "audio_path", "video_path"})
 
 if TYPE_CHECKING:
     from pyrit.memory.dataset_mutation import DatasetEditingSnapshot
@@ -158,27 +166,18 @@ class DatasetService:
         # A registered provider downloads a fresh copy instead, so only the other stored datasets can regenerate.
         regenerable = await self._get_regenerable_names_async(set(named_summaries) - provider_names)
 
-        items: list[DatasetInfo] = []
-        for dataset_name in sorted(dataset_names):
-            summary = named_summaries.get(dataset_name)
-            descriptor = descriptors.get(dataset_name)
-            items.append(
-                DatasetInfo(
-                    name=dataset_name,
-                    selection_key=f"dataset:named:{dataset_name}",
-                    loaded=summary is not None,
-                    provider_available=dataset_name in provider_names,
-                    regeneration_available=dataset_name in regenerable,
-                    provider=descriptor,
-                    origins=list(summary.origins) if summary else [],
-                    logical_examples=summary.logical_examples if summary else None,
-                    seed_pieces=summary.seed_pieces if summary else None,
-                    objectives=summary.objectives if summary else None,
-                    modalities=list(summary.modalities) if summary else [],
-                    harm_categories=list(summary.harm_categories) if summary else [],
-                    has_unlabeled_harm_categories=summary.has_unlabeled_harm_categories if summary else False,
-                )
+        items = [
+            DatasetInfo(
+                name=dataset_name,
+                selection_key=f"dataset:named:{dataset_name}",
+                loaded=dataset_name in named_summaries,
+                provider_available=dataset_name in provider_names,
+                regeneration_available=dataset_name in regenerable,
+                provider=descriptors.get(dataset_name),
+                **self._stored_facts(named_summaries.get(dataset_name)),
             )
+            for dataset_name in sorted(dataset_names)
+        ]
 
         unnamed_summary = self._merge_unnamed_summaries(summaries)
         if unnamed_summary is not None:
@@ -188,17 +187,36 @@ class DatasetService:
                     selection_key="dataset:unnamed",
                     loaded=True,
                     provider_available=False,
-                    origins=list(unnamed_summary.origins),
-                    logical_examples=unnamed_summary.logical_examples,
-                    seed_pieces=unnamed_summary.seed_pieces,
-                    objectives=unnamed_summary.objectives,
-                    modalities=list(unnamed_summary.modalities),
-                    harm_categories=list(unnamed_summary.harm_categories),
-                    has_unlabeled_harm_categories=unnamed_summary.has_unlabeled_harm_categories,
+                    **self._stored_facts(unnamed_summary),
                 )
             )
 
         return DatasetListResponse(items=items)
+
+    async def load_dataset_async(self, *, selection_key: str) -> DatasetInfo:
+        """
+        Load a named dataset from its registered provider unless memory already stores it.
+
+        Args:
+            selection_key (str): The ``selection_key`` of a named dataset from ``list_datasets_async``.
+
+        Returns:
+            DatasetInfo: The dataset as listed after loading.
+
+        Raises:
+            DatasetAPIException: If the selection is the unnamed population.
+            ValueError: If the selection key is not valid, or no registered provider supplies the dataset.
+        """
+        name = parse_dataset_selection_key(selection_key)
+        if name is None:
+            raise DatasetAPIException(status_code=400, message="The unnamed aggregate has no provider to load.")
+        configuration = DatasetConfiguration(sources=[DatasetSource(name=name)])
+        await configuration.prepare_async(fetch=DatasetFetchPolicy.IF_MISSING)
+        listing = await self.list_datasets_async(loaded_only=True)
+        loaded = next((item for item in listing.items if item.selection_key == selection_key), None)
+        if loaded is None:
+            raise DatasetAPIException(status_code=502, message=f"The provider stored no seeds for '{name}'.")
+        return loaded
 
     async def list_seed_examples_async(
         self,
@@ -286,7 +304,9 @@ class DatasetService:
             if next_after
             else None
         )
-        items = [self._summarize(example_id=example_id, seeds=seeds) for example_id, seeds in examples.items()]
+        items = [
+            await self._summarize_async(example_id=example_id, seeds=seeds) for example_id, seeds in examples.items()
+        ]
         if version is not None:
             for item in items:
                 item.editable_seeds = await asyncio.to_thread(
@@ -336,8 +356,8 @@ class DatasetService:
             seeds = await self._memory.get_seed_example_async(dataset_name=name, example_id=example_id)
         if not seeds:
             return None
-        summary = self._summarize(example_id=example_id, seeds=seeds)
         members = [await self._seed_member_view_async(seed) for seed in seeds]
+        summary = await self._summarize_async(example_id=example_id, seeds=members)
         if version is not None:
             summary.editable_seeds = await asyncio.to_thread(self._editable_seeds, records=seeds, version=version)
         return SeedExampleDetailResponse(**summary.model_dump(), members=members, version=version)
@@ -463,57 +483,144 @@ class DatasetService:
     @staticmethod
     async def _seed_member_view_async(seed: SeedRecord) -> SeedMemberView:
         """
-        Attach a display URL without changing the stored seed value.
-
-        List rows do not call this. Media bytes are resolved only when one example is opened.
+        Attach a display URL and a contextual objective's parts without changing the stored seed value.
 
         Returns:
             The stored seed plus ``value_url`` for media, or null for everything else.
         """
         value_url = await resolve_client_media_url_async(value=seed.value, data_type=seed.data_type)
-        return SeedMemberView.model_validate({**seed.model_dump(), "value_url": value_url})
+        contextual = DatasetService._contextual_objective(seed)
+        return SeedMemberView.model_validate(
+            {
+                **seed.model_dump(),
+                "value_url": value_url,
+                "request": contextual.request if contextual else None,
+                "context": contextual.context if contextual else None,
+            }
+        )
+
+    @staticmethod
+    async def _display_url_async(seed: SeedRecord) -> str | None:
+        # A member view already carries its signed URL, so a detail signs each file once.
+        if isinstance(seed, SeedMemberView):
+            return seed.value_url
+        return await resolve_client_media_url_async(value=seed.value, data_type=seed.data_type)
+
+    @staticmethod
+    def _contextual_objective(seed: SeedRecord) -> ContextualObjective | None:
+        # Prompts may contain the separator as a Markdown rule, so only objectives are split, as the scorer does.
+        if seed.seed_type != "objective" or seed.data_type != "text":
+            return None
+        return ContextualObjective.from_value(seed.value)
+
+    @staticmethod
+    def _stored_facts(summary: SeedDatasetSummary | None) -> dict[str, Any]:
+        """
+        Map the stored-seed aggregates of a dataset; a dataset without stored seeds keeps the defaults.
+
+        Returns:
+            dict[str, Any]: ``DatasetInfo`` fields.
+        """
+        if summary is None:
+            return {}
+        return {
+            "origins": list(summary.origins),
+            "logical_examples": summary.logical_examples,
+            "seed_pieces": summary.seed_pieces,
+            "objectives": summary.objectives,
+            "objective_rows": summary.objective_rows,
+            "prompt_rows": summary.prompt_rows,
+            "attached_prompts": summary.attached_prompts,
+            "seed_types": list(summary.seed_types),
+            "modalities": list(summary.modalities),
+            "harm_categories": list(summary.harm_categories),
+            "has_unlabeled_harm_categories": summary.has_unlabeled_harm_categories,
+        }
 
     @classmethod
-    def _summarize(cls, *, example_id: UUID, seeds: Sequence[SeedRecord]) -> SeedExampleSummary:
-        preview, truncated = cls._preview(seeds)
+    async def _summarize_async(cls, *, example_id: UUID, seeds: Sequence[SeedRecord]) -> SeedExampleSummary:
+        main = cls._main_seed(seeds)
+        preview, context_preview, truncated = cls._preview(main)
         return SeedExampleSummary(
             example_id=example_id,
-            name=next((seed.name for seed in seeds if seed.name), None),
+            # Members in one turn tie on sequence, so the first named member can change between reads.
+            name=(main.name if main else None) or next((seed.name for seed in seeds if seed.name), None),
             preview=preview,
+            context_preview=context_preview,
             preview_truncated=truncated,
+            preview_seed_id=main.id if main else None,
+            preview_media=await cls._preview_media_async(main=main, seeds=seeds),
             modalities=sorted({seed.data_type for seed in seeds}),
             seed_types=sorted({seed.seed_type for seed in seeds}),
             piece_count=len(seeds),
             objective_count=sum(seed.seed_type == "objective" for seed in seeds),
+            attached_prompts=SeedDatasetSummary.count_attached_prompts(seed_pieces=len(seeds), rows=1),
             harm_categories=sorted({category for seed in seeds for category in seed.harm_categories or []}),
             has_unlabeled_harm=any(not seed.harm_categories for seed in seeds),
         )
 
     @staticmethod
-    def _preview(seeds: Sequence[SeedRecord]) -> tuple[str, bool]:
+    def _main_seed(seeds: Sequence[SeedRecord]) -> SeedRecord | None:
         """
-        Build the list preview from the first text seed, or else from a type label.
+        Pick the seed a row shows: its objective, or else its first prompt, preferring text.
 
-        A simulated-conversation configuration is not a prompt, so it gets only a label.
-        Media seeds show only a file name. Standalone paths and URLs stored as text get a label.
+        Seeds arrive objectives first, then by sequence. A simulated-conversation configuration is
+        not a prompt, so a row of only that has no main seed.
 
         Returns:
-            tuple[str, bool]: The preview and whether the text was shortened.
+            SeedRecord | None: The main seed, or None.
         """
         shown = [seed for seed in seeds if seed.seed_type != "simulated_conversation"]
-        seed = next((seed for seed in shown if seed.data_type == "text"), shown[0] if shown else None)
+        return next((seed for seed in shown if seed.data_type == "text"), shown[0] if shown else None)
+
+    @classmethod
+    def _preview(cls, seed: SeedRecord | None) -> tuple[str, str | None, bool]:
+        """
+        Build the list preview of a row's main seed, or else a type label.
+
+        Media seeds show only a file name. Standalone paths and URLs stored as text get a label. A
+        contextual objective previews its request, and its context separately.
+
+        Returns:
+            tuple[str, str | None, bool]: The preview, the context preview, and whether either was shortened.
+        """
         if seed is None:
-            return "[Simulated conversation configuration]", False
+            return "[Simulated conversation configuration]", None, False
+        if seed.data_type != "text":
+            label = format_last_message_preview(value=seed.value, data_type=seed.data_type)
+            return (label if seed.data_type in MEDIA_PATH_DATA_TYPES and label else f"[{seed.data_type}]"), None, False
+        contextual = cls._contextual_objective(seed)
+        if contextual is not None:
+            request, request_cut = cls._clip(contextual.request, _PREVIEW_MAX_LEN)
+            context, context_cut = cls._clip(contextual.context, _CONTEXT_PREVIEW_MAX_LEN)
+            return request, context, request_cut or context_cut
         value = seed.value.lstrip()
-        if seed.data_type == "text" and (
-            ntpath.isabs(value) or posixpath.isabs(value) or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", value)
-        ):
-            return "[Text reference]", False
-        preview = None
-        if seed.data_type == "text" or seed.data_type in MEDIA_PATH_DATA_TYPES:
-            preview = format_last_message_preview(value=seed.value, data_type=seed.data_type)
-        truncated = seed.data_type == "text" and len(seed.value) > ConversationStats.PREVIEW_MAX_LEN
-        return preview or f"[{seed.data_type}]", truncated
+        if ntpath.isabs(value) or posixpath.isabs(value) or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", value):
+            return "[Text reference]", None, False
+        preview, truncated = cls._clip(seed.value, _PREVIEW_MAX_LEN)
+        return preview or "[text]", None, truncated
+
+    @staticmethod
+    def _clip(text: str, max_len: int) -> tuple[str, bool]:
+        return format_last_message_preview(value=text, data_type="text", max_len=max_len) or "", len(text) > max_len
+
+    @staticmethod
+    async def _preview_media_async(*, main: SeedRecord | None, seeds: Sequence[SeedRecord]) -> list[SeedPreviewMedia]:
+        """
+        Collect the images, audio, and video sent in the same turn as a row's main prompt.
+
+        Returns:
+            list[SeedPreviewMedia]: The media with display URLs; empty when the row leads with an objective.
+        """
+        if main is None or main.seed_type != "prompt":
+            return []
+        return [
+            SeedPreviewMedia(
+                id=seed.id, data_type=seed.data_type, value_url=await DatasetService._display_url_async(seed)
+            )
+            for seed in seeds
+            if seed.seed_type == "prompt" and seed.sequence == main.sequence and seed.data_type in _INLINE_MEDIA_TYPES
+        ]
 
     @staticmethod
     def _merge_unnamed_summaries(summaries: Sequence[SeedDatasetSummary]) -> SeedDatasetSummary | None:
@@ -538,10 +645,12 @@ class DatasetService:
             logical_examples=sum(summary.logical_examples for summary in unnamed),
             seed_pieces=sum(summary.seed_pieces for summary in unnamed),
             objectives=sum(summary.objectives for summary in unnamed),
+            objective_rows=sum(summary.objective_rows for summary in unnamed),
             modalities=tuple(sorted({modality for summary in unnamed for modality in summary.modalities})),
             harm_categories=tuple(sorted({category for summary in unnamed for category in summary.harm_categories})),
             has_unlabeled_harm_categories=any(summary.has_unlabeled_harm_categories for summary in unnamed),
             origins=tuple(sorted({origin for summary in unnamed for origin in summary.origins})),
+            seed_types=tuple(sorted({seed_type for summary in unnamed for seed_type in summary.seed_types})),
         )
 
 

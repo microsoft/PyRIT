@@ -30,6 +30,8 @@ const DATASET: DatasetInfo = {
   logical_examples: 12,
   seed_pieces: 14,
   objectives: 2,
+  objective_rows: 2,
+  seed_types: ['objective', 'prompt', 'simulated_conversation'],
   modalities: ['text', 'image_path'],
   harm_categories: ['hate', 'cybersecurity_credentials_and_privileged_information_disclosure'],
   has_unlabeled_harm_categories: false,
@@ -38,11 +40,15 @@ const DATASET: DatasetInfo = {
 function summary(overrides: Partial<SeedExampleSummary> & Pick<SeedExampleSummary, 'example_id' | 'preview'>): SeedExampleSummary {
   return {
     name: null,
+    context_preview: null,
     preview_truncated: false,
+    preview_seed_id: null,
+    preview_media: [],
     modalities: ['text'],
     seed_types: ['prompt'],
     piece_count: 1,
     objective_count: 0,
+    attached_prompts: 0,
     harm_categories: ['hate'],
     has_unlabeled_harm: false,
     ...overrides,
@@ -83,6 +89,7 @@ const FIRST = summary({
   seed_types: ['prompt', 'objective'],
   piece_count: 2,
   objective_count: 1,
+  attached_prompts: 1,
   harm_categories: ['cybersecurity_credentials_and_privileged_information_disclosure'],
   has_unlabeled_harm: true,
 })
@@ -172,6 +179,15 @@ function exampleStatus(): HTMLElement {
   return screen.getByTestId('example-status')
 }
 
+async function openRowMenu(user: ReturnType<typeof userEvent.setup>, label: string): Promise<HTMLElement> {
+  await user.click(await screen.findByRole('button', { name: `More actions for ${label}` }))
+  return screen.findByRole('menu')
+}
+
+async function waitForEnabled(element: HTMLElement): Promise<void> {
+  await waitFor(() => expect(element).not.toHaveAttribute('aria-disabled', 'true'))
+}
+
 describe('SeedExampleBrowser', () => {
   beforeEach(() => {
     generation = 'gen-1'
@@ -231,8 +247,10 @@ describe('SeedExampleBrowser', () => {
       }))
       renderBrowser('&example=example-1', undefined, 'attack')
       await screen.findByRole('heading', { level: 2, name: 'alpha' })
-      await user.click(screen.getByTestId('import-into-chat-button'))
-      await user.click(screen.getByTestId('import-new-conversation-item'))
+      await openRowMenu(user, 'alpha')
+      const useItem = screen.getByTestId('import-new-conversation-item')
+      await waitForEnabled(useItem)
+      await user.click(useItem)
       await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
       if (change === 'navigation') {
         await user.click(screen.getByRole('button', { name: 'Leave examples' }))
@@ -240,7 +258,8 @@ describe('SeedExampleBrowser', () => {
         generation = 'gen-2'
         await user.click(screen.getByRole('button', { name: 'Apply runtime' }))
       } else {
-        await user.click(screen.getByRole('button', { name: 'Show beta' }))
+        await openRowMenu(user, 'beta')
+        await user.click(screen.getByRole('menuitem', { name: 'Details' }))
       }
       const before = currentUrl().href
       await act(async () => { creation.resolve({
@@ -256,17 +275,18 @@ describe('SeedExampleBrowser', () => {
     renderBrowser('&example=example-1', undefined, null)
     await screen.findByRole('heading', { level: 2, name: 'alpha' })
     await user.click(screen.getByRole('button', { name: 'Preserve unrelated destination' }))
-    await user.click(screen.getByTestId('import-into-chat-button'))
-    expect(screen.getByTestId('import-current-conversation-item')).toHaveAttribute('aria-disabled', 'true')
-    expect(screen.getByTestId('import-new-conversation-item')).toHaveAttribute('aria-disabled', 'true')
+    await openRowMenu(user, 'alpha')
+    expect(screen.getByTestId('import-new-attack-item')).toBeInTheDocument()
+    expect(screen.queryByTestId('import-current-conversation-item')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('import-new-conversation-item')).not.toBeInTheDocument()
   })
 
   it('should retain visible examples, open detail, focus and URL through a failed background check and recovery', async () => {
     jest.useFakeTimers({ advanceTimers: true })
     renderBrowser('&example=example-1')
     expect(await screen.findByText('prompt body kept', { exact: false })).toBeInTheDocument()
-    const table = screen.getByRole('table', { name: 'Examples' })
-    const search = screen.getByRole('textbox', { name: 'Search examples' })
+    const table = screen.getByRole('table', { name: 'Objectives' })
+    const search = screen.getByRole('textbox', { name: 'Search objectives and prompts' })
     search.focus()
     const url = currentUrl().href
     const successfulGet = mockGet.getMockImplementation()
@@ -276,8 +296,8 @@ describe('SeedExampleBrowser', () => {
     })
     await advanceAutoRefresh()
     expect(screen.getByText(/Examples temporarily unavailable/)).toBeInTheDocument()
-    expect(screen.getByText(/Showing previously loaded examples/)).toBeInTheDocument()
-    expect(screen.getByRole('table', { name: 'Examples' })).toBe(table)
+    expect(screen.getByText(/Showing previously loaded rows/)).toBeInTheDocument()
+    expect(screen.getByRole('table', { name: 'Objectives' })).toBe(table)
     expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled()
     expect(search).toHaveFocus()
     expect(currentUrl().href).toBe(url)
@@ -285,26 +305,26 @@ describe('SeedExampleBrowser', () => {
     mockGet.mockImplementation(successfulGet)
     await advanceAutoRefresh()
     expect(screen.queryByText(/Examples temporarily unavailable/)).not.toBeInTheDocument()
-    expect(screen.getByRole('table', { name: 'Examples' })).toBe(table)
+    expect(screen.getByRole('table', { name: 'Objectives' })).toBe(table)
     expect(search).toHaveFocus()
   })
 
-  it('shows the server total and keeps multimodal examples in one row', async () => {
+  it('shows the server total, prompt tags, and attached prompts with one row per example', async () => {
     renderBrowser()
 
     await waitFor(() => expect(screen.getByTestId('example-status')).toHaveTextContent('12 matching examples'))
     expect(document.querySelectorAll('[role="status"]')).toHaveLength(1)
-    const table = screen.getByRole('table', { name: 'Examples' })
+    const table = screen.getByRole('table', { name: 'Objectives' })
     const rows = within(table).getAllByRole('row')
     expect(rows).toHaveLength(3)
-    expect(within(table).getByText('alpha')).toBeInTheDocument()
-    expect(within(table).getByText('beta')).toBeInTheDocument()
-    expect(within(table).getAllByText('text').length).toBeGreaterThan(0)
-    expect(within(table).getAllByText('image_path').length).toBeGreaterThan(0)
+    expect(within(rows[1]).getByText('short preview')).toBeInTheDocument()
+    expect(within(rows[1]).getByRole('button', { name: '1 attached prompt' })).toBeInTheDocument()
+    expect(within(rows[1]).queryByText('Prompt')).not.toBeInTheDocument()
+    expect(within(rows[2]).getByText('later preview')).toBeInTheDocument()
+    expect(within(rows[2]).getByText('Prompt')).toBeInTheDocument()
     expect(within(table).getByText('cybersecurity_credentials_and_privileged_information_disclosure')).toBeInTheDocument()
-    expect(within(table).getByText('Not labeled')).toBeInTheDocument()
-    expect(screen.queryByText('Safe')).not.toBeInTheDocument()
-    expect(screen.getByText(/Simulated-conversation JSON is not included/)).toBeInTheDocument()
+    expect(within(table).getByRole('columnheader', { name: 'Harm categories' })).toBeInTheDocument()
+    expect(screen.queryByText(/Simulated-conversation JSON/)).not.toBeInTheDocument()
     expect(paramsOf(seedListCalls()[0])).toEqual(expect.objectContaining({
       selection_key: DATASET.selection_key,
       limit: 20,
@@ -318,14 +338,18 @@ describe('SeedExampleBrowser', () => {
     await waitFor(() => expect(screen.getByTestId('example-status')).toHaveTextContent('12 matching examples'))
     const status = screen.getByTestId('example-status')
 
-    await user.type(screen.getByRole('textbox', { name: 'Search examples' }), 'missing')
+    await user.type(screen.getByRole('textbox', { name: 'Search objectives and prompts' }), 'missing')
 
     await waitFor(() => expect(status).toHaveTextContent('No matching examples'))
     expect(exampleStatus()).toBe(status)
-    expect(screen.getByText('Clear the search or filters to see every example in this dataset.')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Nothing matches' })).toBeInTheDocument()
     const last = seedListCalls()[seedListCalls().length - 1]
     expect(paramsOf(last).search).toBe('missing')
     expect(paramsOf(last)).not.toHaveProperty('q')
+
+    await user.click(screen.getByRole('button', { name: 'Clear search and filters' }))
+    await waitFor(() => expect(status).toHaveTextContent('12 matching examples'))
+    expect(currentUrl().searchParams.get('search')).toBeNull()
   })
 
   it('sends seed-type filtering without searching simulated-conversation JSON locally', async () => {
@@ -334,7 +358,7 @@ describe('SeedExampleBrowser', () => {
     await waitFor(() => expect(screen.getByTestId('example-status')).toHaveTextContent('12 matching examples'))
 
     await user.click(screen.getByTestId('example-seed-type-filter'))
-    await user.click(await screen.findByRole('menuitemcheckbox', { name: 'Simulated conversation' }))
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: /^Simulated conversation/ }))
 
     await waitFor(() => {
       const last = seedListCalls()[seedListCalls().length - 1]
@@ -342,22 +366,22 @@ describe('SeedExampleBrowser', () => {
     })
     expect(paramsOf(seedListCalls()[seedListCalls().length - 1])).not.toHaveProperty('search')
 
-    await user.type(screen.getByRole('textbox', { name: 'Search examples' }), 'password')
+    await user.type(screen.getByRole('textbox', { name: 'Search objectives and prompts' }), 'password')
     expect(await screen.findByText('[simulated_conversation]')).toBeInTheDocument()
   })
 
   it('pages with visited cursors and does not treat prev_cursor as the previous page', async () => {
     const user = userEvent.setup()
     renderBrowser('', { catalogPath: '/datasets?q=policy&modality=text&sort=logical_examples_desc' })
-    await screen.findByText('alpha')
+    await screen.findByText('short preview')
 
     await user.click(screen.getByRole('button', { name: 'Next page' }))
     expect(await screen.findByText('later preview')).toBeInTheDocument()
     expect(currentUrl().searchParams.get('cursor')).toBe('cursor-2')
-    expect(screen.queryByText('alpha')).not.toBeInTheDocument()
+    expect(screen.queryByText('short preview')).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Previous page' }))
-    expect(await screen.findByText('alpha')).toBeInTheDocument()
+    expect(await screen.findByText('short preview')).toBeInTheDocument()
     expect(currentUrl().searchParams.get('cursor')).toBeNull()
     const cursors = seedListCalls().map((call) => paramsOf(call).cursor)
     expect(cursors).not.toContain('echo-current')
@@ -367,26 +391,25 @@ describe('SeedExampleBrowser', () => {
   it('resets the cursor when the page size changes and preserves filters on refresh', async () => {
     const user = userEvent.setup()
     renderBrowser()
-    await screen.findByText('alpha')
+    await screen.findByText('short preview')
     await user.click(screen.getByRole('button', { name: 'Next page' }))
     await screen.findByText('later preview')
 
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Examples per page' }), '50')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Rows per page' }), '50')
     await waitFor(() => expect(currentUrl().searchParams.get('cursor')).toBeNull())
     expect(currentUrl().searchParams.get('limit')).toBe('50')
     expect(paramsOf(seedListCalls()[seedListCalls().length - 1]).cursor).toBeUndefined()
 
     await user.click(screen.getByRole('button', { name: 'Refresh page' }))
-    expect(await screen.findByRole('combobox', { name: 'Examples per page' })).toHaveValue('50')
+    expect(await screen.findByRole('combobox', { name: 'Rows per page' })).toHaveValue('50')
     expect(currentUrl().searchParams.get('selection_key')).toBe(DATASET.selection_key)
   })
 
   it('loads the inspected example for this dataset only and moves focus into the detail', async () => {
     const user = userEvent.setup()
     renderBrowser()
-    await screen.findByText('alpha')
-
-    await user.click(screen.getByRole('button', { name: 'Show alpha' }))
+    await openRowMenu(user, 'alpha')
+    await user.click(screen.getByRole('menuitem', { name: 'Details' }))
 
     expect(await screen.findByText('prompt body', { exact: false })).toBeInTheDocument()
     const members = screen.getAllByRole('article')
@@ -394,7 +417,7 @@ describe('SeedExampleBrowser', () => {
     expect(members.map((item) => item.getAttribute('aria-label'))).toEqual(['Member 1', 'Member 2', 'Member 3'])
     expect(within(members[0]).getByTestId('seed-value-prompt-1').textContent).toBe('prompt body\nkept')
     expect(within(members[2]).getByText('File is missing.')).toBeInTheDocument()
-    expect(within(screen.getByRole('table', { name: 'Examples' })).queryByRole('img')).not.toBeInTheDocument()
+    expect(within(screen.getByRole('table', { name: 'Objectives' })).queryByRole('img')).not.toBeInTheDocument()
     expect(document.querySelector('audio, video')).toBeNull()
     await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'alpha' })).toHaveFocus())
     const detailCall = mockGet.mock.calls.find((call) => String(call[0]).startsWith('/datasets/seeds/'))
@@ -407,38 +430,75 @@ describe('SeedExampleBrowser', () => {
     expect(currentUrl().searchParams.get('example')).toBe('example-1')
   })
 
-  it('tabs to the first visible example when the open example is on another page', async () => {
+  it('opens Details below the table, refocuses it, and closes back to the row menu', async () => {
     const user = userEvent.setup()
     renderBrowser()
-    await screen.findByText('alpha')
+    await openRowMenu(user, 'alpha')
+    await user.click(screen.getByRole('menuitem', { name: 'Details' }))
+    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'alpha' })).toHaveFocus())
 
-    await user.click(screen.getByRole('button', { name: 'Show alpha' }))
+    screen.getByRole('textbox', { name: 'Search objectives and prompts' }).focus()
+    await openRowMenu(user, 'alpha')
+    await user.click(screen.getByRole('menuitem', { name: 'Details' }))
+    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'alpha' })).toHaveFocus())
+
+    await user.click(screen.getByRole('button', { name: 'Close details' }))
+    await waitFor(() => expect(currentUrl().searchParams.get('example')).toBeNull())
+    expect(screen.queryByRole('region', { name: 'Example detail' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'More actions for alpha' })).toHaveFocus()
+  })
+
+  it('keeps the open example when paging to rows that do not include it', async () => {
+    const user = userEvent.setup()
+    renderBrowser('&example=example-1')
     expect(await screen.findByRole('heading', { level: 2, name: 'alpha' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Next page' }))
     expect(await screen.findByText('later preview')).toBeInTheDocument()
     expect(currentUrl().searchParams.get('example')).toBe('example-1')
-    expect(screen.queryByRole('button', { name: 'Hide alpha' })).not.toBeInTheDocument()
-
-    screen.getByRole('combobox', { name: 'Examples per page' }).focus()
-    await user.tab()
-
-    const showBeta = screen.getByRole('button', { name: 'Show beta' })
-    expect(showBeta).toHaveFocus()
-    expect(showBeta).toHaveAttribute('tabindex', '0')
-    await user.keyboard('{ArrowDown}')
-    expect(showBeta).toHaveFocus()
+    expect(screen.getByRole('heading', { level: 2, name: 'alpha' })).toBeInTheDocument()
+    expect(within(screen.getByRole('table', { name: 'Objectives' })).getAllByRole('row')[1]).toHaveAttribute('aria-selected', 'false')
   })
 
-  it('moves a single selection with the keyboard', async () => {
+  it('keeps the rows on screen, dimmed under a progress bar, while a new search loads', async () => {
     const user = userEvent.setup()
     renderBrowser()
-    const firstButton = await screen.findByRole('button', { name: 'Show alpha' })
-    firstButton.focus()
-    await user.keyboard('{ArrowDown}')
+    const table = await screen.findByRole('table', { name: 'Objectives' })
+    const pending = deferred<{ data: SeedExampleListResponse }>()
+    const successfulGet = mockGet.getMockImplementation()
+    mockGet.mockImplementation((url: string, ...args: unknown[]) => (
+      url === '/datasets/seeds' ? pending.promise : successfulGet?.(url, ...args)
+    ))
 
-    expect(await screen.findByRole('button', { name: 'Hide beta' })).toHaveFocus()
-    expect(screen.getByRole('button', { name: 'Show alpha' })).toHaveAttribute('aria-pressed', 'false')
-    expect(currentUrl().searchParams.get('example')).toBe('example-2')
+    await user.type(screen.getByRole('textbox', { name: 'Search objectives and prompts' }), 'z')
+
+    expect(screen.getByRole('table', { name: 'Objectives' })).toBe(table)
+    expect(table).toHaveAttribute('aria-busy', 'true')
+    expect(screen.getByRole('progressbar', { name: 'Loading rows' })).toBeInTheDocument()
+    expect(within(table).getByText('short preview')).toBeInTheDocument()
+    expect(onCatalogStale).not.toHaveBeenCalled()
+
+    await act(async () => { pending.resolve({ data: listPage([SECOND], { total: 1 }) }) })
+    expect(await screen.findByText('later preview')).toBeInTheDocument()
+    expect(screen.queryByText('short preview')).not.toBeInTheDocument()
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+  })
+
+  it('uses a row in a new attack from its menu without opening its details', async () => {
+    const user = userEvent.setup()
+    const detail = { ...DETAIL, members: [member({ id: 'prompt', value: 'Template', sequence: 0, role: 'user' })] }
+    mockGet.mockImplementation((url: string) => Promise.resolve({
+      data: url === '/datasets/seeds' ? listPage([FIRST, SECOND]) : detail,
+    }))
+    renderBrowser()
+    await openRowMenu(user, 'alpha')
+    const useItem = screen.getByTestId('import-new-attack-item')
+    await waitForEnabled(useItem)
+    expect(currentUrl().searchParams.get('example')).toBeNull()
+
+    await user.click(useItem)
+
+    await waitFor(() => expect(currentUrl().pathname).toBe('/attack/chat'))
+    expect(screen.getByLabelText('Pending import')).toHaveTextContent('waiting')
   })
 
   it('restarts from the first page only after a rejected cursor is dismissed', async () => {
@@ -450,17 +510,17 @@ describe('SeedExampleBrowser', () => {
     })
 
     expect(await screen.findByText('This page link is not valid for these filters.')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Start from the first page' })).toBeInTheDocument()
     expect(currentUrl().searchParams.get('cursor')).toBe('bad')
     expect(currentUrl().searchParams.get('search')).toBe('policy')
     expect(currentUrl().searchParams.get('modality')).toBe('text')
-    expect(screen.queryByText('alpha')).not.toBeInTheDocument()
+    expect(screen.queryByText('short preview')).not.toBeInTheDocument()
     expect(seedListCalls().every((call) => paramsOf(call).cursor === 'bad')).toBe(true)
 
     await user.click(screen.getByRole('button', { name: 'Start from the first page' }))
 
-    expect(await screen.findByText('alpha')).toBeInTheDocument()
+    expect(await screen.findByText('short preview')).toBeInTheDocument()
     await waitFor(() => expect(currentUrl().searchParams.get('cursor')).toBeNull())
     expect(currentUrl().searchParams.get('search')).toBe('policy')
     expect(currentUrl().searchParams.get('modality')).toBe('text')
@@ -478,10 +538,10 @@ describe('SeedExampleBrowser', () => {
     renderBrowser('&cursor=bad')
 
     expect(await screen.findByText('This page link is not valid for these filters.')).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toHaveFocus())
-    expect(screen.queryByText('alpha')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus())
+    expect(screen.queryByText('short preview')).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(seedListCalls().length).toBeGreaterThanOrEqual(2))
     expect(currentUrl().searchParams.get('cursor')).toBe('bad')
     expect(seedListCalls().every((call) => paramsOf(call).cursor === 'bad')).toBe(true)
@@ -503,9 +563,9 @@ describe('SeedExampleBrowser', () => {
       return Promise.reject(new Error(String(url)))
     })
     renderBrowser()
-    const table = await screen.findByRole('table', { name: 'Examples' })
-    expect(within(table).getByText('alpha')).toBeInTheDocument()
-    expect(within(table).getByText('alpha copy')).toBeInTheDocument()
+    const table = await screen.findByRole('table', { name: 'Objectives' })
+    expect(within(table).getByText('short preview')).toBeInTheDocument()
+    expect(within(table).getByText('duplicate row')).toBeInTheDocument()
   })
 
   it('refreshes catalog metadata once when an unfiltered dataset has no stored rows', async () => {
@@ -595,7 +655,7 @@ describe('SeedExampleBrowser', () => {
 
     await user.click(screen.getByRole('button', { name: 'Back to the examples' }))
     await waitFor(() => expect(currentUrl().searchParams.get('example')).toBeNull())
-    expect(screen.getByRole('table', { name: 'Examples' })).toBeInTheDocument()
+    expect(screen.getByRole('table', { name: 'Objectives' })).toBeInTheDocument()
     expect(screen.queryByText('This example is not in the dataset.')).not.toBeInTheDocument()
   })
 

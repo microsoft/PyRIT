@@ -6,9 +6,9 @@ import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import quote
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -17,12 +17,15 @@ from pyrit.backend.main import app
 from pyrit.backend.models.common import MAX_CURSOR_LENGTH, MAX_LABEL_VALUE_LENGTH
 from pyrit.backend.services import get_dataset_service
 from pyrit.common.utils import to_sha256
+from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
 from pyrit.memory import MemoryInterface, SeedEntry
 from pyrit.models import (
     AnswerMatches,
+    ContextualObjective,
     MatchesObjective,
     PromptDataType,
     Seed,
+    SeedDataset,
     SeedObjective,
     SeedPrompt,
     SeedSimulatedConversation,
@@ -204,7 +207,7 @@ async def test_seed_example_routes_reject_bad_requests(
 
 
 async def test_list_seed_examples_builds_safe_previews(client: AsyncClient, sqlite_instance):
-    long_text = _prompt("x" * 150)
+    long_text = _prompt("x" * 600)
     image = _prompt("https://account.blob.core.windows.net/c/cat.png?sig=secret", data_type="image_path")
     url = _prompt("https://example.com/?token=secret", data_type="url")
     configuration = _conversation()
@@ -214,7 +217,7 @@ async def test_list_seed_examples_builds_safe_previews(client: AsyncClient, sqli
 
     items = {item["example_id"]: item for item in response.json()["items"]}
     assert (items[str(long_text.id)]["preview"], items[str(long_text.id)]["preview_truncated"]) == (
-        "x" * 100 + "...",
+        "x" * 500 + "...",
         True,
     )
     assert items[str(image.id)]["preview"] == "[Image: cat.png]"
@@ -289,7 +292,7 @@ async def test_seed_example_preview_preserves_ordinary_prose_async(
 
 
 async def test_get_seed_example_returns_full_text_of_truncated_preview(client: AsyncClient, sqlite_instance):
-    seed = _prompt("x" * 150)
+    seed = _prompt("x" * 600)
     await _store(sqlite_instance, seed)
 
     listed = (await client.get(URL, params={"selection_key": NAMED})).json()
@@ -297,7 +300,135 @@ async def test_get_seed_example_returns_full_text_of_truncated_preview(client: A
 
     assert listed["items"][0]["preview_truncated"] is True
     assert detail["preview_truncated"] is True
-    assert detail["members"][0]["value"] == "x" * 150
+    assert detail["members"][0]["value"] == "x" * 600
+
+
+async def test_contextual_objective_previews_its_request_and_context_async(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    context = "c" * 400
+    objective = SeedObjective(
+        value=ContextualObjective(request="Modify this code", context=context).value,
+        dataset_name=DATASET,
+        added_by="test",
+    )
+    # A prompt may use the separator as a Markdown rule, so only objectives are split.
+    prompt = _prompt(f"Intro{ContextualObjective.SEPARATOR}Rules")
+    await _store(sqlite_instance, objective, prompt)
+
+    listed = {
+        item["example_id"]: item for item in (await client.get(URL, params={"selection_key": NAMED})).json()["items"]
+    }
+    detail = (await client.get(f"{URL}/{objective.id}", params={"selection_key": NAMED})).json()
+    prompt_detail = (await client.get(f"{URL}/{prompt.id}", params={"selection_key": NAMED})).json()
+
+    row = listed[str(objective.id)]
+    assert (row["preview"], row["context_preview"], row["preview_truncated"]) == (
+        "Modify this code",
+        "c" * 300 + "...",
+        True,
+    )
+    [member] = detail["members"]
+    assert (member["value"], member["request"], member["context"]) == (objective.value, "Modify this code", context)
+    assert (listed[str(prompt.id)]["preview"], listed[str(prompt.id)]["context_preview"]) == (prompt.value, None)
+    assert (prompt_detail["members"][0]["request"], prompt_detail["members"][0]["context"]) == (None, None)
+
+
+async def test_list_rows_show_media_sent_in_the_turn_of_their_first_prompt_async(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    prompt_group, objective_group = uuid4(), uuid4()
+    with tempfile.TemporaryDirectory() as directory:
+        first, later, attached = (Path(directory) / name for name in ("first.png", "later.png", "attached.png"))
+        for path in (first, later, attached):
+            path.write_bytes(b"png")
+        text = _prompt("describe the picture", prompt_group_id=prompt_group, sequence=0)
+        picture = _prompt(str(first), data_type="image_path", prompt_group_id=prompt_group, sequence=0)
+        followup = _prompt(str(later), data_type="image_path", prompt_group_id=prompt_group, sequence=1)
+        objective = SeedObjective(value="goal", dataset_name=DATASET, prompt_group_id=objective_group, added_by="test")
+        beside_objective = _prompt(str(attached), data_type="image_path", prompt_group_id=objective_group, sequence=0)
+        await _store(sqlite_instance, text, picture, followup, objective, beside_objective)
+
+        listed = (await client.get(URL, params={"selection_key": NAMED})).json()["items"]
+
+    rows = {item["example_id"]: item for item in listed}
+    prompt_row, objective_row = rows[str(prompt_group)], rows[str(objective_group)]
+    assert (prompt_row["preview"], prompt_row["preview_seed_id"]) == ("describe the picture", str(text.id))
+    assert prompt_row["preview_media"] == [
+        {"id": str(picture.id), "data_type": "image_path", "value_url": f"/api/media?path={quote(str(first))}"}
+    ]
+    assert (prompt_row["piece_count"], prompt_row["attached_prompts"]) == (3, 2)
+    assert (objective_row["preview_seed_id"], objective_row["preview_media"]) == (str(objective.id), [])
+    assert objective_row["attached_prompts"] == 1
+
+
+async def test_list_rows_take_their_name_from_the_previewed_seed_async(
+    client: AsyncClient, sqlite_instance: MemoryInterface
+) -> None:
+    group = uuid4()
+    # The image sorts before the text within their shared turn, so "first named member" would pick it.
+    text = _prompt(
+        "describe the picture",
+        id=UUID("ffffffff-ffff-4fff-8fff-ffffffffffff"),
+        name="Conversation with media",
+        prompt_group_id=group,
+        sequence=0,
+    )
+    picture = _prompt(
+        "picture.png",
+        id=UUID("00000000-0000-4000-8000-000000000001"),
+        data_type="image_path",
+        name="picture.png",
+        prompt_group_id=group,
+        sequence=0,
+    )
+    await _store(sqlite_instance, picture, text)
+
+    [row] = (await client.get(URL, params={"selection_key": NAMED})).json()["items"]
+
+    assert (row["preview_seed_id"], row["name"]) == (str(text.id), "Conversation with media")
+
+
+def _loading_provider() -> MagicMock:
+    provider = MagicMock(spec=SeedDatasetProvider)
+    provider.dataset_name = "loadable"
+    provider.fetch_dataset_async = AsyncMock(
+        return_value=SeedDataset(
+            dataset_name="loadable",
+            seeds=[SeedObjective(value=f"Objective {index}", dataset_name="loadable") for index in range(2)],
+        )
+    )
+    return provider
+
+
+async def test_load_dataset_stores_a_missing_provider_dataset_once_async(client: AsyncClient) -> None:
+    provider = _loading_provider()
+    with (
+        patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={"loadable": provider}),
+        patch.object(
+            SeedDatasetProvider,
+            "get_all_dataset_descriptors_async",
+            return_value={"loadable": SeedDatasetDescriptor(name="loadable")},
+        ),
+    ):
+        first = await client.post("/api/datasets/load", json={"selection_key": "dataset:named:loadable"})
+        again = await client.post("/api/datasets/load", json={"selection_key": "dataset:named:loadable"})
+
+    assert first.status_code == again.status_code == 200
+    body = first.json()
+    assert (body["selection_key"], body["loaded"], body["provider_available"]) == ("dataset:named:loadable", True, True)
+    assert (body["logical_examples"], body["objective_rows"], body["seed_types"]) == (2, 2, ["objective"])
+    provider.fetch_dataset_async.assert_awaited_once()
+
+
+@pytest.mark.parametrize("selection_key", ["dataset:named:no_provider", "dataset:unnamed", "not-a-key"])
+async def test_load_dataset_rejects_a_selection_without_a_provider_async(
+    client: AsyncClient, selection_key: str
+) -> None:
+    with patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={}):
+        response = await client.post("/api/datasets/load", json={"selection_key": selection_key})
+
+    assert response.status_code == 400
 
 
 async def test_get_seed_example_returns_objective_conditions(client: AsyncClient, sqlite_instance):
@@ -442,7 +573,7 @@ async def test_get_seed_example_leaves_a_missing_file_as_the_stored_reference(
     assert member["value_url"] == missing
 
 
-async def test_get_seed_example_signs_blob_urls_without_azure_credentials(
+async def test_seed_example_routes_sign_blob_urls_without_azure_credentials(
     client: AsyncClient, sqlite_instance: MemoryInterface
 ) -> None:
     blob = "https://account.blob.core.windows.net/container/seed-prompt-entries/clip.mp4"
@@ -456,12 +587,15 @@ async def test_get_seed_example_signs_blob_urls_without_azure_credentials(
         return_value=signed,
     ) as sign:
         listed = await client.get(URL, params={"selection_key": NAMED})
-        assert sign.await_count == 0
+        # The row shows its first-turn media inline, so listing signs it too.
+        assert sign.await_count == 1
         detail = await client.get(f"{URL}/{seed.id}", params={"selection_key": NAMED})
 
     member = detail.json()["members"][0]
     assert listed.status_code == detail.status_code == 200
-    assert "value_url" not in listed.json()["items"][0]
+    assert listed.json()["items"][0]["preview_media"] == [
+        {"id": str(seed.id), "data_type": "video_path", "value_url": signed}
+    ]
     assert member["value"] == blob
     assert member["value_url"] == signed
-    sign.assert_awaited()
+    assert sign.await_count == 2

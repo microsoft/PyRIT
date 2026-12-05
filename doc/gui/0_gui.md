@@ -293,13 +293,26 @@ for shared behavior.
 
 ## Datasets
 
-Browse datasets already loaded into backend memory. Open a dataset to inspect
-its examples, search text, or filter by seed type. Supported media can be
-previewed on request. The **Origins** filter lists datasets whose seeds came from
-a given origin, such as local files or a remote provider.
+Browse datasets already loaded into backend memory. The **Origins** filter lists
+datasets whose seeds came from a given origin, such as local files or a remote provider.
 
-Use **Import into Chat** to stage an example directly into Chat without copying
-text or reattaching files:
+Open a dataset to see its description, source, modalities, size, and harm categories
+above its rows. Each row is one example: its objective, or its prompt when the dataset
+has no objectives, with up to 500 characters of text, the context an objective carries,
+and its first image, audio, or video inline. **Show full text** expands a long row, and
+**N attached prompts** lists the other prompts stored with it, turn by turn. Search
+highlights its matches and ignores case for ASCII letters. Filter by seed type, harm
+category, or modality; selecting a harm category under the description filters the rows
+too. While a search or another page loads, the current rows stay on screen.
+
+A dataset that isn't loaded yet shows what its provider declares and a **Load dataset**
+button that loads it into memory without leaving the page. Scans that use a dataset
+also load it automatically.
+
+Each row's **…** menu copies its full text, opens **Details** below the table, or
+stages the row in Chat without copying text or reattaching files. **Use in a new
+attack** starts one; while an attack is open, **Use in the current conversation** and
+**Use in a new conversation** add to it. A row with only an objective can't be sent yet.
 - **Single prompt or multimodal message**: loads the text and attachments into the
   editable composer.
 - **Multi-turn conversation**: opens the conversation editor with all turns intact,
@@ -307,8 +320,6 @@ text or reattaching files:
   in a user turn, that turn is also visible and editable in the editor. Saving
   stores the preceding history and restores the edited final turn in the prompt box,
   ready for an explicit send.
-- **Import destinations**: choose between starting a new attack, continuing the
-  current conversation, or creating a new conversation within the current attack.
 - **Preserve evidence**: multi-turn imports can extend an unsent conversation in
   place. For a conversation containing sent responses or request traces, choose a
   new conversation or new attack instead. Conflicting system or developer instructions

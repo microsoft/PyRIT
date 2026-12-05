@@ -6762,6 +6762,8 @@ class MemoryInterface(abc.ABC):
         """
         try:
             logical_example_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
+            # COUNT(DISTINCT ...) skips the NULL this yields for non-objective seeds.
+            objective_row_id = case((SeedEntry.seed_type == "objective", logical_example_id))
             named_condition = and_(SeedEntry.dataset_name.is_not(None), SeedEntry.dataset_name != "")
             unnamed_condition = or_(SeedEntry.dataset_name.is_(None), SeedEntry.dataset_name == "")
 
@@ -6771,6 +6773,7 @@ class MemoryInterface(abc.ABC):
                     func.count().label("seed_pieces"),
                     func.count(func.distinct(logical_example_id)).label("logical_examples"),
                     func.sum(case((SeedEntry.seed_type == "objective", 1), else_=0)).label("objectives"),
+                    func.count(func.distinct(objective_row_id)).label("objective_rows"),
                 )
                 .where(named_condition)
                 .group_by(SeedEntry.dataset_name)
@@ -6782,6 +6785,7 @@ class MemoryInterface(abc.ABC):
                     SeedEntry.data_type,
                     SeedEntry.harm_categories,
                     SeedEntry.origin,
+                    SeedEntry.seed_type,
                 )
                 .where(named_condition)
                 .distinct()
@@ -6792,9 +6796,11 @@ class MemoryInterface(abc.ABC):
                 named_aggregate.c.seed_pieces,
                 named_aggregate.c.logical_examples,
                 named_aggregate.c.objectives,
+                named_aggregate.c.objective_rows,
                 named_metadata.c.data_type,
                 named_metadata.c.harm_categories,
                 named_metadata.c.origin,
+                named_metadata.c.seed_type,
             ).join(
                 named_metadata,
                 named_aggregate.c.dataset_name == named_metadata.c.dataset_name,
@@ -6806,12 +6812,13 @@ class MemoryInterface(abc.ABC):
                     func.count().label("seed_pieces"),
                     func.count(func.distinct(logical_example_id)).label("logical_examples"),
                     func.sum(case((SeedEntry.seed_type == "objective", 1), else_=0)).label("objectives"),
+                    func.count(func.distinct(objective_row_id)).label("objective_rows"),
                 )
                 .where(unnamed_condition)
                 .subquery()
             )
             unnamed_metadata = (
-                select(SeedEntry.data_type, SeedEntry.harm_categories, SeedEntry.origin)
+                select(SeedEntry.data_type, SeedEntry.harm_categories, SeedEntry.origin, SeedEntry.seed_type)
                 .where(unnamed_condition)
                 .distinct()
                 .subquery()
@@ -6821,9 +6828,11 @@ class MemoryInterface(abc.ABC):
                 unnamed_aggregate.c.seed_pieces,
                 unnamed_aggregate.c.logical_examples,
                 unnamed_aggregate.c.objectives,
+                unnamed_aggregate.c.objective_rows,
                 unnamed_metadata.c.data_type,
                 unnamed_metadata.c.harm_categories,
                 unnamed_metadata.c.origin,
+                unnamed_metadata.c.seed_type,
             ).select_from(unnamed_aggregate.join(unnamed_metadata, literal(True)))
 
             combined_statement = named_statement.union_all(unnamed_statement)
@@ -6840,15 +6849,19 @@ class MemoryInterface(abc.ABC):
                         "seed_pieces": int(row["seed_pieces"] or 0),
                         "logical_examples": int(row["logical_examples"] or 0),
                         "objectives": int(row["objectives"] or 0),
+                        "objective_rows": int(row["objective_rows"] or 0),
                         "modalities": set(),
                         "harm_categories": set(),
                         "has_unlabeled_harm_categories": False,
                         "origins": set(),
+                        "seed_types": set(),
                     }
                     dataset_order.append(dataset_name)
                 summary = summaries_by_dataset[dataset_name]
                 if row["origin"]:
                     summary["origins"].add(row["origin"])
+                if row["seed_type"]:
+                    summary["seed_types"].add(row["seed_type"])
                 if row["data_type"]:
                     summary["modalities"].add(row["data_type"])
                 categories = row["harm_categories"] or []
@@ -6863,10 +6876,12 @@ class MemoryInterface(abc.ABC):
                     logical_examples=summaries_by_dataset[dataset_name]["logical_examples"],
                     seed_pieces=summaries_by_dataset[dataset_name]["seed_pieces"],
                     objectives=summaries_by_dataset[dataset_name]["objectives"],
+                    objective_rows=summaries_by_dataset[dataset_name]["objective_rows"],
                     modalities=tuple(sorted(summaries_by_dataset[dataset_name]["modalities"])),
                     harm_categories=tuple(sorted(summaries_by_dataset[dataset_name]["harm_categories"])),
                     has_unlabeled_harm_categories=summaries_by_dataset[dataset_name]["has_unlabeled_harm_categories"],
                     origins=tuple(sorted(summaries_by_dataset[dataset_name]["origins"])),
+                    seed_types=tuple(sorted(summaries_by_dataset[dataset_name]["seed_types"])),
                 )
                 for dataset_name in dataset_order
             ]

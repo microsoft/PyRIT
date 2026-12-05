@@ -367,6 +367,8 @@ export interface ChatSendOutcome {
 export interface FilterOption {
   value: string
   label: string
+  /** Optional explanation shown under the label in the list. */
+  description?: string
 }
 
 // ============================================================================
@@ -1540,6 +1542,12 @@ export interface DatasetInfo {
   logical_examples: number | null
   seed_pieces: number | null
   objectives: number | null
+  /** Rows with an objective, rows led by a prompt, and seeds beyond each row's first; the library counts them. */
+  objective_rows?: number | null
+  prompt_rows?: number | null
+  attached_prompts?: number | null
+  /** Stored seed types; the seed-type filter offers only these. */
+  seed_types?: SeedType[]
   modalities: string[]
   modality_aliases?: Readonly<Record<string, string>>
   harm_categories: string[]
@@ -1601,6 +1609,9 @@ export interface SeedRecord {
    * `value` remains the stable stored reference.
    */
   value_url?: string | null | undefined
+  /** A contextual objective's request and context, split by the server. `value` joins them. */
+  request?: string | null
+  context?: string | null
   data_type: PromptDataType
   name: string | null
   dataset_name: string | null
@@ -1622,16 +1633,33 @@ export interface SeedRecord {
   is_general_technique?: boolean
 }
 
+/** An image, audio, or video seed a row shows beside its preview. */
+export interface SeedPreviewMedia {
+  id: string
+  data_type: PromptDataType
+  value_url: string | null
+}
+
 /** Wire shape of one logical example from `GET /api/datasets/seeds`. */
 export interface SeedExampleSummary {
   example_id: string
   name: string | null
+  /** Up to 500 characters, or a type label. A contextual objective previews its request. */
   preview: string
+  /** A contextual objective's context, up to 300 characters. */
+  context_preview: string | null
+  /** Whether the preview or the context preview was shortened. */
   preview_truncated: boolean
+  /** The seed the preview shows: the objective, or else the first prompt. */
+  preview_seed_id: string | null
+  /** Media in the same turn as a previewed prompt. */
+  preview_media: SeedPreviewMedia[]
   modalities: string[]
   seed_types: string[]
   piece_count: number
   objective_count: number
+  /** Seeds beyond the previewed one. */
+  attached_prompts: number
   harm_categories: string[]
   has_unlabeled_harm: boolean
 }

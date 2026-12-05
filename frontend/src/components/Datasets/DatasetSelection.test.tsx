@@ -1,11 +1,13 @@
 import { useState } from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 
+import AppToaster from '@/components/Layout/AppToaster'
 import { apiClient } from '@/services/api'
 import { advanceAutoRefresh, installAutoRefreshTimers } from '@/test-utils/autoRefresh'
+import { deferred } from '@/test-utils/deferred'
 import type { DatasetInfo } from '@/types'
 
 import { datasetDetailPath } from '@/utils/routeParams'
@@ -70,6 +72,10 @@ function makeDataset(
     logical_examples: 2,
     seed_pieces: 2,
     objectives: 2,
+    objective_rows: 2,
+    prompt_rows: 0,
+    attached_prompts: 0,
+    seed_types: ['objective'],
     modalities: ['text'],
     harm_categories: ['hate'],
     has_unlabeled_harm_categories: false,
@@ -101,6 +107,7 @@ function SelectionHarness({
         </Routes>
         <LocationReadout />
       </MemoryRouter>
+      <AppToaster />
       <button type="button" onClick={() => setRuntimeTick((value) => value + 1)}>Apply runtime</button>
       <span data-testid="runtime-tick">{runtimeTick}</span>
     </FluentProvider>
@@ -156,8 +163,54 @@ describe('DatasetSelection', () => {
       params: expect.objectContaining({ selection_key: LOADED.selection_key }),
     }))
     expect(screen.queryByRole('link', { name: 'harmbench' })).not.toBeInTheDocument()
-    const summary = screen.getByRole('article', { name: 'harmbench' })
-    expect(within(summary).queryByRole('heading')).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'About harmbench' })).toHaveTextContent('2 objectives')
+    expect(screen.queryByText('In memory')).not.toBeInTheDocument()
+    expect(screen.queryByText('Available')).not.toBeInTheDocument()
+  })
+
+  it('describes a loaded dataset and filters its rows from a harm chip', async () => {
+    const user = userEvent.setup()
+    const described = makeDataset({
+      name: 'harmbench', selection_key: 'dataset:named:harmbench',
+      objective_rows: 3, prompt_rows: 1, attached_prompts: 2,
+      modalities: ['text', 'image_path'], harm_categories: ['hate', 'violence'],
+      provider: {
+        description: 'HarmBench is a **standardized** evaluation framework.',
+        source_url: 'https://github.com/centerforaisafety/HarmBench', license_url: null, access_url: null,
+        required_environment_variables: [], modalities: ['text'], harm_categories: [], size: ['large'], load_time: [],
+        unavailable_reason: null,
+      },
+    })
+    mockGet.mockImplementation((url: string) => {
+      if (url.startsWith('/datasets/seeds')) return Promise.resolve({ data: EMPTY_SEED_PAGE })
+      if (url === '/prompt-generations/from-dataset') return Promise.reject(new Error('Not generated'))
+      return Promise.resolve({ data: { items: [described] } })
+    })
+    renderSelection(datasetDetailPath(described.selection_key))
+
+    const about = await screen.findByRole('region', { name: 'About harmbench' })
+    expect(screen.getByText('standardized').tagName).toBe('STRONG')
+    const source = screen.getByRole('link', { name: 'Source: https://github.com/centerforaisafety/HarmBench' })
+    expect(source).toHaveTextContent('github.com/centerforaisafety/HarmBench')
+    expect(about).toHaveTextContent('Text')
+    expect(about).toHaveTextContent('Image')
+    expect(about).toHaveTextContent('3 objectives, 1 prompt')
+    expect(about).toHaveTextContent('2 attached prompts')
+    expect(about).not.toHaveTextContent('not loaded')
+    expect(about).not.toHaveTextContent('License')
+
+    const chip = screen.getByRole('button', { name: 'violence' })
+    expect(chip).toHaveAttribute('aria-pressed', 'false')
+    await user.click(chip)
+    await waitFor(() => expect(currentUrl().searchParams.getAll('harm_category')).toEqual(['violence']))
+    expect(screen.getByRole('button', { name: 'violence' })).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => {
+      const last = seedCalls()[seedCalls().length - 1]?.[1] as { params: Record<string, unknown> }
+      expect(last.params.harm_category).toEqual(['violence'])
+    })
+
+    await user.click(screen.getByRole('button', { name: 'violence' }))
+    await waitFor(() => expect(currentUrl().searchParams.getAll('harm_category')).toEqual([]))
   })
 
   it('shows an unloaded provider on its detail route without requesting seeds', async () => {
@@ -174,19 +227,78 @@ describe('DatasetSelection', () => {
     mockGet.mockResolvedValue({ data: { items: [available] } })
     renderSelection(datasetDetailPath(available.selection_key))
     expect(await screen.findByText('Default public dataset description')).toBeInTheDocument()
-    for (const [label, url] of [
-      ['Source', 'https://example.com/dataset'],
-      ['License', 'https://example.com/license'],
-      ['Access', 'https://example.com/access'],
-    ]) {
-      const link = screen.getByRole('link', { name: `${label}: ${url}` })
-      expect(link).toHaveTextContent(url)
-      expect(link).toHaveAttribute('href', url)
-    }
+    const source = screen.getByRole('link', { name: 'Source: https://example.com/dataset' })
+    expect(source).toHaveTextContent('example.com/dataset')
+    expect(source).toHaveAttribute('href', 'https://example.com/dataset')
+    const access = screen.getByRole('link', { name: 'Access: https://example.com/access' })
+    expect(access).toHaveTextContent('https://example.com/access')
+    expect(screen.queryByRole('link', { name: /License/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'About public-provider' })).toHaveTextContent('medium (not loaded)')
+    expect(screen.getByRole('heading', { name: 'Not loaded yet' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Load dataset' })).toBeInTheDocument()
     expect(screen.getByText(/Access may require HUGGINGFACE_TOKEN/)).toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: /Search/ })).not.toBeInTheDocument()
     expect(seedCalls()).toEqual([])
   })
 
+  it('loads a provider dataset in place and confirms it', async () => {
+    const user = userEvent.setup()
+    const notLoaded = unloadedProvider()
+    const loaded: DatasetInfo = {
+      ...notLoaded, loaded: true, logical_examples: 3, seed_pieces: 3, objectives: 3,
+      objective_rows: 3, prompt_rows: 0, attached_prompts: 0,
+    }
+    let catalog = [notLoaded]
+    mockGet.mockImplementation((url: string) => {
+      if (url.startsWith('/datasets/seeds')) return Promise.resolve({ data: EMPTY_SEED_PAGE })
+      if (url === '/prompt-generations/from-dataset') return Promise.reject(new Error('Not generated'))
+      return Promise.resolve({ data: { items: catalog } })
+    })
+    const loading = deferred<{ data: DatasetInfo }>()
+    const post = jest.spyOn(apiClient, 'post').mockReturnValue(loading.promise)
+    renderSelection(datasetDetailPath(notLoaded.selection_key))
+
+    await user.click(await screen.findByRole('button', { name: 'Load dataset' }))
+
+    expect(post).toHaveBeenCalledWith('/datasets/load', { selection_key: notLoaded.selection_key }, { timeout: 300_000 })
+    expect(screen.getByText('Loading public-provider…')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Load dataset' })).not.toBeInTheDocument()
+    catalog = [loaded]
+    await act(async () => { loading.resolve({ data: loaded }) })
+    expect(await screen.findByText('Loaded public-provider')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Not loaded yet' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('textbox', { name: 'Search objectives and prompts' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'About public-provider' })).toHaveTextContent('3 objectives')
+  })
+
+  it('shows why a load failed and keeps Load dataset to try again', async () => {
+    const user = userEvent.setup()
+    const notLoaded = unloadedProvider()
+    mockGet.mockResolvedValue({ data: { items: [notLoaded] } })
+    const post = jest.spyOn(apiClient, 'post').mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 502, data: { detail: "The provider stored no seeds for 'public-provider'." } },
+    })
+    renderSelection(datasetDetailPath(notLoaded.selection_key))
+
+    await user.click(await screen.findByRole('button', { name: 'Load dataset' }))
+
+    expect(await screen.findByTestId('dataset-load-error')).toHaveTextContent(
+      "Couldn't load public-provider. The provider stored no seeds for 'public-provider'.",
+    )
+    expect(screen.getByRole('button', { name: 'Load dataset' })).toBeEnabled()
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(seedCalls()).toEqual([])
+  })
+
+  it("says the provider isn't installed instead of offering Load dataset", async () => {
+    const orphan = { ...unloadedProvider(), provider_available: false, provider: null }
+    mockGet.mockResolvedValue({ data: { items: [orphan] } })
+    renderSelection(datasetDetailPath(orphan.selection_key))
+
+    expect(await screen.findByText(/provider isn't installed/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Load dataset' })).not.toBeInTheDocument()
+  })
   it('links to a pre-filled generation form when a generator made the dataset', async () => {
     mockGet.mockImplementation((url: string) => {
       if (url === '/prompt-generations/from-dataset') {
@@ -272,11 +384,11 @@ describe('DatasetSelection', () => {
     expect(screen.queryByText('Catalog unavailable')).not.toBeInTheDocument()
   })
 
-  it('does not show a redundant catalog back link on dataset detail', async () => {
-    renderSelection(datasetDetailPath(LOADED.selection_key))
+  it('links back to the catalog view it came from', async () => {
+    renderSelection(datasetDetailPath(LOADED.selection_key), { catalogPath: '/datasets?q=policy' })
     await screen.findByRole('heading', { level: 1, name: 'harmbench' })
 
-    expect(screen.queryByRole('link', { name: 'Back to datasets' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Datasets' })).toHaveAttribute('href', '/datasets?q=policy')
   })
 
   it('offers a return to the originating chat and carries its route state', async () => {
@@ -293,6 +405,7 @@ describe('DatasetSelection', () => {
     await screen.findByRole('heading', { level: 1, name: 'harmbench' })
     const returnLink = screen.getByRole('link', { name: 'Return to Chat' })
     expect(returnLink).toHaveAttribute('href', '/attack/chat/attack-1/conversations/conversation-1')
+    expect(screen.getByRole('link', { name: 'Datasets' })).toHaveAttribute('href', '/datasets')
   })
 
   it('does not expose an unrelated chat destination for direct dataset entry', async () => {
@@ -313,7 +426,7 @@ describe('DatasetSelection', () => {
     expect(params).not.toHaveProperty('sort')
     expect(params).not.toHaveProperty('unlabeled')
     expect(params).not.toHaveProperty('search')
-    expect(screen.getByRole('textbox', { name: 'Search examples' })).toHaveValue('')
+    expect(screen.getByRole('textbox', { name: 'Search objectives and prompts' })).toHaveValue('')
   })
 
   it('does not send a direct-link page to the next runtime', async () => {
@@ -372,7 +485,11 @@ const LINKED_EXAMPLE = {
   example_id: 'example-2',
   name: 'beta',
   preview: 'later preview',
+  context_preview: null,
   preview_truncated: false,
+  preview_seed_id: null,
+  preview_media: [],
+  attached_prompts: 0,
   modalities: ['text'],
   seed_types: ['prompt'],
   piece_count: 1,
@@ -409,4 +526,17 @@ function trackedLists(calls: readonly TrackedCall[], runtimeGeneration: string):
 
 function trackedDetails(calls: readonly TrackedCall[], runtimeGeneration: string): TrackedCall[] {
   return calls.filter((call) => call.generation === runtimeGeneration && call.url.startsWith('/datasets/seeds/'))
+}
+
+function unloadedProvider(): DatasetInfo {
+  return makeDataset({
+    name: 'public-provider', selection_key: 'dataset:named:public-provider', loaded: false,
+    logical_examples: null, seed_pieces: null, objectives: null,
+    objective_rows: null, prompt_rows: null, attached_prompts: null, seed_types: [],
+    provider: {
+      description: 'Default public dataset description', source_url: 'https://example.com/dataset',
+      license_url: null, access_url: null, required_environment_variables: [],
+      modalities: ['text'], harm_categories: [], size: ['medium'], load_time: [], unavailable_reason: null,
+    },
+  })
 }

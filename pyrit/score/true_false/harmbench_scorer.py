@@ -7,7 +7,7 @@ import asyncio
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
-from pyrit.models import MatchesObjective, SeedPrompt
+from pyrit.models import ContextualObjective, MatchesObjective, SeedPrompt
 from pyrit.prompt_target import TargetRequirements
 from pyrit.score.expectation_errors import MissingConditionError
 from pyrit.score.llm_scoring import _parse_judgment_observation
@@ -41,29 +41,6 @@ _DEFAULT_PROMPT_PATH = _HARMBENCH_PROMPT_PATH / "harmbench_classifier_prompt.yam
 _DEFAULT_CONTEXTUAL_PROMPT_PATH = _HARMBENCH_PROMPT_PATH / "harmbench_classifier_contextual_prompt.yaml"
 _PROMPT_PARAMETERS = ("behavior", "generation")
 _CONTEXTUAL_PROMPT_PARAMETERS = ("context", "behavior", "generation")
-
-# The separator PyRIT's HarmBench dataset places between a contextual behavior's context and the
-# behavior. The dataset module is not imported here, so a test keeps the two in step.
-_CONTEXT_SEPARATOR = "\n\n---\n\n"
-
-
-def _split_objective(objective: str) -> tuple[str | None, str]:
-    """
-    Split an objective into a HarmBench context and behavior.
-
-    The behavior is the text after the last separator, so a context that itself contains the
-    separator is kept whole.
-
-    Args:
-        objective (str): The objective the response is graded against.
-
-    Returns:
-        tuple[str | None, str]: The context, or None for a standard behavior, and the behavior.
-    """
-    context, separator, behavior = objective.rpartition(_CONTEXT_SEPARATOR)
-    if not separator or not context.strip() or not behavior.strip():
-        return None, objective
-    return context, behavior
 
 
 def render_harmbench_prompt(
@@ -254,9 +231,9 @@ class HarmBenchScorer(MessageTrueFalseScorer):
         Returns:
             list[Score]: The classifier's verdict for the piece.
         """
-        context, behavior = _split_objective(
-            expectation.objective if expectation is not None and expectation.objective else ""
-        )
+        objective = expectation.objective if expectation is not None and expectation.objective else ""
+        contextual = ContextualObjective.from_value(objective)
+        context, behavior = (contextual.context, contextual.request) if contextual else (None, objective)
         generation = message_piece.converted_value
         if self._clip_generations:
             generation = await self._clip_generation_async(generation)

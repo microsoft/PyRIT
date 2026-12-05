@@ -137,7 +137,7 @@ export function buildSeedImport(members: readonly SeedRecord[]): SeedImportOutco
   if (promptRecords.length === 0) {
     return {
       type: 'unsupported',
-      reason: 'This example contains only objective records without any prompt content to import.',
+      reason: "Needs a prompt; an objective alone can't be sent yet",
     }
   }
 

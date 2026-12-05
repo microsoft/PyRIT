@@ -16,7 +16,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from pyrit.backend.models.common import PaginationInfo
+from pyrit.backend.models.common import MAX_CURSOR_LENGTH, PaginationInfo
 from pyrit.models import DatasetProviderInfo, Modality, PromptDataType, ScenarioDatasetSettings, SeedRecord, SeedType
 
 
@@ -50,6 +50,10 @@ class DatasetInfo(BaseModel):
     )
     seed_pieces: int | None = Field(None, description="Number of stored seed/prompt pieces")
     objectives: int | None = Field(None, description="Number of stored objective seeds")
+    objective_rows: int | None = Field(None, description="Rows (logical examples) with an objective")
+    prompt_rows: int | None = Field(None, description="Rows without an objective, led by a prompt")
+    attached_prompts: int | None = Field(None, description="Stored seeds beyond each row's objective or first prompt")
+    seed_types: list[SeedType] = Field(default_factory=list, description="Distinct stored seed types")
     modalities: list[str] = Field(default_factory=list, description="Distinct stored data types")
     modality_aliases: dict[str, str] = Field(
         default_factory=Modality.data_type_aliases,
@@ -65,6 +69,14 @@ class DatasetListResponse(BaseModel):
     """Response for listing available datasets."""
 
     items: list[DatasetInfo] = Field(..., description="List of available datasets")
+
+
+class DatasetLoadRequest(BaseModel):
+    """A dataset to load from its registered provider."""
+
+    selection_key: str = Field(
+        ..., max_length=MAX_CURSOR_LENGTH, description="The selection_key of a named dataset from GET /datasets"
+    )
 
 
 @dataclass(frozen=True)
@@ -182,17 +194,41 @@ class ScenarioDatasetLoadResponse(BaseModel):
     items: list[DatasetInfo]
 
 
+class SeedPreviewMedia(BaseModel):
+    """An image, audio, or video seed that a list row shows beside its preview."""
+
+    id: UUID = Field(..., description="The stored seed ID")
+    data_type: PromptDataType
+    value_url: str | None = Field(None, description="Client-fetchable media URL, as on SeedMemberView")
+
+
 class SeedExampleSummary(BaseModel):
     """One logical seed example: the seeds that share a group ID, or one seed without a group."""
 
     example_id: UUID = Field(..., description="The prompt_group_id, or the seed ID of a seed without a group")
-    name: str | None = Field(None, description="The first member name, if any")
-    preview: str = Field(..., description="Text preview of at most 100 characters, or a type label")
-    preview_truncated: bool = Field(..., description="Whether the preview text was shortened")
+    name: str | None = Field(None, description="The previewed seed's name, else the first member name, if any")
+    preview: str = Field(
+        ...,
+        description=(
+            "Text preview of at most 500 characters, or a type label. For a contextual objective, its request"
+        ),
+    )
+    context_preview: str | None = Field(
+        None, description="A contextual objective's context, at most 300 characters; null otherwise"
+    )
+    preview_truncated: bool = Field(..., description="Whether the preview or context_preview text was shortened")
+    preview_seed_id: UUID | None = Field(
+        None, description="The seed the preview shows: the objective, or else the first prompt"
+    )
+    preview_media: list[SeedPreviewMedia] = Field(
+        default_factory=list,
+        description="Images, audio, and video in the same turn as a previewed prompt; empty for objectives",
+    )
     modalities: list[PromptDataType]
     seed_types: list[SeedType]
     piece_count: int
     objective_count: int
+    attached_prompts: int = Field(..., description="Seeds beyond the previewed one")
     harm_categories: list[str]
     has_unlabeled_harm: bool = Field(..., description="Whether any member has no harm category")
     editable_seeds: list[dict[str, Any]] | None = Field(None, description="Opt-in submit-ready seed replacements")
@@ -208,7 +244,7 @@ class SeedExampleListResponse(BaseModel):
 
 
 class SeedMemberView(SeedRecord):
-    """A stored seed plus the URL a browser can use to fetch its media."""
+    """A stored seed plus the URL a browser can use to fetch its media, and a contextual objective's parts."""
 
     value_url: str | None = Field(
         None,
@@ -217,6 +253,8 @@ class SeedMemberView(SeedRecord):
             "Null for non-media. The stored value remains the stable source reference."
         ),
     )
+    request: str | None = Field(None, description="A contextual objective's request, without its context")
+    context: str | None = Field(None, description="A contextual objective's context; value joins it and request")
 
 
 class SeedExampleDetailResponse(SeedExampleSummary):

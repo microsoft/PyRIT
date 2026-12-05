@@ -5,6 +5,7 @@ import asyncio
 import importlib
 import inspect
 import logging
+import re
 from abc import ABC, abstractmethod
 from dataclasses import asdict
 from dataclasses import fields as dc_fields
@@ -25,6 +26,37 @@ from pyrit.datasets.seed_datasets.seed_metadata import (
 from pyrit.models import SeedDataset
 
 logger = logging.getLogger(__name__)
+
+# A bibliography citation such as "[@mazeika2024harmbench]", which the documentation site resolves.
+_CITATION = re.compile(r"\s*\[@[^\]]*\]")
+# What remains of a line that only cited sources, such as "Reference:" or "- Paper:".
+_CITATION_LABEL = re.compile(r"\s*(?:-\s*)?(?:(?:References?|Papers?)\s*:)?\s*[.,;]*\s*", re.IGNORECASE)
+
+
+def _docstring_text(provider_class: type) -> str:
+    """
+    Read a provider's docstring without the "Loader for ..." line, which describes the code, not the data.
+
+    Returns:
+        str: The remaining docstring text.
+    """
+    lines = inspect.cleandoc(provider_class.__doc__ or "").splitlines()
+    return "\n".join(lines[1:] if lines and lines[0].startswith("Loader for") else lines)
+
+
+def _without_citations(text: str) -> str | None:
+    """
+    Remove citation keys, which only the documentation site resolves, and lines that held only them.
+
+    Returns:
+        str | None: The text, or None when nothing remains.
+    """
+    kept = []
+    for line in text.splitlines():
+        cleaned = _CITATION.sub("", line)
+        if cleaned == line or not _CITATION_LABEL.fullmatch(cleaned):
+            kept.append(cleaned)
+    return "\n".join(kept).strip() or None
 
 
 def _description_error_context(exc: Exception) -> str:
@@ -207,7 +239,7 @@ class SeedDatasetProvider(ABC):
                 urls.append(None)
         return SeedDatasetDescriptor(
             name=self.dataset_name,
-            description=self.description or inspect.cleandoc(type(self).__doc__ or "") or None,
+            description=_without_citations(self.description or _docstring_text(type(self))),
             source_url=urls[0],
             license_url=urls[1],
             access_url=urls[2],

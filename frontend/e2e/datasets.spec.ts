@@ -145,11 +145,15 @@ const FIRST_EXAMPLE = {
   example_id: "example-1",
   name: "alpha",
   preview: "short preview",
+  context_preview: null,
   preview_truncated: false,
+  preview_seed_id: "objective-1",
+  preview_media: [],
   modalities: ["text", "image_path"],
   seed_types: ["prompt", "objective"],
   piece_count: 2,
   objective_count: 1,
+  attached_prompts: 1,
   harm_categories: [LONG_HARM_CATEGORY],
   has_unlabeled_harm: true,
 };
@@ -158,11 +162,15 @@ const SECOND_EXAMPLE = {
   example_id: "example-2",
   name: "beta",
   preview: "later preview",
+  context_preview: null,
   preview_truncated: false,
+  preview_seed_id: "prompt-2",
+  preview_media: [],
   modalities: ["text"],
   seed_types: ["prompt"],
   piece_count: 1,
   objective_count: 0,
+  attached_prompts: 0,
   harm_categories: ["hate"],
   has_unlabeled_harm: false,
 };
@@ -171,11 +179,15 @@ const THIRD_EXAMPLE = {
   example_id: "example-3",
   name: "gamma",
   preview: "third preview",
+  context_preview: null,
   preview_truncated: false,
+  preview_seed_id: "prompt-3",
+  preview_media: [],
   modalities: ["text"],
   seed_types: ["prompt"],
   piece_count: 1,
   objective_count: 0,
+  attached_prompts: 0,
   harm_categories: ["hate"],
   has_unlabeled_harm: false,
 };
@@ -352,26 +364,30 @@ async function openHarmbench(page: Page): Promise<void> {
   await page.goto(`/datasets?q=harm&modality=text&harm_category=${category}&sort=name`);
   await page.getByRole("link", { name: "harmbench" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "harmbench" })).toBeVisible();
-  await expect(page.getByRole("table", { name: "Examples" })).toBeVisible();
+  await expect(page.getByRole("table", { name: "Objectives" })).toBeVisible();
+}
+
+async function openDetails(page: Page, label: string): Promise<void> {
+  await page.getByRole("button", { name: `More actions for ${label}`, exact: true }).click();
+  await page.getByRole("menuitem", { name: "Details" }).click();
 }
 
 test.describe("dataset example table", () => {
-  test("lists grouped examples, pages, and expands one row", async ({ page }) => {
+  test("lists grouped examples, pages, and opens one row's details", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 1050 });
     const seedRequests = await mockDatasetExamples(page);
     await openHarmbench(page);
 
-    const table = page.getByRole("table", { name: "Examples" });
+    const table = page.getByRole("table", { name: "Objectives" });
     const rows = table.getByRole("row");
     await expect(rows).toHaveCount(3);
-    const alpha = rows.filter({ hasText: "alpha" });
-    await expect(alpha.getByText("text")).toBeVisible();
-    await expect(alpha.getByText("image_path")).toBeVisible();
-    await expect(alpha.getByText("prompt")).toBeVisible();
-    await expect(alpha.getByText("objective")).toBeVisible();
-    await expect(page.getByRole("status")).toHaveText("3 matching examples, page 1");
+    const alpha = rows.filter({ hasText: "short preview" });
+    await expect(alpha.getByRole("button", { name: "1 attached prompt" })).toBeVisible();
+    await expect(alpha.getByText(LONG_HARM_CATEGORY)).toBeVisible();
+    await expect(rows.filter({ hasText: "later preview" }).getByText("Prompt", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("example-status")).toHaveText("3 matching examples, page 1");
     const nextBox = await page.getByRole("button", { name: "Next page" }).boundingBox();
-    const showBox = await page.getByRole("button", { name: "Show alpha" }).boundingBox();
+    const showBox = await page.getByRole("button", { name: "More actions for alpha" }).boundingBox();
     expect(nextBox?.height).toBeLessThan(44);
     expect(showBox?.height).toBeLessThan(44);
     expect(seedRequests.some((request) => request.includes("selection_key="))).toBe(true);
@@ -380,7 +396,7 @@ test.describe("dataset example table", () => {
     await page.getByRole("button", { name: "Next page" }).click();
     await expect(page.getByText("third preview")).toBeVisible();
     await expect(page).toHaveURL(/cursor=cursor-2/);
-    await expect(page.getByRole("status")).toHaveText("3 matching examples, page 2");
+    await expect(page.getByTestId("example-status")).toHaveText("3 matching examples, page 2");
     expect(seedRequests.some((request) => request.includes("cursor=cursor-2"))).toBe(true);
     expect(seedRequests.some((request) => request.includes("prev_cursor="))).toBe(false);
 
@@ -389,7 +405,7 @@ test.describe("dataset example table", () => {
     await expect(page).not.toHaveURL(/cursor=/);
 
     await expect(table.locator("img, audio, video")).toHaveCount(0);
-    await page.getByRole("button", { name: "Show alpha" }).click();
+    await openDetails(page, "alpha");
     const detail = page.getByRole("region", { name: "Example detail" });
     await expect(detail.getByText("prompt body kept")).toBeVisible();
     await expect(detail.getByText("photo.png")).toBeVisible();
@@ -402,7 +418,7 @@ test.describe("dataset example table", () => {
         && params.get("selection_key") === DATASET.selection_key;
     })).toBe(true);
 
-    await expect(page.getByRole("link", { name: "Back to datasets" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Datasets", exact: true })).toHaveAttribute("href", /\/datasets\?q=harm/);
     let historySteps = 0;
     while (new URL(page.url()).pathname === "/datasets/detail" && historySteps < 4) {
       await page.goBack();
@@ -413,7 +429,7 @@ test.describe("dataset example table", () => {
     await expect(page).toHaveURL(/modality=text/);
     await expect(page).toHaveURL(new RegExp(`harm_category=${encodeURIComponent(LONG_HARM_CATEGORY)}`));
     await expect(page).toHaveURL(/sort=name/);
-    await expect(page.getByRole("table", { name: "Examples" })).toHaveCount(0);
+    await expect(page.getByRole("table", { name: "Objectives" })).toHaveCount(0);
 
     for (let entry = 0; entry < historySteps; entry++) await page.goForward();
     await expect(page.getByRole("region", { name: "Example detail" })).toBeVisible();
@@ -429,27 +445,27 @@ test.describe("dataset example table", () => {
     await page.goto(
       `/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=${exampleId}`,
     );
-    await expect(page.getByRole("table", { name: "Examples" })).toBeVisible();
+    await expect(page.getByRole("table", { name: "Objectives" })).toBeVisible();
     await expect(page.getByText("This example is not in the dataset.")).toBeVisible();
     await expect(page.getByRole("region", { name: "Example detail" })).toHaveCount(0);
     await page.getByRole("button", { name: "Back to the examples" }).click();
     await expect(page).not.toHaveURL(/[?&]example=/);
-    await expect(page.getByRole("table", { name: "Examples" })).toBeVisible();
+    await expect(page.getByRole("table", { name: "Objectives" })).toBeVisible();
   });
 
   test("does not request seeds when the selection key is missing", async ({ page }) => {
     const seedRequests = await mockDatasetExamples(page);
     await page.goto("/datasets/detail");
     await expect(page.getByRole("heading", { name: "Dataset not found" })).toBeVisible();
-    await expect(page.getByRole("table", { name: "Examples" })).toHaveCount(0);
+    await expect(page.getByRole("table", { name: "Objectives" })).toHaveCount(0);
     expect(seedRequests).toEqual([]);
   });
 
-  test("wraps a long harm category inside the example table at 390px", async ({ page }) => {
+  test("moves a long harm category under the row text at 390px", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await mockDatasetExamples(page);
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
-    const table = page.getByRole("table", { name: "Examples" });
+    const table = page.getByRole("table", { name: "Objectives" });
     await expect(table).toBeVisible();
     const cell = table.getByRole("cell").filter({ hasText: LONG_HARM_CATEGORY }).first();
     await expect(cell).toBeVisible();
@@ -480,12 +496,14 @@ test.describe("dataset example table", () => {
     expect(metrics.textTop).toBeGreaterThanOrEqual(metrics.cellTop - 1);
     expect(metrics.textBottom).toBeLessThanOrEqual(metrics.cellBottom + 1);
     expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1);
+    await expect(table.getByRole("columnheader", { name: "Harm categories" })).toHaveCount(0);
     const tableLayout = await table.evaluate((host) => ({
       wrapperWidth: host.parentElement?.clientWidth ?? 0,
       scrollWidth: host.parentElement?.scrollWidth ?? 0,
     }));
-    expect(tableLayout.scrollWidth).toBeGreaterThan(tableLayout.wrapperWidth);
-    await table.getByRole("button", { name: "Show alpha" }).click();
+    expect(tableLayout.scrollWidth).toBeLessThanOrEqual(tableLayout.wrapperWidth + 1);
+    await expect(table.getByRole("button", { name: "More actions for alpha" })).toBeInViewport();
+    await openDetails(page, "alpha");
     await expect(page.getByRole("region", { name: "Example detail" })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });
@@ -522,16 +540,18 @@ test.describe("dataset example touch targets", () => {
   test("keeps example controls at least 44px", async ({ page }) => {
     await mockDatasetExamples(page);
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
-    await expect(page.getByRole("table", { name: "Examples" })).toBeVisible();
+    await expect(page.getByRole("table", { name: "Objectives" })).toBeVisible();
 
     const controls = [
-      page.getByRole("textbox", { name: "Search examples" }),
-      page.getByRole("combobox", { name: "Example modalities" }),
-      page.getByRole("combobox", { name: "Example seed types" }),
-      page.getByRole("combobox", { name: "Example harm categories" }),
-      page.getByRole("combobox", { name: "Examples per page" }),
+      page.getByRole("textbox", { name: "Search objectives and prompts" }),
+      page.getByRole("combobox", { name: "Seed types" }),
+      page.getByRole("combobox", { name: "Harm categories" }),
+      page.getByRole("combobox", { name: "Rows per page" }),
       page.getByRole("button", { name: "Next page" }),
-      page.getByRole("button", { name: "Show alpha" }),
+      page.getByRole("button", { name: "More actions for alpha" }),
+      page.getByRole("button", { name: "Attached prompts" }),
+      page.getByRole("button", { name: "1 attached prompt" }),
+      page.getByRole("button", { name: LONG_HARM_CATEGORY }),
     ];
     for (const control of controls) {
       await expect(control).toBeVisible();
@@ -615,7 +635,7 @@ test.describe("dataset media previews", () => {
     });
 
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
-    const table = page.getByRole("table", { name: "Examples" });
+    const table = page.getByRole("table", { name: "Objectives" });
     const detail = page.getByRole("region", { name: "Example detail" });
     await expect(detail.getByText("prompt body kept")).toBeVisible();
     await expect(detail.getByText("/dbdata/seed-prompt-entries/pic.png")).toBeVisible();
@@ -664,7 +684,7 @@ test.describe("dataset media previews", () => {
     });
 
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
-    const table = page.getByRole("table", { name: "Examples" });
+    const table = page.getByRole("table", { name: "Objectives" });
     const detail = page.getByRole("region", { name: "Example detail" });
     await expect(table).toBeVisible();
     await expect(detail.getByText("This format cannot be previewed.")).toBeVisible();
@@ -708,7 +728,7 @@ test.describe("dataset media previews", () => {
     await expect.poll(() => popup.url()).toContain("blob.core.windows.net");
     await expect(page).toHaveURL(stayed);
     await expect(detail.getByText("prompt body kept")).toBeVisible();
-    await expect(page.getByRole("table", { name: "Examples" })).toBeVisible();
+    await expect(page.getByRole("table", { name: "Objectives" })).toBeVisible();
     await popup.close();
   });
 
@@ -903,9 +923,9 @@ test.describe("dataset media previews", () => {
     await refreshStarted;
 
     mode = "reopened";
-    await page.getByRole("button", { name: "Hide alpha" }).click();
+    await page.getByRole("button", { name: "Close details" }).click();
     await expect(detail).toHaveCount(0);
-    await page.getByRole("button", { name: "Show alpha" }).click();
+    await openDetails(page, "alpha");
     await expect(detail.getByText("prompt body kept")).toBeVisible();
     await detail.getByRole("button", { name: "Show image preview" }).click();
     const image = detail.locator("img");

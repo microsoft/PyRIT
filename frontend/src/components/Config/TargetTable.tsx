@@ -1,4 +1,4 @@
-import React, { useState, useMemo, forwardRef } from 'react'
+import { useState, useMemo } from 'react'
 import { formatTargetParams } from '../../utils/targetParams'
 import {
   Table,
@@ -23,16 +23,6 @@ import {
 import {
   CheckmarkCircleFilled,
   DismissCircleFilled,
-  TextTRegular,
-  ImageRegular,
-  MicRegular,
-  VideoRegular,
-  DocumentRegular,
-  LinkRegular,
-  LightbulbRegular,
-  MathFormulaRegular,
-  WrenchRegular,
-  ArrowHookUpLeftRegular,
   ChevronRightRegular,
   ChevronDownRegular,
   EyeOffRegular,
@@ -42,6 +32,7 @@ import {
 } from '@fluentui/react-icons'
 
 import ContextualHelpLabel from '@/components/ContextualHelpLabel'
+import ModalityIcons from '@/components/Modality/ModalityIcons'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import RegistryIdentityRow from '@/components/Registry/RegistryIdentityRow'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
@@ -59,10 +50,8 @@ import {
 import {
   CAPABILITY_COLUMNS,
   DEFAULT_TARGET_FILTERS,
-  MODALITY_LABELS,
   TARGET_ACCOUNT_LABELS,
   getTargetFilterOptions,
-  orderModalities,
   targetAccount,
   targetMatchesFilters,
   type TargetFilters,
@@ -98,58 +87,16 @@ const COLUMN_TOOLTIPS = {
   outputs: 'Modalities the target can produce as output',
 } as const
 
-/** Composite icon: f(x) with a small return-arrow badge for function call outputs. */
-const FunctionCallOutputIcon = forwardRef<HTMLSpanElement, React.HTMLAttributes<HTMLSpanElement> & { className?: string }>(
-  function FunctionCallOutputIcon({ className, ...rest }, ref) {
-    const styles = useTargetTableStyles()
-    return (
-      <span ref={ref} className={styles.compositeIcon} {...rest}>
-        <MathFormulaRegular {...(className ? { className } : {})} />
-        <ArrowHookUpLeftRegular className={styles.compositeBadge} />
-      </span>
-    )
-  }
-)
-
-/** Modality → icon for input/output column rendering. The icon accepts
- *  arbitrary props so Tooltip can inject event handlers / ARIA attributes. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const MODALITY_ICONS: Record<string, React.ComponentType<any>> = {
-  text: TextTRegular,
-  image_path: ImageRegular,
-  audio_path: MicRegular,
-  video_path: VideoRegular,
-  reasoning: LightbulbRegular,
-  function_call: MathFormulaRegular,
-  function_call_output: FunctionCallOutputIcon,
-  tool_call: WrenchRegular,
-  binary_path: DocumentRegular,
-  url: LinkRegular,
-}
-
 /** Render a row of modality icons; falls back to "—" when empty. Given file types, the file icon names them on hover. */
 function ModalityCell({ modalities, fileTypes }: { modalities: string[] | undefined; fileTypes?: string[] | undefined }) {
-  const styles = useTargetTableStyles()
   if (!modalities || modalities.length === 0) {
     return <Text size={200}>—</Text>
   }
-  const sorted = orderModalities(modalities)
-  return (
-    <div className={styles.modalityRow}>
-      {sorted.map((modality) => {
-        const name = MODALITY_LABELS[modality] ?? modality
-        const label = modality === 'binary_path' && fileTypes ? `${name}: ${describeFileTypes(fileTypes)}` : name
-        const Icon = MODALITY_ICONS[modality] ?? DocumentRegular
-        return (
-          <Tooltip key={modality} content={label} relationship="label">
-            <Icon className={styles.modalityIcon} />
-          </Tooltip>
-        )
-      })}
-    </div>
-  )
+  const labelFor = fileTypes
+    ? (modality: string, name: string) => (modality === 'binary_path' ? `${name}: ${describeFileTypes(fileTypes)}` : name)
+    : undefined
+  return <ModalityIcons modalities={modalities} labelFor={labelFor} />
 }
-
 /** Render a capability indicator: ✓ (green) / ✗ (red) / — (unknown). */
 function CapabilityCell({ value }: { value: boolean | undefined }) {
   const styles = useTargetTableStyles()

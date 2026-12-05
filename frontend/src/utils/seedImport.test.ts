@@ -104,7 +104,7 @@ describe('buildSeedImport', () => {
     const outcome = buildSeedImport(members)
     expect(outcome.type).toBe('unsupported')
     if (outcome.type === 'unsupported') {
-      expect(outcome.reason).toMatch(/only objective records/)
+      expect(outcome.reason).toBe("Needs a prompt; an objective alone can't be sent yet")
     }
   })
 

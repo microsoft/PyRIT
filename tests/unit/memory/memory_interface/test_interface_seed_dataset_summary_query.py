@@ -2,10 +2,11 @@
 # Licensed under the MIT license.
 
 from unittest.mock import patch
+from uuid import uuid4
 
 from pyrit.memory import MemoryInterface
 from pyrit.memory.memory_session import MemorySession
-from pyrit.models import SeedOrigin, SeedPrompt
+from pyrit.models import SeedDatasetSummary, SeedObjective, SeedOrigin, SeedPrompt, SeedSimulatedConversation
 
 
 async def test_dataset_origins_aggregate_without_seed_hydration(sqlite_instance: MemoryInterface) -> None:
@@ -78,3 +79,34 @@ async def test_get_seed_dataset_summaries_avoids_metadata_row_multiplication(
     assert summaries[0].seed_pieces == 3
     assert summaries[0].modalities == ("reasoning", "text", "url")
     assert summaries[0].harm_categories == ("harm",)
+
+
+async def test_summary_counts_rows_by_their_main_seed(sqlite_instance: MemoryInterface) -> None:
+    """A row with an objective counts once however many objectives it has; other seeds are attached prompts."""
+    two_objectives, objective_and_turns, prompt_turns = uuid4(), uuid4(), uuid4()
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[
+            SeedObjective(value="first", dataset_name="rows", prompt_group_id=two_objectives),
+            SeedObjective(value="second", dataset_name="rows", prompt_group_id=two_objectives),
+            SeedObjective(value="goal", dataset_name="rows", prompt_group_id=objective_and_turns),
+            SeedPrompt(value="turn one", dataset_name="rows", prompt_group_id=objective_and_turns, sequence=0),
+            SeedPrompt(value="turn two", dataset_name="rows", prompt_group_id=objective_and_turns, sequence=1),
+            SeedPrompt(value="prompt", dataset_name="rows", prompt_group_id=prompt_turns, sequence=0),
+            SeedSimulatedConversation(
+                dataset_name="rows",
+                prompt_group_id=prompt_turns,
+                num_turns=2,
+                sequence=1,
+                adversarial_chat_system_prompt=SeedPrompt(value="adversarial", parameters=["objective"]),
+            ),
+            SeedPrompt(value="alone", dataset_name="rows"),
+        ],
+        added_by="tester",
+    )
+
+    [summary] = await sqlite_instance.get_seed_dataset_summaries_async()
+
+    assert (summary.logical_examples, summary.seed_pieces, summary.objectives) == (4, 8, 3)
+    assert (summary.objective_rows, summary.prompt_rows, summary.attached_prompts) == (2, 2, 4)
+    assert summary.seed_types == ("objective", "prompt", "simulated_conversation")
+    assert SeedDatasetSummary.count_attached_prompts(seed_pieces=3, rows=1) == 2

@@ -42,6 +42,7 @@ import type {
   AttackSummary,
   AttackMetadata,
   AttackListResponse,
+  DatasetInfo,
   DatasetListResponse,
   SeedExampleDetailResponse,
   SeedExampleListParams,
@@ -1114,6 +1115,15 @@ export const datasetsApi = {
       params: { selection_key: selectionKey },
       signal,
     }))
+    return response.data
+  },
+
+  /**
+   * Loads one dataset from its registered provider unless it is already stored.
+   * Large providers can take minutes, so this uses the scan load's timeout.
+   */
+  loadDataset: async (selectionKey: string): Promise<DatasetInfo> => {
+    const response = await apiClient.post('/datasets/load', { selection_key: selectionKey }, { timeout: 300_000 })
     return response.data
   },
 }

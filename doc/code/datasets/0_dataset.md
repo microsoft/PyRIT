@@ -162,7 +162,12 @@ provenance are retained. Existing `get_seeds_async()` reconstruction is unchange
   as stored records, identified by `seed_type`. Configuration fields such as `num_turns`
   remain in the stored JSON `value`; browsing does not resolve them into live seed objects.
 
-Get the `selection_key` from `GET /api/datasets`. The unnamed key `dataset:unnamed` includes
+Get the `selection_key` from `GET /api/datasets`. Each loaded dataset there counts its rows
+the way the browser lists them: `objective_rows` have an objective, `prompt_rows` have only
+prompts, and `attached_prompts` are the other stored seeds. `seed_types` lists the stored
+seed types. `POST /api/datasets/load` with a named dataset's `selection_key` loads it from
+its registered provider unless memory already stores it, and returns the dataset; a name
+without a provider returns 400. The unnamed key `dataset:unnamed` includes
 NULL and empty dataset names. The example ID is the `prompt_group_id`, or the seed ID when
 the seed has no group. Only members in the selected dataset are returned.
 
@@ -179,8 +184,15 @@ Examples sort by the earliest member `date_added`, newest first, then by canonic
 example ID, descending. SQLite and Azure SQL use the same UUID order. A
 cursor is valid only for the same `selection_key` and filters. Other cursors return 400.
 
-Each list item has a preview of the first text member: at most 100 characters, with `...`
-and `preview_truncated` when it is shortened. Media members show only the file name.
+Each list item previews its main seed, named by `preview_seed_id`: the objective, or
+else the first prompt, preferring text. The preview has at most 500 characters, with `...`
+and `preview_truncated` when it is shortened. A contextual objective, such as a HarmBench
+contextual behavior, stores its context and request joined by `ContextualObjective`; the
+preview shows the request, and `context_preview` shows up to 300 characters of the context.
+Detail members return the two parts as `request` and `context`, and `value` keeps the stored
+text. `preview_media` lists the images, audio, and video in the same turn as a previewed
+prompt, and `attached_prompts` counts the members beyond the previewed one. A media main
+seed shows only its file name.
 HTTP(S) media URLs are recognized regardless of scheme case or leading whitespace;
 their authority, query, and fragment are excluded from the preview.
 Standalone absolute paths and URLs stored as text show `[Text reference]` rather than

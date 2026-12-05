@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import Field
 
 from pyrit.backend.models import (
+    DatasetInfo,
     DatasetListResponse,
     ProblemDetail,
 )
@@ -26,6 +27,7 @@ from pyrit.backend.models.common import (
 )
 from pyrit.backend.models.datasets import (
     DatasetDeletionResponse,
+    DatasetLoadRequest,
     DatasetMutationResponse,
     DatasetUploadResponse,
     SeedExampleDetailResponse,
@@ -165,6 +167,24 @@ async def list_datasets(loaded_only: bool = False) -> DatasetListResponse:  # py
     """
     service = get_dataset_service()
     return await service.list_datasets_async(loaded_only=loaded_only)
+
+
+@router.post(
+    "/load",
+    response_model=DatasetInfo,
+    responses={
+        400: {"model": ProblemDetail, "description": "Invalid selection key, or no registered provider for it"},
+        502: {"model": ProblemDetail, "description": "The provider stored no seeds"},
+    },
+)
+async def load_dataset_async(request: DatasetLoadRequest) -> DatasetInfo:
+    """
+    Load one dataset from its registered provider unless memory already stores it.
+
+    Returns:
+        DatasetInfo: The dataset with its stored facts.
+    """
+    return await get_dataset_service().load_dataset_async(selection_key=request.selection_key)
 
 
 @router.get(
