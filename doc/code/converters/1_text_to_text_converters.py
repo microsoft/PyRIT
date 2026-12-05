@@ -421,6 +421,21 @@ print("Option Order:", order_result.output_text)
 assert list(json.loads(order_result.output_text)["questions"]["route"]["criteria"]) == ["other", "refund", "billing"]
 
 # %% [markdown]
+# #### Fenced code selection
+#
+# `FencedCodeConverter` returns the one fenced code block in an accepted language, for example to run a
+# model's reply with [program execution scoring](../scoring/7_program_execution_scorer.ipynb). Text without
+# a code fence is returned unchanged. Other text without exactly one closed, non-empty accepted block raises
+# `ProgramSelectionError`.
+
+# %%
+from pyrit.converter import FencedCodeConverter
+
+reply = "Here is the program:\n\n```python\nprint(int(input()) ** 2)\n```\n\nIt prints the square."
+code_result = await FencedCodeConverter(languages=["python", "py"]).convert_async(prompt=reply)  # type: ignore
+print(code_result.output_text, end="")
+
+# %% [markdown]
 # ### 1.4 Token Smuggling Converters
 #
 # These converters use Unicode variation selectors and other techniques to hide text:

@@ -56,11 +56,10 @@ print(f"Direct execution: {run.events[0].stdout.strip()}")
 # Wrong output, unexpected exits, and enforced resource/time limits fail a case. Infrastructure
 # failures or insufficient evidence leave the verdict undetermined.
 #
-# Program text runs verbatim. To score a stored model response that mixes prose and code, import
-# `FencedCodeConverter` from `pyrit.converter` and give the source
-# `message_program_converter=FencedCodeConverter(languages=["python"])`. It selects the one
-# accepted fenced block without changing the stored message. Missing, ambiguous, empty or unclosed
-# blocks leave the verdict undetermined. Direct content still runs verbatim; replay never converts again.
+# To score a stored reply that mixes prose and code, give the source
+# `message_program_converter=FencedCodeConverter(languages=["python"])`, with languages that match the
+# runtime profile. It runs the reply's one Python block, or a reply without code fences as written; other
+# replies leave the verdict undetermined.
 
 # %%
 from pyrit.memory import CentralMemory

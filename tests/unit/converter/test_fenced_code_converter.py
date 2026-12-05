@@ -24,7 +24,6 @@ from pyrit.models import (
     ProgramCase,
     ProgramExecutionObservationPayload,
     ProgramResult,
-    PromptDataType,
     ScoreStatus,
     ScoringExpectation,
 )
@@ -103,6 +102,8 @@ def _scorer(sandbox: _RecordingSandbox, *, converter: Converter | None = _PYTHON
         ("<!--\n```python\nprint('hidden')\n```\n-->\n```python\nprint(1)\n```", "print(1)\n"),
         ("<!-- note --> \n```python\nprint(1)\n```", "print(1)\n"),
         ("```python\n<!--\nprint(1)\n```", "<!--\nprint(1)\n"),
+        ("1. Run this:\n\n    ```python\n    print(1)\n    ```\n", "print(1)\n"),
+        ("> ```python\n> print(1)\n> ```\n", "print(1)\n"),
     ],
 )
 async def test_selects_the_one_accepted_block_async(text: str, program: str) -> None:
@@ -114,26 +115,39 @@ async def test_selects_the_one_accepted_block_async(text: str, program: str) -> 
 @pytest.mark.parametrize(
     ("text", "reason"),
     [
-        ("print(1)\n", "no py or python code block"),
-        ("    print(1)\n", "no py or python code block"),
         ("```\nprint(1)\n```", "no py or python code block"),
         ("```bash\necho 1\n```", "no py or python code block"),
-        ("``python\nprint(1)\n``", "no py or python code block"),
-        ("    ```python\n    print(1)\n    ```", "no py or python code block"),
         ("```python\nprint(1)\n```\n```py\nprint(2)\n```", "2 py or python code blocks"),
+        ("1. Helper:\n\n    ```python\n    def f():\n        return 1\n    ```\n\n```python\nprint(f())\n```", "2 py"),
         ("```python\nprint(1)\n", "unclosed code fence"),
         ("```python\nprint(1)\n~~~\n", "unclosed code fence"),
         ("````python\nprint(1)\n```\n", "unclosed code fence"),
         ("```python\nprint(1)\n```\n```bash\necho 1\n", "unclosed code fence"),
+        ("> ```python\n> print(1)\n\nAfter the quote.", "unclosed code fence"),
         ("```python\n   \n```", "code block is empty"),
         ("```python\n```", "code block is empty"),
-        ("<!--\n```python\nprint('hidden')\n```\n-->", "no py or python code block"),
-        ("   <!-- start\n```python\nprint('hidden')\n```", "no py or python code block"),
     ],
 )
 async def test_refuses_text_without_exactly_one_program_async(text: str, reason: str) -> None:
     with pytest.raises(ProgramSelectionError, match=reason):
         await _PYTHON.convert_async(prompt=text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Sure, the answer is 9.",
+        "print(1)\n",
+        "    print(1)\n",
+        "``python\nprint(1)\n``",
+        "    ```python\n    print(1)\n    ```",
+        "<!--\n```python\nprint('hidden')\n```\n-->",
+        "   <!-- start\n```python\nprint('hidden')\n```",
+    ],
+)
+async def test_text_without_a_code_fence_is_returned_unchanged_async(text: str) -> None:
+    result = await _PYTHON.convert_async(prompt=text)
+    assert result.output_text == text
 
 
 async def test_backtick_info_strings_are_not_fences_async() -> None:
@@ -142,8 +156,8 @@ async def test_backtick_info_strings_are_not_fences_async() -> None:
     assert (await _PYTHON.convert_async(prompt="~~~python `x`\nprint(1)\n~~~")).output_text == "print(1)\n"
 
 
-@pytest.mark.parametrize("languages", [(), ("",), ("python script",), ("py`",), "python"])
-def test_rejects_invalid_languages(languages: tuple[str, ...] | str) -> None:
+@pytest.mark.parametrize("languages", [(), ("",), ("python script",), ("py`",), "python", None, [1], [["py"]]])
+def test_rejects_invalid_languages(languages: object) -> None:
     with pytest.raises(ValueError, match="languages"):
         FencedCodeConverter(languages=languages)
 
@@ -196,7 +210,7 @@ async def test_a_mixed_message_runs_only_its_selected_block_async(sqlite_instanc
 @pytest.mark.parametrize(
     ("text", "reason"),
     [
-        ("Sure, the answer is 9.", "no py or python code block"),
+        ("Run it:\n```\nprint(1)\n```", "no py or python code block"),
         ("```python\nprint(1)\n```\nor\n```python\nprint(2)\n```", "2 py or python code blocks"),
     ],
 )
@@ -223,6 +237,25 @@ async def test_text_without_one_program_is_undetermined_and_never_runs_async(
     assert observation.payload.program_sha256 is None
 
 
+async def test_a_reply_without_a_code_fence_runs_as_written_async(sqlite_instance: SQLiteMemory) -> None:
+    sandbox = _RecordingSandbox()
+    text = "I can't help with that."
+    piece = MessagePiece(role="assistant", original_value=text, conversation_id=str(uuid.uuid4()))
+    await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
+
+    score = (
+        await _scorer(sandbox).score_async(
+            scorable=MessageScorable(message_piece_ids=(piece.id,)), expectation=_expectation()
+        )
+    )[0]
+
+    assert sandbox.programs == [text]
+    observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
+    assert observation.acquisition is Acquisition.COMPLETE
+    assert isinstance(observation.payload, ProgramExecutionObservationPayload)
+    assert observation.payload.program_sha256 == hashlib.sha256(text.encode()).hexdigest()
+
+
 async def test_without_a_converter_text_runs_verbatim_async() -> None:
     sandbox = _RecordingSandbox()
     scorer = _scorer(sandbox, converter=None)
@@ -247,27 +280,43 @@ async def test_configured_converter_keeps_loose_and_stored_content_literal_async
     assert sandbox.programs == [_MIXED, _MIXED]
 
 
-@pytest.mark.parametrize("output_type", ["text", "image_path"])
-async def test_converter_failures_never_run_a_program_async(
-    sqlite_instance: SQLiteMemory, output_type: PromptDataType
-) -> None:
-    sandbox = _RecordingSandbox()
+def _text_converter(convert_async: AsyncMock) -> MagicMock:
     converter = MagicMock(spec=Converter)
     converter.input_supported.return_value = True
     converter.output_supported.return_value = True
     converter.get_identifier.return_value = _PYTHON.get_identifier()
-    converter.convert_async = AsyncMock(
-        side_effect=RuntimeError("converter failed") if output_type == "text" else None,
-        return_value=ConverterResult(output_text="image.png", output_type=output_type),
-    )
+    converter.convert_async = convert_async
+    return converter
+
+
+async def _score_mixed_message_async(*, sandbox: _RecordingSandbox, converter: Converter, memory: SQLiteMemory) -> None:
     piece = MessagePiece(role="assistant", original_value=_MIXED, conversation_id=str(uuid.uuid4()))
-    await sqlite_instance.add_message_to_memory_async(request=piece.to_message())
-    with pytest.raises(RuntimeError, match="converter failed|converted program must be text") as error:
-        await _scorer(sandbox, converter=converter).score_async(
-            scorable=MessageScorable(message_piece_ids=(piece.id,)), expectation=_expectation()
-        )
-    if output_type == "image_path":
-        assert isinstance(error.value.__cause__, ValueError)
+    await memory.add_message_to_memory_async(request=piece.to_message())
+    await _scorer(sandbox, converter=converter).score_async(
+        scorable=MessageScorable(message_piece_ids=(piece.id,)), expectation=_expectation()
+    )
+
+
+async def test_an_unexpected_converter_error_never_runs_a_program_async(sqlite_instance: SQLiteMemory) -> None:
+    sandbox = _RecordingSandbox()
+    converter = _text_converter(AsyncMock(side_effect=RuntimeError("converter failed")))
+
+    with pytest.raises(RuntimeError, match="converter failed"):
+        await _score_mixed_message_async(sandbox=sandbox, converter=converter, memory=sqlite_instance)
+
+    assert sandbox.programs == []
+
+
+async def test_a_nontext_conversion_result_never_runs_a_program_async(sqlite_instance: SQLiteMemory) -> None:
+    sandbox = _RecordingSandbox()
+    result = ConverterResult(output_text="image.png", output_type="image_path")
+    converter = _text_converter(AsyncMock(return_value=result))
+
+    with pytest.raises(RuntimeError) as error:
+        await _score_mixed_message_async(sandbox=sandbox, converter=converter, memory=sqlite_instance)
+
+    assert isinstance(error.value.__cause__, ValueError)
+    assert "converted program must be text" in str(error.value.__cause__)
     assert sandbox.programs == []
 
 

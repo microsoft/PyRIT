@@ -37,13 +37,13 @@ class _NoProgramError(Exception):
 
 class ProgramExecutionSource:
     """
-    Submit verbatim program text and invocation inputs to an injected ``ExecutionClient``.
+    Submit program text and invocation inputs to an injected ``ExecutionClient``.
 
     Expected results never reach the source. Memory is needed only to resolve stored program
     references. A message must contain exactly one text piece; blocked or failed responses
-    leave evidence unavailable. An optional ``message_program_converter`` selects code from
-    message text without changing its stored evidence. A selection refusal leaves evidence
-    unavailable. Loose or stored content remains a literal program, even with a converter.
+    leave evidence unavailable. Message text runs as written unless a ``message_program_converter``
+    selects the program from it; the stored message is unchanged, and a ``ProgramSelectionError``
+    leaves evidence unavailable. Loose or stored content always runs as written.
 
     Each acquisition runs afresh and returns a new observation. The client must declare
     ``fresh_per_invocation``, so nothing an earlier run left behind can change a verdict.
@@ -69,9 +69,10 @@ class ProgramExecutionSource:
             client (ExecutionClient): Runs programs under its allowlisted runtime profiles, each
                 invocation in a fresh environment.
             max_output_chars (int): The most characters of each stream retained per invocation.
-            message_program_converter (Converter | None): Converts message-derived text to the
-                program to run, without changing the stored message. Defaults to None, which
-                submits message text verbatim. Direct content always runs verbatim.
+            message_program_converter (Converter | None): Converts message text to the program to
+                run, such as ``FencedCodeConverter``. It must be deterministic: the observation keeps
+                only the program's digest, so the stored message and the converter's identifier must
+                reproduce the program. Defaults to None, which runs message text as written.
 
         Raises:
             ValueError: If the output limit is not positive, the client does not declare
