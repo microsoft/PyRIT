@@ -23,7 +23,7 @@ class UnicodeConfusableConverter(Converter):
     By default every character that has a look-alike is replaced. With a ``budget``, exactly that many
     characters are replaced, at randomly chosen positions, like the homoglyph perturbation from Boucher et al.,
     "Bad Characters: Imperceptible NLP Attacks" (arXiv:2106.09898). The look-alikes come from the selected
-    source package, which offers more substitutes than the paper's homoglyph set. Budgeted positions are
+    source package rather than the paper's homoglyph set (Unicode intentional.txt). Budgeted positions are
     grapheme clusters: only a cluster's base character is replaced, so combining marks stay in place, and
     whitespace is never replaced.
     """

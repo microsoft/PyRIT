@@ -115,6 +115,11 @@ async def test_convert_async_budget_above_what_fits_raises(prompt: str, most_pai
         await BidiSwapConverter(budget=budget, seed=0).convert_async(prompt=prompt)
 
 
+async def test_convert_async_budget_far_above_prompt_length_raises() -> None:
+    with pytest.raises(ValueError, match="cannot apply budget=1000000 .* only 2 "):
+        await BidiSwapConverter(budget=1_000_000, seed=0).convert_async(prompt="abcde")
+
+
 @pytest.mark.parametrize(
     "prompt",
     [
@@ -133,11 +138,11 @@ async def test_convert_async_never_swaps_separators_or_right_to_left_letters(pro
 
 
 async def test_convert_async_keeps_grapheme_clusters() -> None:
-    family = "\U0001f468‍\U0001f469‍\U0001f467"
+    family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
 
-    result = await BidiSwapConverter(seed=0).convert_async(prompt=f"{family}é")
+    result = await BidiSwapConverter(seed=0).convert_async(prompt=f"{family}e\u0301")
 
-    assert result.output_text == _swap(family, "é")
+    assert result.output_text == _swap(family, "e\u0301")
 
 
 async def test_convert_async_is_reproducible_with_seed() -> None:

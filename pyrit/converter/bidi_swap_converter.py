@@ -143,9 +143,10 @@ class BidiSwapConverter(Converter):
             swappable[index] and swappable[index + 1] and clusters[index] != clusters[index + 1]
             for index in range(len(clusters) - 1)
         ]
-        ways = self._count_placements(eligible=eligible, budget=self._budget)
-        if not ways[0][self._budget]:
-            fit = max(count for count in range(self._budget + 1) if ways[0][count])
+        most = min(self._budget, len(clusters) // 2)
+        ways = self._count_placements(eligible=eligible, budget=most)
+        if most < self._budget or not ways[0][most]:
+            fit = max(count for count in range(most + 1) if ways[0][count])
             raise ValueError(
                 f"{type(self).__name__} cannot apply budget={self._budget} to this prompt: only {fit} "
                 "swappable pairs fit"
