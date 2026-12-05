@@ -119,7 +119,7 @@ function AuthorsFact({ authors, groups }: { authors: readonly string[]; groups: 
   return (
     <Fact term="Authors">
       {listed ? (
-        <Popover positioning="below-start" withArrow>
+        <Popover inline positioning="below-start" withArrow>
           <PopoverTrigger disableButtonEnhancement>
             <Link as="button" className={styles.authorsButton}>{lead}</Link>
           </PopoverTrigger>

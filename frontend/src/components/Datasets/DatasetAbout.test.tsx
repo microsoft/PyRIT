@@ -173,6 +173,9 @@ describe('DatasetAbout', () => {
     expect(within(everyone).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
       'Mantas Mazeika', 'Long Phan', 'Xuwang Yin', 'Center for AI Safety', 'UIUC',
     ])
+    // The list renders in place, so a screen reader reaches it right after its trigger.
+    expect(about).toContainElement(everyone)
+    expect(authors.compareDocumentPosition(everyone) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('shows a single author by full name without a list', () => {

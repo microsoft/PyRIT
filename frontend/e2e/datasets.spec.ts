@@ -490,6 +490,40 @@ test.describe("dataset example table", () => {
     });
   }
 
+  test("draws a long authors list over the row toolbar below the card", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const authors = Array.from({ length: 12 }, (_, index) => `Author ${index + 1} Surname`);
+    await mockDatasetExamples(page, EXAMPLE_DETAIL, [
+      { ...DATASET, authors, groups: ["Lab A", "Lab B", "Lab C"], first_added_at: "2026-11-30T17:42:10Z" },
+    ]);
+    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
+
+    const about = page.getByRole("region", { name: "About harmbench" });
+    await about.getByRole("button", { name: "Surname et al." }).click();
+    const everyone = page.getByRole("group", { name: "Authors and groups" });
+    await expect(everyone.getByRole("listitem")).toHaveCount(15);
+    const list = await everyone.boundingBox();
+    const toolbar = await page.getByRole("search", { name: "Search and filter rows" }).boundingBox();
+    if (!list || !toolbar) throw new Error("Expected the authors list and the row toolbar on screen");
+    // The list renders in place and reaches down over the toolbar, which must not draw on top of it.
+    const overlap = {
+      left: Math.max(list.x, toolbar.x),
+      right: Math.min(list.x + list.width, toolbar.x + toolbar.width),
+      top: Math.max(list.y, toolbar.y),
+      bottom: Math.min(list.y + list.height, toolbar.y + toolbar.height),
+    };
+    expect(overlap.right).toBeGreaterThan(overlap.left);
+    expect(overlap.bottom).toBeGreaterThan(overlap.top);
+    const listOnTop = await everyone.evaluate((surface, box) => {
+      const points = [0.25, 0.5, 0.75].map((across) => document.elementFromPoint(
+        box.left + (box.right - box.left) * across,
+        (box.top + box.bottom) / 2,
+      ));
+      return points.every((point) => point !== null && surface.contains(point));
+    }, overlap);
+    expect(listOnTop).toBe(true);
+  });
+
   test("shows when a dataset without a source was added and that it declares no license", async ({ page }) => {
     await mockDatasetExamples(page, EXAMPLE_DETAIL, [{ ...DATASET, first_added_at: "2026-11-30T12:00:00Z" }]);
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);

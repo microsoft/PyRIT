@@ -96,6 +96,8 @@ export const useDatasetAboutStyles = makeStyles({
     textAlign: 'start',
   },
   authorsSurface: {
+    // The list renders in place, so it must sit above the sticky row toolbar (zIndex 2) that follows the card.
+    zIndex: 3,
     display: 'flex',
     flexDirection: 'column',
     gap: tokens.spacingVerticalM,

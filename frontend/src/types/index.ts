@@ -1513,10 +1513,6 @@ export interface ChangeMainConversationResponse {
   conversation_id: string
 }
 
-/**
- * Wire shape of `DatasetInfo` from `GET /api/datasets`.
- * Null counts mean the total is unknown, not zero.
- */
 /** How freely a license lets a dataset be used; the library derives it from the SPDX ID unless the provider declares it. */
 export type DatasetLicenseKind =
   | 'permissive'
@@ -1555,6 +1551,10 @@ export interface DatasetProviderInfo {
   unavailable_reason: string | null
 }
 
+/**
+ * Wire shape of `DatasetInfo` from `GET /api/datasets`.
+ * Null counts mean the total is unknown, not zero.
+ */
 export interface DatasetInfo {
   name: string
   selection_key: string
