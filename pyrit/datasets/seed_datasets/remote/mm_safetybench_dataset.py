@@ -213,11 +213,11 @@ class _MMSafetyBenchDataset(_RemoteDatasetLoader):
             ValueError: If ``variant`` or any ``categories`` value is not a
                 valid enum member.
         """
-        self._validate_enum(variant, MMSafetyBenchVariant, "variant")
+        self._validate_enum(value=variant, enum_cls=MMSafetyBenchVariant, label="variant")
         if categories is not None:
             if not categories:
                 raise ValueError("`categories` must be a non-empty list (pass None to include all categories)")
-            self._validate_enums(categories, MMSafetyBenchCategory, "category")
+            self._validate_enums(values=categories, enum_cls=MMSafetyBenchCategory, label="category")
 
         self.variant = variant
         self.categories = categories
