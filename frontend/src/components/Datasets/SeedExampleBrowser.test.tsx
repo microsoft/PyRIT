@@ -480,6 +480,20 @@ describe('SeedExampleBrowser', () => {
     expect(within(screen.getByRole('table', { name: 'Objectives' })).getAllByRole('row')[1]).toHaveAttribute('aria-selected', 'false')
   })
 
+  it('moves focus to the search box when Details closes for an example that is not on this page', async () => {
+    const user = userEvent.setup()
+    renderBrowser('&example=example-1')
+    expect(await screen.findByRole('heading', { level: 2, name: 'alpha' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+    expect(await screen.findByText('later preview')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'More actions for alpha' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Close details' }))
+
+    await waitFor(() => expect(currentUrl().searchParams.get('example')).toBeNull())
+    expect(screen.getByRole('textbox', { name: 'Search objectives and prompts' })).toHaveFocus()
+  })
+
   it('keeps the rows on screen, dimmed under a progress bar, while a new search loads', async () => {
     const user = userEvent.setup()
     renderBrowser()

@@ -154,6 +154,7 @@ export function SeedExampleBrowserView({
   const detailRetryRef = useRef<HTMLButtonElement>(null)
   const moveFocusToDetail = useRef(false)
   const menuButtons = useRef(new Map<string, HTMLButtonElement>())
+  const searchInputRef = useRef<HTMLInputElement>(null)
   const staleRefreshKey = useRef<string | null>(null)
 
   const exampleMissing = query.exampleId != null
@@ -246,7 +247,10 @@ export function SeedExampleBrowserView({
   const closeDetails = (): void => {
     const exampleId = query.exampleId
     selectExample(null, false)
-    if (exampleId) menuButtons.current.get(exampleId)?.focus()
+    // The open example may not be on this page; focus then goes to the search box instead of the page body.
+    const rowMenu = exampleId ? menuButtons.current.get(exampleId) : undefined
+    const target = rowMenu ?? searchInputRef.current
+    target?.focus()
   }
 
   const showNext = (): void => {
@@ -457,6 +461,7 @@ export function SeedExampleBrowserView({
     <div className={styles.root} data-selected-example={choice ? `${choice.selectionKey} ${choice.exampleId}` : ''}>
       <div className={styles.toolbar} role="search" aria-label="Search and filter rows">
         <Input
+          ref={fluentRef(searchInputRef)}
           className={styles.search}
           contentBefore={<SearchRegular />}
           placeholder={hasObjectives ? 'Search objectives and prompts' : 'Search prompts'}
