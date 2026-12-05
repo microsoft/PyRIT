@@ -149,7 +149,7 @@ export default function ParameterField({
           className={styles.control}
           value={current}
           placeholder={hasDisplayDefault
-            ? showDefaultHint ? `Defaults to ${defaultText}` : String(defaultText)
+            ? showDefaultHint ? `Defaults to ${defaultText}` : defaultText
             : '{"key": "value"}'}
           disabled={disabled}
           resize="vertical"

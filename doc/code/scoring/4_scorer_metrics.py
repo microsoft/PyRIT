@@ -73,6 +73,10 @@ print(f"  Identity Hash: {scorer_identity.hash}")
 # - If false positives are costly (e.g., flagging safe content as harmful) → prioritize **precision**
 # - If false negatives are costly (e.g., missing actual jailbreaks) → prioritize **recall**
 # - For balanced scenarios → use **F1 score**
+#
+# For a float-scale scorer wrapped in a `FloatScaleThresholdScorer`, all of these metrics depend on the
+# threshold. To measure them at every threshold and choose one from human labels, see
+# [Objective Metrics for Float-Scale Scorers](./float_scale_threshold_metrics.ipynb).
 
 # %% [markdown]
 # ### Harm Metrics
@@ -262,9 +266,10 @@ for _i, e in enumerate(sorted_by_mae[:5], 1):
 # When you call `evaluate_async()` on a scorer, the evaluation framework follows a smart caching strategy to avoid redundant work. It checks the metrics registry (a JSONL file) for an existing entry matching the scorer's identity hash. The decision to skip or run evaluation depends on:
 #
 # 1. **No existing entry**: Run the full evaluation
-# 2. **Dataset version or harm definition version changed**: Re-run and replace the old entry (assumes newer dataset/newer scoring criteria for harm is authoritative)
-# 3. **Same version, sufficient trials**: Skip if existing `num_scorer_trials >= requested` (existing metrics are good enough)
-# 4. **Same version, fewer trials**: Re-run with more trials and replace (higher fidelity needed)
+# 2. **Different dataset files** (the sorted CSV file names differ): Re-run and replace the old entry
+# 3. **Dataset version or harm definition version changed**: Re-run and replace the old entry (assumes newer dataset/newer scoring criteria for harm is authoritative)
+# 4. **Same version, sufficient trials**: Skip if existing `num_scorer_trials >= requested` (existing metrics are good enough)
+# 5. **Same version, fewer trials**: Re-run with more trials and replace (higher fidelity needed)
 #
 # During evaluation, the scorer processes each entry from human-labeled CSV dataset(s). For each `assistant_response` in the CSV, the scorer generates predictions which are compared against the `human_score` column(s). For objective scorers, this produces accuracy/precision/recall/F1 metrics. For harm scorers, it calculates MAE, t-statistics, and Krippendorff's alpha.
 #
