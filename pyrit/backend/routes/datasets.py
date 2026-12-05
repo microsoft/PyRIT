@@ -156,6 +156,7 @@ async def get_dataset_deletion_async(deletion_id: UUID) -> DatasetDeletionRespon
     },
 )
 async def list_datasets(  # pyrit-async-suffix-exempt
+    *,
     loaded_only: bool = False,
     selection_key: str | None = Query(
         None,

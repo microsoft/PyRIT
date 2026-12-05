@@ -592,17 +592,17 @@ class DatasetService:
             return (label if seed.data_type in MEDIA_PATH_DATA_TYPES and label else f"[{seed.data_type}]"), None, False
         contextual = ContextualObjective.from_seed(seed)
         if contextual is not None:
-            request, request_cut = cls._clip(contextual.request, _PREVIEW_MAX_LEN)
-            context, context_cut = cls._clip(contextual.context, _CONTEXT_PREVIEW_MAX_LEN)
+            request, request_cut = cls._clip(contextual.request, max_len=_PREVIEW_MAX_LEN)
+            context, context_cut = cls._clip(contextual.context, max_len=_CONTEXT_PREVIEW_MAX_LEN)
             return request, context, request_cut or context_cut
         value = seed.value.lstrip()
         if ntpath.isabs(value) or posixpath.isabs(value) or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", value):
             return "[Text reference]", None, False
-        preview, truncated = cls._clip(seed.value, _PREVIEW_MAX_LEN)
+        preview, truncated = cls._clip(seed.value, max_len=_PREVIEW_MAX_LEN)
         return preview or "[text]", None, truncated
 
     @staticmethod
-    def _clip(text: str, max_len: int) -> tuple[str, bool]:
+    def _clip(text: str, *, max_len: int) -> tuple[str, bool]:
         return format_last_message_preview(value=text, data_type="text", max_len=max_len) or "", len(text) > max_len
 
     @staticmethod
