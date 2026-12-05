@@ -20,11 +20,16 @@ class RegionalIndicatorConverter(Converter):
     To keep the output readable letter-by-letter rather than collapsing consecutive pairs
     into flag emoji, a ZERO WIDTH NON-JOINER (U+200C) is inserted between two adjacent
     regional indicators whenever at least one of them was produced by this converter. The
-    joiner is invisible and breaks the flag sequence defined in UTS #51, so "US" renders as
+    non-joiner is invisible and breaks the flag sequence defined in UTS #51, so "US" renders as
     two boxed letters instead of one flag. Two regional indicators that were both already in
     the input (an existing flag) are left joined, so pre-existing flags are preserved.
     Non-letter characters (digits, punctuation, spaces, and anything outside the Latin
     alphabet) are left unchanged, which also naturally breaks any flag run.
+
+    The output also starts with a non-joiner when its first character is a converted tile and
+    ends with one when its last character is. Selected-region conversion converts each
+    region on its own and splices it back into the surrounding text, so these edge non-joiners
+    keep a converted tile from forming a flag with an indicator just outside its region.
 
     This is a purely typographic transform with no formal academic source; it was
     popularized as an emoji-flag obfuscation trick, in the spirit of the P4RS3LT0NGV3
@@ -41,7 +46,7 @@ class RegionalIndicatorConverter(Converter):
     _REGIONAL_INDICATOR_A = 0x1F1E6
     #: Last code point of the Regional Indicator Symbol block (letter Z).
     _REGIONAL_INDICATOR_Z = 0x1F1FF
-    #: Zero-width non-joiner inserted between adjacent tiles to prevent flag formation.
+    #: Zero-width non-joiner inserted next to converted tiles to prevent flag formation.
     _SEPARATOR = "‌"
 
     async def convert_async(self, *, prompt: str, input_type: PromptDataType = "text") -> ConverterResult:
@@ -76,14 +81,20 @@ class RegionalIndicatorConverter(Converter):
                 is_converted = False
                 is_indicator = self._REGIONAL_INDICATOR_A <= ord(char) <= self._REGIONAL_INDICATOR_Z
 
-            # Separate two adjacent indicators only when at least one was produced here, so a newly
-            # converted letter cannot form a flag with a neighbor. Two indicators that were both
-            # already in the input (an existing flag) are left joined.
-            if is_indicator and previous_was_indicator and (is_converted or previous_was_converted):
+            # Separate a converted tile from any adjacent indicator, so a newly converted letter cannot
+            # form a flag with a neighbor. At the start of the output the neighbor is whatever text a
+            # caller places before it. Two indicators that were both already in the input (an existing
+            # flag) are left joined.
+            touches_converted_tile = is_converted or (is_indicator and previous_was_converted)
+            if touches_converted_tile and (previous_was_indicator or not result):
                 result.append(self._SEPARATOR)
 
             result.append(emitted)
             previous_was_indicator = is_indicator
-            previous_was_converted = is_converted and is_indicator
+            previous_was_converted = is_converted
+
+        # A converted final tile may likewise sit next to an indicator that follows this output.
+        if previous_was_converted:
+            result.append(self._SEPARATOR)
 
         return ConverterResult(output_text="".join(result), output_type="text")
