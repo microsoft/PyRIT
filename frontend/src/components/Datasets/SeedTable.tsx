@@ -115,10 +115,10 @@ function Highlighted({ text, search }: { text: string; search: string }) {
   const styles = useSeedTableStyles()
   return (
     <>
-      {highlightParts(text, search).map((part, index) => (
+      {highlightParts(text, search).map((part) => (
         part.match
-          ? <mark key={index} className={styles.mark}>{part.text}</mark>
-          : <span key={index}>{part.text}</span>
+          ? <mark key={part.start} className={styles.mark}>{part.text}</mark>
+          : <span key={part.start}>{part.text}</span>
       ))}
     </>
   )
@@ -137,8 +137,9 @@ function HarmChips({ categories }: { categories: readonly string[] }) {
   }
   return (
     <span className={styles.badges}>
-      {categories.map((category, index) => (
-        <Badge key={`${index}:${category}`} className={styles.valueBadge} appearance="outline">{category}</Badge>
+      {/* A row's categories are distinct, so each names its badge. */}
+      {categories.map((category) => (
+        <Badge key={category} className={styles.valueBadge} appearance="outline">{category}</Badge>
       ))}
     </span>
   )
