@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 
 import { Button, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text } from '@fluentui/react-components'
 
-import { formatProgressSuccess, objectivePreview } from '@/components/AttackResults/attackAttemptFormatting'
+import { formatSeedGroupSuccess, objectivePreview } from '@/components/AttackResults/attackAttemptFormatting'
 import type {
   ScenarioActiveConversation,
   ScenarioComponentIdentity,
@@ -66,7 +66,7 @@ export default function ScenarioRunObjectivesSection({
             }}>
               {objectivePreview(seed.objective ?? null, seed.id)}
             </Button></TableCell>
-            <TableCell>{formatProgressSuccess(seed)}</TableCell>
+            <TableCell>{formatSeedGroupSuccess(seed)}</TableCell>
             <TableCell>{seed.completed}{seed.planned === null ? '' : ` / ${seed.planned}`}</TableCell>
           </TableRow>
         ))}</TableBody>

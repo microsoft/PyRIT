@@ -1,4 +1,6 @@
-import type { ScenarioProgressCounts, ScenarioProgressResult, ScenarioRunPlanAtomicGroup } from '@/types'
+import type {
+  ScenarioProgressCounts, ScenarioProgressResult, ScenarioRunPlanAtomicGroup, ScenarioSeedGroupProgress,
+} from '@/types'
 import { formatAnalyticsPercent } from '@/utils/attackAnalytics'
 
 const OBJECTIVE_PREVIEW_LENGTH = 96
@@ -9,6 +11,16 @@ export function formatProgressSuccess(counts: ScenarioProgressCounts): string {
       : formatAnalyticsPercent(counts.outcomes.success_rate_decided)
   }
   return counts.success_percentage === null ? 'Undetermined' : `${counts.success_percentage}%`
+}
+
+export function formatSeedGroupSuccess(seed: ScenarioSeedGroupProgress): string {
+  const trials = seed.outcomes
+  if (!trials || !seed.objective_summaries?.some((summary) => summary.planned > 1)) return formatProgressSuccess(seed)
+  const rate = trials.success_rate_decided === null ? 'Undetermined' : formatAnalyticsPercent(trials.success_rate_decided)
+  const details = [`${trials.successes}/${trials.total_decided} decided trials`]
+  if (trials.errors > 0) details.push(`${trials.errors} ${trials.errors === 1 ? 'error' : 'errors'}`)
+  if (trials.undetermined > 0) details.push(`${trials.undetermined} undetermined`)
+  return `${rate} (${details.join('; ')})`
 }
 
 /**

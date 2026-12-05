@@ -53,6 +53,7 @@ class ScenarioRunPlanSeedGroup(BaseModel):
     objective_sha256: str
     objective: str
     prompts: list["ScenarioRunPlanSeedPrompt"] = Field(default_factory=list)
+    seed_metadata: list[dict[str, Any]] | None = None
 
 
 class ScenarioRunPlanSeedPrompt(BaseModel):
@@ -356,6 +357,19 @@ class ScenarioObjectiveScorerStatistics(BaseModel):
     atomic_attacks: dict[str, ScenarioProgressCounts] = Field(default_factory=dict)
 
 
+class ScenarioObjectiveSummary(BaseModel):
+    """Read-time verdict and latest trial counts for one seed and technique configuration."""
+
+    seed_group_id: str
+    technique_name: str
+    technique_eval_hash: str
+    atomic_group_ids: list[str]
+    outcome: AttackOutcome | None = None
+    planned: int = Field(ge=1)
+    pending: int = Field(ge=0)
+    outcomes: OutcomeStatistics
+
+
 class ScenarioExecutionStatistics(BaseModel):
     """
     Effective execution-unit statistics for one scenario run, calculated by ``pyrit.analytics``.
@@ -381,6 +395,7 @@ class ScenarioExecutionStatistics(BaseModel):
     objective_scorers: list[ScenarioObjectiveScorerStatistics] = Field(default_factory=list)
     #: Whether one identified scorer judged every completed unit.
     objective_scorer_scope: ScenarioObjectiveScorerScope = ScenarioObjectiveScorerScope.NO_RESULTS
+    objective_summaries: list[ScenarioObjectiveSummary] = Field(default_factory=list)
 
 
 class ScenarioTechniqueProgress(ScenarioProgressCounts):
@@ -403,6 +418,8 @@ class ScenarioDisplayGroupProgress(ScenarioProgressCounts):
     atomic_attack_names: list[str]
     #: Member atomic group IDs, so clients can attribute attempts without matching display text.
     atomic_group_ids: list[str] = Field(default_factory=list)
+    #: Objective-verdict statistics from the complete saved plan, separate from trial outcomes.
+    objective_outcomes: OutcomeStatistics | None = None
 
 
 class ScenarioSeedGroupProgress(ScenarioProgressCounts):
@@ -410,6 +427,7 @@ class ScenarioSeedGroupProgress(ScenarioProgressCounts):
 
     id: str
     objective: str | None = None
+    objective_summaries: list[ScenarioObjectiveSummary] = Field(default_factory=list)
 
 
 class ScenarioAtomicGroupProgress(ScenarioProgressCounts):

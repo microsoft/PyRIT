@@ -705,24 +705,48 @@ offer a bounded restart. Copy/branch, manual continuation, export and assessment
 stay disabled until the selected transcript is complete; legacy active/manual
 read behavior is unchanged.
 
+### Scenario result artifacts
+
+`GET /api/scenarios/runs/{scenario_result_id}/artifacts` returns the selected
+run as JSON: its configuration, labels, run plan, and stored attack and
+independent-trial results. Completed, failed, and cancelled runs can be exported;
+active runs return 409. The existing `/results` endpoint remains completed-only.
+
+In `/scanner/history`, **Download artifacts** (left of **Rerun**) starts the
+download and shows a dismissible filename confirmation. The browser controls the
+destination; the page cannot report the final disk path or confirm file-write
+completion.
+
+New runs snapshot selected seeds' dataset fields under
+`metadata.run_plan.seed_groups[].seed_metadata[]`: seed IDs, dataset names,
+sources, attribution, harm categories, and custom metadata. Seed values remain
+in the plan's objectives and prompts. Resume preserves the original snapshots;
+older runs are not backfilled.
+
+The export includes all stored attack-result rows attributed to the selected run,
+including parent and independent-trial child records. Each record includes its
+saved final response and automated/human score when available, alongside
+conversation IDs and child/trial references. It is not a full conversation archive:
+complete transcripts, media files, and all intermediate/auxiliary scorer judgments
+are not included.
+
 ### Scenario result hierarchy
 
-These read-only APIs provide the backend foundation for compound-attack browsing.
-The Scenario run page integrates them into its existing "Atomic attack groups"
-tables, rather than displaying a second results section. Group summaries retain
-their server-derived totals while result rows expand into ordered saved children.
-Completion and success count logical execution units. The execution count uses
-the backend's raw producer attempt counts; neither is inferred from rendered
-rows. Missing or duplicate child references remain visible as saved positions,
-not additional results.
-Available flat execution rows remain usable while relationships load or if the
-hierarchy request fails, with an explicit loading/error notice.
+These read-only APIs expose saved compound-attack relationships and exact scenario
+counts independently of the selected result page. Completion and success count
+logical execution units; producer counts track raw attempts. Missing or duplicate
+child references occupy saved positions, not additional results.
 
-Clicking a result row or pressing Enter on it opens the attack details dialog.
-An explicit expansion button shows a compound result's saved children. The separate
-Conversation link opens Chat and preserves scenario-run provenance for its return
-breadcrumb. Hierarchy requests do not load transcript bodies;
-the Chat viewer loads saved evidence through the bounded conversation reads above.
+For complete saved plans, each seed's `objective_summaries` contains read-time
+verdicts and trial membership. Display-group `objective_outcomes` aggregates those
+verdicts; ordinary latest-unit `outcomes` describes trial results. See the shared
+[scenario analytics policy](../../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
+for grouping, verdict rules, denominators, and current versus historical errors.
+These summaries neither create stored parent results nor control resume.
+
+Hierarchy requests do not load transcript bodies. Use the bounded conversation
+reads above for saved evidence. The [frontend guide](../../frontend/README.md#scan-results-and-live-scan-attacks)
+describes result browsing and metric presentation.
 
 `GET /api/scenarios/runs/{scenario_result_id}/hierarchy?max_nodes=1000` returns a
 bounded tree preview grouped by atomic attack group. Roots are saved results with

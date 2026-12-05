@@ -29,6 +29,7 @@ from pydantic import ValidationError
 
 from pyrit.analytics.outcome_statistics import (
     combine_outcome_statistics,
+    compute_exhaustive_outcome,
     compute_outcome_statistics,
     success_percentage,
 )
@@ -46,6 +47,7 @@ from pyrit.models import (
     ScenarioObjectiveScorerAttribution,
     ScenarioObjectiveScorerScope,
     ScenarioObjectiveScorerStatistics,
+    ScenarioObjectiveSummary,
     ScenarioProducerCategoryCounts,
     ScenarioProducerCounts,
     ScenarioProgressCounts,
@@ -83,6 +85,9 @@ class _CountableAttempt(Protocol):
 
     @property
     def child_attack_result_ids(self) -> Sequence[str]: ...
+
+    @property
+    def timestamp(self) -> datetime: ...
 
 
 _AttemptT = TypeVar("_AttemptT", bound=_CountableAttempt)
@@ -604,6 +609,57 @@ def combine_execution_counts(counts: Iterable[ScenarioProgressCounts]) -> Scenar
     )
 
 
+def compute_objective_summaries(
+    *,
+    plan: ScenarioRunPlan,
+    attempts_by_unit: Mapping[ScenarioExecutionUnit, Sequence[_CountableAttempt]],
+) -> list[ScenarioObjectiveSummary]:
+    """
+    Group planned units by seed and technique, selecting each trial's latest top-level result.
+
+    The saved plan supplies missing trials, not a loaded result page or stored parent counts.
+    Verdicts use the same any-success policy as SequentialAttack; pending and error counts
+    describe completion independently of that verdict.
+
+    Returns:
+        list[ScenarioObjectiveSummary]: Computed summaries without synthetic attack results.
+    """
+    buckets: dict[tuple[str, str, str, str | None], list[ScenarioRunPlanAtomicGroup]] = {}
+    for group in plan.atomic_groups:
+        binding = group.objective_scorer_binding
+        for seed_id in group.seed_group_ids:
+            key = (
+                seed_id,
+                group.technique_label,
+                group.technique_eval_hash,
+                config_hash(binding.model_dump(mode="json")) if binding else None,
+            )
+            buckets.setdefault(key, []).append(group)
+    summaries: list[ScenarioObjectiveSummary] = []
+    for (seed_id, name, eval_hash, _), groups in buckets.items():
+        latest: list[AttackOutcome] = []
+        for group in groups:
+            unit = ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id=seed_id)
+            completions = [attempt for attempt in attempts_by_unit.get(unit, ()) if attempt.attempt_index is None]
+            if completions:
+                latest.append(
+                    max(completions, key=lambda attempt: (attempt.timestamp, attempt.attack_result_id)).outcome
+                )
+        summaries.append(
+            ScenarioObjectiveSummary(
+                seed_group_id=seed_id,
+                technique_name=name,
+                technique_eval_hash=eval_hash,
+                atomic_group_ids=[group.id for group in groups],
+                outcome=compute_exhaustive_outcome(latest) if latest else None,
+                planned=len(groups),
+                pending=len(groups) - len(latest),
+                outcomes=compute_outcome_statistics(Counter(latest)),
+            )
+        )
+    return summaries
+
+
 def compute_scenario_statistics(
     scenario_result: ScenarioResult,
     *,
@@ -748,6 +804,9 @@ def compute_scenario_statistics(
         unattributed_attempts=unattributed_attempts,
         objective_scorers=objective_scorers,
         objective_scorer_scope=objective_scorer_scope(objective_scorers),
+        objective_summaries=(
+            compute_objective_summaries(plan=plan, attempts_by_unit=attempts_by_unit) if plan is not None else []
+        ),
     )
 
 

@@ -181,6 +181,35 @@ longer in the registry. This is separate from the individual attack score in
 the outcome popover and the scan's attack-success rate. Missing evaluation
 metrics have an explicit unavailable state and a link to the scorer-metrics guide.
 
+When an objective has multiple planned trials, **Atomic attack groups** groups
+those results by objective.
+Each objective card shows its verdict and expands into numbered trials, with
+older executions available separately. Headers for groups with multiple
+trials show objective ASR, trial ASR, completion, and current errors.
+Expand **Execution history** within a group to see current trial errors,
+historical execution errors, and retries. Successful resume clears current
+errors without erasing execution history. Metrics use server summaries, not
+the currently loaded result rows. See the shared
+[scenario analytics policy](../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
+for populations and verdict rules.
+
+Single-trial objectives keep flat execution rows and ordinary success percentages,
+including in groups that also contain repeated objectives. **Datasets & objectives**
+shows dataset, objective, success rate, and completion without duplicating
+the cards' verdict and pending breakdowns.
+Groups without repeated objectives retain the
+compact Completed, Attack success, Errors, and Retries header. Retries or compound
+child results alone do not enable the multiple-trial layout.
+Artifact downloads, compound-child browsing, and error information remain
+available regardless of trial count.
+
+Result rows open attack details with a click or Enter; an explicit expansion
+button loads a compound result's saved children. The Conversation link opens
+Chat with a return breadcrumb to the run. Execution rows show Errors between
+Duration and Retries. Retry labels include **No retries** when none occurred.
+Flat rows remain available
+while relationships load or fail, with an explicit notice.
+
 ## Dataset catalog
 
 Chat drafts stay in memory while you visit Datasets and return. Text, attachments,

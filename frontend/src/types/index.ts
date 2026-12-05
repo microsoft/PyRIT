@@ -2339,6 +2339,7 @@ export interface ScenarioRunPlanSeedGroup {
   objective_sha256: string
   objective: string
   prompts: ScenarioRunPlanSeedPrompt[]
+  seed_metadata?: Array<Record<string, unknown>> | null
 }
 
 export interface ScenarioRunPlanSeedPrompt {
@@ -2469,11 +2470,25 @@ export interface ScenarioDisplayGroupProgress extends ScenarioProgressCounts {
   display_group: string
   atomic_attack_names: string[]
   atomic_group_ids: string[]
+  /** Library-computed objective verdict counts, unavailable without a complete saved plan. */
+  objective_outcomes?: OutcomeStatistics | null
 }
 
 export interface ScenarioSeedGroupProgress extends ScenarioProgressCounts {
   id: string
   objective?: string | null
+  objective_summaries?: ScenarioObjectiveSummary[]
+}
+
+export interface ScenarioObjectiveSummary {
+  seed_group_id: string
+  technique_name: string
+  technique_eval_hash: string
+  atomic_group_ids: string[]
+  outcome: AttackOutcome | null
+  planned: number
+  pending: number
+  outcomes: OutcomeStatistics
 }
 
 export interface ScenarioAtomicGroupProgress extends ScenarioProgressCounts {
