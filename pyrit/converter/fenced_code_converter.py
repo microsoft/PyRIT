@@ -92,7 +92,9 @@ class FencedCodeConverter(Converter):
         """
         if not self.input_supported(input_type):
             raise ValueError(f"Input type {input_type} not supported")
-        fences = [token for token in _BLOCK_PARSER.parse(prompt) if token.type == "fence"]
+        # The parser adds no line ending after the text's last line, so without one an unclosed fence there
+        # would end with a content line and look closed.
+        fences = [token for token in _BLOCK_PARSER.parse(prompt + "\n") if token.type == "fence"]
         if not fences:
             return ConverterResult(output_text=prompt, output_type="text")
         if not all(_is_closed(fence=fence) for fence in fences):
