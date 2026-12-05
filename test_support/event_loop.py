@@ -1,35 +1,43 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Function-scoped Windows test loops without TCP TIME_WAIT accumulation."""
+"""Release Windows event-loop wakeup ports without TCP TIME_WAIT accumulation."""
 
-import asyncio
 import socket
 import struct
-import sys
+from asyncio import proactor_events, selector_events
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, contextmanager
+from typing import Any
+from unittest.mock import patch
 
-if sys.platform == "win32":
-    from asyncio.windows_events import ProactorEventLoop
-
-    class _WindowsTestEventLoop(ProactorEventLoop):
-        _ssock: socket.socket | None
-        _csock: socket.socket | None
-
-        def close(self) -> None:
-            if self.is_running() or self.is_closed():
-                super().close()
-                return
-            # Only the loop's private wakeup sockets use abortive close, not application traffic.
-            try:
-                for wakeup_socket in (self._ssock, self._csock):
-                    if wakeup_socket is not None:
-                        wakeup_socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("HH", 1, 0))
-            finally:
-                super().close()
+_ABORTIVE_LINGER = struct.pack("HH", 1, 0)
 
 
-def new_test_event_loop() -> asyncio.AbstractEventLoop:
-    """Keep the native loop and per-test isolation, but release Windows wakeup ports on close."""
-    if sys.platform == "win32":
-        return _WindowsTestEventLoop()
-    return asyncio.new_event_loop()
+def _with_abortive_wakeup_sockets(make_self_pipe: Callable[[Any], None]) -> Callable[[Any], None]:
+    def make_abortive_self_pipe(loop: Any) -> None:
+        make_self_pipe(loop)
+        try:
+            for wakeup_socket in (loop._ssock, loop._csock):
+                wakeup_socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, _ABORTIVE_LINGER)
+        except BaseException:
+            loop.close()
+            raise
+
+    return make_abortive_self_pipe
+
+
+@contextmanager
+def abortive_wakeup_sockets() -> Generator[None, None, None]:
+    """
+    Make every event loop created in this context close its private wakeup socket pair abortively.
+
+    Windows loops connect this pair over loopback TCP, so normal closure leaves one TIME_WAIT entry per loop.
+    Linger is set when the pair is created, so loops that are never closed explicitly are covered too.
+    Application sockets keep their normal close.
+    """
+    with ExitStack() as stack:
+        for loop_base in (proactor_events.BaseProactorEventLoop, selector_events.BaseSelectorEventLoop):
+            make_self_pipe = _with_abortive_wakeup_sockets(vars(loop_base)["_make_self_pipe"])
+            stack.enter_context(patch.object(loop_base, "_make_self_pipe", make_self_pipe))
+        yield

@@ -11,7 +11,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pyrit._code_execution import DockerExecutionClient, DockerRuntimeProfile, ExecutionInfrastructureError
+from pyrit._code_execution import (
+    DockerExecutionClient,
+    DockerRuntimeProfile,
+    ExecutionCapabilities,
+    ExecutionInfrastructureError,
+    RuntimeProfile,
+)
 from pyrit.models import (
     Acquisition,
     ComponentIdentifier,
@@ -69,9 +75,16 @@ def _event(*, invocation_index: int = 0, **updates: object) -> _ProgramExecution
 class _FakeSandbox:
     """Answers each invocation from a script keyed by its first argument, and records calls."""
 
-    def __init__(self, *, outputs: dict[str, dict[str, object]] | None = None, profiles: frozenset[str] | None = None):
+    def __init__(
+        self,
+        *,
+        outputs: dict[str, dict[str, object]] | None = None,
+        profiles: frozenset[str] | None = None,
+        fresh: bool = True,
+    ):
         self.outputs = outputs or {}
         self.profiles = profiles or frozenset({_PROFILE})
+        self.fresh = fresh
         self.calls: list[tuple[str, str, tuple[_ProgramInvocation, ...]]] = []
         self.error: ExecutionInfrastructureError | None = None
         self.stop_after: int | None = None
@@ -79,8 +92,11 @@ class _FakeSandbox:
     def get_identifier(self) -> ComponentIdentifier:
         return ComponentIdentifier.of(self, params={"fake": True})
 
-    def get_runtime_profile_names(self) -> frozenset[str]:
-        return self.profiles
+    def get_capabilities(self) -> ExecutionCapabilities:
+        return ExecutionCapabilities(
+            runtime_profiles=tuple(RuntimeProfile(name=name) for name in sorted(self.profiles)),
+            fresh_per_invocation=self.fresh,
+        )
 
     async def execute_async(
         self, *, program: str, runtime_profile_name: str, invocations: tuple[_ProgramInvocation, ...]
@@ -320,6 +336,36 @@ async def test_program_failure_is_a_false_verdict_not_undetermined_async(
 
     assert (score.score_value, score.status) == ("false", ScoreStatus.COMPLETE)
     assert rationale in score.score_rationale
+
+
+async def test_rejected_input_is_undetermined_with_persisted_unavailable_evidence_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    sandbox = DockerExecutionClient(
+        profiles={_PROFILE: DockerRuntimeProfile(image="python@" + _IMAGE_DIGEST, command=("python3", "-I"))}
+    )
+    scorer = ProgramExecutionScorer(source=ProgramExecutionSource(client=sandbox))
+    expectation = _expectation(_case("x" * 8_193))
+    with (
+        patch.object(sandbox, "_control_async", new_callable=AsyncMock) as control,
+        patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as launch,
+    ):
+        score = (await scorer.score_async(scorable=ContentScorable(value="print(1)"), expectation=expectation))[0]
+    control.assert_not_awaited()
+    launch.assert_not_awaited()
+    assert score.status is ScoreStatus.UNDETERMINED and score.score_value is None
+    assert "the client rejected it" in score.score_rationale
+    assert "standard input instead" in score.score_rationale
+    stored = (await sqlite_instance.get_scores_async(score_ids=[str(score.id)]))[0]
+    assert stored.status is ScoreStatus.UNDETERMINED and stored.score_value is None
+    assert stored.scored_expectation == expectation
+    assert stored.observation_ids == score.observation_ids
+    observation = (await sqlite_instance.get_observations_async(observation_ids=stored.observation_ids))[0]
+    assert observation.acquisition is Acquisition.UNAVAILABLE
+    assert isinstance(observation.payload, ProgramExecutionObservationPayload)
+    assert observation.payload.events == () and observation.payload.program_sha256 is None
+    assert len(observation.payload.reasons) == 1
+    assert "the client rejected it" in observation.payload.reasons[0]
 
 
 async def test_sandbox_failure_is_undetermined_not_false_async(sqlite_instance: SQLiteMemory) -> None:
@@ -585,6 +631,14 @@ async def test_inverter_keeps_undetermined_async() -> None:
 def test_source_rejects_a_nonpositive_output_limit() -> None:
     with pytest.raises(ValueError, match="positive"):
         ProgramExecutionSource(client=_FakeSandbox(), max_output_chars=0)
+
+
+def test_source_refuses_a_client_whose_invocations_may_not_run_fresh() -> None:
+    sandbox = _FakeSandbox(fresh=False)
+
+    with pytest.raises(ValueError, match="fresh_per_invocation"):
+        ProgramExecutionSource(client=sandbox)
+    assert sandbox.calls == []
 
 
 def test_identifier_names_the_source_and_client() -> None:
