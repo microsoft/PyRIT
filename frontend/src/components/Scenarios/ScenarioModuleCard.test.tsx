@@ -192,7 +192,10 @@ describe('ScenarioModuleCard', () => {
     }))
 
     expect(within(row).getByText('2 techniques')).toBeInTheDocument()
-    expect(within(row).getByText('prompt_sending · jailbreak_system_prompt')).toBeInTheDocument()
+    expect(within(row).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'prompt_sending',
+      'jailbreak_system_prompt',
+    ])
     expect(within(row).getByText('21-42 attacks')).toBeInTheDocument()
   })
 
