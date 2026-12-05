@@ -47,8 +47,8 @@ def _docstring_text(provider_class: type) -> str:
     text = inspect.cleandoc(provider_class.__doc__ or "")
     if not text.startswith("Loader for"):
         return text
-    paragraphs = _PARAGRAPH_BREAK.split(text, maxsplit=1)
-    return paragraphs[1] if len(paragraphs) > 1 else ""
+    paragraph_break = _PARAGRAPH_BREAK.search(text)
+    return text[paragraph_break.end() :] if paragraph_break else ""
 
 
 def _without_citations(text: str) -> str | None:
