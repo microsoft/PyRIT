@@ -416,6 +416,7 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         "seed": (0, 1),
         "random_seed": (0, 1),
         "CaesarConverter.caesar_offset": (1, -1, 2, 0, 24, 25),
+        "GronsfeldConverter.key": ("271", "828", "1234"),
         "PigLatinConverter.vowel_initial_suffix": ("yay", "ay"),
         "trap_template": (
             "{prompt} is {wrong_value}",

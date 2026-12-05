@@ -2287,6 +2287,8 @@ def _try_instantiate_converter(converter_name: str):
         "JsonFieldConverter": {"json_pointer": "/state"},
         "VigenereConverter": {"key": "testvalue"},
         "ColumnarTranspositionConverter": {"key": "testvalue"},
+        "BeaufortConverter": {"key": "testvalue"},
+        "PortaConverter": {"key": "testvalue"},
         "GridCompositeConverter": {"innocuous_images": ["a.png", "b.png", "c.png"]},
     }
 

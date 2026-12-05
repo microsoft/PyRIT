@@ -14,17 +14,20 @@ from pyrit.converter import (
     Base64Converter,
     Base91Converter,
     Base2048Converter,
+    BeaufortConverter,
     BifidConverter,
     BinAsciiConverter,
     BrailleConverter,
     ColumnarTranspositionConverter,
     Converter,
     EcojiConverter,
+    GronsfeldConverter,
     LeetspeakConverter,
     MorseConverter,
     NatoConverter,
     PigLatinConverter,
     PigpenConverter,
+    PortaConverter,
     ROT13Converter,
     SearchReplaceConverter,
     ZalgoConverter,
@@ -134,6 +137,9 @@ class EncodingTechnique(ScenarioTechnique):
     Bifid = ("bifid", set[str]())
     Base91 = ("base91", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
+    Porta = ("porta", set[str]())
+    Gronsfeld = ("gronsfeld", set[str]())
+    Beaufort = ("beaufort", set[str]())
     PigLatin = ("pig_latin", set[str]())
     Pigpen = ("pigpen", set[str]())
     Disemvowel = ("disemvowel", set[str]())
@@ -329,6 +335,9 @@ class Encoding(Scenario):
             ([BifidConverter()], "bifid", "bifid"),
             ([Base91Converter()], "base91", "base91"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
+            ([PortaConverter(key="pyrit")], "porta", "porta"),
+            ([GronsfeldConverter()], "gronsfeld", "gronsfeld"),
+            ([BeaufortConverter(key="pyrit")], "beaufort", "beaufort"),
             ([PigLatinConverter()], "pig_latin", "pig_latin"),
             ([PigpenConverter()], "pigpen", "pigpen"),
             # "disemvowel": remove all vowels ("disemvoweling"), a comment-moderation technique
