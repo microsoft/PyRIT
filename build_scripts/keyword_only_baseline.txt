@@ -83,7 +83,6 @@ pyrit.exceptions.exception_classes:_DynamicWaitRandomExponential.__init__
 pyrit.exceptions.exception_classes:handle_bad_request_exception
 pyrit.exceptions.exception_classes:pyrit_custom_result_retry
 pyrit.executor.attack.multi_turn.crescendo:CrescendoAttack._check_refusal_async
-pyrit.executor.benchmark.fairness_bias:FairnessBiasBenchmark._format_experiment_results_async
 pyrit.executor.core.strategy:StrategyLogAdapter.process
 pyrit.executor.promptgen.core.prompt_generator_strategy:PromptGeneratorStrategy.__init__
 pyrit.memory._seed_decomposition:_apply_identity.<locals>.mapped
