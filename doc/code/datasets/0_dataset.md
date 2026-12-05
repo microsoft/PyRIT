@@ -164,8 +164,11 @@ provenance are retained. Existing `get_seeds_async()` reconstruction is unchange
 
 Get the `selection_key` from `GET /api/datasets`. Each loaded dataset there counts its rows
 the way the browser lists them: `objective_rows` have an objective, `prompt_rows` have only
-prompts, and `attached_prompts` are the other stored seeds, leaving out the images, audio,
-and video a row shows with its first prompt. `seed_types` lists the stored seed types.
+prompts, and `seed_types` lists the stored seed types. `GET /api/datasets?selection_key=<key>`
+lists only that dataset and also counts its `attached_prompts`: the other stored seeds,
+leaving out the images, audio, and video a row shows with its first prompt. The full list
+leaves `attached_prompts` null, because counting them groups every stored row's seeds; in
+Python, `get_seed_dataset_summary_async(dataset_name=...)` counts them for one dataset.
 `POST /api/datasets/load` with a named dataset's `selection_key` loads it from its registered
 provider unless memory already stores it, and returns the dataset; a name without a
 provider, or empty or invalid provider data, returns 400. The unnamed key

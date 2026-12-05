@@ -155,18 +155,26 @@ async def get_dataset_deletion_async(deletion_id: UUID) -> DatasetDeletionRespon
         500: {"model": ProblemDetail, "description": "Internal server error"},
     },
 )
-async def list_datasets(loaded_only: bool = False) -> DatasetListResponse:  # pyrit-async-suffix-exempt
+async def list_datasets(  # pyrit-async-suffix-exempt
+    loaded_only: bool = False,
+    selection_key: str | None = Query(
+        None,
+        max_length=MAX_CURSOR_LENGTH,
+        description="Restricts the list to this dataset and counts its attached_prompts, null in the full list",
+    ),
+) -> DatasetListResponse:
     """
-    List all available datasets.
+    List all available datasets, or the one a selection key names.
 
     Args:
         loaded_only (bool): When True, return only datasets that have seeds in memory.
+        selection_key (str | None): Restricts the list to this dataset; a key no dataset has lists none.
 
     Returns:
         DatasetListResponse: Available datasets.
     """
     service = get_dataset_service()
-    return await service.list_datasets_async(loaded_only=loaded_only)
+    return await service.list_datasets_async(loaded_only=loaded_only, selection_key=selection_key)
 
 
 @router.post(

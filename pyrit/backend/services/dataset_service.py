@@ -133,9 +133,11 @@ class DatasetService:
             raise DatasetAPIException(status_code=404, message="Dataset deletion not found.") from exc
         return DatasetDeletionResponse.model_validate(result)
 
-    async def list_datasets_async(self, *, loaded_only: bool = False) -> DatasetListResponse:
+    async def list_datasets_async(
+        self, *, loaded_only: bool = False, selection_key: str | None = None
+    ) -> DatasetListResponse:
         """
-        List all available datasets.
+        List all available datasets, or the one a selection key names.
 
         By default the response combines datasets discoverable via registered providers
         with those already loaded into memory, which is what the legacy name-list endpoint
@@ -149,15 +151,29 @@ class DatasetService:
         population instead. Named and unnamed selections live in distinct namespaces so a
         stored dataset named ``__unnamed__`` cannot collide with the unnamed population.
 
+        Only a response for one selection key counts ``attached_prompts``; the full listing
+        leaves it null, because counting groups every stored row's seeds and the catalog
+        does not show it.
+
         Args:
             loaded_only (bool): When True, return only datasets that have seeds in memory.
+            selection_key (str | None): Restricts the response to this dataset, if it is listed.
 
         Returns:
-            DatasetListResponse: Available datasets.
+            DatasetListResponse: Available datasets; none for a selection key that names no dataset,
+            including a malformed one.
         """
         descriptors = await SeedDatasetProvider.get_all_dataset_descriptors_async()
         provider_names = set(descriptors)
-        summaries = await self._memory.get_seed_dataset_summaries_async()
+        if selection_key is None:
+            summaries = await self._memory.get_seed_dataset_summaries_async()
+        else:
+            try:
+                dataset_name = parse_dataset_selection_key(selection_key)
+            except ValueError:
+                return DatasetListResponse(items=[])
+            summary = await self._memory.get_seed_dataset_summary_async(dataset_name=dataset_name)
+            summaries = [summary] if summary else []
         named_summaries = {summary.dataset_name: summary for summary in summaries if summary.dataset_name}
 
         dataset_names = set(named_summaries) if loaded_only else provider_names | set(named_summaries)
@@ -189,6 +205,8 @@ class DatasetService:
                 )
             )
 
+        if selection_key is not None:
+            items = [item for item in items if item.selection_key == selection_key]
         return DatasetListResponse(items=items)
 
     async def load_dataset_async(self, *, selection_key: str) -> DatasetInfo:
@@ -212,8 +230,8 @@ class DatasetService:
             raise DatasetAPIException(status_code=400, message="The unnamed aggregate has no provider to load.")
         configuration = DatasetConfiguration(sources=[DatasetSource(name=name)])
         await configuration.prepare_async(fetch=DatasetFetchPolicy.IF_MISSING)
-        listing = await self.list_datasets_async(loaded_only=True)
-        loaded = next((item for item in listing.items if item.selection_key == selection_key), None)
+        listing = await self.list_datasets_async(loaded_only=True, selection_key=selection_key)
+        loaded = next(iter(listing.items), None)
         if loaded is None:
             raise DatasetAPIException(status_code=502, message=f"'{name}' was still missing from memory after loading.")
         return loaded
@@ -605,6 +623,7 @@ class DatasetService:
         unnamed = [summary for summary in summaries if not summary.dataset_name]
         if not unnamed:
             return None
+        inline_media = [summary.inline_media for summary in unnamed if summary.inline_media is not None]
         return SeedDatasetSummary(
             dataset_name=None,
             logical_examples=sum(summary.logical_examples for summary in unnamed),
@@ -616,7 +635,8 @@ class DatasetService:
             has_unlabeled_harm_categories=any(summary.has_unlabeled_harm_categories for summary in unnamed),
             origins=tuple(sorted({origin for summary in unnamed for origin in summary.origins})),
             seed_types=tuple(sorted({seed_type for summary in unnamed for seed_type in summary.seed_types})),
-            inline_media=sum(summary.inline_media for summary in unnamed),
+            # Counted only when every merged summary counted it.
+            inline_media=sum(inline_media) if len(inline_media) == len(unnamed) else None,
         )
 
 

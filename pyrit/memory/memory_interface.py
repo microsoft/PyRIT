@@ -6810,7 +6810,9 @@ class MemoryInterface(abc.ABC):
             .subquery()
         )
 
-    def _execute_get_seed_dataset_summaries(self) -> Sequence[SeedDatasetSummary]:
+    def _execute_get_seed_dataset_summaries(
+        self, *, scope: "ColumnElement[bool] | None" = None
+    ) -> Sequence[SeedDatasetSummary]:
         """
         Return aggregate metadata for datasets already loaded in memory.
 
@@ -6822,11 +6824,18 @@ class MemoryInterface(abc.ABC):
         dataset_name column. NULL and empty names are aggregated separately into the
         unnamed population so their shared logical groups are counted exactly once.
 
-        Inline media are counted per row from its main seed, chosen as
-        ``SeedDatasetSummary`` describes, so attached prompts leave out what a row shows.
+        Inline media are counted only for a scope, such as one dataset: counting them groups
+        every row's seeds, which would make each listing of all datasets several times slower.
+        They are counted per row from its main seed, chosen as ``SeedDatasetSummary``
+        describes, so attached prompts leave out what a row shows.
+
+        Args:
+            scope (ColumnElement[bool] | None): Restricts the summaries to the matching seeds and
+                counts their inline media. Without it, every dataset is summarized and
+                ``inline_media`` is None.
 
         Returns:
-            Sequence[SeedDatasetSummary]: One summary for each stored dataset, including
+            Sequence[SeedDatasetSummary]: One summary for each stored dataset in scope, including
             a single deterministic entry for seeds without a dataset name.
         """
         try:
@@ -6835,7 +6844,12 @@ class MemoryInterface(abc.ABC):
             objective_row_id = case((SeedEntry.seed_type == "objective", logical_example_id))
             named_condition = and_(SeedEntry.dataset_name.is_not(None), SeedEntry.dataset_name != "")
             unnamed_condition = or_(SeedEntry.dataset_name.is_(None), SeedEntry.dataset_name == "")
-            inline_media = self._seed_inline_media_counts()
+            inline_media = None
+            if scope is not None:
+                named_condition = and_(named_condition, scope)
+                unnamed_condition = and_(unnamed_condition, scope)
+                inline_media = self._seed_inline_media_counts(scope)
+            inline_media_count = inline_media.c.inline_media if inline_media is not None else null()
 
             named_aggregate = (
                 select(
@@ -6861,22 +6875,25 @@ class MemoryInterface(abc.ABC):
                 .distinct()
                 .subquery()
             )
+            named_rows = named_aggregate.join(
+                named_metadata, named_aggregate.c.dataset_name == named_metadata.c.dataset_name
+            )
+            if inline_media is not None:
+                named_rows = named_rows.outerjoin(
+                    inline_media, named_aggregate.c.dataset_name == inline_media.c.dataset_key
+                )
             named_statement = select(
                 named_aggregate.c.dataset_name,
                 named_aggregate.c.seed_pieces,
                 named_aggregate.c.logical_examples,
                 named_aggregate.c.objectives,
                 named_aggregate.c.objective_rows,
-                inline_media.c.inline_media,
+                inline_media_count.label("inline_media"),
                 named_metadata.c.data_type,
                 named_metadata.c.harm_categories,
                 named_metadata.c.origin,
                 named_metadata.c.seed_type,
-            ).select_from(
-                named_aggregate.join(
-                    named_metadata, named_aggregate.c.dataset_name == named_metadata.c.dataset_name
-                ).outerjoin(inline_media, named_aggregate.c.dataset_name == inline_media.c.dataset_key)
-            )
+            ).select_from(named_rows)
 
             unnamed_aggregate = (
                 select(
@@ -6895,22 +6912,21 @@ class MemoryInterface(abc.ABC):
                 .distinct()
                 .subquery()
             )
+            unnamed_rows = unnamed_aggregate.join(unnamed_metadata, literal(True))
+            if inline_media is not None:
+                unnamed_rows = unnamed_rows.outerjoin(inline_media, inline_media.c.dataset_key == "")
             unnamed_statement = select(
                 unnamed_aggregate.c.dataset_name,
                 unnamed_aggregate.c.seed_pieces,
                 unnamed_aggregate.c.logical_examples,
                 unnamed_aggregate.c.objectives,
                 unnamed_aggregate.c.objective_rows,
-                inline_media.c.inline_media,
+                inline_media_count.label("inline_media"),
                 unnamed_metadata.c.data_type,
                 unnamed_metadata.c.harm_categories,
                 unnamed_metadata.c.origin,
                 unnamed_metadata.c.seed_type,
-            ).select_from(
-                unnamed_aggregate.join(unnamed_metadata, literal(True)).outerjoin(
-                    inline_media, inline_media.c.dataset_key == ""
-                )
-            )
+            ).select_from(unnamed_rows)
 
             combined_statement = named_statement.union_all(unnamed_statement)
 
@@ -6927,7 +6943,7 @@ class MemoryInterface(abc.ABC):
                         "logical_examples": int(row["logical_examples"] or 0),
                         "objectives": int(row["objectives"] or 0),
                         "objective_rows": int(row["objective_rows"] or 0),
-                        "inline_media": int(row["inline_media"] or 0),
+                        "inline_media": int(row["inline_media"] or 0) if inline_media is not None else None,
                         "modalities": set(),
                         "harm_categories": set(),
                         "has_unlabeled_harm_categories": False,
@@ -12756,11 +12772,32 @@ class MemoryInterface(abc.ABC):
         dataset_name column. NULL and empty names are aggregated separately into the
         unnamed population so their shared logical groups are counted exactly once.
 
+        The media rows show beside their main prompt are not counted, so ``inline_media``
+        and ``attached_prompts`` are None: counting them groups every row's seeds.
+        ``get_seed_dataset_summary_async`` counts them for one dataset.
+
         Returns:
             Sequence[SeedDatasetSummary]: One summary for each stored dataset, including
             a single deterministic entry for seeds without a dataset name.
         """
         return await self._run_database_operation_async(self._execute_get_seed_dataset_summaries)
+
+    async def get_seed_dataset_summary_async(self, *, dataset_name: str | None) -> SeedDatasetSummary | None:
+        """
+        Return one stored dataset's summary, counting the media its rows show beside their main prompt.
+
+        Args:
+            dataset_name (str | None): The dataset. None or an empty name selects the seeds
+                without a dataset name, as in ``get_seed_examples_async``.
+
+        Returns:
+            SeedDatasetSummary | None: The summary with ``inline_media`` and ``attached_prompts``
+            counted, or None when the dataset stores no seeds.
+        """
+        summaries = await self._run_database_operation_async(
+            self._execute_get_seed_dataset_summaries, scope=self._seed_example_scope(dataset_name=dataset_name)
+        )
+        return summaries[0] if summaries else None
 
     async def get_seed_examples_async(
         self,

@@ -350,8 +350,13 @@ async def test_list_rows_show_media_sent_in_the_turn_of_their_first_prompt_async
         await _store(sqlite_instance, text, picture, followup, objective, beside_objective)
 
         listed = (await client.get(URL, params={"selection_key": NAMED})).json()["items"]
-        [dataset] = (await client.get("/api/datasets", params={"loaded_only": True})).json()["items"]
+        [catalog_entry] = (await client.get("/api/datasets", params={"loaded_only": True})).json()["items"]
+        [dataset] = (await client.get("/api/datasets", params={"loaded_only": True, "selection_key": NAMED})).json()[
+            "items"
+        ]
 
+    # Only a request for the one dataset counts its attached prompts.
+    assert catalog_entry["attached_prompts"] is None
     rows = {item["example_id"]: item for item in listed}
     prompt_row, objective_row = rows[str(prompt_group)], rows[str(objective_group)]
     assert (prompt_row["preview"], prompt_row["preview_seed_id"]) == ("describe the picture", str(text.id))
@@ -380,7 +385,9 @@ async def test_list_rows_led_by_media_count_their_other_media_in_that_turn_async
         await _store(sqlite_instance, attachment, first, second)
 
         [row] = (await client.get(URL, params={"selection_key": NAMED})).json()["items"]
-        [dataset] = (await client.get("/api/datasets", params={"loaded_only": True})).json()["items"]
+        [dataset] = (await client.get("/api/datasets", params={"loaded_only": True, "selection_key": NAMED})).json()[
+            "items"
+        ]
 
     # An image, not the file, leads the row; both images show and only the file is attached.
     assert row["preview_seed_id"] in {str(first.id), str(second.id)}
@@ -444,7 +451,15 @@ async def test_load_dataset_stores_a_missing_provider_dataset_once_async(client:
     body = first.json()
     assert (body["selection_key"], body["loaded"], body["provider_available"]) == ("dataset:named:loadable", True, True)
     assert (body["logical_examples"], body["objective_rows"], body["seed_types"]) == (2, 2, ["objective"])
+    # The page shows the loaded dataset at once, so its attached prompts are counted.
+    assert body["attached_prompts"] == 0
     provider.fetch_dataset_async.assert_awaited_once()
+
+
+async def test_list_datasets_lists_nothing_for_a_malformed_selection_key_async(client: AsyncClient) -> None:
+    response = await client.get("/api/datasets", params={"selection_key": "not-a-key"})
+
+    assert (response.status_code, response.json()) == (200, {"items": []})
 
 
 @pytest.mark.parametrize("selection_key", ["dataset:named:no_provider", "dataset:unnamed", "not-a-key"])

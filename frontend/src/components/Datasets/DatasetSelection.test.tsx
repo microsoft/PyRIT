@@ -41,9 +41,11 @@ function expectOnlyLoadedDatasetGets(): void {
   const catalogCalls = mockGet.mock.calls.filter((call) => call[0] === '/datasets')
   expect(catalogCalls.length).toBeGreaterThan(0)
   for (const call of catalogCalls) {
-    expect(call[1]).toEqual(expect.objectContaining({
-      params: { loaded_only: false },
-    }))
+    // A page with one selection key lists only that dataset; nothing else narrows the catalog.
+    const params = (call[1] as { params?: Record<string, unknown> } | undefined)?.params ?? {}
+    const { selection_key: selectionKey, ...rest } = params
+    expect(rest).toEqual({ loaded_only: false })
+    if (selectionKey !== undefined) expect(selectionKey).toEqual(expect.stringMatching(/./))
   }
   for (const call of mockGet.mock.calls) {
     const url = String(call[0])
@@ -165,6 +167,10 @@ describe('DatasetSelection', () => {
     await waitFor(() => expect(seedCalls().length).toBeGreaterThan(0))
     expect(seedCalls()[0]?.[1]).toEqual(expect.objectContaining({
       params: expect.objectContaining({ selection_key: LOADED.selection_key }),
+    }))
+    // Only a request for this one dataset counts its attached prompts for the About card.
+    expect(mockGet.mock.calls.find((call) => call[0] === '/datasets')?.[1]).toEqual(expect.objectContaining({
+      params: { loaded_only: false, selection_key: LOADED.selection_key },
     }))
     expect(screen.queryByRole('link', { name: 'harmbench' })).not.toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'About harmbench' })).toHaveTextContent('2 objectives')
@@ -387,6 +393,9 @@ describe('DatasetSelection', () => {
     expect(await screen.findByRole('heading', { name: 'Dataset not found' })).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Back to datasets' })).not.toBeInTheDocument()
     expect(seedCalls()).toEqual([])
+    expect(mockGet.mock.calls.find((call) => call[0] === '/datasets')?.[1]).toEqual(expect.objectContaining({
+      params: { loaded_only: false },
+    }))
   })
 
   it('shows only the catalog error and recovers on the next automatic read', async () => {

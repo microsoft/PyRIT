@@ -109,7 +109,7 @@ async def test_summary_counts_rows_by_their_main_seed(sqlite_instance: MemoryInt
     """A row with an objective counts once however many objectives it has; other seeds are attached prompts."""
     await _store_turn_rows(sqlite_instance)
 
-    [summary] = await sqlite_instance.get_seed_dataset_summaries_async()
+    summary = await sqlite_instance.get_seed_dataset_summary_async(dataset_name="rows")
 
     assert (summary.logical_examples, summary.seed_pieces, summary.objectives) == (4, 8, 3)
     assert (summary.objective_rows, summary.prompt_rows, summary.attached_prompts) == (2, 2, 4)
@@ -171,13 +171,13 @@ async def test_summary_leaves_media_shown_with_a_main_prompt_out_of_attached_pro
     """Media in the main prompt's turn show with the row; media elsewhere or beside an objective stay attached."""
     await _store_media_rows(sqlite_instance)
 
-    summaries = {summary.dataset_name: summary for summary in await sqlite_instance.get_seed_dataset_summaries_async()}
+    media = await sqlite_instance.get_seed_dataset_summary_async(dataset_name="media")
+    unnamed = await sqlite_instance.get_seed_dataset_summary_async(dataset_name=None)
 
-    media = summaries["media"]
     # Rows: text + its image (1 inline), two images + a file (1 inline), objective + image (0), text + image (1).
     assert (media.logical_examples, media.seed_pieces, media.inline_media) == (4, 10, 3)
     assert media.attached_prompts == 3
-    assert (summaries[None].inline_media, summaries[None].attached_prompts) == (1, 0)
+    assert (unnamed.inline_media, unnamed.attached_prompts) == (1, 0)
 
 
 async def test_rows_attached_prompts_add_up_to_the_summary(sqlite_instance: MemoryInterface) -> None:
@@ -185,7 +185,8 @@ async def test_rows_attached_prompts_add_up_to_the_summary(sqlite_instance: Memo
     await _store_turn_rows(sqlite_instance)
     await _store_media_rows(sqlite_instance)
 
-    for summary in await sqlite_instance.get_seed_dataset_summaries_async():
+    for listed in await sqlite_instance.get_seed_dataset_summaries_async():
+        summary = await sqlite_instance.get_seed_dataset_summary_async(dataset_name=listed.dataset_name)
         rows, total, _ = await sqlite_instance.get_seed_examples_async(dataset_name=summary.dataset_name, limit=100)
         assert total == len(rows) == summary.logical_examples
         row_counts = [SeedDatasetSummary.count_row_attached_prompts(seeds) for seeds in rows.values()]

@@ -1545,6 +1545,7 @@ export interface DatasetInfo {
   /** Rows with an objective, rows led by a prompt, and seeds beyond each row's first; the library counts them. */
   objective_rows: number | null
   prompt_rows: number | null
+  /** Counted only in a list requested for one `selection_key`; null in the full catalog. */
   attached_prompts: number | null
   /** Stored seed types; the seed-type filter offers only these. */
   seed_types: SeedType[]

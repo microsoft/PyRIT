@@ -15,21 +15,24 @@ interface LoadedDatasetsState {
 }
 
 /**
- * Loads the memory-backed dataset catalog. The selection key is not a parameter:
- * cards and the selection route look up keys in this response.
+ * Loads the memory-backed dataset catalog, or with a selection key only that dataset,
+ * whose attached prompts only such a request counts. Callers look up keys in the response.
  */
-export function useLoadedDatasets(includeAvailable = false): LoadedDatasetsState {
+export function useLoadedDatasets(includeAvailable = false, selectionKey?: string): LoadedDatasetsState {
   const { generation } = useRuntime()
   const [datasets, setDatasets] = useState<DatasetInfo[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [refetchCount, setRefetchCount] = useState(0)
   const [activeGeneration, setActiveGeneration] = useState(generation)
+  const [activeSelectionKey, setActiveSelectionKey] = useState(selectionKey)
   const pending = useRef(false)
 
-  // Reset before paint so a selection key is not matched against the previous runtime's catalog.
-  if (activeGeneration !== generation) {
+  // Reset before paint so a selection key is not matched against the previous runtime's
+  // catalog or another dataset's response.
+  if (activeGeneration !== generation || activeSelectionKey !== selectionKey) {
     setActiveGeneration(generation)
+    setActiveSelectionKey(selectionKey)
     setLoading(true)
     setDatasets([])
     setError(null)
@@ -41,7 +44,10 @@ export function useLoadedDatasets(includeAvailable = false): LoadedDatasetsState
 
     const load = async (): Promise<void> => {
       try {
-        const response = await datasetsApi.listDatasets({ loaded_only: !includeAvailable }, controller.signal)
+        const response = await datasetsApi.listDatasets(
+          { loaded_only: !includeAvailable, selection_key: selectionKey },
+          controller.signal,
+        )
         if (controller.signal.aborted) return
         setDatasets(response.items)
         setError(null)
@@ -61,7 +67,7 @@ export function useLoadedDatasets(includeAvailable = false): LoadedDatasetsState
       controller.abort()
       pending.current = false
     }
-  }, [generation, refetchCount, includeAvailable])
+  }, [generation, refetchCount, includeAvailable, selectionKey])
 
   const refresh = useCallback(() => {
     if (pending.current) return

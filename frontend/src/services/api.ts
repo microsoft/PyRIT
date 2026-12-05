@@ -1068,13 +1068,14 @@ export const datasetsApi = {
   /**
    * Lists dataset summaries. Counts, modalities, and harm categories on the
    * cards come from this payload; callers do not page seeds to compute them.
+   * A selection key lists only that dataset and counts its attached prompts.
    */
   listDatasets: async (
-    { loaded_only }: { readonly loaded_only: boolean },
+    { loaded_only, selection_key }: { readonly loaded_only: boolean; readonly selection_key?: string | undefined },
     signal?: AbortSignal,
   ): Promise<DatasetListResponse> => {
     const response = await apiClient.get('/datasets', withConfig({
-      params: { loaded_only },
+      params: selection_key === undefined ? { loaded_only } : { loaded_only, selection_key },
       signal,
     }))
     return response.data

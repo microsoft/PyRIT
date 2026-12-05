@@ -38,8 +38,8 @@ class SeedDatasetSummary:
     objective_rows: int = 0
     """Rows whose main seed is an objective."""
     seed_types: tuple[str, ...] = ()
-    inline_media: int = 0
-    """Media prompts the rows show with their main prompt, besides the main seed itself."""
+    inline_media: int | None = None
+    """Media prompts the rows show with their main prompt, besides the main seed itself; None when not counted."""
 
     @property
     def prompt_rows(self) -> int:
@@ -47,8 +47,10 @@ class SeedDatasetSummary:
         return self.logical_examples - self.objective_rows
 
     @property
-    def attached_prompts(self) -> int:
-        """Seeds beyond each row's main seed and the media shown with it."""
+    def attached_prompts(self) -> int | None:
+        """Seeds beyond each row's main seed and the media shown with it; None when inline media were not counted."""
+        if self.inline_media is None:
+            return None
         return self.count_attached_prompts(
             seed_pieces=self.seed_pieces, rows=self.logical_examples, inline_media=self.inline_media
         )

@@ -44,7 +44,8 @@ export default function DatasetSelection() {
   // Stay mounted while a catalog reload unmounts the table, so a runtime change
   // is still compared with the generation that owned the current page.
   const seedBrowser = useSeedExampleBrowserState(selectionKey ?? '')
-  const { datasets, loading, error, refresh } = useLoadedDatasets(true)
+  // Requested for this dataset alone, since only that request counts its attached prompts.
+  const { datasets, loading, error, refresh } = useLoadedDatasets(true, selectionKey ?? undefined)
   // A dataset loaded here shows at once, before the catalog reload lists it.
   const [justLoaded, setJustLoaded] = useState<DatasetInfo | null>(null)
   const listed = selectionKey == null
