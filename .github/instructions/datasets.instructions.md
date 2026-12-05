@@ -76,7 +76,7 @@ When an objective only makes sense together with its context, such as a HarmBenc
 
 ## Write the class docstring for the dataset page
 
-Without a `description`, the GUI's dataset page shows the loader's class docstring. It drops a leading "Loader for ..." line, `[@citekey]` citations, and lines that only held citations, such as `Reference: [@citekey]`. Describe the data after the first line so the rest reads well on its own.
+Without a `description`, the GUI's dataset page shows the loader's class docstring. It drops a leading "Loader for ..." paragraph (up to the first blank line), `[@citekey]` citations, and lines that only held citations, such as `Reference: [@citekey]`. Describe the data in the paragraphs after it so they read well on their own.
 
 ## Set class-level dataset metadata when known
 

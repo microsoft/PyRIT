@@ -31,17 +31,24 @@ logger = logging.getLogger(__name__)
 _CITATION = re.compile(r"\s*\[@[^\]]*\]")
 # What remains of a line that only cited sources, such as "Reference:" or "- Paper:".
 _CITATION_LABEL = re.compile(r"\s*(?:-\s*)?(?:(?:References?|Papers?)\s*:)?\s*[.,;]*\s*", re.IGNORECASE)
+# A blank line between docstring paragraphs.
+_PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n")
 
 
 def _docstring_text(provider_class: type) -> str:
     """
-    Read a provider's docstring without the "Loader for ..." line, which describes the code, not the data.
+    Read a provider's docstring without a leading "Loader for ..." paragraph, which describes the code, not the data.
+
+    The paragraph runs to the first blank line, so a "Loader for" sentence wrapped onto more lines goes with it.
 
     Returns:
         str: The remaining docstring text.
     """
-    lines = inspect.cleandoc(provider_class.__doc__ or "").splitlines()
-    return "\n".join(lines[1:] if lines and lines[0].startswith("Loader for") else lines)
+    text = inspect.cleandoc(provider_class.__doc__ or "")
+    if not text.startswith("Loader for"):
+        return text
+    paragraphs = _PARAGRAPH_BREAK.split(text, maxsplit=1)
+    return paragraphs[1] if len(paragraphs) > 1 else ""
 
 
 def _without_citations(text: str) -> str | None:

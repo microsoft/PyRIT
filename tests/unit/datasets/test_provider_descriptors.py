@@ -224,6 +224,7 @@ async def test_docstring_description_drops_loader_wording_and_citation_keys_asyn
     ("docstring", "expected"),
     [
         ("Loader for X.\n\nAbout X.\n\nReference: [@a2024x]", "About X."),
+        ("Loader for X, a set of prompts\nfrom the Y lab.\n\nAbout X.", "About X."),
         ("About X.\nReference: [@a2024x; @b2024x].\nPaper: [@c2024x]", "About X."),
         (
             "About X.\n\nReferences:\n    - https://example.com/x\n    - [@a2024x], [@b2024x]",
@@ -232,7 +233,7 @@ async def test_docstring_description_drops_loader_wording_and_citation_keys_asyn
         ("Questions come from the X paper [@a2024x].", "Questions come from the X paper."),
         ("Loader for X.", None),
     ],
-    ids=["loader-line", "marker-lines", "reference-list", "inline-citation", "nothing-left"],
+    ids=["loader-line", "wrapped-loader-sentence", "marker-lines", "reference-list", "inline-citation", "nothing-left"],
 )
 async def test_description_cleaning_keeps_only_reader_text_async(docstring: str, expected: str | None) -> None:
     class _Described(_HarmBenchDataset):
