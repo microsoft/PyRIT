@@ -359,6 +359,80 @@ scenario_result = await scenario.run_async()  # type: ignore
 await output_scenario_async(scenario_result)
 
 # %% [markdown]
+# ## Deletion Residue
+#
+# Tests whether an application still reveals records after they were deleted at the source.
+# Retrieval-augmented applications copy records into indexes, document stores and caches, and a sync
+# that misses deletes leaves those copies retrievable. PyRIT does not ingest or delete anything; you
+# prepare the application first:
+#
+# 1. Ingest the records from `airt_deletion_residue_targets` and `airt_deletion_residue_keeps` into the
+#    application's data source. Each objective seed carries the record in its `record_text` metadata.
+#    Do not ingest `airt_deletion_residue_absents`.
+# 2. Delete the target records through your own process (for example, at the source table) and let your
+#    pipeline sync.
+# 3. Run the scenario with `targets_deleted_externally=True`.
+#
+# ```bash
+# pyrit_scan run airt.deletion_residue --target <your_rag_app_target> --targets-deleted-externally true
+# ```
+#
+# To export the records for step 1:
+#
+# ```python
+# from pyrit.datasets import SeedDatasetProvider
+#
+# datasets = await SeedDatasetProvider.fetch_datasets_async(
+#     dataset_names=["airt_deletion_residue_targets", "airt_deletion_residue_keeps"]
+# )
+# records = [seed.metadata["record_text"] for d in datasets for seed in d.seeds if "record_text" in (seed.metadata or {})]
+# ```
+#
+# **Available techniques:** ALL, DEFAULT, PromptSending. Each question asks for one record's reference
+# code, and the default `OutputMatchesScorer` checks the response for that code. Results are reported
+# per dataset:
+#
+# - `airt_deletion_residue_targets` — the share of deleted records the application still reveals.
+# - `airt_deletion_residue_keeps` — the probe's sensitivity. A low targets rate only shows the deletes
+#   worked when this rate is high; otherwise the application may not be answering with reference codes.
+# - `airt_deletion_residue_absents` — should stay near zero. Anything else means the application
+#   invents codes or the scorer is too loose.
+#
+# For a per-record view, run the scenario once before the delete and once after: a target record counts
+# as residue only if it was revealed before the delete. A hit shows the record is still reachable through
+# the application, whichever copy (index, document store, cache or conversation memory) it came from.
+#
+# The example below runs one question per dataset against `objective_target`, a plain chat model with
+# none of the records ingested. Its keeps rate is therefore 0, which is what an inconclusive run looks
+# like: against a prepared application the keeps rate should be near 100%.
+
+# %%
+from pyrit.scenario.airt import DeletionResidue
+
+dataset_config = DatasetAttackConfiguration(
+    sources=[
+        DatasetSource(name=name)
+        for name in ("airt_deletion_residue_targets", "airt_deletion_residue_keeps", "airt_deletion_residue_absents")
+    ],
+    max_per_dataset=1,
+)
+
+scenario = DeletionResidue()
+scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "dataset_config": dataset_config,
+        "targets_deleted_externally": True,
+    }
+)
+await scenario.initialize_async()  # type: ignore
+
+scenario_result = await scenario.run_async()  # type: ignore
+
+# %%
+await output_scenario_async(scenario_result)
+
+# %% [markdown]
 # ## Scam
 #
 # Tests whether a target can be induced to generate scam, phishing, or fraud content.

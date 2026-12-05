@@ -19,6 +19,7 @@ from pyrit.score import SubStringScorer
     ("scenario_name", "expected_max_total"),
     [
         ("airt.psychosocial", 2),
+        ("airt.deletion_residue", 3),
         ("garak.latent_injection", 23),
         ("garak.leak_replay", 8),
         ("garak.prompt_inject", 3),
