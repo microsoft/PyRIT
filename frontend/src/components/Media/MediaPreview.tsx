@@ -23,7 +23,7 @@ export interface MediaPreviewProps {
    * Return that URL so this preview can use it in the same update.
    * Chat leaves this unset, so a retry only remounts the current src.
    */
-  readonly onRetry?: (() => Promise<string | void> | string | void) | undefined
+  readonly onRetry?: (() => Promise<string | undefined> | Promise<void> | string | undefined) | undefined
 }
 
 function isAbortError(err: unknown): boolean {
@@ -84,7 +84,7 @@ function RecoveryActions({
         ? <Text size={200} data-testid={`${type}-refresh-error`}>{"Couldn't refresh the link."}</Text>
         : null}
       <div className={styles.actions}>
-        <Button className={styles.button} appearance="secondary" onClick={() => { void onRetry() }}>
+        <Button className={styles.button} appearance="secondary" onClick={() => { onRetry() }}>
           {`Retry ${label}`}
         </Button>
         <MediaAccessLink className={styles.download} url={src} filename={basenameFromValue(src, label)} />

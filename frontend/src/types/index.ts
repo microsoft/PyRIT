@@ -258,10 +258,10 @@ export interface ChatConverterController {
   ) => void
   retainConverters: (availableIds: Set<string>) => void
   discardTemporarySettings?: () => void
-  convert: (pieceType: string) => Promise<PieceConversionUpdates | void>
-  convertRemaining: (pieceId: string, stageId: string) => Promise<PieceConversionUpdates | void>
-  editInput: (pieceId: string, value: string) => PieceConversionUpdates | void
-  editStageOutput: (pieceId: string, stageId: string, value: string) => PieceConversionUpdates | void
+  convert: (pieceType: string) => Promise<PieceConversionUpdates | undefined>
+  convertRemaining: (pieceId: string, stageId: string) => Promise<PieceConversionUpdates | undefined>
+  editInput: (pieceId: string, value: string) => PieceConversionUpdates | undefined
+  editStageOutput: (pieceId: string, stageId: string, value: string) => PieceConversionUpdates | undefined
   apply: () => void
   clear: (pieceId: string) => void
   clearAll: () => void
@@ -499,6 +499,8 @@ export interface TargetCapabilities {
   supports_web_search?: boolean
   supported_input_modalities: string[]
   supported_output_modalities: string[]
+  /** File types accepted as file input: MIME types, `type/*` families, or `*\/*` for any file. */
+  input_file_types?: string[]
 }
 
 export interface TargetIdentifier {
@@ -1531,6 +1533,8 @@ export interface DatasetInfo {
   selection_key: string
   loaded: boolean
   provider_available: boolean
+  /** Whether Regenerate generates this stored dataset again with its saved generation settings. */
+  regeneration_available?: boolean
   provider?: DatasetProviderInfo | null
   origins?: string[]
   logical_examples: number | null
@@ -1716,6 +1720,8 @@ export interface RegisteredScenario {
   /** Maximum resolved concrete techniques, excluding baseline. Omitted/null means unrestricted. */
   max_concrete_techniques?: number | null
   scenario_name: string
+  /** Built-in package that groups the scenario, such as `garak`; null for scenarios registered elsewhere. */
+  module?: string | null
   scenario_type: string
   scenario_version: number
   description: string
@@ -1748,6 +1754,19 @@ export interface ScenarioTechniqueSummary {
 export interface ListRegisteredScenariosResponse {
   items: RegisteredScenario[]
   pagination: PaginationInfo
+}
+
+/** A built-in scenario package, such as Garak, that groups related scenarios on the Launch tab. */
+export interface ScenarioModule {
+  /** Package name; scenario names in it start with `<name>.`. */
+  name: string
+  display_name: string
+  description: string
+}
+
+export interface ListScenarioModulesResponse {
+  /** Sorted by display name. */
+  items: ScenarioModule[]
 }
 
 /**
@@ -1816,7 +1835,12 @@ export interface ScenarioSuiteEntry {
   preset_name: string
 }
 
-/** A user-authored, ordered collection of scenario preset references. */
+/**
+ * A user-authored, ordered collection of scenario preset references.
+ *
+ * The GUI calls a suite a "preset" and each scenario preset inside it a "scenario";
+ * the API and storage keep the suite and preset names.
+ */
 export interface ScenarioSuite {
   name: string
   schema_version: number
@@ -1929,6 +1953,8 @@ export interface ScenarioSuiteExecutionSummary {
 }
 
 export interface RunScenarioRequest {
+  /** For a fresh run, save a preparing run first and load its datasets while it starts. */
+  prepare_in_background?: boolean
   scoring_target_name?: string | null
   objective_scorer?: RegisteredComponentReference | null
   scenario_name: string
@@ -2156,6 +2182,8 @@ export interface ScenarioRunSummary {
   queue_position?: number | null
   active_scenario_result_id?: string | null
   overload_summaries?: ScenarioOverloadSummary[]
+  /** The run has not yet finished preparing its datasets. */
+  dataset_preparation_pending?: boolean
 }
 
 export interface ScenarioTargetSummary {
@@ -2194,6 +2222,8 @@ export interface ScenarioRunListItem {
   successful_attacks: number
   error_attacks: number
   attack_details_available: boolean
+  /** The run has not yet finished preparing its datasets. */
+  dataset_preparation_pending?: boolean
 }
 
 export interface ScenarioRunListResponse {
@@ -2226,6 +2256,8 @@ export interface ScenarioProgressHeader {
   queue_position?: number | null | undefined
   active_scenario_result_id?: string | null | undefined
   overload_summaries?: ScenarioOverloadSummary[]
+  /** The run has not yet finished preparing its datasets. */
+  dataset_preparation_pending?: boolean
 }
 
 export interface ScenarioQueueEntry {

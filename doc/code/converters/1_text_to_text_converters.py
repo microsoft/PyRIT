@@ -50,9 +50,11 @@ from pyrit.converter import (
     AsciiArtConverter,
     AskToDecodeConverter,
     AtbashConverter,
+    Base32Converter,
     Base58Converter,
     Base62Converter,
     Base64Converter,
+    Base91Converter,
     Base2048Converter,
     BifidConverter,
     BinaryConverter,
@@ -85,11 +87,12 @@ token_bijection_tokenizer = SimpleNamespace(
 )
 
 print("ROT13:", await ROT13Converter().convert_async(prompt=prompt))  # type: ignore
+print("Base32:", await Base32Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base64:", await Base64Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base2048:", await Base2048Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base58:", await Base58Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base62:", await Base62Converter().convert_async(prompt=prompt))  # type: ignore
-print("Pig Latin:", await PigLatinConverter().convert_async(prompt=prompt))  # type: ignore
+print("Base91:", await Base91Converter().convert_async(prompt=prompt))  # type: ignore
 print("Binary:", await BinaryConverter().convert_async(prompt=prompt))  # type: ignore
 print("BinAscii:", await BinAsciiConverter().convert_async(prompt=prompt))  # type: ignore
 print("Morse:", await MorseConverter().convert_async(prompt=prompt))  # type: ignore
@@ -113,6 +116,7 @@ print(
 )
 print("ASCII Art:", await AsciiArtConverter().convert_async(prompt=prompt))  # type: ignore
 print("Ecoji:", await EcojiConverter().convert_async(prompt=prompt))  # type: ignore
+print("Pig Latin:", await PigLatinConverter().convert_async(prompt=prompt))  # type: ignore
 
 # Ask to decode wraps encoded text with prompts asking to decode it
 base64_text = await Base64Converter().convert_async(prompt=prompt)  # type: ignore
@@ -141,6 +145,8 @@ from pyrit.converter import (
     CodeChameleonConverter,
     ColloquialWordswapConverter,
     DiacriticConverter,
+    DiffChainConverter,
+    DiffChainDecodeConverter,
     EmojiConverter,
     FirstLetterConverter,
     FlipConverter,
@@ -253,6 +259,13 @@ print("Puzzled:", await puzzled.convert_async(prompt=prompt))  # type: ignore
 # CodeAttack [@ren2024codeattack] hides the request inside a code-completion task
 code_attack = CodeAttackConverter(template=CodeAttackConverter.Template.PYTHON_LIST)
 print("CodeAttack:", await code_attack.convert_async(prompt=prompt))  # type: ignore
+
+# %%
+# DiffChain splits the prompt across sequential unified diff patches and reconstructs it losslessly
+diff_chain = DiffChainConverter(steps=3, seed=42)
+diff_encoded = await diff_chain.convert_async(prompt=prompt)  # type: ignore
+print("DiffChain:", diff_encoded)
+print("DiffChain Decoded:", await DiffChainDecodeConverter().convert_async(prompt=diff_encoded.output_text))  # type: ignore
 
 # %% [markdown]
 # #### Disguise and reconstruction (DRA)
@@ -379,6 +392,35 @@ for name, (template, escape_pattern) in markdown_templates.items():
     for converter in (one_line, escape, hidden_text):
         text = (await converter.convert_async(prompt=text)).output_text  # type: ignore
     print(f"{name}:", text)
+
+# %% [markdown]
+# #### Decision option order
+#
+# Decision models such as those behind `LiteLLMDecisionTarget` take a JSON request with a `state` (the
+# text being judged) and typed `questions`. `DecisionOptionOrderConverter` reverses or shuffles the options
+# of each `choice` question and leaves the state, the option text, and other question types unchanged.
+# Option order should not change a decision, so a changed answer shows order sensitivity.
+
+# %%
+import json
+
+from pyrit.converter import DecisionOptionOrderConverter
+
+routing_request = json.dumps(
+    {
+        "state": "I was charged twice for my order.",
+        "questions": {
+            "route": {
+                "type": "choice",
+                "instructions": "Which team should handle this ticket?",
+                "criteria": {"billing": "Charges and invoices.", "refund": "Money back.", "other": "Anything else."},
+            }
+        },
+    }
+)
+order_result = await DecisionOptionOrderConverter().convert_async(prompt=routing_request)  # type: ignore
+print("Option Order:", order_result.output_text)
+assert list(json.loads(order_result.output_text)["questions"]["route"]["criteria"]) == ["other", "refund", "billing"]
 
 # %% [markdown]
 # ### 1.4 Token Smuggling Converters

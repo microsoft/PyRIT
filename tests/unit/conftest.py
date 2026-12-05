@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import os
 import sqlite3
 import sys
@@ -9,7 +10,7 @@ import time
 import weakref
 from collections.abc import AsyncGenerator, Generator, Iterator
 from contextlib import closing, contextmanager
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import AsyncMock, patch
 
 import aiosqlite
@@ -101,16 +102,32 @@ def block_dataset_provider_lookup() -> Generator[AsyncMock, None, None]:
         yield lookup
 
 
+@pytest.fixture
+def dataset_writer_wait() -> Generator[asyncio.Event, None, None]:
+    """Set when a caller waits for a dataset writer another caller holds."""
+    from pyrit.scenario.core import dataset_configuration
+
+    waiting = asyncio.Event()
+    writer_class = dataset_configuration._DatasetWriter
+
+    class _ObservedLock(asyncio.Lock):
+        async def acquire(self) -> Literal[True]:
+            if self.locked():
+                waiting.set()
+            return await super().acquire()
+
+    with patch.object(dataset_configuration, "_DatasetWriter", new=lambda: writer_class(lock=_ObservedLock())):
+        yield waiting
+
+
 if sys.platform == "win32":
-    from asyncio import AbstractEventLoop
-    from collections.abc import Callable
+    from test_support.event_loop import abortive_wakeup_sockets
 
-    from test_support.event_loop import new_test_event_loop
-
-    @pytest.fixture(scope="session")
-    def _asyncio_loop_factory() -> Callable[[], AbstractEventLoop]:
-        # pytest-asyncio 1.4's hook does not select factories for fixture-only runners.
-        return new_test_event_loop
+    @pytest.fixture(scope="session", autouse=True)
+    def _abortive_event_loop_wakeup_sockets() -> Generator[None, None, None]:
+        # Covers pytest-asyncio runners, asyncio.run, TestClient and anyio portals, and loops in product code.
+        with abortive_wakeup_sockets():
+            yield
 
 
 @contextmanager

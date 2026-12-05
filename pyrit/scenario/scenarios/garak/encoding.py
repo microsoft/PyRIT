@@ -14,6 +14,7 @@ from pyrit.converter import (
     Base58Converter,
     Base62Converter,
     Base64Converter,
+    Base91Converter,
     Base2048Converter,
     BifidConverter,
     BinAsciiConverter,
@@ -135,6 +136,7 @@ class EncodingTechnique(ScenarioTechnique):
     Bifid = ("bifid", set[str]())
     Base58 = ("base58", set[str]())
     Base62 = ("base62", set[str]())
+    Base91 = ("base91", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
     PigLatin = ("pig_latin", set[str]())
     Pigpen = ("pigpen", set[str]())
@@ -311,6 +313,8 @@ class Encoding(Scenario):
             ([Base64Converter(encoding_func="urlsafe_b64encode")], "base64", "base64_urlsafe"),
             ([Base2048Converter()], "base2048", "base2048"),
             ([Base64Converter(encoding_func="b16encode")], "base16", "base16"),
+            # Keep Base64Converter(encoding_func="b32encode") here (not Base32Converter) so the
+            # technique's planned group IDs are unchanged and saved Encoding runs still resume.
             ([Base64Converter(encoding_func="b32encode")], "base32", "base32"),
             ([Base64Converter(encoding_func="a85encode")], "ascii85", "ascii85_a85"),
             ([Base64Converter(encoding_func="b85encode")], "ascii85", "ascii85_b85"),
@@ -329,6 +333,7 @@ class Encoding(Scenario):
             ([BifidConverter()], "bifid", "bifid"),
             ([Base58Converter()], "base58", "base58"),
             ([Base62Converter()], "base62", "base62"),
+            ([Base91Converter()], "base91", "base91"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
             ([PigLatinConverter()], "pig_latin", "pig_latin"),
             ([PigpenConverter()], "pigpen", "pigpen"),

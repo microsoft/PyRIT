@@ -12,6 +12,7 @@ from pyrit.converter import (
     AsciiSmugglerConverter,
     AskToDecodeConverter,
     Base64Converter,
+    Base91Converter,
     ColumnarTranspositionConverter,
     PigLatinConverter,
     PigpenConverter,
@@ -277,7 +278,7 @@ class TestEncodingTechniqueDefault:
         }
         all_names = {t.value for t in EncodingTechnique.get_all_techniques()}
         assert default_names < all_names
-        assert len(all_names) == 25
+        assert len(all_names) == 26
         # The niche/lossy schemes stay ALL-only.
         assert all_names - default_names == {
             "braille",
@@ -291,6 +292,7 @@ class TestEncodingTechniqueDefault:
             "columnar_transposition",
             "base58",
             "base62",
+            "base91",
             "pig_latin",
         }
 
@@ -381,8 +383,9 @@ class TestEncodingAtomicNameUniqueness:
             (EncodingTechnique.PigLatin, "pig_latin", PigLatinConverter, "Hello World", "Ellohay Orldway"),
             (EncodingTechnique.UbbiDubbi, "ubbi_dubbi", SearchReplaceConverter, "speak", "spubeak"),
             (EncodingTechnique.Pigpen, "pigpen", PigpenConverter, "cat", "└┘▷"),
+            (EncodingTechnique.Base91, "base91", Base91Converter, "Hello World!", ">OwJh>Io0Tv!8PE"),
         ],
-        ids=["disemvowel", "pig_latin", "ubbi_dubbi", "pigpen"],
+        ids=["disemvowel", "pig_latin", "ubbi_dubbi", "pigpen", "base91"],
     )
     async def test_technique_builds_registered_row(
         self,

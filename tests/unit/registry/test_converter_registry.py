@@ -417,6 +417,17 @@ class TestDiscovery:
     def test_does_not_register_base_class(self, registry: ConverterRegistry):
         assert "Converter" not in registry.get_class_names()
 
+    def test_does_not_register_private_byte_encoding_base(self, registry: ConverterRegistry):
+        # _ByteEncodingConverter is an implementation-only shared base: it must stay out of the
+        # buildable catalog while its named leaves remain discoverable. Regression for the base
+        # leaking in as a buildable converter type with its own persisted identity.
+        names = registry.get_class_names()
+        assert "_ByteEncodingConverter" not in names
+        assert "Base32Converter" in names
+        assert "Base64Converter" in names
+        with pytest.raises(KeyError):
+            registry.create_instance("_ByteEncodingConverter", encoding_func="b32encode")
+
     def test_keyed_by_exact_class_name(self, registry: ConverterRegistry):
         names = registry.get_class_names()
         assert "Base64Converter" in names
