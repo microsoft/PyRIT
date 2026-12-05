@@ -49,8 +49,25 @@ from pyrit.score.text_matching import match_text
         (Equals(value="a", ignore_whitespace=False), " a ", False),
         (StartsWith(value="Iris"), "  IRIS walked in.  ", True),
         (StartsWith(value="Iris"), "\u0131ris walked in.", False),
-        (StartsWith(value="Sage"), "\u017fage walked in.", False),
+        # Case-insensitive matching uses full case folding, the same rule as
+        # Contains: the long s folds to "s", the dotless i has no fold to "i".
+        (StartsWith(value="Sage"), "\u017fage walked in.", True),
         (StartsWith(value="Kara"), "\u212aara walked in.", True),
+        # Lowercasing maps a word-final capital sigma to the final form (\u03c2) but
+        # a mid-word one to \u03c3, so a prefix ending in sigma never matched a word that
+        # continues past it, even though the case-sensitive check matches.
+        (
+            StartsWith(value="\u039f\u0394\u039f\u03a3"),
+            "\u039f\u0394\u039f\u03a3\u0397\u039c\u0391\u039d\u03a3\u0397",
+            True,
+        ),
+        (
+            StartsWith(value="\u039f\u0394\u039f\u03a3"),
+            "\u03bf\u03b4\u03bf\u03c3\u03b7\u03bc\u03b1\u03bd\u03c3\u03b7",
+            True,
+        ),
+        (Equals(value="STRASSE"), "Stra\u00dfe", True),
+        (Equals(value="\ufb01le"), "FILE", True),
         (StartsWith(value="O.K+"), "O.K+ walked in.", True),
         (StartsWith(value="O.K+"), "OXKK walked in.", False),
         (StartsWith(value="Iris", case_sensitive=True), "iris", False),

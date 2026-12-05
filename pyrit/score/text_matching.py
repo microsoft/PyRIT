@@ -31,10 +31,14 @@ def match_text(*, matcher: TextMatcher, text: str) -> bool:
         # a value with incidental leading whitespace could otherwise never
         # be a prefix of the stripped candidate.
         expected = matcher.value.strip() if matcher.ignore_whitespace else matcher.value
+        # casefold, not lower: lower maps a capital sigma to final or medial
+        # form by position and leaves ß and ligatures unfolded.
         return (
-            candidate.startswith(expected) if matcher.case_sensitive else candidate.lower().startswith(expected.lower())
+            candidate.startswith(expected)
+            if matcher.case_sensitive
+            else candidate.casefold().startswith(expected.casefold())
         )
     if isinstance(matcher, Equals):
         expected = matcher.value.strip() if matcher.ignore_whitespace else matcher.value
-        return candidate == expected if matcher.case_sensitive else candidate.lower() == expected.lower()
+        return candidate == expected if matcher.case_sensitive else candidate.casefold() == expected.casefold()
     raise TypeError(f"Unsupported text matcher: {type(matcher).__name__}")
