@@ -284,16 +284,17 @@ for shared behavior.
 
 ## Datasets
 
-Browse datasets already loaded into backend memory. The **Origins** filter lists
-datasets whose seeds came from a given origin, such as local files or a remote provider.
+Browse the datasets in backend memory, and load a provider's dataset from its page. The
+**Origins** filter lists datasets whose seeds came from a given origin, such as local files
+or a remote provider.
 
 Open a dataset to see its description, source, modalities, size, and harm categories
 above its rows. Each row is one example: its objective, or else its first prompt, tagged
 **Prompt** in a dataset with objectives, with up to 500 characters of text, the context
 an objective carries, and any images, audio, or video sent with that prompt.
 **Show full text** expands a long row, and **N attached prompts** lists the other
-prompts stored with it, turn by turn. Search highlights its matches and ignores case for
-ASCII letters. Filter by seed type, harm category, or modality; selecting a harm
+prompts stored with it, turn by turn. Search highlights its matches and ignores case.
+Filter by seed type, harm category, or modality; selecting a harm
 category under the description filters the rows too. While a search or another page
 loads, the current rows stay on screen.
 
@@ -301,10 +302,12 @@ A dataset that isn't loaded yet shows what its provider declares and a **Load da
 button that loads it into memory without leaving the page. Scans that use a dataset
 also load it automatically.
 
-Each row's **…** menu copies its full text, opens **Details** below the table, or
-stages the row in Chat without copying text or reattaching files. **Use in a new
-attack** starts one; while an attack is open, **Use in the current conversation** and
-**Use in a new conversation** add to it. A row with only an objective can't be sent yet.
+Each row's **…** menu copies the full text of a text row, opens **Details** below the
+table, or stages the row in Chat without copying text or reattaching files. **Use in a
+new attack** starts one. **Use in the current conversation** adds to the conversation
+you have open, and **Use in a new conversation** starts another one in the open attack.
+When **Details** shows a row that isn't on the current page, its **Use** button offers
+the same choices. A row with only an objective can't be sent yet.
 
 Staging a row in Chat works as follows:
 
@@ -324,8 +327,9 @@ Staging a row in Chat works as follows:
 - **No automatic sending**: importing and saving do not make model calls or execute
   tools; edits remain under your control until you explicitly send or save.
 
-Load data through PyRIT; the visible catalog checks for changes each minute. See
-[datasets](../code/datasets/0_dataset.md) for loading options.
+Load datasets without a provider, such as your own files, through PyRIT; see
+[datasets](../code/datasets/0_dataset.md) for loading options. The visible catalog checks
+for changes each minute.
 
 ![Datasets page with stored dataset summaries](images/datasets.png)
 

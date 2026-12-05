@@ -163,16 +163,14 @@ provenance are retained. Existing `get_seeds_async()` reconstruction is unchange
   remain in the stored JSON `value`; browsing does not resolve them into live seed objects.
 
 Get the `selection_key` from `GET /api/datasets`. Each loaded dataset there counts its rows
-the way the browser lists them: `objective_rows` have an objective, `prompt_rows` have only
-prompts, and `seed_types` lists the stored seed types. `GET /api/datasets?selection_key=<key>`
+the way the browser lists them: `objective_rows` have an objective, `prompt_rows` have no
+objective, and `seed_types` lists the stored seed types. `GET /api/datasets?selection_key=<key>`
 lists only that dataset and also counts its `attached_prompts`: the other stored seeds,
 leaving out the images, audio, and video a row shows with its first prompt. The full list
 leaves `attached_prompts` null, because counting them groups every stored row's seeds; in
 Python, `get_seed_dataset_summary_async(dataset_name=...)` counts them for one dataset.
-`POST /api/datasets/load` with a named dataset's `selection_key` loads it from its registered
-provider unless memory already stores it, and returns the dataset; a name without a
-provider, or empty or invalid provider data, returns 400. The unnamed key
-`dataset:unnamed` includes NULL and empty dataset names. The example ID is the
+
+The unnamed key `dataset:unnamed` includes NULL and empty dataset names. The example ID is the
 `prompt_group_id`, or the seed ID when the seed has no group. Only members in the selected
 dataset are returned.
 
@@ -181,7 +179,7 @@ The list accepts `limit` (1 to 100), `cursor`, `search`, and repeated `modality`
 parameters use AND, and different members of an example can match different parameters.
 Harm categories match complete values without case sensitivity. `search` finds literal
 text in the values of text prompts and objectives; `%`, `_`, and `[` are not patterns.
-SQLite ignores case for ASCII characters only. `search` does not look in
+`search` ignores case for every letter, not only ASCII. It does not look in
 simulated-conversation configurations, because their stored value is JSON. Use
 `seed_type=simulated_conversation` to find them.
 

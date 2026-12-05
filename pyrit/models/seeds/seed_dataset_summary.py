@@ -43,7 +43,7 @@ class SeedDatasetSummary:
 
     @property
     def prompt_rows(self) -> int:
-        """Rows without an objective, whose main seed is a prompt."""
+        """Rows without an objective."""
         return self.logical_examples - self.objective_rows
 
     @property

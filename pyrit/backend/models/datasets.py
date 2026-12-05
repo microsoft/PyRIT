@@ -51,7 +51,7 @@ class DatasetInfo(BaseModel):
     seed_pieces: int | None = Field(None, description="Number of stored seed/prompt pieces")
     objectives: int | None = Field(None, description="Number of stored objective seeds")
     objective_rows: int | None = Field(None, description="Rows (logical examples) with an objective")
-    prompt_rows: int | None = Field(None, description="Rows without an objective, led by a prompt")
+    prompt_rows: int | None = Field(None, description="Rows without an objective")
     attached_prompts: int | None = Field(
         None, description="Stored seeds beyond each row's objective or first prompt and the media shown with it"
     )

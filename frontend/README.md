@@ -218,19 +218,14 @@ When memory is empty, **Learn how to load datasets into memory** opens the
 Use the same memory as the backend. The visible catalog checks for changes each minute.
 The catalog does not download providers or prefetch individual examples.
 
-Open a dataset to inspect its stored examples. An About card shows its description,
-a source link shortened to its host and first two path segments (the full URL is
-the link's title), modalities, size, and harm categories; selecting a harm category
-filters the rows. Each row is one example: its objective, or else its first prompt,
-with the context an objective carries and any image, audio, or video sent with that
-prompt shown inline, without autoplay. **Show full text** expands a long row,
-**N attached prompts** lists the other prompts stored with it, turn by turn, and the
-row's **…** menu copies its text, opens **Details** below the table, or stages it in
-Chat. Nothing is executed or sent. See the [GUI Datasets guide](../doc/gui/0_gui.md#datasets)
-for the page as a whole.
+Open a dataset to inspect its stored rows; the [GUI Datasets guide](../doc/gui/0_gui.md#datasets)
+describes what the page shows. `DatasetSelection` renders `DatasetAbout` above either
+`SeedExampleBrowser` or `DatasetNotLoaded`, whose **Load dataset** calls `POST /api/datasets/load`
+through `useDatasetLoad`. `SeedTable` reads a row's stored members with `useSeedExampleDetail`
+only when its full text, attached prompts, or menu need them. Nothing is executed or sent.
 Search matches text prompts and objectives on the server, not dataset names, and it
 does not search simulated-conversation JSON. Filter by that seed type to find those
-examples. Matching and highlighting ignore ASCII case only.
+examples. Matching and highlighting ignore case.
 Filters, page size, and the open example stay in the address bar.
 The visible rows and open details also check for stored changes each minute,
 using the same filters and page cursor. Transient background errors keep the

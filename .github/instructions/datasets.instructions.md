@@ -72,7 +72,7 @@ Each `SeedPrompt` / `SeedObjective` must carry:
 
 ## Store context-dependent objectives with `ContextualObjective`
 
-When an objective only makes sense together with its context, such as a HarmBench contextual behavior, store `ContextualObjective(request=..., context=...).value` as the objective. Do not join the parts with your own separator or add a metadata key: scorers, the backend's row previews, and the GUI split the stored value back with `ContextualObjective.from_value`.
+When an objective only makes sense together with its context, such as a HarmBench contextual behavior, store `ContextualObjective(request=..., context=...).value` as the objective. Do not join the parts with your own separator or add a metadata key: scorers split the stored value back with `ContextualObjective.from_value`, and the backend splits it with `ContextualObjective.from_seed` and sends the request and context to the GUI, which does not split it.
 
 ## Write the class docstring for the dataset page
 
