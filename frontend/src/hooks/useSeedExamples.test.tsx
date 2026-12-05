@@ -35,7 +35,6 @@ function summary(exampleId: string, preview: string): SeedExampleSummary {
     example_id: exampleId,
     name: null,
     preview,
-    context_preview: null,
     preview_truncated: false,
     preview_seed_id: null,
     preview_media: [],

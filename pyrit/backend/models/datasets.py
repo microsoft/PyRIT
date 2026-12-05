@@ -223,16 +223,8 @@ class SeedExampleSummary(BaseModel):
 
     example_id: UUID = Field(..., description="The prompt_group_id, or the seed ID of a seed without a group")
     name: str | None = Field(None, description="The previewed seed's name, else the first member name, if any")
-    preview: str = Field(
-        ...,
-        description=(
-            "Text preview of at most 500 characters, or a type label. For a contextual objective, its request"
-        ),
-    )
-    context_preview: str | None = Field(
-        None, description="A contextual objective's context, at most 300 characters; null otherwise"
-    )
-    preview_truncated: bool = Field(..., description="Whether the preview or context_preview text was shortened")
+    preview: str = Field(..., description="Text preview of at most 500 characters, or a type label")
+    preview_truncated: bool = Field(..., description="Whether the preview text was shortened")
     preview_seed_id: UUID | None = Field(
         None, description="The seed the preview shows: the objective, or else the first prompt"
     )
@@ -260,7 +252,7 @@ class SeedExampleListResponse(BaseModel):
 
 
 class SeedMemberView(SeedRecord):
-    """A stored seed plus the URL a browser can use to fetch its media, and a contextual objective's parts."""
+    """A stored seed plus the URL a browser can use to fetch its media."""
 
     value_url: str | None = Field(
         None,
@@ -269,8 +261,6 @@ class SeedMemberView(SeedRecord):
             "Null for non-media. The stored value remains the stable source reference."
         ),
     )
-    request: str | None = Field(None, description="A contextual objective's request, without its context")
-    context: str | None = Field(None, description="A contextual objective's context; value joins it and request")
 
 
 class SeedExampleDetailResponse(SeedExampleSummary):

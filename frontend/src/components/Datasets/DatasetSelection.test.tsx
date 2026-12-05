@@ -507,7 +507,6 @@ const LINKED_EXAMPLE = {
   example_id: 'example-2',
   name: 'beta',
   preview: 'later preview',
-  context_preview: null,
   preview_truncated: false,
   preview_seed_id: null,
   preview_media: [],

@@ -191,15 +191,12 @@ Examples sort by the earliest member `date_added`, newest first, then by canonic
 example ID, descending. SQLite and Azure SQL use the same UUID order. A
 cursor is valid only for the same `selection_key` and filters. Other cursors return 400.
 
-Each list item previews its main seed, named by `preview_seed_id`: the objective, or
+Each list item is one seed group, and the GUI shows it as one row tagged with its main
+seed's type. It previews that main seed, named by `preview_seed_id`: the objective, or
 else the first prompt, preferring text. The preview has at most 500 characters, with `...`
-and `preview_truncated` when it is shortened. A contextual objective, such as a HarmBench
-contextual behavior, stores its context and request joined by `ContextualObjective`; the
-preview shows the request, and `context_preview` shows up to 300 characters of the context.
-Detail members return the two parts as `request` and `context`, and `value` keeps the stored
-text. `preview_media` lists the images, audio, and video in the same turn as a previewed
-prompt, and `attached_prompts` counts the members beyond the previewed one and
-`preview_media`. A media main seed shows only its file name.
+and `preview_truncated` when it is shortened. `preview_media` lists the images, audio, and
+video in the same turn as a previewed prompt, and `attached_prompts` counts the members
+beyond the previewed one and `preview_media`. A media main seed shows only its file name.
 HTTP(S) media URLs are recognized regardless of scheme case or leading whitespace;
 their authority, query, and fragment are excluded from the preview.
 Standalone absolute paths and URLs stored as text show `[Text reference]` rather than

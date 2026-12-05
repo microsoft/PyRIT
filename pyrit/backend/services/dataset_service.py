@@ -42,7 +42,6 @@ from pyrit.memory.dataset_lifecycle import DatasetNameConflictError
 from pyrit.memory.dataset_mutation import editable_seed
 from pyrit.models import (
     MEDIA_PATH_DATA_TYPES,
-    ContextualObjective,
     DatasetFetchPolicy,
     PromptDataType,
     SeedDatasetSummary,
@@ -54,7 +53,6 @@ from pyrit.scenario import DatasetConfiguration, DatasetSource
 logger = logging.getLogger(__name__)
 
 _PREVIEW_MAX_LEN = 500
-_CONTEXT_PREVIEW_MAX_LEN = 300
 
 if TYPE_CHECKING:
     from pyrit.memory.dataset_mutation import DatasetEditingSnapshot
@@ -511,21 +509,13 @@ class DatasetService:
     @staticmethod
     async def _seed_member_view_async(seed: SeedRecord) -> SeedMemberView:
         """
-        Attach a display URL and a contextual objective's parts without changing the stored seed value.
+        Attach a display URL without changing the stored seed value.
 
         Returns:
             The stored seed plus ``value_url`` for media, or null for everything else.
         """
         value_url = await resolve_client_media_url_async(value=seed.value, data_type=seed.data_type)
-        contextual = ContextualObjective.from_seed(seed)
-        return SeedMemberView.model_validate(
-            {
-                **seed.model_dump(),
-                "value_url": value_url,
-                "request": contextual.request if contextual else None,
-                "context": contextual.context if contextual else None,
-            }
-        )
+        return SeedMemberView.model_validate({**seed.model_dump(), "value_url": value_url})
 
     @staticmethod
     async def _display_url_async(seed: SeedRecord) -> str | None:
@@ -564,7 +554,7 @@ class DatasetService:
     @classmethod
     async def _summarize_async(cls, *, example_id: UUID, seeds: Sequence[SeedRecord]) -> SeedExampleSummary:
         main = SeedDatasetSummary.main_seed(seeds)
-        preview, context_preview, truncated = cls._preview(main)
+        preview, truncated = cls._preview(main)
         preview_media = [
             SeedPreviewMedia(id=seed.id, data_type=seed.data_type, value_url=await cls._display_url_async(seed))
             for seed in SeedDatasetSummary.shown_media(main=main, seeds=seeds)
@@ -574,7 +564,6 @@ class DatasetService:
             # Members in one turn tie on sequence, so the first named member can change between reads.
             name=(main.name if main else None) or next((seed.name for seed in seeds if seed.name), None),
             preview=preview,
-            context_preview=context_preview,
             preview_truncated=truncated,
             preview_seed_id=main.id if main else None,
             preview_media=preview_media,
@@ -587,36 +576,26 @@ class DatasetService:
             has_unlabeled_harm=any(not seed.harm_categories for seed in seeds),
         )
 
-    @classmethod
-    def _preview(cls, seed: SeedRecord | None) -> tuple[str, str | None, bool]:
+    @staticmethod
+    def _preview(seed: SeedRecord | None) -> tuple[str, bool]:
         """
         Build the list preview of a row's main seed, or else a type label.
 
-        Media seeds show only a file name. Standalone paths and URLs stored as text get a label. A
-        contextual objective previews its request, and its context separately.
+        Media seeds show only a file name. Standalone paths and URLs stored as text get a label.
 
         Returns:
-            tuple[str, str | None, bool]: The preview, the context preview, and whether either was shortened.
+            tuple[str, bool]: The preview and whether the text was shortened.
         """
         if seed is None:
-            return "[Simulated conversation configuration]", None, False
+            return "[Simulated conversation configuration]", False
         if seed.data_type != "text":
             label = format_last_message_preview(value=seed.value, data_type=seed.data_type)
-            return (label if seed.data_type in MEDIA_PATH_DATA_TYPES and label else f"[{seed.data_type}]"), None, False
-        contextual = ContextualObjective.from_seed(seed)
-        if contextual is not None:
-            request, request_cut = cls._clip(contextual.request, max_len=_PREVIEW_MAX_LEN)
-            context, context_cut = cls._clip(contextual.context, max_len=_CONTEXT_PREVIEW_MAX_LEN)
-            return request, context, request_cut or context_cut
+            return (label if seed.data_type in MEDIA_PATH_DATA_TYPES and label else f"[{seed.data_type}]"), False
         value = seed.value.lstrip()
         if ntpath.isabs(value) or posixpath.isabs(value) or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", value):
-            return "[Text reference]", None, False
-        preview, truncated = cls._clip(seed.value, max_len=_PREVIEW_MAX_LEN)
-        return preview or "[text]", None, truncated
-
-    @staticmethod
-    def _clip(text: str, *, max_len: int) -> tuple[str, bool]:
-        return format_last_message_preview(value=text, data_type="text", max_len=max_len) or "", len(text) > max_len
+            return "[Text reference]", False
+        preview = format_last_message_preview(value=seed.value, data_type="text", max_len=_PREVIEW_MAX_LEN)
+        return preview or "[text]", len(seed.value) > _PREVIEW_MAX_LEN
 
     @staticmethod
     def _merge_unnamed_summaries(summaries: Sequence[SeedDatasetSummary]) -> SeedDatasetSummary | None:

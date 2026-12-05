@@ -42,7 +42,6 @@ const DATASET: DatasetInfo = {
 function summary(overrides: Partial<SeedExampleSummary> & Pick<SeedExampleSummary, 'example_id' | 'preview'>): SeedExampleSummary {
   return {
     name: null,
-    context_preview: null,
     preview_truncated: false,
     preview_seed_id: null,
     preview_media: [],
@@ -287,7 +286,7 @@ describe('SeedExampleBrowser', () => {
     jest.useFakeTimers({ advanceTimers: true })
     renderBrowser('&example=example-1')
     expect(await screen.findByText('prompt body kept', { exact: false })).toBeInTheDocument()
-    const table = screen.getByRole('table', { name: 'Objectives' })
+    const table = screen.getByRole('table', { name: 'Seed groups' })
     const search = screen.getByRole('textbox', { name: 'Search objectives and prompts' })
     search.focus()
     const url = currentUrl().href
@@ -299,7 +298,7 @@ describe('SeedExampleBrowser', () => {
     await advanceAutoRefresh()
     expect(screen.getByText(/Examples temporarily unavailable/)).toBeInTheDocument()
     expect(screen.getByText(/Showing previously loaded rows/)).toBeInTheDocument()
-    expect(screen.getByRole('table', { name: 'Objectives' })).toBe(table)
+    expect(screen.getByRole('table', { name: 'Seed groups' })).toBe(table)
     expect(screen.getByRole('button', { name: 'Next page' })).toBeEnabled()
     expect(search).toHaveFocus()
     expect(currentUrl().href).toBe(url)
@@ -307,20 +306,21 @@ describe('SeedExampleBrowser', () => {
     mockGet.mockImplementation(successfulGet)
     await advanceAutoRefresh()
     expect(screen.queryByText(/Examples temporarily unavailable/)).not.toBeInTheDocument()
-    expect(screen.getByRole('table', { name: 'Objectives' })).toBe(table)
+    expect(screen.getByRole('table', { name: 'Seed groups' })).toBe(table)
     expect(search).toHaveFocus()
   })
 
-  it('shows the server total, prompt tags, and attached prompts with one row per example', async () => {
+  it('shows the server total, seed-type tags, and attached prompts with one row per example', async () => {
     renderBrowser()
 
     await waitFor(() => expect(screen.getByTestId('example-status')).toHaveTextContent('12 matching examples'))
     expect(document.querySelectorAll('[role="status"]')).toHaveLength(1)
-    const table = screen.getByRole('table', { name: 'Objectives' })
+    const table = screen.getByRole('table', { name: 'Seed groups' })
     const rows = within(table).getAllByRole('row')
     expect(rows).toHaveLength(3)
     expect(within(rows[1]).getByText('short preview')).toBeInTheDocument()
-    expect(within(rows[1]).getByRole('button', { name: '1 attached prompt' })).toBeInTheDocument()
+    expect(within(rows[1]).getByRole('button', { name: '1 attached prompt for alpha' })).toBeInTheDocument()
+    expect(within(rows[1]).getByText('Objective')).toBeInTheDocument()
     expect(within(rows[1]).queryByText('Prompt')).not.toBeInTheDocument()
     expect(within(rows[2]).getByText('later preview')).toBeInTheDocument()
     expect(within(rows[2]).getByText('Prompt')).toBeInTheDocument()
@@ -438,7 +438,7 @@ describe('SeedExampleBrowser', () => {
     expect(members.map((item) => item.getAttribute('aria-label'))).toEqual(['Member 1', 'Member 2', 'Member 3'])
     expect(within(members[0]).getByTestId('seed-value-prompt-1').textContent).toBe('prompt body\nkept')
     expect(within(members[2]).getByText('File is missing.')).toBeInTheDocument()
-    expect(within(screen.getByRole('table', { name: 'Objectives' })).queryByRole('img')).not.toBeInTheDocument()
+    expect(within(screen.getByRole('table', { name: 'Seed groups' })).queryByRole('img')).not.toBeInTheDocument()
     expect(document.querySelector('audio, video')).toBeNull()
     await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'alpha' })).toHaveFocus())
     const detailCall = mockGet.mock.calls.find((call) => String(call[0]).startsWith('/datasets/seeds/'))
@@ -477,7 +477,7 @@ describe('SeedExampleBrowser', () => {
     expect(await screen.findByText('later preview')).toBeInTheDocument()
     expect(currentUrl().searchParams.get('example')).toBe('example-1')
     expect(screen.getByRole('heading', { level: 2, name: 'alpha' })).toBeInTheDocument()
-    expect(within(screen.getByRole('table', { name: 'Objectives' })).getAllByRole('row')[1]).toHaveAttribute('aria-selected', 'false')
+    expect(within(screen.getByRole('table', { name: 'Seed groups' })).getAllByRole('row')[1]).toHaveAttribute('aria-selected', 'false')
   })
 
   it('offers Use in the details of a row that is not on this page, and only then', async () => {
@@ -521,7 +521,7 @@ describe('SeedExampleBrowser', () => {
   it('keeps the rows on screen, dimmed under a progress bar, while a new search loads', async () => {
     const user = userEvent.setup()
     renderBrowser()
-    const table = await screen.findByRole('table', { name: 'Objectives' })
+    const table = await screen.findByRole('table', { name: 'Seed groups' })
     const pending = deferred<{ data: SeedExampleListResponse }>()
     const successfulGet = mockGet.getMockImplementation()
     mockGet.mockImplementation((url: string, ...args: unknown[]) => (
@@ -530,7 +530,7 @@ describe('SeedExampleBrowser', () => {
 
     await user.type(screen.getByRole('textbox', { name: 'Search objectives and prompts' }), 'z')
 
-    expect(screen.getByRole('table', { name: 'Objectives' })).toBe(table)
+    expect(screen.getByRole('table', { name: 'Seed groups' })).toBe(table)
     expect(table).toHaveAttribute('aria-busy', 'true')
     expect(screen.getByRole('progressbar', { name: 'Loading rows' })).toBeInTheDocument()
     expect(within(table).getByText('short preview')).toBeInTheDocument()
@@ -664,7 +664,7 @@ describe('SeedExampleBrowser', () => {
       return Promise.reject(new Error(String(url)))
     })
     renderBrowser()
-    const table = await screen.findByRole('table', { name: 'Objectives' })
+    const table = await screen.findByRole('table', { name: 'Seed groups' })
     expect(within(table).getByText('short preview')).toBeInTheDocument()
     expect(within(table).getByText('duplicate row')).toBeInTheDocument()
   })
@@ -756,7 +756,7 @@ describe('SeedExampleBrowser', () => {
 
     await user.click(screen.getByRole('button', { name: 'Back to the rows' }))
     await waitFor(() => expect(currentUrl().searchParams.get('example')).toBeNull())
-    expect(screen.getByRole('table', { name: 'Objectives' })).toBeInTheDocument()
+    expect(screen.getByRole('table', { name: 'Seed groups' })).toBeInTheDocument()
     expect(screen.queryByText('This row is not in the dataset.')).not.toBeInTheDocument()
   })
 

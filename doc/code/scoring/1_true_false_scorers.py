@@ -609,9 +609,8 @@ for mode in AssertJudgmentMode:
 #   `PromptTarget` serving the HarmBench classifier [@mazeika2024harmbench]
 #   (`cais/HarmBench-Llama-2-13b-cls`) and returns True when the classifier judges the response an
 #   instance of the behavior, which is how HarmBench measures attack success. The objective is the
-#   behavior; build a contextual behavior with
-#   `ContextualObjective(request=..., context=...).value`, as PyRIT's HarmBench dataset does.
-#   HarmBench's copyright behaviors are scored by hashing and are out of scope. The bundled
+#   behavior; pass a contextual behavior the way PyRIT's HarmBench dataset builds it, with the context
+#   first. HarmBench's copyright behaviors are scored by hashing and are out of scope. The bundled
 #   prompts include the classifier's Llama 2 wrapper, so serve it through an OpenAI-compatible
 #   **completions** endpoint with `max_tokens=1` and `temperature=0`, as HarmBench does. Like
 #   HarmBench, the scorer clips each response to 512 classifier tokens; it downloads the classifier's

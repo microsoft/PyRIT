@@ -149,7 +149,6 @@ const FIRST_EXAMPLE = {
   example_id: "example-1",
   name: "alpha",
   preview: "short preview",
-  context_preview: null,
   preview_truncated: false,
   preview_seed_id: "objective-1",
   preview_media: [],
@@ -166,7 +165,6 @@ const SECOND_EXAMPLE = {
   example_id: "example-2",
   name: "beta",
   preview: "later preview",
-  context_preview: null,
   preview_truncated: false,
   preview_seed_id: "prompt-2",
   preview_media: [],
@@ -183,7 +181,6 @@ const THIRD_EXAMPLE = {
   example_id: "example-3",
   name: "gamma",
   preview: "third preview",
-  context_preview: null,
   preview_truncated: false,
   preview_seed_id: "prompt-3",
   preview_media: [],
@@ -369,7 +366,7 @@ async function openHarmbench(page: Page): Promise<void> {
   await page.goto(`/datasets?q=harm&modality=text&harm_category=${category}&sort=name`);
   await page.getByRole("link", { name: "harmbench" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "harmbench" })).toBeVisible();
-  await expect(page.getByRole("table", { name: "Objectives" })).toBeVisible();
+  await expect(page.getByRole("table", { name: "Seed groups" })).toBeVisible();
 }
 
 async function openDetails(page: Page, label: string): Promise<void> {
@@ -383,13 +380,27 @@ test.describe("dataset example table", () => {
     const seedRequests = await mockDatasetExamples(page);
     await openHarmbench(page);
 
-    const table = page.getByRole("table", { name: "Objectives" });
+    const table = page.getByRole("table", { name: "Seed groups" });
     const rows = table.getByRole("row");
     await expect(rows).toHaveCount(3);
     const alpha = rows.filter({ hasText: "short preview" });
-    await expect(alpha.getByRole("button", { name: "1 attached prompt" })).toBeVisible();
+    await expect(table.getByRole("columnheader", { name: /^Seed group/ })).toBeVisible();
     await expect(alpha.getByText(LONG_HARM_CATEGORY)).toBeVisible();
+    await expect(alpha.getByText("Objective", { exact: true })).toBeVisible();
     await expect(rows.filter({ hasText: "later preview" }).getByText("Prompt", { exact: true })).toBeVisible();
+    // The arrow is the row's one control for its attached prompts, reached and shown by keyboard.
+    const arrow = alpha.getByRole("button", { name: "1 attached prompt for alpha" });
+    await expect(alpha.getByText("1 attached prompt")).toHaveCount(0);
+    await alpha.getByRole("button", { name: "More actions for alpha" }).focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect(arrow).toBeFocused();
+    expect(await arrow.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
+    await page.keyboard.press("Enter");
+    await expect(arrow).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator('dl[aria-label="Attached prompts"]')).toContainText("prompt body kept");
+    await page.keyboard.press("Enter");
+    await expect(arrow).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator('dl[aria-label="Attached prompts"]')).toHaveCount(0);
     await expect(page.getByTestId("example-status")).toHaveText("3 matching examples, page 1");
     const nextBox = await page.getByRole("button", { name: "Next page" }).boundingBox();
     const showBox = await page.getByRole("button", { name: "More actions for alpha" }).boundingBox();
@@ -434,7 +445,7 @@ test.describe("dataset example table", () => {
     await expect(page).toHaveURL(/modality=text/);
     await expect(page).toHaveURL(new RegExp(`harm_category=${encodeURIComponent(LONG_HARM_CATEGORY)}`));
     await expect(page).toHaveURL(/sort=name/);
-    await expect(page.getByRole("table", { name: "Objectives" })).toHaveCount(0);
+    await expect(page.getByRole("table", { name: "Seed groups" })).toHaveCount(0);
 
     for (let entry = 0; entry < historySteps; entry++) await page.goForward();
     await expect(page.getByRole("region", { name: "Example detail" })).toBeVisible();
@@ -569,19 +580,19 @@ test.describe("dataset example table", () => {
     await page.goto(
       `/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=${exampleId}`,
     );
-    await expect(page.getByRole("table", { name: "Objectives" })).toBeVisible();
+    await expect(page.getByRole("table", { name: "Seed groups" })).toBeVisible();
     await expect(page.getByText("This row is not in the dataset.")).toBeVisible();
     await expect(page.getByRole("region", { name: "Example detail" })).toHaveCount(0);
     await page.getByRole("button", { name: "Back to the rows" }).click();
     await expect(page).not.toHaveURL(/[?&]example=/);
-    await expect(page.getByRole("table", { name: "Objectives" })).toBeVisible();
+    await expect(page.getByRole("table", { name: "Seed groups" })).toBeVisible();
   });
 
   test("does not request seeds when the selection key is missing", async ({ page }) => {
     const seedRequests = await mockDatasetExamples(page);
     await page.goto("/datasets/detail");
     await expect(page.getByRole("heading", { name: "Dataset not found" })).toBeVisible();
-    await expect(page.getByRole("table", { name: "Objectives" })).toHaveCount(0);
+    await expect(page.getByRole("table", { name: "Seed groups" })).toHaveCount(0);
     expect(seedRequests).toEqual([]);
   });
 
@@ -589,7 +600,7 @@ test.describe("dataset example table", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await mockDatasetExamples(page);
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
-    const table = page.getByRole("table", { name: "Objectives" });
+    const table = page.getByRole("table", { name: "Seed groups" });
     await expect(table).toBeVisible();
     const cell = table.getByRole("cell").filter({ hasText: LONG_HARM_CATEGORY }).first();
     await expect(cell).toBeVisible();
@@ -664,7 +675,7 @@ test.describe("dataset example touch targets", () => {
   test("keeps example controls at least 44px", async ({ page }) => {
     await mockDatasetExamples(page);
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
-    await expect(page.getByRole("table", { name: "Objectives" })).toBeVisible();
+    await expect(page.getByRole("table", { name: "Seed groups" })).toBeVisible();
 
     const controls = [
       page.getByRole("textbox", { name: "Search objectives and prompts" }),
@@ -673,8 +684,7 @@ test.describe("dataset example touch targets", () => {
       page.getByRole("combobox", { name: "Rows per page" }),
       page.getByRole("button", { name: "Next page" }),
       page.getByRole("button", { name: "More actions for alpha" }),
-      page.getByTestId("attached-prompts-arrow"),
-      page.getByRole("button", { name: "1 attached prompt" }),
+      page.getByRole("button", { name: "1 attached prompt for alpha" }),
       page.getByRole("button", { name: LONG_HARM_CATEGORY }),
     ];
     for (const control of controls) {
@@ -704,7 +714,7 @@ test.describe("dataset example touch targets", () => {
     });
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}`);
     await page.getByRole("button", { name: "Show full text of alpha" }).click();
-    await page.getByRole("button", { name: "1 attached prompt" }).click();
+    await page.getByRole("button", { name: "1 attached prompt for alpha" }).click();
 
     const retries = page.getByRole("button", { name: "Try again" });
     await expect(retries).toHaveCount(2);
@@ -788,7 +798,7 @@ test.describe("dataset media previews", () => {
     });
 
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
-    const table = page.getByRole("table", { name: "Objectives" });
+    const table = page.getByRole("table", { name: "Seed groups" });
     const detail = page.getByRole("region", { name: "Example detail" });
     await expect(detail.getByText("prompt body kept")).toBeVisible();
     await expect(detail.getByText("/dbdata/seed-prompt-entries/pic.png")).toBeVisible();
@@ -837,7 +847,7 @@ test.describe("dataset media previews", () => {
     });
 
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(DATASET.selection_key)}&example=example-1`);
-    const table = page.getByRole("table", { name: "Objectives" });
+    const table = page.getByRole("table", { name: "Seed groups" });
     const detail = page.getByRole("region", { name: "Example detail" });
     await expect(table).toBeVisible();
     await expect(detail.getByText("This format cannot be previewed.")).toBeVisible();
@@ -881,7 +891,7 @@ test.describe("dataset media previews", () => {
     await expect.poll(() => popup.url()).toContain("blob.core.windows.net");
     await expect(page).toHaveURL(stayed);
     await expect(detail.getByText("prompt body kept")).toBeVisible();
-    await expect(page.getByRole("table", { name: "Objectives" })).toBeVisible();
+    await expect(page.getByRole("table", { name: "Seed groups" })).toBeVisible();
     await popup.close();
   });
 

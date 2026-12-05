@@ -1640,9 +1640,6 @@ export interface SeedRecord {
    * `value` remains the stable stored reference.
    */
   value_url?: string | null | undefined
-  /** A contextual objective's request and context, split by the server. `value` joins them. */
-  request?: string | null
-  context?: string | null
   data_type: PromptDataType
   name: string | null
   dataset_name: string | null
@@ -1675,11 +1672,9 @@ export interface SeedPreviewMedia {
 export interface SeedExampleSummary {
   example_id: string
   name: string | null
-  /** Up to 500 characters, or a type label. A contextual objective previews its request. */
+  /** Up to 500 characters, or a type label. */
   preview: string
-  /** A contextual objective's context, up to 300 characters. */
-  context_preview: string | null
-  /** Whether the preview or the context preview was shortened. */
+  /** Whether the preview was shortened. */
   preview_truncated: boolean
   /** The seed the preview shows: the objective, or else the first prompt. */
   preview_seed_id: string | null

@@ -295,11 +295,11 @@ when the source adds terms such as research-only use, or **Not declared** when P
 records none because the source states no license it could confirm; check the terms
 before you use a dataset. Authors name the first author and group; select them to list
 everyone. A dataset without a provider, such as one you stored, shows when it was added
-instead. Each row is one example: its objective, or else its first prompt, tagged
-**Prompt** in a dataset with objectives, with up to 500 characters of text, the context
-an objective carries, and any images, audio, or video sent with that prompt.
-**Show full text** expands a long row, and **N attached prompts** lists the other
-prompts stored with it, turn by turn. Search highlights its matches and ignores case.
+instead. Each row is one seed group: its objective, or else its first prompt, tagged
+**Objective** or **Prompt**, with up to 500 characters of text and any images, audio, or
+video sent with that prompt. **Show full text** expands a long row, and the row's **>**
+arrow lists the other prompts stored with it, turn by turn. Search highlights its matches
+and ignores case.
 Filter by seed type, harm category, or modality; selecting a harm
 category under the description filters the rows too. While a search or another page
 loads, the current rows stay on screen.
@@ -314,7 +314,7 @@ table, or stages the row in Chat without copying text or reattaching files. **Us
 new attack** starts one. **Use in the current conversation** adds to the conversation
 you have open, and **Use in a new conversation** starts another one in the open attack.
 When **Details** shows a row that isn't on the current page, its **Use** button offers
-the same choices. A row with only an objective can't be sent yet.
+the same choices. A row with only an objective stages the objective as its prompt.
 
 Staging a row in Chat works as follows:
 

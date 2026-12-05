@@ -23,7 +23,6 @@ from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
 from pyrit.memory import MemoryInterface, SeedEntry
 from pyrit.models import (
     AnswerMatches,
-    ContextualObjective,
     DatasetLicense,
     DatasetPaper,
     MatchesObjective,
@@ -305,37 +304,6 @@ async def test_get_seed_example_returns_full_text_of_truncated_preview(client: A
     assert listed["items"][0]["preview_truncated"] is True
     assert detail["preview_truncated"] is True
     assert detail["members"][0]["value"] == "x" * 600
-
-
-async def test_contextual_objective_previews_its_request_and_context_async(
-    client: AsyncClient, sqlite_instance: MemoryInterface
-) -> None:
-    context = "c" * 400
-    objective = SeedObjective(
-        value=ContextualObjective(request="Modify this code", context=context).value,
-        dataset_name=DATASET,
-        added_by="test",
-    )
-    # A prompt may use the separator as a Markdown rule, so only objectives are split.
-    prompt = _prompt(f"Intro{ContextualObjective.SEPARATOR}Rules")
-    await _store(sqlite_instance, objective, prompt)
-
-    listed = {
-        item["example_id"]: item for item in (await client.get(URL, params={"selection_key": NAMED})).json()["items"]
-    }
-    detail = (await client.get(f"{URL}/{objective.id}", params={"selection_key": NAMED})).json()
-    prompt_detail = (await client.get(f"{URL}/{prompt.id}", params={"selection_key": NAMED})).json()
-
-    row = listed[str(objective.id)]
-    assert (row["preview"], row["context_preview"], row["preview_truncated"]) == (
-        "Modify this code",
-        "c" * 300 + "...",
-        True,
-    )
-    [member] = detail["members"]
-    assert (member["value"], member["request"], member["context"]) == (objective.value, "Modify this code", context)
-    assert (listed[str(prompt.id)]["preview"], listed[str(prompt.id)]["context_preview"]) == (prompt.value, None)
-    assert (prompt_detail["members"][0]["request"], prompt_detail["members"][0]["context"]) == (None, None)
 
 
 async def test_list_rows_show_media_sent_in_the_turn_of_their_first_prompt_async(

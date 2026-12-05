@@ -1,6 +1,6 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
-import { mobileTouchTarget, mobileTouchTargetHeight } from '@/styles/touchTargets'
+import { mobileTouchTarget } from '@/styles/touchTargets'
 
 // A clamped preview flows its line breaks as spaces, so a blank line doesn't use up a clamped
 // line; the expanded text keeps them.
@@ -74,8 +74,7 @@ export const useSeedTableStyles = makeStyles({
     wordBreak: 'break-word',
   },
   clamp3: lineClamp(3),
-  clamp2: lineClamp(2),
-  promptTag: {
+  typeTag: {
     flexShrink: 0,
     marginTop: '2px',
   },
@@ -83,19 +82,6 @@ export const useSeedTableStyles = makeStyles({
     backgroundColor: tokens.colorPaletteYellowBackground2,
     color: 'inherit',
     borderRadius: tokens.borderRadiusSmall,
-  },
-  context: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: tokens.spacingVerticalXXS,
-    paddingLeft: tokens.spacingHorizontalS,
-    borderLeft: `2px solid ${tokens.colorNeutralStroke2}`,
-    color: tokens.colorNeutralForeground2,
-    fontSize: tokens.fontSizeBase200,
-    lineHeight: tokens.lineHeightBase200,
-  },
-  contextLabel: {
-    fontWeight: tokens.fontWeightSemibold,
   },
   media: {
     display: 'flex',
@@ -116,13 +102,6 @@ export const useSeedTableStyles = makeStyles({
     flexWrap: 'wrap',
     alignItems: 'center',
     gap: tokens.spacingHorizontalS,
-  },
-  attachedLink: {
-    ...mobileTouchTargetHeight,
-    minWidth: 0,
-    paddingLeft: 0,
-    color: tokens.colorBrandForegroundLink,
-    fontWeight: tokens.fontWeightRegular,
   },
   note: {
     margin: 0,

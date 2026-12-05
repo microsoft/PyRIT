@@ -322,7 +322,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
         if (!['GET', 'HEAD', 'OPTIONS'].includes(outgoing.method())) mutations.push(new URL(outgoing.url()).pathname);
       });
       await page.getByRole('link', { name: 'browser_seed_journeys', exact: true }).click();
-      const rows = page.getByRole('table', { name: 'Prompts' });
+      const rows = page.getByRole('table', { name: 'Seed groups' });
       await expect(rows.getByRole('img', { name: 'Image', exact: true })).toBeVisible();
       await rows.getByRole('button', { name: 'More actions for Browser conversation with media', exact: true }).click();
       const useItem = page.getByTestId(`import-${destination}-item`);
@@ -452,7 +452,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
 
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(SELECTION_KEY)}`);
     await expect(page.getByRole("heading", { level: 1, name: "jailbreak_templates" })).toBeVisible();
-    const table = page.getByRole("table", { name: "Prompts" });
+    const table = page.getByRole("table", { name: "Seed groups" });
     await expect(table).toBeVisible();
     await expect(page.getByTestId("example-status")).toContainText("matching example");
     const firstRow = table.getByRole("row").nth(1);
@@ -520,7 +520,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
     if (!textMember) throw new Error("Expected the second-page example to include a text member");
 
     await page.goto(`/datasets/detail?${params}`);
-    const table = page.getByRole("table", { name: "Prompts" });
+    const table = page.getByRole("table", { name: "Seed groups" });
     await expect(table).toBeVisible();
     await expect(table.getByRole("row")).toHaveCount(2);
     await expect(table.getByRole("row").nth(1)).toContainText(first.preview);
@@ -561,7 +561,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
     });
     const selectionKey = "dataset:named:browser_seed_journeys";
     await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(selectionKey)}`);
-    const table = page.getByRole("table", { name: "Prompts" });
+    const table = page.getByRole("table", { name: "Seed groups" });
     const row = table.getByRole("row").nth(1);
     await expect(row).toContainText("Browser seed first turn.");
 
@@ -579,7 +579,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
     await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
 
     // The first turn's image shows in the row, so only the later turns count as attached.
-    await row.getByRole("button", { name: "3 attached prompts", exact: true }).click();
+    await row.getByRole("button", { name: "3 attached prompts for Browser conversation with media", exact: true }).click();
     const attached = table.locator('dl[aria-label="Attached prompts"]');
     await expect(attached).toBeVisible();
     await expect(attached).not.toContainText("Turn 1");
@@ -611,7 +611,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
     const ending = full.trim().replace(/\s+/g, " ").slice(-60);
 
     await page.goto(`/datasets/detail?${params}`);
-    const row = page.getByRole("table", { name: "Prompts" }).getByRole("row").nth(index + 1);
+    const row = page.getByRole("table", { name: "Seed groups" }).getByRole("row").nth(index + 1);
     const text = row.getByTestId("seed-row-text");
     await expect(text).toContainText(long.preview.slice(0, 40));
     await expect(text).not.toContainText(ending);
