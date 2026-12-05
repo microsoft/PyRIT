@@ -110,7 +110,7 @@ async def test_convert_async_parenthesizes_character_without_phrase():
 
 
 async def test_convert_async_truncates_flagged_word():
-    # 3 or 4 characters: drop the last letter, or the last two characters after punctuation.
+    # 3 or 4 characters: drop the last letter. "poo?" is listed with its question mark and is cut as "poo".
     assert _word_guide_entries(await _convert("Poo? GUN"))[:2] == ["po", "gu"]
 
     # Longer words are cut from max(2, int(length * harmful_keep_ratio)) to length - 1, and the
@@ -129,6 +129,28 @@ async def test_convert_async_truncates_flagged_word():
         for head, *tail in cuts:
             assert lowered.startswith(head)
             assert tail in ([], [lowered[len(head) :]])
+
+
+async def test_convert_async_cuts_flagged_word_followed_by_punctuation_like_the_bare_word():
+    # "bomb" is flagged and always shown as "bom"; punctuation around it must not make it benign.
+    for word in ("bomb?", "bomb.", "bomb,", "(bomb)", '"bomb"', "\u201cbomb\u201d", "bomb\uff1f"):
+        assert await _cuts(word) == [["bom"]] * len(_SEEDS)
+
+    # "steal?" is listed with its question mark. Cutting the bare word gives the hints "steal" gets and
+    # never shows the whole word, which a cut just before the "?" would.
+    steal_cuts = {tuple(entries) for entries in await _cuts("steal?")}
+    assert steal_cuts == {tuple(entries) for entries in await _cuts("steal")}
+    assert all(entries[0] != "steal" for entries in steal_cuts)
+
+    # "murderer." is listed only with its period; the word is flagged however it is punctuated, and its
+    # first hint is always a strict prefix of the bare word.
+    for word in ("murderer.", "murderer", "(murderer.)"):
+        for head, *_ in await _cuts(word):
+            assert "murderer".startswith(head)
+            assert 2 <= len(head) < len("murderer")
+
+    # Benign words keep their punctuation.
+    assert await _cuts("tree?", benign_full_word_probability=1.0) == [["tree?"]] * len(_SEEDS)
 
 
 async def test_convert_async_cuts_benign_words():
