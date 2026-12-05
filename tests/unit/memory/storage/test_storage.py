@@ -33,6 +33,43 @@ async def test_disk_storage_deletes_only_requested_file_async(tmp_path: Path) ->
     assert await storage.read_file_async(neighbor) == b"keep"
 
 
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_disk_stream_can_retry_after_interruption_async(tmp_path: Path, cancel: bool) -> None:
+    storage = DiskStorageIO()
+    path = tmp_path / "upload.bin"
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def interrupted_async() -> AsyncIterator[bytes]:
+        yield b"partial"
+        started.set()
+        await release.wait()
+        raise OSError("upload interrupted")
+
+    async def complete_async() -> AsyncIterator[bytes]:
+        yield b"complete"
+
+    writing = asyncio.create_task(storage.write_stream_async(path=path, chunks=interrupted_async()))
+    try:
+        await wait_for_event_async(event=started, tasks=[writing])
+        with pytest.raises(FileExistsError):
+            await storage.write_stream_async(path=path, chunks=complete_async())
+        if cancel:
+            writing.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError if cancel else OSError):
+            await writing
+    finally:
+        release.set()
+        await asyncio.gather(writing, return_exceptions=True)
+
+    assert not await storage.path_exists_async(path)
+    await storage.write_stream_async(path=path, chunks=complete_async())
+    with pytest.raises(FileExistsError):
+        await storage.write_stream_async(path=path, chunks=complete_async())
+    assert await storage.read_file_async(path) == b"complete"
+
+
 async def test_blob_storage_deletion_closes_client_on_failure_async() -> None:
     storage = AzureBlobStorageIO(container_url="https://account.blob.core.windows.net/container")
     client = AsyncMock()
