@@ -8,7 +8,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import sys
+import tempfile
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, Self
@@ -315,12 +317,14 @@ def _save_authentication_record(*, authentication_record: Any, path: Path) -> No
     Raises:
         CliAuthenticationError: If the record cannot be serialized or saved.
     """
-    temporary_path = path.with_suffix(".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary_path.write_text(authentication_record.serialize(), encoding="utf-8")
-        temporary_path.chmod(0o600)
-        temporary_path.replace(path)
+        with ExitStack() as cleanup:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as staged:
+                temporary_path = Path(staged.name)
+                cleanup.callback(temporary_path.unlink, missing_ok=True)
+                staged.write(authentication_record.serialize())
+            temporary_path.replace(path)
     except (OSError, ValueError) as exc:
         raise CliAuthenticationError(f"Could not save the CoPyRIT authentication record at {path}: {exc}") from exc
 
