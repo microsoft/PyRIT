@@ -241,6 +241,9 @@ class HumanLabeledDataset:
                     seen: set[str] = set()
                     duplicates: list[str] = []
                     for column in header:
+                        # Blank headers from trailing commas become distinct "Unnamed: N" columns in pandas.
+                        if not column.strip():
+                            continue
                         if column in seen and column not in duplicates:
                             duplicates.append(column)
                         seen.add(column)
