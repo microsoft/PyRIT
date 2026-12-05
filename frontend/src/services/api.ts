@@ -743,6 +743,14 @@ export const scoresApi = {
 }
 
 export const scorersApi = {
+  listTypes: async (signal?: AbortSignal): Promise<{ items: import('@/types').ScorerTypeEntry[] }> => {
+    const response = await apiClient.get('/scorers/types', withConfig({ signal }))
+    return response.data
+  },
+  createScorer: async (request: import('@/types').CreateScorerRequest): Promise<import('@/types').ScorerInstance> => {
+    const response = await apiClient.post('/scorers', request)
+    return response.data
+  },
   listScorers: async (limit = 200, cursor?: string): Promise<{
     items: import('@/types').ScorerInstance[]
     pagination: { has_more: boolean; next_cursor: string | null }

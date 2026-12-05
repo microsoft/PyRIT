@@ -813,6 +813,22 @@ export interface Parameter {
   description?: string | null
 }
 
+export interface ScorerTypeEntry {
+  scorer_type: string
+  parameters: Parameter[]
+  is_llm_based: boolean
+  supports_objective_scoring: boolean
+  description?: string | null
+}
+
+export interface CreateScorerRequest {
+  type: string
+  name: string
+  params: Record<string, unknown>
+  register: true
+  persist: false
+}
+
 export interface ConverterTypeEntry {
   converter_type: string
   supported_input_types: string[]
