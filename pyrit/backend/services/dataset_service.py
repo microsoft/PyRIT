@@ -489,7 +489,7 @@ class DatasetService:
             The stored seed plus ``value_url`` for media, or null for everything else.
         """
         value_url = await resolve_client_media_url_async(value=seed.value, data_type=seed.data_type)
-        contextual = DatasetService._contextual_objective(seed)
+        contextual = ContextualObjective.from_seed(seed)
         return SeedMemberView.model_validate(
             {
                 **seed.model_dump(),
@@ -505,13 +505,6 @@ class DatasetService:
         if isinstance(seed, SeedMemberView):
             return seed.value_url
         return await resolve_client_media_url_async(value=seed.value, data_type=seed.data_type)
-
-    @staticmethod
-    def _contextual_objective(seed: SeedRecord) -> ContextualObjective | None:
-        # Prompts may contain the separator as a Markdown rule, so only objectives are split, as the scorer does.
-        if seed.seed_type != "objective" or seed.data_type != "text":
-            return None
-        return ContextualObjective.from_value(seed.value)
 
     @staticmethod
     def _stored_facts(summary: SeedDatasetSummary | None) -> dict[str, Any]:
@@ -579,7 +572,7 @@ class DatasetService:
         if seed.data_type != "text":
             label = format_last_message_preview(value=seed.value, data_type=seed.data_type)
             return (label if seed.data_type in MEDIA_PATH_DATA_TYPES and label else f"[{seed.data_type}]"), None, False
-        contextual = cls._contextual_objective(seed)
+        contextual = ContextualObjective.from_seed(seed)
         if contextual is not None:
             request, request_cut = cls._clip(contextual.request, _PREVIEW_MAX_LEN)
             context, context_cut = cls._clip(contextual.context, _CONTEXT_PREVIEW_MAX_LEN)

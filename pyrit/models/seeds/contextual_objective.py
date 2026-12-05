@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from pydantic import BaseModel, ConfigDict, field_validator
+
+if TYPE_CHECKING:
+    from pyrit.models.seeds.seed_record import SeedRecord
 
 
 class ContextualObjective(BaseModel):
@@ -61,3 +64,21 @@ class ContextualObjective(BaseModel):
         if not separator or not context.strip() or not request.strip():
             return None
         return cls(request=request, context=context)
+
+    @classmethod
+    def from_seed(cls, seed: SeedRecord) -> ContextualObjective | None:
+        """
+        Split a stored seed's value when the seed is a text objective.
+
+        Only objectives store the join. A prompt can contain the separator as a Markdown rule, so
+        prompts and non-text seeds are never split.
+
+        Args:
+            seed (SeedRecord): The stored seed.
+
+        Returns:
+            ContextualObjective | None: The parts, or None when the seed is not a contextual objective.
+        """
+        if seed.seed_type != "objective" or seed.data_type != "text":
+            return None
+        return cls.from_value(seed.value)
