@@ -635,6 +635,19 @@ async def test_build_file_content_entry_async_sends_other_file_types(tmp_path: P
     }
 
 
+@pytest.mark.parametrize("file_name", ["Q3 report #2.pdf", "draft;v2.pdf", "what?.pdf"])
+async def test_build_file_content_entry_async_keeps_url_characters_in_local_file_name(
+    tmp_path: Path, file_name: str
+) -> None:
+    # A local path is not a URL, so "#", "?" and ";" are part of the file's name.
+    file_path = tmp_path / file_name
+    file_path.write_bytes(b"%PDF-1.4 sample")
+
+    entry = await build_file_content_entry_async(message_piece=_file_piece(file_path))
+
+    assert entry["file"]["filename"] == file_name
+
+
 async def test_build_file_content_entry_async_missing_file_raises(tmp_path: Path):
     with pytest.raises(FileNotFoundError, match="missing.pdf"):
         await build_file_content_entry_async(message_piece=_file_piece(tmp_path / "missing.pdf"))
