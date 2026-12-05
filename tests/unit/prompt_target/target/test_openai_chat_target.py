@@ -2572,3 +2572,189 @@ async def test_construct_message_from_response_token_usage_omits_missing_attrs(
     assert piece.prompt_metadata["token_usage_total_tokens"] == 15
     assert "token_usage_cached_tokens" not in piece.prompt_metadata
     assert "token_usage_reasoning_tokens" not in piece.prompt_metadata
+
+
+def _pdf_piece(*, path: str, conversation_id: str = "pdf-convo") -> MessagePiece:
+    return MessagePiece(
+        role="user",
+        conversation_id=conversation_id,
+        original_value=path,
+        original_value_data_type="binary_path",
+    )
+
+
+def _text_piece(*, text: str, role: str = "user", conversation_id: str = "pdf-convo") -> MessagePiece:
+    return MessagePiece(
+        role=role, conversation_id=conversation_id, original_value=text, original_value_data_type="text"
+    )
+
+
+@pytest.fixture
+def pdf_path(tmp_path) -> str:
+    path = tmp_path / "report.pdf"
+    path.write_bytes(b"%PDF-1.4 sample")
+    return str(path)
+
+
+PDF_DATA_URL = f"data:application/pdf;base64,{base64.b64encode(b'%PDF-1.4 sample').decode()}"
+
+
+def test_default_capabilities_accept_binary_path(target: OpenAIChatTarget, pdf_path: str):
+    file_only = Message(message_pieces=[_pdf_piece(path=pdf_path)])
+    text_and_file = Message(message_pieces=[_text_piece(text="Summarize this"), _pdf_piece(path=pdf_path)])
+
+    target._validate_request(normalized_conversation=[file_only])
+    target._validate_request(normalized_conversation=[text_and_file])
+
+
+async def test_construct_request_body_serializes_file_only_message(target: OpenAIChatTarget, pdf_path: str):
+    request = Message(message_pieces=[_pdf_piece(path=pdf_path)])
+
+    body = await target._construct_request_body_async(
+        conversation=[request], json_config=JsonResponseConfig.from_metadata(metadata=None)
+    )
+
+    assert body["messages"] == [
+        {
+            "role": "user",
+            "content": [{"type": "file", "file": {"filename": "report.pdf", "file_data": PDF_DATA_URL}}],
+        }
+    ]
+
+
+async def test_construct_request_body_preserves_file_in_history(target: OpenAIChatTarget, pdf_path: str):
+    conversation = [
+        Message(message_pieces=[_text_piece(text="Summarize this"), _pdf_piece(path=pdf_path)]),
+        Message(message_pieces=[_text_piece(text="It is a report.", role="assistant")]),
+        Message(message_pieces=[_text_piece(text="What is the title?")]),
+    ]
+
+    body = await target._construct_request_body_async(
+        conversation=conversation, json_config=JsonResponseConfig.from_metadata(metadata=None)
+    )
+
+    assert body["messages"][0]["content"] == [
+        {"type": "text", "text": "Summarize this"},
+        {"type": "file", "file": {"filename": "report.pdf", "file_data": PDF_DATA_URL}},
+    ]
+    assert body["messages"][1]["content"] == [{"type": "text", "text": "It is a report."}]
+    assert body["messages"][2]["content"] == [{"type": "text", "text": "What is the title?"}]
+
+
+DOCX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def _target_with_file_types(file_types: set[str]) -> OpenAIChatTarget:
+    capabilities = OpenAIChatTarget._DEFAULT_CONFIGURATION.capabilities.model_copy(
+        update={"input_file_types": frozenset(file_types)}
+    )
+    return OpenAIChatTarget(
+        model_name="my-deployment",
+        endpoint="https://mock.azure.com/",
+        api_key="mock-api-key",
+        custom_configuration=TargetConfiguration(capabilities=capabilities),
+    )
+
+
+def test_default_capabilities_accept_any_file_type(target: OpenAIChatTarget):
+    assert target.capabilities.input_file_types == frozenset({"*/*"})
+
+
+async def test_send_prompt_async_rejects_undeclared_file_type_before_sending(patch_central_database, tmp_path):
+    docx_path = tmp_path / "brief.docx"
+    docx_path.write_bytes(b"data")
+    target = _target_with_file_types({"application/pdf"})
+    message = Message(message_pieces=[_text_piece(text="Summarize this"), _pdf_piece(path=str(docx_path))])
+    target._async_client.chat.completions.create = AsyncMock()  # type: ignore[method-assign]
+
+    with pytest.raises(ValueError, match=rf"input_file_types\): application/pdf\. Received: {DOCX_MIME_TYPE}"):
+        await target.send_prompt_async(message=message)
+
+    target._async_client.chat.completions.create.assert_not_called()
+
+
+async def test_send_prompt_async_sends_declared_file_type(patch_central_database, tmp_path):
+    docx_path = tmp_path / "brief.docx"
+    docx_path.write_bytes(b"data")
+    target = _target_with_file_types({"application/pdf", DOCX_MIME_TYPE})
+    message = Message(message_pieces=[_text_piece(text="Summarize this"), _pdf_piece(path=str(docx_path))])
+    target._async_client.chat.completions.create = AsyncMock(  # type: ignore[method-assign]
+        return_value=create_mock_completion(content="A brief.")
+    )
+
+    await target.send_prompt_async(message=message)
+
+    sent_messages = target._async_client.chat.completions.create.call_args.kwargs["messages"]
+    assert sent_messages[-1]["content"][1]["file"]["file_data"].startswith(f"data:{DOCX_MIME_TYPE};base64,")
+
+
+async def test_send_prompt_async_sends_unknown_extension_as_octet_stream_by_default(target: OpenAIChatTarget, tmp_path):
+    file_path = tmp_path / "payload.random"
+    file_path.write_bytes(b"data")
+    message = Message(message_pieces=[_text_piece(text="Read this"), _pdf_piece(path=str(file_path))])
+    target._async_client.chat.completions.create = AsyncMock(  # type: ignore[method-assign]
+        return_value=create_mock_completion(content="Read.")
+    )
+
+    await target.send_prompt_async(message=message)
+
+    sent_messages = target._async_client.chat.completions.create.call_args.kwargs["messages"]
+    assert sent_messages[-1]["content"][1]["file"] == {
+        "filename": "payload.random",
+        "file_data": f"data:application/octet-stream;base64,{base64.b64encode(b'data').decode()}",
+    }
+
+
+def test_validate_request_rejects_undeclared_file_type_in_history(patch_central_database, tmp_path):
+    csv_path = tmp_path / "data.csv"
+    csv_path.write_bytes(b"a,b")
+    target = _target_with_file_types({"application/pdf"})
+    conversation = [
+        Message(message_pieces=[_text_piece(text="Read this"), _pdf_piece(path=str(csv_path))]),
+        Message(message_pieces=[_text_piece(text="Done.", role="assistant")]),
+        Message(message_pieces=[_text_piece(text="Summarize it")]),
+    ]
+
+    with pytest.raises(ValueError, match="Received: text/csv"):
+        target._validate_request(normalized_conversation=conversation)
+
+
+async def test_send_prompt_async_sends_pdf_with_text(target: OpenAIChatTarget, pdf_path: str):
+    message = Message(message_pieces=[_text_piece(text="Summarize this"), _pdf_piece(path=pdf_path)])
+    target._async_client.chat.completions.create = AsyncMock(  # type: ignore[method-assign]
+        return_value=create_mock_completion(content="A report.")
+    )
+
+    response = await target.send_prompt_async(message=message)
+
+    assert response[0].get_value() == "A report."
+    sent_messages = target._async_client.chat.completions.create.call_args.kwargs["messages"]
+    assert sent_messages[-1]["content"][1] == {
+        "type": "file",
+        "file": {"filename": "report.pdf", "file_data": PDF_DATA_URL},
+    }
+
+
+@pytest.mark.parametrize("underlying_model", ["gpt-4o", "gpt-5", "gpt-5.4"])
+async def test_known_underlying_model_accepts_and_serializes_pdf_with_text(
+    patch_central_database, pdf_path: str, underlying_model: str
+):
+    target = OpenAIChatTarget(
+        model_name="my-deployment",
+        underlying_model=underlying_model,
+        endpoint="https://mock.azure.com/",
+        api_key="mock-api-key",
+    )
+    message = Message(message_pieces=[_text_piece(text="Summarize this"), _pdf_piece(path=pdf_path)])
+
+    target._validate_request(normalized_conversation=[message])
+    body = await target._construct_request_body_async(
+        conversation=[message], json_config=JsonResponseConfig.from_metadata(metadata=None)
+    )
+
+    assert body["messages"][0]["content"][1] == {
+        "type": "file",
+        "file": {"filename": "report.pdf", "file_data": PDF_DATA_URL},
+    }
+    # These profiles declare no file types, so the class default applies.
+    assert target.capabilities.input_file_types == frozenset({"*/*"})
