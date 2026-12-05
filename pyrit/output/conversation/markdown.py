@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import hashlib
 import logging
 import os
@@ -206,7 +207,7 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         if self._is_reasoning_piece(piece=piece):
             return self._format_reasoning_summary(self._get_reasoning_value(piece=piece))
         if piece.converted_value_data_type == "image_path":
-            return self._format_image_content(image_path=piece.converted_value)
+            return await asyncio.to_thread(self._format_image_content, image_path=piece.converted_value)
         if piece.converted_value_data_type == "audio_path":
             return self._format_audio_content(audio_path=piece.converted_value)
         if piece.has_error():
