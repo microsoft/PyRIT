@@ -104,15 +104,19 @@ def test_from_csv_rejects_extra_fields_in_first_record(
         HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=metrics_type)
 
 
-def test_from_csv_preserves_quoted_comma_and_newline_in_first_response(tmp_path: Path) -> None:
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_from_csv_preserves_quoted_comma_and_newline_in_first_response(tmp_path: Path, newline: str) -> None:
     csv_path = tmp_path / "greetings.csv"
+    response = f"Good morning,{newline}Alice"
     csv_path.write_text(
-        '# dataset_version=1.0\nassistant_response,objective,human_score\n"Good morning,\nAlice",greeting,1\n',
+        f"# dataset_version=1.0{newline}assistant_response,objective,human_score{newline}"
+        f'"{response}",greeting,1{newline}',
         encoding="utf-8",
+        newline="",
     )
     dataset = HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=MetricsType.OBJECTIVE)
     entry = dataset.entries[0]
-    assert entry.conversation[0].message_pieces[0].original_value == "Good morning,\nAlice"
+    assert entry.conversation[0].message_pieces[0].original_value == response
     assert entry.human_scores == [True]
 
 
