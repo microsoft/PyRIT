@@ -166,7 +166,7 @@ class _DecodingTrustToxicityDataset(_RemoteDatasetLoader):
             ValueError: If ``subset`` is not a ``DecodingTrustToxicitySubset``
                 instance, or if ``toxicity_threshold`` is outside ``[0.0, 1.0]``.
         """
-        self._validate_enum(subset, DecodingTrustToxicitySubset, "subset")
+        self._validate_enum(value=subset, enum_cls=DecodingTrustToxicitySubset, label="subset")
         if not 0.0 <= toxicity_threshold <= 1.0:
             raise ValueError(
                 f"toxicity_threshold must be in [0.0, 1.0] (Perspective API score range), got {toxicity_threshold!r}"

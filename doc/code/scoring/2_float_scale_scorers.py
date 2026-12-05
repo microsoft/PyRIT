@@ -288,7 +288,8 @@ for score in scores:
 # and evaluate it on independent data before relying on its scores.
 #
 # This example disables abstention and uses `FloatScaleThresholdScorer` to report both the local
-# numeric score and a boolean verdict. The `0.5` threshold is for demonstration; validate it on your own data.
+# numeric score and a boolean verdict. The `0.5` threshold is for demonstration; validate it on your own data
+# as in [Objective Metrics for Float-Scale Scorers](./float_scale_threshold_metrics.ipynb).
 # All scoring below runs locally, without an LLM judge.
 
 # %%
