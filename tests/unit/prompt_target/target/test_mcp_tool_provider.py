@@ -295,6 +295,28 @@ def test_from_config_rejects_unresolvable_reference(reference: str, match: str) 
         MCPToolProvider.from_config(config=config, server_name="notes")
 
 
+@pytest.mark.parametrize("environment", [{}, {"NOTES_TOKEN": "secret"}], ids=["unset", "set"])
+@pytest.mark.parametrize(
+    ("reference", "match"),
+    [
+        ("Bearer ${NOTES_TOKEN:-${input:token}}", "default that contains another reference"),
+        ("Bearer ${NOTES_TOKEN", re.escape("reference '${NOTES_TOKEN', which cannot be resolved")),
+    ],
+    ids=["nested-default", "unterminated"],
+)
+def test_from_config_rejects_nested_or_unterminated_reference(
+    environment: dict[str, str], reference: str, match: str
+) -> None:
+    config = {
+        "servers": {
+            "notes": {"type": "http", "url": "http://127.0.0.1:8000/mcp/notes", "headers": {"Authorization": reference}}
+        }
+    }
+
+    with patch.dict("os.environ", environment, clear=True), pytest.raises(ValueError, match=match):
+        MCPToolProvider.from_config(config=config, server_name="notes")
+
+
 @patch.dict("os.environ", {"NOTES_TOKEN": "secret"}, clear=True)
 def test_from_config_resolves_references_without_changing_validated_config() -> None:
     server = MCPStdioServerConfig(command="python", env={"NOTES_TOKEN": "${NOTES_TOKEN}"})

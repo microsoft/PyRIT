@@ -137,9 +137,11 @@ class MCPToolProvider:
 
     _HTTP_TIMEOUT_SECONDS = 30.0
     _HTTP_READ_TIMEOUT_SECONDS = 300.0
-    # ${NAME}, ${NAME:-default} or ${env:NAME}. The last alternative matches any other reference.
+    # ${NAME}, ${NAME:-default} or ${env:NAME}. The other alternatives match any other reference,
+    # including a "${" with no closing brace, so that it can be rejected.
     _CONFIG_REFERENCE = re.compile(
         r"\$\{(?:(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?::-(?P<default>[^}]*))?|env:(?P<env_name>[^}]+)|[^}]*)\}"
+        r"|\$\{[^}]*\Z"
     )
 
     def __init__(
@@ -469,8 +471,8 @@ class MCPToolProvider:
             str: The variable's value, or the reference's default if the variable is unset or empty.
 
         Raises:
-            ValueError: If the reference does not name an environment variable, or names one that
-                is unset and has no default.
+            ValueError: If the reference does not name an environment variable, puts another
+                reference in its default, or names a variable that is unset and has no default.
         """
         name = cast("str | None", match.group("name") or match.group("env_name"))
         if name is None:
@@ -478,8 +480,13 @@ class MCPToolProvider:
                 f"MCP server '{server_name}' uses the reference '{match.group(0)}', which cannot be resolved. "
                 "Use ${NAME}, ${NAME:-default} or ${env:NAME} for an environment variable"
             )
-        value = os.environ.get(name)
         default = cast("str | None", match.group("default"))
+        if default is not None and "${" in default:
+            raise ValueError(
+                f"MCP server '{server_name}' gives environment variable '{name}' a default that contains "
+                "another reference, which is not supported"
+            )
+        value = os.environ.get(name)
         if default is not None and not value:
             return default
         if value is None:
