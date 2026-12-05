@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import asyncio
+import os
 import sys
 import tempfile
 import threading
@@ -72,6 +73,17 @@ async def test_file_sink_append_mode():
         assert path.read_text(encoding="utf-8") == "first second"
     finally:
         path.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("line_separator", ["\n", "\r\n"])
+async def test_file_sink_preserves_native_newlines_async(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line_separator: str
+) -> None:
+    monkeypatch.setattr(os, "linesep", line_separator)
+    path = tmp_path / "report.txt"
+    await FileSink(path=path).write_async("café\nnext\n")
+
+    assert await asyncio.to_thread(path.read_bytes) == f"café{line_separator}next{line_separator}".encode()
 
 
 @pytest.mark.parametrize("mode", ["w", "a"])
