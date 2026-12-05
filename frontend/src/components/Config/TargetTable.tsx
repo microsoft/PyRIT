@@ -1,4 +1,5 @@
 import React, { useState, useMemo, forwardRef } from 'react'
+import { formatTargetParams } from '../../utils/targetParams'
 import {
   Table,
   TableHeader,
@@ -46,6 +47,7 @@ import RegistryIdentityRow from '@/components/Registry/RegistryIdentityRow'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import type { TargetCapabilityDetection } from '@/hooks/useTargetCapabilityDetection'
 import type { TargetInstance } from '@/types'
+import { describeFileTypes } from '@/utils/fileTypes'
 import {
   sameTarget,
   targetEndpoint,
@@ -81,21 +83,7 @@ interface TargetTableProps {
 const CREDENTIALS_ACCEPTED_LABEL = 'Credentials accepted'
 
 /** Format target_specific_params into a short human-readable string. */
-function formatParams(params?: Record<string, unknown> | null): string {
-  if (!params) return ''
-  const parts: string[] = []
-  for (const [key, val] of Object.entries(params)) {
-    if (val == null) continue
-    if (key === 'extra_body_parameters' && typeof val === 'object') {
-      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-        parts.push(`${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
-      }
-    } else {
-      parts.push(`${key}: ${typeof val === 'object' ? JSON.stringify(val) : String(val)}`)
-    }
-  }
-  return parts.join('\n')
-}
+const formatParams = (params?: Record<string, unknown> | null): string => formatTargetParams(params)
 
 const COLUMN_TOOLTIPS = {
   registryName:
@@ -139,8 +127,8 @@ const MODALITY_ICONS: Record<string, React.ComponentType<any>> = {
   url: LinkRegular,
 }
 
-/** Render a row of modality icons; falls back to "—" when empty. */
-function ModalityCell({ modalities }: { modalities: string[] | undefined }) {
+/** Render a row of modality icons; falls back to "—" when empty. Given file types, the file icon names them on hover. */
+function ModalityCell({ modalities, fileTypes }: { modalities: string[] | undefined; fileTypes?: string[] | undefined }) {
   const styles = useTargetTableStyles()
   if (!modalities || modalities.length === 0) {
     return <Text size={200}>—</Text>
@@ -149,7 +137,8 @@ function ModalityCell({ modalities }: { modalities: string[] | undefined }) {
   return (
     <div className={styles.modalityRow}>
       {sorted.map((modality) => {
-        const label = MODALITY_LABELS[modality] ?? modality
+        const name = MODALITY_LABELS[modality] ?? modality
+        const label = modality === 'binary_path' && fileTypes ? `${name}: ${describeFileTypes(fileTypes)}` : name
         const Icon = MODALITY_ICONS[modality] ?? DocumentRegular
         return (
           <Tooltip key={modality} content={label} relationship="label">
@@ -327,7 +316,7 @@ function InnerTargetRows({ parentKey, innerTargets, weights, selectionVisible, d
             </Text>
           </TableCell>
           <TableCell className={styles.inputsModalityCell}>
-            <ModalityCell modalities={inner.capabilities?.supported_input_modalities} />
+            <ModalityCell modalities={inner.capabilities?.supported_input_modalities} fileTypes={inner.capabilities?.input_file_types} />
           </TableCell>
           <TableCell className={styles.modalityCell}>
             <ModalityCell modalities={inner.capabilities?.supported_output_modalities} />
@@ -695,7 +684,7 @@ export default function TargetTable({
                   </Text>
                 </TableCell>
                 <TableCell className={styles.inputsModalityCell}>
-                  <ModalityCell modalities={target.capabilities?.supported_input_modalities} />
+                  <ModalityCell modalities={target.capabilities?.supported_input_modalities} fileTypes={target.capabilities?.input_file_types} />
                 </TableCell>
                 <TableCell className={styles.modalityCell}>
                   <ModalityCell modalities={target.capabilities?.supported_output_modalities} />

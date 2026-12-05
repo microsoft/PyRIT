@@ -24,6 +24,8 @@ export interface DatasetRefreshPreview {
   checking: boolean
   unconfirmed: boolean
   refreshed: string[]
+  /** The refreshed datasets that run generation again with their saved settings. */
+  regenerated: string[]
   edited: string[]
   unchecked: string[]
 }
@@ -92,21 +94,20 @@ export default function ScenarioRunPreviewDialog({
             {refresh.checking && <Text role="status">Checking dataset refresh policies...</Text>}
             {refresh.unconfirmed && <MessageBar intent="warning">
               <MessageBarBody role="alert">
-                Cannot confirm which datasets will refresh. The backend settings could not be checked for this
-                request. A refresh replaces the full stored dataset, can remove manual edits, and can prevent
-                older runs from resuming. Filters and objective limits do not limit replacement.
+                Could not check which datasets Regenerate replaces. Replacing a dataset removes its manual edits.
               </MessageBarBody>
             </MessageBar>}
             {refresh.refreshed.length > 0 && <MessageBar intent="warning">
               <MessageBarBody role="alert">
-                Refresh will replace the full stored datasets: {refresh.refreshed.join(', ')}.
-                Filters and objective limits do not limit replacement. This can remove manual edits
-                and prevent older runs from resuming. Use a new dataset name to keep both batches.
+                Regenerate replaces these datasets in full, including manual edits: {refresh.refreshed.join(', ')}.
+                {refresh.regenerated.length > 0 && <Text block>
+                  Generating {refresh.regenerated.join(', ')} again makes model calls and can take minutes.
+                </Text>}
                 {refresh.edited.length > 0 && <Text block>
-                  User or unknown-origin data will be replaced: {refresh.edited.join(', ')}.
+                  Includes user or unknown-origin data: {refresh.edited.join(', ')}.
                 </Text>}
                 {refresh.unchecked.length > 0 && <Text block>
-                  Existing data could not be checked for: {refresh.unchecked.join(', ')}.
+                  Could not check existing data for: {refresh.unchecked.join(', ')}.
                 </Text>}
               </MessageBarBody>
             </MessageBar>}

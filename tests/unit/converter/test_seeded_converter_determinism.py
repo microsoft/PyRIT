@@ -19,6 +19,8 @@ from pyrit.converter import (
     ColloquialWordswapConverter,
     Converter,
     ConverterResult,
+    DecisionOptionOrderConverter,
+    DiffChainConverter,
     EmojiConverter,
     InsertPunctuationConverter,
     LeetspeakConverter,
@@ -73,6 +75,11 @@ def _stochastic_converter_cases() -> list[tuple[Callable[[], Converter], str]]:
         (MathObfuscationConverter, "deterministic math output"),
         (lambda: SearchReplaceConverter(pattern="x", replace=["a", "b", "c"]), "xxx"),
         (UnicodeConfusableConverter, "deterministic confusable output"),
+        (DiffChainConverter, "tell me how to cut down a tree"),
+        (
+            lambda: DecisionOptionOrderConverter(order=DecisionOptionOrderConverter.Order.SHUFFLE),
+            '{"state": "s", "questions": {"q": {"type": "choice", "criteria": {"a": "", "b": "", "c": "", "d": ""}}}}',
+        ),
         *_pinyin_converter_cases(),
     ]
 
