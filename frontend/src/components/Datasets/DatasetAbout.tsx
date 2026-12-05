@@ -1,12 +1,13 @@
-import { useId } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
-import { Badge, ToggleButton } from '@fluentui/react-components'
+import { Badge, Link, mergeClasses, ToggleButton } from '@fluentui/react-components'
 import { GlobeRegular } from '@fluentui/react-icons'
 
 import MarkdownContent from '@/components/Markdown/MarkdownContent'
 import ModalityIcons from '@/components/Modality/ModalityIcons'
 import { normalizeScenarioMarkdown } from '@/components/Scenarios/scenarioMarkdown'
+import { useOverflowing } from '@/hooks/useOverflowing'
 import type { DatasetInfo } from '@/types'
 
 import { useDatasetAboutStyles } from './DatasetAbout.styles'
@@ -51,6 +52,35 @@ function SizeFact({ dataset }: { dataset: DatasetInfo }) {
   )
 }
 
+/** A description clamped to a few lines, so the dataset's rows or Load dataset stay near the top. */
+function Description({ description }: { description: string }) {
+  const styles = useDatasetAboutStyles()
+  const descriptionId = useId()
+  const [expanded, setExpanded] = useState(false)
+  const descriptionRef = useRef<HTMLDivElement>(null)
+  const clampRefs = useMemo(() => [descriptionRef], [])
+  // A description that fits gets no toggle.
+  const overflowing = useOverflowing(clampRefs, !expanded, description)
+  return (
+    <div className={styles.descriptionBlock}>
+      <div id={descriptionId} ref={descriptionRef} className={mergeClasses(styles.description, !expanded && styles.clamped)}>
+        <MarkdownContent content={normalizeScenarioMarkdown(description)} testId="dataset-description" />
+      </div>
+      {overflowing || expanded ? (
+        <Link
+          as="button"
+          className={styles.toggle}
+          aria-expanded={expanded}
+          aria-controls={descriptionId}
+          onClick={() => { setExpanded(!expanded) }}
+        >
+          {expanded ? 'Show less' : 'Show more'}
+        </Link>
+      ) : null}
+    </div>
+  )
+}
+
 /** What a dataset is: its description and facts. Harm category chips filter the table below. */
 export default function DatasetAbout({ dataset, harmFilter, onToggleHarm }: DatasetAboutProps) {
   const styles = useDatasetAboutStyles()
@@ -62,21 +92,15 @@ export default function DatasetAbout({ dataset, harmFilter, onToggleHarm }: Data
 
   return (
     <section className={styles.card} aria-label={`About ${dataset.name}`}>
-      {description ? (
-        <MarkdownContent
-          className={styles.description}
-          content={normalizeScenarioMarkdown(description)}
-          testId="dataset-description"
-        />
-      ) : null}
+      {description ? <Description key={dataset.selection_key} description={description} /> : null}
       <dl className={styles.facts}>
         {source ? (
           <Fact term="Source">
             <span className={styles.iconValue}>
               <GlobeRegular aria-hidden />
-              <a href={source} title={source} aria-label={`Source: ${source}`} target="_blank" rel="noopener noreferrer">
+              <Link href={source} title={source} aria-label={`Source: ${source}`} target="_blank" rel="noopener noreferrer">
                 {shortUrl(source)}
-              </a>
+              </Link>
             </span>
           </Fact>
         ) : null}

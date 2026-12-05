@@ -13,12 +13,15 @@ export function httpsUrl(url: string | null | undefined): string | null {
 /**
  * A source URL shortened to its host and first two path segments, such as
  * "raw.githubusercontent.com/centerforaisafety/HarmBench" for a file deep in that repository.
+ * Hugging Face dataset URLs skip their "datasets" segment so the label keeps the dataset's name.
  */
 export function shortUrl(url: string): string {
   try {
     const parsed = new URL(url)
-    const segments = parsed.pathname.split('/').filter((segment) => segment !== '').slice(0, 2)
-    return [parsed.hostname.replace(/^www\./, ''), ...segments].join('/')
+    const host = parsed.hostname.replace(/^www\./, '')
+    let segments = parsed.pathname.split('/').filter((segment) => segment !== '')
+    if (host === 'huggingface.co' && segments[0] === 'datasets') segments = segments.slice(1)
+    return [host, ...segments.slice(0, 2)].join('/')
   } catch {
     return url
   }

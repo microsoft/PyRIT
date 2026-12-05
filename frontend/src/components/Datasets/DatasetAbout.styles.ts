@@ -1,6 +1,8 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
-import { mobileTouchTarget, NARROW_VIEWPORT_QUERY } from '@/styles/touchTargets'
+import { mobileTouchTarget, mobileTouchTargetHeight, NARROW_VIEWPORT_QUERY } from '@/styles/touchTargets'
+
+import { lineClamp } from './SeedTable.styles'
 
 export const useDatasetAboutStyles = makeStyles({
   card: {
@@ -16,9 +18,20 @@ export const useDatasetAboutStyles = makeStyles({
       padding: tokens.spacingVerticalL,
     },
   },
+  descriptionBlock: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    gap: tokens.spacingVerticalXS,
+    minWidth: 0,
+  },
   description: {
     maxWidth: '70ch',
     color: tokens.colorNeutralForeground1,
+  },
+  clamped: lineClamp(4),
+  toggle: {
+    ...mobileTouchTargetHeight,
   },
   facts: {
     display: 'flex',

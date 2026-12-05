@@ -58,7 +58,7 @@ test.describe("dataset examples against the real backend @seeded", () => {
     {
       name: "jbb_behaviors",
       url: "https://huggingface.co/datasets/JailbreakBench/JBB-Behaviors",
-      shown: "huggingface.co/datasets/JailbreakBench",
+      shown: "huggingface.co/JailbreakBench/JBB-Behaviors",
     },
   ]) {
     for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {

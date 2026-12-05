@@ -54,6 +54,11 @@ describe('dataset facts', () => {
     expect(shortUrl('not a url')).toBe('not a url')
   })
 
+  it('keeps the dataset name of a Hugging Face dataset source', () => {
+    expect(shortUrl('https://huggingface.co/datasets/walledai/HarmBench')).toBe('huggingface.co/walledai/HarmBench')
+    expect(shortUrl('https://huggingface.co/cais/HarmBench-Llama-2-13b-cls')).toBe('huggingface.co/cais/HarmBench-Llama-2-13b-cls')
+  })
+
   it('maps a provider\'s modalities back to stored names until the dataset loads', () => {
     expect(storedModalities(BASE)).toEqual(['text', 'image_path'])
     expect(storedModalities({ ...BASE, loaded: true, modalities: ['audio_path'] })).toEqual(['audio_path'])

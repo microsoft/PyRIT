@@ -1,4 +1,4 @@
-import { Button, MessageBar, MessageBarBody, Spinner } from '@fluentui/react-components'
+import { Button, Link, MessageBar, MessageBarBody, Spinner } from '@fluentui/react-components'
 import { ArrowDownloadRegular } from '@fluentui/react-icons'
 
 import { useDatasetLoad } from '@/hooks/useDatasetLoad'
@@ -32,7 +32,7 @@ export default function DatasetNotLoaded({ dataset, onLoaded }: DatasetNotLoaded
       {access ? (
         <p className={styles.paragraph}>
           Access:{' '}
-          <a href={access} aria-label={`Access: ${access}`} target="_blank" rel="noopener noreferrer">{access}</a>
+          <Link href={access} aria-label={`Access: ${access}`} target="_blank" rel="noopener noreferrer">{access}</Link>
         </p>
       ) : null}
       {environment.length > 0 ? (
