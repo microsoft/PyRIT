@@ -93,6 +93,11 @@ export default [
       "@typescript-eslint/return-await": "error",
       "@typescript-eslint/unbound-method": "error",
       "@typescript-eslint/unified-signatures": "error",
+      // Strict type-checked no-unsafe-* rules (Issue #3729 Stage 6).
+      "@typescript-eslint/no-unsafe-argument": "error",
+      "@typescript-eslint/no-unsafe-assignment": "error",
+      "@typescript-eslint/no-unsafe-call": "error",
+      "@typescript-eslint/no-unsafe-member-access": "error",
     },
   },
   // Accessibility checks for production components. Exceptions are disabled

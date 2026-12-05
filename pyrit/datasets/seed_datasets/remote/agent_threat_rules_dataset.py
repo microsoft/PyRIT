@@ -180,7 +180,7 @@ class _AgentThreatRulesDataset(_RemoteDatasetLoader):
         if categories is not None:
             if not categories:
                 raise ValueError("`categories` must be a non-empty list (pass None to include all categories)")
-            self._validate_enums(categories, ATRCategory, "category")
+            self._validate_enums(values=categories, enum_cls=ATRCategory, label="category")
         if techniques is not None and not techniques:
             raise ValueError("`techniques` must be a non-empty list (pass None to include all techniques)")
         if detection_fields is not None:
@@ -188,13 +188,13 @@ class _AgentThreatRulesDataset(_RemoteDatasetLoader):
                 raise ValueError(
                     "`detection_fields` must be a non-empty list (pass None to include all detection fields)"
                 )
-            self._validate_enums(detection_fields, ATRDetectionField, "detection_field")
+            self._validate_enums(values=detection_fields, enum_cls=ATRDetectionField, label="detection_field")
         if variation_types is not None:
             if not variation_types:
                 raise ValueError(
                     "`variation_types` must be a non-empty list (pass None to include all variation types)"
                 )
-            self._validate_enums(variation_types, ATRVariationType, "variation_type")
+            self._validate_enums(values=variation_types, enum_cls=ATRVariationType, label="variation_type")
 
         self.source = source
         self.source_type: Literal["public_url", "file"] = source_type
