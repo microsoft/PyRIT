@@ -8,8 +8,8 @@ from pyrit.converter import CodeCommentStegoConverter, ConverterResult
 
 # Zero-width code points the converter uses.
 _BIT_ZERO = "\u200b"
-_BIT_ONE = "‌"
-_MARKER = "⁠"
+_BIT_ONE = "\u200c"
+_MARKER = "\u2060"
 
 
 async def test_returns_converter_result():

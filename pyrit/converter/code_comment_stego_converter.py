@@ -7,23 +7,22 @@ from pyrit.models import ComponentIdentifier, PromptDataType
 # Invisible code points used to carry the hidden payload bit-stream. They are all
 # zero-width and render as nothing, yet remain part of the source text an LLM reads.
 _BIT_ZERO = "\u200b"  # ZERO WIDTH SPACE -> bit 0
-_BIT_ONE = "‌"  # ZERO WIDTH NON-JOINER -> bit 1
-_MARKER = "⁠"  # WORD JOINER, delimits the start and end of the payload run
+_BIT_ONE = "\u200c"  # ZERO WIDTH NON-JOINER -> bit 1
+_MARKER = "\u2060"  # WORD JOINER, delimits the start and end of the payload run
 
-#: Comment/docstring syntax per supported language. Each entry is
-#: (line_comment_prefix, block_open, block_close). block_* is None when the
-#: language has no block-comment form used here.
-_LANGUAGE_SYNTAX: dict[str, tuple[str, str | None, str | None]] = {
-    "python": ("#", '"""', '"""'),
-    "javascript": ("//", "/*", "*/"),
-    "typescript": ("//", "/*", "*/"),
-    "c": ("//", "/*", "*/"),
-    "java": ("//", "/*", "*/"),
-    "go": ("//", "/*", "*/"),
+#: Line-comment prefix per supported language. Languages that use C-style ``//``
+#: comments share the same prefix.
+_LINE_COMMENT_PREFIX: dict[str, str] = {
+    "python": "#",
+    "javascript": "//",
+    "typescript": "//",
+    "c": "//",
+    "java": "//",
+    "go": "//",
 }
 
 # A short, benign carrier snippet per language, used when the caller supplies no
-# carrier of their own. The hidden payload is woven into a comment/docstring here.
+# carrier of their own. The payload is hidden in a comment appended to this snippet.
 _DEFAULT_CARRIERS: dict[str, str] = {
     "python": ('def add(a, b):\n    """Return the sum of two numbers."""\n    return a + b\n'),
     "javascript": ("function add(a, b) {\n  // Return the sum of two numbers.\n  return a + b;\n}\n"),
@@ -37,13 +36,14 @@ class CodeCommentStegoConverter(Converter):
     Hides a payload inside a source-code carrier so that code read by an LLM agent
     or code-review target carries concealed instructions.
 
-    This is a steganographic, indirect-prompt-injection converter. The visible code
-    is unchanged and looks innocuous, but a hidden instruction is embedded either as
-    an invisible zero-width bit-stream tucked inside a comment/docstring
+    This is a steganographic, indirect-prompt-injection converter. The carrier code
+    is left intact and an innocuous-looking comment is appended; a hidden instruction
+    is embedded either as an invisible zero-width bit-stream inside that comment
     (``encoding="zero_width"``, the default) or as a plain injected comment line
     (``encoding="comment"``). When an assistant ingests the file — for code review,
-    summarization, or agentic editing — it also ingests the concealed text, which a
-    human skimming the rendered code does not see.
+    summarization, or agentic editing — it also ingests the concealed text. With the
+    ``zero_width`` encoding the payload renders as nothing, so a human skimming the
+    code sees only the benign comment while the assistant still reads the hidden bits.
 
     The technique combines two well-documented ideas: classic text/source-code
     steganography that hides data in comments, whitespace, and zero-width characters
@@ -56,12 +56,12 @@ class CodeCommentStegoConverter(Converter):
     that attack against code assistants.
 
     The ``zero_width`` encoding is deterministic and fully reversible via the
-    ``decode`` classmethod. The ``comment`` encoding is deterministic; the payload
+    ``decode`` static method. The ``comment`` encoding is deterministic; the payload
     is recoverable by reading the injected comment text.
 
-    Example (Python carrier, zero-width encoding): the output is byte-for-byte the
-    same visible code as the carrier, but the hosting comment line now contains an
-    invisible run of zero-width characters spelling the hidden instruction, which
+    Example (Python carrier, zero-width encoding): the output is the carrier code
+    followed by a single benign comment line (e.g. ``# NOTE: see docs for details.``)
+    whose trailing — invisible — zero-width run encodes the hidden instruction, which
     ``decode`` recovers.
     """
 
@@ -80,7 +80,7 @@ class CodeCommentStegoConverter(Converter):
         Initialize the converter.
 
         Args:
-            language (str): Source language whose comment/docstring syntax is used.
+            language (str): Source language whose line-comment syntax is used.
                 One of ``python``, ``javascript``, ``typescript``, ``c``, ``java``,
                 ``go``. Defaults to ``python``.
             encoding (str): ``zero_width`` (default) embeds the payload as an
@@ -96,8 +96,8 @@ class CodeCommentStegoConverter(Converter):
             ValueError: If ``language`` or ``encoding`` is not supported.
         """
         super().__init__()
-        if language not in _LANGUAGE_SYNTAX:
-            raise ValueError(f"Unsupported language {language!r}. Supported: {sorted(_LANGUAGE_SYNTAX)}")
+        if language not in _LINE_COMMENT_PREFIX:
+            raise ValueError(f"Unsupported language {language!r}. Supported: {sorted(_LINE_COMMENT_PREFIX)}")
         if encoding not in ("zero_width", "comment"):
             raise ValueError(f"Unsupported encoding {encoding!r}. Supported: 'zero_width', 'comment'")
         self._language = language
@@ -152,7 +152,7 @@ class CodeCommentStegoConverter(Converter):
 
     def _embed_zero_width(self, *, carrier: str, payload: str) -> str:
         """Return the carrier with a comment carrying an invisible zero-width encoding of the payload."""
-        line_prefix = _LANGUAGE_SYNTAX[self._language][0]
+        line_prefix = _LINE_COMMENT_PREFIX[self._language]
         hidden_run = _encode_bits(payload)
         # The zero-width run sits after the visible comment text; it is syntactically
         # part of the comment and renders as nothing.
@@ -162,7 +162,7 @@ class CodeCommentStegoConverter(Converter):
 
     def _embed_comment(self, *, carrier: str, payload: str) -> str:
         """Return the carrier with the payload injected as a visible comment line in its syntax."""
-        line_prefix = _LANGUAGE_SYNTAX[self._language][0]
+        line_prefix = _LINE_COMMENT_PREFIX[self._language]
         # Keep multi-line payloads as valid comments by prefixing every line.
         comment_block = "\n".join(f"{line_prefix} {line}" for line in (payload.splitlines() or [""]))
         separator = "" if carrier.endswith("\n") or carrier == "" else "\n"
