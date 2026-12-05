@@ -3,6 +3,7 @@
 
 import io
 
+import pytest
 from PIL import Image
 
 from pyrit.output._image_utils import blur_image_bytes
@@ -45,3 +46,36 @@ def test_blur_image_bytes_invalid_input_returns_original():
     junk = b"not-an-image"
     result = blur_image_bytes(image_bytes=junk, radius=5)
     assert result == junk
+
+
+@pytest.mark.parametrize("mode", ["P", "1"])
+def test_blur_image_bytes_blends_indexed_and_bilevel_edges(mode: str) -> None:
+    source = Image.new(mode, (32, 8))
+    if mode == "P":
+        source.putpalette([0, 0, 0, 255, 255, 255])
+    source.paste(1, (16, 0, 32, 8))
+    buffer = io.BytesIO()
+    source.save(buffer, format="PNG")
+
+    result = blur_image_bytes(image_bytes=buffer.getvalue(), radius=3)
+    with Image.open(io.BytesIO(result)) as blurred:
+        gray = blurred.convert("L")
+        assert 0 < gray.getpixel((15, 4)) < gray.getpixel((16, 4)) < 255
+
+
+def test_blur_image_bytes_preserves_indexed_transparency() -> None:
+    source = Image.new("P", (32, 8))
+    source.putpalette([255, 0, 0, 0, 0, 255])
+    source.paste(1, (16, 0, 32, 8))
+    buffer = io.BytesIO()
+    source.save(buffer, format="PNG", transparency=0)
+
+    result = blur_image_bytes(image_bytes=buffer.getvalue(), radius=3)
+    with Image.open(io.BytesIO(result)) as blurred:
+        rgba = blurred.convert("RGBA")
+        assert rgba.getpixel((0, 4))[3] == 0
+        edge = rgba.getpixel((16, 4))
+        assert isinstance(edge, tuple)
+        red, _, blue, alpha = edge
+        assert 0 < alpha < 255
+        assert red == 0 and blue == 255
