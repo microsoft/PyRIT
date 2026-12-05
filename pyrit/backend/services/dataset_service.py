@@ -616,14 +616,8 @@ class DatasetService:
         if not unnamed:
             return None
         inline_media = [summary.inline_media for summary in unnamed if summary.inline_media is not None]
-        # Provenance is merged only when every summary read it, earliest-added summary first.
-        added = sorted(
-            ((summary.first_added_at, summary) for summary in unnamed if summary.first_added_at is not None),
-            key=lambda pair: pair[0],
-        )
-        read = len(added) == len(unnamed)
-        authors = SeedDatasetSummary.merge_names(summary.authors for _, summary in added) if read else None
-        groups = SeedDatasetSummary.merge_names(summary.groups for _, summary in added) if read else None
+        # Memory reads provenance for one dataset, which it returns as one summary, so it passes through.
+        provenance = unnamed[0] if len(unnamed) == 1 else None
         return SeedDatasetSummary(
             dataset_name=None,
             logical_examples=sum(summary.logical_examples for summary in unnamed),
@@ -637,9 +631,9 @@ class DatasetService:
             seed_types=tuple(sorted({seed_type for summary in unnamed for seed_type in summary.seed_types})),
             # Counted only when every merged summary counted it.
             inline_media=sum(inline_media) if len(inline_media) == len(unnamed) else None,
-            authors=authors,
-            groups=groups,
-            first_added_at=added[0][0] if read else None,
+            authors=provenance.authors if provenance else None,
+            groups=provenance.groups if provenance else None,
+            first_added_at=provenance.first_added_at if provenance else None,
         )
 
 
