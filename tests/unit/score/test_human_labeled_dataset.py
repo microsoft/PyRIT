@@ -16,6 +16,20 @@ from pyrit.score import (
 )
 
 
+def test_from_csv_preserves_text_response_whitespace(tmp_path: Path) -> None:
+    response = "    return total\n"
+    csv_path = tmp_path / "indentation.csv"
+    csv_path.write_text(
+        f'assistant_response,objective,human_score\n"{response}",Preserve indentation,1\n',
+        encoding="utf-8",
+    )
+
+    dataset = HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=MetricsType.OBJECTIVE, version="1")
+    piece = dataset.entries[0].conversation[0].message_pieces[0]
+    assert piece.original_value == response
+    assert piece.converted_value == response
+
+
 @pytest.mark.parametrize("value", ["00123", "1e3", "1.2300", "True"])
 @pytest.mark.parametrize("encoding", ["utf-8", "latin-1"])
 @pytest.mark.parametrize("metrics_type", [MetricsType.OBJECTIVE, MetricsType.HARM])
