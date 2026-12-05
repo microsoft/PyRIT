@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from pyrit._code_execution import ExecutionCapabilities, RuntimeProfile
 from pyrit.converter import Converter, ConverterResult, FencedCodeConverter, ProgramSelectionError
 from pyrit.models import (
     Acquisition,
@@ -52,11 +53,16 @@ class _RecordingSandbox:
     def get_identifier(self) -> ComponentIdentifier:
         return ComponentIdentifier.of(self, params={"fake": True})
 
-    def get_runtime_profile_names(self) -> frozenset[str]:
-        return frozenset({_PROFILE})
+    def get_capabilities(self) -> ExecutionCapabilities:
+        return ExecutionCapabilities(runtime_profiles=(RuntimeProfile(name=_PROFILE),), fresh_per_invocation=True)
 
     async def execute_async(
-        self, *, program: str, runtime_profile_name: str, invocations: tuple[_ProgramInvocation, ...]
+        self,
+        *,
+        program: str,
+        runtime_profile_name: str,
+        invocations: tuple[_ProgramInvocation, ...],
+        timeout_seconds: float | None = None,
     ) -> _ExecutionRun:
         self.programs.append(program)
         return _ExecutionRun(

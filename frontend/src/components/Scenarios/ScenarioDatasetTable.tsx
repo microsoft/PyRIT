@@ -16,8 +16,8 @@ import type {
 
 import DatasetLimitControl from './DatasetLimitControl'
 import {
-  datasetCanRefresh, datasetChoices, datasetFacts, datasetLoadingChoice, datasetNameWithOrigin, datasetsNeedingImport,
-  datasetSize, datasetTotalLimit, parseCaseLimit,
+  datasetCanRefresh, datasetChoices, datasetFacts, datasetLoadingChoice, datasetNameWithOrigin, datasetRegenerates,
+  datasetsNeedingImport, datasetSize, datasetTotalLimit, parseCaseLimit,
 } from './datasetPresentation'
 import { useScenarioDatasetTableStyles } from './ScenarioDatasetTable.styles'
 import { fluentRef } from '@/utils/fluentRef'
@@ -145,9 +145,10 @@ export default function ScenarioDatasetTable({
 
   const canRefresh = (name: string): boolean =>
     datasetCanRefresh(datasets.find((item) => item.name === name), settingsFor(name))
-  // Compatible choices are stored datasets that were already checked, so there is nothing to load or refresh.
-  const showLoadingChoice = options.supports_overrides && !compatibleOnly
-    && selected.some((source) => canRefresh(source.name))
+  const regenerates = (name: string): boolean =>
+    datasetRegenerates(datasets.find((item) => item.name === name), settingsFor(name))
+  // Compatible choices are stored, so nothing loads automatically, but one can still refresh or be generated again.
+  const showLoadingChoice = options.supports_overrides && selected.some((source) => canRefresh(source.name))
   const loadingChoice = datasetLoadingChoice(request, defaults)
   const loadingSelected = selected.some((source) => loadingNames.includes(source.name))
   // One message per distinct failure, so each Retry re-arms only the datasets that failed together. A dataset
@@ -235,8 +236,10 @@ export default function ScenarioDatasetTable({
               </Text>
               {/* Row states sit under the name, the one column that stays visible on a narrow screen. */}
               {pending && <Text block size={200} className={styles.loadingHint}>Loading...</Text>}
-              {showLoadingChoice && loadingChoice === 'always' && metadata?.loaded && !canRefresh(source.name)
-                && <Text block size={200} className={styles.loadingHint}>Uses stored copy</Text>}</TableCell>
+              {showLoadingChoice && loadingChoice === 'always' && metadata?.loaded && (regenerates(source.name)
+                ? <Text block size={200} className={styles.loadingHint}>Regenerates with saved settings</Text>
+                : !canRefresh(source.name)
+                  && <Text block size={200} className={styles.loadingHint}>Uses stored copy</Text>)}</TableCell>
               <TableCell>{canLimit ? <DatasetLimitControl label={`${source.name} objective limit`}
                 showLabel={false} text={limitText} value={source.max_size} defaultValue={inherited}
                 draft={drafts[`source:${source.name}`]} disabled={busy}
@@ -308,7 +311,7 @@ export default function ScenarioDatasetTable({
             <RadioGroup aria-labelledby={`${loadingId}-label`} aria-describedby={`${loadingId}-hint`}
               value={loadingChoice} layout="horizontal" className={styles.policyTrack}
               disabled={busy} onChange={(_, data) => {
-                // Only the scan-level policy is written; stored datasets without a provider keep their copy.
+                // Only the scan-level policy is written; stored datasets that can't refresh keep their copy.
                 if (data.value === 'if_missing' || data.value === 'always') onChange({ ...request, fetch: data.value })
               }}>
               <span aria-hidden className={mergeClasses(styles.policyThumb,
@@ -319,7 +322,8 @@ export default function ScenarioDatasetTable({
                 indicator={{ className: styles.policyIndicator }} input={{ className: styles.policyInput }} />
             </RadioGroup>
             <Text id={`${loadingId}-hint`} size={200} className={styles.loadingHint}>
-              {loadingChoice === 'always' ? 'Downloads a fresh copy when the scan starts.'
+              {/* The row labels say which datasets are generated again rather than downloaded. */}
+              {loadingChoice === 'always' ? 'Gets a fresh copy when the scan starts.'
                 : 'Uses stored datasets and loads missing ones.'}
             </Text>
           </div>

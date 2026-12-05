@@ -1,7 +1,8 @@
 import type { ScenarioDatasetRequest, ScenarioDatasetSettings } from '@/types'
 
 import {
-  datasetCanRefresh, datasetLoadingChoice, datasetNameWithOrigin, datasetTotalLimit, withScanLevelLoading,
+  datasetCanRefresh, datasetLoadingChoice, datasetNameWithOrigin, datasetRegenerates, datasetTotalLimit,
+  withScanLevelLoading,
 } from './datasetPresentation'
 
 const SETTINGS: ScenarioDatasetSettings = {
@@ -87,10 +88,19 @@ describe('datasetCanRefresh', () => {
     logical_examples: 1, seed_pieces: 1, objectives: 1, modalities: [], harm_categories: [],
     has_unlabeled_harm_categories: false,
   }
-  it('needs a registered or configured provider', () => {
+  it('needs a registered or configured provider, or saved generation settings', () => {
     expect(datasetCanRefresh(dataset, SETTINGS.sources[0])).toBe(false)
     expect(datasetCanRefresh(undefined, undefined)).toBe(false)
     expect(datasetCanRefresh({ ...dataset, provider_available: true }, SETTINGS.sources[0])).toBe(true)
     expect(datasetCanRefresh(undefined, SETTINGS.sources[1])).toBe(true)
+    expect(datasetCanRefresh({ ...dataset, regeneration_available: true }, SETTINGS.sources[0])).toBe(true)
+  })
+
+  it('regenerates only a dataset that no provider downloads', () => {
+    const generated = { ...dataset, regeneration_available: true }
+    expect(datasetRegenerates(generated, SETTINGS.sources[0])).toBe(true)
+    expect(datasetRegenerates(dataset, SETTINGS.sources[0])).toBe(false)
+    expect(datasetRegenerates({ ...generated, provider_available: true }, SETTINGS.sources[0])).toBe(false)
+    expect(datasetRegenerates(generated, SETTINGS.sources[1])).toBe(false)
   })
 })

@@ -9,7 +9,7 @@ import hashlib
 import logging
 from typing import TYPE_CHECKING
 
-from pyrit._code_execution import ExecutionInfrastructureError
+from pyrit._code_execution import ExecutionInfrastructureError, ExecutionInputError
 from pyrit.converter import ProgramSelectionError
 from pyrit.memory import CentralMemory
 from pyrit.models import (
@@ -45,10 +45,14 @@ class ProgramExecutionSource:
     message text without changing its stored evidence. A selection refusal leaves evidence
     unavailable. Loose or stored content remains a literal program, even with a converter.
 
-    Each acquisition runs afresh and returns a new observation. Program failures are execution
-    evidence; infrastructure failures are acquisition errors. A run that stops after some
-    invocations leaves partial evidence. Streams retain at most ``max_output_chars`` characters
-    with truncation flags, and cleanup warnings remain in ``sandbox_warnings`` metadata.
+    Each acquisition runs afresh and returns a new observation. The client must declare
+    ``fresh_per_invocation``, so nothing an earlier run left behind can change a verdict.
+
+    Program failures are execution evidence; infrastructure failures are acquisition errors. A
+    request the client rejects before running, such as one over its declared limits, leaves
+    evidence unavailable. A run that stops after some invocations leaves partial evidence. Streams
+    retain at most ``max_output_chars`` characters with truncation flags, and cleanup warnings
+    remain in ``sandbox_warnings`` metadata.
     """
 
     def __init__(
@@ -62,17 +66,24 @@ class ProgramExecutionSource:
         Initialize with the client that runs submitted programs.
 
         Args:
-            client (ExecutionClient): Runs programs under its allowlisted runtime profiles.
+            client (ExecutionClient): Runs programs under its allowlisted runtime profiles, each
+                invocation in a fresh environment.
             max_output_chars (int): The most characters of each stream retained per invocation.
             message_program_converter (Converter | None): Converts message-derived text to the
                 program to run, without changing the stored message. Defaults to None, which
                 submits message text verbatim. Direct content always runs verbatim.
 
         Raises:
-            ValueError: If the output limit is not positive or the converter does not support text.
+            ValueError: If the output limit is not positive, the client does not declare
+                ``fresh_per_invocation``, or the converter does not support text.
         """
         if max_output_chars < 1:
             raise ValueError("max_output_chars must be positive.")
+        if not client.get_capabilities().fresh_per_invocation:
+            raise ValueError(
+                "ProgramExecutionSource needs an execution client that runs every invocation in a fresh "
+                "environment; this client does not declare fresh_per_invocation."
+            )
         if message_program_converter is not None and (
             not message_program_converter.input_supported("text")
             or not message_program_converter.output_supported("text")
@@ -117,10 +128,11 @@ class ProgramExecutionSource:
                 returns events for invocations it was not given, or the program reference
                 names missing or several pieces.
         """
-        if scorable.runtime_profile_name not in self._client.get_runtime_profile_names():
+        available = self._client.get_capabilities().get_runtime_profile_names()
+        if scorable.runtime_profile_name not in available:
             raise ValueError(
                 f"Runtime profile name {scorable.runtime_profile_name!r} is not offered by the client; "
-                f"available names: {sorted(self._client.get_runtime_profile_names())}."
+                f"available names: {sorted(available)}."
             )
         try:
             program = await self._resolve_program_async(scorable=scorable)
@@ -131,6 +143,10 @@ class ProgramExecutionSource:
                 program=program,
                 runtime_profile_name=scorable.runtime_profile_name,
                 invocations=scorable.invocations,
+            )
+        except ExecutionInputError as error:
+            return self._observation(
+                scorable=scorable, acquisition=Acquisition.UNAVAILABLE, reasons=(f"the client rejected it: {error}",)
             )
         except ExecutionInfrastructureError as error:
             logger.warning(
