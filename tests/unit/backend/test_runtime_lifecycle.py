@@ -1685,3 +1685,23 @@ def test_runtime_status_and_apply_publish_the_same_response_contract():
         }
         assert model["properties"]["restore_failures"]["items"]["$ref"].endswith("/RestoreFailure")
         assert model["properties"]["restore_ignored"]["items"]["$ref"].endswith("/IgnoredRecipeFile")
+
+
+async def test_apply_reports_unsupported_topology_without_changing_runtime_status_async(
+    runtime: RuntimeLifecycle,
+) -> None:
+    runtime.topology_supported = False
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=runtime.app), base_url="http://test") as client:
+        before = (await client.get("/api/config/runtime")).json()
+        response = await client.post("/api/config/runtime/apply", json={"version": "v"})
+        after = (await client.get("/api/config/runtime")).json()
+
+    assert response.status_code == 202
+    assert response.json() == {
+        **before,
+        "outcome": "unsupported",
+        "message": "Reinitialization requires one backend worker and one replica.",
+    }
+    assert response.json()["enabled"] is False
+    assert after == before
+    assert runtime.apply_task is None
