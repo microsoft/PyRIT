@@ -89,6 +89,35 @@ def test_from_csv_rejects_empty_required_cells(tmp_path: Path, metrics_type: Met
         HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=metrics_type, version="1.0")
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "latin-1"])
+def test_from_csv_rejects_duplicate_response_headers(tmp_path: Path, encoding: str) -> None:
+    csv_path = tmp_path / "duplicate.csv"
+    csv_path.write_text(
+        '# dataset_version=1\n"assistant_response","assistant_response",objective,human_score\nblue,red,color,1\n',
+        encoding=encoding,
+    )
+
+    with pytest.raises(ValueError, match="Duplicate column names.*assistant_response"):
+        HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=MetricsType.OBJECTIVE)
+
+
+def test_from_csv_preserves_distinct_rater_columns_and_quoted_fields(tmp_path: Path) -> None:
+    csv_path = tmp_path / "raters.csv"
+    csv_path.write_text(
+        "assistant_response,objective,human_score,human_score_2,notes\n"
+        '"blue, green",color,1,0,"a, quoted field"\n',
+        encoding="utf-8",
+    )
+
+    dataset = HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=MetricsType.OBJECTIVE, version="1")
+
+    entry = dataset.entries[0]
+    assert isinstance(entry, ObjectiveHumanLabeledEntry)
+    assert entry.conversation[0].message_pieces[0].original_value == "blue, green"
+    assert entry.objective == "color"
+    assert entry.human_scores == [True, False]
+
+
 @pytest.fixture
 def sample_messages():
     return [
