@@ -502,16 +502,28 @@ test.describe("dataset examples against the real backend @seeded", () => {
     await expect(page.getByTestId("example-status")).toHaveText(`${firstPage.total.toLocaleString("en-US")} matching examples, page 2`);
   });
 
-  test("shows a conversation's first image inline and lists its attached turns @seeded", async ({ page }) => {
+  test("shows a conversation's first image inline and lists its attached turns @seeded", async ({ page, request }) => {
     test.setTimeout(90_000);
     const mutations: string[] = [];
     page.on("request", (outgoing) => {
       if (!["GET", "HEAD", "OPTIONS"].includes(outgoing.method())) mutations.push(new URL(outgoing.url()).pathname);
     });
-    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent("dataset:named:browser_seed_journeys")}`);
+    const selectionKey = "dataset:named:browser_seed_journeys";
+    await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(selectionKey)}`);
     const table = page.getByRole("table", { name: "Prompts" });
     const row = table.getByRole("row").nth(1);
     await expect(row).toContainText("Browser seed first turn.");
+
+    // Only a request for this one dataset counts its attached prompts, which its About card shows.
+    const headers = compatibilityHeaders();
+    const selected = await request.get(`/api/datasets?selection_key=${encodeURIComponent(selectionKey)}`, { headers });
+    const [dataset] = (await selected.json() as { items: DatasetInfo[] }).items;
+    expect(dataset?.attached_prompts).toBeGreaterThan(0);
+    const catalog = await request.get("/api/datasets?loaded_only=true", { headers });
+    const listed = (await catalog.json() as { items: DatasetInfo[] }).items.find((item) => item.selection_key === selectionKey);
+    expect(listed?.attached_prompts).toBeNull();
+    await expect(page.getByRole("region", { name: "About browser_seed_journeys" }))
+      .toContainText(new RegExp(`${dataset?.attached_prompts} attached prompts?`));
     const image = row.getByRole("img", { name: "Image", exact: true });
     await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
 

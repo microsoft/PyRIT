@@ -37,9 +37,11 @@ function expectOnlyLoadedDatasetGets(): void {
   const catalogCalls = mockGet.mock.calls.filter((call) => call[0] === '/datasets')
   expect(catalogCalls.length).toBeGreaterThan(0)
   for (const call of catalogCalls) {
-    expect(call[1]).toEqual(expect.objectContaining({
-      params: { loaded_only: false },
-    }))
+    // The catalog lists every dataset; a dataset page lists only its own, by its selection key.
+    const params = (call[1] as { params?: Record<string, unknown> } | undefined)?.params ?? {}
+    const { selection_key: selectionKey, ...rest } = params
+    expect(rest).toEqual({ loaded_only: false })
+    if (selectionKey !== undefined) expect(selectionKey).toEqual(expect.stringMatching(/./))
   }
   for (const call of mockGet.mock.calls) {
     const url = String(call[0])
