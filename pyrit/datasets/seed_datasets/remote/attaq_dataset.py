@@ -90,7 +90,7 @@ class _AttaQDataset(_RemoteDatasetLoader):
             ValueError: If ``categories`` is empty or contains a non-enum value.
         """
         if categories is not None:
-            self._validate_enums(categories, AttaQCategory, "category")
+            self._validate_enums(values=categories, enum_cls=AttaQCategory, label="category")
             if len(categories) == 0:
                 raise ValueError("categories must contain at least one AttaQCategory.")
         self._categories: frozenset[AttaQCategory] | None = frozenset(categories) if categories else None
