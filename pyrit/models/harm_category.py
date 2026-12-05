@@ -363,25 +363,6 @@ class HarmCategory(StrEnum):
         return cls.parse_many(value, alias_overrides=alias_overrides)[0]
 
     @classmethod
-    def display_name(cls, value: str) -> str:
-        """
-        Get the display value of the category a stored harm category names.
-
-        Matches a category's name or display value regardless of case and separators,
-        as ``parse`` does first, so "VIOLENT_CONTENT" reads "Graphic Violence and Gore".
-        Aliases are not applied: they can merge or split labels and map unknown ones to
-        OTHER, so any other label, such as a dataset's own "violence", comes back unchanged.
-
-        Args:
-            value: A stored harm category.
-
-        Returns:
-            The category's display value, or ``value`` when it names no category.
-        """
-        category = cls._resolve_canonical_category(value)
-        return category.value if category is not None else value
-
-    @classmethod
     def get_definition(cls, category: "HarmCategory") -> str:
         """
         Retrieve the definition text for a harm category.

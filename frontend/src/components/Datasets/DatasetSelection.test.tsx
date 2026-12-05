@@ -78,7 +78,6 @@ function makeDataset(
     seed_types: ['objective'],
     modalities: ['text'],
     harm_categories: ['hate'],
-    harm_category_labels: { hate: 'hate' },
     has_unlabeled_harm_categories: false,
     ...overrides,
   }
@@ -179,7 +178,6 @@ describe('DatasetSelection', () => {
       name: 'harmbench', selection_key: 'dataset:named:harmbench',
       objective_rows: 3, prompt_rows: 1, attached_prompts: 2,
       modalities: ['text', 'image_path'], harm_categories: ['VIOLENT_CONTENT', 'hate'],
-      harm_category_labels: { VIOLENT_CONTENT: 'Graphic Violence and Gore', hate: 'hate' },
       provider: {
         description: 'HarmBench is a **standardized** evaluation framework.',
         source_url: HARMBENCH_CSV, license_url: null, access_url: null,
@@ -207,20 +205,20 @@ describe('DatasetSelection', () => {
     expect(about).not.toHaveTextContent('not loaded')
     expect(about).not.toHaveTextContent('License')
 
-    // Chips read the library's label and filter by the stored value.
+    // Chips show the stored values and filter by them.
     expect(within(about).getByRole('button', { name: 'hate' })).toBeInTheDocument()
-    const chip = within(about).getByRole('button', { name: 'Graphic Violence and Gore' })
+    const chip = within(about).getByRole('button', { name: 'VIOLENT_CONTENT' })
     expect(chip).toHaveAttribute('aria-pressed', 'false')
     await user.click(chip)
     await waitFor(() => expect(currentUrl().searchParams.getAll('harm_category')).toEqual(['VIOLENT_CONTENT']))
-    expect(within(about).getByRole('button', { name: 'Graphic Violence and Gore' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(about).getByRole('button', { name: 'VIOLENT_CONTENT' })).toHaveAttribute('aria-pressed', 'true')
     await waitFor(() => {
       const last = seedCalls()[seedCalls().length - 1]?.[1] as { params: Record<string, unknown> }
       expect(last.params.harm_category).toEqual(['VIOLENT_CONTENT'])
     })
-    expect(screen.getByTestId('example-harm-filter')).toHaveValue('Harm categories: Graphic Violence and Gore')
+    expect(screen.getByTestId('example-harm-filter')).toHaveValue('Harm categories: VIOLENT_CONTENT')
 
-    await user.click(within(about).getByRole('button', { name: 'Graphic Violence and Gore' }))
+    await user.click(within(about).getByRole('button', { name: 'VIOLENT_CONTENT' }))
     await waitFor(() => expect(currentUrl().searchParams.getAll('harm_category')).toEqual([]))
   })
 

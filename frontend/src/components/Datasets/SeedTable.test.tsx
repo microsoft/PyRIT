@@ -74,7 +74,6 @@ function renderTable(props: Partial<SeedTableProps> & Pick<SeedTableProps, 'item
         generation="gen-1"
         search=""
         hasObjectives
-        harmCategoryLabels={{}}
         selectedExampleId={null}
         busy={false}
         hasActiveAttack={false}
@@ -208,7 +207,7 @@ describe('SeedTable', () => {
     const { unmount } = render(
       <FluentProvider theme={webLightTheme}>
         <SeedTable
-          selectionKey={KEY} generation="gen-1" items={items} search="" hasObjectives harmCategoryLabels={{}} selectedExampleId={null}
+          selectionKey={KEY} generation="gen-1" items={items} search="" hasObjectives selectedExampleId={null}
           busy={false} hasActiveAttack={false} hasActiveConversation={false}
           onUse={jest.fn()} onDetails={jest.fn()} onRefreshPreviewMedia={jest.fn()}
         />
@@ -233,18 +232,6 @@ describe('SeedTable', () => {
     const marks = document.querySelectorAll('mark')
     expect([...marks].map((mark) => mark.textContent)).toEqual(['Story', 'story'])
     expect(screen.getByTestId('seed-row-text')).toHaveTextContent('A Story inside a story')
-  })
-
-  it("shows each harm category by the dataset's label, or as stored when it has none", () => {
-    renderTable({
-      items: [summary({ example_id: 'labeled', preview: 'Labeled', harm_categories: ['MALWARE', 'cybercrime'] })],
-      harmCategoryLabels: { MALWARE: 'Malware' },
-    })
-
-    const cell = within(screen.getAllByRole('row')[1]).getAllByRole('cell')[1]
-    expect(within(cell).getByText('Malware')).toBeInTheDocument()
-    expect(within(cell).getByText('cybercrime')).toBeInTheDocument()
-    expect(within(cell).queryByText('MALWARE')).not.toBeInTheDocument()
   })
 
   it('reads a row without harm categories as "No harm categories" instead of a dash', () => {

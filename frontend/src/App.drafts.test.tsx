@@ -402,13 +402,13 @@ describe('App draft handoff with the real chat and composer', () => {
           name: 'Example dataset', selection_key: 'example-dataset',
           loaded: true, provider_available: true, logical_examples: 2, seed_pieces: 2, objectives: 0,
           objective_rows: 0, prompt_rows: 2, attached_prompts: 0, seed_types: ['prompt'],
-          modalities: ['text'], harm_categories: [], harm_category_labels: {}, has_unlabeled_harm_categories: true,
+          modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: true,
         },
         {
           name: 'jailbreak_templates', selection_key: 'dataset:named:jailbreak_templates',
           loaded: true, provider_available: true, logical_examples: 1, seed_pieces: 1, objectives: 0,
           objective_rows: 0, prompt_rows: 1, attached_prompts: 0, seed_types: ['prompt'],
-          modalities: ['text'], harm_categories: [], harm_category_labels: {}, has_unlabeled_harm_categories: false,
+          modalities: ['text'], harm_categories: [], has_unlabeled_harm_categories: false,
         },
       ],
     })

@@ -60,8 +60,6 @@ export interface SeedTableProps {
   readonly search: string
   /** Whether the dataset has objectives. Without them the column reads "Prompt" and no row is tagged. */
   readonly hasObjectives: boolean
-  /** The dataset's display label for each stored harm category. */
-  readonly harmCategoryLabels: Readonly<Record<string, string>>
   readonly selectedExampleId: string | null
   /** Dims the rows while the next page loads in their place. */
   readonly busy: boolean
@@ -112,7 +110,7 @@ function Highlighted({ text, search }: { text: string; search: string }) {
   )
 }
 
-function HarmChips({ categories, labels }: { categories: readonly string[]; labels: Readonly<Record<string, string>> }) {
+function HarmChips({ categories }: { categories: readonly string[] }) {
   const styles = useSeedTableStyles()
   if (categories.length === 0) {
     // A span's aria-label isn't read, so screen readers get hidden text instead of the dash.
@@ -126,9 +124,7 @@ function HarmChips({ categories, labels }: { categories: readonly string[]; labe
   return (
     <span className={styles.badges}>
       {categories.map((category, index) => (
-        <Badge key={`${index}:${category}`} className={styles.valueBadge} appearance="outline">
-          {labels[category] ?? category}
-        </Badge>
+        <Badge key={`${index}:${category}`} className={styles.valueBadge} appearance="outline">{category}</Badge>
       ))}
     </span>
   )
@@ -340,7 +336,6 @@ function SeedRow({
   generation,
   search,
   hasObjectives,
-  harmCategoryLabels,
   hasActiveAttack,
   hasActiveConversation,
   onUse,
@@ -469,14 +464,14 @@ function SeedRow({
                     {attachedLabel(item.attached_prompts)}
                   </Button>
                 ) : null}
-                {compact ? <HarmChips categories={item.harm_categories} labels={harmCategoryLabels} /> : null}
+                {compact ? <HarmChips categories={item.harm_categories} /> : null}
               </div>
             ) : null}
           </div>
         </TableCell>
         {compact ? null : (
           <TableCell className={styles.cell}>
-            <HarmChips categories={item.harm_categories} labels={harmCategoryLabels} />
+            <HarmChips categories={item.harm_categories} />
           </TableCell>
         )}
         <TableCell className={styles.cell}>

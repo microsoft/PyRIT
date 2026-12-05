@@ -44,13 +44,11 @@ from pyrit.models import (
     MEDIA_PATH_DATA_TYPES,
     ContextualObjective,
     DatasetFetchPolicy,
-    DatasetProviderInfo,
     PromptDataType,
     SeedDatasetSummary,
     SeedRecord,
     SeedType,
 )
-from pyrit.models.harm_category import HarmCategory
 from pyrit.models.seeds.seed_dataset_summary import INLINE_MEDIA_DATA_TYPES
 from pyrit.scenario import DatasetConfiguration, DatasetSource
 
@@ -176,9 +174,6 @@ class DatasetService:
                 regeneration_available=dataset_name in regenerable,
                 provider=descriptors.get(dataset_name),
                 **self._stored_facts(named_summaries.get(dataset_name)),
-                harm_category_labels=self._harm_category_labels(
-                    named_summaries.get(dataset_name), descriptors.get(dataset_name)
-                ),
             )
             for dataset_name in sorted(dataset_names)
         ]
@@ -192,7 +187,6 @@ class DatasetService:
                     loaded=True,
                     provider_available=False,
                     **self._stored_facts(unnamed_summary),
-                    harm_category_labels=self._harm_category_labels(unnamed_summary, None),
                 )
             )
 
@@ -543,19 +537,6 @@ class DatasetService:
             "harm_categories": list(summary.harm_categories),
             "has_unlabeled_harm_categories": summary.has_unlabeled_harm_categories,
         }
-
-    @staticmethod
-    def _harm_category_labels(
-        summary: SeedDatasetSummary | None, provider: DatasetProviderInfo | None
-    ) -> dict[str, str]:
-        """
-        Map each stored and provider-declared harm category to the label the taxonomy gives it.
-
-        Returns:
-            dict[str, str]: The display label of each harm category, keyed by its stored value.
-        """
-        categories = [*(summary.harm_categories if summary else ()), *(provider.harm_categories if provider else ())]
-        return {category: HarmCategory.display_name(category) for category in categories}
 
     @classmethod
     async def _summarize_async(cls, *, example_id: UUID, seeds: Sequence[SeedRecord]) -> SeedExampleSummary:

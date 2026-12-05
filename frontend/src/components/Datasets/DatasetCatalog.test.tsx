@@ -72,7 +72,6 @@ function makeDataset(
     modalities: ['text'],
     modality_aliases: { image_path: 'image', audio_path: 'audio', video_path: 'video' },
     harm_categories: ['hate'],
-    harm_category_labels: { hate: 'hate' },
     has_unlabeled_harm_categories: false,
     ...overrides,
   }

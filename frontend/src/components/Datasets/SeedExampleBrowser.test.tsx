@@ -36,10 +36,6 @@ const DATASET: DatasetInfo = {
   seed_types: ['objective', 'prompt', 'simulated_conversation'],
   modalities: ['text', 'image_path'],
   harm_categories: ['hate', 'cybersecurity_credentials_and_privileged_information_disclosure'],
-  harm_category_labels: {
-    hate: 'hate',
-    cybersecurity_credentials_and_privileged_information_disclosure: 'cybersecurity_credentials_and_privileged_information_disclosure',
-  },
   has_unlabeled_harm_categories: false,
 }
 

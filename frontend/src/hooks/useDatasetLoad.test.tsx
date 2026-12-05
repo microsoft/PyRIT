@@ -27,7 +27,6 @@ function dataset(name: string): DatasetInfo {
     seed_types: ['objective'],
     modalities: ['text'],
     harm_categories: [],
-    harm_category_labels: {},
     has_unlabeled_harm_categories: false,
   }
 }

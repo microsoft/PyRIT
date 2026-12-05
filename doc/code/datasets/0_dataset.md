@@ -165,11 +165,10 @@ provenance are retained. Existing `get_seeds_async()` reconstruction is unchange
 Get the `selection_key` from `GET /api/datasets`. Each loaded dataset there counts its rows
 the way the browser lists them: `objective_rows` have an objective, `prompt_rows` have only
 prompts, and `attached_prompts` are the other stored seeds, leaving out the images, audio,
-and video a row shows with its first prompt. `seed_types` lists the stored seed types, and
-`harm_category_labels` gives each harm category the taxonomy's display name when it names a
-`HarmCategory`. `POST /api/datasets/load` with a named dataset's `selection_key` loads it from
-its registered provider unless memory already stores it, and returns the dataset; a name
-without a provider, or empty or invalid provider data, returns 400. The unnamed key
+and video a row shows with its first prompt. `seed_types` lists the stored seed types.
+`POST /api/datasets/load` with a named dataset's `selection_key` loads it from its registered
+provider unless memory already stores it, and returns the dataset; a name without a
+provider, or empty or invalid provider data, returns 400. The unnamed key
 `dataset:unnamed` includes NULL and empty dataset names. The example ID is the
 `prompt_group_id`, or the seed ID when the seed has no group. Only members in the selected
 dataset are returned.

@@ -20,7 +20,6 @@ const DATASET = {
   seed_types: ["objective", "prompt"],
   modalities: ["text"],
   harm_categories: [LONG_HARM_CATEGORY],
-  harm_category_labels: { [LONG_HARM_CATEGORY]: LONG_HARM_CATEGORY },
   has_unlabeled_harm_categories: false,
 };
 

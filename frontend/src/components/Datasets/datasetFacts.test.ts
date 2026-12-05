@@ -17,7 +17,6 @@ const BASE: DatasetInfo = {
   modalities: [],
   modality_aliases: { image_path: 'image', audio_path: 'audio', video_path: 'video' },
   harm_categories: [],
-  harm_category_labels: {},
   has_unlabeled_harm_categories: false,
   provider: {
     description: null,

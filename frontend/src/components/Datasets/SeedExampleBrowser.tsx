@@ -58,13 +58,13 @@ interface PendingImport {
   readonly destination: ImportDestinationType
 }
 
-function toOptions(values: readonly string[], labels: Readonly<Record<string, string>> = {}): FilterOption[] {
+function toOptions(values: readonly string[]): FilterOption[] {
   const seen = new Set<string>()
   const options: FilterOption[] = []
   for (const value of values) {
     if (!value || seen.has(value)) continue
     seen.add(value)
-    options.push({ value, label: labels[value] ?? value })
+    options.push({ value, label: value })
   }
   options.sort((left, right) => left.label.localeCompare(right.label, 'en', { sensitivity: 'base' }))
   return options
@@ -218,10 +218,7 @@ export function SeedExampleBrowserView({
     : exampleStatus(pageState.loading, pageState.error != null && pageState.page == null, pageState.page?.total ?? null, filtered, pageNumber)
   const hasObjectives = (dataset.objective_rows ?? 0) > 0
   const modalityOptions = useMemo(() => toOptions(dataset.modalities), [dataset.modalities])
-  const harmOptions = useMemo(
-    () => toOptions(dataset.harm_categories, dataset.harm_category_labels),
-    [dataset.harm_categories, dataset.harm_category_labels],
-  )
+  const harmOptions = useMemo(() => toOptions(dataset.harm_categories), [dataset.harm_categories])
   const seedTypeOptions = SEED_TYPES
     .filter((seedType) => dataset.seed_types.includes(seedType))
     .map((seedType) => ({ value: seedType, label: SEED_TYPE_LABELS[seedType], description: SEED_TYPE_DESCRIPTIONS[seedType] }))
@@ -443,7 +440,6 @@ export function SeedExampleBrowserView({
           items={items}
           search={query.search}
           hasObjectives={hasObjectives}
-          harmCategoryLabels={dataset.harm_category_labels}
           selectedExampleId={choice?.exampleId ?? null}
           busy={pageState.loading}
           hasActiveAttack={Boolean(effectiveAttackId)}

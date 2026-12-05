@@ -1551,8 +1551,6 @@ export interface DatasetInfo {
   modalities: string[]
   modality_aliases?: Readonly<Record<string, string>>
   harm_categories: string[]
-  /** Display label of each stored and provider-declared harm category, keyed by its stored value. */
-  harm_category_labels: Readonly<Record<string, string>>
   has_unlabeled_harm_categories: boolean
 }
 
