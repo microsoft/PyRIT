@@ -15,8 +15,10 @@ export const useScenarioPresetRegistryStyles = makeStyles({
     overflowX: 'hidden',
     overflowY: 'auto',
     backgroundColor: WORKSPACE_CANVAS_BACKGROUND,
-    // The page scrolls instead; a shrunken banner would hide its action under the cards.
-    '& > *': { flexShrink: 0 },
+    // The page scrolls, so its message bars and cards keep their height instead of being clipped.
+    '& > *': {
+      flexShrink: 0,
+    },
     [NARROW_VIEWPORT_QUERY]: {
       padding: `${tokens.spacingVerticalL} ${tokens.spacingHorizontalM}`,
     },
@@ -34,6 +36,11 @@ export const useScenarioPresetRegistryStyles = makeStyles({
   },
   subtitle: {
     color: tokens.colorNeutralForeground2,
+  },
+  // Names joined by underscores have no break points, so they wrap anywhere instead of overflowing.
+  messageBody: {
+    minWidth: 0,
+    overflowWrap: 'anywhere',
   },
   cards: {
     display: 'flex',

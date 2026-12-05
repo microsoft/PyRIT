@@ -129,7 +129,7 @@ export default function ScannerPresetsPage({
               className={styles.touchTarget}
               appearance="subtle"
               icon={<SettingsRegular />}
-              onClick={() => void navigate(PRESETS_ROUTE)}
+              onClick={() => { void navigate(PRESETS_ROUTE) }}
             >
               Manage in Registry
             </Button>
@@ -188,7 +188,7 @@ export default function ScannerPresetsPage({
         <div className={styles.centeredState} data-testid="presets-attention-state">
           <Text as="h3" size={400} weight="semibold">No presets are ready to launch</Text>
           <Text size={300}>Every saved preset needs attention. Fix them in the Registry to launch them here.</Text>
-          <Button className={styles.touchTarget} appearance="primary" onClick={() => void navigate(PRESETS_ROUTE)}>
+          <Button className={styles.touchTarget} appearance="primary" onClick={() => { void navigate(PRESETS_ROUTE) }}>
             Open Scenario presets in the Registry
           </Button>
         </div>
@@ -203,7 +203,7 @@ export default function ScannerPresetsPage({
             className={styles.touchTarget}
             appearance="primary"
             icon={<AddRegular />}
-            onClick={() => void navigate(NEW_PRESET_ROUTE)}
+            onClick={() => { void navigate(NEW_PRESET_ROUTE) }}
           >
             Create a preset
           </Button>

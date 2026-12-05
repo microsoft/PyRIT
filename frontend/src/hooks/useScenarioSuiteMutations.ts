@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react'
 
 import { scenarioPresetsApi, scenarioSuitesApi } from '@/services/api'
-import { toApiError } from '@/services/errors'
+import { scenarioPresetInUse, toApiError } from '@/services/errors'
 import type { ScenarioPresetResponse, ScenarioSuite, ScenarioSuiteResponse } from '@/types'
 import { generateClientId } from '@/utils/clientId'
 import { suggestRegistryName } from '@/utils/registryName'
@@ -45,7 +45,10 @@ export interface ScenarioSuiteMutations {
   readonly busy: boolean
   /** Saves the first scenario if it is new, then the preset that holds it. */
   readonly createSuite: (input: NewSuiteInput, retry?: SuiteAttempt) => Promise<SuiteMutationOutcome>
-  /** Saves the scenario if it is new, then appends it to the preset. */
+  /**
+   * Saves the scenario if it is new, then appends it to the preset. A saved scenario, such
+   * as one no preset uses, is appended as it is rather than copied.
+   */
   readonly addScenario: (
     item: ScenarioSuiteResponse,
     scenario: SuiteScenarioSource,
@@ -57,6 +60,11 @@ export interface ScenarioSuiteMutations {
   readonly updateDescription: (item: ScenarioSuiteResponse, description: string) => Promise<SuiteMutationOutcome>
   /** Deletes the preset. The scenarios it referenced stay stored. */
   readonly deleteSuite: (item: ScenarioSuiteResponse) => Promise<SuiteMutationOutcome>
+  /**
+   * Deletes a stored scenario. The server refuses with a typed 409 naming the presets that
+   * use it, or that can't be read to check; any other 409 means the scenario changed.
+   */
+  readonly deleteScenario: (item: ScenarioPresetResponse) => Promise<SuiteMutationOutcome>
 }
 
 /** A 409 on a write that sent an expected version means someone else changed the preset first. */
@@ -244,5 +252,39 @@ export function useScenarioSuiteMutations(
     }
   }), [run])
 
-  return { busy, createSuite, addScenario, removeEntry, updateDescription, deleteSuite }
+  const deleteScenario = useCallback((item: ScenarioPresetResponse): Promise<SuiteMutationOutcome> => run(async () => {
+    const { name } = item.preset
+    try {
+      await scenarioPresetsApi.remove(name, item.version ?? undefined)
+      return { status: 'done' }
+    } catch (err: unknown) {
+      const apiError = toApiError(err)
+      // The server's in-use refusal names the presets, so they are not re-read to guess which.
+      const inUse = scenarioPresetInUse(apiError)
+      if (inUse !== null) {
+        const unreadable = inUse.unreadableSuiteNames
+        const reasons = [
+          ...(inUse.suiteNames.length > 0 ? [`${inUse.suiteNames.join(', ')} now uses it`] : []),
+          ...(unreadable.length > 0 ? [`saved preset(s) ${unreadable.join(', ')} can't be read to check`] : []),
+        ]
+        // An unreadable preset isn't listed on any page, so the message says where to fix it.
+        // A preset a newer PyRIT saved is valid there, so that safe branch comes first.
+        const remedy = unreadable.length > 0
+          ? ` If a newer PyRIT version saved ${unreadable.length === 1 ? 'it' : 'one'}, delete '${name}' with that `
+            + `version instead. Otherwise fix or remove ${unreadable.map((suiteName) => `${suiteName}.json`).join(', ')} `
+            + 'in the scenario suite store (~/.pyrit/scenario_suites unless scenario_suites_source sets another), '
+            + 'then delete again.'
+          : ''
+        return {
+          status: 'failed',
+          error: reasons.length > 0
+            ? `'${name}' was not deleted because ${reasons.join(' and ')}.${remedy}`
+            : apiError.detail,
+        }
+      }
+      return failure(err, name)
+    }
+  }), [run])
+
+  return { busy, createSuite, addScenario, removeEntry, updateDescription, deleteSuite, deleteScenario }
 }

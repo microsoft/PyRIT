@@ -103,10 +103,7 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
   const [saving, setSaving] = useState(false)
   const [validationError, setValidationError] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
-  const [savedDraft, setSavedDraft] = useState<{ description: string, config: ScenarioConfigFormState | null }>({
-    description: '',
-    config: null,
-  })
+  const [savedDraft, setSavedDraft] = useState<PresetDraft | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -126,11 +123,17 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
       setLoaded(response)
       setDescription(response.preset.description ?? '')
       setScenarioLoading(true)
-      // The stored description is the leave guard's baseline as soon as it is on
-      // screen. The configuration joins the baseline once it has loaded; until then
-      // neither side holds one, so an untouched editor stays clean while a typed
-      // edit is already protected.
-      setSavedDraft({ description: response.preset.description ?? '', config: null })
+      // The stored fields are the baseline for the leave guard as soon as
+      // they are on screen. The configuration joins the baseline once it has
+      // loaded; until then neither side holds one, so an untouched editor
+      // stays clean while a typed edit is already protected.
+      setSavedDraft({
+        name: response.preset.name,
+        description: response.preset.description ?? '',
+        showInScanner: response.preset.show_in_scanner !== false,
+        scenarioName: response.preset.scenario_name,
+        config: null,
+      })
       setStatus('ready')
 
       // The preset's scenario is fetched in full for the configured dataset caps the
@@ -142,7 +145,7 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
         const hydrated = presetToConfigState(full, response.preset)
         setScenario(full)
         setConfig(hydrated)
-        setSavedDraft((previous) => ({ ...previous, config: hydrated }))
+        setSavedDraft((previous) => (previous ? { ...previous, config: hydrated } : previous))
       } catch (scenarioErr) {
         if (cancelled) return
         setScenarioUnavailable(toApiError(scenarioErr).detail)
@@ -157,18 +160,15 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
     }
   }, [decodedName])
 
+  // The name, scenario and scanner visibility are fixed here, so only the
+  // description and configuration can differ from the saved baseline.
   const readOnly = loaded !== null && loaded.version === null
-  // A preset's name and scenario are fixed here, so only the description and
-  // configuration can differ from what was loaded.
-  const toDraft = (draft: { description: string, config: ScenarioConfigFormState | null }): PresetDraft => ({
-    name: loaded?.preset.name ?? decodedName,
-    showInScanner: true,
-    scenarioName: loaded?.preset.scenario_name ?? '',
-    ...draft,
-  })
+  const currentDraft: PresetDraft | null = savedDraft && { ...savedDraft, description, config }
   const hasUnsavedChanges = status === 'ready'
     && !readOnly
-    && presetDraftSignature(toDraft({ description, config })) !== presetDraftSignature(toDraft(savedDraft))
+    && savedDraft !== null
+    && currentDraft !== null
+    && presetDraftSignature(currentDraft) !== presetDraftSignature(savedDraft)
   const shouldBlockNavigation = useCallback(
     (): boolean => hasUnsavedChanges && !allowNavigation.current,
     [hasUnsavedChanges],
@@ -493,7 +493,7 @@ function ScenarioPresetEditorContent({ presetName }: ScenarioPresetEditorContent
       >
         {saving
           ? 'The save continues after you leave. If it fails, you will not see the error.'
-          : 'Your unsaved preset changes will be lost if you continue.'}
+          : 'Your unsaved scenario changes will be lost if you continue.'}
       </ConfirmDialog>
     </section>
   )

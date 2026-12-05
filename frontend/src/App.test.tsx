@@ -1109,7 +1109,7 @@ describe("App", () => {
     renderApp("/scanner/presets");
 
     expect(screen.getByTestId("main-layout")).toHaveAttribute("data-current-view", "scenarios");
-    expect(await screen.findByRole("tab", { name: "Presets" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Presets" })).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByTestId("scanner-presets")).toBeInTheDocument();
   });
 

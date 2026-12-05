@@ -83,10 +83,9 @@ Drop files onto the chat or an editable conversation prompt to attach them.
 Converter file fields also accept drops, including **New converter** in the
 chat pane. File drops use the existing attachment or **Upload** handling;
 the click controls and typed path fields remain available.
-The attachment chooser's file-type filter is browser guidance, not an
-application-enforced allowlist. Both entry paths keep the existing read and
-configured-component checks. A file in the draft is not a guarantee that the
-selected target can use it.
+The attachment chooser accepts any file. Both entry paths keep the existing
+read and configured-component checks. Chat warns and disables Send when the
+selected target does not accept an attached file's type.
 
 A drop outside these writable surfaces, including on a dialog that has no
 file input, does not attach a file or replace the page. A file drag shows one
@@ -121,8 +120,10 @@ for SDK usage.
 
 Scanner has **Launch** (`/scanner/launch`), **Presets** (`/scanner/presets`), and
 **History** (`/scanner/history`) tabs. Launch is the catalog and launch point for
-automated scenarios. Presets lists saved sets of scenarios; **Launch** on a preset
-runs all of its scenarios, each with its own settings, against the target you choose.
+automated scenarios, grouped by module such as Garak; scenarios registered outside
+PyRIT's modules are under **Other scenarios**. Presets lists saved sets of scenarios;
+**Launch** on a preset runs all of its scenarios, each with its own settings, against the
+target you choose.
 Each scenario defines a test workflow with its techniques, data, and scoring.
 Open one to select a target and adjust the settings it supports, such as
 techniques, dataset selection, and concurrency.
@@ -230,6 +231,21 @@ and warns first when other presets share it. **Remove** takes a scenario out of 
 preset without deleting its configuration, so it can be added back. A preset that needs
 attention, such as one that references a missing scenario, is listed first here and
 does not appear in the Scanner until it is fixed; the Scanner says how many are hidden.
+Saved scenarios that no preset uses, such as scenario presets saved by PyRIT
+1.2 before presets could hold several scenarios, stay stored after an upgrade.
+They are listed under **Not in any preset** at the end of this page, with **Edit**,
+**Add to preset**, and **Delete**. Add one to a preset to launch it from the Scanner;
+create a preset with **New preset** first if none exists, and fix a scenario with
+issues before adding it. **Delete** refuses a scenario that a preset now uses, and
+so does the API's `DELETE /api/scenario-presets/{name}`, with a 409 naming the presets.
+It also refuses while a saved preset can't be read, since that preset may use it.
+A preset that can't be read isn't listed here, so the refusal names its file. To
+recover, first check whether a newer PyRIT version saved it: this version can't read
+such a preset, so delete the scenario with that version instead and keep the preset.
+Otherwise fix or remove `<name>.json` in the scenario suite store
+(`~/.pyrit/scenario_suites` unless `scenario_suites_source` in `.pyrit_conf` sets
+another), or delete it with `DELETE /api/scenario-suites/{name}`, then delete the
+scenario again.
 Presets are stored separately from live component instances.
 Preset launch dialogs apply arriving target defaults only to untouched selections.
 An explicit target choice, including clearing an optional adversarial target to

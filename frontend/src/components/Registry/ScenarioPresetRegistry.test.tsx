@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react'
 
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { MemoryRouter, useLocation } from 'react-router'
 
+import { AUTO_REFRESH_INTERVAL_MS } from '@/hooks/useAutoRefresh'
 import { scenarioPresetsApi, scenarioSuitesApi, scenariosApi } from '@/services/api'
 import { advanceAutoRefresh, installAutoRefreshTimers } from '@/test-utils/autoRefresh'
 import { makeScenario } from '@/test-utils/scenarioFixtures'
@@ -14,13 +15,14 @@ import type { ScenarioSuite } from '@/types'
 import ScenarioPresetRegistry from './ScenarioPresetRegistry'
 
 jest.mock('@/services/api', () => ({
-  scenarioPresetsApi: { list: jest.fn(), create: jest.fn() },
+  scenarioPresetsApi: { list: jest.fn(), create: jest.fn(), remove: jest.fn() },
   scenarioSuitesApi: { list: jest.fn(), get: jest.fn(), create: jest.fn(), update: jest.fn(), remove: jest.fn() },
   scenariosApi: { listCatalog: jest.fn(), estimateRun: jest.fn() },
 }))
 
 const mockListPresets = scenarioPresetsApi.list as jest.Mock
 const mockCreatePreset = scenarioPresetsApi.create as jest.Mock
+const mockRemovePreset = scenarioPresetsApi.remove as jest.Mock
 const mockListSuites = scenarioSuitesApi.list as jest.Mock
 const mockGetSuite = scenarioSuitesApi.get as jest.Mock
 const mockCreateSuite = scenarioSuitesApi.create as jest.Mock
@@ -41,6 +43,13 @@ const PRESETS = [
   makePresetResponse({ name: 'leak_check', scenario_name: 'garak.system_prompt_extraction' }),
   makePresetResponse({ name: 'code_scenario', scenario_name: 'airt.jailbreak' }, { origin: 'registered', version: null }),
 ]
+// A scenario preset saved by PyRIT 1.2, before presets could hold several scenarios.
+const STANDALONE = makePresetResponse({ name: 'old_standalone', scenario_name: 'garak.system_prompt_extraction' })
+// Defined in code and used by no preset; only stored scenarios are listed as unused.
+const UNUSED_CODE_SCENARIO = makePresetResponse(
+  { name: 'unused_code_scenario', scenario_name: 'airt.jailbreak' },
+  { origin: 'registered', version: null },
+)
 const SCENARIOS = [
   makeScenario({ scenario_name: 'airt.jailbreak', description: 'Jailbreak templates.' }),
   makeScenario({ scenario_name: 'garak.system_prompt_extraction', description: 'Prompt leakage.' }),
@@ -48,6 +57,17 @@ const SCENARIOS = [
 
 function apiError(status: number, detail: string): unknown {
   return { isAxiosError: true, response: { status, data: { detail } } }
+}
+
+/** The server's refusal to delete a scenario that presets use, naming them. */
+function inUseError(suiteNames: string[]): unknown {
+  return {
+    isAxiosError: true,
+    response: {
+      status: 409,
+      data: { type: '/errors/scenario-preset-in-use', detail: 'In use.', suite_names: suiteNames, unreadable_suite_names: [] },
+    },
+  }
 }
 
 function LocationProbe() {
@@ -86,6 +106,12 @@ async function openCard(user: ReturnType<typeof userEvent.setup>, name: string):
   const toggle = await screen.findByRole('button', { name: new RegExp(`^${name} `) })
   await user.click(toggle)
   return card(name)
+}
+
+/** Opens the card of saved scenarios no preset uses; `name` is the toggle's start. */
+async function openUnused(user: ReturnType<typeof userEvent.setup>, name = 'Not in any preset'): Promise<HTMLElement> {
+  await user.click(await screen.findByRole('button', { name: new RegExp(`^${name}`) }))
+  return screen.getByTestId('registry-unused-scenarios')
 }
 
 async function chooseScenario(user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement, name: string) {
@@ -522,6 +548,279 @@ describe('ScenarioPresetRegistry', () => {
     expect(screen.getAllByRole('button', { name: 'New preset' })).toHaveLength(1)
     await user.click(within(empty).getByRole('button', { name: 'New preset' }))
     expect(screen.getByRole('dialog', { name: 'New preset' })).toBeInTheDocument()
+  })
+
+  it('lists saved scenarios no preset uses and offers only stored presets to add them to', async () => {
+    const user = userEvent.setup()
+    mockListPresets.mockResolvedValue({ source: 'presets', items: [...PRESETS, STANDALONE, UNUSED_CODE_SCENARIO] })
+    renderRegistry()
+
+    const unused = await openUnused(user, 'Not in any preset 1 scenario')
+    const row = within(unused).getByTestId('unused-scenario-old_standalone')
+    expect(row).toHaveTextContent('Saved as old_standalone')
+    expect(row).toHaveTextContent('Prompt leakage.')
+    // Scenarios a preset uses, and scenarios defined in code, are not listed here.
+    expect(within(unused).getAllByRole('listitem')).toHaveLength(1)
+    expect(within(unused).queryByTestId('unused-scenario-unused_code_scenario')).not.toBeInTheDocument()
+
+    await user.click(within(row).getByRole('button', { name: 'Add old_standalone to a preset' }))
+    expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
+      'quarterly_comparison', 'release_gate',
+    ])
+    await user.keyboard('{Escape}')
+
+    await user.click(within(row).getByRole('button', { name: 'Edit old_standalone' }))
+    expect(route()).toBe('/registry/scenario-presets/old_standalone/edit')
+  })
+
+  it('adds a saved scenario no preset uses to a preset without copying it', async () => {
+    const user = userEvent.setup()
+    mockListPresets.mockResolvedValue({ source: 'presets', items: [...PRESETS, STANDALONE] })
+    mockGetSuite.mockResolvedValue(RELEASE)
+    renderRegistry()
+
+    const unused = await openUnused(user)
+    await user.click(within(unused).getByRole('button', { name: 'Add old_standalone to a preset' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'release_gate' }))
+
+    await waitFor(() => expect(mockUpdateSuite).toHaveBeenCalledTimes(1))
+    expect(mockCreatePreset).not.toHaveBeenCalled()
+    expect(mockUpdateSuite).toHaveBeenCalledWith('release_gate', expect.anything(), 'release_gate-v1')
+    expect(updatedSuite().entries.map((entry) => entry.preset_name)).toEqual([
+      'weekly_smoke', 'leak_check', 'old_standalone',
+    ])
+  })
+
+  it('deletes a saved scenario no preset uses after confirmation, even with no presets', async () => {
+    const user = userEvent.setup()
+    mockListSuites.mockResolvedValue({ source: 'suites', items: [] })
+    mockListPresets.mockResolvedValue({ source: 'presets', items: [STANDALONE] })
+    mockRemovePreset.mockRejectedValueOnce(apiError(409, 'Version mismatch.'))
+    renderRegistry()
+
+    await screen.findByTestId('registry-presets-empty-state')
+    const unused = await openUnused(user)
+    // With no preset to add to, the row points to New preset instead.
+    const add = within(unused).getByRole('button', { name: 'Add old_standalone to a preset' })
+    expect(add).toHaveAttribute('aria-disabled', 'true')
+    expect(add).toHaveAccessibleDescription('Create a preset with New preset first, then add this scenario to it.')
+    await user.click(within(unused).getByRole('button', { name: 'Delete old_standalone' }))
+    const dialog = screen.getByRole('dialog', { name: 'Delete old_standalone?' })
+    expect(dialog).toHaveTextContent('No preset uses it.')
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    expect(mockRemovePreset).toHaveBeenCalledWith('old_standalone', 'v1')
+    expect(await screen.findByText("'old_standalone' changed since it was loaded. Review it and try again."))
+      .toBeInTheDocument()
+  })
+
+  it('keeps focus on the row of a saved scenario whose delete was refused, and says why there', async () => {
+    const user = userEvent.setup()
+    const reason = "'old_standalone' changed since it was loaded. Review it and try again."
+    mockListPresets.mockResolvedValue({ source: 'presets', items: [...PRESETS, STANDALONE] })
+    mockRemovePreset.mockRejectedValueOnce(apiError(409, 'Version mismatch.'))
+    renderRegistry()
+
+    const unused = await openUnused(user)
+    const remove = within(unused).getByRole('button', { name: 'Delete old_standalone' })
+    await user.click(remove)
+    const listsBefore = mockListPresets.mock.calls.length
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete old_standalone?' }))
+      .getByRole('button', { name: 'Delete' }))
+
+    expect(await screen.findByText(reason)).toBeInTheDocument()
+    // After the reload the row is still listed, so focus stays on it rather than jumping to New preset.
+    await waitFor(() => expect(mockListPresets.mock.calls.length).toBeGreaterThan(listsBefore))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New preset' })).toBeEnabled())
+    expect(within(screen.getByTestId('registry-unused-scenarios'))
+      .getByRole('button', { name: 'Delete old_standalone' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'New preset' })).not.toHaveFocus()
+    // The reason shows in that row, next to focus, rather than in the bar at the top of the page.
+    const row = within(screen.getByTestId('registry-unused-scenarios')).getByTestId('unused-scenario-old_standalone')
+    expect(within(row).getByTestId('unused-scenario-refusal-old_standalone')).toHaveTextContent(reason)
+    expect(screen.getAllByText(reason)).toHaveLength(1)
+    // It sits right under the row's buttons and scrolls into view, so a row near the bottom shows it.
+    const bar = within(row).getByTestId('unused-scenario-refusal-old_standalone')
+    const deleteButton = within(row).getByRole('button', { name: 'Delete old_standalone' })
+    expect(bar.previousElementSibling).toContainElement(deleteButton)
+    expect(bar.parentElement).not.toBe(row)
+    expect(jest.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(bar)
+  })
+
+  it('does not scroll to a refused delete again when a refresh fails and the next one succeeds', async () => {
+    const user = userEvent.setup()
+    mockListPresets.mockResolvedValue({ source: 'presets', items: [...PRESETS, STANDALONE] })
+    mockRemovePreset.mockRejectedValueOnce(apiError(409, 'Version mismatch.'))
+    renderRegistry()
+
+    const unused = await openUnused(user)
+    await user.click(within(unused).getByRole('button', { name: 'Delete old_standalone' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete old_standalone?' }))
+      .getByRole('button', { name: 'Delete' }))
+    await screen.findByTestId('unused-scenario-refusal-old_standalone')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New preset' })).toBeEnabled())
+    const scroll = jest.mocked(Element.prototype.scrollIntoView)
+    scroll.mockClear()
+
+    // A failed refresh hides the row; the next one brings it and its reason back without user input.
+    const now = performance.now()
+    const clock = jest.spyOn(performance, 'now').mockReturnValue(now + AUTO_REFRESH_INTERVAL_MS * 2)
+    try {
+      mockListPresets.mockRejectedValueOnce(apiError(503, 'Busy.'))
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(await screen.findByText(/Couldn.t load presets\. Busy\./)).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByRole('button', { name: 'New preset' })).toBeEnabled())
+      clock.mockReturnValue(now + AUTO_REFRESH_INTERVAL_MS * 4)
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      await screen.findByTestId('unused-scenario-refusal-old_standalone')
+    } finally {
+      clock.mockRestore()
+    }
+    expect(scroll).not.toHaveBeenCalled()
+  })
+
+  it('says why a saved scenario delete was refused even when the reload after it fails', async () => {
+    const user = userEvent.setup()
+    const reason = "'old_standalone' changed since it was loaded. Review it and try again."
+    mockListPresets.mockResolvedValue({ source: 'presets', items: [...PRESETS, STANDALONE] })
+    mockRemovePreset.mockRejectedValueOnce(apiError(409, 'Version mismatch.'))
+    renderRegistry()
+
+    const unused = await openUnused(user)
+    await user.click(within(unused).getByRole('button', { name: 'Delete old_standalone' }))
+    mockListPresets.mockRejectedValue(apiError(503, 'Busy.'))
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete old_standalone?' }))
+      .getByRole('button', { name: 'Delete' }))
+
+    // A failed load hides the section, so the reason shows at the top with the load error, by New preset.
+    expect(await screen.findByText(/Couldn.t load presets\. Busy\./)).toBeInTheDocument()
+    expect(await screen.findByText(reason)).toBeInTheDocument()
+    expect(screen.queryByTestId('registry-unused-scenarios')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New preset' })).toHaveFocus())
+  })
+
+  it('does not offer to add a saved scenario with issues to a preset', async () => {
+    const user = userEvent.setup()
+    const broken = makePresetResponse(
+      { name: 'old_standalone', scenario_name: 'garak.system_prompt_extraction' },
+      { issues: [{ field: 'techniques', message: "Scenario 'garak.system_prompt_extraction' does not define: base64." }] },
+    )
+    mockListPresets.mockResolvedValue({ source: 'presets', items: [...PRESETS, broken] })
+    renderRegistry()
+
+    const unused = await openUnused(user)
+    const add = within(unused).getByRole('button', { name: 'Add old_standalone to a preset' })
+    expect(add).toHaveAttribute('aria-disabled', 'true')
+    expect(add).toHaveAccessibleDescription('Fix this scenario with Edit, or delete it, before adding it to a preset.')
+    await user.click(add)
+    expect(screen.queryByRole('menuitem')).not.toBeInTheDocument()
+    expect(within(unused).getByRole('button', { name: 'Edit old_standalone' })).toBeEnabled()
+  })
+
+  it('does not delete a saved scenario that a preset started using after the dialog opened', async () => {
+    const user = userEvent.setup()
+    const nowUsing = makeSuite('release_gate', ['weekly_smoke', 'leak_check', 'old_standalone'], { author: 'ateam' })
+    mockListPresets.mockResolvedValue({ source: 'presets', items: [...PRESETS, STANDALONE] })
+    renderRegistry()
+
+    const unused = await openUnused(user)
+    await user.click(within(unused).getByRole('button', { name: 'Delete old_standalone' }))
+    const dialog = screen.getByRole('dialog', { name: 'Delete old_standalone?' })
+    expect(dialog).toHaveTextContent('No preset uses it.')
+
+    // Another administrator adds it to release_gate; the server refuses and names the presets that use it.
+    mockListSuites.mockResolvedValue({ source: 'suites', items: [nowUsing, QUARTERLY, BUILTIN] })
+    mockRemovePreset.mockRejectedValueOnce(inUseError(['release_gate']))
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    expect(await screen.findByText("'old_standalone' was not deleted because release_gate now uses it."))
+      .toBeInTheDocument()
+    expect(mockRemovePreset).toHaveBeenCalledWith('old_standalone', 'v1')
+    // The reload moves the row out of the section, so focus goes to New preset rather than the page,
+    // and the reason shows at the top, near it.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New preset' })).toHaveFocus())
+    expect(screen.queryByTestId('unused-scenario-old_standalone')).not.toBeInTheDocument()
+    expect(screen.getByText("'old_standalone' was not deleted because release_gate now uses it.")).toBeInTheDocument()
+  })
+
+  it('deletes the version the user confirmed, not one a reload brought in', async () => {
+    const user = userEvent.setup()
+    const edited = makePresetResponse(
+      { name: 'old_standalone', scenario_name: 'garak.system_prompt_extraction', description: 'Edited elsewhere.' },
+      { version: 'v2' },
+    )
+    mockListPresets.mockResolvedValue({ source: 'presets', items: [...PRESETS, STANDALONE] })
+    renderRegistry()
+
+    const unused = await openUnused(user)
+    await user.click(within(unused).getByRole('button', { name: 'Delete old_standalone' }))
+    const dialog = screen.getByRole('dialog', { name: 'Delete old_standalone?' })
+
+    // Another administrator edits the scenario while the confirmation is open.
+    mockListPresets.mockResolvedValue({ source: 'presets', items: [...PRESETS, edited] })
+    const now = performance.now()
+    const clock = jest.spyOn(performance, 'now').mockReturnValue(now + AUTO_REFRESH_INTERVAL_MS * 2)
+    try {
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      await waitFor(() => expect(dialog).toHaveTextContent(
+        'This scenario changed after you opened this. Cancel, review it, then delete it again.',
+      ))
+    } finally {
+      clock.mockRestore()
+    }
+    const confirm = within(dialog).getByRole('button', { name: 'Delete' })
+    expect(confirm).toBeDisabled()
+    await user.click(confirm)
+    expect(mockRemovePreset).not.toHaveBeenCalled()
+  })
+
+  it('updates an open Delete confirmation when a reload shows a preset now uses the scenario', async () => {
+    const user = userEvent.setup()
+    const nowUsing = makeSuite('release_gate', ['weekly_smoke', 'leak_check', 'old_standalone'], { author: 'ateam' })
+    mockListPresets.mockResolvedValue({ source: 'presets', items: [...PRESETS, STANDALONE] })
+    renderRegistry()
+
+    const unused = await openUnused(user)
+    await user.click(within(unused).getByRole('button', { name: 'Delete old_standalone' }))
+    const dialog = screen.getByRole('dialog', { name: 'Delete old_standalone?' })
+
+    mockListSuites.mockResolvedValue({ source: 'suites', items: [nowUsing, QUARTERLY, BUILTIN] })
+    const now = performance.now()
+    const clock = jest.spyOn(performance, 'now').mockReturnValue(now + AUTO_REFRESH_INTERVAL_MS * 2)
+    try {
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      await waitFor(() => expect(dialog).toHaveTextContent(
+        "release_gate now uses this scenario, so it can't be deleted here. Remove it from that preset first.",
+      ))
+    } finally {
+      clock.mockRestore()
+    }
+    expect(dialog).not.toHaveTextContent('No preset uses it.')
+    const confirm = within(dialog).getByRole('button', { name: 'Delete' })
+    expect(confirm).toBeDisabled()
+    await user.click(confirm)
+    expect(mockRemovePreset).not.toHaveBeenCalled()
+    // The row that opened the dialog is gone, so Cancel focuses New preset rather than the page.
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New preset' })).toHaveFocus())
+  })
+
+  it('says a saved scenario this deployment does not register can only be deleted', async () => {
+    const user = userEvent.setup()
+    const unavailable = makePresetResponse(
+      { name: 'old_standalone', scenario_name: 'retired.scenario' },
+      { issues: [{ field: 'scenario_name', message: "Scenario 'retired.scenario' is not available here." }] },
+    )
+    mockListPresets.mockResolvedValue({ source: 'presets', items: [...PRESETS, unavailable] })
+    renderRegistry()
+
+    const unused = await openUnused(user)
+    const add = within(unused).getByRole('button', { name: 'Add old_standalone to a preset' })
+    expect(add).toHaveAttribute('aria-disabled', 'true')
+    expect(add).toHaveAccessibleDescription(
+      "This scenario isn't available in this deployment, so it can't be added to a preset. Edit shows why, or delete it.",
+    )
+    expect(within(unused).getByRole('button', { name: 'Edit old_standalone' })).toBeEnabled()
   })
 
   it('reports a failed load with Retry', async () => {
