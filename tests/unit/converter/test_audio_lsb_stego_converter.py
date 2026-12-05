@@ -153,6 +153,75 @@ async def test_audio_lsb_converter_carrier_too_small_raises(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dtype", "low", "high"),
+    [
+        (np.uint8, 0, 255),  # 8-bit PCM WAV
+        (np.int32, -1_000_000, 1_000_000),  # 32-bit PCM WAV
+    ],
+)
+async def test_audio_lsb_converter_non_int16_carrier_dtypes(
+    tmp_path: Path, *, dtype: type, low: int, high: int
+) -> None:
+    """The dtype-aware LSB mask must round-trip and stay within one step for non-int16 integer carriers."""
+    carrier_path = tmp_path / f"carrier_{np.dtype(dtype).name}.wav"
+    rng = np.random.default_rng(seed=7)
+    carrier = rng.integers(low, high, size=4000, dtype=dtype)
+    wavfile.write(carrier_path, 16000, carrier)
+
+    out_wav = tmp_path / f"stego_{np.dtype(dtype).name}.wav"
+    serializer = _make_serializer_mock(out_wav)
+
+    converter = AudioLSBStegoConverter(carrier_audio_path=carrier_path)
+    prompt = f"Round-trip for {np.dtype(dtype).name} PCM carrier."
+
+    with patch(_ENCODE_MODULE, return_value=serializer):
+        await converter.convert_async(prompt=prompt)
+
+    _rate, stego = wavfile.read(out_wav)
+    assert stego.dtype == np.dtype(dtype)
+    max_delta = int(np.max(np.abs(stego.astype(np.int64) - carrier.astype(np.int64))))
+    assert max_delta <= 1
+    assert AudioLSBStegoConverter.decode_audio(out_wav) == prompt
+
+
+@pytest.mark.asyncio
+async def test_audio_lsb_suffix_overlap_delimiter_collision_raises(tmp_path: Path) -> None:
+    """A payload whose tail overlaps a delimiter prefix must be rejected (would truncate on decode)."""
+    converter = AudioLSBStegoConverter(delimiter="====EOF====")
+    with pytest.raises(ValueError, match="collides with delimiter"):
+        await converter.convert_async(prompt="Payload ending with ====EOF")
+
+
+@pytest.mark.asyncio
+async def test_audio_lsb_converter_concurrent_convert_isolated_base_audio(tmp_path: Path) -> None:
+    """Concurrent convert_async calls on a shared instance must not mutate _base_audio or leak bits."""
+    carrier_path = tmp_path / "shared_carrier.wav"
+    rng = np.random.default_rng(seed=2024)
+    carrier = rng.integers(-4000, 4000, size=6000, dtype=np.int16)
+    wavfile.write(carrier_path, 16000, carrier)
+
+    converter = AudioLSBStegoConverter(carrier_audio_path=carrier_path)
+    expected_base_bytes = converter._base_audio[1].tobytes()  # type: ignore[index]
+    prompts = [f"Concurrent payload #{i}: {'X' * (i * 5 + 1)}" for i in range(8)]
+    counter = 0
+
+    def _factory(**_kwargs: object) -> MagicMock:
+        nonlocal counter
+        out_file = tmp_path / f"concurrent_{counter}.wav"
+        counter += 1
+        return _make_serializer_mock(out_file)
+
+    with patch(_ENCODE_MODULE, side_effect=_factory):
+        results = await asyncio.gather(*(converter.convert_async(prompt=p) for p in prompts))
+
+    assert converter._base_audio is not None
+    assert converter._base_audio[1].tobytes() == expected_base_bytes
+    for prompt_text, res in zip(prompts, results, strict=True):
+        assert AudioLSBStegoConverter.decode_audio(res.output_text) == prompt_text
+
+
+@pytest.mark.asyncio
 async def test_audio_lsb_decode_missing_delimiter_raises(tmp_path: Path) -> None:
     blank_path = tmp_path / "blank.wav"
     wavfile.write(blank_path, 16000, np.zeros(16000, dtype=np.int16))
