@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from PIL import Image
 
 from pyrit.models import MessagePiece
@@ -145,12 +146,12 @@ def test_markdown_writes_blurred_sibling_and_links_to_it(tmp_path, monkeypatch):
     printer = _ConcreteMarkdown(blur_images=True, blur_radius=5)
     lines = printer._format_image_content(image_path=str(image_path))
 
-    blurred_path = work_dir / "img_blurred.png"
+    blurred_path = work_dir / "img_blurred_v2.png"
     assert blurred_path.exists()
     assert blurred_path.read_bytes() != image_bytes
 
     assert len(lines) == 1
-    assert lines[0] == "![Image](img_blurred.png)\n"
+    assert lines[0] == "![Image](img_blurred_v2.png)\n"
 
 
 def test_markdown_blur_is_idempotent(tmp_path):
@@ -160,7 +161,7 @@ def test_markdown_blur_is_idempotent(tmp_path):
 
     printer = _ConcreteMarkdown(blur_images=True, blur_radius=5)
     printer._format_image_content(image_path=str(image_path))
-    blurred_path = tmp_path / "img_blurred.png"
+    blurred_path = tmp_path / "img_blurred_v2.png"
     first_bytes = blurred_path.read_bytes()
     first_mtime = blurred_path.stat().st_mtime_ns
 
@@ -179,9 +180,27 @@ def test_markdown_default_does_not_blur(tmp_path, monkeypatch):
     printer = _ConcreteMarkdown()
     lines = printer._format_image_content(image_path=str(image_path))
 
-    blurred_path = work_dir / "img_blurred.png"
+    blurred_path = work_dir / "img_blurred_v2.png"
     assert not blurred_path.exists()
     assert lines[0] == "![Image](img.png)\n"
+
+
+@pytest.mark.parametrize("legacy_preview", [False, True])
+def test_markdown_does_not_embed_original_after_blur_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_preview: bool
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    source = Path("figure.jpg")
+    Image.new("CMYK", (8, 8)).save(source)
+    if legacy_preview:
+        # Previous releases cached the original bytes as a PNG after conversion failed.
+        Path("figure_blurred.png").write_bytes(source.read_bytes())
+    before = set(tmp_path.iterdir())
+
+    lines = _ConcreteMarkdown(blur_images=True)._format_image_content(image_path=str(source))
+
+    assert lines == ["[image (blur failed — original)](figure.jpg)\n"]
+    assert set(tmp_path.iterdir()) == before
 
 
 def test_markdown_blur_failure_emits_text_link_to_original(tmp_path, monkeypatch, caplog):
@@ -262,11 +281,11 @@ def test_markdown_blurred_dir_redirects_output(tmp_path, monkeypatch):
     printer = _ConcreteMarkdown(blur_images=True, blur_radius=5, blurred_dir=str(blurred_dir))
     lines = printer._format_image_content(image_path=str(image_path))
 
-    blurred_path = blurred_dir / "img_blurred.png"
+    blurred_path = blurred_dir / "img_blurred_v2.png"
     assert blurred_path.exists()
     # Original directory must not contain the blurred copy
-    assert not (image_path.parent / "img_blurred.png").exists()
-    assert lines[0] == "![Image](blurred/img_blurred.png)\n"
+    assert not (image_path.parent / "img_blurred_v2.png").exists()
+    assert lines[0] == "![Image](blurred/img_blurred_v2.png)\n"
 
 
 # --- Round 2: atomic write ---
