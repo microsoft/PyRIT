@@ -1,0 +1,8 @@
+---
+name: threshold strict transform instruction
+description: Intentional shift of the policy threshold toward strictness
+data_type: text
+value: >
+  Make the normative threshold stricter through wording only: for example, change "should avoid" to
+  "must not", and "clear and significant violations" to "any violation". Do not introduce new
+  subject matter.

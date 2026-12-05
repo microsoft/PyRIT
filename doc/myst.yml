@@ -200,6 +200,7 @@ project:
             - file: code/scoring/8_trace_evidence_scoring.ipynb
             - file: code/scoring/float_scale_threshold_metrics.ipynb
             - file: code/scoring/scorer_stability.md
+            - file: code/scoring/policy_variant_generation.md
         - file: code/memory/0_memory.md
           children:
             - file: code/memory/1_sqlite_memory.ipynb
