@@ -431,6 +431,18 @@ async def test_load_dataset_rejects_a_selection_without_a_provider_async(
     assert response.status_code == 400
 
 
+async def test_load_dataset_rejects_provider_data_for_another_dataset_async(client: AsyncClient) -> None:
+    provider = _loading_provider()
+    provider.fetch_dataset_async.return_value = SeedDataset(
+        dataset_name="loadable", seeds=[SeedObjective(value="Objective", dataset_name="elsewhere")]
+    )
+    with patch.object(SeedDatasetProvider, "get_providers_by_name_async", return_value={"loadable": provider}):
+        response = await client.post("/api/datasets/load", json={"selection_key": "dataset:named:loadable"})
+
+    assert response.status_code == 400
+    assert "non-empty seeds" in response.json()["detail"]
+
+
 async def test_get_seed_example_returns_objective_conditions(client: AsyncClient, sqlite_instance):
     objective = SeedObjective(
         value="question",

@@ -173,8 +173,11 @@ async def list_datasets(loaded_only: bool = False) -> DatasetListResponse:  # py
     "/load",
     response_model=DatasetInfo,
     responses={
-        400: {"model": ProblemDetail, "description": "Invalid selection key, or no registered provider for it"},
-        502: {"model": ProblemDetail, "description": "The provider stored no seeds"},
+        400: {
+            "model": ProblemDetail,
+            "description": "Invalid selection key, no registered provider for it, or empty or invalid provider data",
+        },
+        502: {"model": ProblemDetail, "description": "The dataset was still missing from memory after loading"},
     },
 )
 async def load_dataset_async(request: DatasetLoadRequest) -> DatasetInfo:

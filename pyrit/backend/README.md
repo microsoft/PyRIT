@@ -233,7 +233,8 @@ estimates never fetch or write datasets.
 
 `POST /api/datasets/load` loads one named dataset, by its `selection_key` from `GET /api/datasets`, with `if_missing`,
 and returns it as `GET /api/datasets` lists it. A stored dataset comes back unchanged. A name without a registered
-provider returns 400, and a provider that stores no seeds returns 502. The GUI's dataset page calls it from **Load
+provider, or a provider whose data is empty or invalid, returns 400. A dataset still missing from memory after the
+load returns 502. The GUI's dataset page calls it from **Load
 dataset**. [Browse stored seeds](../../doc/code/datasets/0_dataset.md#browse-stored-seeds) describes the counts and
 row previews the dataset page shows.
 

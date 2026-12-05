@@ -283,7 +283,10 @@ describe('DatasetSelection', () => {
     mockGet.mockResolvedValue({ data: { items: [notLoaded] } })
     const post = jest.spyOn(apiClient, 'post').mockRejectedValueOnce({
       isAxiosError: true,
-      response: { status: 502, data: { detail: "The provider stored no seeds for 'public-provider'." } },
+      response: {
+        status: 400,
+        data: { detail: "Provider for 'public-provider' must return non-empty seeds with that dataset name." },
+      },
     })
     renderSelection(datasetDetailPath(notLoaded.selection_key))
 
@@ -292,7 +295,7 @@ describe('DatasetSelection', () => {
     await user.keyboard('{Enter}')
 
     expect(await screen.findByTestId('dataset-load-error')).toHaveTextContent(
-      "Couldn't load public-provider. The provider stored no seeds for 'public-provider'.",
+      "Couldn't load public-provider. Provider for 'public-provider' must return non-empty seeds with that dataset name.",
     )
     expect(screen.getByRole('button', { name: 'Load dataset' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Load dataset' })).toHaveFocus()

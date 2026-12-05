@@ -204,8 +204,10 @@ class DatasetService:
             DatasetInfo: The dataset as listed after loading.
 
         Raises:
-            DatasetAPIException: If the selection is the unnamed population.
-            ValueError: If the selection key is not valid, or no registered provider supplies the dataset.
+            DatasetAPIException: If the selection is the unnamed population, or the dataset is
+                still missing from memory after the load.
+            ValueError: If the selection key is not valid, no registered provider supplies the dataset,
+                or the provider's data is empty or invalid.
         """
         name = parse_dataset_selection_key(selection_key)
         if name is None:
@@ -215,7 +217,7 @@ class DatasetService:
         listing = await self.list_datasets_async(loaded_only=True)
         loaded = next((item for item in listing.items if item.selection_key == selection_key), None)
         if loaded is None:
-            raise DatasetAPIException(status_code=502, message=f"The provider stored no seeds for '{name}'.")
+            raise DatasetAPIException(status_code=502, message=f"'{name}' was still missing from memory after loading.")
         return loaded
 
     async def list_seed_examples_async(

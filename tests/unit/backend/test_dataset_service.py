@@ -460,7 +460,7 @@ class TestLoadDataset:
 
         assert raised.value.status_code == 400
 
-    async def test_reports_a_provider_that_stored_nothing(self, dataset_service):
+    async def test_reports_a_dataset_still_missing_after_loading(self, dataset_service):
         with (
             patch("pyrit.backend.services.dataset_service.DatasetConfiguration.prepare_async", new_callable=AsyncMock),
             patch(
