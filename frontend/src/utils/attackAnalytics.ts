@@ -81,8 +81,10 @@ export function analyticsLabelEpoch(refreshVersion: number, runtimeGeneration: s
 }
 
 function isAnalyticsOperationIdLabelKey(key: string): boolean {
-  const [, valueKey]: unknown[] = JSON.parse(key)
-  const [, value]: unknown[] = typeof valueKey === 'string' ? JSON.parse(valueKey) : []
+  const parsedKey = JSON.parse(key) as unknown
+  const valueKey = Array.isArray(parsedKey) ? (parsedKey as unknown[])[1] : undefined
+  const parsedValue = typeof valueKey === 'string' ? (JSON.parse(valueKey) as unknown) : undefined
+  const value = Array.isArray(parsedValue) ? (parsedValue as unknown[])[1] : undefined
   return typeof value === 'string' && key === analyticsOptionLabelKey({ name: 'operation' }, { kind: 'value', value })
 }
 
@@ -266,7 +268,7 @@ function parseValue(value: unknown): AttackAnalyticsValue {
   if (!isRecord(value)) throw new Error('Invalid filter value.')
   requireKeys(value, ['kind', 'value'])
   if ((value.kind === 'value' || value.kind === 'legacy_operation_name') &&
-    typeof value.value === 'string' && [...value.value].length <= 4096) {
+    typeof value.value === 'string' && Array.from(value.value).length <= 4096) {
     return { kind: value.kind, value: value.value }
   }
   if ((value.kind === 'missing' || value.kind === 'no_converters') && value.value === null) {
@@ -304,7 +306,7 @@ function parseFilter(value: unknown): AttackAnalyticsFilter {
     throw new Error('ALL matching and no-converters values apply only to converter filters.')
   }
   if ((dimension.name === 'operation' || dimension.name === 'operator') &&
-    values.some((item: AttackAnalyticsValue) => item.value !== null && [...item.value].length > 128)) {
+    values.some((item: AttackAnalyticsValue) => item.value !== null && Array.from(item.value).length > 128)) {
     throw new Error('Operation and operator values must not exceed 128 characters.')
   }
   return { dimension, values, match_mode: matchMode }

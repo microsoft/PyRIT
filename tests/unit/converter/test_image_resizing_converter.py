@@ -11,32 +11,6 @@ from PIL import Image, ImageCms
 from pyrit.converter import ImageResizingConverter
 
 
-@pytest.fixture
-def sample_image_bytes():
-    """Sample RGB image for testing with configurable format and size."""
-
-    def _create_image(format="PNG", size=(200, 200)):  # noqa: A002
-        img = Image.new("RGB", size, color=(125, 125, 125))
-        img_bytes = BytesIO()
-        img.save(img_bytes, format=format)
-        return img_bytes.getvalue()
-
-    return _create_image
-
-
-@pytest.fixture
-def sample_transparent_image_bytes():
-    """Sample RGBA image with transparency for testing with configurable format."""
-
-    def _create_image(format="PNG"):  # noqa: A002
-        img = Image.new("RGBA", (200, 200), color=(125, 125, 125, 128))
-        img_bytes = BytesIO()
-        img.save(img_bytes, format=format)
-        return img_bytes.getvalue()
-
-    return _create_image
-
-
 def test_image_resizing_converter_initialization_output_format_validation():
     """Test validation of output_format parameter."""
     for unsupported_format in ["GIF", "BMP", "TIFF", "ICO", "WEBM", "SVG", "jpg", "png"]:
@@ -315,6 +289,40 @@ async def test_image_resizing_converter_integer_tiff_to_png(
     converter = ImageResizingConverter(output_format="PNG", scale_factor=0.5)
     input_path = tmp_path / "integer.tiff"
     with Image.new("I", (32, 32), pixel_value) as image:
+        image.save(input_path, "TIFF")
+
+    result = await converter.convert_async(prompt=str(input_path), input_type="image_path")
+
+    assert result.output_type == "image_path"
+    assert Path(result.output_text).suffix == ".png"
+    with Image.open(result.output_text) as output:
+        assert output.format == "PNG"
+        assert output.mode == "I;16"
+        assert output.size == (16, 16)
+        assert output.getextrema() == (expected_value, expected_value)
+
+
+@pytest.mark.usefixtures("sqlite_instance")
+@pytest.mark.parametrize(
+    ("pixel_value", "expected_value"),
+    [
+        (-3.6, 0),
+        (0.5, 0),
+        (1024.7, 1024),
+        (65535.0, 65535),
+        (70000.2, 65535),
+        (2.5e9, 65535),
+        # Resampling makes constant infinity images non-uniform (inf times a negative bicubic
+        # lobe weight is NaN), so the infinity cases live in the compression converter test.
+        (float("nan"), 0),
+    ],
+)
+async def test_image_resizing_converter_float_tiff_to_png_async(
+    *, tmp_path: Path, pixel_value: float, expected_value: int
+) -> None:
+    converter = ImageResizingConverter(output_format="PNG", scale_factor=0.5)
+    input_path = tmp_path / "float.tiff"
+    with Image.new("F", (32, 32), pixel_value) as image:
         image.save(input_path, "TIFF")
 
     result = await converter.convert_async(prompt=str(input_path), input_type="image_path")
