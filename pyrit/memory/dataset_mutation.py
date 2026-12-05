@@ -11,7 +11,8 @@ import hashlib
 import json
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, assert_never, get_args
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, assert_never, get_args
+from uuid import UUID  # noqa: TC003 - TypedDict consumers can resolve the UUID fields with get_type_hints.
 
 from pydantic import TypeAdapter
 from sqlalchemy import inspect, select
@@ -28,11 +29,32 @@ from pyrit.models import MEDIA_PATH_DATA_TYPES, AttackSeedGroup, PromptDataType,
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
-    from uuid import UUID
 
     from pyrit.memory.memory_interface import MemoryInterface
     from pyrit.memory.storage import StorageIO
     from pyrit.models import SeedRecord
+
+
+class DatasetSeedMutationResult(TypedDict):
+    """Persisted identity and operation for one seed at its manifest index."""
+
+    index: int
+    id: UUID
+    operation: Literal["added", "updated"]
+
+
+class DatasetMutationResult(TypedDict):
+    """Committed seed changes and dataset population. An empty dataset has no version."""
+
+    dataset_exists: bool
+    version: str | None
+    seed_pieces: int
+    logical_examples: int
+    seeds: list[DatasetSeedMutationResult]
+    delete_seed_ids: list[UUID]
+    added: int
+    updated: int
+    deleted: int
 
 
 class DatasetVersionConflictError(ValueError):
@@ -325,12 +347,12 @@ async def commit_mutation_async(
     write_media: Callable[[list[SeedUnion]], Awaitable[None]],
     max_records: int,
     max_bytes: int,
-) -> dict[str, Any]:
+) -> DatasetMutationResult:
     """
     Apply a complete batch under the lifecycle lock and queue only removed owned assets.
 
     Returns:
-        dict[str, Any]: Exact committed counts, indexed IDs, final population and token.
+        DatasetMutationResult: Exact committed counts, indexed IDs, final population and token.
 
     Raises:
         DatasetNameConflictError: If the native reservation is no longer active.
@@ -391,11 +413,13 @@ async def commit_mutation_async(
         removed_values = [
             value for entry in entries if entry.id in targeted_ids for value in _entry_media_values(entry)
         ]
-        results = []
+        results: list[DatasetSeedMutationResult] = []
         for index, seed in enumerate(seeds):
             replacement = SeedEntry(entry=seed)
-            old = by_id.get(seed.id)
-            results.append({"index": index, "id": seed.id, "operation": "updated" if old is not None else "added"})
+            old = by_id.get(replacement.id)
+            results.append(
+                {"index": index, "id": replacement.id, "operation": "updated" if old is not None else "added"}
+            )
             if old is None:
                 session.add(replacement)
             else:
@@ -440,7 +464,7 @@ async def commit_mutation_async(
             if remaining
             else None
         )
-        result = {
+        result: DatasetMutationResult = {
             "dataset_exists": bool(remaining),
             "version": version,
             "seed_pieces": len(remaining),
