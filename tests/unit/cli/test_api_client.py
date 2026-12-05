@@ -14,6 +14,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from pyrit._compatibility import COMPATIBILITY_HEADER, INVALID_COMPATIBILITY_TYPE, MISMATCH_COMPATIBILITY_TYPE
 from pyrit.cli._auth import CliAuthenticationError
@@ -850,7 +851,7 @@ async def test_list_targets_rejects_invalid_next_cursor_async(
 
 async def test_list_converters_async(client, mock_httpx_client):
     mock_httpx_client.get.return_value = _make_response(json_data={"items": []})
-    await client.list_converters_async()
+    assert await client.list_converters_async() == {"items": []}
     mock_httpx_client.get.assert_awaited_once_with("/api/converters", params=None)
 
 
@@ -859,9 +860,26 @@ async def test_list_converters_async(client, mock_httpx_client):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("method", "payload", "field"),
+    [
+        ("list_datasets_async", {}, "items"),
+        ("list_datasets_async", {"items": [{"name": "local"}]}, "selection_key"),
+        ("list_converters_async", {}, "items"),
+        ("list_converters_async", {"items": [{"converter_id": "local"}]}, "identifier"),
+    ],
+)
+async def test_catalog_list_rejects_incomplete_responses_async(
+    client: PyRITApiClient, mock_httpx_client: MagicMock, method: str, payload: dict[str, Any], field: str
+) -> None:
+    mock_httpx_client.get.return_value = _make_response(json_data=payload)
+    with pytest.raises(ValidationError, match=field):
+        await getattr(client, method)()
+
+
 async def test_list_datasets_async(client, mock_httpx_client):
     mock_httpx_client.get.return_value = _make_response(json_data={"items": []})
-    await client.list_datasets_async()
+    assert await client.list_datasets_async() == {"items": []}
     mock_httpx_client.get.assert_awaited_once_with("/api/datasets", params=None)
 
 
