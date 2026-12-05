@@ -37,6 +37,7 @@ from sqlalchemy import (
     func,
     literal,
     not_,
+    null,
     or_,
     select,
     type_coerce,
@@ -6746,66 +6747,66 @@ class MemoryInterface(abc.ABC):
         )
 
     @staticmethod
-    def _seed_inline_media_counts() -> Any:
+    def _seed_inline_media_counts(scope: "ColumnElement[bool] | None" = None) -> Any:
         """
         Build a subquery counting, per dataset, the media prompts rows show with their main prompt.
 
-        A row's main seed ranks first by the order ``SeedDatasetSummary`` describes; the ID
-        breaks any remaining tie, which never changes the count. Its inline media are the other
-        prompts of an inline media type in the same turn, counted only when the main seed is a
-        prompt. NULL and empty dataset names share the key ``""``.
+        This applies ``SeedDatasetSummary``'s row definition with one grouping per row. Objectives
+        are always text, so a row's main seed is a prompt exactly when the row has no objective: its
+        first text prompt, or in a row without text its first inline media prompt. That turn has no
+        sequence when any of those prompts lacks one, and is otherwise their lowest sequence. The
+        row shows that turn's inline media prompts, other than the main seed itself. A seed without
+        a group is a row by itself, so it shows nothing beside it. NULL and empty dataset names
+        share the key ``""``.
+
+        Args:
+            scope (ColumnElement[bool] | None): Restricts the count to the matching seeds, such as one dataset's.
 
         Returns:
             Any: A subquery with ``dataset_key`` and ``inline_media`` columns.
         """
-        dataset_key = func.coalesce(SeedEntry.dataset_name, "")
-        example_key = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
+        # Inline literal: SQL Server does not match a SELECT parameter to the same GROUP BY parameter.
+        dataset_key = func.coalesce(SeedEntry.dataset_name, literal("", literal_execute=True))
         media_types = sorted(INLINE_MEDIA_DATA_TYPES)
-        ranked = (
+        is_text = SeedEntry.data_type == "text"
+        is_media = SeedEntry.data_type.in_(media_types)
+
+        def first_turn(leads: "ColumnElement[bool]") -> Any:
+            unsequenced = func.max(case((and_(leads, SeedEntry.sequence.is_(None)), 1), else_=0))
+            return case((unsequenced == 1, null()), else_=func.min(case((leads, SeedEntry.sequence))))
+
+        grouped_seeds = [SeedEntry.prompt_group_id.is_not(None), SeedEntry.seed_type != "simulated_conversation"]
+        if scope is not None:
+            grouped_seeds.append(scope)
+        led_by_text = func.max(case((is_text, 1), else_=0))
+        rows = (
             select(
+                SeedEntry.prompt_group_id.label("group_id"),
                 dataset_key.label("dataset_key"),
-                example_key.label("example_key"),
-                SeedEntry.id.label("main_id"),
-                SeedEntry.seed_type.label("main_type"),
-                SeedEntry.sequence.label("main_sequence"),
-                func.row_number()
-                .over(
-                    partition_by=(dataset_key, example_key),
-                    order_by=(
-                        case((SeedEntry.data_type == "text", 0), else_=1),
-                        case((SeedEntry.seed_type == "objective", 0), else_=1),
-                        case((SeedEntry.data_type.in_(media_types), 0), else_=1),
-                        case((SeedEntry.sequence.is_(None), 0), else_=1),
-                        func.coalesce(SeedEntry.sequence, 0),
-                        SeedEntry.id,
-                    ),
-                )
-                .label("main_rank"),
+                led_by_text.label("led_by_text"),
+                case((led_by_text == 1, first_turn(is_text)), else_=first_turn(is_media)).label("main_turn"),
             )
-            .where(SeedEntry.seed_type != "simulated_conversation")
+            .where(*grouped_seeds)
+            .group_by(SeedEntry.prompt_group_id, dataset_key)
+            .having(func.max(case((SeedEntry.seed_type == "objective", 1), else_=0)) == 0)
             .subquery()
         )
         media = aliased(SeedEntry)
         same_row = and_(
-            func.coalesce(media.dataset_name, "") == ranked.c.dataset_key,
-            func.coalesce(media.prompt_group_id, media.id) == ranked.c.example_key,
+            media.prompt_group_id == rows.c.group_id,
+            func.coalesce(media.dataset_name, "") == rows.c.dataset_key,
         )
         same_turn = or_(
-            media.sequence == ranked.c.main_sequence,
-            and_(media.sequence.is_(None), ranked.c.main_sequence.is_(None)),
+            media.sequence == rows.c.main_turn,
+            and_(media.sequence.is_(None), rows.c.main_turn.is_(None)),
         )
+        # A row without text is led by one of its media, which is its main seed rather than shown beside it.
+        media_led_rows = func.count(func.distinct(case((rows.c.led_by_text == 0, rows.c.group_id))))
         return (
-            select(ranked.c.dataset_key, func.count().label("inline_media"))
-            .select_from(ranked.join(media, same_row))
-            .where(
-                ranked.c.main_rank == 1,
-                ranked.c.main_type == "prompt",
-                media.seed_type == "prompt",
-                media.data_type.in_(media_types),
-                media.id != ranked.c.main_id,
-                same_turn,
-            )
-            .group_by(ranked.c.dataset_key)
+            select(rows.c.dataset_key, (func.count() - media_led_rows).label("inline_media"))
+            .select_from(rows.join(media, and_(same_row, same_turn)))
+            .where(media.seed_type == "prompt", media.data_type.in_(media_types))
+            .group_by(rows.c.dataset_key)
             .subquery()
         )
 
