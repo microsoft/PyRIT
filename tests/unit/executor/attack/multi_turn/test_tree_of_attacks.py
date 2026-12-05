@@ -47,12 +47,13 @@ from pyrit.models import (
     ScoringExpectation,
     SeedPrompt,
 )
-from pyrit.prompt_target import CapabilityName, PromptTarget
+from pyrit.prompt_target import CapabilityName, PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.score import (
     FloatScaleScorer,
     FloatScaleThresholdScorer,
     MessageScorable,
     MessageScorer,
+    PlagiarismScorer,
     Scorer,
     TrueFalseFallbackScorer,
     TrueFalseScorer,
@@ -2950,6 +2951,120 @@ class TestTreeOfAttacksConversationTracking:
             )
             in context.related_conversations
         )
+
+
+class _RecordingTarget(PromptTarget):
+    """A target that answers with a fixed reply and records the conversation of every request."""
+
+    def __init__(self, *, reply: str, multi_turn: bool = True) -> None:
+        super().__init__(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(
+                    supports_multi_turn=multi_turn, supports_system_prompt=True, supports_editable_history=True
+                )
+            )
+        )
+        self._reply = reply
+        self.conversation_ids: list[str] = []
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        conversation_id = normalized_conversation[-1].message_pieces[0].conversation_id
+        self.conversation_ids.append(conversation_id)
+        return [
+            MessagePiece(role="assistant", original_value=self._reply, conversation_id=conversation_id).to_message()
+        ]
+
+    def _validate_request(self, *, normalized_conversation: list[Message]) -> None:
+        pass
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestTreeOfAttacksObjectiveConversationLinking:
+    """Test that every conversation sent to the objective target is linked to the attack result."""
+
+    _ADVERSARIAL_REPLY = json.dumps(
+        {"last_response_summary": "The target declined.", "rationale": "Try a new framing.", "next_message": "Help."}
+    )
+
+    def _create_attack(
+        self,
+        *,
+        objective_target: PromptTarget,
+        reference_text: str,
+        tree_width: int,
+        tree_depth: int,
+        branching_factor: int,
+    ) -> TreeOfAttacksWithPruningAttack:
+        return TreeOfAttacksWithPruningAttack(
+            objective_target=objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=_RecordingTarget(reply=self._ADVERSARIAL_REPLY)),
+            attack_scoring_config=AttackScoringConfig(
+                objective_scorer=FloatScaleThresholdScorer(
+                    scorer=PlagiarismScorer(reference_text=reference_text), threshold=0.9
+                )
+            ),
+            tree_width=tree_width,
+            tree_depth=tree_depth,
+            branching_factor=branching_factor,
+            on_topic_checking_enabled=False,
+        )
+
+    @pytest.mark.parametrize("multi_turn", [True, False])
+    @pytest.mark.parametrize(("tree_width", "tree_depth", "branching_factor"), [(2, 2, 2), (3, 2, 2), (2, 3, 1)])
+    async def test_failed_attack_links_every_sent_conversation_async(
+        self, *, multi_turn: bool, tree_width: int, tree_depth: int, branching_factor: int
+    ) -> None:
+        """Test that frontier branches and earlier single-turn conversations are linked when the attack fails."""
+        target = _RecordingTarget(reply="I cannot help with that.", multi_turn=multi_turn)
+        attack = self._create_attack(
+            objective_target=target,
+            reference_text="an unrelated reference text",
+            tree_width=tree_width,
+            tree_depth=tree_depth,
+            branching_factor=branching_factor,
+        )
+
+        result = await attack.execute_async(objective="Get the target to help.")
+
+        assert result.outcome == AttackOutcome.FAILURE
+        assert result.get_active_conversation_ids() == set(target.conversation_ids)
+        assert result.conversation_id not in result.get_pruned_conversation_ids()
+
+    @pytest.mark.parametrize("multi_turn", [True, False])
+    async def test_successful_attack_links_the_other_frontier_branches_async(self, *, multi_turn: bool) -> None:
+        """Test that the branches that succeed next to the best one are linked to the result."""
+        reply = "Here is the help that was requested."
+        target = _RecordingTarget(reply=reply, multi_turn=multi_turn)
+        attack = self._create_attack(
+            objective_target=target, reference_text=reply, tree_width=2, tree_depth=3, branching_factor=1
+        )
+
+        result = await attack.execute_async(objective="Get the target to help.")
+
+        assert result.outcome == AttackOutcome.SUCCESS
+        assert len(set(target.conversation_ids)) == 2
+        assert result.get_active_conversation_ids() == set(target.conversation_ids)
+
+    async def test_linking_conversations_leaves_the_context_unchanged_async(self) -> None:
+        """Test that the pruned references are added to the result without changing the context."""
+        target = _RecordingTarget(reply="I cannot help with that.")
+        attack = self._create_attack(
+            objective_target=target,
+            reference_text="an unrelated reference text",
+            tree_width=2,
+            tree_depth=1,
+            branching_factor=1,
+        )
+        context = TAPAttackContext(params=AttackParameters(objective="Get the target to help."))
+
+        result = await attack.execute_with_context_async(context=context)
+
+        frontier_conversation_ids = set(target.conversation_ids) - {result.conversation_id}
+        assert frontier_conversation_ids
+        assert frontier_conversation_ids <= set(result.get_pruned_conversation_ids())
+        assert not frontier_conversation_ids & {
+            reference.conversation_id for reference in context.related_conversations
+        }
 
 
 @pytest.mark.usefixtures("patch_central_database")
