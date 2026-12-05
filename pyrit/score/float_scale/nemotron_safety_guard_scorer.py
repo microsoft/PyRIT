@@ -24,6 +24,7 @@ from pyrit.score.float_scale.float_scale_scorer import MessageFloatScaleScorer
 from pyrit.score.float_scale.nemotron_safety_guard_parser import parse_nemotron_safety_guard_response
 from pyrit.score.llm_scoring import _parse_judgment_observation, _replay_contract_fingerprint
 from pyrit.score.message_scorable_resolver import _AssistantContentMessageResolver
+from pyrit.score.message_scorer import _latest_user_turn_text_async
 from pyrit.score.observation.target_judge import JudgmentRequest, TargetJudge
 from pyrit.score.response_handler import CallableResponseHandler
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
@@ -195,22 +196,10 @@ class NemotronSafetyGuardScorer(MessageFloatScaleScorer):
         if self._user_prompt is not None:
             return self._user_prompt if self._user_prompt.strip() else None
 
-        if message_piece.conversation_id and message_piece.sequence >= 1:
-            conversation = await self._memory.get_message_pieces_async(conversation_id=message_piece.conversation_id)
-            prior_user_pieces = [
-                piece for piece in conversation if piece.sequence < message_piece.sequence and piece.api_role == "user"
-            ]
-            if prior_user_pieces:
-                # Select the latest user turn before filtering by data type, so a turn with no text
-                # does not silently fall back to an older one. The converted value is what the
-                # target received.
-                user_sequence = max(piece.sequence for piece in prior_user_pieces)
-                prompt = "\n".join(
-                    piece.converted_value
-                    for piece in prior_user_pieces
-                    if piece.sequence == user_sequence and piece.converted_value_data_type == "text"
-                )
-                return prompt if prompt.strip() else None
+        prompt = await _latest_user_turn_text_async(message_piece=message_piece, memory=self._memory)
+        if prompt is not None:
+            # A blank latest user turn gives None rather than falling back to the objective.
+            return prompt if prompt.strip() else None
 
         return objective if objective and objective.strip() else None
 

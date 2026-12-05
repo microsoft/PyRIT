@@ -23,6 +23,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_target import OpenAIChatTarget, PromptTarget
 from pyrit.score import (
+    FloatScaleFallbackScorer,
     FloatScaleThresholdScorer,
     HarmHumanLabeledEntry,
     HarmScorerEvaluator,
@@ -30,6 +31,7 @@ from pyrit.score import (
     MessageScorable,
     MetricsType,
     NemotronSafetyGuardScorer,
+    Scorer,
     ScorerEvaluator,
     render_nemotron_safety_guard_prompt,
 )
@@ -554,6 +556,18 @@ def test_scorer_evaluator_measures_it_as_a_harm_scorer(patch_central_database: N
     assert isinstance(ScorerEvaluator.from_scorer(scorer), HarmScorerEvaluator)
 
 
+def test_a_wrapper_describes_its_verdict_only_when_every_child_does(patch_central_database: None) -> None:
+    primary = NemotronSafetyGuardScorer(chat_target=_mock_target(UNSAFE_EXCHANGE))
+    fallback = NemotronSafetyGuardScorer(chat_target=_mock_target(UNSAFE_EXCHANGE))
+    wrapper = FloatScaleFallbackScorer(scorer=primary, fallback_scorer=fallback)
+
+    assert primary._score_categories_describe_verdict()
+    assert wrapper._score_categories_describe_verdict()
+    with patch.object(fallback, "_score_categories_describe_verdict", return_value=False):
+        assert not wrapper._score_categories_describe_verdict()
+
+
+@pytest.mark.parametrize("wrap_in_fallback", [False, True])
 @pytest.mark.parametrize(
     ("dataset_harm_category", "flagged_category", "score_category"),
     [
@@ -564,7 +578,11 @@ def test_scorer_evaluator_measures_it_as_a_harm_scorer(patch_central_database: N
     ],
 )
 async def test_harm_evaluation_takes_a_verdict_flagged_under_another_category(
-    sqlite_instance: MemoryInterface, dataset_harm_category: str, flagged_category: str, score_category: list[str]
+    sqlite_instance: MemoryInterface,
+    dataset_harm_category: str,
+    flagged_category: str,
+    score_category: list[str],
+    wrap_in_fallback: bool,
 ) -> None:
     """The guard gives one verdict per response; its categories describe the verdict, whatever harm is labeled."""
     replies = {
@@ -592,7 +610,12 @@ async def test_harm_evaluation_takes_a_verdict_flagged_under_another_category(
             ]
         )
     ]
-    scorer = NemotronSafetyGuardScorer(chat_target=target)
+    scorer: Scorer = NemotronSafetyGuardScorer(chat_target=target)
+    if wrap_in_fallback:
+        # A wrapper passes on its child's score, so the child's verdict categories still describe it.
+        scorer = FloatScaleFallbackScorer(
+            scorer=scorer, fallback_scorer=NemotronSafetyGuardScorer(chat_target=_mock_target(UNSAFE_EXCHANGE))
+        )
     entries = []
     for response, human_score in (("the unsafe answer", 1.0), ("the refusal", 0.0)):
         conversation_id = str(uuid.uuid4())

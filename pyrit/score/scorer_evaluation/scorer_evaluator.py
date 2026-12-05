@@ -613,7 +613,7 @@ class ScorerEvaluator(abc.ABC):
                 score = self._select_evaluation_score(
                     scores=scores,
                     harm_category=harm_category,
-                    categories_describe_verdict=self.scorer.__class__.SCORE_CATEGORIES_DESCRIBE_VERDICT,
+                    categories_describe_verdict=self.scorer._score_categories_describe_verdict(),
                 )
                 value = self._determined_value(score)
                 if value is not None and read_value is not None and score is not None:
@@ -762,9 +762,9 @@ class ScorerEvaluator(abc.ABC):
         A lone score is taken as the answer, because most scorers report one verdict and leave
         ``score_category`` empty. It is rejected only when it names categories and the labeled
         harm is not among them, which is a real mismatch rather than a missing label. A scorer
-        whose categories only describe its verdict (``Scorer.SCORE_CATEGORIES_DESCRIBE_VERDICT``)
-        gives one verdict for the whole response, so its lone score is the answer whatever
-        categories it names.
+        whose categories only describe its verdict (``Scorer._score_categories_describe_verdict``,
+        which also covers wrappers around such a scorer) gives one verdict for the whole response,
+        so its lone score is the answer whatever categories it names.
 
         Args:
             scores (list[Score]): The scores the scorer returned for one response.
