@@ -44,7 +44,7 @@ function GenerateDatasetsAction({ scenarioName }: { readonly scenarioName: strin
   const generator = matching.length === 1 ? matching[0] : undefined
   // Without a current list, including after a load error, the chooser shows what is available.
   const destination = newPromptGenerationRoutePath(generator ? { generator: generator.name } : {})
-  const generate = useLinkClickHandler<HTMLAnchorElement>(destination)
+  const generate = useLinkClickHandler(destination)
   return resolved ? (
     <Button as="a" href={destination} onClick={generate} role="link" appearance="secondary" icon={<AddRegular />}>
       Generate datasets
