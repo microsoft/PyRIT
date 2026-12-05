@@ -113,6 +113,22 @@ describe('suiteMembers', () => {
     ])
   })
 
+  it('shows a converter as often as the run applies it to a technique', () => {
+    const [repeated] = pair(membersFor([
+      makePresetResponse({
+        name: 'repeated',
+        scenario_name: 'airt.jailbreak',
+        techniques: ['skeleton_key:converter.base64', 'all:converter.base64'],
+      }),
+      makePresetResponse({ name: 'other', scenario_name: 'airt.jailbreak' }),
+    ]))
+
+    expect(memberTechniqueNames(repeated)).toEqual([
+      'skeleton_key:converter.base64:converter.base64',
+      'prompt_sending:converter.base64',
+    ])
+  })
+
   it('names pinned datasets, else the scenario defaults', () => {
     const [pinned, defaults] = pair(membersFor([
       makePresetResponse({

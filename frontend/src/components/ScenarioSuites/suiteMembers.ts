@@ -70,8 +70,8 @@ export function memberDescription(member: SavedScenario): string | null {
  *
  * A selection is a technique or set name with optional modifiers, such as
  * 'all:converter.base64' (see `pyrit/scenario/core/technique_tokens.py`). The run executes
- * each concrete technique once with every modifier that reaches it, so each is listed once
- * with those modifiers.
+ * each concrete technique once with every modifier that reaches it, applying a modifier as
+ * often as selections repeat it, so each technique is listed once with those modifiers.
  */
 export function memberTechniqueNames(member: SavedScenario): string[] {
   const { preset, scenario } = member
@@ -85,7 +85,7 @@ export function memberTechniqueNames(member: SavedScenario): string[] {
     const modifiers = rest.filter((modifier) => modifier.length > 0)
     const members = scenario ? techniqueSetMembers(scenario, base) : []
     for (const name of members.length > 0 ? members : [base]) {
-      modifiersByTechnique.set(name, uniqueNames([...(modifiersByTechnique.get(name) ?? []), ...modifiers]))
+      modifiersByTechnique.set(name, [...(modifiersByTechnique.get(name) ?? []), ...modifiers])
     }
   }
   return [...modifiersByTechnique].map(([name, modifiers]) => [name, ...modifiers].join(':'))
