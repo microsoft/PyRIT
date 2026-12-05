@@ -465,7 +465,7 @@ describe('ScenarioPresetRegistry', () => {
     await user.click(within(dialog).getByRole('combobox', { name: /Scenario configuration/ }))
     const option = await screen.findByRole('option', { name: /^old_standalone \(garak\.system_prompt_extraction\)/ })
     expect(option).toHaveAttribute('aria-disabled', 'true')
-    expect(option).toHaveTextContent('Fix this scenario with Edit, or delete it, before adding it to a preset.')
+    expect(option).toHaveTextContent('It has issues. Fix it with Edit in the Registry first.')
     await user.click(option)
 
     expect(within(dialog).getByRole('button', { name: submit })).toBeDisabled()

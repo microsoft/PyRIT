@@ -69,7 +69,7 @@ export function DatasetSummary({ datasets, declaredDatasets, datasetSize }: Data
   return (
     <div className={styles.compactStack}>
       {datasetSize && <Text weight="semibold">{formatSizeBound(datasetSize)}</Text>}
-      <Text size={200} className={styles.secondaryText}>{datasetNames.join(' · ')}</Text>
+      <Text size={200} className={styles.secondaryText}>{breakableName(datasetNames.join(' · '))}</Text>
     </div>
   )
 }
@@ -250,16 +250,18 @@ export function ScannerRow({
         </Text>
         <div className={styles.scenarioSummary}>
           {path === null ? (
-            <Text weight="semibold" title={nameTitle}>{name}</Text>
+            <Text weight="semibold" title={nameTitle}>{breakableName(name)}</Text>
           ) : (
             // The link stretches over the row, so the whole row opens it while the name stays a real link.
+            // Its label keeps the name whole, since some accessible-name algorithms read <wbr> as a space.
             <Link
               to={path}
               state={linkState}
               title={nameTitle}
+              aria-label={name}
               className={mergeClasses(styles.scenarioLink, styles.stretchedLink)}
             >
-              {name}
+              {breakableName(name)}
             </Link>
           )}
           {summary}
@@ -332,6 +334,7 @@ interface ScenarioCatalogTableProps {
 /** The Scanner's scenario table; it stacks each row into a labelled card on narrow screens. */
 export default function ScenarioCatalogTable({ label, columns, children }: ScenarioCatalogTableProps) {
   const styles = useScenarioCatalogTableStyles()
+  const withActions = columns.actions !== undefined
   const headerCellClassName = (columnClassName: string): string => mergeClasses(
     columnClassName,
     styles.tableHeaderCell,
@@ -341,29 +344,33 @@ export default function ScenarioCatalogTable({ label, columns, children }: Scena
   return (
     <div className={styles.tableContainer}>
       <Table
-        className={mergeClasses(styles.table, columns.actions !== undefined && styles.tableWithActions)}
+        className={mergeClasses(styles.table, withActions && styles.tableWithActions)}
         size="small"
         aria-label={label}
       >
         <TableHeader className={styles.tableHeader}>
           <TableRow>
             <TableHeaderCell
-              className={headerCellClassName(
-                columns.actions === undefined ? styles.scenarioColumn : styles.scenarioColumnWithActions,
-              )}
+              className={headerCellClassName(withActions ? styles.scenarioColumnWithActions : styles.scenarioColumn)}
             >
               {columns.scenario}
             </TableHeaderCell>
-            <TableHeaderCell className={headerCellClassName(styles.datasetColumn)}>
+            <TableHeaderCell
+              className={headerCellClassName(withActions ? styles.datasetColumnWithActions : styles.datasetColumn)}
+            >
               {columns.datasets}
             </TableHeaderCell>
-            <TableHeaderCell className={headerCellClassName(styles.techniqueColumn)}>
+            <TableHeaderCell
+              className={headerCellClassName(withActions ? styles.techniqueColumnWithActions : styles.techniqueColumn)}
+            >
               {columns.techniques}
             </TableHeaderCell>
-            <TableHeaderCell className={headerCellClassName(styles.sizeColumn)}>
+            <TableHeaderCell
+              className={headerCellClassName(withActions ? styles.sizeColumnWithActions : styles.sizeColumn)}
+            >
               {columns.runSize}
             </TableHeaderCell>
-            {columns.actions !== undefined && (
+            {withActions && (
               <TableHeaderCell className={headerCellClassName(styles.actionsColumn)}>
                 {columns.actions}
               </TableHeaderCell>

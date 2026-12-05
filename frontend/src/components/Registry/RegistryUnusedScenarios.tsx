@@ -124,7 +124,7 @@ function UnusedScenarioRow({ item, scenario, targets, busy, refusal, onEdit, onA
   const { name, scenario_name: scenarioName } = item.preset
   const description = memberDescription({ preset: item, scenario })
   const techniques = memberTechniques({ preset: item, scenario })
-  const addHint = addBlockedReason(item) ?? (targets.length === 0 ? NO_TARGET_HINT : null)
+  const addHint = addBlockedReason(item, 'row') ?? (targets.length === 0 ? NO_TARGET_HINT : null)
   const addLabel = `Add ${name} to a preset`
   // The reason shows under the Delete button that keeps focus; scrolling, not focus, reveals it.
   // Only while the row holds focus: a refresh that brings the row back must not move the page.

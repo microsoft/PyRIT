@@ -72,9 +72,21 @@ export const useScenarioCatalogTableStyles = makeStyles({
   scenarioColumn: {
     width: '40%',
   },
-  // The actions column comes out of the scenario column's share, so the data columns keep theirs.
+  // With actions, the data columns give up part of their share, Run size most since its text is
+  // short, and the scenario column takes the rest so it stays the widest. Table cells treat a
+  // calc() that mixes % and lengths as auto, so the scenario column is left auto rather than
+  // given 'the rest' as calc(% - actions).
   scenarioColumnWithActions: {
-    width: `calc(40% - ${ACTIONS_COLUMN_WIDTH})`,
+    width: 'auto',
+  },
+  datasetColumnWithActions: {
+    width: '18%',
+  },
+  techniqueColumnWithActions: {
+    width: '22%',
+  },
+  sizeColumnWithActions: {
+    width: '14%',
   },
   actionsColumn: {
     width: ACTIONS_COLUMN_WIDTH,

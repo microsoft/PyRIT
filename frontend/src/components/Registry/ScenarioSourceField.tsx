@@ -63,7 +63,7 @@ export default function ScenarioSourceField({ scenarios, saved, value, onChange,
             }}
           >
             {options.map((item) => {
-              const blocked = addBlockedReason(item)
+              const blocked = addBlockedReason(item, 'picker')
               return (
                 <Option
                   key={item.preset.name}

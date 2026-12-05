@@ -220,7 +220,8 @@ else:
 #
 # In the GUI's **Registry > Scenario presets** page, a suite is called a preset.
 # **New preset** creates one with its first scenario, and **Add scenario** appends
-# more, each either new from its scenario's defaults or an already saved preset.
+# more, each either new from its scenario's defaults or a saved scenario configuration
+# (a scenario preset in this guide).
 # Alternatively, use
 # `POST /api/scenario-presets` and `POST /api/scenario-suites`.
 #
