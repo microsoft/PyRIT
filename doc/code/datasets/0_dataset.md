@@ -193,8 +193,8 @@ contextual behavior, stores its context and request joined by `ContextualObjecti
 preview shows the request, and `context_preview` shows up to 300 characters of the context.
 Detail members return the two parts as `request` and `context`, and `value` keeps the stored
 text. `preview_media` lists the images, audio, and video in the same turn as a previewed
-prompt, and `attached_prompts` counts the members beyond the previewed one. A media main
-seed shows only its file name.
+prompt, and `attached_prompts` counts the members beyond the previewed one and
+`preview_media`. A media main seed shows only its file name.
 HTTP(S) media URLs are recognized regardless of scheme case or leading whitespace;
 their authority, query, and fragment are excluded from the preview.
 Standalone absolute paths and URLs stored as text show `[Text reference]` rather than

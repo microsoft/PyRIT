@@ -1658,7 +1658,7 @@ export interface SeedExampleSummary {
   seed_types: string[]
   piece_count: number
   objective_count: number
-  /** Seeds beyond the previewed one. */
+  /** Seeds beyond the previewed one and preview_media. */
   attached_prompts: number
   harm_categories: string[]
   has_unlabeled_harm: boolean

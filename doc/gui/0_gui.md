@@ -297,13 +297,14 @@ Browse datasets already loaded into backend memory. The **Origins** filter lists
 datasets whose seeds came from a given origin, such as local files or a remote provider.
 
 Open a dataset to see its description, source, modalities, size, and harm categories
-above its rows. Each row is one example: its objective, or its prompt when the dataset
-has no objectives, with up to 500 characters of text, the context an objective carries,
-and its first image, audio, or video inline. **Show full text** expands a long row, and
-**N attached prompts** lists the other prompts stored with it, turn by turn. Search
-highlights its matches and ignores case for ASCII letters. Filter by seed type, harm
-category, or modality; selecting a harm category under the description filters the rows
-too. While a search or another page loads, the current rows stay on screen.
+above its rows. Each row is one example: its objective, or else its first prompt, tagged
+**Prompt** in a dataset with objectives, with up to 500 characters of text, the context
+an objective carries, and any images, audio, or video sent with that prompt. **Show full
+text** expands a long row, and **N attached prompts** lists the other prompts stored with
+it, turn by turn. Search highlights its matches and ignores case for ASCII letters.
+Filter by seed type, harm category, or modality; selecting a harm category under the
+description filters the rows too. While a search or another page loads, the current
+rows stay on screen.
 
 A dataset that isn't loaded yet shows what its provider declares and a **Load dataset**
 button that loads it into memory without leaving the page. Scans that use a dataset
