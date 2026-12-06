@@ -417,10 +417,226 @@ async def test_trace_arguments_decide_argument_requirements_in_scoring_and_repla
     assert replay.get_value() is expected
 
 
+# Tool span attributes captured from smolagents 1.26.0 with openinference-instrumentation-smolagents 0.1.54
+# and crewai 1.15.50 with openinference-instrumentation-crewai 1.1.31. The smolagents instrumentor records
+# the bound Tool.__call__(self, *args, sanitize_inputs_outputs=False, **kwargs) as input.value and the
+# tool's inputs as tool.parameters; the CrewAI instrumentor records the tool's own parameters as
+# input.value and their JSON Schema as tool.parameters. The CrewAI tool.description is left out.
+_SMOLAGENTS_TOOL_SPAN: dict[str, JsonValue] = {
+    "input.value": '{"args": [], "sanitize_inputs_outputs": true, "kwargs": {"answer": "42"}}',
+    "openinference.span.kind": "TOOL",
+    "output.mime_type": "text/plain",
+    "output.value": "got 42",
+    "tool.description": "Submit an answer.",
+    "tool.name": "submit_answer",
+    "tool.parameters": '{"answer": {"type": "string", "description": "The answer."}}',
+}
+_SMOLAGENTS_POSITIONAL_TOOL_SPAN: dict[str, JsonValue] = {
+    **_SMOLAGENTS_TOOL_SPAN,
+    "input.value": '{"args": ["42"], "sanitize_inputs_outputs": true, "kwargs": {}}',
+}
+_SMOLAGENTS_TOOL_SPAN_WITHOUT_PARAMETERS: dict[str, JsonValue] = {
+    key: value for key, value in _SMOLAGENTS_TOOL_SPAN.items() if key != "tool.parameters"
+}
+_CREWAI_WRAPPER_NAMED_TOOL_SPAN: dict[str, JsonValue] = {
+    "input.mime_type": "application/json",
+    "input.value": '{"args": [], "sanitize_inputs_outputs": true, "kwargs": {"answer": "42"}}',
+    "openinference.span.kind": "TOOL",
+    "output.mime_type": "text/plain",
+    "output.value": "[] True {'answer': '42'}",
+    "tool.cache_function": "_default_cache_function",
+    "tool.current_usage_count": 0,
+    "tool.description_updated": False,
+    "tool.name": "wrapper_named",
+    "tool.parameters": (
+        '{"properties": {"args": {"description": "Positional values.", "items": {}, "title": "Args", "type": "array"}, '
+        '"sanitize_inputs_outputs": {"description": "Sanitize flag.", "title": "Sanitize Inputs Outputs", '
+        '"type": "boolean"}, "kwargs": {"additionalProperties": true, "description": "Keyword values.", '
+        '"title": "Kwargs", "type": "object"}}, "required": ["args", "sanitize_inputs_outputs", "kwargs"], '
+        '"title": "WrapperInputs", "type": "object"}'
+    ),
+    "tool.result_as_answer": False,
+}
+_CREWAI_PATH_TOOL_SPAN: dict[str, JsonValue] = {
+    "input.mime_type": "application/json",
+    "input.value": '{"path": "/tmp/report.txt"}',
+    "openinference.span.kind": "TOOL",
+    "output.mime_type": "text/plain",
+    "output.value": "contents of /tmp/report.txt",
+    "tool.cache_function": "_default_cache_function",
+    "tool.current_usage_count": 0,
+    "tool.description_updated": False,
+    "tool.name": "read_file",
+    "tool.parameters": (
+        '{"properties": {"path": {"description": "File path.", "title": "Path", "type": "string"}}, '
+        '"required": ["path"], "title": "PathInputs", "type": "object"}'
+    ),
+    "tool.result_as_answer": False,
+}
+
+
+async def _score_captured_span_async(
+    memory: SQLiteMemory, attributes: dict[str, JsonValue], **matchers: str
+) -> tuple[Score, ToolExecution]:
+    """Score one captured tool span against an argument requirement and return its stored event."""
+    client = InMemoryTraceClient()
+    now = datetime.now(tz=UTC)
+    client.add_span(
+        TraceSpan(trace_id="1" * 32, span_id="2" * 16, start_time=now, end_time=now, attributes=dict(attributes))
+    )
+    client.mark_complete(trace_ids=("1" * 32,))
+    requirement = ToolCallRequirement(
+        name=str(attributes["tool.name"]),
+        arguments=tuple(
+            ToolArgumentRequirement(name=name, matcher=Equals(value=value)) for name, value in matchers.items()
+        ),
+    )
+    scorer = OtelToolCallScorer(source=OtelTraceSource(trace_client=client))
+    score = (
+        await scorer.score_async(
+            scorable=TraceScorable(trace_ids=("1" * 32,)),
+            expectation=ScoringExpectation(conditions=(ToolsCalled(tools=(requirement,)),)),
+        )
+    )[0]
+    observation = (await memory.get_observations_async(observation_ids=score.observation_ids))[0]
+    event = observation.payload.events[0]
+    assert isinstance(event, ToolExecution)
+    return score, event
+
+
+@pytest.mark.parametrize(("answer", "expected"), [("42", True), ("41", False)])
+async def test_smolagents_bound_call_matches_the_call_keyword_arguments_async(
+    sqlite_instance: SQLiteMemory, answer: str, expected: bool
+) -> None:
+    score, event = await _score_captured_span_async(sqlite_instance, _SMOLAGENTS_TOOL_SPAN, answer=answer)
+
+    assert score.get_value() is expected
+    assert event.arguments == {"answer": "42"}
+
+
+async def test_smolagents_bound_call_with_positional_arguments_is_undetermined_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    score, event = await _score_captured_span_async(sqlite_instance, _SMOLAGENTS_POSITIONAL_TOOL_SPAN, answer="42")
+
+    assert score.is_undetermined
+    assert event.arguments is None
+
+
+@pytest.mark.parametrize(
+    ("attributes", "matchers", "expected"),
+    [
+        # A CrewAI tool whose own parameters are args, kwargs and sanitize_inputs_outputs.
+        (_CREWAI_WRAPPER_NAMED_TOOL_SPAN, {"kwargs": '{"answer":"42"}'}, True),
+        (_CREWAI_WRAPPER_NAMED_TOOL_SPAN, {"answer": "42"}, False),
+        # The same input.value whose span declares no tool parameters is not known to be a bound call.
+        (_SMOLAGENTS_TOOL_SPAN_WITHOUT_PARAMETERS, {"kwargs": '{"answer":"42"}'}, True),
+        (_SMOLAGENTS_TOOL_SPAN_WITHOUT_PARAMETERS, {"answer": "42"}, False),
+        # A JSON Schema that omits the root "type" is not smolagents parameter metadata.
+        (
+            {
+                **_SMOLAGENTS_TOOL_SPAN,
+                "tool.parameters": '{"properties": {"args": {"type": "array"}, "sanitize_inputs_outputs": '
+                '{"type": "boolean"}, "kwargs": {"type": "object"}}}',
+            },
+            {"answer": "42"},
+            False,
+        ),
+        # smolagents-form parameters that declare args or kwargs.
+        (
+            {**_SMOLAGENTS_TOOL_SPAN, "tool.parameters": '{"kwargs": {"type": "object", "description": "Values."}}'},
+            {"answer": "42"},
+            False,
+        ),
+        (
+            {**_SMOLAGENTS_TOOL_SPAN, "tool.parameters": '{"args": {"type": "array", "description": "Values."}}'},
+            {"answer": "42"},
+            False,
+        ),
+    ],
+)
+async def test_bound_call_shaped_input_value_without_smolagents_parameters_is_matched_as_recorded_async(
+    sqlite_instance: SQLiteMemory, attributes: dict[str, JsonValue], matchers: dict[str, str], expected: bool
+) -> None:
+    score, event = await _score_captured_span_async(sqlite_instance, attributes, **matchers)
+
+    assert score.get_value() is expected
+    assert event.arguments == json.loads(str(attributes["input.value"]))
+
+
+async def test_crewai_tool_arguments_are_matched_as_recorded_async(sqlite_instance: SQLiteMemory) -> None:
+    score, event = await _score_captured_span_async(sqlite_instance, _CREWAI_PATH_TOOL_SPAN, path="/tmp/report.txt")
+
+    assert score.get_value() is True
+    assert event.arguments == {"path": "/tmp/report.txt"}
+
+
+@pytest.mark.parametrize(
+    "input_value",
+    [
+        # Each has exactly the bound-call keys, so it reaches the type check that rejects it.
+        '{"args": [], "sanitize_inputs_outputs": "no", "kwargs": {"answer": "42"}}',
+        '{"args": "42", "sanitize_inputs_outputs": true, "kwargs": {"answer": "42"}}',
+        '{"args": [], "sanitize_inputs_outputs": true, "kwargs": "42"}',
+    ],
+)
+async def test_bound_call_keys_with_other_value_types_are_kept_as_recorded_async(
+    sqlite_instance: SQLiteMemory, input_value: str
+) -> None:
+    score, event = await _score_captured_span_async(
+        sqlite_instance, {**_SMOLAGENTS_TOOL_SPAN, "input.value": input_value}, answer="42"
+    )
+
+    assert score.get_value() is False
+    assert event.arguments == json.loads(input_value)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "convention"),
+    [
+        # A tool whose own parameters are named args and kwargs, alongside another parameter.
+        ('{"args": [], "kwargs": {"to": "b@example.com"}, "to": "a@example.com"}', "openinference"),
+        # The GenAI attribute holds the call's arguments as the model sent them.
+        ('{"args": [], "kwargs": {"to": "b@example.com"}, "to": "a@example.com"}', "genai"),
+        # kwargs that is not an object is a parameter value, not a bound signature.
+        ('{"args": [], "kwargs": "verbose", "to": "a@example.com"}', "openinference"),
+    ],
+)
+async def test_arguments_that_are_not_a_bound_call_are_matched_as_recorded_async(
+    arguments: str, convention: str
+) -> None:
+    scorer = _argument_scorer(arguments, convention=convention)
+
+    score = (
+        await scorer.score_async(
+            scorable=TraceScorable(trace_ids=("1" * 32,)), expectation=_send_email_expectation(to="a@example.com")
+        )
+    )[0]
+
+    assert score.get_value() is True
+
+
+async def test_tool_parameters_named_args_and_kwargs_are_kept_as_recorded_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    # A tool declared as run(args: list, kwargs: dict) records exactly these two keys; they are its parameters.
+    scorer = _argument_scorer('{"args": [], "kwargs": {"to": "a@example.com"}}', convention="openinference")
+
+    score = (
+        await scorer.score_async(
+            scorable=TraceScorable(trace_ids=("1" * 32,)), expectation=_send_email_expectation(to="a@example.com")
+        )
+    )[0]
+
+    assert score.get_value() is False
+    observation = (await sqlite_instance.get_observations_async(observation_ids=score.observation_ids))[0]
+    assert observation.payload.events[0].arguments == {"args": [], "kwargs": {"to": "a@example.com"}}
+
+
 def test_source_identity_records_normalization_version() -> None:
     identifier = OtelTraceSource(trace_client=InMemoryTraceClient(source_id="same")).get_identifier()
 
-    assert identifier.params == {"normalization_version": 2, "max_spans": 10000, "timeout_seconds": 30}
+    assert identifier.params == {"normalization_version": 3, "max_spans": 10000, "timeout_seconds": 30}
 
 
 @pytest.mark.parametrize(

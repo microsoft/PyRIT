@@ -605,8 +605,14 @@ print(f"Trace the backend does not have: {missing.acquisition.value}")
 # `MessageToolCallScorer` reads the arguments from the stored `function_call`
 # piece of each execution. `OtelTraceSource` keeps the parsed JSON object from
 # each tool span's arguments: OpenInference `input.value`, or the GenAI
-# `gen_ai.tool.call.arguments` attribute. So `OtelToolCallScorer` decides argument
-# requirements the same way. Missing, unparseable, non-object, non-finite, or
+# `gen_ai.tool.call.arguments` attribute. When `input.value` records the bound
+# `Tool.__call__` signature, as the smolagents instrumentor does
+# (`{"args": [], "sanitize_inputs_outputs": ..., "kwargs": {...}}`), and the span's
+# `tool.parameters` are smolagents tool inputs that declare neither `args` nor `kwargs`,
+# it keeps the keyword arguments; positional arguments carry no names and leave the
+# call undetermined. Any other `input.value`, such as a CrewAI tool's own `args` and
+# `kwargs` parameters, is kept as recorded. So `OtelToolCallScorer`
+# decides argument requirements the same way. Missing, unparseable, non-object, non-finite, or
 # more than 64 levels deep arguments leave that call undetermined, and the
 # rationale says the arguments could not be read. Complete trace evidence with no
 # execution of the tool still makes it false, because no call means no matching
