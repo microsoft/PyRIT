@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 
 import {
   Button,
@@ -24,8 +24,9 @@ import { useReturnFocus } from '@/hooks/useReturnFocus'
 import type { ChatMessageRole } from '@/types'
 
 import {
+  CANT_GROW,
+  keepsObjective,
   rowCanGrow,
-  sectionRemovable,
   textSeed,
   withAttachment,
   withFile,
@@ -48,7 +49,7 @@ import { useSeedEditDrawerStyles } from './SeedEditDrawer.styles'
 
 const ROLES: readonly ChatMessageRole[] = ['user', 'assistant', 'system', 'developer', 'tool', 'simulated_assistant', 'simulated_tool']
 const MEDIA_KINDS: Partial<Record<string, string>> = { image_path: 'image', audio_path: 'audio', video_path: 'video' }
-const CANT_GROW = "This row is one seed without a group ID, and the library doesn't give a stored seed one, so nothing can join it."
+const KEEPS_OBJECTIVE = "A stored group keeps its one objective, so this card can't be removed; edit its text instead."
 
 interface SeedEditDrawerProps {
   readonly datasetName: string
@@ -108,6 +109,7 @@ export default function SeedEditDrawer({
   const fileInput = useRef<HTMLInputElement>(null)
   const pickFile = useRef<((file: File) => void) | null>(null)
   const fields = useRef(new Map<string, HTMLElement>())
+  const reasonId = useId()
   const open = state != null
   useReturnFocus(open)
 
@@ -140,6 +142,8 @@ export default function SeedEditDrawer({
   const draft = state?.draft ?? null
   const sections = draft ? rowSections(draft.seeds) : []
   const canGrow = base != null && rowCanGrow(base)
+  // Disabled buttons stay focusable and point at their reason, so a screen reader hears why.
+  const growProps = canGrow ? {} : { disabledFocusable: true, 'aria-describedby': reasonId }
   const conflictsFor = (section: string): DraftConflict[] => state?.conflicts.filter((item) => item.section === section) ?? []
   const hasObjective = sections.some((section) => section.kind === 'objective')
   let title = `Add to ${datasetName}`
@@ -162,9 +166,12 @@ export default function SeedEditDrawer({
         >
           Replace file
         </Button>
-        <Button size="small" appearance="subtle" icon={<DeleteRegular />} onClick={() => { onChange(withoutSeed(row, seed.key)) }}>
-          {`Remove ${kind}`}
-        </Button>
+        {/* A row's last seed goes with Delete, which confirms first. */}
+        {row.seeds.length > 1 ? (
+          <Button size="small" appearance="subtle" icon={<DeleteRegular />} onClick={() => { onChange(withoutSeed(row, seed.key)) }}>
+            {`Remove ${kind}`}
+          </Button>
+        ) : null}
         {state?.fieldErrors[seed.key] ? <p className={styles.note} role="alert">{state.fieldErrors[seed.key]}</p> : null}
       </div>
     )
@@ -194,19 +201,24 @@ export default function SeedEditDrawer({
       content = (
         <>
           {section.members.filter((seed) => !textSeed(seed)).map((seed) => mediaSeed(row, seed))}
-          <Field validationMessage={text ? state?.fieldErrors[text.key] ?? null : null}>
-            <Textarea
-              aria-label={`${name} text`}
-              {...(text ? { ref: register(text.key) } : {})}
-              resize="vertical"
-              rows={3}
-              value={text?.value ?? ''}
-              onChange={(_event, data) => { onChange(withText(row, section, data.value)) }}
-            />
-          </Field>
+          {/* Text for a media-only turn is a new seed, which a row that can't grow can't take. */}
+          {text || canGrow ? (
+            <Field validationMessage={text ? state?.fieldErrors[text.key] ?? null : null}>
+              <Textarea
+                aria-label={`${name} text`}
+                {...(text ? { ref: register(text.key) } : {})}
+                resize="vertical"
+                rows={3}
+                value={text?.value ?? ''}
+                onChange={(_event, data) => { onChange(withText(row, section, data.value)) }}
+              />
+            </Field>
+          ) : null}
         </>
       )
     }
+    const keptObjective = keepsObjective(section)
+    const keptId = `${reasonId}-${section.key}`
     return (
       <section key={section.key} className={styles.card} aria-label={name}>
         <div className={styles.cardHeader}>
@@ -225,19 +237,23 @@ export default function SeedEditDrawer({
               {ROLES.map((item) => <Option key={item} value={item}>{roleLabel(item)}</Option>)}
             </Dropdown>
           ) : null}
-          {sectionRemovable(row, section.key) ? (
+          {/* The last card goes with Delete, which confirms first. */}
+          {sections.length > 1 ? (
             <Button
               className={styles.cardRemove}
               size="small"
               appearance="subtle"
               icon={<DeleteRegular />}
               aria-label={`Remove ${name.toLowerCase()}`}
+              disabledFocusable={keptObjective}
+              aria-describedby={keptObjective ? keptId : undefined}
               onClick={() => { onChange(withoutSection(row, section.key)) }}
             />
           ) : null}
         </div>
         <Conflicts conflicts={conflictsFor(section.key)} onResolve={onResolve} />
         {content}
+        {keptObjective && sections.length > 1 ? <p id={keptId} className={styles.note}>{KEEPS_OBJECTIVE}</p> : null}
       </section>
     )
   }
@@ -271,18 +287,18 @@ export default function SeedEditDrawer({
         {sections.map((section) => card(draft, section))}
         <div className={styles.actions}>
           {hasObjective ? null : (
-            <Button icon={<AddRegular />} disabled={!canGrow} onClick={() => { onChange(withObjective(draft)) }}>Add objective</Button>
+            <Button icon={<AddRegular />} {...growProps} onClick={() => { onChange(withObjective(draft)) }}>Add objective</Button>
           )}
-          <Button icon={<AddRegular />} disabled={!canGrow} onClick={() => { onChange(withTurn(draft, base)) }}>Add turn</Button>
+          <Button icon={<AddRegular />} {...growProps} onClick={() => { onChange(withTurn(draft, base)) }}>Add turn</Button>
           <Button
             icon={<AttachRegular />}
-            disabled={!canGrow}
+            {...growProps}
             onClick={() => { choose((file) => { onChange(withAttachment(draft, base, file)) }) }}
           >
             Attach file
           </Button>
         </div>
-        {canGrow ? null : <p className={styles.note}>{CANT_GROW}</p>}
+        {canGrow ? null : <p id={reasonId} className={styles.note}>{CANT_GROW}</p>}
         <Conflicts conflicts={conflictsFor('harm')} onResolve={onResolve} />
         <Field label="Harm categories" hint="Applies to every seed in this row. Type to add a new one.">
           <SearchableMultiCombobox

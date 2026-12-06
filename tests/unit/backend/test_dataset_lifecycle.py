@@ -241,25 +241,6 @@ async def test_added_rows_report_the_example_id_browsing_lists(client: AsyncClie
     assert {lone["example_id"], objective["example_id"]} <= listed
 
 
-@pytest.mark.parametrize("mode", ["create", "update"])
-async def test_empty_text_seed_is_rejected_on_its_manifest_field(
-    client: AsyncClient, sqlite_instance: SQLiteMemory, mode: str
-) -> None:
-    seeds = [{"data_type": "text", "value": "kept"}, {"data_type": "text", "value": ""}]
-    if mode == "create":
-        response = await _upload(client, manifest=_manifest(seeds=seeds))
-    else:
-        assert (await _upload(client)).status_code == 201
-        response = await _update_async(client, snapshot=await _editable_async(client), seeds=seeds)
-    assert response.status_code == 422, response.text
-    assert [(error["field"], error["message"]) for error in response.json()["errors"]] == [
-        ("body.manifest.seeds.1", "A text seed can't be empty.")
-    ]
-    assert [row.value for row in await _seeds(sqlite_instance)] == ([] if mode == "create" else ["hello"])
-    if mode == "create":
-        assert (await _upload(client)).status_code == 201
-
-
 @pytest.mark.parametrize("loaded_sdk", [False, True])
 async def test_objective_embedded_group_identity_round_trips_independently_of_record_group(
     client: AsyncClient, sqlite_instance: SQLiteMemory, loaded_sdk: bool

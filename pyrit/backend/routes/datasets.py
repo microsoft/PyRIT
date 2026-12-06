@@ -55,7 +55,7 @@ _SELECTION_KEY_DESCRIPTION = "The selection_key of a dataset from GET /datasets"
                 409: "Dataset name already stored/reserved, or stale expected_version",
                 413: "Request, manifest, or prompt count exceeds configured limits",
                 415: "Use multipart/form-data",
-                422: "Invalid manifest, prompt, or multipart reference; an empty text seed fails on seeds.N",
+                422: "Invalid manifest, prompt, or multipart reference",
                 503: "Upload failed and cleanup remains pending; see Location",
             }.items()
         },

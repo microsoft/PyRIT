@@ -575,10 +575,19 @@ describe('a dataset loaded on this page', () => {
     }
   }
 
+  /** The loaded dataset's rows, so the page agrees with its catalog entry and doesn't read the catalog again. */
+  const LOADED_SEED_PAGE = {
+    ...EMPTY_SEED_PAGE,
+    items: ['one', 'two', 'three'].map((name) => ({
+      ...LINKED_EXAMPLE, example_id: name, name, seed_types: ['objective'], objective_count: 1,
+    })),
+    total: 3,
+  }
+
   /** Serves the catalog from `catalog.current`, or holds the next read when `hold` is set. */
   function mockCatalog(catalog: { current: DatasetInfo[] }, hold?: { next: Promise<unknown> | null }): void {
     mockGet = jest.spyOn(apiClient, 'get').mockImplementation((url: string) => {
-      if (url.startsWith('/datasets/seeds')) return Promise.resolve({ data: EMPTY_SEED_PAGE })
+      if (url.startsWith('/datasets/seeds')) return Promise.resolve({ data: LOADED_SEED_PAGE })
       if (url === '/prompt-generations/from-dataset') return Promise.reject(new Error('Not generated'))
       const held = hold?.next
       if (held) {

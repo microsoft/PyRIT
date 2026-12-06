@@ -99,8 +99,8 @@ interface DatasetEditorOptions {
 
 /**
  * Edits, adds, and deletes one dataset's rows through `POST /api/datasets`. Each save names the
- * version it started from. On a 409 it reads the row again: an unchanged row (or an add) saves again,
- * and a changed one keeps the user's draft with the fields a teammate also changed.
+ * version it started from. On a 409 an add saves again, and an edit reads the row again: fields only a
+ * teammate changed take their value and the edit saves again; fields both changed wait for the user.
  */
 export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorOptions) {
   const [editor, setEditor] = useState<RowEditorState | null>(null)
@@ -190,7 +190,11 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
     update(current, (state) => ({ ...state, saving: false, fieldErrors, formError }))
   }
 
-  const saved = (mode: 'edit' | 'add', exampleId: string | null, result: DatasetMutationResponse): void => {
+  const saved = (
+    current: number, mode: 'edit' | 'add', exampleId: string | null,
+    result: Pick<DatasetMutationResponse, 'seeds' | 'dataset_exists'>,
+  ): void => {
+    if (session.current !== current) return
     setEditor(null)
     const added = result.seeds?.find((seed) => seed.operation === 'added')?.example_id ?? null
     record({ kind: mode, exampleId: mode === 'add' ? added : exampleId, datasetExists: result.dataset_exists !== false })
@@ -198,40 +202,43 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
 
   const save = (): void => {
     if (!editor?.base || !editor.draft) return
-    const { mode, exampleId, draft } = editor
+    const { mode, exampleId, draft: edited } = editor
     const current = session.current
     update(current, (state) => ({ ...state, saving: true, formError: null, fieldErrors: {} }))
-    const attempt = async (base: RowBase, retried: boolean): Promise<void> => {
+    const attempt = async (base: RowBase, draft: RowDraft, retried: boolean): Promise<void> => {
       const mutation = rowMutation({ name, base, draft })
       try {
         const result = await datasetsApi.updateDataset(mutation.manifest, mutation.files)
-        if (session.current === current) saved(mode, exampleId, result)
+        saved(current, mode, exampleId, result)
       } catch (error) {
         if (toApiError(error).status !== 409 || retried) {
           failed(current, error, mutation.seedKeys)
           return
         }
         if (mode === 'add') {
-          await attempt(addBase(await loadVersion(selectionKey)), true)
+          await attempt(addBase(await loadVersion(selectionKey)), draft, true)
           return
         }
         const latest = await loadRow(selectionKey, exampleId ?? '')
+        if (session.current !== current) return
         if (latest == null) {
           update(current, (state) => ({ ...state, saving: false, formError: 'Someone else deleted this row, so your changes were not saved.' }))
-        } else if (rowSignature(latest.members) === rowSignature(base.members)) {
-          await attempt(latest, true)
-        } else {
-          const rebased = rebaseDraft(base, latest, draft)
-          initial.current = draftFromBase(latest)
-          update(current, (state) => ({
-            ...state, base: latest, draft: rebased.draft, conflicts: rebased.conflicts, saving: false, dirty: true,
-            formError: null,
-          }))
+          return
         }
+        // Fields only one side changed merge and save again; a field both changed waits for the user.
+        const rebased = rebaseDraft(base, latest, draft)
+        initial.current = draftFromBase(latest)
+        const dirty = !draftsEqual(rebased.draft, initial.current)
+        const saving = rebased.conflicts.length === 0
+        update(current, (state) => ({ ...state, base: latest, draft: rebased.draft, conflicts: rebased.conflicts, dirty, saving }))
+        if (!saving) return
+        if (dirty) await attempt(latest, rebased.draft, true)
+        // The teammate saved exactly this row, so nothing is left to save.
+        else saved(current, mode, exampleId, { dataset_exists: true })
       }
     }
     const start = mode === 'add' ? loadVersion(selectionKey).then(addBase) : Promise.resolve(editor.base)
-    start.then((base) => attempt(base, false)).catch((error: unknown) => { failed(current, error, []) })
+    start.then((base) => attempt(base, edited, false)).catch((error: unknown) => { failed(current, error, []) })
   }
 
   const close = (): void => {

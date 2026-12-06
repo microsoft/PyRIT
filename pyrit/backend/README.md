@@ -412,8 +412,8 @@ No `id` adds a server-identified seed; an `id` replaces that exact record.
 implicitly deleted. Deletion-only updates send `"seeds":[]` with nonempty
 `delete_seed_ids`; a true no-op is rejected. Create mode forbids deletions and
 `expected_version`. Unknown/foreign record UUIDs return `404`; duplicate IDs,
-edit/delete overlap, invalid immutable fields, invalid final groups, and a text seed with an
-empty value (on its `seeds.N` field, in creates too) return `422`. All additions, edits, and deletions are applied before validating copied
+edit/delete overlap, invalid immutable fields, and invalid final groups return
+`422`. All additions, edits, and deletions are applied before validating copied
 complete affected groups. A whole group can disappear; a surviving attack group
 must retain its required objective. Validation never persists normalized roles,
 metadata, or grouping on omitted siblings.

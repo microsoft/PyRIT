@@ -1,6 +1,7 @@
 import type { EditableSeed, SeedRecord } from '@/types'
 
 import {
+  CANT_GROW,
   draftFromBase,
   rebaseDraft,
   rowCanGrow,
@@ -9,10 +10,12 @@ import {
   withAttachment,
   withHarm,
   withRole,
+  withText,
   withTurn,
   withValue,
   type RowBase,
 } from './seedDraft'
+import { rowSections } from './seedRows'
 
 function member(overrides: Partial<SeedRecord> & Pick<SeedRecord, 'id' | 'value'>): SeedRecord {
   return {
@@ -70,7 +73,7 @@ describe('row drafts', () => {
     expect(rowSignature([image])).not.toBe(rowSignature([{ ...image, value_sha256: 'other' }]))
   })
 
-  it('leaves out a new turn\'s empty text when the turn has a file, and gives a lone seed no new members', () => {
+  it('leaves out a new turn\'s empty text when the turn has a file', () => {
     const old = base(TURN)
     const draft = withAttachment(withTurn(draftFromBase(old), old), old, new File(['x'], 'a.png', { type: 'image/png' }))
 
@@ -81,6 +84,14 @@ describe('row drafts', () => {
       role: 'user', sequence: 2, prompt_group_id: 'group',
     }])
     expect(seedKeys).toHaveLength(1)
-    expect(rowCanGrow(base([member({ id: 'lone', value: 'Alone', prompt_group_id: null })]))).toBe(false)
+  })
+
+  it('refuses to add a seed to a stored seed without a group, rather than split it into a new row', () => {
+    const lone = base([member({ id: 'lone', data_type: 'image_path', value: '/a/stop.png', prompt_group_id: null })])
+    const draft = draftFromBase(lone)
+    const [turn] = rowSections(draft.seeds)
+
+    expect(rowCanGrow(lone)).toBe(false)
+    expect(() => rowMutation({ name: 'mine', base: lone, draft: withText(draft, turn as NonNullable<typeof turn>, 'Stop') })).toThrow(CANT_GROW)
   })
 })

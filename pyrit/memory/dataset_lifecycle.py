@@ -52,35 +52,6 @@ class DatasetNameConflictError(ValueError):
     """A stored dataset, another import, or an unfinished prompt generation already uses this exact name."""
 
 
-class EmptySeedValueError(ValueError):
-    """A text seed in a dataset create or update has an empty value."""
-
-    def __init__(self, *, index: int) -> None:
-        """
-        Name the seed by its place in the submitted batch.
-
-        Args:
-            index (int): The seed's index in the batch, which is its index in an upload manifest.
-        """
-        super().__init__("A text seed can't be empty.")
-        self.index = index
-
-
-def check_seed_values(seeds: Sequence[SeedUnion]) -> None:
-    """
-    Apply the value rule that dataset creates and updates share: a text seed needs a value.
-
-    Args:
-        seeds (Sequence[SeedUnion]): The seeds a create or update writes, in submitted order.
-
-    Raises:
-        EmptySeedValueError: For the first text seed whose value is empty.
-    """
-    for index, seed in enumerate(seeds):
-        if seed.data_type == "text" and seed.value == "":
-            raise EmptySeedValueError(index=index)
-
-
 async def is_dataset_name_taken_async(
     session: AsyncSession, *, dataset_name: str, exclude_generation_id: uuid.UUID | None = None
 ) -> bool:
@@ -483,7 +454,6 @@ async def commit_upload_async(
 
     Raises:
         DatasetNameConflictError: If recovery already released the reservation.
-        EmptySeedValueError: If a text seed has an empty value.
         ValueError: If the batch is empty, belongs to another dataset, or lacks storage checksums.
     """
     async with await memory.get_session_async() as session:
@@ -496,7 +466,6 @@ async def commit_upload_async(
             raise DatasetNameConflictError("The upload reservation is no longer active.")
         if not seeds or any(seed.dataset_name != operation.dataset_name or not seed.added_by for seed in seeds):
             raise ValueError("An upload requires a nonempty, storage-ready batch belonging to its reserved dataset.")
-        check_seed_values(seeds)
         # The durable journal survives a rollback or process exit, whereas these seeds do not.
         session.info["dataset_upload_id"] = upload_id
         await _finish_storage_write_async(write_media())

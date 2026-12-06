@@ -349,9 +349,9 @@ any simulated conversation, and each turn. Edit text, choose a turn's role, repl
 remove a turn's image, audio, or video, or remove a card; **Add objective**, **Add turn**,
 and **Attach file** add to the row. Harm categories apply to every seed in the row, and
 typing one that isn't listed adds it. A simulated conversation's settings show but aren't
-edited here. When PyRIT rejects a value, such as empty text, the drawer says so on that
-field. PyRIT keeps a stored row's objective, and a row stored as one seed without a group
-can't take more seeds, so the drawer doesn't offer those changes.
+edited here. When PyRIT rejects a value, the drawer says so on that field. PyRIT keeps a
+stored row's objective, and a row stored as one seed without a group can't take more seeds,
+so the drawer disables those changes and says why. A row's last seed goes with **Delete**.
 
 **Add to dataset** opens the drawer for a new row, starting with the harm categories the
 table is filtered by. The new row is marked at the top of the first page, or a notice says
@@ -362,11 +362,11 @@ the filters hide it. Adding to a dataset that isn't loaded creates it with that 
 attached prompts once you confirm. Deleting a dataset's last row removes the dataset and
 returns to the catalog.
 
-A change names the dataset version it started from. When a teammate changed other rows
-meanwhile, it saves anyway; when they changed the same row, your edits stay in the drawer
-with their version above each field you both changed, and **Use theirs** or **Keep mine**
-settles each one. A scan whose dataset is set to **Regenerate** gets a fresh copy of a
-provider's dataset, which replaces its stored rows, edits included.
+A change names the dataset version it started from. When a teammate changed other rows, or
+other fields of the same row, meanwhile, it saves with their changes kept; when you both
+changed a field, your edits stay in the drawer with their version above it, and **Use theirs**
+or **Keep mine** settles each one. A scan whose dataset is set to **Regenerate** gets a fresh
+copy of a provider's dataset, which replaces its stored rows, edits included.
 
 ### Generate datasets
 

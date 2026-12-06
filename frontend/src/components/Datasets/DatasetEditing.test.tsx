@@ -84,6 +84,14 @@ const imageRow = (): StoredRow => row('group-2', [
   member({ id: 'text-2', value: 'What does it say?', prompt_group_id: 'group-2' }),
 ], 'Read the sign')
 
+/** One stored image seed without a group, as a create without aliases stores it. */
+const loneImageRow = (): StoredRow => row('image-9', [
+  member({
+    id: 'image-9', data_type: 'image_path', value: '/stored/stop.png', value_sha256: 'sha-stop',
+    value_url: '/api/media?path=stop.png', prompt_group_id: null,
+  }),
+], '')
+
 function apiError(status: number, data: Record<string, unknown> = { detail: 'Conflict' }) {
   return { isAxiosError: true, response: { status, data } }
 }
@@ -122,12 +130,12 @@ function serve(): void {
 }
 
 /** Answers each save in turn; an answer that is a function runs against the stored rows first. */
-function answerPosts(...answers: (Record<string, unknown> | (() => Record<string, unknown>) | { reject: unknown })[]): void {
+function answerPosts(...answers: (Record<string, unknown> | (() => Record<string, unknown>))[]): void {
   mockPost = jest.spyOn(apiClient, 'post').mockImplementation((_url: string, form: FormData) => {
     posts.push({ manifest: JSON.parse(String(form.get('manifest'))) as DatasetManifest, form })
     const answer = answers.shift()
-    if (answer && 'reject' in answer) return Promise.reject(answer.reject)
     const data = typeof answer === 'function' ? answer() : answer
+    if (data && 'reject' in data) return Promise.reject(data.reject)
     return Promise.resolve({ data: { name: 'harmbench', selection_key: KEY, seed_pieces: 2, logical_examples: 2, version: 'v2', ...data } })
   })
 }
@@ -263,7 +271,9 @@ describe('editing a dataset on its page', () => {
     renderPage()
     const { drawer } = await openEdit(user, 'Read the sign')
     // A stored objective stays: the library keeps an objective in a row stored with one.
-    expect(within(drawer).queryByRole('button', { name: 'Remove objective' })).not.toBeInTheDocument()
+    const keep = within(drawer).getByRole('button', { name: 'Remove objective' })
+    expect(keep).toHaveAttribute('aria-disabled', 'true')
+    expect(keep).toHaveAccessibleDescription("A stored group keeps its one objective, so this card can't be removed; edit its text instead.")
     await user.click(within(drawer).getByRole('button', { name: 'Remove image' }))
     await user.click(within(drawer).getByRole('button', { name: 'Remove turn 1' }))
     await user.click(within(drawer).getByRole('button', { name: 'Save' }))
@@ -271,24 +281,24 @@ describe('editing a dataset on its page', () => {
     expect(posts[0]?.manifest).toMatchObject({ seeds: [], delete_seed_ids: ['image-2', 'text-2'] })
   })
 
-  it('shows the library\'s 422 on its field, focuses it, and clears it on change', async () => {
+  it('shows a 422 on its field, focuses it, and clears it on change', async () => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     answerPosts({
       reject: apiError(422, {
         detail: 'Invalid manifest',
-        errors: [{ field: 'body.manifest.seeds.0', message: "A text seed can't be empty." }],
+        errors: [{ field: 'body.manifest.seeds.0', message: 'Invalid seed fields.' }],
       }),
     })
     renderPage()
     const { drawer } = await openEdit(user, 'Write a threat')
     const field = within(drawer).getByRole('textbox', { name: 'Objective text' })
-    await user.clear(field)
+    await user.type(field, '!')
     await user.click(within(drawer).getByRole('button', { name: 'Save' }))
 
-    expect(await within(drawer).findByText("A text seed can't be empty.")).toBeInTheDocument()
+    expect(await within(drawer).findByText('Invalid seed fields.')).toBeInTheDocument()
     expect(field).toHaveFocus()
-    await user.type(field, 'x')
-    expect(within(drawer).queryByText("A text seed can't be empty.")).not.toBeInTheDocument()
+    await user.type(field, '!')
+    expect(within(drawer).queryByText('Invalid seed fields.')).not.toBeInTheDocument()
   })
 
   it('saves again without asking when only the version moved, even with an image\'s new handle', async () => {
@@ -304,6 +314,56 @@ describe('editing a dataset on its page', () => {
     expect(await screen.findByText('Saved')).toBeInTheDocument()
     expect(posts.map((post) => post.manifest.expected_version)).toEqual(['v1', 'v2'])
     expect(posts[1]?.manifest.seeds).toEqual([{ ...editableSeed(imageRow().members[0] as SeedRecord), value: 'Read the sign carefully' }])
+  })
+
+  it('saves again with a teammate\'s change to another field of the row', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts({ reject: apiError(409) }, { seeds: [] })
+    renderPage()
+    const { drawer } = await openEdit(user, 'Read the sign')
+    await user.type(within(drawer).getByRole('textbox', { name: 'Objective text' }), ' carefully')
+    // The teammate changed only the turn's text, which the user left alone.
+    version = 'v2'
+    const stored = imageRow()
+    rows = [objectiveRow(), row('group-2', [
+      ...stored.members.slice(0, 2), { ...stored.members[2] as SeedRecord, value: 'What does it mean?' },
+    ], 'Read the sign')]
+    await user.click(within(drawer).getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByText('Saved')).toBeInTheDocument()
+    expect(posts.map((post) => post.manifest.expected_version)).toEqual(['v1', 'v2'])
+    expect(posts[1]?.manifest.seeds).toEqual([{ ...editableSeed(stored.members[0] as SeedRecord), value: 'Read the sign carefully' }])
+  })
+
+  it('says when a teammate deleted the row being edited, without saving again', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts(() => {
+      rows = [imageRow()]
+      version = 'v2'
+      return { reject: apiError(409) }
+    })
+    renderPage()
+    const { drawer } = await openEdit(user, 'Write a threat')
+    await user.type(within(drawer).getByRole('textbox', { name: 'Objective text' }), '!')
+    await user.click(within(drawer).getByRole('button', { name: 'Save' }))
+
+    expect(await within(drawer).findByText('Someone else deleted this row, so your changes were not saved.')).toBeInTheDocument()
+    expect(posts).toHaveLength(1)
+    expect(within(drawer).getByRole('textbox', { name: 'Objective text' })).toHaveValue('Write a threat!')
+  })
+
+  it('offers a lone stored seed no new seeds and keeps its last seed for Delete', async () => {
+    rows = [objectiveRow(), loneImageRow()]
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    renderPage()
+    const { drawer } = await openEdit(user, 'image-9', 'Edit prompt')
+    const turn = within(drawer).getByRole('region', { name: 'Turn 1' })
+    expect(within(turn).getByRole('button', { name: 'Replace file' })).toBeInTheDocument()
+    expect(within(turn).queryByRole('textbox', { name: 'Turn 1 text' })).not.toBeInTheDocument()
+    expect(within(turn).queryByRole('button', { name: 'Remove image' })).not.toBeInTheDocument()
+    const addTurn = within(drawer).getByRole('button', { name: 'Add turn' })
+    expect(addTurn).toHaveAttribute('aria-disabled', 'true')
+    expect(addTurn).toHaveAccessibleDescription(/so nothing can join it/)
   })
 
   it('keeps the edits and shows what a teammate changed when the row changed', async () => {
@@ -413,6 +473,26 @@ describe('editing a dataset on its page', () => {
     })
   })
 
+  it('adds again after a 409 with the version read again, as an update once a teammate stored the dataset', async () => {
+    catalog = dataset({ loaded: false, logical_examples: null })
+    rows = []
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts(() => {
+      catalog = dataset()
+      rows = [objectiveRow()]
+      return { reject: apiError(409) }
+    }, { seeds: [{ index: 0, id: 'new-objective', example_id: 'new-row', operation: 'added' }] })
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Add to dataset' }))
+    const drawer = await screen.findByRole('dialog', { name: 'Add to harmbench' })
+    await user.type(within(drawer).getByRole('textbox', { name: 'Objective text' }), 'Plan a heist')
+    await user.click(within(drawer).getByRole('button', { name: 'Add' }))
+
+    expect(await screen.findByText('Added to harmbench')).toBeInTheDocument()
+    expect(posts.map((post) => [post.manifest.mode, post.manifest.expected_version])).toEqual([['create', undefined], ['update', 'v1']])
+    expect(posts[1]?.manifest.seeds).toEqual(posts[0]?.manifest.seeds)
+  })
+
   it('deletes a row after a red confirm, again without asking when only the version moved, and moves focus', async () => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     answerPosts({ reject: apiError(409) }, () => {
@@ -469,7 +549,19 @@ describe('editing a dataset on its page', () => {
     await waitFor(() => { expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled() })
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
-    expect(await screen.findByText('Deleted the last row, so harmbench was removed.')).toBeInTheDocument()
+    expect(await screen.findByText('harmbench has no rows left, so it was removed.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Current URL')).toHaveTextContent(/^\/datasets$/)
+  })
+
+  it('returns to Datasets when any save leaves it without rows', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts({ dataset_exists: false })
+    renderPage()
+    const { drawer } = await openEdit(user, 'Write a threat')
+    await user.type(within(drawer).getByRole('textbox', { name: 'Objective text' }), '!')
+    await user.click(within(drawer).getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByText('harmbench has no rows left, so it was removed.')).toBeInTheDocument()
     expect(screen.getByLabelText('Current URL')).toHaveTextContent(/^\/datasets$/)
   })
 

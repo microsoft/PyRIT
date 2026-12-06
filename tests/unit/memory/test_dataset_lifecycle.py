@@ -23,9 +23,7 @@ from pyrit.common import Singleton
 from pyrit.memory import CentralMemory, PromptMemoryEntry, SeedEntry, SQLiteMemory
 from pyrit.memory.dataset_lifecycle import (
     DatasetNameConflictError,
-    EmptySeedValueError,
     _media_keys,
-    check_seed_values,
     entry_references_dataset_assets,
     media_key,
 )
@@ -47,18 +45,6 @@ from unit.mocks import get_mock_target_identifier, make_scenario_result
 
 if TYPE_CHECKING:
     from sqlalchemy.sql.dml import Insert, Update
-
-
-def test_seed_value_check_names_the_first_empty_text_seed() -> None:
-    check_seed_values([SeedObjective(value="goal"), SeedPrompt(value=" ", data_type="text")])
-    seeds = [
-        SeedObjective(value="goal"),
-        SeedPrompt(value="", data_type="text"),
-        SeedPrompt(value="", data_type="text"),
-    ]
-    with pytest.raises(EmptySeedValueError, match="A text seed can't be empty.") as raised:
-        check_seed_values(seeds)
-    assert raised.value.index == 1
 
 
 def test_media_keys_deduplicates_path_aliases(tmp_path: Path) -> None:

@@ -20,7 +20,6 @@ from pyrit.memory.dataset_lifecycle import (
     DatasetNameConflictError,
     _entry_media_values,
     _finish_storage_write_async,
-    check_seed_values,
     lock_dataset_lifecycle,
     media_key,
 )
@@ -336,7 +335,6 @@ async def commit_mutation_async(
     Raises:
         DatasetNameConflictError: If the native reservation is no longer active.
         DatasetVersionConflictError: If complete persisted state changed.
-        EmptySeedValueError: If a submitted text seed has an empty value.
         LookupError: If the dataset or a delete target no longer exists.
         ValueError: If IDs overlap or final copied groups fail canonical validation.
     """
@@ -363,7 +361,6 @@ async def commit_mutation_async(
         seeds = await asyncio.to_thread(prepare_seeds, {entry.id: entry.get_seed_record() for entry in entries})
         if not seeds and not delete_ids:
             raise ValueError("A mutation requires at least one operation.")
-        check_seed_values(seeds)
         if len({seed.id for seed in seeds}) != len(seeds) or set(delete_ids) & {seed.id for seed in seeds}:
             raise ValueError("Duplicate or overlapping edit/delete record IDs.")
         await asyncio.to_thread(

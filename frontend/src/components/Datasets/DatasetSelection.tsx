@@ -71,8 +71,8 @@ export default function DatasetSelection() {
 
   const handleSaved = (change: SavedChange): void => {
     const name = dataset?.name ?? ''
-    if (change.kind === 'delete' && !change.datasetExists) {
-      toast(`Deleted the last row, so ${name} was removed.`)
+    if (!change.datasetExists) {
+      toast(`${name} has no rows left, so it was removed.`)
       void navigate(catalogPath, { state: chatOrigin ? { chatOrigin } : null })
       return
     }

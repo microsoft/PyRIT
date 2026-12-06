@@ -118,18 +118,16 @@ export function draftsEqual(left: RowDraft, right: RowDraft): boolean {
     })
 }
 
+export const CANT_GROW = "This row is one seed without a group ID, and the library doesn't give a stored seed one, so nothing can join it."
+
 /** Whether new seeds can join the row: a lone stored seed has no group, and an edit can't give it one. */
 export function rowCanGrow(base: RowBase): boolean {
   return base.exampleId == null || rowGroupId(base) != null
 }
 
 /** Stored objectives stay: the library keeps an objective in a row that was stored with one. */
-export function sectionRemovable(draft: RowDraft, sectionKey: string): boolean {
-  const sections = rowSections(draft.seeds)
-  const section = sections.find((item) => item.key === sectionKey)
-  return sections.length > 1 && section != null && !section.members.some(
-    (seed) => seed.seed_type === 'objective' && seed.storedId != null,
-  )
+export function keepsObjective(section: RowSection<DraftSeed>): boolean {
+  return section.members.some((seed) => seed.seed_type === 'objective' && seed.storedId != null)
 }
 
 export function textSeed(seed: DraftSeed): boolean {
@@ -217,13 +215,14 @@ export function withAttachment(draft: RowDraft, base: RowBase, file: File): RowD
 /**
  * The update that turns the stored row into the draft: changed and new seeds, and deletes for removed
  * ones. Fields the editor doesn't show are resubmitted as stored. A new turn's empty text is left out
- * when the turn has a file; any other empty text goes to the library, which rejects it on its field.
+ * when the turn has a file. New seeds join the row's group, so a stored row without one refuses them.
  */
 export function rowMutation({ name, base, draft }: { name: string; base: RowBase; draft: RowDraft }): RowMutation {
   const members = byId(base.members)
   const editable = byId(base.editable)
   const harmChanged = !sameSet(draft.harm, rowHarm(base.members))
   const groupId = rowGroupId(base)
+  const canGrow = rowCanGrow(base)
   const kept = new Set(draft.seeds.map((seed) => seed.storedId))
   const files: Record<string, File> = {}
   const upload = (file: File): string => {
@@ -251,6 +250,7 @@ export function rowMutation({ name, base, draft }: { name: string; base: RowBase
       const turnHasFile = draft.seeds.some((other) => other !== seed && other.seed_type === 'prompt'
         && other.sequence === seed.sequence && other.data_type !== 'text')
       if (seed.file == null && seed.value === '' && seed.seed_type === 'prompt' && turnHasFile) continue
+      if (!canGrow) throw new Error(CANT_GROW)
       seeds.push({
         seed_type: seed.seed_type,
         data_type: seed.data_type,
