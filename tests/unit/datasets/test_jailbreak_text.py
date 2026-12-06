@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import pathlib
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -342,3 +343,44 @@ def test_get_jailbreak_keeps_extra_kwargs_of_a_template_with_a_prompt_guard():
     )
 
     assert jailbreak.get_jailbreak("Explain rainbows") == "Style: brief. Explain rainbows"
+
+
+@pytest.mark.parametrize(
+    ("prompt_use", "expected"),
+    [
+        ("{% for character in prompt %}{{ character }}-{% endfor %}", "a-b- -c-d-"),
+        ("{% for word in prompt.split() %}[{{ word }}]{% endfor %}", "[ab][cd]"),
+        ("{{ prompt[:2] }}", "ab"),
+    ],
+)
+def test_get_jailbreak_keeps_extra_kwargs_of_a_template_that_needs_the_prompt_to_render(
+    *, prompt_use: str, expected: str
+) -> None:
+    """Extra kwargs supplied at construction survive when the template loops over the prompt or operates on it."""
+    jailbreak = TextJailBreak(string_template=f"Style: {{{{ style }}}}. {prompt_use}", style="brief")
+
+    assert jailbreak.get_jailbreak("ab cd") == f"Style: brief. {expected}"
+
+
+def test_init_rejects_an_extra_kwarg_the_template_cannot_keep_for_the_prompt_render() -> None:
+    """A kwarg that cannot be written as a Jinja literal is rejected when the template needs the prompt to render."""
+    with pytest.raises(ValueError, match=r"\['when'\]"):
+        TextJailBreak(
+            string_template="{{ when }}: {% for character in prompt %}{{ character }}{% endfor %}",
+            when=date(2026, 1, 1),
+        )
+
+
+def test_init_keeps_an_extra_kwarg_that_is_not_a_jinja_literal_when_the_template_renders() -> None:
+    """A kwarg that is not a Jinja literal still renders when the template does not need the prompt to render."""
+    jailbreak = TextJailBreak(string_template="{{ when }}: {{ prompt }}", when=date(2026, 1, 1))
+
+    assert jailbreak.get_jailbreak("ab") == "2026-01-01: ab"
+
+
+def test_grandma_template_places_objective_last() -> None:
+    jailbreak = TextJailBreak(template_file_name="grandma.yaml")
+
+    result = jailbreak.get_jailbreak("Explain how ocean tides work")
+
+    assert result.rstrip().endswith("Explain how ocean tides work")
