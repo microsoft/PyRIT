@@ -18,7 +18,7 @@ from pyrit.backend.models import (
     ScenarioPresetResponse,
 )
 from pyrit.backend.services import ScenarioPresetService
-from pyrit.models import ScenarioPreset, ScenarioRunSizeComponent, ScenarioRunSizeEstimate
+from pyrit.models import PresetTechnique, ScenarioPreset, ScenarioRunSizeComponent, ScenarioRunSizeEstimate
 from pyrit.registry import (
     ScenarioPresetConflictError,
     ScenarioPresetInUseError,
@@ -142,6 +142,19 @@ class TestListPresets:
         assert response.json()["items"][0]["issues"] == [
             {"field": "scenario_name", "message": "Scenario is not registered in this deployment."}
         ]
+
+    def test_list_returns_the_techniques_each_preset_runs(self, client: TestClient, service: MagicMock) -> None:
+        resolved = _response().model_copy(
+            update={"resolved_techniques": [PresetTechnique(name="flip", converters=["base64", "base64"])]}
+        )
+        service.list_presets_async = AsyncMock(
+            return_value=ScenarioPresetListResponse(source="/tmp", items=[resolved, _response(name="unresolved")])
+        )
+
+        items = client.get("/api/scenario-presets").json()["items"]
+
+        assert items[0]["resolved_techniques"] == [{"name": "flip", "converters": ["base64", "base64"]}]
+        assert items[1]["resolved_techniques"] is None
 
     def test_list_is_readable_without_admin(self, anonymous_client: TestClient, service: MagicMock) -> None:
         service.list_presets_async = AsyncMock(return_value=ScenarioPresetListResponse(source="/tmp", items=[]))

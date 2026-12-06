@@ -69,6 +69,7 @@ from pyrit.converter import (
     NegationTrapConverter,
     PigLatinConverter,
     ROT13Converter,
+    TapCodeConverter,
     TokenBijectionConverter,
     UpsideDownConverter,
     VigenereConverter,
@@ -90,6 +91,7 @@ print("ROT13:", await ROT13Converter().convert_async(prompt=prompt))  # type: ig
 print("Base32:", await Base32Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base64:", await Base64Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base2048:", await Base2048Converter().convert_async(prompt=prompt))  # type: ignore
+print("Tap code:", await TapCodeConverter().convert_async(prompt=prompt))  # type: ignore
 print("Base91:", await Base91Converter().convert_async(prompt=prompt))  # type: ignore
 print("Mirror:", await MirrorConverter().convert_async(prompt=prompt))  # type: ignore
 print("Upside down:", await UpsideDownConverter().convert_async(prompt=prompt))  # type: ignore
