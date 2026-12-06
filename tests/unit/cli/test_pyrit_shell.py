@@ -194,6 +194,15 @@ class TestPyRITShell:
         assert request.operation_id == UUID("11111111-1111-4111-8111-111111111111")
         assert request.labels is None
 
+    def test_run_prepares_datasets_in_background(self, shell) -> None:
+        # The shell polls the run, so its start never waits on downloads or regeneration under the server's lock.
+        s, client = shell
+        client.start_scenario_run_async.side_effect = RuntimeError("Stop before polling")
+
+        s.do_run("foo --target t --dataset-fetch always")
+
+        assert client.start_scenario_run_async.call_args.kwargs["request"].prepare_in_background is True
+
     def test_run_without_operation_id_remains_unassigned(self, shell) -> None:
         s, client = shell
         client.start_scenario_run_async.side_effect = RuntimeError("Stop before polling")
