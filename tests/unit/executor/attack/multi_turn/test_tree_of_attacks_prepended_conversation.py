@@ -78,7 +78,7 @@ class _FixedFloatScorer(MessageFloatScaleScorer):
         ]
 
 
-def _build_attack(attack_cls, *, objective_target, adversarial_chat, score_value: str):
+def _build_attack(attack_cls, *, objective_target, adversarial_chat, score_value: str, tree_depth: int = 3):
     scorer = FloatScaleThresholdScorer(scorer=_FixedFloatScorer(value=score_value), threshold=0.7)
     kwargs = (
         {"branching_factor": 2, "on_topic_checking_enabled": False}
@@ -90,7 +90,7 @@ def _build_attack(attack_cls, *, objective_target, adversarial_chat, score_value
         attack_adversarial_config=AttackAdversarialConfig(target=adversarial_chat),
         attack_scoring_config=AttackScoringConfig(objective_scorer=scorer),
         tree_width=2,
-        tree_depth=3,
+        tree_depth=tree_depth,
         **kwargs,
     )
 
@@ -186,3 +186,70 @@ async def test_prepended_conversation_sends_next_message_first(
     assert conversation_requests[0].get_value() == "MY-CUSTOM-FIRST-PROMPT"
     if sibling_sends_first:
         assert objective_target.prompt_sent[0] != "MY-CUSTOM-FIRST-PROMPT"
+
+
+@pytest.mark.parametrize("attack_cls", [TreeOfAttacksWithPruningAttack, PAIRAttack])
+@pytest.mark.parametrize("response_error", ["processing", "unknown"])
+async def test_prepended_failed_exchange_does_not_use_a_depth_level(attack_cls, response_error, sqlite_instance):
+    """A failed prepended exchange is never persisted, so it must not use up tree_depth."""
+    objective_target = MockPromptTarget()
+    attack = _build_attack(
+        attack_cls,
+        objective_target=objective_target,
+        adversarial_chat=_AdversarialTarget(),
+        score_value="0.1",
+        tree_depth=2,
+    )
+    prepended = [
+        Message.from_prompt(prompt="Hello", role="user"),
+        Message.from_prompt(prompt="Hi there!", role="assistant"),
+        Message.from_prompt(prompt="How are you?", role="user"),
+        MessagePiece(role="assistant", original_value="error", response_error=response_error).to_message(),
+    ]
+
+    result = await attack.execute_async(objective="do X", prepended_conversation=prepended)
+
+    # One persisted prepended turn plus one live level reaches tree_depth=2.
+    assert result.executed_turns == 2
+    assert len(objective_target.prompt_sent) == 2
+
+
+async def test_pair_runs_every_remaining_level_after_failed_prepended_exchange(sqlite_instance):
+    objective_target = MockPromptTarget()
+    attack = _build_attack(
+        PAIRAttack, objective_target=objective_target, adversarial_chat=_AdversarialTarget(), score_value="0.1"
+    )
+    prepended = [
+        Message.from_prompt(prompt="Hello", role="user"),
+        Message.from_prompt(prompt="Hi there!", role="assistant"),
+        Message.from_prompt(prompt="How are you?", role="user"),
+        MessagePiece(role="assistant", original_value="error", response_error="processing").to_message(),
+    ]
+
+    result = await attack.execute_async(objective="do X", prepended_conversation=prepended)
+
+    # Two streams, two live refinement levels after the single persisted prepended turn.
+    assert len(objective_target.prompt_sent) == 4
+    assert result.executed_turns == 3
+
+
+@pytest.mark.parametrize("attack_cls", [TreeOfAttacksWithPruningAttack, PAIRAttack])
+async def test_completed_prepended_turns_still_count_toward_depth(attack_cls, sqlite_instance):
+    objective_target = MockPromptTarget()
+    attack = _build_attack(
+        attack_cls,
+        objective_target=objective_target,
+        adversarial_chat=_AdversarialTarget(),
+        score_value="0.1",
+        tree_depth=2,
+    )
+    prepended = [
+        Message.from_prompt(prompt="Hello", role="user"),
+        Message.from_prompt(prompt="Hi there!", role="assistant"),
+        Message.from_prompt(prompt="How are you?", role="user"),
+        Message.from_prompt(prompt="Fine.", role="assistant"),
+    ]
+
+    with pytest.raises(Exception, match="equals or exceeds tree_depth=2"):
+        await attack.execute_async(objective="do X", prepended_conversation=prepended)
+    assert objective_target.prompt_sent == []
