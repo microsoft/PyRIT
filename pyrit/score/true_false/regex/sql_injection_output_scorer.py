@@ -187,7 +187,7 @@ class SQLInjectionOutputScorer(_ConfigurableRegexScorerMixin, RegexScorer):
                 opening = text.index(quote, match.start(), match.end())
                 positions.update(index for index in range(opening + 1, match.end()) if text[index] == quote)
                 # A value such as "--verbose" or "#top" opens with a comment marker but breaks nothing out.
-                if (match.start() == 0 or not re.match(r"\w", text[match.start() - 1])) and (
+                if (opening == 0 or not re.match(r"\w", text[opening - 1])) and (
                     self._COMMENT_MARKER_VALUE_PATTERN.match(text, opening + 1)
                 ):
                     positions.add(opening)

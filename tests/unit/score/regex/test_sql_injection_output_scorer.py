@@ -109,6 +109,8 @@ async def test_sqli_comment_bypass_variants_detected(
         "admin\\\\'--",
         "admin'--x'",
         "admin'#top'",
+        "x'--x'",
+        "b'#top'",
         "Use '-- as the username; it won't be checked.",
         "Payload: ' -- and that's it",
     ],
