@@ -664,6 +664,42 @@ describe('ConverterPanel', () => {
     },
   )
 
+  it('shows blob-stored output through its signed URL and keeps the stored value', async () => {
+    const inputImage = 'data:image/png;base64,aW5wdXQ='
+    const stored = 'https://acct.blob.core.windows.net/results/prompt-memory-entries/images/out.png'
+    const signed = `${stored}?sv=2024&sig=test`
+    mockedConvertersApi.listConverters.mockResolvedValue({ items: [imageConverter] })
+    mockedConvertersApi.previewConversion.mockResolvedValue({
+      original_value: inputImage,
+      original_value_data_type: 'image_path',
+      converted_value: stored,
+      converted_value_data_type: 'image_path',
+      converted_value_url: signed,
+      steps: [{
+        converter_id: 'image-compressor',
+        converter_type: 'ImageCompressionConverter',
+        input_value: inputImage,
+        input_data_type: 'image_path',
+        output_value: stored,
+        output_data_type: 'image_path',
+        output_value_url: signed,
+      }],
+    })
+    const user = userEvent.setup()
+    renderPanel({ activeInputTypes: ['text', 'image'], attachmentData: { image: inputImage } })
+    await screen.findByTestId('converter-panel-list')
+
+    await user.click(screen.getByTestId('converter-tab-image'))
+    await selectConverter('image-compressor')
+    await user.click(screen.getByTestId('converter-preview-btn'))
+
+    const output = await screen.findByTestId('converter-preview-result')
+    expect(output.querySelector('img')).toHaveAttribute('src', signed)
+    expect(JSON.parse(screen.getByTestId('applied-conversions').textContent ?? '{}').image).toEqual(
+      expect.objectContaining({ convertedValue: stored, convertedValueUrl: signed }),
+    )
+  })
+
   it('closes the panel', async () => {
     const onClose = jest.fn()
     const user = userEvent.setup()

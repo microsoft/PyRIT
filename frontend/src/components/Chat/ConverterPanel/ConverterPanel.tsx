@@ -59,6 +59,8 @@ interface ValuePreviewProps {
   sectionTestId?: string
   testId?: string | undefined
   value?: string | undefined
+  /** Fetchable URL for media `value` from the server (signed for blob storage). */
+  displayUrl?: string | null | undefined
   editorLabel?: string
   allowSelection?: boolean
   edited?: boolean
@@ -91,6 +93,7 @@ function ValuePreview({
   sectionTestId,
   testId,
   value = '',
+  displayUrl,
   editorLabel,
   allowSelection = false,
   edited = false,
@@ -113,7 +116,7 @@ function ValuePreview({
   } else if (!isPathDataType(dataType)) {
     content = <pre className={styles.previewPre}>{value}</pre>
   } else {
-    const mediaUrl = value.startsWith('blob:') ? value : buildMediaUrl(value)
+    const mediaUrl = displayUrl ?? (value.startsWith('blob:') ? value : buildMediaUrl(value))
     const attachmentKind = dataTypeToAttachmentKind(dataType)
     if (attachmentKind === 'image') {
       content = <img className={styles.previewImage} src={mediaUrl} alt={`${accessibleLabel} preview`} />
@@ -600,6 +603,8 @@ export default function ConverterPanel({
                             sectionTestId={`converter-stage-output-${index}`}
                             testId={results[input.id] && !hasRemaining ? 'converter-preview-result' : undefined}
                             value={stage?.value}
+                            displayUrl={stage && stage.value === stage.generated.output_value
+                              ? stage.generated.output_value_url : undefined}
                             edited={stage !== undefined && stage.value !== stage.generated.output_value}
                             allowSelection={hasRemaining}
                             onChange={stage && outputType === 'text'
@@ -642,6 +647,7 @@ export default function ConverterPanel({
                         label="Converted message"
                         dataType={results[input.id]?.converted_value_data_type ?? 'text'}
                         value={results[input.id]?.converted_value}
+                        displayUrl={results[input.id]?.converted_value_url}
                         emptyText="This conversion returned an empty value."
                         testId="converter-final-result"
                       />

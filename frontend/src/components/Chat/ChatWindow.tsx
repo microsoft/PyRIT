@@ -2310,7 +2310,7 @@ export default function ChatWindow({
             if (!isPathDataType(tc.convertedDataType)) return null
             return {
               name: basenameFromValue(tc.convertedValue, 'output'),
-              url: buildMediaUrl(tc.convertedValue),
+              url: tc.convertedValueUrl ?? buildMediaUrl(tc.convertedValue),
               iconKind: dataTypeToAttachmentKind(tc.convertedDataType),
             }
           })()}

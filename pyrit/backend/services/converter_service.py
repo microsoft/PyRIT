@@ -17,6 +17,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import logging
 import mimetypes
 import secrets
 import uuid
@@ -30,6 +31,7 @@ import aiofiles
 import aiofiles.os
 
 from pyrit.backend.mappers import converter_object_to_instance
+from pyrit.backend.mappers.attack_mappers import resolve_client_media_url_async
 from pyrit.backend.models import (
     ConverterInstance,
     ConverterInstanceListResponse,
@@ -72,6 +74,8 @@ from pyrit.registry import (
 )
 from pyrit.registry.instance_registry import RegistryNameTakenError, registry_entry_origin
 from pyrit.registry.registry import Reconstructable
+
+logger = logging.getLogger(__name__)
 
 _OWNED_ARTIFACT_PATHS_KEY = "owned_artifact_paths"
 _DEFAULT_UPLOAD_EXTENSION = ".bin"
@@ -659,6 +663,9 @@ class ConverterService:
             original_value_data_type=request.original_value_data_type,
             converted_value=final_value,
             converted_value_data_type=final_type,
+            converted_value_url=steps[-1].output_value_url
+            if steps
+            else await _preview_media_url_async(value=final_value, data_type=final_type),
             steps=steps,
         )
 
@@ -1018,10 +1025,37 @@ class ConverterService:
                     input_data_type=input_type,
                     output_value=piece.converted_value,
                     output_data_type=piece.converted_value_data_type,
+                    output_value_url=await _preview_media_url_async(
+                        value=piece.converted_value, data_type=piece.converted_value_data_type
+                    ),
                 )
             )
 
         return steps, piece.converted_value, piece.converted_value_data_type
+
+
+async def _preview_media_url_async(*, value: str, data_type: PromptDataType) -> str | None:
+    """
+    Resolve the display URL for a preview output without failing the preview.
+
+    A failed lookup, or a local path that isn't a file, leaves the URL unset so the
+    client falls back to the stored value.
+
+    Args:
+        value: The converted value (file path, blob URL, data URI, or text).
+        data_type: The converted value's data type.
+
+    Returns:
+        The display URL, or None when there is no URL to show.
+    """
+    try:
+        url = await resolve_client_media_url_async(value=value, data_type=data_type)
+    except (OSError, ValueError):
+        logger.debug("Could not resolve a display URL for a converter preview output", exc_info=True)
+        return None
+    if url == value and not value.lower().startswith(("http://", "https://", "data:")):
+        return None
+    return url
 
 
 # ============================================================================
