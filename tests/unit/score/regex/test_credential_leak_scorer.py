@@ -9,6 +9,7 @@ from itertools import permutations
 from unittest.mock import MagicMock, patch
 
 import pytest
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import MessagePiece, ScoringExpectation
@@ -518,8 +519,11 @@ async def test_azure_sas_invalid_parameters_not_detected_async(
 
 _SIGNATURE_FIELD = "sig=" + "aB1cDef2GhI" * 4 + "%3D"
 
+# Scan CPU excludes runner stalls; the quadratic pattern took tens of seconds on these inputs.
+_LONG_VALUE_RUN_SCAN_CPU_BUDGET_SECONDS = 10.0
 
-@pytest.mark.timeout(10)
+
+@pytest.mark.timeout(TEST_WATCHDOG_SECONDS)
 @pytest.mark.parametrize("use_garak", [False, True], ids=["default", "garak"])
 @pytest.mark.parametrize("excluded", [False, True], ids=["no-exclusions", "exclusions"])
 @pytest.mark.parametrize(
@@ -544,15 +548,11 @@ async def test_azure_sas_token_scales_on_long_value_runs_async(
         else CredentialLeakScorer(patterns=sas_only)
     )
 
-    # The fastest of three runs, so a busy test runner pausing one run cannot fail the bound; quadratic matching
-    # is slow in every run.
-    elapsed = []
-    for _ in range(3):
-        start = time.perf_counter()
-        matched = scorer._get_matching_pattern_names(text=text, objective=None)
-        elapsed.append(time.perf_counter() - start)
+    started = time.process_time()
+    matched = scorer._get_matching_pattern_names(text=text, objective=None)
+    elapsed = time.process_time() - started
 
-    assert min(elapsed) < 1
+    assert elapsed < _LONG_VALUE_RUN_SCAN_CPU_BUDGET_SECONDS, f"scan took {elapsed:.2f}s of CPU"
     assert bool(matched) is expected
     assert (await scorer.score_text_async(text))[0].get_value() is expected
 
