@@ -77,6 +77,12 @@ def compute_clustered_success_rate_ci(
     decided outcomes and no other cluster holds any, the bounds are None, since one cluster
     shows no variation between clusters.
 
+    The 95% level is nominal. The interval is a large-sample approximation that assumes
+    clusters are independent of each other, and its actual coverage can fall well below 95%
+    with few clusters, very unequal cluster sizes, or rates near 0 or 1 on strongly correlated
+    outcomes. For example, ten clusters of twenty failures each give an upper bound of about
+    0.025, which misses a true rate of 0.05 whenever every cluster happens to fail.
+
     Args:
         outcomes_by_cluster (Mapping[str, Sequence[AttackOutcome]]): Saved outcomes grouped by
             what repeats, usually one cluster per objective.

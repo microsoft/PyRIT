@@ -345,8 +345,11 @@ summary; use its already-computed summary instead.
 The Wilson bounds above treat every outcome as independent. When several attacks
 or techniques try the same objectives, outcomes on one objective are correlated and
 that interval is too narrow. `compute_clustered_success_rate_ci` takes outcomes you
-already hold, grouped by what repeats, and returns a 95% interval from the clustered
-variance of the pooled decided rate:
+already hold, grouped by what repeats, and returns an approximate 95% interval from
+the clustered variance of the pooled decided rate. ASSERT [@assert2026] reports a
+clustered interval with a cluster bootstrap; this function uses a closed form instead,
+with Miller's clustered variance [@miller2024errorbars] and Inspect AI's
+finite-cluster factor [@ukaisi2024inspect]:
 
 ```python
 from collections import defaultdict
@@ -372,6 +375,14 @@ Wilson bounds. When a single objective holds several decided outcomes and no oth
 objective has any, they are `None`, since one objective shows no variation between
 objectives. The function does not select scenario attempts, so group outcomes that
 are already selected.
+
+The 95% level is nominal. The interval is a large-sample approximation that assumes
+objectives are independent of each other, and its actual coverage can fall well below
+95% with few objectives, very unequal objective sizes, or success rates near 0 or 1
+on strongly correlated outcomes. For example, ten objectives with twenty failures each
+give an upper bound of about 0.025. If each objective either always succeeds or always
+fails, with a 5% chance of always succeeding, that all-failure result occurs about 60%
+of the time, so the interval misses the true rate of 0.05 at least that often.
 
 ### Maintained APIs and deprecated wrappers
 
