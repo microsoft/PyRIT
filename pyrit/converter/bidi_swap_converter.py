@@ -26,7 +26,8 @@ class BidiSwapConverter(Converter):
     paragraph break, and the control sequence always shows the first character on the left, so pairs
     never include a line, paragraph or segment separator such as a newline or tab, or a right-to-left
     letter such as Hebrew or Arabic. Pairs of two equal characters are never chosen, because swapping
-    them changes nothing.
+    them changes nothing. A space is not swapped to the front of a pair when only whitespace follows it on
+    its line, because the algorithm resets whitespace at the end of a line.
 
     ``BidiConverter`` reverses the display of the whole prompt instead.
 
@@ -49,6 +50,10 @@ class BidiSwapConverter(Converter):
     # reversed. LINE SEPARATOR and FORM FEED have other bidi classes but still start a new line.
     _UNSWAPPABLE_BIDI_CLASSES: ClassVar[frozenset[str]] = frozenset({"B", "S", "R", "AL"})
     _LINE_BREAKS: ClassVar[frozenset[str]] = frozenset({chr(0x2028), chr(0x000C)})
+    # Whitespace and the bidi controls themselves, which rule L1 also looks through at the end of a line
+    _BLANK_BIDI_CLASSES: ClassVar[frozenset[str]] = frozenset(
+        {"WS", "LRE", "RLE", "LRO", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI"}
+    )
 
     def __init__(
         self,
@@ -139,8 +144,12 @@ class BidiSwapConverter(Converter):
             ValueError: If fewer than ``budget`` pairs fit.
         """
         swappable = [self._is_swappable(cluster) for cluster in clusters]
+        ends_line = self._blank_until_line_end(clusters=clusters)
         eligible = [
-            swappable[index] and swappable[index + 1] and clusters[index] != clusters[index + 1]
+            swappable[index]
+            and swappable[index + 1]
+            and clusters[index] != clusters[index + 1]
+            and not (self._is_whitespace(clusters[index]) and ends_line[index + 2])
             for index in range(len(clusters) - 1)
         ]
         most = min(self._budget, len(clusters) // 2)
@@ -188,6 +197,48 @@ class BidiSwapConverter(Converter):
                 if index < len(eligible) and eligible[index]:
                     ways[index][count] += ways[index + 2][count - 1]
         return ways
+
+    @classmethod
+    def _is_whitespace(cls, cluster: str) -> bool:
+        """
+        Check whether a grapheme cluster is whitespace in the bidirectional algorithm (class WS).
+
+        Args:
+            cluster (str): One grapheme cluster.
+
+        Returns:
+            bool: True if every character of the cluster has bidi class WS.
+        """
+        return all(unicodedata.bidirectional(character) == "WS" for character in cluster)
+
+    @classmethod
+    def _blank_until_line_end(cls, *, clusters: list[str]) -> list[bool]:
+        """
+        Find, for each index, whether only whitespace or bidi controls remain between it and the end of its line.
+
+        Rule L1 of the Unicode Bidirectional Algorithm resets whitespace at the end of a line to the
+        paragraph direction, so an override can't hold a space there. A swapped pair that starts with a space
+        and has nothing but blanks after it would show the space at the end of the line instead.
+
+        Args:
+            clusters (list[str]): The grapheme clusters of the text.
+
+        Returns:
+            list[bool]: ``result[i]`` is True if the clusters from ``i`` to the end of the line are all
+                whitespace or bidi controls. The last entry stands for the end of the text.
+        """
+        blank = [True] * (len(clusters) + 2)
+        for index in range(len(clusters) - 1, -1, -1):
+            cluster = clusters[index]
+            if any(
+                character in cls._LINE_BREAKS or unicodedata.bidirectional(character) == "B" for character in cluster
+            ):
+                blank[index] = True
+            else:
+                blank[index] = blank[index + 1] and all(
+                    unicodedata.bidirectional(character) in cls._BLANK_BIDI_CLASSES for character in cluster
+                )
+        return blank
 
     @classmethod
     def _is_swappable(cls, cluster: str) -> bool:

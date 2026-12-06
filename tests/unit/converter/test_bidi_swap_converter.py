@@ -222,3 +222,24 @@ async def test_convert_async_picks_placements_uniformly() -> None:
     # Two non-overlapping pairs fit in six characters in six ways, so each should appear about 100 times.
     assert len(counts) == 6
     assert all(60 <= count <= 140 for count in counts.values())
+
+
+@pytest.mark.parametrize("prompt", ["Step 1", f"Step 1{_NEWLINE}Option A", "answer: B"])
+async def test_convert_async_never_leaves_a_space_at_the_end_of_a_line(prompt: str) -> None:
+    # Rule L1 resets trailing whitespace to the paragraph direction, so a space that ends its line
+    # can't be held in place by an override.
+    for seed in range(100):
+        result = await BidiSwapConverter(seed=seed).convert_async(prompt=prompt)
+        stripped = _strip_controls(result.output_text)
+        for line, original in zip(stripped.split(_NEWLINE), prompt.split(_NEWLINE)):
+            assert len(line) - len(line.rstrip(" ")) == len(original) - len(original.rstrip(" "))
+
+
+async def test_convert_async_still_swaps_a_space_that_has_text_after_it() -> None:
+    placements = set()
+    for seed in range(100):
+        result = await BidiSwapConverter(seed=seed).convert_async(prompt="a b c")
+        placements.add(_strip_controls(result.output_text))
+
+    # The pair (" ", "b") is stored as "b" then " ", and the final " c" still follows it.
+    assert "ab  c" in placements
