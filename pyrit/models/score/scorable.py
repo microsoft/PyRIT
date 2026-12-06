@@ -213,8 +213,9 @@ class ProgramExecutionScorable(Scorable):
 
     This is an acquisition request, not a result: it holds no expected output, so the source
     that runs it cannot see which output passes. ``program`` names the code to run: a stored
-    message with one text piece, loose text, or stored loose text. Content runs verbatim. A source
-    may apply an injected converter to message text without changing the stored message.
+    message with one text piece, loose text, or stored loose text. Content runs verbatim, since its
+    caller supplies or stores it as the program and can convert it first. A message stays unchanged
+    as the score's anchor, so a source may apply an injected converter to its text instead.
 
     Each acquisition runs afresh. The resulting observation's ID identifies that run;
     replay uses the stored observation, not this input description.

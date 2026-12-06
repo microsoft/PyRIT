@@ -43,7 +43,9 @@ class ProgramExecutionSource:
     references. A message must contain exactly one text piece; blocked or failed responses
     leave evidence unavailable. Message text runs as written unless a ``message_program_converter``
     selects the program from it; the stored message is unchanged, and a ``ProgramSelectionError``
-    leaves evidence unavailable. Loose or stored content always runs as written.
+    leaves evidence unavailable. Loose or stored content always runs as written: its caller supplies or
+    stores it as the program and can convert it first, while a message stays unchanged as the score's
+    anchor, so only the source can select a program from it.
 
     Each acquisition runs afresh and returns a new observation. The client must declare
     ``fresh_per_invocation``, so nothing an earlier run left behind can change a verdict.
