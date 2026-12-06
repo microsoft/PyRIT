@@ -11,12 +11,13 @@ listing available datasets and browsing their stored seed examples.
 
 import os
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from pyrit.backend.models.common import PaginationInfo
+from pyrit.backend.models.common import MAX_CURSOR_LENGTH, PaginationInfo
 from pyrit.models import DatasetProviderInfo, Modality, PromptDataType, ScenarioDatasetSettings, SeedRecord, SeedType
 
 
@@ -50,6 +51,12 @@ class DatasetInfo(BaseModel):
     )
     seed_pieces: int | None = Field(None, description="Number of stored seed/prompt pieces")
     objectives: int | None = Field(None, description="Number of stored objective seeds")
+    objective_rows: int | None = Field(None, description="Rows (logical examples) with an objective")
+    prompt_rows: int | None = Field(None, description="Rows without an objective")
+    attached_prompts: int | None = Field(
+        None, description="Stored seeds beyond each row's objective or first prompt and the media shown with it"
+    )
+    seed_types: list[SeedType] = Field(default_factory=list, description="Distinct stored seed types")
     modalities: list[str] = Field(default_factory=list, description="Distinct stored data types")
     modality_aliases: dict[str, str] = Field(
         default_factory=Modality.data_type_aliases,
@@ -59,12 +66,33 @@ class DatasetInfo(BaseModel):
     has_unlabeled_harm_categories: bool = Field(
         False, description="Whether any stored seed is missing a harm-category label"
     )
+    authors: list[str] | None = Field(
+        None,
+        description=(
+            "Authors the stored seeds name, earliest-added first; read only in a list requested for one "
+            "selection_key, null in the full listing"
+        ),
+    )
+    groups: list[str] | None = Field(
+        None, description="Groups the stored seeds name, in the same order; null in the full listing"
+    )
+    first_added_at: datetime | None = Field(
+        None, description="When the first stored seed was added; null in the full listing"
+    )
 
 
 class DatasetListResponse(BaseModel):
     """Response for listing available datasets."""
 
     items: list[DatasetInfo] = Field(..., description="List of available datasets")
+
+
+class DatasetLoadRequest(BaseModel):
+    """A dataset to load from its registered provider."""
+
+    selection_key: str = Field(
+        ..., max_length=MAX_CURSOR_LENGTH, description="The selection_key of a named dataset from GET /datasets"
+    )
 
 
 @dataclass(frozen=True)
@@ -158,6 +186,10 @@ class DatasetSeedResult(BaseModel):
 
     index: int
     id: UUID
+    example_id: UUID | None = Field(
+        default=None,
+        description="The seed's row in GET /datasets/seeds: its prompt_group_id, or its own ID without a group",
+    )
     operation: Literal["added", "updated"]
 
 
@@ -182,17 +214,33 @@ class ScenarioDatasetLoadResponse(BaseModel):
     items: list[DatasetInfo]
 
 
+class SeedPreviewMedia(BaseModel):
+    """An image, audio, or video seed that a list row shows beside its preview."""
+
+    id: UUID = Field(..., description="The stored seed ID")
+    data_type: PromptDataType
+    value_url: str | None = Field(None, description="Client-fetchable media URL, as on SeedMemberView")
+
+
 class SeedExampleSummary(BaseModel):
     """One logical seed example: the seeds that share a group ID, or one seed without a group."""
 
     example_id: UUID = Field(..., description="The prompt_group_id, or the seed ID of a seed without a group")
-    name: str | None = Field(None, description="The first member name, if any")
-    preview: str = Field(..., description="Text preview of at most 100 characters, or a type label")
+    name: str | None = Field(None, description="The previewed seed's name, else the first member name, if any")
+    preview: str = Field(..., description="Text preview of at most 500 characters, or a type label")
     preview_truncated: bool = Field(..., description="Whether the preview text was shortened")
+    preview_seed_id: UUID | None = Field(
+        None, description="The seed the preview shows: the objective, or else the first prompt"
+    )
+    preview_media: list[SeedPreviewMedia] = Field(
+        default_factory=list,
+        description="Images, audio, and video in the same turn as a previewed prompt; empty for objectives",
+    )
     modalities: list[PromptDataType]
     seed_types: list[SeedType]
     piece_count: int
     objective_count: int
+    attached_prompts: int = Field(..., description="Seeds beyond the previewed one and preview_media")
     harm_categories: list[str]
     has_unlabeled_harm: bool = Field(..., description="Whether any member has no harm category")
     editable_seeds: list[dict[str, Any]] | None = Field(None, description="Opt-in submit-ready seed replacements")

@@ -231,6 +231,14 @@ only the selected sources that aren't stored yet, and doesn't create a run. The 
 selected datasets that aren't stored and have a provider, once per dataset per page visit. Discovery GETs and
 estimates never fetch or write datasets.
 
+`POST /api/datasets/load` loads one named dataset, by its `selection_key` from `GET /api/datasets`, with `if_missing`,
+and returns it as `GET /api/datasets` lists it. A stored dataset comes back unchanged. A name without a registered
+provider, or a provider whose data is empty or invalid, returns 400. A provider that fails to fetch the dataset, for
+example because its source is unreachable, returns 502 naming the provider's error. A dataset still missing from
+memory after the load also returns 502. The GUI's dataset page calls it from **Load
+dataset**. [Browse stored seeds](../../doc/code/datasets/0_dataset.md#browse-stored-seeds) describes the counts and
+row previews the dataset page shows.
+
 The scan-level `datasets.fetch` is `if_missing` (the GUI's **Cached**) or `always` (**Regenerate**). Under `always`,
 a new run generates each stored dataset that has no configured or registered provider again from its recorded
 generation, through the library's `get_recorded_generation_providers_async`. It uses the name's most recently
@@ -461,7 +469,8 @@ counter: an equivalent-state ABA is accepted. Fetch another editable snapshot
 after a conflict; never blindly retry an addition with a changed version.
 
 The response includes `added`, `updated`, `deleted`, indexed `seeds` results
-(`index`, record `id`, `operation`), exact `delete_seed_ids`, final population
+(`index`, record `id`, `example_id` naming the row `GET /api/datasets/seeds` lists it
+under, `operation`), exact `delete_seed_ids`, final population
 counts, `dataset_exists`, `version`, and `cleanup`/`cleanup_location`. An unchanged
 submitted edit still counts as updated. Deleting the final record returns
 `dataset_exists:false`, zero population, and `version:null`; no empty-dataset

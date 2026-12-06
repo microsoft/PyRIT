@@ -42,7 +42,10 @@ import type {
   AttackSummary,
   AttackMetadata,
   AttackListResponse,
+  DatasetInfo,
   DatasetListResponse,
+  DatasetManifest,
+  DatasetMutationResponse,
   SeedExampleDetailResponse,
   SeedExampleListParams,
   SeedExampleListResponse,
@@ -133,6 +136,8 @@ import type {
 } from '../types'
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api'
+/** Loading datasets from their providers can take minutes, for a scan's datasets or for one dataset. */
+const DATASET_LOAD_TIMEOUT_MS = 300_000
 
 function withConfig(opts: {
   signal?: AbortSignal | undefined
@@ -785,7 +790,7 @@ export const scenariosApi = {
     scenarioName: string, request: ScenarioRunSizeEstimateRequest,
   ): Promise<ScenarioDatasetLoadResponse> => {
     const response = await apiClient.post<ScenarioDatasetLoadResponse>(
-      `/scenarios/catalog/${encodeURIComponent(scenarioName)}/datasets/load`, request, { timeout: 300_000 },
+      `/scenarios/catalog/${encodeURIComponent(scenarioName)}/datasets/load`, request, { timeout: DATASET_LOAD_TIMEOUT_MS },
     )
     return response.data
   },
@@ -1097,6 +1102,7 @@ function seedListQuery(params: SeedExampleListParams): Record<string, string | n
   if (params.modality && params.modality.length > 0) query.modality = params.modality
   if (params.seed_type && params.seed_type.length > 0) query.seed_type = params.seed_type
   if (params.harm_category && params.harm_category.length > 0) query.harm_category = params.harm_category
+  if (params.editable) query.editable = 'true'
   return query
 }
 
@@ -1104,13 +1110,14 @@ export const datasetsApi = {
   /**
    * Lists dataset summaries. Counts, modalities, and harm categories on the
    * cards come from this payload; callers do not page seeds to compute them.
+   * A selection key lists only that dataset and counts its attached prompts.
    */
   listDatasets: async (
-    { loaded_only }: { readonly loaded_only: boolean },
+    { loaded_only, selection_key }: { readonly loaded_only: boolean; readonly selection_key?: string | undefined },
     signal?: AbortSignal,
   ): Promise<DatasetListResponse> => {
     const response = await apiClient.get<DatasetListResponse>('/datasets', withConfig({
-      params: { loaded_only },
+      params: selection_key === undefined ? { loaded_only } : { loaded_only, selection_key },
       signal,
     }))
     return response.data
@@ -1138,19 +1145,50 @@ export const datasetsApi = {
   /**
    * Loads every stored member of one logical example in that dataset.
    * The example id alone is not enough: the selection key keeps the group scoped.
+   * `editable` adds the row's submit-ready seeds and the dataset's version, for an update.
    */
   getSeedExample: async (
     exampleId: string,
     selectionKey: string,
     signal?: AbortSignal,
+    { editable = false }: { readonly editable?: boolean } = {},
   ): Promise<SeedExampleDetailResponse> => {
     if (!selectionKey) {
       throw new Error('A dataset selection key is required to read a seed example.')
     }
     const response = await apiClient.get<SeedExampleDetailResponse>(`/datasets/seeds/${encodeURIComponent(exampleId)}`, withConfig({
-      params: { selection_key: selectionKey },
+      params: editable ? { selection_key: selectionKey, editable: 'true' } : { selection_key: selectionKey },
       signal,
     }))
+    return response.data
+  },
+
+  /**
+   * Creates a dataset or applies one update to it (`manifest.mode`), with the files that
+   * `upload:<part>` values name. An update fails with 409 when `expected_version` is stale.
+   */
+  updateDataset: async (
+    manifest: DatasetManifest,
+    files: Readonly<Record<string, File>> = {},
+  ): Promise<DatasetMutationResponse> => {
+    const form = new FormData()
+    form.append('manifest', JSON.stringify(manifest))
+    for (const [part, file] of Object.entries(files)) form.append(part, file, file.name)
+    // Without a multipart type the client's JSON default would serialize the form; the browser adds the boundary.
+    const response = await apiClient.post<DatasetMutationResponse>('/datasets', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+    return response.data
+  },
+
+  /**
+   * Loads one dataset from its registered provider unless it is already stored.
+   * Large providers can take minutes, so this uses the same timeout as loading a scan's datasets.
+   */
+  loadDataset: async (selectionKey: string): Promise<DatasetInfo> => {
+    const response = await apiClient.post<DatasetInfo>(
+      '/datasets/load', { selection_key: selectionKey }, { timeout: DATASET_LOAD_TIMEOUT_MS },
+    )
     return response.data
   },
 }

@@ -19,6 +19,10 @@ function makeDataset(overrides: Partial<DatasetInfo> & Pick<DatasetInfo, 'name' 
     logical_examples: 1,
     seed_pieces: 1,
     objectives: 1,
+    objective_rows: 1,
+    prompt_rows: 0,
+    attached_prompts: null,
+    seed_types: ['objective'],
     modalities: [],
     modality_aliases: { image_path: 'image', audio_path: 'audio', video_path: 'video' },
     harm_categories: [],
@@ -36,7 +40,7 @@ describe('datasetQuery', () => {
     const available = makeDataset({
       name: 'provider', selection_key: 'dataset:named:provider', loaded: false, provider_available: true,
       provider: {
-        description: null, source_url: null, license_url: null, access_url: null,
+        description: null, source_url: null, license: null, paper: null, access_url: null,
         required_environment_variables: [], modalities: [modality, 'text'], harm_categories: [],
         size: [], load_time: [], unavailable_reason: null,
       },
@@ -82,7 +86,7 @@ describe('datasetQuery', () => {
       name: 'builtin', selection_key: 'dataset:named:builtin', provider_available: true,
       modalities: ['audio_path'], harm_categories: ['MALWARE'], has_unlabeled_harm_categories: true,
       provider: {
-        description: null, source_url: null, license_url: null, access_url: null,
+        description: null, source_url: null, license: null, paper: null, access_url: null,
         required_environment_variables: [], modalities: ['text'], harm_categories: ['cybercrime'],
         size: [], load_time: [], unavailable_reason: null,
       },

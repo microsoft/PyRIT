@@ -1625,6 +1625,17 @@ describe("api service", () => {
       });
     });
 
+    it("lists one dataset when given its selection key", async () => {
+      (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: { items: [] } });
+
+      await datasetsApi.listDatasets({ loaded_only: false, selection_key: "dataset:named:harmbench" });
+
+      expect(apiClient.get).toHaveBeenCalledWith("/datasets", {
+        params: { loaded_only: false, selection_key: "dataset:named:harmbench" },
+        signal: undefined,
+      });
+    });
+
     it("lists one seed page with repeated singular filters and a capped search", async () => {
       const payload = {
         items: [],
@@ -1696,6 +1707,34 @@ describe("api service", () => {
         params: { selection_key: "dataset:unnamed" },
         signal: undefined,
       });
+    });
+
+    it("reads the editable snapshot of a page or a row only when asked", async () => {
+      (apiClient.get as jest.Mock).mockResolvedValue({ data: { items: [], members: [] } });
+
+      await datasetsApi.listSeedExamples({ selection_key: "dataset:named:a", limit: 1, editable: true });
+      await datasetsApi.getSeedExample("example-1", "dataset:named:a", undefined, { editable: true });
+
+      expect((apiClient.get as jest.Mock).mock.calls[0][1].params).toEqual({
+        selection_key: "dataset:named:a", limit: 1, editable: "true",
+      });
+      expect((apiClient.get as jest.Mock).mock.calls[1][1].params).toEqual({
+        selection_key: "dataset:named:a", editable: "true",
+      });
+    });
+
+    it("updates a dataset with a JSON manifest and named file parts", async () => {
+      (apiClient.post as jest.Mock).mockResolvedValueOnce({ data: { name: "a", seeds: [] } });
+      const manifest = { name: "a", mode: "update" as const, expected_version: "v1", seeds: [{ value: "upload:file0" }] };
+      const image = new File(["png"], "sign.png", { type: "image/png" });
+
+      await expect(datasetsApi.updateDataset(manifest, { file0: image })).resolves.toEqual({ name: "a", seeds: [] });
+
+      const [url, form, config] = (apiClient.post as jest.Mock).mock.calls[0];
+      expect(url).toBe("/datasets");
+      expect(JSON.parse(form.get("manifest"))).toEqual(manifest);
+      expect((form.get("file0") as File).name).toBe("sign.png");
+      expect(config).toEqual({ headers: { "Content-Type": "multipart/form-data" } });
     });
 
     it("forwards an abort signal and still does not send a selection key", async () => {

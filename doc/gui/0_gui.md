@@ -284,13 +284,41 @@ for shared behavior.
 
 ## Datasets
 
-Browse datasets already loaded into backend memory. Open a dataset to inspect
-its examples, search text, or filter by seed type. Supported media can be
-previewed on request. The **Origins** filter lists datasets whose seeds came from
-a given origin, such as local files or a remote provider.
+Browse the datasets in backend memory, and load a provider's dataset from its page. The
+**Origins** filter lists datasets whose seeds came from a given origin, such as local files
+or a remote provider.
 
-Use **Import into Chat** to stage an example directly into Chat without copying
-text or reattaching files:
+Open a dataset to see its description, the paper that introduces it, its source,
+license, modalities, size, authors, and harm categories above its rows. The license shows
+its name and kind, such as **Permissive**, **Non-commercial**, or **Use restrictions**
+when the source adds terms such as research-only use, or **Not declared** when PyRIT
+records none because the source states no license it could confirm; check the terms
+before you use a dataset. Authors name the first author and group; select them to list
+everyone. A dataset without a provider, such as one you stored, shows when it was added
+instead.
+
+Each row is one seed group: its objective, or else its first prompt, tagged **Objective**
+or **Prompt**, with up to 500 characters of text and any images, audio, or video sent with
+that prompt. **Show full text** expands a long row, and the row's **>** arrow lists the
+other prompts stored with it, turn by turn. Search highlights its matches and ignores case.
+Filter by seed type, harm category, or modality; selecting a harm
+category under the description filters the rows too. While a search or another page
+loads, the current rows stay on screen.
+
+A dataset that isn't loaded yet shows what its provider declares, including its license
+and paper but not its authors, which come from stored seeds, and a **Load dataset**
+button that loads it into memory without leaving the page. Scans that use a dataset
+also load it automatically.
+
+Each row's **…** menu copies the full text of a text row, opens **Details** below the
+table, or stages the row in Chat without copying text or reattaching files. **Use in a
+new attack** starts one. **Use in the current conversation** adds to the conversation
+you have open, and **Use in a new conversation** starts another one in the open attack.
+When **Details** shows a row that isn't on the current page, its **Use** button offers
+the same choices. A row with only an objective stages the objective as its prompt.
+
+Staging a row in Chat works as follows:
+
 - **Single prompt or multimodal message**: loads the text and attachments into the
   editable composer.
 - **Multi-turn conversation**: opens the conversation editor with all turns intact,
@@ -298,8 +326,6 @@ text or reattaching files:
   in a user turn, that turn is also visible and editable in the editor. Saving
   stores the preceding history and restores the edited final turn in the prompt box,
   ready for an explicit send.
-- **Import destinations**: choose between starting a new attack, continuing the
-  current conversation, or creating a new conversation within the current attack.
 - **Preserve evidence**: multi-turn imports can extend an unsent conversation in
   place. For a conversation containing sent responses or request traces, choose a
   new conversation or new attack instead. Conflicting system or developer instructions
@@ -309,10 +335,39 @@ text or reattaching files:
 - **No automatic sending**: importing and saving do not make model calls or execute
   tools; edits remain under your control until you explicitly send or save.
 
-Load data through PyRIT; the visible catalog checks for changes each minute. See
-[datasets](../code/datasets/0_dataset.md) for loading options.
+Load datasets without a provider, such as your own files, through PyRIT; see
+[datasets](../code/datasets/0_dataset.md) for loading options. The visible catalog checks
+for changes each minute.
 
 ![Datasets page with stored dataset summaries](images/datasets.png)
+
+### Change a dataset's rows
+
+A named dataset's rows can be changed on its page; the unnamed seeds can't, since a change
+names its dataset. A row's **Edit** button opens a drawer with a card for its objective,
+any simulated conversation, and each turn. Edit text, choose a turn's role, replace or
+remove a turn's image, audio, or video, attach a file to a turn, or remove a card;
+**Add objective** and **Add turn** add to the row. Harm categories apply to every seed in
+the row, and typing one that isn't listed adds it. A simulated conversation's settings
+show but aren't edited here. When PyRIT rejects a value, the drawer says so on that field. PyRIT keeps a
+stored row's objective, and a row stored as one seed without a group can't take more seeds,
+so the drawer disables those changes and says why. A row's last seed goes with **Delete**.
+
+**Add to dataset** opens the drawer for a new row, starting with the harm categories the
+table is filtered by. The new row is marked at the top of the first page, or a notice says
+the filters hide it. Adding to a dataset that isn't loaded creates it with that row, and
+**Load dataset** no longer applies, so load a provider's dataset before adding to it.
+
+**Delete…** in a row's **…** menu, or **Delete** in the drawer, removes the row and its
+attached prompts once you confirm. Deleting a dataset's last row removes the dataset and
+returns to the catalog.
+
+A change names the dataset version it started from. When a teammate changed other rows, or
+other fields of the same row, meanwhile, it saves with their changes kept; when you both
+changed a field, or you removed something they changed, your edits stay in the drawer with
+their version above it, and **Use theirs** or **Keep mine** settles each one. A scan whose
+dataset is set to **Regenerate** gets a fresh copy of a provider's dataset, which replaces its
+stored rows, edits included.
 
 ### Generate datasets
 
@@ -337,7 +392,7 @@ request and targets and estimates the model calls and tokens without calling a t
 can leave the page, cancel, or retry. Retry resumes from the last completed stage,
 including after a backend restart. Generations are stored with the memory's
 results, next to media output. Each completed generation stores a new dataset; to
-change a dataset, choose **Edit & regenerate** and save it under a new name. An ASSERT
+generate one again with other settings, choose **Edit & regenerate** and save it under a new name. An ASSERT
 dataset whose taxonomy was reviewed reuses that taxonomy until you change the policy. When an ASSERT
 dataset is ready, **Run foundry.assert_policy** opens the scanner with it selected.
 To list the datasets you generated, set the catalog's **Origins** filter to

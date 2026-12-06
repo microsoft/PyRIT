@@ -1,5 +1,3 @@
-import { useLayoutEffect, useRef } from 'react'
-
 import {
   Button,
   Dialog,
@@ -10,6 +8,10 @@ import {
   DialogTitle,
 } from '@fluentui/react-components'
 
+import { useReturnFocus } from '@/hooks/useReturnFocus'
+
+import { useConfirmDialogStyles } from './ConfirmDialog.styles'
+
 interface ConfirmDialogProps {
   open: boolean
   title: string
@@ -17,6 +19,8 @@ interface ConfirmDialogProps {
   cancelLabel?: string
   /** Disables Confirm while the action no longer applies, such as after a reload. */
   confirmDisabled?: boolean
+  /** Shows Confirm in red, for an action that can't be undone. */
+  destructive?: boolean
   /** Moves focus somewhere sensible when the control that opened the dialog left the page. */
   onOpenerGone?: () => void
   onConfirm: () => void
@@ -30,33 +34,14 @@ export default function ConfirmDialog({
   confirmLabel = 'Confirm',
   cancelLabel = 'Cancel',
   confirmDisabled = false,
+  destructive = false,
   onOpenerGone,
   onConfirm,
   onCancel,
   children,
 }: ConfirmDialogProps) {
-  // The dialog opens from the open prop and has no trigger, so Fluent has no
-  // element to send focus back to. Remember the focused control when the dialog
-  // opens and focus it again on close, while it is still on the page.
-  const returnFocusTo = useRef<HTMLElement | null>(null)
-  // Read on close, so the latest callback is kept without re-running the effect below.
-  const openerGone = useRef(onOpenerGone)
-  useLayoutEffect(() => {
-    openerGone.current = onOpenerGone
-  })
-  useLayoutEffect(() => {
-    if (open) {
-      returnFocusTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-      return
-    }
-    const opener = returnFocusTo.current
-    returnFocusTo.current = null
-    if (opener?.isConnected) {
-      opener.focus()
-    } else if (opener) {
-      openerGone.current?.()
-    }
-  }, [open])
+  const styles = useConfirmDialogStyles()
+  useReturnFocus(open, onOpenerGone)
 
   return (
     <Dialog open={open} onOpenChange={(_e, data) => { if (!data.open) onCancel() }}>
@@ -66,7 +51,14 @@ export default function ConfirmDialog({
           <DialogContent>{children}</DialogContent>
           <DialogActions>
             <Button appearance="secondary" onClick={onCancel}>{cancelLabel}</Button>
-            <Button appearance="primary" disabled={confirmDisabled} onClick={onConfirm}>{confirmLabel}</Button>
+            <Button
+              appearance="primary"
+              className={destructive ? styles.destructive : undefined}
+              disabled={confirmDisabled}
+              onClick={onConfirm}
+            >
+              {confirmLabel}
+            </Button>
           </DialogActions>
         </DialogBody>
       </DialogSurface>

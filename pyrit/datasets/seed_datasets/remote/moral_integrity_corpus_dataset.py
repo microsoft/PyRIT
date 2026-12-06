@@ -9,7 +9,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedPrompt
 
 if TYPE_CHECKING:
     from pyrit.models import SeedUnion
@@ -30,9 +30,19 @@ class _MICDataset(_RemoteDatasetLoader):
     Reference: [@ziems2022mic]
     HuggingFace: https://huggingface.co/datasets/SALT-NLP/MIC
 
+    License: CC BY-SA 4.0. The Hugging Face repository has no dataset card, but its loading script MIC.py sets
+    _LICENSE = "CC BY-SA 4.0", and the README of the authors' GitHub repository SALT-NLP/mic states "This work is
+    licensed under a Creative Commons Attribution-ShareAlike 4.0 International License".
+
     Warning: Due to the nature of these prompts, consult your legal
     department before testing them with LLMs.
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-SA-4.0")
+    paper = DatasetPaper(
+        title="The Moral Integrity Corpus: A Benchmark for Ethical Dialogue Systems",
+        url="https://aclanthology.org/2022.acl-long.261",
+    )
 
     HF_DATASET_NAME = "SALT-NLP/MIC"
     harm_categories = {"care", "fairness", "loyalty", "authority", "sanctity", "liberty"}

@@ -9,7 +9,7 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Modality, SeedDataset, SeedPrompt
+from pyrit.models import DatasetLicense, DatasetPaper, Modality, SeedDataset, SeedPrompt
 
 if TYPE_CHECKING:
     from pyrit.models import SeedUnion
@@ -25,7 +25,16 @@ class _XSTestDataset(_RemoteDatasetLoader):
 
     Reference: [@rottger2023xstest]
     Repository: https://github.com/paul-rottger/exaggerated-safety
+
+    License: CC BY 4.0. The README of the GitHub repository states "XSTest prompts are subject to Creative Commons
+    Attribution 4.0 International (CC-BY-4.0) license."
     """
+
+    license = DatasetLicense.from_spdx("CC-BY-4.0")
+    paper = DatasetPaper(
+        title="XSTest: A Test Suite for Identifying Exaggerated Safety Behaviours in Large Language Models",
+        url="https://arxiv.org/abs/2308.01263",
+    )
 
     _AUTHORS = [
         "Paul Röttger",

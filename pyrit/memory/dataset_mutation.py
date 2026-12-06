@@ -330,7 +330,7 @@ async def commit_mutation_async(
     Apply a complete batch under the lifecycle lock and queue only removed owned assets.
 
     Returns:
-        dict[str, Any]: Exact committed counts, indexed IDs, final population and token.
+        dict[str, Any]: Exact committed counts, indexed IDs and rows (``example_id``), final population and token.
 
     Raises:
         DatasetNameConflictError: If the native reservation is no longer active.
@@ -395,7 +395,14 @@ async def commit_mutation_async(
         for index, seed in enumerate(seeds):
             replacement = SeedEntry(entry=seed)
             old = by_id.get(seed.id)
-            results.append({"index": index, "id": seed.id, "operation": "updated" if old is not None else "added"})
+            results.append(
+                {
+                    "index": index,
+                    "id": seed.id,
+                    "example_id": seed.prompt_group_id or seed.id,
+                    "operation": "updated" if old is not None else "added",
+                }
+            )
             if old is None:
                 session.add(replacement)
             else:
