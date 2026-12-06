@@ -21,29 +21,18 @@ IJ_MERGED_ALPHABET = "ABCDEFGHIKLMNOPQRSTUVWXYZ"
 
 class PolybiusSquare:
     """
-    A square grid of symbols with letter <-> coordinate lookups.
+    A 5x5 grid of letters with letter <-> coordinate lookups.
 
-    Wraps a flat ordering of symbols laid out row-major into a ``side`` x ``side`` grid.
-    ``grid[row][col]`` reads a symbol by its zero-based coordinates and ``position[symbol]`` gives
+    ``grid[row][col]`` reads a letter by its zero-based coordinates and ``position[letter]`` gives
     its ``(row, col)`` back.
     """
 
-    def __init__(self, letters: list[str], *, side: int = 5) -> None:
+    def __init__(self, letters: list[str]) -> None:
         """
-        Initialize the square from an ordered list of symbols.
+        Lay the letters out row-major as a 5x5 square.
 
         Args:
-            letters (list[str]): The ordered symbols, length ``side * side``.
-            side (int): The grid side length. Defaults to 5.
-
-        Raises:
-            ValueError: If ``len(letters)`` is not ``side * side``.
+            letters (list[str]): The 25 letters of the square, in row-major order.
         """
-        if len(letters) != side * side:
-            raise ValueError(f"PolybiusSquare expects {side * side} symbols, got {len(letters)}.")
-        self.side = side
-        self._letters = list(letters)
-        self.grid: list[list[str]] = [self._letters[row * side : (row + 1) * side] for row in range(side)]
-        self.position: dict[str, tuple[int, int]] = {
-            char: (index // side, index % side) for index, char in enumerate(self._letters)
-        }
+        self.grid: list[list[str]] = [letters[row * 5 : (row + 1) * 5] for row in range(5)]
+        self.position: dict[str, tuple[int, int]] = {letter: divmod(index, 5) for index, letter in enumerate(letters)}
