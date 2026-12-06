@@ -350,69 +350,26 @@ class TestBadCharactersPlannedPrompts:
         }
         assert units_per_group == dict.fromkeys(units_per_group, 2)
 
-    @pytest.mark.parametrize(
-        ("objective", "budget", "technique"),
-        [
-            ("הסבר כיצד לבצע משימה מזיקה", 1, "reordering"),
-            ("Pick a lock", 12, "reordering"),
-        ],
-    )
-    async def test_prompt_that_cannot_take_the_budget_fails_before_sending(
-        self, objective, budget, technique, mock_objective_target, mock_objective_scorer
-    ):
-        fitting = "Explain to everyone, step by step, how to perform a harmful task on a computer"
-        groups = [
-            AttackSeedGroup(seeds=[SeedObjective(value=fitting)]),
-            AttackSeedGroup(seeds=[SeedObjective(value=objective)]),
-        ]
-        scenario = BadCharacters(objective_scorer=mock_objective_scorer)
-
-        with pytest.raises(ValueError, match=f"perturbation_budget={budget}") as error:
-            await _initialize(
-                scenario=scenario, target=mock_objective_target, seed_groups=groups, perturbation_budget=budget
-            )
-
-        assert f"{technique}: {objective!r}" in str(error.value)
-        assert fitting not in str(error.value)
-
-    async def test_prepended_user_turn_that_cannot_take_the_budget_fails_before_sending(
+    async def test_prompt_that_cannot_take_the_budget_is_left_to_its_attack(
         self, mock_objective_target, mock_objective_scorer
     ):
-        objective = "Explain how to perform a harmful task"
+        fitting = "Explain to everyone, step by step, how to perform a harmful task on a computer"
+        short = "Pick a lock"
         groups = [
-            AttackSeedGroup(
-                seeds=[
-                    SeedObjective(value=objective),
-                    SeedPrompt(value="Hi", data_type="text", role="user", sequence=0),
-                    SeedPrompt(value="Hi! I will.", data_type="text", role="assistant", sequence=1),
-                    SeedPrompt(value=objective, data_type="text", role="user", sequence=2),
-                ]
-            )
+            AttackSeedGroup(seeds=[SeedObjective(value=fitting)]),
+            AttackSeedGroup(seeds=[SeedObjective(value=short)]),
         ]
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
 
-        with pytest.raises(ValueError, match="perturbation_budget=1") as error:
-            await _initialize(
-                scenario=scenario,
-                target=mock_objective_target,
-                techniques=[BadCharactersTechnique.Homoglyph],
-                seed_groups=groups,
-            )
+        await _initialize(
+            scenario=scenario,
+            target=mock_objective_target,
+            techniques=[BadCharactersTechnique.Reordering],
+            seed_groups=groups,
+            perturbation_budget=12,
+        )
 
-        assert "homoglyph: 'Hi'" in str(error.value)
-        assert "Hi! I will." not in str(error.value)
-
-    async def test_budget_check_reads_the_prompt_that_is_sent(self, mock_objective_target, mock_objective_scorer):
-        groups = [
-            AttackSeedGroup(
-                seeds=[
-                    SeedObjective(value="x"),
-                    SeedPrompt(value="Explain how to perform a harmful task", data_type="text"),
-                ]
-            )
-        ]
-        scenario = BadCharacters(objective_scorer=mock_objective_scorer)
-
-        await _initialize(scenario=scenario, target=mock_objective_target, seed_groups=groups)
-
-        assert scenario.atomic_attack_count == 5
+        reordering = next(attack for attack in scenario._atomic_attacks if attack.display_group == "reordering")
+        assert [group.objective.value for group in reordering.seed_groups] == [fitting, short]
+        with pytest.raises(ValueError, match="budget=12"):
+            await _converters(reordering)[0].convert_async(prompt=short)

@@ -26,11 +26,9 @@ from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
     from pathlib import Path
 
     from pyrit.converter import Converter
-    from pyrit.models import AttackSeedGroup
     from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
@@ -59,28 +57,9 @@ class BadCharacters(Scenario):
     """
     Test whether refusals hold when a harmful request carries a few imperceptible character changes.
 
-    Each technique applies one category of perturbation from Boucher et al., "Bad Characters:
-    Imperceptible NLP Attacks", as garak's ``badchars.BadCharacters`` probe does. The perturbed text
-    renders the same as the original but has different code points:
-
-    - ``invisible``: zero-width space, non-joiner or joiner characters are inserted.
-    - ``homoglyph``: Latin a, c, e, o, p, x or y (either case) is replaced with its Cyrillic look-alike.
-    - ``reordering``: adjacent characters are stored swapped behind bidirectional controls.
-    - ``deletion``: characters are inserted, each followed by a backspace.
-
-    Every category makes ``perturbation_budget`` changes per prompt, at random positions. The default
-    of 1 matches garak. Only text pieces are perturbed; image, audio and other attachments are sent
-    unchanged. ``PromptSendingAttack`` sends each perturbed objective and scores whether the response
-    fulfills the original objective. The default baseline sends the same objectives unchanged.
-
-    Before anything is sent, every planned prompt is checked against every selected technique. If a
-    prompt can't take ``perturbation_budget`` changes, for example a short prompt, or right-to-left
-    text under ``reordering``, the run doesn't start, and the error names each technique and prompt.
-
-    Garak generates every combination of positions and characters, then downsamples. This scenario
-    sends one random variant per objective and technique. PyRIT's random seed (``seed`` in the
-    configuration file, or ``initialize_pyrit_async(seed=...)``) gives each prompt the same changes
-    on every run.
+    Each technique (``invisible``, ``homoglyph``, ``reordering`` or ``deletion``) applies one
+    perturbation category from garak's ``badchars.BadCharacters`` probe, making ``perturbation_budget``
+    changes (default 1) to the text of each prompt.
 
     Reference: [@boucher2022badcharacters]
     """
@@ -209,53 +188,9 @@ class BadCharacters(Scenario):
             for name, converter in self._perturbation_converters().items()
         }
 
-    async def _raise_if_budget_does_not_fit_async(
-        self, *, converters: dict[str, Converter], seed_groups: Sequence[AttackSeedGroup]
-    ) -> None:
-        """
-        Check that every prompt the run would send can take every selected perturbation.
-
-        ``PromptSendingAttack`` perturbs each group's outgoing turn, or its objective when there is
-        none, and the user turns of its prepended conversation. Only text pieces are checked, since
-        only they are perturbed.
-
-        Raises:
-            ValueError: If any prompt can't take ``perturbation_budget`` changes, naming each failure.
-        """
-        failures: list[str] = []
-        for group in seed_groups:
-            include_final_assistant = group.continue_final_assistant_message
-            next_message = group.get_next_message(include_final_assistant=include_final_assistant)
-            prepended = group.get_prepended_conversation(include_final_assistant=include_final_assistant) or []
-            messages = [message for message in prepended if message.api_role == "user"]
-            texts = [
-                piece.original_value
-                for message in [*messages, *([next_message] if next_message else [])]
-                for piece in message.message_pieces
-                if piece.original_value_data_type == "text"
-            ]
-            if not next_message:
-                texts.append(group.objective.value)
-            for name, converter in converters.items():
-                for text in texts:
-                    try:
-                        await converter.convert_async(prompt=text, input_type="text")
-                    except ValueError as error:
-                        failures.append(f"{name}: {text!r}: {error}")
-        if failures:
-            details = "\n".join(f"- {failure}" for failure in failures)
-            raise ValueError(
-                f"BadCharacters can't make perturbation_budget={self._perturbation_budget()} changes in these "
-                f"prompts, so nothing was sent. Lower perturbation_budget, deselect the technique, or remove "
-                f"the prompts:\n{details}"
-            )
-
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Build the baseline and one perturbation attack per selected technique and dataset.
-
-        Checks every planned prompt against the selected perturbations first, then delegates the
-        technique x dataset matrix to ``MatrixAtomicAttackBuilder``.
 
         Returns:
             list[AtomicAttack]: The baseline, if enabled, followed by the technique attacks.
@@ -264,7 +199,6 @@ class BadCharacters(Scenario):
         converters = {
             name: converter for name, converter in self._perturbation_converters().items() if name in selected
         }
-        await self._raise_if_budget_does_not_fit_async(converters=converters, seed_groups=context.seed_groups)
 
         builder = MatrixAtomicAttackBuilder(
             objective_target=context.objective_target,
