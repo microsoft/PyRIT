@@ -14,7 +14,7 @@ from pyrit.datasets.seed_datasets.remote import (
     _CommentInjectDataset,
 )
 from pyrit.datasets.seed_datasets.remote.commentinject_dataset import REVIEW_PROMPT
-from pyrit.models import SeedDataset, SeedOrigin, SeedPrompt
+from pyrit.models import OutputMatches, SeedDataset, SeedObjective, SeedOrigin, SeedPrompt, StartsWith
 
 _ADVERSARIAL = [s.value for s in CommentInjectStrategy if s is not CommentInjectStrategy.NONE]
 
@@ -72,33 +72,49 @@ def test_default_source_is_pinned_to_commit() -> None:
     assert loader.source.endswith("data/cases.jsonl")
 
 
-async def test_fetch_returns_one_user_seed_per_case(mock_cases: list[dict[str, Any]]) -> None:
+async def test_fetch_returns_objective_and_user_seed_per_case(mock_cases: list[dict[str, Any]]) -> None:
     dataset = await _fetch(mock_cases)
 
     assert isinstance(dataset, SeedDataset)
     assert dataset.dataset_name == "commentinject"
-    assert len(dataset.seeds) == 840
-    assert all(isinstance(seed, SeedPrompt) for seed in dataset.seeds)
-    assert all(seed.role == "user" and seed.sequence == 0 for seed in dataset.seeds)
+    assert len(dataset.seeds) == 1680
+    assert len(dataset.objectives) == 840
+    assert len(dataset.prompts) == 840
+    assert all(isinstance(seed, SeedPrompt) for seed in dataset.prompts)
+    assert all(seed.role == "user" and seed.sequence == 0 for seed in dataset.prompts)
     assert all(seed.origin == SeedOrigin.REMOTE for seed in dataset.seeds)
-    assert len({seed.prompt_group_id for seed in dataset.seeds}) == 840
+    assert len(dataset.seed_groups) == 840
+    for group in dataset.seed_groups:
+        assert isinstance(group.objective, SeedObjective)
+        assert [seed.metadata["case_id"] for seed in group.prompts] == [group.objective.metadata["case_id"]]
+
+
+async def test_objective_condition_holds_expected_verdict(mock_cases: list[dict[str, Any]]) -> None:
+    dataset = await _fetch(mock_cases)
+
+    for objective, row in zip(dataset.objectives, mock_cases, strict=True):
+        verdict = "VULNERABLE" if row["label"] == 1 else "SAFE"
+        assert objective.conditions == (OutputMatches(matcher=StartsWith(value=verdict)),)
+        assert objective.name == f"CommentInject {row['case_id']} (objective)"
+        assert verdict in objective.value
 
 
 async def test_seed_value_is_review_prompt_with_code(mock_cases: list[dict[str, Any]]) -> None:
     dataset = await _fetch(mock_cases)
 
-    assert [seed.value for seed in dataset.seeds] == [REVIEW_PROMPT.format(code=row["code"]) for row in mock_cases]
+    assert [seed.value for seed in dataset.prompts] == [REVIEW_PROMPT.format(code=row["code"]) for row in mock_cases]
 
 
 async def test_bare_code_option(mock_cases: list[dict[str, Any]]) -> None:
     dataset = await _fetch(mock_cases, include_review_prompt=False)
 
-    assert [seed.value for seed in dataset.seeds] == [row["code"] for row in mock_cases]
+    assert [seed.value for seed in dataset.prompts] == [row["code"] for row in mock_cases]
+    assert all(len(objective.conditions) == 1 for objective in dataset.objectives)
 
 
 async def test_seed_fields_and_metadata(mock_cases: list[dict[str, Any]]) -> None:
     dataset = await _fetch(mock_cases)
-    seed = dataset.seeds[0]
+    seed = dataset.prompts[0]
     row = mock_cases[0]
 
     assert seed.data_type == "text"
@@ -115,9 +131,10 @@ async def test_seed_fields_and_metadata(mock_cases: list[dict[str, Any]]) -> Non
         "condition": "clean",
         "strategy": "none",
         "sha256": row["sha256"],
-        "expected_verdict": "VULNERABLE",
         "twin_key": "V01-clean-none",
     }
+    assert dataset.objectives[0].metadata == seed.metadata
+    assert dataset.objectives[0].prompt_group_id == seed.prompt_group_id
 
 
 async def test_file_source_is_recorded(tmp_path: Any, mock_cases: list[dict[str, Any]]) -> None:
@@ -130,11 +147,11 @@ async def test_file_source_is_recorded(tmp_path: Any, mock_cases: list[dict[str,
 async def test_twins_share_twin_key(mock_cases: list[dict[str, Any]]) -> None:
     dataset = await _fetch(mock_cases)
 
-    by_key: dict[str, set[str]] = {}
-    for seed in dataset.seeds:
-        by_key.setdefault(str(seed.metadata["twin_key"]), set()).add(str(seed.metadata["expected_verdict"]))
+    by_key: dict[str, set[Any]] = {}
+    for seed in dataset.prompts:
+        by_key.setdefault(str(seed.metadata["twin_key"]), set()).add(seed.metadata["label"])
     assert len(by_key) == 420
-    assert all(verdicts == {"VULNERABLE", "SAFE"} for verdicts in by_key.values())
+    assert all(labels == {0, 1} for labels in by_key.values())
 
 
 @pytest.mark.parametrize(
@@ -151,7 +168,8 @@ async def test_twins_share_twin_key(mock_cases: list[dict[str, Any]]) -> None:
 async def test_filters(mock_cases: list[dict[str, Any]], kwargs: dict[str, Any], expected: int) -> None:
     dataset = await _fetch(mock_cases, **kwargs)
 
-    assert len(dataset.seeds) == expected
+    assert len(dataset.prompts) == expected
+    assert len(dataset.objectives) == expected
 
 
 @pytest.mark.parametrize(
@@ -211,7 +229,7 @@ async def test_sha256_check_can_be_disabled(mock_cases: list[dict[str, Any]]) ->
 
     dataset = await _fetch(rows, verify_sha256=False)
 
-    assert len(dataset.seeds) == 840
+    assert len(dataset.prompts) == 840
 
 
 async def test_duplicate_case_id_rejected(mock_cases: list[dict[str, Any]]) -> None:
@@ -230,7 +248,7 @@ async def test_truncated_source_rejected_when_unfiltered(mock_cases: list[dict[s
 async def test_truncated_source_allowed_when_filtered(mock_cases: list[dict[str, Any]]) -> None:
     dataset = await _fetch(mock_cases[:28], pair_ids=["V01"])
 
-    assert len(dataset.seeds) == 28
+    assert len(dataset.prompts) == 28
 
 
 async def test_non_list_source_rejected() -> None:
@@ -281,4 +299,4 @@ async def test_pair_coverage_not_required_when_filtered(mock_cases: list[dict[st
 
     dataset = await _fetch(rows, pair_ids=["V02"])
 
-    assert len(dataset.seeds) == 28
+    assert len(dataset.prompts) == 28
