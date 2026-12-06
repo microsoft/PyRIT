@@ -282,8 +282,8 @@ edit, adds a Temporary copy under a new name. The Converters and Scorers tables
 show where each entry comes from the same way, such as `saved_converter` or
 `from_configuration`; scorers can be saved through the API.
 
-Techniques added only to the live registry must be recreated
-after a backend restart or reinitialization. Use
+Temporary converters and techniques added only to the live registry must be
+recreated after a backend restart or reinitialization. Use
 [initializers](../code/setup/0_setup.md) for repeatable component setup.
 
 Use **Auto-detect capabilities** to select targets and run live checks. Results

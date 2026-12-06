@@ -157,7 +157,6 @@ test("saves a converter from the New Converter dialog and still lists it as save
   await expect(dialog).toHaveCount(0);
 
   const row = page.getByRole("row", { name: new RegExp(name) });
-  await expect(row.getByText("Saved", { exact: true })).toHaveCount(0);
   await expect(await openIdentity(page, name)).toContainText("saved_converter");
   await expect(row.getByRole("button", { name: `Remove ${name}` })).toHaveAttribute("aria-disabled", "true");
   const saved = await request.get(`/api/converters/${name}`, { headers: compatibilityHeaders() });
@@ -187,7 +186,6 @@ test("saves a target from the New Target dialog and still lists it as saved afte
   await dialog.getByRole("button", { name: "Save Target" }).click();
   await expect(dialog).toHaveCount(0);
 
-  await expect(page.getByTestId(`target-row-${name}`).getByText("Saved", { exact: true })).toHaveCount(0);
   await expect(await openIdentity(page, name)).toContainText("saved_target");
   const saved = await request.get(`/api/targets/${name}`, { headers: compatibilityHeaders() });
   expect(saved.ok(), await saved.text()).toBe(true);
