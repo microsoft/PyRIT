@@ -499,7 +499,7 @@ def test_add_evaluation_results_appends_multiple(tmp_path):
         sio._file_write_locks = original_locks
 
 
-@pytest.mark.parametrize("ending", [b"", b"\n", b"\r\n"], ids=["unterminated", "lf", "crlf"])
+@pytest.mark.parametrize("ending", [b"", b"\n", b"\r\n", b"\r"], ids=["unterminated", "lf", "crlf", "cr"])
 def test_add_evaluation_results_preserves_last_record(tmp_path: Path, ending: bytes) -> None:
     path = tmp_path / "metrics.jsonl"
     identifier = _make_identifier()
@@ -510,9 +510,10 @@ def test_add_evaluation_results_preserves_last_record(tmp_path: Path, ending: by
 
     add_evaluation_results(file_path=path, scorer_identifier=identifier, eval_hash="second", metrics=metrics)
 
-    lines = path.read_bytes().splitlines()
-    assert lines[0] == original
+    with path.open("rb") as reader:
+        lines = list(reader)
     assert [json.loads(line)["eval_hash"] for line in lines] == ["first", "second"]
+    assert lines[0].rstrip(b"\r\n") == original
 
 
 def test_add_evaluation_results_to_write_only_registry(tmp_path: Path) -> None:

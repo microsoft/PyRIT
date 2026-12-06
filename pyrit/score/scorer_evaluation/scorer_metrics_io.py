@@ -361,7 +361,7 @@ def _append_jsonl_entry(file_path: Path, *, lock: threading.Lock, entry: dict[st
                     try:
                         with file_path.open("rb") as reader:
                             reader.seek(-1, os.SEEK_END)
-                            needs_separator = reader.read(1) not in (b"\n", b"\r")
+                            needs_separator = reader.read(1) != b"\n"
                     except PermissionError:
                         # Append-only registries may be writable but not readable. An extra
                         # blank line is safe for the reader; joining two records loses both.
