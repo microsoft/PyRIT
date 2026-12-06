@@ -6,12 +6,14 @@ import {
 } from '@fluentui/react-components'
 
 import ParameterField from '@/components/Parameters/ParameterField'
-import { buildParametersFromForm, nonNullableTypeName, type ParameterFormValue } from '@/components/Parameters/parameterForm'
+import {
+  buildParametersFromForm, getParameterControlKind, nonNullableTypeName, type ParameterFormValue,
+} from '@/components/Parameters/parameterForm'
 import { scorersApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type { Parameter, ScorerTypeEntry } from '@/types'
 
-import { useCreateScorerDialogStyles } from './CreateScorerDialog.styles'
+import { useCreateConverterDialogStyles } from './Registry.styles'
 
 interface CreateScorerDialogProps {
   onClose: () => void
@@ -26,8 +28,22 @@ function canRenderParameter(parameter: Parameter): boolean {
     || Boolean(parameter.choices?.length)
 }
 
+// Text goes to the API exactly as entered, as in the converter dialog: surrounding
+// whitespace can be part of a substring or reference text. Other controls are
+// converted to the JSON type their parameter describes.
+function sendsVerbatim(parameter: Parameter): boolean {
+  const kind = getParameterControlKind(parameter)
+  return kind === 'text' || kind === 'multiline'
+}
+
+function formValueIsSet(value: ParameterFormValue | undefined): boolean {
+  if (typeof value === 'string') return Boolean(value.trim())
+  return Array.isArray(value) && value.length > 0
+}
+
 export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerDialogProps) {
-  const styles = useCreateScorerDialogStyles()
+  // Share the converter dialog's sizing so both registry dialogs keep their actions in view.
+  const styles = useCreateConverterDialogStyles()
   const formId = useId()
   const [types, setTypes] = useState<ScorerTypeEntry[]>([])
   const [loading, setLoading] = useState(true)
@@ -36,12 +52,15 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
   const [error, setError] = useState<string | null>(null)
   const [type, setType] = useState('')
   const [name, setName] = useState('')
+  const [nameEdited, setNameEdited] = useState(false)
   const [values, setValues] = useState<Record<string, ParameterFormValue>>({})
+  const [showValidation, setShowValidation] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const saving = useRef(false)
   const active = useRef(true)
   const selectedType = types.find((entry: ScorerTypeEntry) => entry.scorer_type === type)
   const parameters = selectedType?.parameters.filter(canRenderParameter) ?? []
+  const isMissing = (parameter: Parameter): boolean => parameter.required && !formValueIsSet(values[parameter.name])
 
   useEffect(() => {
     active.current = true
@@ -54,7 +73,7 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
     scorersApi.listTypes(controller.signal).then((response: { items: ScorerTypeEntry[] }) => {
       if (ignore) return
       setTypes(response.items.filter((entry: ScorerTypeEntry) =>
-        entry.is_llm_based === false
+        !entry.is_llm_based
         && entry.parameters.every((parameter: Parameter) => !parameter.required || canRenderParameter(parameter))))
     }).catch((cause: unknown) => {
       if (!ignore) setLoadError(toApiError(cause).detail)
@@ -66,18 +85,23 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()
-    if (saving.current || !selectedType) return
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name.trim())) {
-      setError('Use a name of 1 to 64 letters, numbers, dots, underscores or hyphens, starting with a letter or number.')
+    if (saving.current) return
+    if (!selectedType || !name.trim() || parameters.some(isMissing)) {
+      setShowValidation(true)
       return
     }
-    const result = buildParametersFromForm(parameters, values)
-    if (!result.ok) { setError(result.error); return }
+    const typed = buildParametersFromForm(parameters.filter((parameter: Parameter) => !sendsVerbatim(parameter)), values)
+    if (!typed.ok) { setError(typed.error); return }
+    const params: Record<string, unknown> = { ...typed.parameters }
+    for (const parameter of parameters.filter(sendsVerbatim)) {
+      const value = values[parameter.name]
+      if (typeof value === 'string' && value.length > 0) params[parameter.name] = value
+    }
     saving.current = true
     setSubmitting(true)
     setError(null)
     try {
-      await scorersApi.createScorer({ type, name: name.trim(), params: result.parameters ?? {}, register: true, persist: false })
+      await scorersApi.createScorer({ type, name: name.trim(), params, register: true, persist: false })
       if (active.current) { onCreated(); onClose() }
     } catch (cause: unknown) {
       if (active.current) setError(toApiError(cause).detail)
@@ -92,7 +116,7 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
       <DialogSurface className={styles.surface}>
         <DialogBody>
           <DialogTitle>Create scorer</DialogTitle>
-          <DialogContent>
+          <DialogContent className={styles.content}>
             {loading ? <Spinner label="Loading scorer types" /> : loadError ? (
               <MessageBar intent="error"><MessageBarBody>{loadError}
                 <Button onClick={() => {
@@ -105,23 +129,28 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
               <Text>No local scorer types can be configured here.</Text>
             ) : (
               <form id={formId} noValidate className={styles.form} onSubmit={(event: FormEvent<HTMLFormElement>) => { void handleSubmit(event) }}>
-                <Text>Local scorers do not need an LLM target. Created scorers are shared with this instance and last until the backend restarts.</Text>
+                <Text>Created scorers last until the backend restarts.</Text>
                 {error && <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
-                <Field label="Scorer type" required>
+                <Field label="Scorer type" required
+                  validationMessage={showValidation && !selectedType ? 'Choose a scorer type' : null}>
                   <Select value={type} disabled={submitting} onChange={(_event, data) => {
-                    setType(data.value); setValues({}); setError(null)
+                    setType(data.value); setValues({}); setError(null); setShowValidation(false)
+                    if (!nameEdited) setName(data.value)
                   }}>
                     <option value="">Select a scorer type</option>
                     {types.map((entry: ScorerTypeEntry) => <option key={entry.scorer_type} value={entry.scorer_type}>{entry.scorer_type}</option>)}
                   </Select>
                 </Field>
                 {selectedType?.description && <Text>{selectedType.description}</Text>}
-                <Field label="Registry name" required>
-                  <Input value={name} disabled={submitting} maxLength={64} onChange={(_event, data) => setName(data.value)} />
+                <Field label="Registry name" required
+                  validationMessage={showValidation && !name.trim() ? 'Enter a registry name' : null}>
+                  <Input value={name} disabled={submitting} maxLength={64}
+                    onChange={(_event, data) => { setName(data.value); setNameEdited(true) }} />
                 </Field>
                 {parameters.map((parameter: Parameter) => (
                   <ParameterField key={parameter.name} parameter={parameter} value={values[parameter.name] ?? ''}
-                    disabled={submitting} showDefaultHint allowEmptyList
+                    disabled={submitting} showDefaultHint
+                    validationMessage={showValidation && isMissing(parameter) ? 'Required' : undefined}
                     onChange={(key: string, value: ParameterFormValue) => setValues((current) => ({ ...current, [key]: value }))} />
                 ))}
               </form>
@@ -129,7 +158,7 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
           </DialogContent>
           <DialogActions>
             <Button disabled={submitting} onClick={onClose}>Cancel</Button>
-            <Button appearance="primary" type="submit" form={formId} disabled={loading || submitting || !selectedType || !name.trim()}>
+            <Button appearance="primary" type="submit" form={formId} disabled={loading || submitting || types.length === 0}>
               {submitting ? 'Creating...' : 'Create'}
             </Button>
           </DialogActions>
