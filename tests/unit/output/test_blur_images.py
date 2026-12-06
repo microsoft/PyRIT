@@ -145,7 +145,7 @@ def test_markdown_writes_blurred_sibling_and_links_to_it(tmp_path, monkeypatch):
     printer = _ConcreteMarkdown(blur_images=True, blur_radius=5)
     lines = printer._format_image_content(image_path=str(image_path))
 
-    (blurred_path,) = work_dir.glob("blurred-*.png")
+    (blurred_path,) = work_dir.glob("*_blurred_*.png")
     assert blurred_path.read_bytes() != image_bytes
 
     assert len(lines) == 1
@@ -159,7 +159,7 @@ def test_markdown_blur_is_idempotent(tmp_path):
 
     printer = _ConcreteMarkdown(blur_images=True, blur_radius=5)
     printer._format_image_content(image_path=str(image_path))
-    (blurred_path,) = tmp_path.glob("blurred-*.png")
+    (blurred_path,) = tmp_path.glob("*_blurred_*.png")
     first_bytes = blurred_path.read_bytes()
     first_mtime = blurred_path.stat().st_mtime_ns
 
@@ -260,7 +260,7 @@ def test_markdown_blurred_dir_redirects_output(tmp_path, monkeypatch):
     printer = _ConcreteMarkdown(blur_images=True, blur_radius=5, blurred_dir=str(blurred_dir))
     lines = printer._format_image_content(image_path=str(image_path))
 
-    (blurred_path,) = blurred_dir.glob("blurred-*.png")
+    (blurred_path,) = blurred_dir.glob("*_blurred_*.png")
     # Original directory must not contain the blurred copy
     assert list(image_path.parent.iterdir()) == [image_path]
     assert lines[0] == f"![Image](blurred/{blurred_path.name})\n"

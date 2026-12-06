@@ -322,8 +322,9 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         """
         Produce a blurred copy of ``image_path`` and return its path.
 
-        Cached PNGs are named by source content and blur radius. Publish each
-        completed file atomically so an overlapping render cannot read a partial PNG.
+        Cached PNGs are named ``<stem>_blurred_<digest>.png``, where the digest covers
+        the source content and blur radius. Publish each completed file atomically so
+        an overlapping render cannot read a partial PNG.
 
         Args:
             image_path (str): The path to the source image file.
@@ -337,7 +338,7 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
             digest = hashlib.sha256(f"blur-png-v1:{self._blur_radius}:".encode("ascii"))
             digest.update(original_bytes)
             directory = Path(self._blurred_dir) if self._blurred_dir is not None else source.parent
-            blurred_path = directory / f"blurred-{digest.hexdigest()}.png"
+            blurred_path = directory / f"{source.stem}_blurred_{digest.hexdigest()[:16]}.png"
             if blurred_path.exists():
                 logger.debug(f"Reusing cached blurred image at {blurred_path}")
                 return str(blurred_path)
