@@ -1236,6 +1236,23 @@ class TestAtomicAttackTechniqueEvalHash:
         assert a1.technique_eval_hash != a2.technique_eval_hash
         assert a1.logical_group_id != a2.logical_group_id
 
+    def test_hash_differs_for_different_retry_limits(self, sample_seed_groups):
+        """Attacks that differ only in how often they may call the target must land in different
+        resume buckets, or results from one budget would be reused for the other."""
+        target = MockPromptTarget()
+        atomics = [
+            AtomicAttack(
+                attack_technique=AttackTechnique(
+                    attack=PromptSendingAttack(objective_target=target, max_attempts_on_failure=retries)
+                ),
+                seed_groups=sample_seed_groups,
+                atomic_attack_name="same",
+            )
+            for retries in (0, 4)
+        ]
+        assert atomics[0].technique_eval_hash != atomics[1].technique_eval_hash
+        assert atomics[0].logical_group_id != atomics[1].logical_group_id
+
 
 def _simulated_conversation_technique(attack: AttackStrategy) -> AttackTechnique:
     return AttackTechnique(

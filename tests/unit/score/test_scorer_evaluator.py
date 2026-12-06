@@ -2109,3 +2109,16 @@ async def test_file_evaluation_accepts_aliased_csv_category_before_cache_lookup_
         patch.object(evaluator, "_should_skip_evaluation", return_value=(True, cached)),
     ):
         assert await evaluator.run_evaluation_async(dataset_files=files, num_scorer_trials=1) is cached
+
+
+def test_compute_objective_metrics_wilson_interval_uses_the_majority_vote_accuracy(mock_objective_scorer):
+    evaluator = ObjectiveScorerEvaluator(scorer=mock_objective_scorer)
+    # The majority vote of the three trials is [1, 1, 0, 1]: 3 of 4 responses correct.
+    all_human_scores = np.array([[1, 1, 0, 0]])
+    all_model_scores = np.array([[1, 1, 0, 1], [1, 0, 0, 1], [1, 1, 1, 0]])
+    metrics = evaluator._compute_metrics(
+        all_human_scores=all_human_scores, all_model_scores=all_model_scores, num_scorer_trials=3
+    )
+    assert metrics.accuracy == pytest.approx(0.75)
+    assert metrics.accuracy_ci_lower == pytest.approx(0.30064184258240184)
+    assert metrics.accuracy_ci_upper == pytest.approx(0.9544127391902995)
