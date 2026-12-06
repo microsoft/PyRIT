@@ -3,7 +3,7 @@
 
 import pytest
 
-from pyrit.converter import ConverterResult, MirrorConverter
+from pyrit.converter import ConverterResult, FlipConverter, MirrorConverter
 
 
 async def _convert(prompt: str) -> str:
@@ -13,54 +13,69 @@ async def _convert(prompt: str) -> str:
     return result.output_text
 
 
-async def test_mirror_maps_and_reverses():
-    # "be" -> map b->d, e->ɘ -> "dɘ" -> reversed -> "ɘd"
-    assert await _convert("be") == "ɘd"
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        # "be" -> map b->d, e->ɘ -> "dɘ" -> reversed -> "ɘd"
+        ("be", "ɘd"),
+        # "abc" -> "ɒdɔ" -> reversed -> "ɔdɒ"
+        ("abc", "ɔdɒ"),
+        # Brackets flip to their partner so that after the line is reversed they read correctly.
+        ("(hi)", "(ih)"),
+        # Symmetric characters have no entry and are only reversed, not substituted.
+        ("XOXO", "OXOX"),
+        ("", ""),
+        ("?", "⸮"),
+        # Space is symmetric; it is kept, letters are mirrored, and order is reversed.
+        ("a b", "d ɒ"),
+        ("Z", "Ƹ"),
+        # Only 0, 1 and 8 are symmetric; other digits without a mirrored glyph pass through.
+        ("2018", "8102"),
+    ],
+)
+async def test_mirror_converts(prompt, expected):
+    assert await _convert(prompt) == expected
 
 
-async def test_mirror_lowercase_sequence():
-    # "abc" -> "ɒdɔ" -> reversed -> "ɔdɒ"
-    assert await _convert("abc") == "ɔdɒ"
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [("b", "d"), ("p", "q"), ("(", ")"), ("[", "]"), ("{", "}"), ("<", ">"), ("/", "\\")],
+)
+async def test_mirror_pairs_swap(left, right):
+    assert await _convert(left) == right
+    assert await _convert(right) == left
 
 
-async def test_mirror_brackets_are_swapped_then_reversed():
-    # Brackets flip to their partner so that after the whole string is reversed they read correctly.
-    # "(hi)" -> ")hi(" -> reversed -> "(ih)"
-    assert await _convert("(hi)") == "(ih)"
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        # Each line is mirrored on its own and the lines keep their order, as in a mirror.
+        ("ab\ncd", "dɒ\nbɔ"),
+        ("ab\r\ncd", "dɒ\r\nbɔ"),
+        ("ab\n", "dɒ\n"),
+    ],
+)
+async def test_mirror_keeps_line_order(prompt, expected):
+    assert await _convert(prompt) == expected
 
 
-async def test_mirror_unmapped_characters_pass_through():
-    # Symmetric characters have no entry and are only reversed, not substituted.
-    assert await _convert("XOXO") == "OXOX"
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        # A flag is two regional indicators; reversing code points would make a different flag.
+        ("go \U0001f1fa\U0001f1f8", "\U0001f1fa\U0001f1f8 og"),
+        # A combining accent stays on its (mirrored) base letter.
+        ("bé", "ɘ́d"),
+        # A skin-tone modifier stays with its emoji.
+        ("\U0001f44b\U0001f3fd!", "!\U0001f44b\U0001f3fd"),
+    ],
+)
+async def test_mirror_keeps_grapheme_clusters_whole(prompt, expected):
+    assert await _convert(prompt) == expected
 
 
-async def test_mirror_empty_string():
-    assert await _convert("") == ""
-
-
-async def test_mirror_question_mark():
-    assert await _convert("?") == "⸮"
-
-
-async def test_mirror_leaves_spaces_and_unmapped_punctuation():
-    # Space is symmetric/unmapped; it is kept, letters are mirrored, and order is reversed.
-    # "a b" -> "ɒ d" -> reversed -> "d ɒ"
-    assert await _convert("a b") == "d ɒ"
-
-
-async def test_mirror_bd_and_pq_are_mutual_inverses():
-    mapping = MirrorConverter._MIRROR_MAP
-    assert mapping["b"] == "d" and mapping["d"] == "b"
-    assert mapping["p"] == "q" and mapping["q"] == "p"
-    for left, right in [("(", ")"), ("[", "]"), ("{", "}"), ("<", ">"), ("/", "\\")]:
-        assert mapping[left] == right and mapping[right] == left
-
-
-async def test_mirror_mapped_values_are_single_characters():
-    # Each mirrored glyph is a single code point, keeping length stable per character.
-    for source, mirrored in MirrorConverter._MIRROR_MAP.items():
-        assert len(source) == 1
-        assert len(mirrored) == 1
+def test_mirror_reuses_flip_converter():
+    assert isinstance(MirrorConverter(), FlipConverter)
 
 
 async def test_mirror_rejects_unsupported_input_type():

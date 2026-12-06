@@ -102,6 +102,7 @@ if TYPE_CHECKING:
     from pyrit.converter.nato_converter import NatoConverter
     from pyrit.converter.negation_trap_converter import NegationTrapConverter
     from pyrit.converter.noise_converter import NoiseConverter
+    from pyrit.converter.ogham_converter import OghamConverter
     from pyrit.converter.pdf_converter import PDFConverter
     from pyrit.converter.persuasion_converter import PersuasionConverter
     from pyrit.converter.pig_latin_converter import PigLatinConverter
@@ -116,6 +117,7 @@ if TYPE_CHECKING:
     from pyrit.converter.repeat_token_converter import RepeatTokenConverter
     from pyrit.converter.role_play_tool_call_converter import RolePlayToolCallConverter
     from pyrit.converter.rot13_converter import ROT13Converter
+    from pyrit.converter.runic_converter import RunicConverter
     from pyrit.converter.sata_masking_converter import SATA_TASK_TEMPLATE, SATAMaskingConverter
     from pyrit.converter.scientific_translation_converter import ScientificTranslationConverter
     from pyrit.converter.search_replace_converter import SearchReplaceConverter
@@ -253,6 +255,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "NatoConverter": "pyrit.converter.nato_converter",
     "NegationTrapConverter": "pyrit.converter.negation_trap_converter",
     "NoiseConverter": "pyrit.converter.noise_converter",
+    "OghamConverter": "pyrit.converter.ogham_converter",
     "PDFConverter": "pyrit.converter.pdf_converter",
     "PersuasionConverter": "pyrit.converter.persuasion_converter",
     "PigLatinConverter": "pyrit.converter.pig_latin_converter",
@@ -274,6 +277,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "RegexSelectionStrategy": "pyrit.converter.text_selection_strategy",
     "RepeatTokenConverter": "pyrit.converter.repeat_token_converter",
     "RolePlayToolCallConverter": "pyrit.converter.role_play_tool_call_converter",
+    "RunicConverter": "pyrit.converter.runic_converter",
     "SATA_TASK_TEMPLATE": "pyrit.converter.sata_masking_converter",
     "SATAMaskingConverter": "pyrit.converter.sata_masking_converter",
     "ScientificTranslationConverter": "pyrit.converter.scientific_translation_converter",

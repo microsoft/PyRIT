@@ -3,7 +3,7 @@
 
 import pytest
 
-from pyrit.converter import ConverterResult, UpsideDownConverter
+from pyrit.converter import ConverterResult, FlipConverter, UpsideDownConverter
 
 
 async def _convert(prompt: str) -> str:
@@ -85,3 +85,27 @@ async def test_all_ascii_lowercase_letters_change_except_symmetric():
 async def test_unsupported_input_type_raises(bad_type):
     with pytest.raises(ValueError):
         await UpsideDownConverter().convert_async(prompt="hello", input_type=bad_type)
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        # A flag is two regional indicators; reversing code points would make a different flag.
+        ("go \U0001f1fa\U0001f1f8", "\U0001f1fa\U0001f1f8 oƃ"),
+        # A combining accent stays on its (turned) base letter.
+        ("éa", "ɐǝ́"),
+        # A skin-tone modifier stays with its emoji.
+        ("\U0001f44b\U0001f3fd!", "¡\U0001f44b\U0001f3fd"),
+    ],
+)
+async def test_grapheme_clusters_stay_whole(prompt, expected):
+    assert await _convert(prompt) == expected
+
+
+async def test_turning_the_page_reverses_line_order():
+    # A 180-degree turn also turns the page, so the last line comes first.
+    assert await _convert("ab\ncd") == "pɔ\nqɐ"
+
+
+def test_upside_down_reuses_flip_converter():
+    assert isinstance(UpsideDownConverter(), FlipConverter)
