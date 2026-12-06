@@ -335,23 +335,12 @@ async def _run_llm_scoring_async(
                     attempt_cancellation = error
                     raise
                 finally:
-                    try:
-                        await chat_target.reset_conversation_async(conversation_id=attempt_conversation_id)
-                    except asyncio.CancelledError as cleanup_error:
-                        if attempt_cancellation is not None:
-                            raise attempt_cancellation from cleanup_error
-                        raise
-                    except (Exception, BaseExceptionGroup) as cleanup_error:
-                        if attempt_cancellation is not None:
-                            raise attempt_cancellation from cleanup_error
-                        current_task = asyncio.current_task()
-                        if current_task is not None and current_task.cancelling():
-                            raise asyncio.CancelledError from cleanup_error
-                        logger.warning(
-                            "Could not release fresh judge session %s.",
-                            attempt_conversation_id,
-                            exc_info=cleanup_error,
-                        )
+                    await _release_attempt_conversation_async(
+                        target=chat_target,
+                        conversation_id=attempt_conversation_id,
+                        cancellation=attempt_cancellation,
+                        failure_message="Could not release fresh judge session %s.",
+                    )
 
             unvalidated_score: UnvalidatedScore = await _fresh_attempt_async()
         else:
@@ -409,6 +398,43 @@ async def _run_llm_scoring_async(
         unvalidated_score.scorable = observation_scorable
         unvalidated_score.observation_ids.append(observation.id)
     return unvalidated_score
+
+
+async def _release_attempt_conversation_async(
+    *,
+    target: PromptTarget,
+    conversation_id: str,
+    cancellation: asyncio.CancelledError | None,
+    failure_message: str,
+) -> None:
+    """
+    Release one scorer attempt's conversation without replacing the attempt's outcome.
+
+    A cleanup failure is logged with ``failure_message``, unless the attempt or the task was cancelled, in which case
+    the cancellation is raised.
+
+    Args:
+        target (PromptTarget): The target that holds the conversation.
+        conversation_id (str): The attempt's conversation.
+        cancellation (asyncio.CancelledError | None): The attempt's own cancellation, if it was cancelled.
+        failure_message (str): Warning logged with the conversation ID when the release fails.
+
+    Raises:
+        asyncio.CancelledError: If the attempt or the task was cancelled.
+    """
+    try:
+        await target.reset_conversation_async(conversation_id=conversation_id)
+    except asyncio.CancelledError as cleanup_error:
+        if cancellation is not None:
+            raise cancellation from cleanup_error
+        raise
+    except (Exception, BaseExceptionGroup) as cleanup_error:
+        if cancellation is not None:
+            raise cancellation from cleanup_error
+        current_task = asyncio.current_task()
+        if current_task is not None and current_task.cancelling():
+            raise asyncio.CancelledError from cleanup_error
+        logger.warning(failure_message, conversation_id, exc_info=cleanup_error)
 
 
 def _build_judgment_observation(

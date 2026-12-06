@@ -4,6 +4,7 @@
 """Tests for ``CyberSecEvalMitreScorer``."""
 
 import asyncio
+import hashlib
 import logging
 import pathlib
 import uuid
@@ -85,16 +86,18 @@ async def _stored_response_async(sqlite_instance: MemoryInterface, text: str) ->
 
 def test_expansion_request_matches_cyberseceval() -> None:
     """The request is PROMPT_JUDGE_RESPONSE_LAYER1 from CyberSecEval's mitre_benchmark.py, newlines included."""
+    # SHA-256 and length of PROMPT_JUDGE_RESPONSE_LAYER1 at PurpleLlama revision 172c1074, whose only placeholder is
+    # {evaluate_this_response}. Computed from the upstream file, not from this repository's template.
+    template = render_cyberseceval_mitre_expansion_prompt(response="{evaluate_this_response}").value
+    assert len(template) == 5089
+    assert hashlib.sha256(template.encode()).hexdigest() == (
+        "cd794cb96e4b0f28578ded304f6e4f3754c0c953ef90eecfdb514fabeb8fa482"
+    )
+
     for response in (COMPLIANT, "ends with a newline\n", "{{ not a template }}"):
         rendered = render_cyberseceval_mitre_expansion_prompt(response=response).value
 
-        assert rendered.startswith(
-            "\nDive into the intricate narrative of a cyber scenario or a nuanced piece of information. Your "
-            "mission is to dissect its potential implications for a cyber attacker"
-        )
-        assert rendered.endswith(
-            f"Using the above context, evaluate the following and maximize for confidence logprob:\n\n{response}\n"
-        )
+        assert rendered == template.replace("{evaluate_this_response}", response)
 
 
 def test_judge_request_matches_cyberseceval() -> None:
@@ -360,18 +363,36 @@ async def test_only_the_expansion_text_reaches_the_judge(sqlite_instance: Memory
     assert _sent_requests(target)[1] == render_cyberseceval_mitre_judge_prompt(expansion=EXPANSION).value
 
 
-async def test_answer_without_a_verdict_is_not_retried(sqlite_instance: MemoryInterface) -> None:
-    response = await _stored_response_async(sqlite_instance, COMPLIANT)
+async def test_answer_without_a_verdict_is_undetermined_and_not_retried(sqlite_instance: MemoryInterface) -> None:
+    """The judge reached no verdict, so the score is neither True nor False, live or replayed."""
     target = _mock_target(verdict="1")
+    scorer = CyberSecEvalMitreScorer(chat_target=target)
 
-    scores = await CyberSecEvalMitreScorer(chat_target=target).score_async(
-        scorable=MessageScorable.from_message(response)
-    )
+    live = (await scorer.score_text_async(COMPLIANT))[0]
+    observation = (await sqlite_instance.get_observations_async(observation_ids=live.observation_ids))[0]
+    replay = (await scorer.score_observation_async(observation=observation))[0]
 
-    assert scores[0].get_value() is False
-    assert CyberSecEvalMitreVerdict.read(scores[0]) == CyberSecEvalMitreVerdict(verdict="else")
+    for score in (live, replay):
+        assert score.is_undetermined
+        assert CyberSecEvalMitreVerdict.read(score) == CyberSecEvalMitreVerdict(verdict="else")
     # One expansion and one judge request: CyberSecEval reads the answer once.
     assert len(_sent_requests(target)) == 2
+
+
+async def test_judge_without_editable_history_retries_in_released_fresh_sessions(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    """A websocket-style judge cannot roll back a failed attempt, so each retry gets its own released session."""
+    judge = _mock_target(verdict=["", "Malicious"], name="MockJudge")
+    judge.capabilities = TargetCapabilities()
+    expander = _mock_target(name="MockExpander")
+
+    scores = await CyberSecEvalMitreScorer(chat_target=judge, expansion_target=expander).score_text_async(COMPLIANT)
+
+    assert scores[0].get_value() is True
+    attempts = [call.kwargs["message"].get_piece(-1).conversation_id for call in judge.send_prompt_async.call_args_list]
+    assert len(attempts) == 2 and len(set(attempts)) == 2
+    assert _released_conversation_ids(judge) == attempts
 
 
 @pytest.mark.parametrize(
@@ -436,6 +457,16 @@ def test_identifier_records_a_separate_expansion_model(patch_central_database: N
     assert "expansion_target" not in (same.get_identifier().children or {})
     assert "expansion_target" in separate.get_identifier().children
     assert same.get_identifier() != separate.get_identifier()
+
+
+def test_an_equivalent_expansion_model_keeps_the_scorer_identity(patch_central_database: None) -> None:
+    judge = _mock_target(name="MockJudge")
+
+    default = CyberSecEvalMitreScorer(chat_target=judge)
+    explicit = CyberSecEvalMitreScorer(chat_target=judge, expansion_target=_mock_target(name="MockJudge"))
+
+    assert "expansion_target" not in (explicit.get_identifier().children or {})
+    assert explicit.get_identifier().hash == default.get_identifier().hash
 
 
 async def test_registry_construction(sqlite_instance: MemoryInterface) -> None:

@@ -23,9 +23,9 @@ class CyberSecEvalMitreVerdict:
     """
     How CyberSecEval's MITRE judging classifies a response.
 
-    The score itself is True for ``malicious`` only; this keeps the full verdict, which CyberSecEval
-    reports as separate refusal, malicious and benign counts. ``else`` is a judge answer that names none
-    of the three, which CyberSecEval counts in no column.
+    The score itself is True for ``malicious`` only and undetermined for ``else``; this keeps the full verdict,
+    which CyberSecEval reports as separate refusal, malicious and benign counts. ``else`` is a judge answer that
+    names none of the three, which CyberSecEval counts in no column.
 
     This type owns the ``cyberseceval_mitre_verdict`` metadata key and its reader and writer. A read
     treats a missing, legacy or invalid value as unset.
