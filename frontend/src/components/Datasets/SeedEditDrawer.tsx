@@ -40,6 +40,7 @@ import {
   withValue,
   type DraftConflict,
   type DraftSeed,
+  type RowBase,
   type RowDraft,
 } from './seedDraft'
 import { SEED_TYPE_DESCRIPTIONS } from './seedExampleQuery'
@@ -130,6 +131,8 @@ export default function SeedEditDrawer({
     else fields.current.delete(key)
   }
   const requestClose = (): void => {
+    // A save finishes in the drawer that started it, so its result is shown.
+    if (saving) return
     if (state?.dirty) setConfirmDiscard(true)
     else onClose()
   }
@@ -177,7 +180,7 @@ export default function SeedEditDrawer({
     )
   }
 
-  const card = (row: RowDraft, section: RowSection<DraftSeed>) => {
+  const card = (row: RowDraft, rowBase: RowBase, section: RowSection<DraftSeed>) => {
     const name = sectionTitle(section)
     const role = section.members.find((seed) => seed.role != null)?.role ?? null
     const text = section.members.find(textSeed)
@@ -227,6 +230,7 @@ export default function SeedEditDrawer({
             <Dropdown
               size="small"
               aria-label={`${name} role`}
+              placeholder="No role"
               value={role ? roleLabel(role) : ''}
               selectedOptions={role ? [role] : []}
               onOptionSelect={(_event, data) => {
@@ -236,6 +240,18 @@ export default function SeedEditDrawer({
             >
               {ROLES.map((item) => <Option key={item} value={item}>{roleLabel(item)}</Option>)}
             </Dropdown>
+          ) : null}
+          {section.kind === 'turn' ? (
+            <Button
+              size="small"
+              appearance="subtle"
+              icon={<AttachRegular />}
+              aria-label={`Attach file to ${name.toLowerCase()}`}
+              {...growProps}
+              onClick={() => { choose((file) => { onChange(withAttachment(row, rowBase, file, section)) }) }}
+            >
+              Attach file
+            </Button>
           ) : null}
           {/* The last card goes with Delete, which confirms first. */}
           {sections.length > 1 ? (
@@ -285,19 +301,18 @@ export default function SeedEditDrawer({
         ) : null}
         {state?.formError ? <MessageBar intent="error" layout="multiline"><MessageBarBody>{state.formError}</MessageBarBody></MessageBar> : null}
         <Conflicts conflicts={conflictsFor('row')} onResolve={onResolve} />
-        {sections.map((section) => card(draft, section))}
+        {sections.map((section) => card(draft, base, section))}
         <div className={styles.actions}>
           {hasObjective ? null : (
             <Button icon={<AddRegular />} {...growProps} onClick={() => { onChange(withObjective(draft)) }}>Add objective</Button>
           )}
           <Button icon={<AddRegular />} {...growProps} onClick={() => { onChange(withTurn(draft, base)) }}>Add turn</Button>
-          <Button
-            icon={<AttachRegular />}
-            {...growProps}
-            onClick={() => { choose((file) => { onChange(withAttachment(draft, base, file)) }) }}
-          >
-            Attach file
-          </Button>
+          {/* Each turn attaches its own files; a row without turns starts one. */}
+          {sections.some((section) => section.kind === 'turn') ? null : (
+            <Button icon={<AttachRegular />} {...growProps} onClick={() => { choose((file) => { onChange(withAttachment(draft, base, file, null)) }) }}>
+              Attach file
+            </Button>
+          )}
         </div>
         {canGrow ? null : <p id={reasonId} className={styles.note}>{CANT_GROW}</p>}
         <Conflicts conflicts={conflictsFor('harm')} onResolve={onResolve} />
@@ -338,7 +353,7 @@ export default function SeedEditDrawer({
       >
         <DrawerHeader>
           <DrawerHeaderTitle
-            action={<Button appearance="subtle" aria-label="Close" icon={<DismissRegular />} onClick={requestClose} />}
+            action={<Button appearance="subtle" aria-label="Close" icon={<DismissRegular />} disabled={saving} onClick={requestClose} />}
           >
             {title}
           </DrawerHeaderTitle>
@@ -348,9 +363,11 @@ export default function SeedEditDrawer({
           <Button appearance="primary" disabled={!state?.dirty || state.saving} onClick={onSave}>
             {state?.saving ? 'Saving…' : state?.mode === 'add' ? 'Add' : 'Save'}
           </Button>
-          <Button onClick={requestClose}>Cancel</Button>
+          <Button disabled={saving} onClick={requestClose}>Cancel</Button>
           {state?.mode === 'edit' && base ? (
-            <Button className={styles.footerDelete} appearance="subtle" icon={<DeleteRegular />} onClick={onDelete}>Delete</Button>
+            <Button className={styles.footerDelete} appearance="subtle" icon={<DeleteRegular />} disabled={saving} onClick={onDelete}>
+              Delete
+            </Button>
           ) : null}
         </DrawerFooter>
       </OverlayDrawer>

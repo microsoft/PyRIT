@@ -21,6 +21,8 @@ import type { DatasetMutationResponse } from '@/types'
 export interface RowEditorState {
   readonly mode: 'edit' | 'add'
   readonly exampleId: string | null
+  /** What the table names the row, so its Delete names it alike; empty for an add. */
+  readonly label: string
   /** Null until the stored row loads. */
   readonly base: RowBase | null
   readonly draft: RowDraft | null
@@ -51,7 +53,7 @@ export interface SavedChange {
   readonly datasetExists: boolean
 }
 
-/** Saved changes so far, so the page reads them: a count, the count each edited row last changed at, and the last add or delete. */
+/** Saved changes so far, so the page reads them: a count, the count each edited or deleted row last changed at, and the last add or delete. */
 export interface RowChanges {
   readonly revision: number
   readonly rows: Readonly<Record<string, number>>
@@ -117,7 +119,7 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
       const revision = current.revision + 1
       return {
         revision,
-        rows: change.kind === 'edit' && change.exampleId != null ? { ...current.rows, [change.exampleId]: revision } : current.rows,
+        rows: change.kind !== 'add' && change.exampleId != null ? { ...current.rows, [change.exampleId]: revision } : current.rows,
         added: change.kind === 'add' ? change.exampleId : null,
         deleted: change.kind === 'delete' ? change.exampleId : null,
       }
@@ -130,10 +132,10 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
     setEditor((state) => (state ? change(state) : state))
   }
 
-  const begin = (mode: 'edit' | 'add', exampleId: string | null): number => {
+  const begin = (mode: 'edit' | 'add', exampleId: string | null, label: string): number => {
     session.current += 1
     setEditor({
-      mode, exampleId, base: null, draft: null, dirty: false, saving: false,
+      mode, exampleId, label, base: null, draft: null, dirty: false, saving: false,
       loadError: null, formError: null, fieldErrors: {}, conflicts: [],
     })
     return session.current
@@ -145,8 +147,8 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
     update(current, (state) => ({ ...state, base, draft, dirty: false }))
   }
 
-  const openEdit = (exampleId: string): void => {
-    const current = begin('edit', exampleId)
+  const openEdit = (exampleId: string, label: string): void => {
+    const current = begin('edit', exampleId, label)
     loadRow(selectionKey, exampleId).then(
       (base) => {
         if (base) loaded(current, base, draftFromBase(base))
@@ -157,7 +159,7 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
   }
 
   const openAdd = (harm: readonly string[]): void => {
-    loaded(begin('add', null), addBase(null), newRowDraft(harm))
+    loaded(begin('add', null, ''), addBase(null), newRowDraft(harm))
   }
 
   const change = (draft: RowDraft): void => {
@@ -308,6 +310,7 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
     close,
     requestDelete,
     confirmDelete,
-    cancelDelete: () => { setDeletion(null) },
+    // A running delete's answer lands in its own dialog, so the dialog stays until it comes.
+    cancelDelete: () => { setDeletion((state) => (state?.busy && state.base ? state : null)) },
   }
 }

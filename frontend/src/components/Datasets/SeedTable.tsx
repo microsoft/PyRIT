@@ -71,8 +71,8 @@ export interface SeedTableProps {
   readonly onRefreshPreviewMedia: (exampleId: string, mediaId: string) => Promise<string | undefined>
   /** Keeps each row's "…" button so focus can return to it. */
   readonly registerMenuButton?: (exampleId: string, node: HTMLButtonElement | null) => void
-  /** Offers Edit on each row; left out where the dataset can't be changed. */
-  readonly onEdit?: (exampleId: string) => void
+  /** Offers Edit on each row, named for the row; left out where the dataset can't be changed. */
+  readonly onEdit?: (exampleId: string, label: string) => void
   /** Offers Delete in each row's menu, named for the row. */
   readonly onDelete?: (exampleId: string, label: string) => void
   /** A row just added, marked until the page changes. */
@@ -457,7 +457,7 @@ function SeedRow({
                 appearance="subtle"
                 icon={<EditRegular />}
                 aria-label={`Edit ${rowLabel}`}
-                onClick={() => { onEdit(item.example_id) }}
+                onClick={() => { onEdit(item.example_id, rowLabel) }}
               />
             ) : null}
             <RowMenu

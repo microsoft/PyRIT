@@ -76,7 +76,9 @@ describe('row drafts', () => {
 
   it('leaves out a new turn\'s empty text when the turn has a file', () => {
     const old = base(TURN)
-    const draft = withAttachment(withTurn(draftFromBase(old), old), old, new File(['x'], 'a.png', { type: 'image/png' }))
+    const withNew = withTurn(draftFromBase(old), old)
+    const turns = rowSections(withNew.seeds)
+    const draft = withAttachment(withNew, old, new File(['x'], 'a.png', { type: 'image/png' }), turns[turns.length - 1] ?? null)
 
     const { manifest, seedKeys } = rowMutation({ name: 'mine', base: old, draft })
 

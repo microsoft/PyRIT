@@ -9,7 +9,7 @@ import RegenerateDatasetLink from '@/components/PromptGeneration/RegenerateDatas
 import { useAppToast } from '@/hooks/useAppToast'
 import { useDatasetEditor, type SavedChange } from '@/hooks/useDatasetEditor'
 import { useLoadedDatasets } from '@/hooks/useLoadedDatasets'
-import type { DatasetInfo, SeedRecord } from '@/types'
+import type { DatasetInfo } from '@/types'
 import {
   catalogPathFromNavigationState,
   chatOriginFromNavigationState,
@@ -30,13 +30,6 @@ const MAX_SHOWN_SELECTION_KEY_LENGTH = 80
 function shownSelectionKey(selectionKey: string): string {
   if (selectionKey.length <= MAX_SHOWN_SELECTION_KEY_LENGTH) return selectionKey
   return `${selectionKey.slice(0, MAX_SHOWN_SELECTION_KEY_LENGTH - 1)}…`
-}
-
-/** What the drawer's Delete names: the row's first text, as its table row reads. */
-function rowName(members: readonly SeedRecord[]): string {
-  const text = members.find((member) => member.data_type === 'text' && member.seed_type !== 'simulated_conversation')?.value
-  if (!text) return 'this row'
-  return text.length > 60 ? `${text.slice(0, 59)}…` : text
 }
 
 function attachedNote(count: number): string {
@@ -169,7 +162,7 @@ export default function DatasetSelection() {
           onClose={editor.close}
           onDelete={() => {
             const row = editor.editor
-            if (row?.exampleId && row.base) editor.requestDelete(row.exampleId, rowName(row.base.members))
+            if (row?.exampleId && row.base) editor.requestDelete(row.exampleId, row.label)
           }}
         />
       )}

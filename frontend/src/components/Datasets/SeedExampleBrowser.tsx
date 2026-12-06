@@ -60,7 +60,7 @@ interface SeedExampleBrowserProps {
 /** Row editing on a dataset that can change; the unnamed seeds have none. */
 export interface RowEditing {
   readonly changes: RowChanges
-  readonly onEdit: (exampleId: string) => void
+  readonly onEdit: (exampleId: string, label: string) => void
   readonly onDelete: (exampleId: string, label: string) => void
 }
 

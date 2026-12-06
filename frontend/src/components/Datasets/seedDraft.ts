@@ -196,16 +196,14 @@ export function withTurn(draft: RowDraft, base: RowBase): RowDraft {
   return { ...draft, seeds: [...draft.seeds, turn] }
 }
 
-/** Attach a file to the last turn, or to a new one when the row has none. */
-export function withAttachment(draft: RowDraft, base: RowBase, file: File): RowDraft {
-  const turns = rowSections(draft.seeds).filter((section) => section.kind === 'turn')
-  const last = turns[turns.length - 1]
-  const lastSeed = last?.members[0]
+/** Attach a file to a turn, or to a new one when no turn is given. */
+export function withAttachment(draft: RowDraft, base: RowBase, file: File, turn: RowSection<DraftSeed> | null): RowDraft {
+  const turnSeed = turn?.members[0]
   const media = added({
     seed_type: 'prompt',
     data_type: mimeTypeToDataType(file.type) as PromptDataType,
-    sequence: lastSeed ? lastSeed.sequence : nextSequence(draft, base),
-    role: lastSeed ? lastSeed.role : 'user',
+    sequence: turnSeed ? turnSeed.sequence : nextSequence(draft, base),
+    role: turnSeed ? turnSeed.role : 'user',
     value: '',
     file,
   })
