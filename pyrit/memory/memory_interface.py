@@ -7884,7 +7884,7 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             ValueError: If update_fields is empty, or a legacy ``labels.operator`` /
-                ``labels.operation`` alias conflicts with the dedicated value.
+                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
         """
         if not update_fields:
             raise ValueError("update_fields must not be empty")
@@ -7913,6 +7913,10 @@ class MemoryInterface(abc.ABC):
 
         Returns:
             True if the update was successful, False if the entry was not found.
+
+        Raises:
+            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid
+                or conflicts with the dedicated value.
         """
         try:
             attack_result_uuid = uuid.UUID(attack_result_id)
@@ -13204,7 +13208,8 @@ class MemoryInterface(abc.ABC):
             bool: True if the update was successful, False if the entry was not found.
 
         Raises:
-            ValueError: If update_fields is empty.
+            ValueError: If update_fields is empty, or a legacy ``labels.operator`` /
+                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result, conversation_id=conversation_id, update_fields=update_fields
@@ -13237,6 +13242,10 @@ class MemoryInterface(abc.ABC):
 
         Returns:
             True if the update was successful, False if the entry was not found.
+
+        Raises:
+            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid
+                or conflicts with the dedicated value.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result_by_id, attack_result_id=attack_result_id, update_fields=update_fields
