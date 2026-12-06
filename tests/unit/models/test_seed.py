@@ -719,6 +719,26 @@ def test_render_template_value_silent_renders_condition_once_its_parameters_are_
     assert template.render_template_value_silent(flag=True) == f"{DATASETS_PATH} {{{{ prompt }}}}"
 
 
+@pytest.mark.parametrize(
+    ("template_value", "expected"),
+    [
+        ("{{ name }}: {{ prompt | length }} chars", "Bob: 11 chars"),
+        ("{{ name }}: {{ prompt | default('NONE') }}", "Bob: hello there"),
+        ("{{ name }}: {{ prompt | upper }}", "Bob: HELLO THERE"),
+        ("{{ name }}: {% if prompt is defined %}{{ prompt }}{% endif %}", "Bob: hello there"),
+    ],
+)
+def test_render_template_value_silent_keeps_filters_and_tests_on_missing_parameters(template_value, expected):
+    seed = SeedPrompt(value=template_value, data_type="text", is_jinja_template=True)
+
+    partial = seed.render_template_value_silent(name="Bob")
+
+    assert (
+        SeedPrompt(value=partial, data_type="text", is_jinja_template=True).render_template_value(prompt="hello there")
+        == expected
+    )
+
+
 def test_render_template_value_silent_renders_if_guard_on_loop_variable():
     seed = SeedPrompt(
         value="{% for item in items %}{% if item %}[{{ item }}]{% endif %}{% endfor %}",
