@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from 'react'
+import { type SubmitEvent, useEffect, useState } from 'react'
 
 import {
   Badge,
@@ -113,7 +113,7 @@ export default function LaunchSuiteDialog({
     if (staleSelection) onDismiss()
   }, [staleSelection, onDismiss])
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+  const handleSubmit = async (event: SubmitEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
     if (staleSelection || !runtime.ready || targetName === '' || submitting || !defaultsReady) {
       return
