@@ -41,6 +41,7 @@ import OriginBadge from './OriginBadge'
 import { useConverterRegistryPageStyles } from './ConverterRegistry.styles'
 import RegistryIdentityRow from './RegistryIdentityRow'
 import { useConverterRegistryStyles } from './Registry.styles'
+import { fluentRef } from '@/utils/fluentRef'
 
 const SAVED_CONVERTER_REMOVAL_NOTE =
   "Saved converters can't be removed here yet. Delete the converter's saved file and restart the backend."
@@ -188,7 +189,7 @@ export default function ConverterRegistry() {
   useEffect(() => {
     mounted.current = true
     let active = true
-    Promise.resolve().then(() => {
+    void Promise.resolve().then(() => {
       if (active) void loadConverters()
     })
     return () => { active = false; mounted.current = false; listEpoch.current = {} }
@@ -278,7 +279,7 @@ export default function ConverterRegistry() {
         <div className={styles.actions}>
           <Button
             {...restoreFocusTarget}
-            ref={newConverterRef}
+            ref={fluentRef(newConverterRef)}
             className={styles.action}
             appearance="primary"
             icon={<AddRegular />}

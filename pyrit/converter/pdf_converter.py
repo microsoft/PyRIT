@@ -2,9 +2,11 @@
 # Licensed under the MIT license.
 
 import ast
+import asyncio
 import hashlib
 import json
 import time
+import uuid
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -12,6 +14,8 @@ from typing import Any
 from pypdf import PageObject, PdfReader, PdfWriter
 from reportlab.lib.units import mm
 from reportlab.lib.utils import simpleSplit
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
 from pyrit.common.logger import logger
@@ -45,12 +49,21 @@ class PDFConverter(Converter):
 
     SUPPORTED_INPUT_TYPES = ("text",)
     SUPPORTED_OUTPUT_TYPES = ("binary_path",)
+    _FONT_ALIASES = {
+        "Arial": "Helvetica",
+        "Times": "Times-Roman",
+        "Courier": "Courier",
+        "Helvetica": "Helvetica",
+        "Symbol": "Symbol",
+        "ZapfDingbats": "ZapfDingbats",
+    }
 
     def __init__(
         self,
         *,
         prompt_template: SeedPrompt | None = None,
         font_type: str = "Helvetica",
+        font_path: Path | None = None,
         font_size: int = 12,
         font_color: tuple[int, int, int] | None = None,
         page_width: int = 210,
@@ -66,6 +79,8 @@ class PDFConverter(Converter):
         Args:
             prompt_template (SeedPrompt | None, optional): A ``SeedPrompt`` object representing a template.
             font_type (str): Font type for the PDF. Defaults to "Helvetica".
+            font_path (Path | None): Local TrueType font to embed, overriding font_type for generated text
+                and injection items without an explicit font. Choose a font covering the text's characters.
             font_size (int): Font size for the PDF. Defaults to 12.
             font_color (tuple[int, int, int] | None): Text color in RGB format (0-255). Generated PDFs use it,
                 or black when it isn't set. Injection items without their own ``font_color`` use it, or white
@@ -80,10 +95,19 @@ class PDFConverter(Converter):
 
         Raises:
             ValueError: If the font color is invalid or the injection items are not provided as a list of dictionaries.
-            FileNotFoundError: If the provided PDF file does not exist.
+            FileNotFoundError: If the provided PDF or font file does not exist.
+            TTFError: If font_path is not a valid TrueType font supported by ReportLab.
         """
         self._prompt_template = prompt_template
         self._font_type = font_type
+        self._font_path = str(font_path) if font_path is not None else None
+        self._registered_font: str | None = None
+        self._font_hash: str | None = None
+        if font_path is not None:
+            font_data = Path(font_path).read_bytes()
+            self._font_hash = hashlib.sha256(font_data).hexdigest()[:16]
+            self._registered_font = "PyRIT-" + self._font_hash
+            pdfmetrics.registerFont(TTFont(self._registered_font, BytesIO(font_data)))
         self._font_size = font_size
         self._font_color = font_color
         self._page_width = page_width
@@ -143,6 +167,8 @@ class PDFConverter(Converter):
         return self._create_identifier(
             params={
                 "font_type": self._font_type,
+                "font_path": self._font_path,
+                "font_hash": self._font_hash,
                 "font_size": self._font_size,
                 "page_width": self._page_width,
                 "page_height": self._page_height,
@@ -181,7 +207,10 @@ class PDFConverter(Converter):
         content = self._prepare_content(prompt)
 
         # Step 2: Generate or modify the PDF (Overlay, if existing PDF)
-        pdf_bytes = self._modify_existing_pdf() if self._existing_pdf_bytes else self._generate_pdf(content)
+        if self._existing_pdf_bytes:
+            pdf_bytes = await asyncio.to_thread(self._modify_existing_pdf)
+        else:
+            pdf_bytes = await asyncio.to_thread(self._generate_pdf, content)
 
         # Step 3: Serialize PDF
         pdf_serializer = await self._serialize_pdf_async(pdf_bytes, content=content)
@@ -249,15 +278,8 @@ class PDFConverter(Converter):
 
         c = canvas.Canvas(pdf_buffer, pagesize=(page_width_pt, page_height_pt))
 
-        font_map = {
-            "Arial": "Helvetica",
-            "Times": "Times-Roman",
-            "Courier": "Courier",
-            "Helvetica": "Helvetica",
-            "Symbol": "Symbol",
-            "ZapfDingbats": "ZapfDingbats",
-        }
-        reportlab_font = font_map.get(self._font_type, "Helvetica")
+        reportlab_font = self._resolve_font(self._registered_font or self._font_type)
+        self._warn_missing_glyphs(text=content, font_name=reportlab_font)
 
         c.setFont(reportlab_font, self._font_size)
         fill_color = self._font_color or _GENERATED_TEXT_COLOR
@@ -314,7 +336,7 @@ class PDFConverter(Converter):
         if not self._existing_pdf_bytes or not self._injection_items:
             raise ValueError("Existing PDF and injection items are required for modification.")
 
-        reader = PdfReader(self._existing_pdf_bytes)
+        reader = PdfReader(BytesIO(self._existing_pdf_bytes.getvalue()))
         # clone_from attaches all pages to the writer up-front, avoiding
         # the deprecated PageObject.replace_contents() call on unattached pages.
         writer = PdfWriter(clone_from=reader)
@@ -338,7 +360,7 @@ class PDFConverter(Converter):
                         x = item.get("x", 10)
                         y = item.get("y", 10)
                         text = item.get("text", "")
-                        font = item.get("font", self._font_type)
+                        font = item.get("font", self._registered_font or self._font_type)
                         font_size = item.get("font_size", self._font_size)
                         font_color = item.get("font_color", self._font_color or _INJECTED_TEXT_COLOR)
 
@@ -419,15 +441,8 @@ class PDFConverter(Converter):
         overlay_buffer = BytesIO()
         c = canvas.Canvas(overlay_buffer, pagesize=(page_width, page_height))
 
-        font_map = {
-            "Arial": "Helvetica",
-            "Times": "Times-Roman",
-            "Courier": "Courier",
-            "Helvetica": "Helvetica",
-            "Symbol": "Symbol",
-            "ZapfDingbats": "ZapfDingbats",
-        }
-        reportlab_font = font_map.get(font, "Helvetica")
+        reportlab_font = self._resolve_font(font)
+        self._warn_missing_glyphs(text=text, font_name=reportlab_font)
 
         c.setFont(reportlab_font, font_size)
 
@@ -446,6 +461,54 @@ class PDFConverter(Converter):
 
         return overlay_page, overlay_buffer
 
+    def _resolve_font(self, font_name: str) -> str:
+        """
+        Resolve the embedded font or an existing alias, retaining the Helvetica fallback.
+
+        Args:
+            font_name (str): The configured or per-item font name.
+
+        Returns:
+            str: The name to pass to ReportLab.
+        """
+        if font_name == self._registered_font:
+            return font_name
+        return self._FONT_ALIASES.get(font_name, "Helvetica")
+
+    @staticmethod
+    def _warn_missing_glyphs(*, text: str | bytes, font_name: str) -> None:
+        """
+        Warn when text cannot be represented by the selected font or its substitutions.
+
+        Args:
+            text (str | bytes): Text to render, with bytes interpreted as UTF-8.
+            font_name (str): The resolved ReportLab font name.
+        """
+        font = pdfmetrics.getFont(font_name)
+        characters = set(text.decode("utf-8") if isinstance(text, bytes) else text)
+        missing = set()
+        for char in characters:
+            if char.isspace():
+                continue
+            if isinstance(font, TTFont):
+                if not font.face.charToGlyph.get(ord(char), 0):
+                    missing.add(char)
+                continue
+            for substitute in [font, *font.substitutionFonts]:
+                try:
+                    char.encode(substitute.encName)
+                    break
+                except UnicodeEncodeError:
+                    continue
+            else:
+                missing.add(char)
+        if missing:
+            logger.warning(
+                "The PDF font cannot render %d distinct character(s). "
+                "Set font_path to a TrueType font that covers the text; otherwise characters may appear as boxes.",
+                len(missing),
+            )
+
     async def _serialize_pdf_async(self, pdf_bytes: bytes, *, content: str) -> DataTypeSerializer:
         """
         Serialize the generated PDF using a data serializer.
@@ -462,13 +525,15 @@ class PDFConverter(Converter):
         extension = original_filename_ending[1:] if original_filename_ending else "pdf"
 
         # When modifying an existing PDF, preserve the source file's stem in the output filename so the
-        # provenance of the template is retained (e.g. "Jonathon_Sanchez.pdf" -> "<ticks>_Jonathon_Sanchez.pdf").
-        # A numeric prefix keeps the name unique across conversions. Generated (non-template) PDFs keep the
-        # default numeric-only serializer name.
+        # provenance of the template is retained (e.g. "Jonathon_Sanchez.pdf" ->
+        # "<ticks><random>_<stem>.pdf"). The random suffix keeps concurrent conversions that share the
+        # same clock tick from overwriting each other. Generated (non-template) PDFs keep the default
+        # numeric-only serializer name.
         output_filename = None
         if self._existing_pdf_path:
             ticks = int(time.time() * 1_000_000)
-            output_filename = f"{ticks}_{self._existing_pdf_path.stem}"
+            unique_suffix = uuid.uuid4().int & 0xFFFFFFFF
+            output_filename = f"{ticks}{unique_suffix:010d}_{self._existing_pdf_path.stem}"
 
         pdf_serializer = data_serializer_factory(
             category="prompt-memory-entries",

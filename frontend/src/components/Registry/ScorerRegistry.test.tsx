@@ -112,7 +112,7 @@ describe('ScorerRegistry', () => {
     await user.hover(within(cells[3]).getByText('95.7%'))
     expect(await screen.findByRole('tooltip')).toHaveTextContent('Recorded value: 0.95678')
     expect(screen.queryByText('More metrics')).not.toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: 'Num responses' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Responses scored' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Identity for wrapped-judge' }))
     const details = screen.getByRole('region', { name: 'Identity for wrapped-judge' })
     expect(JSON.parse(details.textContent ?? '')).toEqual(evaluated.identifier)

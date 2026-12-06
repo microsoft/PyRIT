@@ -40,6 +40,7 @@ from pyrit.models import (
     Parameter,
     ScenarioDatasetSizeCap,
     ScenarioDatasetSummary,
+    ScenarioModuleSummary,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     ScenarioRunSizeEstimateRequest,
@@ -64,7 +65,13 @@ from pyrit.scenario.scenarios.airt import Scam
 from pyrit.scenario.scenarios.garak import ApiKey, Exploitation, FigStep
 from pyrit.score import SubStringScorer
 from unit.assert_mocks import make_assert_config, make_assert_result
-from unit.async_utils import TEST_WATCHDOG_SECONDS, get_defined_tasks
+from unit.async_utils import (
+    TEST_WATCHDOG_SECONDS,
+    get_defined_tasks,
+    settle_tasks_async,
+    wait_for_completion_async,
+    wait_for_event_async,
+)
 from unit.mocks import MockPromptTarget, make_technique_class
 
 # The estimate key's registry view when the caller sees no private entries.
@@ -178,6 +185,12 @@ def test_catalog_lists_only_external_scenario_parameters() -> None:
 
     assert [parameter.name for parameter in summary.supported_parameters] == ["max_concurrency"]
     assert summary.supported_parameter_names == ["dataset_config", "max_concurrency"]
+
+
+def test_catalog_names_each_scenario_package() -> None:
+    summary = _metadata_to_registered_scenario(metadata=replace(_make_scenario_metadata(), module="garak"))
+    assert summary.module == "garak"
+    assert _metadata_to_registered_scenario(metadata=_make_scenario_metadata()).module is None
 
 
 def test_catalog_does_not_invent_an_unconfigured_baseline_identity() -> None:
@@ -1071,7 +1084,7 @@ class TestScenarioServiceListScenarios:
         service = ScenarioService()
         service._compute_default_run_size_estimate_async = AsyncMock(side_effect=cancelled_estimate_async)
         waiter = asyncio.create_task(service._get_default_run_size_estimate_async(metadata=metadata))
-        await asyncio.wait_for(started.wait(), timeout=1)
+        await wait_for_event_async(event=started, tasks=[waiter])
 
         service._estimate_tasks[
             (
@@ -1089,7 +1102,9 @@ class TestScenarioServiceListScenarios:
         service._compute_default_run_size_estimate_async = AsyncMock(return_value=estimate)
         assert await service._get_default_run_size_estimate_async(metadata=metadata) == estimate
 
-    async def test_completed_stale_task_cannot_block_inflight_capacity(self) -> None:
+    async def test_completed_stale_task_cannot_block_inflight_capacity(
+        self, *, estimate_watchdog_seconds: float
+    ) -> None:
         """A done task is pruned before the bounded inflight capacity check."""
         metadata = _make_scenario_metadata()
         estimate = ScenarioRunSizeEstimate(
@@ -1112,7 +1127,7 @@ class TestScenarioServiceListScenarios:
 
             result = await asyncio.wait_for(
                 service._get_default_run_size_estimate_async(metadata=metadata),
-                timeout=1,
+                timeout=TEST_WATCHDOG_SECONDS,
             )
 
         assert result == estimate
@@ -1214,7 +1229,7 @@ class TestScenarioServiceListScenarios:
 
         catalog_task = asyncio.create_task(service.list_scenarios_async())
         try:
-            await asyncio.wait_for(two_started.wait(), timeout=30)
+            await wait_for_event_async(event=two_started, tasks=[catalog_task])
             await asyncio.sleep(0)
 
             assert service._run_default_estimate_async.await_count == 2
@@ -1410,18 +1425,18 @@ class TestScenarioServiceListScenarios:
                 cache_key=(metadata.registry_name, metadata.scenario_version),
             )
         )
-        await asyncio.wait_for(started.wait(), timeout=1)
+        await wait_for_event_async(event=started, tasks=[compute_task])
 
         compute_task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await compute_task
 
-        await asyncio.wait_for(cancelled.wait(), timeout=1)
+        await asyncio.wait_for(cancelled.wait(), timeout=TEST_WATCHDOG_SECONDS)
         assert service._estimate_semaphore.locked()
         assert len(service._timed_out_estimate_workers) == 1
 
         release.set()
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(TEST_WATCHDOG_SECONDS):
             while service._timed_out_estimate_workers:
                 await asyncio.sleep(0)
 
@@ -1475,13 +1490,13 @@ class TestScenarioServiceListScenarios:
             try:
                 with patch("pyrit.backend.services.scenario_service._DEFAULT_ESTIMATE_TIMEOUT_SECONDS", 0.02):
                     first_result = await service._get_default_run_size_estimate_async(metadata=first_metadata)
-                await asyncio.wait_for(first_started.wait(), timeout=10)
+                await asyncio.wait_for(first_started.wait(), timeout=TEST_WATCHDOG_SECONDS)
 
                 with patch.object(service._estimate_semaphore, "acquire", side_effect=acquire_second_async):
                     second_task = asyncio.create_task(
                         service._get_default_run_size_estimate_async(metadata=second_metadata)
                     )
-                    await asyncio.wait_for(second_waiting.wait(), timeout=10)
+                    await wait_for_event_async(event=second_waiting, tasks=[second_task])
 
                     assert first_started.is_set()
                     assert service._estimate_semaphore.locked()
@@ -1489,12 +1504,12 @@ class TestScenarioServiceListScenarios:
                     assert not second_task.done()
 
                     release_first.set()
-                    second_result = await asyncio.wait_for(second_task, timeout=10)
+                    second_result = await wait_for_completion_async(future=second_task)
             finally:
                 release_first.set()
                 tasks = [*service._estimate_tasks.values(), *service._timed_out_estimate_workers]
                 tasks.extend(get_defined_tasks(second_task))
-                await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=10)
+                await settle_tasks_async(*tasks)
 
         assert first_result.estimated_attack_count is None
         assert first_result.note is not None and "timed out" in first_result.note
@@ -1808,7 +1823,7 @@ class TestScenarioServiceListScenarios:
             for index in range(3)
         ]
         try:
-            await asyncio.wait_for(two_started.wait(), timeout=30)
+            await wait_for_event_async(event=two_started, tasks=tasks)
             await asyncio.sleep(0)
 
             assert service._estimate_configured_run_size_async.await_count == 2
@@ -1849,10 +1864,10 @@ class TestScenarioServiceListScenarios:
         service._run_default_estimate_async = AsyncMock(side_effect=estimate_async)
 
         estimate_task = asyncio.create_task(service._get_default_run_size_estimate_async(metadata=metadata))
-        await asyncio.wait_for(started.wait(), timeout=1)
+        await wait_for_event_async(event=started, tasks=[estimate_task])
         catalog = await asyncio.wait_for(
             service.list_scenarios_async(include_estimates=False),
-            timeout=1,
+            timeout=TEST_WATCHDOG_SECONDS,
         )
         assert not estimate_task.done()
 
@@ -2237,6 +2252,28 @@ class TestScenarioRoutes:
             data = response.json()
             assert data["items"] == []
             assert data["pagination"]["has_more"] is False
+
+    def test_list_scenario_modules_returns_registry_packages(self, client: TestClient) -> None:
+        """GET /api/scenarios/modules returns the registry's packages in its order."""
+        modules = [
+            ScenarioModuleSummary(name="airt", display_name="AI Red Team", description="Harm-area scenarios."),
+            ScenarioModuleSummary(name="garak", display_name="Garak", description="Ports of garak probes."),
+        ]
+        with patch.object(ScenarioService, "__init__", lambda self: None):
+            service = ScenarioService()
+        service._registry = MagicMock()
+        service._registry.list_modules.return_value = modules
+
+        with patch("pyrit.backend.routes.scenarios.get_scenario_service", return_value=service):
+            response = client.get("/api/scenarios/modules")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json() == {
+            "items": [
+                {"name": "airt", "display_name": "AI Red Team", "description": "Harm-area scenarios."},
+                {"name": "garak", "display_name": "Garak", "description": "Ports of garak probes."},
+            ]
+        }
 
     def test_list_scenarios_rejects_stale_cursor(self, client: TestClient) -> None:
         """Test that a stale catalog cursor returns the standard 400 problem detail."""

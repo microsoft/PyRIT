@@ -3,7 +3,7 @@ import { Badge, type BadgeProps } from '@fluentui/react-components'
 import type { RegistryEntryOrigin } from '@/types'
 import { ORIGIN_LABELS } from '@/utils/registryOrigin'
 
-const ORIGIN_BADGE_COLORS: Record<RegistryEntryOrigin, BadgeProps['color']> = {
+const ORIGIN_BADGE_COLORS: Record<RegistryEntryOrigin, NonNullable<BadgeProps['color']>> = {
   saved: 'success',
   configuration: 'informative',
   temporary: 'warning',

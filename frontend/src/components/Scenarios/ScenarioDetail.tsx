@@ -32,6 +32,7 @@ import ChatScorerPicker from '@/components/Chat/ChatScorerPicker'
 import TargetSelect from '@/components/Config/TargetSelect'
 import TechniqueEditor from '@/components/Techniques/TechniqueEditor'
 import { useConversationDraft } from '@/hooks/useConversationDraft'
+import { useDatasetAutoLoad } from '@/hooks/useDatasetAutoLoad'
 import { useRuntime } from '@/hooks/useRuntime'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import { useRunTechniqueEditor } from '@/hooks/useRunTechniqueEditor'
@@ -72,7 +73,10 @@ import { useScenarioDetailStyles } from './ScenarioDetail.styles'
 import ScenarioEstimateSection from './ScenarioEstimateSection'
 import ScenarioRunPreviewDialog from './ScenarioRunPreviewDialog'
 import ScenarioTechniqueSection from './ScenarioTechniqueSection'
-import { datasetTotalLimit, scenarioDatasetDefaults, scenarioDatasetOptions } from './datasetPresentation'
+import {
+  datasetCanRefresh, datasetLoadingChoice, datasetRegenerates, datasetsNeedingImport, datasetTotalLimit,
+  scenarioDatasetDefaults, scenarioDatasetOptions,
+} from './datasetPresentation'
 import { formatCarriedParameterPreview } from './scenarioLaunchPresentation'
 import { normalizeScenarioMarkdown } from './scenarioMarkdown'
 import { carriedPresetScenarioParams, seedPresetTechniques, untouchedPresetScenarioParams } from './scenarioPresetSeed'
@@ -105,9 +109,12 @@ import {
   requiresDatasetSelection,
   supportsParameter,
   usesCompatibleDatasetPicker,
+  usesScenarioDatasets,
 } from './scenarioLaunchRequest'
 import ScenarioDatasetTable from './ScenarioDatasetTable'
+import { BACK_TO_LAUNCH_LABEL, launchBackPath, type ScenarioLaunchNavigationState } from './scenarioRunNavigation'
 import DatasetActions from './DatasetActions'
+import { fluentRef } from '@/utils/fluentRef'
 
 function targetOptionLabel(target: TargetInstance): string {
   const modelName = targetModelName(target)
@@ -133,9 +140,9 @@ interface ScorerPickerData {
 
 interface ScenarioDetailProps extends ScorerPickerData {
   /** A saved run to start from, or undefined for a fresh form. */
-  initialRun?: RunScenarioRequest
+  initialRun?: RunScenarioRequest | undefined
   /** The scan the saved run came from, for the back link. */
-  sourceRunId?: string
+  sourceRunId?: string | undefined
   targets: TargetInstance[]
   defaultObjectiveTarget: TargetInstance | null
   defaultAdversarialTarget: TargetInstance | null
@@ -179,11 +186,12 @@ interface ScenarioDetailStateFrameProps {
 
 function ScenarioDetailStateFrame({ children }: ScenarioDetailStateFrameProps) {
   const styles = useScenarioDetailStyles()
+  const location = useLocation()
   return (
     <section className={styles.root} data-testid="scenario-detail" aria-label="Scenario detail">
       <div className={styles.content}>
-        <Link to="/scanner/launch" className={styles.backLink}>
-          <ArrowLeftRegular /> Back to scanners
+        <Link to={launchBackPath(location.state as ScenarioLaunchNavigationState | null)} className={styles.backLink}>
+          <ArrowLeftRegular /> {BACK_TO_LAUNCH_LABEL}
         </Link>
         {children}
       </div>
@@ -342,8 +350,8 @@ function ScenarioDetailContent({
 }
 
 interface ScenarioLaunchFormProps extends ScorerPickerData {
-  initialRun?: RunScenarioRequest
-  sourceRunId?: string
+  initialRun?: RunScenarioRequest | undefined
+  sourceRunId?: string | undefined
   scenario: RegisteredScenario
   /** Seeds the initial form state only; edits are never written back to the preset. */
   preset?: ScenarioPresetResponse | null
@@ -471,7 +479,7 @@ function ScenarioLaunchForm({
       preset,
       seededTechniques: techniqueSeed.techniques,
       initialRun,
-      datasetNames: takesLinkedDatasets && linkedDatasetNames.length > 0 ? linkedDatasetNames : undefined,
+      ...(takesLinkedDatasets && linkedDatasetNames.length > 0 ? { datasetNames: linkedDatasetNames } : {}),
     }),
   )
   const {
@@ -487,11 +495,11 @@ function ScenarioLaunchForm({
   } = form
   const setDatasetEdits = useCallback(
     (edits: ScenarioDatasetRequest) => dispatch({ type: 'setDatasetEdits', edits }),
-    [],
+    [dispatch],
   )
   const setDatasetError = useCallback(
     (error: string | null) => dispatch({ type: 'setDatasetError', error }),
-    [],
+    [dispatch],
   )
   const updateScenarioParam = (name: string, value: ParameterFormValue): void => {
     dispatch({ type: 'setParam', name, value })
@@ -591,7 +599,6 @@ function ScenarioLaunchForm({
     linkedDatasetError,
   ])
   const estimateResult = useMemo(() => buildEstimateRequest(launchInput), [launchInput])
-  const requestResult = useMemo(() => buildRunRequest(launchInput), [launchInput])
   const estimateRequest = useMemo(
     () => estimateResult.ok ? estimateResult.request : null,
     [estimateResult],
@@ -641,6 +648,11 @@ function ScenarioLaunchForm({
   const effectiveDatasets = datasetProjection?.effective_datasets ?? datasetDefaults
   const datasetOptions: ScenarioDatasetOptions = datasetProjection?.dataset_options
     ?? scenarioDatasetOptions(scenario)
+  const prepareDatasetsInBackground = usesScenarioDatasets(scenario, datasetDefaults)
+  const requestResult = useMemo(
+    () => buildRunRequest({ ...launchInput, prepareDatasetsInBackground }),
+    [launchInput, prepareDatasetsInBackground],
+  )
   const selectedDatasetNames = (datasetEdits.sources ?? datasetDefaults.sources).map((source) => source.name)
   // The server enforces the scenario's declared minimum. Launch scan presents it on the required picker in the
   // library's wording; the estimate's own rejection can be about another field, so it stays in the run estimate.
@@ -658,13 +670,54 @@ function ScenarioLaunchForm({
       reloadDatasetMetadata()
     }
   }, [datasetSelectionKey, reloadDatasetMetadata, compatibleDatasetsOnly])
+  // Selected datasets that are missing and have a source load on their own under Cached, each name once per page
+  // visit (scenario and runtime generation). Regenerate fetches every dataset again when the scan starts, so
+  // loading them now would fetch twice. Compatible-only choices are already stored, and the preset editor never
+  // loads. A catalog reload that still omits or reports a tried name as missing starts nothing.
+  const regeneratesDatasets = datasetLoadingChoice(datasetEdits, datasetDefaults) === 'always'
+  const selectedDatasetSettings = (name: string) => effectiveDatasets.sources.find((source) => source.name === name)
+    ?? datasetDefaults.sources.find((source) => source.name === name)
+  // A load plans the whole selection, so one selected dataset that is missing and has no source fails it before
+  // anything is fetched. Nothing loads, and no Retry is offered, until that dataset is imported; the table names it.
+  const selectionNeedsImport = datasetsNeedingImport(
+    selectedDatasetNames, datasetMetadata.items, selectedDatasetSettings,
+    !datasetMetadata.loading && datasetMetadata.error === null,
+  ).length > 0
+  const autoLoadNames = compatibleDatasetsOnly || regeneratesDatasets || staleSelection || !runtime.ready
+    || estimateRequest === null || datasetMetadata.loading || datasetMetadata.error !== null || selectionNeedsImport
+    ? [] : selectedDatasetNames.filter((name) => {
+      const metadata = datasetMetadata.items.find((item) => item.name === name)
+      return metadata !== undefined && !metadata.loaded && datasetCanRefresh(metadata, selectedDatasetSettings(name))
+    })
+  const loadSelectedDatasets = datasetMetadata.loadSelected
+  const startDatasetLoad = useCallback((names: string[]) => {
+    if (estimateRequest !== null) void loadSelectedDatasets(scenario.scenario_name, estimateRequest, names)
+  }, [estimateRequest, loadSelectedDatasets, scenario.scenario_name])
+  const retryDatasetLoads = useDatasetAutoLoad(
+    JSON.stringify([scenario.scenario_name, runtime.generation]), autoLoadNames, startDatasetLoad,
+  )
+  // Nothing loads while the listing has failed, so a load Retry also checks the datasets again.
+  const datasetListingFailed = datasetMetadata.error !== null
+  const retryFailedDatasetLoads = useCallback((names: string[]) => {
+    retryDatasetLoads(names)
+    if (datasetListingFailed) reloadDatasetMetadata()
+  }, [retryDatasetLoads, datasetListingFailed, reloadDatasetMetadata])
   const confirmedDatasetSettings = currentDatasetEstimate?.status === 'resolved'
     ? currentDatasetEstimate.datasetSettings : undefined
   const checkingRefreshPolicies = supportsDatasets && selectedDatasetNames.length > 0 && currentDatasetEstimate === null
   const unconfirmedRefreshPolicies = supportsDatasets && selectedDatasetNames.length > 0
     && !checkingRefreshPolicies && confirmedDatasetSettings === undefined
-  const refreshDatasets = [...new Set((confirmedDatasetSettings?.sources ?? [])
-    .filter((source) => source.fetch === 'always').map((source) => source.name))]
+  // A stored dataset that can't refresh keeps its copy under Regenerate, so only datasets that can refresh are
+  // named. One the listing can't describe yet stays named, and is reported below as unchecked.
+  const refreshSources = (confirmedDatasetSettings?.sources ?? []).filter((source) => {
+    const metadata = datasetMetadata.items.find((item) => item.name === source.name)
+    return source.fetch === 'always' && (metadata === undefined || datasetCanRefresh(metadata, source))
+  })
+  const refreshDatasets = [...new Set(refreshSources.map((source) => source.name))]
+  // Regenerating runs generation again, which costs model calls, so these datasets are named on their own.
+  const regeneratedDatasets = [...new Set(refreshSources.filter((source) => datasetRegenerates(
+    datasetMetadata.items.find((item) => item.name === source.name), source,
+  )).map((source) => source.name))]
   const editedRefreshDatasets = refreshDatasets.filter((name) => {
     const metadata = datasetMetadata.items.find((item) => item.name === name)
     return metadata?.loaded && (!metadata.origins?.length
@@ -716,8 +769,11 @@ function ScenarioLaunchForm({
       // The launched request is the one this render built, so it is still current here.
       if (requestResult.ok) rememberScanTargets(targets, requestResult.request)
       if (!compatibleDatasetsOnly) datasetMetadata.reload()
-      navigate(scenarioRunRoutePath(summary.scenario_result_id), {
-        state: { scenarioName: scenario.scenario_name },
+      void navigate(scenarioRunRoutePath(summary.scenario_result_id), {
+        state: {
+          scenarioName: scenario.scenario_name,
+          launchSearch: (location.state as ScenarioLaunchNavigationState | null)?.launchSearch,
+        },
       })
     },
   })
@@ -867,8 +923,13 @@ function ScenarioLaunchForm({
       aria-labelledby="scenario-detail-title"
     >
       <div className={styles.content}>
-        <Link to={sourceRunId ? scenarioRunRoutePath(sourceRunId) : '/scanner/launch'} className={styles.backLink}>
-          <ArrowLeftRegular /> {sourceRunId ? 'Back to scan' : 'Back to scanners'}
+        <Link
+          to={sourceRunId
+            ? scenarioRunRoutePath(sourceRunId)
+            : launchBackPath(location.state as ScenarioLaunchNavigationState | null)}
+          className={styles.backLink}
+        >
+          <ArrowLeftRegular /> {sourceRunId ? 'Back to scan' : BACK_TO_LAUNCH_LABEL}
         </Link>
 
         <div className={styles.headerText}>
@@ -937,7 +998,7 @@ function ScenarioLaunchForm({
               </MessageBar>
             )}
             {apiError && (
-              <MessageBar intent="error" ref={apiErrorRef} tabIndex={-1}>
+              <MessageBar intent="error" ref={fluentRef(apiErrorRef)} tabIndex={-1}>
                 <MessageBarBody role="alert">{apiError}</MessageBarBody>
               </MessageBar>
             )}
@@ -1078,14 +1139,8 @@ function ScenarioLaunchForm({
                 options={supportsDatasets ? datasetOptions : { ...datasetOptions, mode: 'fixed', supports_overrides: false }}
                 datasets={datasetMetadata.items} disabled={submitting}
                 loading={datasetMetadata.loading} metadataError={datasetMetadata.error}
-                preparing={datasetMetadata.preparing} loadError={datasetMetadata.loadError}
-                loadEnabled={runtime.ready && !staleSelection && estimateRequest !== null
-                  && confirmedDatasetSettings !== undefined
-                  && !confirmedDatasetSettings.sources.some((source) => source.fetch === 'always'
-                    && !datasetMetadata.items.some((item) => item.name === source.name && item.loaded))}
-                onLoad={compatibleDatasetsOnly ? undefined : () => {
-                  if (estimateRequest) void datasetMetadata.loadSelected(scenario.scenario_name, estimateRequest)
-                }}
+                loadingNames={datasetMetadata.loadingNames} loadErrors={datasetMetadata.loadErrors}
+                {...(selectionNeedsImport ? {} : { onRetryLoad: retryFailedDatasetLoads })}
                 compatibleOnly={compatibleDatasetsOnly}
                 required={datasetRequired} selectionError={datasetSelectionError} pickerRef={datasetPickerRef}
                 onReload={datasetMetadata.reload} onChange={setDatasetEdits} onValidationChange={setDatasetError}
@@ -1152,11 +1207,11 @@ function ScenarioLaunchForm({
 
             <section className={styles.launchSection} aria-label="Launch scan">
               <Button
-                ref={launchButtonRef}
+                ref={fluentRef(launchButtonRef)}
                 className={styles.launchButton}
                 appearance="primary"
                 type="submit"
-                disabled={!runtime.ready || !defaultsReady || staleSelection || unavailableSelection || submitting || conversationBusy || Boolean(techniqueEditError) || techniqueSelectionError !== null || datasetMetadata.preparing || (supportsDatasets && datasetError !== null) || linkedDatasetError !== null}
+                disabled={!runtime.ready || !defaultsReady || staleSelection || unavailableSelection || submitting || conversationBusy || Boolean(techniqueEditError) || techniqueSelectionError !== null || (supportsDatasets && datasetError !== null) || linkedDatasetError !== null}
                 data-testid="launch-scenario-btn"
               >
                 Launch scan
@@ -1215,6 +1270,7 @@ function ScenarioLaunchForm({
               // A rejected request cannot launch, so its refresh effects do not apply.
               unconfirmed: unconfirmedRefreshPolicies && runEstimate.rejection === null,
               refreshed: refreshDatasets,
+              regenerated: regeneratedDatasets,
               edited: editedRefreshDatasets,
               unchecked: uncheckedRefreshDatasets,
             }}

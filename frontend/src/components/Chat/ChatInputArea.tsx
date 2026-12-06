@@ -4,6 +4,7 @@ import { Button, Caption1, MessageBar, MessageBarBody, MessageBarActions, Popove
 import { SendRegular, DismissRegular, InfoRegular, CopyRegular, WarningRegular, SettingsRegular, ArrowSyncRegular } from '@fluentui/react-icons'
 
 import type { AttackTargetResolutionStatus, ChatSendOutcome, ConvertedFileChip, MessageAttachment, MultiSendOptions, PieceConversion, RequestGenerationDraft, TargetInstance, UndoLastSendAction } from '@/types'
+import { acceptsFileType, describeFileTypes, fileMimeType } from '@/utils/fileTypes'
 import { isTargetResolutionBlocking } from '@/utils/targetIdentity'
 import { useAttachmentUploads } from '@/hooks/useAttachmentUploads'
 
@@ -21,7 +22,7 @@ interface StatusBannerProps {
   text: string
   buttonText?: string
   buttonIcon?: React.ReactElement
-  onButtonClick?: () => void
+  onButtonClick?: (() => void) | undefined
   testId: string
   className: string
   textClassName: string
@@ -35,7 +36,8 @@ function StatusBanner({ icon, text, buttonText, buttonIcon, onButtonClick, testI
       {icon}
       <Text className={textClassName} size={300}>{text}</Text>
       {onButtonClick && buttonText && (
-        <Button className={buttonClassName} appearance="primary" icon={buttonIcon}
+        <Button className={buttonClassName} appearance="primary"
+          {...(buttonIcon ? { icon: buttonIcon } : {})}
           onClick={onButtonClick} data-testid={buttonTestId}>{buttonText}</Button>
       )}
     </div>
@@ -44,10 +46,10 @@ function StatusBanner({ icon, text, buttonText, buttonIcon, onButtonClick, testI
 
 interface TargetResolutionBannerProps {
   status: AttackTargetResolutionStatus
-  activeTarget?: TargetInstance | null
-  onRetry?: () => void
-  onConfigureTarget?: () => void
-  onUseAsTemplate?: () => void
+  activeTarget?: TargetInstance | null | undefined
+  onRetry?: (() => void) | undefined
+  onConfigureTarget?: (() => void) | undefined
+  onUseAsTemplate?: (() => void) | undefined
   styles: ReturnType<typeof usePromptEditorStyles>
 }
 
@@ -92,6 +94,18 @@ function getUnsupportedAttachmentTypes(attachments: MessageAttachment[], activeT
   }).map((attachment: MessageAttachment) => attachment.type))]
 }
 
+/** Explain which attached files the target's file types exclude; like PyRIT, the file extension decides the type. */
+function getRefusedFileReason(attachments: MessageAttachment[], activeTarget: TargetInstance | null | undefined): string | null {
+  const capabilities = activeTarget?.capabilities
+  if (!capabilities?.supported_input_modalities?.includes('binary_path')) return null
+  const refused = attachments.filter((attachment: MessageAttachment) => attachment.type === 'file'
+    && !acceptsFileType(capabilities.input_file_types, fileMimeType({ name: attachment.name, type: attachment.mimeType })))
+  if (refused.length === 0) return null
+  const accepts = capabilities.input_file_types?.length
+    ? `accepts only these file types: ${describeFileTypes(capabilities.input_file_types)}` : 'accepts no files'
+  return `This target ${accepts}. Remove ${refused.map((attachment: MessageAttachment) => attachment.name).join(', ')} to send.`
+}
+
 function getUnsupportedConverterOutputTypes(converterOutputDataTypes: string[], activeTarget: TargetInstance | null | undefined): string[] {
   if (!activeTarget?.capabilities?.supported_input_modalities) return []
   const supported = new Set(activeTarget.capabilities.supported_input_modalities)
@@ -113,8 +127,8 @@ export interface ChatInputAreaHandle {
 interface ChatInputAreaProps {
   generationDraft?: RequestGenerationDraft
   onGenerationDraftChange?: (value: RequestGenerationDraft) => void
-  undoLastSend?: UndoLastSendAction
-  repeatDisabledReason?: string
+  undoLastSend?: UndoLastSendAction | undefined
+  repeatDisabledReason?: string | undefined
   onSend: (
     originalValue: string,
     convertedValue: string | undefined,
@@ -131,12 +145,11 @@ interface ChatInputAreaProps {
   operatorLocked?: boolean
   crossTargetLocked?: boolean
   targetResolutionStatus?: AttackTargetResolutionStatus
-  onRetryTargetResolution?: () => void
+  onRetryTargetResolution?: (() => void) | undefined
   onUseAsTemplate?: () => void
-  attackOperator?: string
+  attackOperator?: string | undefined
   onConfigureTarget?: () => void
   onBrowseSeedPrompts?: () => void
-  showSeedInspiration?: boolean
   onToggleConverterPanel: () => void
   isConverterPanelOpen: boolean
   onInputChange: (value: string) => void
@@ -164,8 +177,8 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(functi
   onSend, conversionRevisionKey = '', disabled = false, fileDropEnabled = true, disabledReasons = [], sendDisabled = false, sendDisabledReasons = [], activeTarget,
   operatorLocked = false, crossTargetLocked = false,
   targetResolutionStatus = 'idle', onRetryTargetResolution, onUseAsTemplate, attackOperator, onConfigureTarget,
-  onBrowseSeedPrompts, showSeedInspiration = false,
-  onToggleConverterPanel, isConverterPanelOpen = false, onInputChange, onAttachmentsChange,
+  onBrowseSeedPrompts,
+  onToggleConverterPanel, isConverterPanelOpen, onInputChange, onAttachmentsChange,
   convertedValue, onClearConversion, onClearAllConversions, onConvertedValueChange,
   converterOutputDataTypes = [], mediaConversions = [], onClearMediaConversion, convertedFileChip,
   onClearConvertedFileChip, showSystemPrompt = false, supportsSystemPrompt = false, systemPrompt = '', onSystemPromptChange,
@@ -248,16 +261,16 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(functi
   }))
 
   const convertedAttachmentIds = new Set(mediaConversions.map((conversion) => conversion.pieceId))
-  const unsupportedAttachmentTypes = getUnsupportedAttachmentTypes(
-    attachments.filter((attachment: MessageAttachment) => !attachment.draftId || !convertedAttachmentIds.has(attachment.draftId)),
-    activeTarget,
-  )
+  const sentAttachments = attachments.filter((attachment: MessageAttachment) => !attachment.draftId || !convertedAttachmentIds.has(attachment.draftId))
+  const unsupportedAttachmentTypes = getUnsupportedAttachmentTypes(sentAttachments, activeTarget)
+  const refusedFileReason = getRefusedFileReason(sentAttachments, activeTarget)
   const unsupportedConverterOutputTypes = getUnsupportedConverterOutputTypes(
     [...converterOutputDataTypes, ...mediaConversions.map((conversion) => conversion.convertedDataType)], activeTarget,
   )
   const unsupportedModalityReasons = [
     ...(unsupportedAttachmentTypes.length > 0
       ? [`This target does not support ${unsupportedAttachmentTypes.join(', ')} attachments. Remove them to send.`] : []),
+    ...(refusedFileReason ? [refusedFileReason] : []),
     ...(unsupportedConverterOutputTypes.length > 0
       ? [`The selected converter produces ${unsupportedConverterOutputTypes.map((type: string) => type.replace('_path', '')).join(', ')} output, which this target does not support.`] : []),
   ]
@@ -299,15 +312,6 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(functi
 
   return <div className={styles.root}>
     <div className={styles.inputContainer}>
-      {showSeedInspiration && onBrowseSeedPrompts && (
-        <div className={styles.seedInspiration} data-testid="seed-inspiration-callout">
-          <Text size={200}>Need inspiration? Browse seed prompts already loaded in memory.</Text>
-          <Button appearance="subtle" className={styles.touchTarget} onClick={onBrowseSeedPrompts}
-            data-testid="browse-seed-prompts-btn">
-            Browse seed prompts
-          </Button>
-        </div>
-      )}
       {isTargetResolutionBlocking(targetResolutionStatus) ? (
         <TargetResolutionBanner status={targetResolutionStatus} activeTarget={activeTarget} onRetry={onRetryTargetResolution}
           onConfigureTarget={onConfigureTarget} onUseAsTemplate={onUseAsTemplate} styles={styles} />
@@ -403,10 +407,23 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(functi
         </div>
         </>
       )}
-      {onBrowseSeedPrompts && <Button appearance="subtle" className={styles.touchTarget}
-        aria-label="Browse seed prompts from composer" onClick={onBrowseSeedPrompts}>
-        Seed prompts
-      </Button>}
+      {onBrowseSeedPrompts && (
+        <div className={styles.seedPromptActions}>
+          <Button appearance="subtle" size="small" className={styles.seedInspiration}
+            onClick={onBrowseSeedPrompts} data-testid="browse-seed-prompts-btn">
+            <svg className={styles.clippy} width="36" height="48" viewBox="0 0 28 36"
+              aria-hidden="true" focusable="false" data-testid="seed-prompts-clippy">
+              <path d="M20 15V9a7 7 0 0 0-14 0v17a5 5 0 0 0 10 0V13a3 3 0 0 0-6 0v12"
+                fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+              <ellipse cx="10" cy="11" rx="3" ry="3.5" className={styles.clippyEye} />
+              <ellipse cx="17" cy="11" rx="3" ry="3.5" className={styles.clippyEye} />
+              <circle cx="10.5" cy="11.5" r="1" fill="currentColor" />
+              <circle cx="17.5" cy="11.5" r="1" fill="currentColor" />
+            </svg>
+            <span>Need inspiration? <span className={styles.seedPromptLink}>Browse seed prompts</span></span>
+          </Button>
+        </div>
+      )}
     </div>
   </div>
 })
