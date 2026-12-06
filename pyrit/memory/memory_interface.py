@@ -204,7 +204,11 @@ from pyrit.models import (
     sort_message_pieces,
 )
 from pyrit.models.operation import operation_name_key
-from pyrit.models.results.attack_result import ATTRIBUTION_FIELDS, ATTRIBUTION_VALUE_MAX_LENGTH
+from pyrit.models.results.attack_result import (
+    ATTRIBUTION_FIELDS,
+    ATTRIBUTION_VALUE_MAX_LENGTH,
+    normalize_legacy_attack_attribution,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.sql import SQLColumnExpression
@@ -7821,6 +7825,47 @@ class MemoryInterface(abc.ABC):
         )
         return session.get(AttackResultEntry, result_id, populate_existing=True)
 
+    @staticmethod
+    def _normalize_attack_result_label_update(
+        *, entry: AttackResultEntry, update_fields: dict[str, Any]
+    ) -> dict[str, Any]:
+        """
+        Move legacy ``labels.operator`` / ``labels.operation`` aliases in an update to their columns.
+
+        Stored rows are read back through ``AttackResult``, which rejects a legacy alias that disagrees
+        with the dedicated column. Applying the same normalization as an insert keeps an update from
+        committing a row that every later read would fail on.
+
+        TODO(PyRIT 1.4): Remove with legacy attribution label aliases.
+
+        Args:
+            entry (AttackResultEntry): The row being updated, for its current attribution values.
+            update_fields (dict[str, Any]): The requested column updates.
+
+        Returns:
+            dict[str, Any]: The update fields with the aliases moved to the columns they name, or the input
+                when there are none.
+
+        Raises:
+            ValueError: If an alias is invalid or conflicts with the row's (or the update's) dedicated value.
+        """
+        labels = update_fields.get("labels")
+        if not labels or not any(field in labels for field in ATTRIBUTION_FIELDS):
+            return update_fields
+        remaining, operator, operation = normalize_legacy_attack_attribution(
+            labels=labels,
+            operator=update_fields.get("operator", entry.operator),
+            operation=update_fields.get("operation", entry.operation),
+        )
+        normalized = {**update_fields, "labels": remaining or None}
+        # Write only the columns this update names, so the row's other attribution column is not
+        # rewritten with the value read before the update (a concurrent change would be lost).
+        resolved = {"operator": operator, "operation": operation}
+        for attribution_field in ATTRIBUTION_FIELDS:
+            if attribution_field in labels or attribution_field in update_fields:
+                normalized[attribution_field] = resolved[attribution_field]
+        return normalized
+
     def _execute_update_attack_result(self, *, conversation_id: str, update_fields: dict[str, Any]) -> bool:
         """
         Update specific fields of an existing AttackResultEntry identified by conversation_id.
@@ -7838,7 +7883,8 @@ class MemoryInterface(abc.ABC):
             bool: True if the update was successful, False if the entry was not found.
 
         Raises:
-            ValueError: If update_fields is empty.
+            ValueError: If update_fields is empty, or a legacy ``labels.operator`` /
+                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
         """
         if not update_fields:
             raise ValueError("update_fields must not be empty")
@@ -7853,6 +7899,7 @@ class MemoryInterface(abc.ABC):
         # When duplicate rows exist for the same conversation_id (legacy bug),
         # pick the newest entry — it has the most up-to-date data.
         target_entry = max(entries, key=lambda e: e.timestamp)
+        update_fields = self._normalize_attack_result_label_update(entry=target_entry, update_fields=update_fields)
         self._update_entries(entries=[target_entry], update_fields=update_fields)
         return True
 
@@ -7866,6 +7913,10 @@ class MemoryInterface(abc.ABC):
 
         Returns:
             True if the update was successful, False if the entry was not found.
+
+        Raises:
+            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid
+                or conflicts with the dedicated value.
         """
         try:
             attack_result_uuid = uuid.UUID(attack_result_id)
@@ -7882,6 +7933,7 @@ class MemoryInterface(abc.ABC):
         )
         if not entries:
             return False
+        update_fields = self._normalize_attack_result_label_update(entry=entries[0], update_fields=update_fields)
         self._update_entries(entries=[entries[0]], update_fields=update_fields)
         return True
 
@@ -13156,7 +13208,8 @@ class MemoryInterface(abc.ABC):
             bool: True if the update was successful, False if the entry was not found.
 
         Raises:
-            ValueError: If update_fields is empty.
+            ValueError: If update_fields is empty, or a legacy ``labels.operator`` /
+                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result, conversation_id=conversation_id, update_fields=update_fields
@@ -13189,6 +13242,10 @@ class MemoryInterface(abc.ABC):
 
         Returns:
             True if the update was successful, False if the entry was not found.
+
+        Raises:
+            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid
+                or conflicts with the dedicated value.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result_by_id, attack_result_id=attack_result_id, update_fields=update_fields
