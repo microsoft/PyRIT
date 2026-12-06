@@ -1001,7 +1001,7 @@ export default function CreateConverterDialog({
                           selectedFile={selectedFiles[parameter.name]}
                         />}
                         {readingFiles[parameter.name] !== undefined && (
-                          <Spinner size="extra-tiny" labelPosition="after"
+                          <Spinner size="extra-tiny" labelPosition="after" className={styles.fileReading}
                             label={`Reading ${readingFiles[parameter.name]}...`} />
                         )}
                       </div>

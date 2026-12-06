@@ -246,6 +246,10 @@ export const useCreateConverterDialogStyles = makeStyles({
   fileButton: {
     ...mobileTouchTargetHeight,
   },
+  // Under the field it belongs to, instead of the Spinner's default centering.
+  fileReading: {
+    justifyContent: 'flex-start',
+  },
   errorText: {
     color: tokens.colorPaletteRedForeground1,
   },
