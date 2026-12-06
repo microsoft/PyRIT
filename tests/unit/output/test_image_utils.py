@@ -63,6 +63,41 @@ def test_blur_image_bytes_blends_indexed_and_bilevel_edges(mode: str) -> None:
         assert 0 < gray.getpixel((15, 4)) < gray.getpixel((16, 4)) < 255
 
 
+def test_blur_image_bytes_blends_16bit_grayscale_edges() -> None:
+    source = Image.new("I;16", (32, 8), 0)
+    source.paste(65535, (16, 0, 32, 8))
+    buffer = io.BytesIO()
+    source.save(buffer, format="PNG")
+
+    result = blur_image_bytes(image_bytes=buffer.getvalue(), radius=3)
+    with Image.open(io.BytesIO(result)) as blurred:
+        gray = blurred.convert("L")
+        assert 0 < gray.getpixel((15, 4)) < gray.getpixel((16, 4)) < 255
+
+
+def test_blur_image_bytes_scales_16bit_grayscale_range() -> None:
+    # Mid-range 16-bit gray must map near mid-range 8-bit gray, not clip to white.
+    source = Image.new("I;16", (8, 8), 32768)
+    buffer = io.BytesIO()
+    source.save(buffer, format="PNG")
+
+    result = blur_image_bytes(image_bytes=buffer.getvalue(), radius=3)
+    with Image.open(io.BytesIO(result)) as blurred:
+        assert 120 <= blurred.convert("L").getpixel((4, 4)) <= 135
+
+
+def test_blur_image_bytes_blends_32bit_integer_edges() -> None:
+    source = Image.new("I", (32, 8), 0)
+    source.paste(255, (16, 0, 32, 8))
+    buffer = io.BytesIO()
+    source.save(buffer, format="TIFF")
+
+    result = blur_image_bytes(image_bytes=buffer.getvalue(), radius=3)
+    with Image.open(io.BytesIO(result)) as blurred:
+        gray = blurred.convert("L")
+        assert 0 < gray.getpixel((15, 4)) < gray.getpixel((16, 4)) < 255
+
+
 def test_blur_image_bytes_preserves_indexed_transparency() -> None:
     source = Image.new("P", (32, 8))
     source.putpalette([255, 0, 0, 0, 0, 255])
