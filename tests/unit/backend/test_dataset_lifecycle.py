@@ -26,6 +26,7 @@ from pyrit.backend.models.datasets import DatasetUploadLimits
 from pyrit.backend.services.dataset_upload_service import _DatasetMultipartParser
 from pyrit.datasets import SeedDatasetDescriptor
 from pyrit.memory import AzureBlobStorageIO, PromptMemoryEntry, SeedEntry, SQLiteMemory
+from pyrit.memory.dataset_mutation import DatasetMutationResult
 from pyrit.memory.memory_models import (
     DatasetLifecycleEntry,
     DatasetMediaEntry,
@@ -296,7 +297,7 @@ async def test_postcommit_native_lease_close_failure_returns_exact_success_and_p
     original_commit = sqlite_instance.commit_dataset_mutation_async
     original_release = sqlite_instance.release_dataset_upload_async
 
-    async def commit_async(**kwargs: Any) -> dict[str, Any]:
+    async def commit_async(**kwargs: Any) -> DatasetMutationResult:
         result = await original_commit(**kwargs)
         committed.set()
         return result
