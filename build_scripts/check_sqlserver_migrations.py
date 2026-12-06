@@ -9,6 +9,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 
 import sqlalchemy as sa
+from alembic import command
 from alembic.script import ScriptDirectory
 
 from pyrit.memory.migration import (
@@ -45,13 +46,53 @@ def _temporary_database() -> Generator[sa.Engine, None, None]:
         admin.dispose()
 
 
+def _parent_revisions(scripts: ScriptDirectory, revision: str) -> tuple[str, ...]:
+    """Return the revisions a migration revises."""
+    parents = scripts.get_revision(revision).down_revision
+    if parents is None:
+        return ()
+    return (parents,) if isinstance(parents, str) else tuple(parents)
+
+
+def _round_trip_targets(scripts: ScriptDirectory) -> list[str]:
+    """
+    Return downgrade targets that step back the newest migration on each branch.
+
+    A merge revision changes nothing and ``"<merge>-1"`` is an ambiguous walk, so merges,
+    including merges of merges, are followed to the migrations they join.
+    """
+    pending = list(_parent_revisions(scripts, "head"))
+    if len(pending) < 2:
+        return ["-1"]
+    targets: list[str] = []
+    visited: set[str] = set()
+    while pending:
+        revision = pending.pop(0)
+        if revision in visited:
+            continue
+        visited.add(revision)
+        parents = _parent_revisions(scripts, revision)
+        if len(parents) > 1:
+            pending.extend(parents)
+        else:
+            targets.append(f"{revision}-1")
+    return targets
+
+
 def main() -> None:
-    """Apply all migrations to a fresh database and validate the resulting schema."""
+    """Apply all migrations to a fresh database, round-trip the newest ones, and validate the schema."""
     with _temporary_database() as engine:
         with engine.connect() as connection:
             if sa.inspect(connection).get_table_names():
                 raise RuntimeError("SQL Server migration validation requires a fresh database.")
         run_schema_migrations(engine=engine)
+        check_schema_migrations(engine=engine)
+        # Round-trip the newest migration so its SQL Server downgrade runs too.
+        with engine.begin() as connection:
+            config = _make_config(connection=connection)
+            for target in _round_trip_targets(ScriptDirectory.from_config(config)):
+                command.downgrade(config, target)
+                command.upgrade(config, "head")
         check_schema_migrations(engine=engine)
         with engine.connect() as connection:
             heads = ScriptDirectory.from_config(_make_config(connection=connection)).get_heads()

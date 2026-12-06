@@ -24,7 +24,7 @@ import logging
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import lru_cache, wraps
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, NotRequired, TypedDict, cast
 from weakref import WeakSet
 
 from pydantic import ValidationError
@@ -45,7 +45,7 @@ if TYPE_CHECKING:
     from typing import Protocol
 
     from pyrit.models import Parameter
-    from pyrit.models.technique_edit import TechniqueChanges
+    from pyrit.models.technique_edit import SimulationSettings, TechniqueChanges
     from pyrit.prompt_normalizer import ConverterConfiguration
     from pyrit.scenario import (
         AttackTechniqueFactory,
@@ -167,12 +167,26 @@ class TechniqueInstanceRegistry(DefaultInstanceRegistry["AttackTechniqueFactory"
         ScenarioRegistry.get_registry_singleton().get_class_names()
         with self._lock:
             entries = self.get_all_instances()
-            names = {entry.name.casefold(): entry.name for entry in entries}
-            tags = {tag.casefold(): tag for entry in entries for tag in entry.instance.technique_tags}
+            # Names are global, so a technique can't take a name, or a tag spelled like one, that another caller's
+            # private technique uses. A tag groups techniques, so the exact same tag can be used by every caller.
+            every_entry = self.get_all_instances_of_every_owner()
+            names = {entry.name.casefold(): entry.name for entry in every_entry}
+            tags = {tag.casefold(): tag for entry in every_entry for tag in entry.instance.technique_tags}
+            visible_names = {entry.name.casefold() for entry in entries}
+            visible_tags = {tag.casefold() for entry in entries for tag in entry.instance.technique_tags}
+            hidden_names = names.keys() - visible_names
+            hidden_tags = {folded: tag for folded, tag in tags.items() if folded not in visible_tags}
+            # A clash with a technique the caller can't see says only that the selector is taken.
             folded_name = factory.name.casefold()
+            if folded_name in hidden_names or folded_name in hidden_tags:
+                raise TechniqueSelectorConflictError(f"The technique name or tag '{factory.name}' is taken.")
+            for tag in factory.technique_tags:
+                folded = tag.casefold()
+                if folded in hidden_names or hidden_tags.get(folded, tag) != tag:
+                    raise TechniqueSelectorConflictError(f"The technique name or tag '{tag}' is taken.")
             if folded_name in names:
                 # Code that catches this error would leave a saved technique standing in, so the clash is recorded.
-                _record_saved_entry_refusal(self.get_entry(names[folded_name]))
+                _record_saved_entry_refusal(self._registry_items.get(names[folded_name]))
                 raise TechniqueSelectorConflictError(
                     f"Technique '{factory.name}' already exists (names are case-insensitive)"
                 )
@@ -198,6 +212,28 @@ class TechniqueInstanceRegistry(DefaultInstanceRegistry["AttackTechniqueFactory"
             except ValueError as error:
                 raise TechniqueAdmissionError(str(error)) from error
             self.register(factory, name=factory.name, tags=factory.technique_tags, metadata=metadata)
+
+
+class ProjectedEditableTechniqueSettings(TypedDict):
+    """
+    Editable settings projected onto registered names, for registry input.
+
+    Same key contract as ``EditableTechniqueSettings``: an absent key means the
+    setting is not editable, an explicit ``None`` means it is editable but unset.
+    Live targets and converters are replaced by their registry names; a setting
+    whose live value is not registered is dropped instead of projected.
+    ``description`` and the prompt fields pass through unchanged; ``simulation``
+    passes through unchanged (never ``None`` when present).
+    """
+
+    description: str | None
+    adversarial_chat: NotRequired[str | None]
+    adversarial_system_prompt: NotRequired[str | None]
+    adversarial_seed_prompt: NotRequired[str | None]
+    adversarial_prompt_template: NotRequired[str | None]
+    request_converters: NotRequired[list[str]]
+    response_converters: NotRequired[list[str]]
+    simulation: NotRequired[SimulationSettings]
 
 
 class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechniqueMetadata]):
@@ -342,27 +378,45 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
         return self._with_replay_converter_roles(factory) if strict_json and request_converters else factory
 
     @staticmethod
-    def get_editable_settings(factory: AttackTechniqueFactory) -> dict[str, Any]:
+    def get_editable_settings(factory: AttackTechniqueFactory) -> ProjectedEditableTechniqueSettings:
         """
         Project supported factory fields onto registered names without reconstructing source state.
 
         Returns:
-            dict[str, Any]: Fields that can be represented losslessly through registry input.
+            ProjectedEditableTechniqueSettings: Fields that can be represented losslessly through registry input.
         """
         from pyrit.registry.resolution import reference_name
 
-        settings = factory.get_editable_settings()
-        for key in ("adversarial_chat", "request_converters", "response_converters"):
-            if key not in settings or settings[key] is None:
-                continue
-            component_type = ComponentType.TARGET if key == "adversarial_chat" else ComponentType.CONVERTER
-            values = [settings[key]] if key == "adversarial_chat" else settings[key]
-            names = [reference_name(component_type=component_type, value=value) for value in values]
-            if None in names:
-                del settings[key]
+        live = factory.get_editable_settings()
+        # Build in the factory's key order (description, adversarial chat, prompt
+        # fields, converters, simulation) so the projection only changes values.
+        projected: ProjectedEditableTechniqueSettings = {"description": live["description"]}
+        if "adversarial_chat" in live:
+            chat = live["adversarial_chat"]
+            if chat is None:
+                projected["adversarial_chat"] = None
             else:
-                settings[key] = names[0] if key == "adversarial_chat" else names
-        return settings
+                name = reference_name(component_type=ComponentType.TARGET, value=chat)
+                if name is not None:
+                    projected["adversarial_chat"] = name
+        for key in ("adversarial_system_prompt", "adversarial_seed_prompt", "adversarial_prompt_template"):
+            if key in live:
+                projected[key] = live[key]
+        for key in ("request_converters", "response_converters"):
+            if key in live:
+                names: list[str] = []
+                unregistered = False
+                for converter in live[key]:
+                    name = reference_name(component_type=ComponentType.CONVERTER, value=converter)
+                    if name is None:
+                        unregistered = True
+                        break
+                    names.append(name)
+                if not unregistered:
+                    projected[key] = names
+        if "simulation" in live:
+            projected["simulation"] = live["simulation"]
+        return projected
 
     @classmethod
     def get_editable_parameters(cls, factory: AttackTechniqueFactory) -> list[Parameter]:
@@ -516,9 +570,14 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
         return converters
 
     @property
-    def catalog_revision(self) -> tuple[object, int]:
-        """Cache key for scenario selections, metadata, and estimates derived from registered factories."""
-        return self.instances, self.instances.revision
+    def catalog_revision(self) -> tuple[object, int, str | None]:
+        """
+        Cache key for scenario selections, metadata, and estimates derived from registered factories.
+
+        It includes whose private techniques the caller in scope sees, so a result derived from one
+        caller's private techniques is never reused for another.
+        """
+        return self.instances, self.instances.revision, self.instances.visibility_key
 
     def _discover(self) -> None:
         """Register no classes: attack class discovery belongs to ``AttackRegistry``."""
@@ -631,7 +690,7 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
         """
 
         @lru_cache(maxsize=1)
-        def cached(revision: tuple[object, int]) -> type[ScenarioTechnique]:
+        def cached(revision: tuple[object, int, str | None]) -> type[ScenarioTechnique]:
             technique_class = builder()
             technique_class._selection_catalog = (builder, revision[0])
             return technique_class
@@ -763,7 +822,7 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
         # When it wasn't, the attribute is left unset and ScenarioTechnique.default() owns
         # the single ALL fallback — so the "no default -> ALL" rule lives in one place.
         if default_member_names:
-            technique_cls._default_technique_value = "default"  # type: ignore[ty:unresolved-attribute]
+            technique_cls._default_technique_value = "default"  # type: ignore[ty:missing-attribute]
 
         return technique_cls
 

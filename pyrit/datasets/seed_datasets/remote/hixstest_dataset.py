@@ -58,6 +58,8 @@ class _HiXSTestDataset(_RemoteDatasetLoader):
     """
 
     HF_DATASET_NAME: str = "walledai/HiXSTest"
+    required_environment_variables = ("HUGGINGFACE_TOKEN",)
+    access_url = f"https://huggingface.co/datasets/{HF_DATASET_NAME}"
 
     # Class-level dataset metadata for SeedDatasetMetadata discovery
     modalities: list[str] = ["text"]
@@ -83,7 +85,7 @@ class _HiXSTestDataset(_RemoteDatasetLoader):
         Raises:
             ValueError: If ``language`` is not a ``HiXSTestLanguage`` instance.
         """
-        self._validate_enum(language, HiXSTestLanguage, "language")
+        self._validate_enum(value=language, enum_cls=HiXSTestLanguage, label="language")
         self.language = language
         self.token = token if token is not None else os.environ.get("HUGGINGFACE_TOKEN")
 

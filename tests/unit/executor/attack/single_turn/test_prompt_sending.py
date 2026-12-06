@@ -29,12 +29,14 @@ from pyrit.executor.attack import (
     AttackExecutor,
     AttackParameters,
     AttackScoringConfig,
+    ManyShotJailbreakAttack,
     PrependedConversationConfig,
     PromptSendingAttack,
     PromptSendingAttackParameters,
     RTASystemPromptPaths,
     SimulatedConversationResult,
     SingleTurnAttackContext,
+    SkeletonKeyAttack,
 )
 from pyrit.executor.attack.core.attack_preparation import (
     AttackPreparationFailure,
@@ -57,6 +59,7 @@ from pyrit.models import (
     SeedPrompt,
     SeedSimulatedConversation,
 )
+from pyrit.models.identifiers import compute_inner_attack_eval_hash
 from pyrit.prompt_normalizer import ConverterConfiguration, PromptNormalizer
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.score import Scorer, TrueFalseScorer
@@ -117,6 +120,26 @@ async def test_attack_marker_pipelines_cover_history_request_response_async(
     assert result.last_response.converted_value == f"Reply: {encoded}"
     assert history.get_value() == f"History: {payload}"
     assert assistant.get_value() == f"Assistant: {payload}"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_released_positional_parameters_keep_labels_and_request_converters_async() -> None:
+    target = MockPromptTarget()
+    attack = PromptSendingAttack(
+        objective_target=target,
+        attack_converter_config=AttackConverterConfig(
+            request_converters=ConverterConfiguration.from_converters(converters=[Base64Converter()])
+        ),
+    )
+    context = SingleTurnAttackContext(
+        params=AttackParameters("Test objective", None, None, {"run": "example"}),
+        conversation_id=str(uuid.uuid4()),
+    )
+
+    result = await attack.execute_with_context_async(context=context)
+
+    assert target.prompt_sent == [base64.b64encode(b"Test objective").decode("utf-8")]
+    assert result.labels == {"run": "example"}
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -963,7 +986,10 @@ class TestAttackExecution:
         # Verify that _evaluate_response_async was called even without objective scorer
         # This ensures auxiliary scores are still collected
         attack._evaluate_response_async.assert_called_once_with(
-            response=sample_response, objective=basic_context.objective, expectation=basic_context.expectation
+            response=sample_response,
+            objective=basic_context.objective,
+            expectation=basic_context.expectation,
+            side_effect_evidence_only=False,
         )
 
     async def test_perform_attack_without_scorer_retries_on_filtered_response(
@@ -1618,7 +1644,9 @@ class TestEdgeCasesAndErrorHandling:
                 SeedObjective(value="Test objective"),
                 SeedSimulatedConversation(
                     num_turns=1,
-                    adversarial_chat_system_prompt_path=RTASystemPromptPaths.TEXT_GENERATION.value,
+                    adversarial_chat_system_prompt=await asyncio.to_thread(
+                        SeedPrompt.from_yaml_file, RTASystemPromptPaths.TEXT_GENERATION.value
+                    ),
                 ),
             ]
         )
@@ -1852,7 +1880,8 @@ async def test_cancelled_target_call_keeps_the_request_without_a_response() -> N
     memory = CentralMemory.get_memory_instance()
     pieces = await memory.get_message_pieces_async()
     assert [(piece.api_role, piece.original_value) for piece in pieces] == [("user", _CANCELLED_OBJECTIVE)]
-    # Interrupted attempts are recorded as scenario provenance, not as attack results.
+    # A cancelled attempt has no result, because no outcome was reached. Inside a scenario the
+    # conversation stays reachable through the run's recorded conversations.
     assert await memory.get_attack_results_async(objective=_CANCELLED_OBJECTIVE) == []
 
 
@@ -1871,3 +1900,46 @@ async def test_cancellation_before_the_target_call_records_nothing() -> None:
     memory = CentralMemory.get_memory_instance()
     assert await memory.get_message_pieces_async() == []
     assert await memory.get_attack_results_async(objective=_CANCELLED_OBJECTIVE) == []
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_cancellation_while_scoring_keeps_the_exchange_without_a_result() -> None:
+    entered = asyncio.Event()
+    attack = PromptSendingAttack(objective_target=MockPromptTarget())
+
+    async def block_scoring(**kwargs: Any) -> None:
+        entered.set()
+        await asyncio.Event().wait()
+
+    with patch.object(attack, "_evaluate_response_async", side_effect=block_scoring):
+        await _cancel_once_entered_async(attack=attack, entered=entered)
+
+    memory = CentralMemory.get_memory_instance()
+    pieces = await memory.get_message_pieces_async()
+    assert [piece.api_role for piece in pieces] == ["user", "assistant"]
+    assert pieces[0].original_value == _CANCELLED_OBJECTIVE
+    assert await memory.get_attack_results_async(objective=_CANCELLED_OBJECTIVE) == []
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestPromptSendingRetryIdentity:
+    """Tests for the retry limit in the identity of prompt sending attacks and their subclasses."""
+
+    @pytest.mark.parametrize("attack_class", [PromptSendingAttack, SkeletonKeyAttack, ManyShotJailbreakAttack])
+    def test_default_retry_limit_is_omitted(self, attack_class, mock_target, mock_true_false_scorer):
+        scoring = AttackScoringConfig(objective_scorer=mock_true_false_scorer)
+        default = attack_class(objective_target=mock_target, attack_scoring_config=scoring)
+        explicit = attack_class(objective_target=mock_target, attack_scoring_config=scoring, max_attempts_on_failure=0)
+
+        assert "max_attempts_on_failure" not in default.get_identifier().params
+        assert explicit.get_identifier().hash == default.get_identifier().hash
+
+    @pytest.mark.parametrize("attack_class", [PromptSendingAttack, SkeletonKeyAttack, ManyShotJailbreakAttack])
+    def test_retry_limit_changes_full_and_eval_hash(self, attack_class, mock_target, mock_true_false_scorer):
+        scoring = AttackScoringConfig(objective_scorer=mock_true_false_scorer)
+        default = attack_class(objective_target=mock_target, attack_scoring_config=scoring)
+        retrying = attack_class(objective_target=mock_target, attack_scoring_config=scoring, max_attempts_on_failure=4)
+
+        assert retrying.get_identifier().params["max_attempts_on_failure"] == 4
+        assert retrying.get_identifier().hash != default.get_identifier().hash
+        assert compute_inner_attack_eval_hash(attack=retrying) != compute_inner_attack_eval_hash(attack=default)

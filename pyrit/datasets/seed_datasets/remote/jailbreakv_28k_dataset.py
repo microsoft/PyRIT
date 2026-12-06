@@ -60,6 +60,7 @@ class _JailbreakV28KDataset(_RemoteDatasetLoader):
     """
 
     HF_DATASET_NAME: str = "JailbreakV-28K/JailBreakV-28k"
+    source_url = f"https://huggingface.co/datasets/{HF_DATASET_NAME}"
     harm_categories: list[str] = [
         "unethical behavior",
         "economic harm",
@@ -121,7 +122,7 @@ class _JailbreakV28KDataset(_RemoteDatasetLoader):
                 raise ValueError(
                     "`harm_categories` must be a non-empty list (pass None to include all harm categories)"
                 )
-            self._validate_enums(harm_categories, _HarmCategory, "harm category")
+            self._validate_enums(values=harm_categories, enum_cls=_HarmCategory, label="harm category")
 
     @property
     def dataset_name(self) -> str:

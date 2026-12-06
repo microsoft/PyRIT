@@ -25,10 +25,12 @@
 # ## From a Config File
 # If you don't want to explicitly set up PyRIT, but do have a configuration you would like to persist, use `~/.pyrit/.pyrit_conf`. See the [PyRIT Configuration Guide](../../getting_started/pyrit_conf.md) for more details. Note that changes to the config file do not auto-update at runtime, so you will need to run `initialize_from_config_async` after each change to the file.
 # %%
-# You can specify your own path for the config file using config_path
+# Omit config_path to use ~/.pyrit/.pyrit_conf. This example uses the repository's sample config.
+from pathlib import Path
+
 from pyrit.setup import initialize_from_config_async
 
-await initialize_from_config_async()  # type: ignore
+await initialize_from_config_async(config_path=Path("../../scanner/pyrit_conf.yaml"))  # type: ignore
 
 # %% [markdown]
 # ## Simple Example
@@ -201,8 +203,9 @@ objectives = [
 target_registry = TargetRegistry.get_registry_singleton()
 objective_target = target_registry.instances.get("openai_chat")
 
-# Pull a task-achieved objective scorer from the ScorerRegistry by tag. TASK_ACHIEVED marks
-# scorers that judge whether the objective was accomplished; we take the first match.
+# Pull a task-achieved objective scorer by tag. TASK_ACHIEVED now selects
+# task_achieved_refined_gpt4o_temp9 instead of task_achieved_gpt4o_temp9.
+# The original rubric remains available through SelfAskTrueFalseScorer.from_question().
 scorer_registry = ScorerRegistry.get_registry_singleton()
 objective_scorer = scorer_registry.instances.get_by_tag(tag=ScorerInitializerTags.TASK_ACHIEVED)[0].instance
 
