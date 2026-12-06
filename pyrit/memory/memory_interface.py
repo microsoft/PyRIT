@@ -468,6 +468,8 @@ class ScenarioHistoryRunRecord:
     plan_seed_id_map: str | list[dict[str, str]] | None
     started_at: datetime | None = None
     operation_id: uuid.UUID | None = None
+    dataset_preparation: str | dict[str, Any] | None = None
+    dataset_preparation_present: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1143,6 +1145,76 @@ class MemoryInterface(abc.ABC):
         )
         async with await self.get_session_async() as session:
             return [entry.get_prompt_generation() for entry in (await session.scalars(statement)).all()]
+
+    async def get_newest_completed_prompt_generations_async(
+        self, *, dataset_names: Collection[str]
+    ) -> dict[str, PromptGenerationRecord]:
+        """
+        Read the most recently completed prompt generation of each named dataset, without checkpoints or summaries.
+
+        A dataset's stored seeds come from the generation that completed last, which isn't always the one
+        created last: a cancelled generation can be retried after a newer one completed. A completed
+        generation's request and targets are enough to run it again; leaving out the checkpoints, which can
+        be large, keeps the read small.
+
+        Args:
+            dataset_names (Collection[str]): The dataset names.
+
+        Returns:
+            dict[str, PromptGenerationRecord]: The generation of each name that has a completed one, keyed by
+                dataset name. Every field is read except ``checkpoint`` and ``summary``, which are None.
+        """
+        names = list(dict.fromkeys(dataset_names))
+        generations: dict[str, PromptGenerationRecord] = {}
+        async with await self.get_session_async() as session:
+            for start in range(0, len(names), self._MAX_BIND_VARS):
+                statement = self._newest_completed_prompt_generations_statement(
+                    dataset_names=names[start : start + self._MAX_BIND_VARS]
+                )
+                for row in (await session.execute(statement)).all():
+                    generation = PromptGenerationRecord.model_validate(
+                        {**row._asdict(), "status": PromptGenerationStatus.COMPLETED}
+                    )
+                    generations[generation.dataset_name] = generation
+        return generations
+
+    @staticmethod
+    def _newest_completed_prompt_generations_statement(*, dataset_names: Sequence[str]) -> Select[*tuple[Any, ...]]:
+        entry = PromptGenerationEntry
+        ranked = (
+            select(
+                entry.id.label("id"),
+                func.row_number()
+                .over(partition_by=entry.dataset_name, order_by=(entry.completed_at.desc(), entry.id))
+                .label("rank"),
+            )
+            .where(entry.status == PromptGenerationStatus.COMPLETED.value, entry.dataset_name.in_(dataset_names))
+            .subquery()
+        )
+        return (
+            select(
+                entry.id,
+                entry.generator,
+                entry.dataset_name,
+                entry.execution_id,
+                entry.request,
+                entry.targets,
+                entry.pause_for_review,
+                entry.review_completed,
+                entry.group_id,
+                entry.group_label,
+                entry.group_index,
+                entry.progress,
+                entry.error,
+                entry.created_by,
+                entry.created_at,
+                entry.updated_at,
+                entry.started_at,
+                entry.completed_at,
+            )
+            .join(ranked, ranked.c.id == entry.id)
+            .where(ranked.c.rank == 1)
+        )
 
     async def get_prompt_generation_async(self, *, generation_id: uuid.UUID) -> PromptGenerationRecord | None:
         """
@@ -5144,6 +5216,7 @@ class MemoryInterface(abc.ABC):
                 elements (case-insensitive) rather than substrings within decoded list elements. Defaults to False
                 (substring matching).
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are returned.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -5179,6 +5252,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             list[ColumnElement[bool]]: A list of SQLAlchemy filter conditions.
@@ -5191,13 +5265,14 @@ class MemoryInterface(abc.ABC):
             conditions.append(text_match(column=SeedEntry.value, pattern=value_pattern))
         elif value:
             conditions.append(SeedEntry.value == value if exact else text_match(column=SeedEntry.value, value=value))
-        if value_sha256:
+        # None means "no filter"; an empty list matches no seeds, like ``prompt_ids=[]`` in ``get_message_pieces``.
+        if value_sha256 is not None:
             conditions.append(SeedEntry.value_sha256.in_(value_sha256))
         if dataset_name:
             conditions.append(SeedEntry.dataset_name == dataset_name)
         elif dataset_name_pattern is not None:
             conditions.append(text_match(column=SeedEntry.dataset_name, pattern=dataset_name_pattern))
-        if prompt_group_ids:
+        if prompt_group_ids is not None:
             conditions.append(SeedEntry.prompt_group_id.in_(prompt_group_ids))
         if data_types:
             data_type_conditions = SeedEntry.data_type.in_(data_types)
@@ -5348,6 +5423,7 @@ class MemoryInterface(abc.ABC):
             value_pattern (str | None): Full case-insensitive LIKE pattern.
                 '%' and '_' are wildcards; '/' escapes the next character.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are returned.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -5383,6 +5459,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             Sequence[Seed]: A list of seeds (e.g., SeedPrompt, SeedObjective, SeedSimulatedConversation)
@@ -5473,6 +5550,7 @@ class MemoryInterface(abc.ABC):
                 ``"hate_speech"``. Defaults to True for the remove methods (the safer choice for deletion).
                 Note this differs from get_seeds, which always matches these filters by substring.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are considered.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -5508,6 +5586,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             int: The number of seeds removed.
@@ -5624,6 +5703,7 @@ class MemoryInterface(abc.ABC):
                 ``"hate_speech"``. Defaults to True for the remove methods (the safer choice for deletion).
                 Note this differs from get_seeds, which always matches these filters by substring.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are considered.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -5659,6 +5739,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             int: The number of seeds removed across all affected groups.
@@ -6949,6 +7030,77 @@ class MemoryInterface(abc.ABC):
             next_after = DecodedKeysetCursor(timestamp=last["first_added"], identifier=str(last["example_id"]))
         return seeds, total, next_after
 
+    def _execute_get_newest_objective_examples(self, *, dataset_names: Sequence[str]) -> dict[str, list[SeedRecord]]:
+        """
+        Read the newest logical example with an objective in each named dataset, without counting or paging.
+
+        Returns:
+            dict[str, list[SeedRecord]]: The stored members of each dataset's example, objectives first.
+        """
+        logical_id = func.coalesce(SeedEntry.prompt_group_id, SeedEntry.id)
+        logical_id_key = func.lower(sql_cast(logical_id, String(36)))
+        examples: dict[str, list[SeedRecord]] = {}
+        with closing(self._get_session()) as session:
+            # The member read binds a name and an example ID per dataset, so half the bind limit fits both.
+            batch = max(1, self._MAX_BIND_VARS // 2)
+            for start in range(0, len(dataset_names), batch):
+                names = list(dataset_names[start : start + batch])
+                with_objective = (
+                    select(SeedEntry.dataset_name.label("dataset_name"), logical_id.label("example_id"))
+                    .where(SeedEntry.dataset_name.in_(names), SeedEntry.seed_type == "objective")
+                    .distinct()
+                    .subquery()
+                )
+                grouped = (
+                    select(
+                        SeedEntry.dataset_name.label("dataset_name"),
+                        logical_id.label("example_id"),
+                        logical_id_key.label("example_id_key"),
+                        func.min(SeedEntry.date_added).label("first_added"),
+                    )
+                    .join(
+                        with_objective,
+                        and_(
+                            SeedEntry.dataset_name == with_objective.c.dataset_name,
+                            logical_id == with_objective.c.example_id,
+                        ),
+                    )
+                    .where(SeedEntry.dataset_name.in_(names))
+                    .group_by(SeedEntry.dataset_name, logical_id, logical_id_key)
+                    .subquery()
+                )
+                ranked = select(
+                    grouped.c.dataset_name,
+                    grouped.c.example_id,
+                    func.row_number()
+                    .over(
+                        partition_by=grouped.c.dataset_name,
+                        order_by=(grouped.c.first_added.desc(), grouped.c.example_id_key.desc()),
+                    )
+                    .label("rank"),
+                ).subquery()
+                newest = {
+                    row.dataset_name: row.example_id
+                    for row in session.execute(
+                        select(ranked.c.dataset_name, ranked.c.example_id).where(ranked.c.rank == 1)
+                    )
+                }
+                if not newest:
+                    continue
+                entries = session.scalars(
+                    select(SeedEntry)
+                    .where(SeedEntry.dataset_name.in_(list(newest)), logical_id.in_(list(newest.values())))
+                    .order_by(
+                        case((SeedEntry.seed_type == "objective", 0), else_=1),
+                        SeedEntry.sequence,
+                        func.lower(sql_cast(SeedEntry.id, String(36))),
+                    )
+                ).all()
+                for entry in entries:
+                    if newest[entry.dataset_name] == (entry.prompt_group_id or entry.id):
+                        examples.setdefault(entry.dataset_name, []).append(entry.get_seed_record())
+        return examples
+
     def _execute_get_seed_example(self, *, dataset_name: str | None, example_id: uuid.UUID) -> list[SeedRecord]:
         """
         Read one complete logical seed example.
@@ -7237,16 +7389,24 @@ class MemoryInterface(abc.ABC):
         # If we have filtered seeds, we want to get all seeds in the same group
         # This allows us to filter by one modality (e.g. audio) and get the whole group (e.g. audio + text)
         if seeds:
-            related_prompt_group_ids = {seed.prompt_group_id for seed in seeds if seed.prompt_group_id}
+            # A de-duplicated list, so the ids can be sliced into chunks.
+            related_prompt_group_ids = list(
+                dict.fromkeys(seed.prompt_group_id for seed in seeds if seed.prompt_group_id)
+            )
             if related_prompt_group_ids:
                 # Seeds without a group can't be found by group ID, so keep them as matched.
                 ungrouped_seeds = [seed for seed in seeds if not seed.prompt_group_id]
-                seeds = [
-                    *self._dispatch_memory_operation(
-                        "get_seeds", self._execute_get_seeds, prompt_group_ids=list(related_prompt_group_ids)
-                    ),
-                    *ungrouped_seeds,
+                # One query per chunk, so a large match stays under the backend's bind variable limit.
+                grouped_seeds = [
+                    seed
+                    for start in range(0, len(related_prompt_group_ids), self._MAX_BIND_VARS)
+                    for seed in self._dispatch_memory_operation(
+                        "get_seeds",
+                        self._execute_get_seeds,
+                        prompt_group_ids=related_prompt_group_ids[start : start + self._MAX_BIND_VARS],
+                    )
                 ]
+                seeds = [*grouped_seeds, *ungrouped_seeds]
 
         # Deduplicate seeds to ensure we don't have duplicate prompts in the groups
         if seeds:
@@ -7587,9 +7747,9 @@ class MemoryInterface(abc.ABC):
         Raises:
             AttackStateConflictError: An expected field no longer matches.
         """
-        for field, expected in expected_fields.items():
-            if getattr(entry, field) != expected:
-                raise AttackStateConflictError(f"The attack's {field} changed. Reload before saving.")
+        for field_name, expected in expected_fields.items():
+            if getattr(entry, field_name) != expected:
+                raise AttackStateConflictError(f"The attack's {field_name} changed. Reload before saving.")
 
     def _apply_attack_fields_in_session(
         self, *, session: Session, entry: AttackResultEntry, update_fields: Mapping[str, Any]
@@ -7600,14 +7760,14 @@ class MemoryInterface(abc.ABC):
         Raises:
             ValueError: If an update changes the Operation ID or the name of ID-attributed activity.
         """
-        for field, value in update_fields.items():
-            if field == "operation_id" and value != entry.operation_id:
+        for field_name, value in update_fields.items():
+            if field_name == "operation_id" and value != entry.operation_id:
                 raise ValueError("Operation attribution is immutable")
-            if field == "operation":
+            if field_name == "operation":
                 _check_operation_name_change(existing=entry, incoming=value)
-            if field == "labels" and "operation" in (value or {}):
+            if field_name == "labels" and "operation" in (value or {}):
                 _check_operation_name_change(existing=entry, incoming=value["operation"])
-            if field == "atomic_attack_identifier" and value is not None:
+            if field_name == "atomic_attack_identifier" and value is not None:
                 identifier = AtomicAttackIdentifier.model_validate(value)
                 identifier = AtomicAttackIdentifier.from_component_identifier(
                     identifier.with_eval_hash(AtomicAttackEvaluationIdentifier(identifier).eval_hash)
@@ -7615,9 +7775,9 @@ class MemoryInterface(abc.ABC):
                 self._persist_identifier(session=session, identifier=identifier)
                 entry.atomic_attack_identifier_hash = identifier.hash
                 value = identifier.model_dump()
-            if field == "attack_metadata":
+            if field_name == "attack_metadata":
                 value = {**(entry.attack_metadata or {}), **cast("dict[str, Any]", value)}
-            setattr(entry, field, value)
+            setattr(entry, field_name, value)
 
     def _execute_promote_attack_conversation(self, *, attack_result_id: str, conversation_id: str) -> bool:
         """
@@ -8470,17 +8630,14 @@ class MemoryInterface(abc.ABC):
             SQLAlchemyError: If a scenario result or identifier graph cannot be persisted.
         """
         entries = [ScenarioResultEntry(entry=scenario_result) for scenario_result in scenario_results]
-        plan_entries = [
-            ScenarioPlanSeedGroupEntry(
-                scenario_result_id=result_id, dataset_name=dataset_name, position=position, seed_group=seed_group
-            )
-            for result_id, population in (planned_seed_groups or {}).items()
-            for position, (dataset_name, seed_group) in enumerate(
-                (name, group) for name, groups in population.items() for group in groups
-            )
-        ]
+        plan_entries = self._planned_seed_group_entries(planned_seed_groups or {})
+        from pyrit.memory.dataset_lifecycle import entry_references_dataset_assets, lock_dataset_lifecycle
+
         with closing(self._get_session()) as session:
             try:
+                if any(entry_references_dataset_assets(entry) for entry in plan_entries):
+                    # Cleanup holds this lock while it reads runs, so take it before inserting one.
+                    lock_dataset_lifecycle(session)
                 for scenario_result in scenario_results:
                     self._persist_scenario_identifier(
                         session=session,
@@ -8498,6 +8655,65 @@ class MemoryInterface(abc.ABC):
                 if isinstance(error, IntegrityError):
                     self._raise_if_operations_missing(
                         session=session, operation_ids=_operation_ids(entries), error=error
+                    )
+                raise
+
+    @staticmethod
+    def _planned_seed_group_entries(
+        planned_seed_groups: Mapping[uuid.UUID, Mapping[str, Sequence[AttackSeedGroup]]],
+    ) -> list[ScenarioPlanSeedGroupEntry]:
+        return [
+            ScenarioPlanSeedGroupEntry(
+                scenario_result_id=result_id, dataset_name=dataset_name, position=position, seed_group=seed_group
+            )
+            for result_id, population in planned_seed_groups.items()
+            for position, (dataset_name, seed_group) in enumerate(
+                (name, group) for name, groups in population.items() for group in groups
+            )
+        ]
+
+    def _execute_complete_pending_scenario_result(
+        self,
+        *,
+        scenario_result: ScenarioResult,
+        seed_groups_by_dataset: Mapping[str, Sequence[AttackSeedGroup]],
+    ) -> None:
+        """
+        Replace a stored pending scenario result with its planned run and store the planned seed groups.
+
+        Args:
+            scenario_result: The planned result, with the pending result's ID.
+            seed_groups_by_dataset: The planned population, by dataset name, in planned order.
+
+        Raises:
+            LookupError: If the pending result or its Operation no longer exists.
+            SQLAlchemyError: If the result, its identifier graph, or its seed groups cannot be persisted.
+        """
+        entry = ScenarioResultEntry(entry=scenario_result)
+        plan_entries = self._planned_seed_group_entries({scenario_result.id: seed_groups_by_dataset})
+        from pyrit.memory.dataset_lifecycle import entry_references_dataset_assets, lock_dataset_lifecycle
+
+        with closing(self._get_session()) as session:
+            try:
+                if any(entry_references_dataset_assets(entry) for entry in plan_entries):
+                    # Cleanup holds this lock while it reads runs, so take it before changing one.
+                    lock_dataset_lifecycle(session)
+                existing = session.get(ScenarioResultEntry, entry.id)
+                if existing is None:
+                    raise LookupError(f"Scenario result {entry.id} not found")
+                self._validate_activity_operation(session=session, entry=entry, existing=existing)
+                self._persist_scenario_identifier(
+                    session=session, scenario_identifier=scenario_result.scenario_identifier
+                )
+                session.merge(entry)
+                session.flush()
+                session.add_all(plan_entries)
+                session.commit()
+            except SQLAlchemyError as error:
+                session.rollback()
+                if isinstance(error, IntegrityError):
+                    self._raise_if_operations_missing(
+                        session=session, operation_ids=_operation_ids([entry]), error=error
                     )
                 raise
 
@@ -10358,8 +10574,8 @@ class MemoryInterface(abc.ABC):
         for table_name in metadata.tables:
             table = metadata.tables[table_name]
             print(f"Schema for {table_name}:")
-            for column in table.columns:
-                print(f"  Column {column.name} ({column.type})")
+            for table_column in table.columns:
+                print(f"  Column {table_column.name} ({table_column.type})")
 
     def get_all_embeddings(self) -> Sequence[EmbeddingDataEntry]:
         """
@@ -11989,6 +12205,7 @@ class MemoryInterface(abc.ABC):
             value_pattern (str | None): Full case-insensitive LIKE pattern.
                 '%' and '_' are wildcards; '/' escapes the next character.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are returned.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -12024,6 +12241,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             Sequence[Seed]: A list of seeds (e.g., SeedPrompt, SeedObjective, SeedSimulatedConversation)
@@ -12193,6 +12411,7 @@ class MemoryInterface(abc.ABC):
                 safer choice for deletion). Note this differs from get_seeds, which always matches ``value``
                 by substring.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are considered.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -12228,6 +12447,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             int: The number of seeds removed.
@@ -12390,6 +12610,7 @@ class MemoryInterface(abc.ABC):
                 safer choice for deletion). Note this differs from get_seeds, which always matches ``value``
                 by substring.
             value_sha256 (Sequence[str] | None): A list of SHA256 hashes of values to match.
+                An empty list matches no seeds.
                 If None, all values are considered.
             dataset_name (str): The dataset name to match exactly. If None, all dataset names are considered.
             dataset_name_pattern (str): A full case-insensitive LIKE pattern for dataset names.
@@ -12425,6 +12646,7 @@ class MemoryInterface(abc.ABC):
                 '%' and '_' are wildcards; '/' escapes the next character.
             metadata (dict[str, str | int]): A free-form dictionary for tagging prompts with custom metadata.
             prompt_group_ids (Sequence[uuid.UUID]): A list of prompt group IDs to filter by.
+                An empty list matches no seeds.
 
         Returns:
             int: The number of seeds removed across all affected groups.
@@ -12544,6 +12766,30 @@ class MemoryInterface(abc.ABC):
             seed_types=seed_types,
             value_search=value_search,
             value_pattern=value_pattern,
+        )
+
+    async def get_newest_objective_examples_async(
+        self, *, dataset_names: Collection[str]
+    ) -> dict[str, list[SeedRecord]]:
+        """
+        Read the newest logical example that contains an objective in each of several datasets, in one batch.
+
+        For each name, the example is the one ``get_seed_examples_async(dataset_name=name, limit=1,
+        seed_types=["objective"])`` returns first, with the same members in the same order, but nothing is
+        counted or paged.
+
+        Args:
+            dataset_names (Collection[str]): Non-empty dataset names.
+
+        Returns:
+            dict[str, list[SeedRecord]]: The stored members of each dataset's example, objectives first. A dataset
+                with no objective, or with no seeds, is left out.
+        """
+        names = list(dict.fromkeys(dataset_names))
+        if not names:
+            return {}
+        return await self._run_database_operation_async(
+            self._execute_get_newest_objective_examples, dataset_names=names
         )
 
     async def get_seed_example_async(self, *, dataset_name: str | None, example_id: uuid.UUID) -> list[SeedRecord]:
@@ -13326,6 +13572,29 @@ class MemoryInterface(abc.ABC):
             self._execute_add_scenario_results_to_memory,
             scenario_results=[scenario_result],
             planned_seed_groups={scenario_result.id: seed_groups_by_dataset},
+        )
+
+    async def complete_pending_scenario_result_async(
+        self, *, scenario_result: ScenarioResult, seed_groups_by_dataset: Mapping[str, Sequence[AttackSeedGroup]]
+    ) -> None:
+        """
+        Replace a run saved before dataset preparation with its planned result and planned seed groups.
+
+        Both are stored in one transaction, so a resumable result always has its planned population.
+
+        Args:
+            scenario_result (ScenarioResult): The planned result, with the saved run's ID.
+            seed_groups_by_dataset (Mapping[str, Sequence[AttackSeedGroup]]): The planned population,
+                by dataset name, in the order the run was built from.
+
+        Raises:
+            LookupError: If the saved run or its Operation no longer exists.
+            SQLAlchemyError: If the result, its identifier graph, or its seed groups cannot be persisted.
+        """
+        return await self._run_database_operation_async(
+            self._execute_complete_pending_scenario_result,
+            scenario_result=scenario_result,
+            seed_groups_by_dataset=seed_groups_by_dataset,
         )
 
     async def get_planned_seed_groups_async(self, *, scenario_result_id: str) -> dict[str, list[AttackSeedGroup]]:

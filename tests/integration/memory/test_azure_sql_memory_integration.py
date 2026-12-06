@@ -20,6 +20,7 @@ from pyrit.memory.memory_models import (
     CONVERSATION_ID_MAX_LENGTH,
     ConversationEntry,
     ScenarioResultEntry,
+    ScoreEntry,
 )
 from pyrit.models import (
     AtomicAttackIdentifier,
@@ -28,8 +29,10 @@ from pyrit.models import (
     ComponentIdentifier,
     Conversation,
     MessagePiece,
+    MessageScorable,
     ScenarioIdentifier,
     ScenarioResult,
+    Score,
     SeedPrompt,
 )
 
@@ -311,6 +314,35 @@ async def test_get_seeds_with_metadata_filter(azuresql_instance: AzureSQLMemory)
     # Ensure that entries are removed (filter by added_by to check only our test data)
     assert (await azuresql_instance.get_seeds_async(metadata={"key1": value1}, added_by=test_id)) == []
     assert (await azuresql_instance.get_seeds_async(metadata={"key2": value1}, added_by=test_id)) == []
+
+
+async def test_get_message_pieces_bool_metadata_filter_matches_json_booleans_async(
+    azuresql_instance: AzureSQLMemory,
+) -> None:
+    conversation_id = str(uuid4())
+    truncated = MessagePiece(conversation_id=conversation_id, role="assistant", original_value="truncated")
+    truncated.mark_as_truncated()
+    complete = MessagePiece(
+        conversation_id=conversation_id,
+        role="assistant",
+        original_value="complete",
+        prompt_metadata={"truncated": False},
+    )
+    text_flag = MessagePiece(
+        conversation_id=conversation_id,
+        role="assistant",
+        original_value="text flag",
+        prompt_metadata={"truncated": "true"},
+    )
+
+    async with cleanup_conversation_data_async(azuresql_instance, [conversation_id]):
+        await azuresql_instance.add_message_pieces_to_memory_async(message_pieces=[truncated, complete, text_flag])
+
+        for value, expected in ((True, truncated), (False, complete)):
+            retrieved = await azuresql_instance.get_message_pieces_async(
+                conversation_id=conversation_id, prompt_metadata={"truncated": value}
+            )
+            assert [piece.id for piece in retrieved] == [expected.id]
 
 
 @pytest.mark.run_only_if_all_tests
@@ -907,3 +939,36 @@ async def test_get_scenario_results_combined_filters(azuresql_instance: AzureSQL
             labels={"environment": "staging", "test_id": test_id},
         )
         assert len(results) == 0
+
+
+async def test_get_prompt_scores_matches_any_secondary_message_anchor(azuresql_instance: AzureSQLMemory):
+    """A multi-piece score is found by any of its pieces when many piece ids are requested at once."""
+    conversation_id = f"score-anchor-{generate_test_id()}"
+    pieces = [
+        MessagePiece(role="assistant", original_value=f"piece {index}", conversation_id=conversation_id, sequence=0)
+        for index in range(5)
+    ]
+    async with cleanup_conversation_data_async(azuresql_instance, [conversation_id]):
+        await azuresql_instance.add_message_pieces_to_memory_async(message_pieces=pieces)
+        score = Score(
+            score_value="True",
+            score_type="true_false",
+            scorer_class_identifier=get_test_scorer_identifier(),
+            message_piece_id=pieces[0].id,
+            scorable=MessageScorable(message_piece_ids=(pieces[0].id, pieces[3].id)),
+        )
+        await azuresql_instance.add_scores_to_memory_async(scores=[score])
+        try:
+            found = await azuresql_instance.get_prompt_scores_async(prompt_ids=[str(piece.id) for piece in pieces[1:]])
+            assert [stored.id for stored in found] == [score.id]
+            assert await azuresql_instance.get_prompt_scores_async(prompt_ids=[str(pieces[2].id)]) == []
+        finally:
+            async with await azuresql_instance.get_session_async() as session:
+                await session.run_sync(
+                    lambda sync_session: (
+                        sync_session.query(ScoreEntry)
+                        .filter(ScoreEntry.id == score.id)
+                        .delete(synchronize_session=False)
+                    )
+                )
+                await session.commit()

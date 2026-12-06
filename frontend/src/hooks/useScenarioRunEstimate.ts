@@ -100,8 +100,8 @@ export function useScenarioRunEstimate({
           const error = toApiError(err)
           setRequestState({ status: 'error', requestKey, error: apiErrorMessage(error), httpStatus: error.status })
           if (request.datasets && (error.status === 400 || error.status === 422)) {
-            const { datasets, ...defaultRequest } = request
-            void datasets
+            const defaultRequest = { ...request }
+            delete defaultRequest.datasets
             // Keep invalid edits visible while refreshing parameter-aware allowed sources.
             void scenariosApi.estimateRun(scenarioName, defaultRequest, controller.signal)
               .then((response) => {
