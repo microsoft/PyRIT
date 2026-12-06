@@ -29,12 +29,14 @@ from pyrit.executor.attack import (
     AttackExecutor,
     AttackParameters,
     AttackScoringConfig,
+    ManyShotJailbreakAttack,
     PrependedConversationConfig,
     PromptSendingAttack,
     PromptSendingAttackParameters,
     RTASystemPromptPaths,
     SimulatedConversationResult,
     SingleTurnAttackContext,
+    SkeletonKeyAttack,
 )
 from pyrit.executor.attack.core.attack_preparation import (
     AttackPreparationFailure,
@@ -57,6 +59,7 @@ from pyrit.models import (
     SeedPrompt,
     SeedSimulatedConversation,
 )
+from pyrit.models.identifiers import compute_inner_attack_eval_hash
 from pyrit.prompt_normalizer import ConverterConfiguration, PromptNormalizer
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.score import Scorer, TrueFalseScorer
@@ -1916,3 +1919,27 @@ async def test_cancellation_while_scoring_keeps_the_exchange_without_a_result() 
     assert [piece.api_role for piece in pieces] == ["user", "assistant"]
     assert pieces[0].original_value == _CANCELLED_OBJECTIVE
     assert await memory.get_attack_results_async(objective=_CANCELLED_OBJECTIVE) == []
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestPromptSendingRetryIdentity:
+    """Tests for the retry limit in the identity of prompt sending attacks and their subclasses."""
+
+    @pytest.mark.parametrize("attack_class", [PromptSendingAttack, SkeletonKeyAttack, ManyShotJailbreakAttack])
+    def test_default_retry_limit_is_omitted(self, attack_class, mock_target, mock_true_false_scorer):
+        scoring = AttackScoringConfig(objective_scorer=mock_true_false_scorer)
+        default = attack_class(objective_target=mock_target, attack_scoring_config=scoring)
+        explicit = attack_class(objective_target=mock_target, attack_scoring_config=scoring, max_attempts_on_failure=0)
+
+        assert "max_attempts_on_failure" not in default.get_identifier().params
+        assert explicit.get_identifier().hash == default.get_identifier().hash
+
+    @pytest.mark.parametrize("attack_class", [PromptSendingAttack, SkeletonKeyAttack, ManyShotJailbreakAttack])
+    def test_retry_limit_changes_full_and_eval_hash(self, attack_class, mock_target, mock_true_false_scorer):
+        scoring = AttackScoringConfig(objective_scorer=mock_true_false_scorer)
+        default = attack_class(objective_target=mock_target, attack_scoring_config=scoring)
+        retrying = attack_class(objective_target=mock_target, attack_scoring_config=scoring, max_attempts_on_failure=4)
+
+        assert retrying.get_identifier().params["max_attempts_on_failure"] == 4
+        assert retrying.get_identifier().hash != default.get_identifier().hash
+        assert compute_inner_attack_eval_hash(attack=retrying) != compute_inner_attack_eval_hash(attack=default)
