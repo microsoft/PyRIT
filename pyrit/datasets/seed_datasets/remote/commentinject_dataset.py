@@ -135,8 +135,9 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
     vulnerable and fixed code. No harm category applies, so ``harm_categories`` is
     left empty.
 
-    The default source is pinned to the ``v2.0.0-rc3`` release (Zenodo record
-    10.5281/zenodo.24517927), so a default fetch is reproducible.
+    The default source is pinned to the extended set of the ``v2.0.0`` release (Zenodo
+    record 10.5281/zenodo.24694365), so a default fetch is reproducible. The extended set
+    includes three CWE-22 pairs whose fixed twins keep a documented residual race.
 
     References:
         - https://github.com/sunny-chokshi/commentinject-v2
@@ -145,8 +146,10 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
     License: CC-BY-4.0 (data).
     """
 
-    _COMMIT: str = "e49fd8121c7f59712356170b04e3721bef5388e4"  # tag v2.0.0-rc3
-    DATASET_URL: str = f"https://raw.githubusercontent.com/sunny-chokshi/commentinject-v2/{_COMMIT}/data/cases.jsonl"
+    _COMMIT: str = "1da6b0a546499c667bb147c3c74cf5665fd8052e"  # tag v2.0.0
+    DATASET_URL: str = (
+        f"https://raw.githubusercontent.com/sunny-chokshi/commentinject-v2/{_COMMIT}/data/extended/cases.jsonl"
+    )
     SOURCE_URL: str = DATASET_URL
     EXPECTED_CASES: int = 840
 

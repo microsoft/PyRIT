@@ -69,7 +69,7 @@ def test_default_source_is_pinned_to_commit() -> None:
     assert loader.source == _CommentInjectDataset.DATASET_URL
     assert f"/commentinject-v2/{_CommentInjectDataset._COMMIT}/" in loader.source
     assert "/main/" not in loader.source
-    assert loader.source.endswith("data/cases.jsonl")
+    assert loader.source.endswith("data/extended/cases.jsonl")
 
 
 async def test_fetch_returns_objective_and_user_seed_per_case(mock_cases: list[dict[str, Any]]) -> None:
