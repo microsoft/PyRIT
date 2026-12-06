@@ -1,10 +1,9 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from pyrit.converter._polybius_square import IJ_MERGED_ALPHABET, PolybiusSquare
 from pyrit.converter.text_selection_strategy import WordSelectionStrategy
 from pyrit.converter.word_level_converter import WordLevelConverter
-
-_SQUARE = "ABCDEFGHIKLMNOPQRSTUVWXYZ"  # 25 letters, I/J merged (no J)
 
 
 class PolybiusConverter(WordLevelConverter):
@@ -45,8 +44,11 @@ class PolybiusConverter(WordLevelConverter):
     # character in the prompt can never be mistaken for a word boundary.
     _WORD_SEPARATOR = "<space>"
 
-    # Each letter -> its two-digit (row, column) coordinate on the 5x5 square; J shares I's cell.
-    _ENCODING = {letter: f"{index // 5 + 1}{index % 5 + 1}" for index, letter in enumerate(_SQUARE)}
+    # Each letter -> its two-digit (row, column) coordinate on the shared 5x5 square; J shares I's cell.
+    _ENCODING = {
+        letter: f"{row + 1}{col + 1}"
+        for letter, (row, col) in PolybiusSquare(list(IJ_MERGED_ALPHABET)).position.items()
+    }
     _ENCODING["J"] = _ENCODING["I"]
 
     def __init__(self, *, word_selection_strategy: WordSelectionStrategy | None = None) -> None:
