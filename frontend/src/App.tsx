@@ -187,7 +187,7 @@ function LegacyAttackRedirect() {
     ? attackRoutePath(routerPathParamValue(attackId))
     : attackConversationRoutePath(routerPathParamValue(attackId), routerPathParamValue(conversationId))
 
-  return <Navigate replace to={`${path}${location.search}${location.hash}`} state={location.state} />
+  return <Navigate replace to={`${path}${location.search}${location.hash}`} state={location.state as unknown} />
 }
 
 /** Status of the in-flight attack load for an /attack/chat/:id route. */
@@ -738,7 +738,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
         routeConversationId === readyAttack.mainConversationId ||
         readyAttack.knownConversationIds.includes(routeConversationId)
       if (!isKnown && !findingEvidenceId) {
-        void navigate(attackRoutePath(readyAttack.id, scenarioResultId), { replace: true, state: location.state })
+        void navigate(attackRoutePath(readyAttack.id, scenarioResultId), { replace: true, state: location.state as unknown })
       }
     }
   }, [readyAttack, routeConversationId, routeAttackKey, navigate, scenarioResultId, findingEvidenceId, location.state])
@@ -762,7 +762,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
             ...inheritedState,
             chatOrigin: {
               path: location.pathname + location.search + location.hash,
-              state: location.state,
+              state: location.state as unknown,
               attackId: routeAttackId,
               conversationId: activeConversationId,
             },
@@ -910,7 +910,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
         ? { ...current, knownConversationIds: [...current.knownConversationIds, convId] }
         : current
     ))
-    void navigate(attackConversationRoutePath(routeAttackId, convId, scenarioResultId), { state: location.state })
+    void navigate(attackConversationRoutePath(routeAttackId, convId, scenarioResultId), { state: location.state as unknown })
   }, [routeAttackId, navigate, scenarioResultId, location.state])
 
   const handleOpenAttack = useCallback((openAttackResultId: string) => {
@@ -955,7 +955,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       onStartNew={handleNewAttack}
       onBackToHistory={() => { void navigate(HISTORY_ATTACKS_PATH + lastHistorySearch.current) }}
       onViewAttack={isEvidenceConversationMissing && routeAttackId ? () => {
-        void navigate(attackRoutePath(routeAttackId, scenarioResultId), { state: location.state })
+        void navigate(attackRoutePath(routeAttackId, scenarioResultId), { state: location.state as unknown })
       } : undefined}
     />
   ) : (
@@ -1020,7 +1020,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
       onReturnToScan={() => {
         if (scenarioResultId) {
           void navigate(scenarioRunRoutePath(scenarioResultId), {
-            state: location.state ?? {
+            state: (location.state as unknown) ?? {
               fromScenarioHistory: true, scenarioHistorySearch: lastScenarioHistorySearch.current,
             },
           })
@@ -1188,6 +1188,7 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                     labels={globalLabels}
                     operationId={operationId}
                     defaultsReady={newActivityReady}
+                    operationBlockedReason={operationBlockedReason}
                   />
                 }
               />

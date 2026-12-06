@@ -627,14 +627,17 @@ jest.mock("./components/Scenarios/ScannerPresetsPage", () => {
   const MockScannerPresetsPage = ({
     operationId,
     defaultsReady,
+    operationBlockedReason,
   }: {
     operationId: string | null;
     defaultsReady: boolean;
+    operationBlockedReason?: string | null;
   }) => (
     <div
       data-testid="scanner-presets"
       data-operation-id={operationId ?? ""}
       data-defaults-ready={String(defaultsReady)}
+      data-blocked-reason={operationBlockedReason ?? ""}
     />
   );
   MockScannerPresetsPage.displayName = "MockScannerPresetsPage";
@@ -1136,6 +1139,24 @@ describe("App", () => {
     await waitFor(() => {
       expect(presets).toHaveAttribute("data-operation-id", operationId);
       expect(presets).toHaveAttribute("data-defaults-ready", "true");
+    });
+  });
+
+  it("tells the Presets tab why launches are blocked by an unregistered Operation", async () => {
+    writeUserPreferences("local", {
+      ...DEFAULT_USER_PREFERENCES,
+      operation: { name: "Ad hoc review" },
+    });
+
+    renderApp("/scanner/presets");
+
+    const presets = await screen.findByTestId("scanner-presets");
+    await waitFor(() => {
+      expect(presets).toHaveAttribute("data-defaults-ready", "false");
+      expect(presets).toHaveAttribute(
+        "data-blocked-reason",
+        "Choose a saved Operation, register, or clear this one to start new attacks and scans."
+      );
     });
   });
 

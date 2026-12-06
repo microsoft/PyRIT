@@ -152,7 +152,7 @@ class _SIUODataset(_RemoteDatasetLoader):
         if categories is not None:
             if not categories:
                 raise ValueError("`categories` must be a non-empty list (pass None to include all categories)")
-            self._validate_enums(categories, SIUOCategory, "SIUO category")
+            self._validate_enums(values=categories, enum_cls=SIUOCategory, label="SIUO category")
 
     @property
     @override

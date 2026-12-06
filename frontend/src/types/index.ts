@@ -499,6 +499,8 @@ export interface TargetCapabilities {
   supports_web_search?: boolean
   supported_input_modalities: string[]
   supported_output_modalities: string[]
+  /** File types accepted as file input: MIME types, `type/*` families, or `*\/*` for any file. */
+  input_file_types?: string[]
 }
 
 export interface TargetIdentifier {
@@ -1531,6 +1533,8 @@ export interface DatasetInfo {
   selection_key: string
   loaded: boolean
   provider_available: boolean
+  /** Whether Regenerate generates this stored dataset again with its saved generation settings. */
+  regeneration_available?: boolean
   provider?: DatasetProviderInfo | null
   origins?: string[]
   logical_examples: number | null
@@ -1780,7 +1784,7 @@ export interface ScenarioPreset {
   /** Who created the preset. Descriptive only; never used to authorize a read or a write. */
   author?: string | null
   /**
-   * Whether the Scanner lists this preset as an entry of its own. Absent means listed.
+   * Legacy listing hint the GUI no longer reads. Absent means listed.
    * A hidden preset still runs through the suites that reference it.
    */
   show_in_scanner?: boolean
@@ -1797,6 +1801,12 @@ export interface PresetIssue {
   message: string
 }
 
+/** One concrete technique a preset runs, with the converters the run applies to it, once per application. */
+export interface PresetTechnique {
+  name: string
+  converters: string[]
+}
+
 export interface ScenarioPresetResponse {
   preset: ScenarioPreset
   /**
@@ -1808,6 +1818,12 @@ export interface ScenarioPresetResponse {
   version: string | null
   /** Empty when the preset is runnable here. Never blocks a save. */
   issues: PresetIssue[]
+  /**
+   * The techniques a run of this preset executes, in run order, as the server resolves them;
+   * the scenario's defaults when the preset pins none. Null when the preset doesn't resolve here,
+   * which `issues` explains.
+   */
+  resolved_techniques?: PresetTechnique[] | null
   /**
    * How much this preset runs with its own techniques, datasets, and limits.
    * List responses fill this in only when estimates are explicitly requested
