@@ -12,6 +12,7 @@ from pyrit.auth import (
     AzureAuth,
     ensure_async_token_provider,
     get_azure_token_provider,
+    get_default_azure_scope,
     is_azure_ml_endpoint,
     is_azure_openai_endpoint,
 )
@@ -268,6 +269,18 @@ class TestIsAzureOpenAIEndpoint:
 
     def test_does_not_match_azure_ml_endpoint(self) -> None:
         assert is_azure_openai_endpoint("https://my-endpoint.inference.ml.azure.com") is False
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://my-resource.services.ai.azure.com/api/projects/my-project/openai/v1",
+        "https://my-resource.openai.azure.com/openai/v1",
+        "https://my-resource.cognitiveservices.azure.com",
+    ],
+)
+def test_get_default_azure_scope_uses_azure_ai_audience(endpoint: str) -> None:
+    assert get_default_azure_scope(endpoint) == "https://ai.azure.com/.default"
 
 
 class TestIsAzureMLEndpoint:
