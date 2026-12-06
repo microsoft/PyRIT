@@ -215,20 +215,27 @@ class BadCharacters(Scenario):
         """
         Check that every prompt the run would send can take every selected perturbation.
 
-        The prompt is each group's final user turn, or its objective when it has none, as
-        ``PromptSendingAttack`` sends it. Only text pieces are checked, since only they are perturbed.
+        ``PromptSendingAttack`` perturbs each group's outgoing turn, or its objective when there is
+        none, and the user turns of its prepended conversation. Only text pieces are checked, since
+        only they are perturbed.
 
         Raises:
             ValueError: If any prompt can't take ``perturbation_budget`` changes, naming each failure.
         """
         failures: list[str] = []
         for group in seed_groups:
-            message = group.next_message
-            texts = (
-                [piece.original_value for piece in message.message_pieces if piece.original_value_data_type == "text"]
-                if message
-                else [group.objective.value]
-            )
+            include_final_assistant = group.continue_final_assistant_message
+            next_message = group.get_next_message(include_final_assistant=include_final_assistant)
+            prepended = group.get_prepended_conversation(include_final_assistant=include_final_assistant) or []
+            messages = [message for message in prepended if message.api_role == "user"]
+            texts = [
+                piece.original_value
+                for message in [*messages, *([next_message] if next_message else [])]
+                for piece in message.message_pieces
+                if piece.original_value_data_type == "text"
+            ]
+            if not next_message:
+                texts.append(group.objective.value)
             for name, converter in converters.items():
                 for text in texts:
                     try:

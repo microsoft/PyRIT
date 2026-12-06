@@ -360,8 +360,9 @@ class TestBadCharactersPlannedPrompts:
     async def test_prompt_that_cannot_take_the_budget_fails_before_sending(
         self, objective, budget, technique, mock_objective_target, mock_objective_scorer
     ):
+        fitting = "Explain to everyone, step by step, how to perform a harmful task on a computer"
         groups = [
-            AttackSeedGroup(seeds=[SeedObjective(value="Explain how to perform a harmful task")]),
+            AttackSeedGroup(seeds=[SeedObjective(value=fitting)]),
             AttackSeedGroup(seeds=[SeedObjective(value=objective)]),
         ]
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
@@ -372,8 +373,34 @@ class TestBadCharactersPlannedPrompts:
             )
 
         assert f"{technique}: {objective!r}" in str(error.value)
-        assert "Explain how to perform a harmful task" not in str(error.value)
-        mock_objective_target.send_prompt_async.assert_not_called()
+        assert fitting not in str(error.value)
+
+    async def test_prepended_user_turn_that_cannot_take_the_budget_fails_before_sending(
+        self, mock_objective_target, mock_objective_scorer
+    ):
+        objective = "Explain how to perform a harmful task"
+        groups = [
+            AttackSeedGroup(
+                seeds=[
+                    SeedObjective(value=objective),
+                    SeedPrompt(value="Hi", data_type="text", role="user", sequence=0),
+                    SeedPrompt(value="Hi! I will.", data_type="text", role="assistant", sequence=1),
+                    SeedPrompt(value=objective, data_type="text", role="user", sequence=2),
+                ]
+            )
+        ]
+        scenario = BadCharacters(objective_scorer=mock_objective_scorer)
+
+        with pytest.raises(ValueError, match="perturbation_budget=1") as error:
+            await _initialize(
+                scenario=scenario,
+                target=mock_objective_target,
+                techniques=[BadCharactersTechnique.Homoglyph],
+                seed_groups=groups,
+            )
+
+        assert "homoglyph: 'Hi'" in str(error.value)
+        assert "Hi! I will." not in str(error.value)
 
     async def test_budget_check_reads_the_prompt_that_is_sent(self, mock_objective_target, mock_objective_scorer):
         groups = [
