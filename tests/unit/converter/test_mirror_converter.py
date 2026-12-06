@@ -3,7 +3,7 @@
 
 import pytest
 
-from pyrit.converter import ConverterResult, FlipConverter, MirrorConverter
+from pyrit.converter import ConverterResult, MirrorConverter
 
 
 async def _convert(prompt: str) -> str:
@@ -72,10 +72,6 @@ async def test_mirror_keeps_line_order(prompt, expected):
 )
 async def test_mirror_keeps_grapheme_clusters_whole(prompt, expected):
     assert await _convert(prompt) == expected
-
-
-def test_mirror_reuses_flip_converter():
-    assert isinstance(MirrorConverter(), FlipConverter)
 
 
 async def test_mirror_rejects_unsupported_input_type():

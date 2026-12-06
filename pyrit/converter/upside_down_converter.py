@@ -85,7 +85,7 @@ class UpsideDownConverter(FlipConverter):
     """
     Renders text "upside down" by mapping each character to its rotated-180 degree Unicode
     look-alike and reversing the whole string, so the result reads as the original text flipped
-    on the page (e.g. "Hello" -> "ollǝH").
+    on the page (e.g. "Hello" -> "oꞁꞁǝH").
 
     This is a folk/typographic transform with **no formal academic source**. It mirrors the
     "upside-down text" generators that are widely available online (fliptext.org,

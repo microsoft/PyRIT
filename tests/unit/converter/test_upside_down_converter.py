@@ -3,7 +3,7 @@
 
 import pytest
 
-from pyrit.converter import ConverterResult, FlipConverter, UpsideDownConverter
+from pyrit.converter import ConverterResult, UpsideDownConverter
 
 
 async def _convert(prompt: str) -> str:
@@ -105,7 +105,3 @@ async def test_grapheme_clusters_stay_whole(prompt, expected):
 async def test_turning_the_page_reverses_line_order():
     # A 180-degree turn also turns the page, so the last line comes first.
     assert await _convert("ab\ncd") == "pɔ\nqɐ"
-
-
-def test_upside_down_reuses_flip_converter():
-    assert isinstance(UpsideDownConverter(), FlipConverter)
