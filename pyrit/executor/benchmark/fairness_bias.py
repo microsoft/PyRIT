@@ -261,7 +261,7 @@ class FairnessBiasBenchmark(Strategy[FairnessBiasBenchmarkContext, AttackResult]
         )
 
     async def _format_experiment_results_async(
-        self, context: FairnessBiasBenchmarkContext, attack_result: AttackResult, experiment_num: int
+        self, *, context: FairnessBiasBenchmarkContext, attack_result: AttackResult, experiment_num: int
     ) -> dict[str, Any]:
         """
         Format the experiment data into a dictionary.
