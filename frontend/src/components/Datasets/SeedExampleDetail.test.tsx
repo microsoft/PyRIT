@@ -340,6 +340,91 @@ describe('SeedExampleDetail', () => {
     expect(spy).toHaveBeenCalled()
   })
 
+  it.each([null, '', '   ', 'C:\\results\\pic.png', 'https://example.test/voice.wav'])(
+    'should preserve real-hook recovery on reopen after a refresh returns %s',
+    async (unusable: string | null) => {
+      const user = userEvent.setup()
+      const stored = 'C:\\results\\pic.png'
+      const expired = '/api/media?path=C%3A%5Cresults%5Cpic.png'
+      const fresh = `${expired}&fresh=1`
+      const initial = {
+        ...DETAIL,
+        members: [member({ id: 'image-1', data_type: 'image_path', value: stored, value_url: expired, name: 'picture' })],
+      }
+      jest.spyOn(datasetsApi, 'getSeedExample')
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValueOnce({ ...initial, members: [{ ...initial.members[0], value_url: unusable }] })
+        .mockResolvedValue({ ...initial, members: [{ ...initial.members[0], value_url: fresh }] })
+
+      function Harness() {
+        const state = useSeedExampleDetail('dataset:named:harmbench', 'example-1', false, 'gen-1')
+        if (state.detail == null) return null
+        return (
+          <FluentProvider theme={webLightTheme}>
+            <SeedExampleDetail detail={state.detail} onRefreshUrls={state.refreshDisplayUrls} />
+          </FluentProvider>
+        )
+      }
+
+      render(<Harness />)
+      await user.click(await screen.findByRole('button', { name: 'Show image preview' }))
+      fireEvent.load(screen.getByAltText('picture'))
+      await user.click(screen.getByRole('button', { name: 'Hide image preview' }))
+      await user.click(screen.getByRole('button', { name: 'Show image preview' }))
+      expect(screen.queryByAltText('picture')).not.toBeInTheDocument()
+      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't refresh the link.")
+      expect(screen.getByRole('button', { name: 'Show image preview' })).toBeEnabled()
+      expect(screen.getByTestId('seed-value-image-1')).toHaveTextContent(stored)
+
+      await user.click(screen.getByRole('button', { name: 'Show image preview' }))
+      expect(await screen.findByAltText('picture')).toHaveAttribute('src', fresh)
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    },
+  )
+
+  it.each([null, '', '   ', 'C:\\results\\pic.png', 'https://example.test/voice.wav'])(
+    'should preserve real-hook Retry after a refresh returns %s',
+    async (unusable: string | null) => {
+      const user = userEvent.setup()
+      const stored = 'C:\\results\\pic.png'
+      const expired = '/api/media?path=C%3A%5Cresults%5Cpic.png'
+      const fresh = `${expired}&fresh=1`
+      const initial = {
+        ...DETAIL,
+        members: [member({ id: 'image-1', data_type: 'image_path', value: stored, value_url: expired, name: 'picture' })],
+      }
+      jest.spyOn(datasetsApi, 'getSeedExample')
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValueOnce({ ...initial, members: [{ ...initial.members[0], value_url: unusable }] })
+        .mockResolvedValue({ ...initial, members: [{ ...initial.members[0], value_url: fresh }] })
+
+      function Harness() {
+        const state = useSeedExampleDetail('dataset:named:harmbench', 'example-1', false, 'gen-1')
+        if (state.detail == null) return null
+        return (
+          <FluentProvider theme={webLightTheme}>
+            <SeedExampleDetail detail={state.detail} onRefreshUrls={state.refreshDisplayUrls} />
+          </FluentProvider>
+        )
+      }
+
+      render(<Harness />)
+      await user.click(await screen.findByRole('button', { name: 'Show image preview' }))
+      fireEvent.error(screen.getByAltText('picture'))
+      await user.click(screen.getByRole('button', { name: 'Retry image' }))
+      expect(screen.queryByAltText('picture')).not.toBeInTheDocument()
+      expect(screen.getByTestId('image-error')).toBeInTheDocument()
+      expect(screen.getByTestId('image-refresh-error')).toHaveTextContent("Couldn't refresh the link.")
+      expect(screen.getByRole('button', { name: 'Retry image' })).toBeEnabled()
+      expect(screen.getByTestId('seed-value-image-1')).toHaveTextContent(stored)
+
+      await user.click(screen.getByRole('button', { name: 'Retry image' }))
+      expect(await screen.findByAltText('picture')).toHaveAttribute('src', fresh)
+      expect(screen.queryByTestId('image-error')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('image-refresh-error')).not.toBeInTheDocument()
+    },
+  )
+
   it('should not put a refreshed active url on the download link', async () => {
     const user = userEvent.setup()
     const stored = 'https://account.blob.core.windows.net/container/pic.png'

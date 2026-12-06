@@ -4,6 +4,7 @@ import type { SeedBrowserQuery } from '@/components/Datasets/seedExampleQuery'
 import { datasetsApi } from '@/services/api'
 import { toApiError, type ApiError } from '@/services/errors'
 import type { SeedExampleDetailResponse, SeedExampleListResponse } from '@/types'
+import { mapMediaUrl } from '@/utils/media'
 
 import { useAutoRefresh } from './useAutoRefresh'
 
@@ -209,6 +210,8 @@ export function useSeedExampleDetail(
     if (!selectionKey || !exampleId || exampleRepeated) {
       throw new Error('A dataset selection key is required to refresh a seed example.')
     }
+    const member = detail?.members.find((item) => item.id === memberId)
+    if (member == null) throw new Error('The media member is not in the loaded example.')
     const lifecycle = lifecycleRef.current
     if (lifecycle == null || lifecycle.signal.aborted) throw refreshAborted()
     const requestedKey = requestKey
@@ -229,20 +232,24 @@ export function useSeedExampleDetail(
       if (!stillCurrent() || response.example_id !== requestedExampleId) throw refreshAborted()
       const refreshed = response.members.find((item) => item.id === memberId)
       if (refreshed == null) return null
+      const next = refreshed.value_url
+      if (typeof next !== 'string' || next.trim() === '') throw new Error('The refreshed media link is missing.')
+      const mapped = mapMediaUrl({ dataType: member.data_type, value: member.value, valueUrl: next })
+      if (mapped.status !== 'preview') throw new Error('The refreshed media link cannot be previewed.')
       if (!stillCurrent()) throw refreshAborted()
       setDetail((current) => {
         if (!stillCurrent() || current == null || current.example_id !== requestedExampleId) return current
         let changed = false
         const members = current.members.map((item) => {
-          if (item.id !== memberId || item.value_url === refreshed.value_url) return item
+          if (item.id !== memberId || item.value_url === mapped.url) return item
           changed = true
-          return { ...item, value_url: refreshed.value_url }
+          return { ...item, value_url: mapped.url }
         })
         if (!changed) return current
         return { ...current, members }
       })
       if (!stillCurrent()) throw refreshAborted()
-      return refreshed.value_url ?? null
+      return mapped.url
     } catch (err: unknown) {
       if (!stillCurrent()) throw refreshAborted()
       throw err
@@ -250,7 +257,7 @@ export function useSeedExampleDetail(
       lifecycle.signal.removeEventListener('abort', followLifecycle)
       if (memberRefreshRef.current.get(memberId) === controller) memberRefreshRef.current.delete(memberId)
     }
-  }, [exampleId, exampleRepeated, requestKey, selectionKey])
+  }, [detail, exampleId, exampleRepeated, requestKey, selectionKey])
 
   return { detail, loading, error, notFound, retry, refreshDisplayUrls }
 }
