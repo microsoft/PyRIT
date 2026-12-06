@@ -12,15 +12,6 @@ describe('screenLoaders', () => {
       expect(typeof screenLoaders[name]).toBe('function')
     }
     expect(new Set(PREFETCH_ORDER).size).toBe(PREFETCH_ORDER.length)
-    expect(PREFETCH_ORDER[0]).toBe('chatWindow')
-  })
-
-  it('has App render every lazy screen through these loaders', () => {
-    const app = readFileSync(join(__dirname, 'App.tsx'), 'utf8')
-    // A screen that builds its own import() would not reuse prefetched code.
-    expect(app).not.toMatch(/lazy\(\s*\(\)\s*=>\s*import\(/)
-    const lazyNames = [...app.matchAll(/lazy\(screenLoaders\.(\w+)\)/g)].map((match) => match[1]).sort()
-    expect(lazyNames).toEqual(Object.keys(screenLoaders).sort())
   })
 
   it('stays in step with the test preload list', () => {

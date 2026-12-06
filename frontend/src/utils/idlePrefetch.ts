@@ -59,7 +59,7 @@ export function scheduleIdlePrefetch(loaders: readonly ModuleLoader[], options: 
     idleTimeoutMs = 2_000,
     fallbackDelayMs = 200,
     connection = defaultConnection(),
-    scheduler = typeof window === 'undefined' ? undefined : (window as unknown as IdleScheduler),
+    scheduler = typeof window === 'undefined' ? undefined : window,
   } = options
 
   if (!scheduler || loaders.length === 0 || shouldSkipPrefetch(connection)) {

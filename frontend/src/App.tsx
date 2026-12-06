@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useCallback, useEffect, useLayoutEffect, useRef, useMemo, useTransition } from 'react'
+import { lazy, startTransition, Suspense, useState, useCallback, useEffect, useLayoutEffect, useRef, useMemo, useTransition } from 'react'
 import { Routes, Route, Navigate, useNavigate, useLocation, useParams, useSearchParams, matchPath } from 'react-router'
 import { useMsal } from '@azure/msal-react'
 import { Button, MessageBar, MessageBarBody, Spinner } from '@fluentui/react-components'
@@ -23,6 +23,8 @@ import {
 import type { HistoryFilters } from './components/History/historyFilters'
 import { ConnectionBanner } from './components/ConnectionBanner'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { ScreenLoading, ScreenLoadingProvider } from './components/ScreenLoading'
+import { useScreenLoadingTracker } from './hooks/useScreenLoadingTracker'
 import FeedbackDialogLoading from './components/Feedback/FeedbackDialogLoading'
 import { useAttackTargetResolution } from './hooks/useAttackTargetResolution'
 import { useAuthConfig } from './auth/AuthConfigContext'
@@ -263,12 +265,14 @@ interface ServerDefaults {
 
 /**
  * Renders nothing. As a sibling of the routes inside their Suspense boundary, its effect runs only
- * when the boundary commits its content, so it fires once the route's screen has rendered and
- * never while the loading spinner is showing.
+ * when the boundary commits its content rather than its loading spinner. A nested boundary, such
+ * as a Registry tab, can still show its own spinner, and a redirect route commits before the
+ * screen it leads to, so callers also check for loading spinners.
  */
 function ScreenCommitted({ onCommit }: { onCommit: () => void }) {
   useEffect(() => {
-    onCommit()
+    // A transition, so a redirect issued in this commit renders together with this update.
+    startTransition(onCommit)
   }, [onCommit])
   return null
 }
@@ -358,14 +362,20 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
 
   // Warm up likely next screens once the runtime is ready and the first screen has rendered.
   // On a cold deep link the first screen is itself a lazy chunk, so wait until it has committed
-  // rather than the loading spinner; otherwise prefetch competes with its download.
+  // and no loading spinner is showing, including a Registry tab's; otherwise prefetch competes
+  // with its download. Loading spinners are only tracked until then.
   // Only code is fetched; screens are not mounted and their data is not requested.
-  const [initialScreenCommitted, setInitialScreenCommitted] = useState(false)
-  const markInitialScreenCommitted = useCallback(() => setInitialScreenCommitted(true), [])
+  const [screenCommitted, setScreenCommitted] = useState(false)
+  const markScreenCommitted = useCallback(() => setScreenCommitted(true), [])
+  const { loadingCount: screensLoading, isLoading: isScreenLoading, track: trackScreenLoading } = useScreenLoadingTracker()
+  const [initialScreenShown, setInitialScreenShown] = useState(false)
   useEffect(() => {
-    if (!ready || !initialScreenCommitted) return
+    if (screenCommitted && screensLoading === 0 && !isScreenLoading()) setInitialScreenShown(true)
+  }, [screenCommitted, screensLoading, isScreenLoading])
+  useEffect(() => {
+    if (!ready || !initialScreenShown) return
     return scheduleIdlePrefetch(PREFETCH_ORDER.map((name) => screenLoaders[name]))
-  }, [ready, initialScreenCommitted])
+  }, [ready, initialScreenShown])
   const [chatToolbarContainer, setChatToolbarContainer] = useState<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -1115,8 +1125,9 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
                 right away. Otherwise React keeps the old screen until the chunk arrives, and
                 currentView lags behind the URL (the tour reads it to decide where to go).
                 The boundary keeps a failed screen inside the shell, so navigation still works. */}
+            <ScreenLoadingProvider track={initialScreenShown ? null : trackScreenLoading}>
             <ErrorBoundary variant="section" resetKeys={[screenKey(location.pathname)]}>
-            <Suspense key={screenKey(location.pathname)} fallback={<Spinner label="Loading..." />}>
+            <Suspense key={screenKey(location.pathname)} fallback={<ScreenLoading />}>
             <Routes>
               <Route
                 path="/"
@@ -1276,9 +1287,10 @@ function AppContent({ operatorAlias }: { operatorAlias: string | null }) {
               />
               <Route path="*" element={<PageNotFound />} />
             </Routes>
-            <ScreenCommitted onCommit={markInitialScreenCommitted} />
+            <ScreenCommitted onCommit={markScreenCommitted} />
             </Suspense>
             </ErrorBoundary>
+            </ScreenLoadingProvider>
           </MainLayout>
           {feedbackOpen && (
             <ErrorBoundary variant="dialog" onDismiss={() => setFeedbackOpen(false)}>
