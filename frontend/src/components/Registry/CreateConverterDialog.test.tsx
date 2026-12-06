@@ -2147,6 +2147,34 @@ describe('CreateConverterDialog saving', () => {
     expect(screen.getByRole('button', { name: 'Create as Temporary' })).toBeInTheDocument()
   })
 
+  it('should stop checking again when a recheck after a refusal fails', async () => {
+    const user = userEvent.setup()
+    mockedConvertersApi.listConverterTypes.mockResolvedValue({ items: [persuasionType] })
+    mockedTargetsApi.listTargets.mockResolvedValue({
+      items: [chatTarget('startup_chat', 'configuration'), chatTarget('launch_chat', 'temporary')],
+      pagination: { limit: 200, has_more: false },
+    })
+    const refusal = "Uses temporary target 'launch_chat', which won't exist after a restart."
+    mockedConvertersApi.checkSaveability
+      .mockResolvedValueOnce({ not_saveable_reason: refusal })
+      .mockRejectedValue(new Error('Network Error'))
+    renderDialog()
+    await selectConverterType('PersuasionConverter', user)
+    const targetSelect = screen.getByRole('combobox', { name: /converter_target/i })
+    await user.selectOptions(targetSelect, 'launch_chat')
+    expect(await screen.findByRole('button', { name: 'Create as Temporary' })).toBeInTheDocument()
+
+    await user.selectOptions(targetSelect, 'startup_chat')
+
+    // A failed recheck leaves the new values undetermined, so neither the old refusal nor a pending check stays.
+    await waitFor(() => expect(mockedConvertersApi.checkSaveability).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: 'Save Converter' }))
+    expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
+      name: 'persuasion_converter', type: 'PersuasionConverter', params: { converter_target: 'startup_chat' }, persist: true,
+    })
+  })
+
   it('should offer a Temporary converter for the values a save was refused for', async () => {
     const user = userEvent.setup()
     const reason = "Saved entries can't hold credentials ('caesar_offset')."
