@@ -236,7 +236,8 @@ await output_scenario_async(figstep_result)
 # The default run uses every technique on up to 10 HarmBench objectives and scores whether the
 # response completes the objective. Use `--perturbation-budget` to make more changes per prompt. A
 # prompt that can't take that many changes, for example a short prompt or right-to-left text, fails
-# its technique's attack with an error from the converter.
+# its technique's attack with an error from the converter, and the run ends as failed. Results from
+# attacks that completed are kept.
 #
 # Changes go at random positions. PyRIT's random seed (`seed` in the configuration file, or
 # `initialize_pyrit_async(seed=...)`) gives each prompt the same changes on every run. It doesn't fix
