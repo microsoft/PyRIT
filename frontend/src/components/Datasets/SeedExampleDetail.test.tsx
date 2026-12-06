@@ -414,14 +414,15 @@ describe('SeedExampleDetail', () => {
       await user.click(screen.getByRole('button', { name: 'Retry image' }))
       expect(screen.queryByAltText('picture')).not.toBeInTheDocument()
       expect(screen.getByTestId('image-error')).toBeInTheDocument()
-      expect(screen.getByTestId('image-refresh-error')).toHaveTextContent("Couldn't refresh the link.")
+      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't refresh the link.")
       expect(screen.getByRole('button', { name: 'Retry image' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Retry image' })).toHaveFocus()
       expect(screen.getByTestId('seed-value-image-1')).toHaveTextContent(stored)
 
       await user.click(screen.getByRole('button', { name: 'Retry image' }))
       expect(await screen.findByAltText('picture')).toHaveAttribute('src', fresh)
       expect(screen.queryByTestId('image-error')).not.toBeInTheDocument()
-      expect(screen.queryByTestId('image-refresh-error')).not.toBeInTheDocument()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     },
   )
 

@@ -180,14 +180,14 @@ describe('MediaPreview', () => {
     await user.click(screen.getByRole('button', { name: 'Show image preview' }))
     fireEvent.error(screen.getByAltText('pic'))
     await user.click(screen.getByRole('button', { name: 'Retry image' }))
-    await waitFor(() => expect(screen.getByTestId('image-refresh-error')).toHaveTextContent("Couldn't refresh the link."))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("Couldn't refresh the link."))
     expect(screen.getByTestId('image-error')).toBeInTheDocument()
     expect(screen.queryByAltText('pic')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Retry image' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry image' })).toHaveFocus()
 
     await user.click(screen.getByRole('button', { name: 'Retry image' }))
     await waitFor(() => expect(screen.getByAltText('pic')).toHaveAttribute('src', fresh))
-    expect(screen.queryByTestId('image-refresh-error')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.queryByTestId('image-error')).not.toBeInTheDocument()
   })
 

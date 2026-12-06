@@ -81,7 +81,7 @@ function RecoveryActions({
     <div className={styles.recovery}>
       <Text size={200} italic data-testid={`${type}-error`}>{failureMessage(type, true)}</Text>
       {refreshFailed
-        ? <Text size={200} data-testid={`${type}-refresh-error`}>{"Couldn't refresh the link."}</Text>
+        ? <Text size={200} role="alert" data-testid={`${type}-refresh-error`}>{"Couldn't refresh the link."}</Text>
         : null}
       <div className={styles.actions}>
         <Button className={styles.button} appearance="secondary" onClick={() => { onRetry() }}>
