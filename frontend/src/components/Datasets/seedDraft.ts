@@ -346,12 +346,16 @@ export function rebaseDraft(old: RowBase, latest: RowBase, draft: RowDraft): { d
   for (const member of latest.members) {
     if (!before.has(member.id)) seeds.push(draftSeed(member))
   }
-  // Each turn the user added moves past the latest row's turns, so it can't join one a teammate added.
-  const oldSequences = new Set(old.members.map((member) => member.sequence))
-  const newTurn = (seed: DraftSeed): boolean => seed.storedId == null && seed.seed_type === 'prompt' && !oldSequences.has(seed.sequence)
-  const start = nextSequence(draftFromBase(latest), latest)
-  const added = [...new Set(seeds.filter(newTurn).map((seed) => seed.sequence ?? 0))].sort((left, right) => left - right)
-  const moved = new Map(added.map((sequence, index) => [sequence, start + index]))
+  // Each turn the user added moves past the latest row's turns and the ones that stay, so it can't
+  // join another turn; text or a file added to a stored turn keeps that turn's place.
+  const held = new Set(draft.seeds.filter((seed) => seed.storedId != null).map((seed) => seed.sequence))
+  const newTurn = (seed: DraftSeed): boolean => seed.storedId == null && seed.seed_type === 'prompt' && !held.has(seed.sequence)
+  const start = Math.max(
+    nextSequence(draftFromBase(latest), latest),
+    nextSequence({ seeds: seeds.filter((seed) => !newTurn(seed)), harm: [] }, latest),
+  )
+  const addedSequences = [...new Set(seeds.filter(newTurn).map((seed) => seed.sequence ?? 0))].sort((left, right) => left - right)
+  const moved = new Map(addedSequences.map((sequence, index) => [sequence, start + index]))
   const harm = merged(rowHarm(old.members).join('\n'), rowHarm(latest.members).join('\n'), [...draft.harm].sort().join('\n'))
   const next: RowDraft = {
     seeds: seeds.map((seed) => (newTurn(seed) ? { ...seed, sequence: moved.get(seed.sequence ?? 0) ?? seed.sequence } : seed)),
@@ -365,18 +369,21 @@ export function rebaseDraft(old: RowBase, latest: RowBase, draft: RowDraft): { d
   }
   // A seed the user removed and a teammate changed has no card left, so its conflict is the row's.
   const remaining = new Set(draft.seeds.map((seed) => seed.storedId))
-  const changed = latest.members.filter((is) => {
+  const removed = latest.members.filter((is) => before.has(is.id) && !remaining.has(is.id))
+  const changed = removed.filter((is) => {
     const was = before.get(is.id)
-    return was != null && !remaining.has(is.id)
-      && (contentOf(is) !== contentOf(was) || is.role !== was.role || is.data_type !== was.data_type)
+    return was != null && (contentOf(is) !== contentOf(was) || is.role !== was.role || is.data_type !== was.data_type)
   })
   if (changed.length > 0) {
     const texts = changed.filter((member) => member.data_type === 'text').map((member) => member.value)
+    // Use theirs gives back each removed turn they changed whole, not only its changed seeds.
+    const restored = rowSections(removed).filter((section) => section.members.some((member) => changed.includes(member)))
+      .flatMap((section) => section.members)
     conflicts.push({
       section: 'row',
       message: 'Someone else changed what you removed. Saving removes it anyway.',
       theirs: texts.length > 0 ? texts.join('\n') : null,
-      useTheirs: (current) => ({ ...current, seeds: [...current.seeds, ...changed.map(draftSeed)] }),
+      useTheirs: (current) => ({ ...current, seeds: [...current.seeds, ...restored.map(draftSeed)] }),
     })
   }
   if (harm.conflict) {

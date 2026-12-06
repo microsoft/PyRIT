@@ -100,8 +100,9 @@ interface DatasetEditorOptions {
 
 /**
  * Edits, adds, and deletes one dataset's rows through `POST /api/datasets`. Each save names the
- * version it started from. On a 409 an add saves again, and an edit reads the row again: fields only a
- * teammate changed take their value and the edit saves again; fields both changed wait for the user.
+ * version it started from. On a 409 an add saves again, and an edit reads the row again: changes only a
+ * teammate made are kept and the edit saves again; a field both changed, or a seed one side removed and
+ * the other changed, waits for the user. A row is removed only through Delete.
  */
 export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorOptions) {
   const [editor, setEditor] = useState<RowEditorState | null>(null)

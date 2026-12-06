@@ -351,7 +351,11 @@ describe('editing a dataset on its page', () => {
     expect(await within(drawer).findByText('Someone else changed what you removed. Saving removes it anyway.')).toBeInTheDocument()
     expect(posts).toHaveLength(1)
     await user.click(within(drawer).getByRole('button', { name: 'Use theirs' }))
-    expect(within(drawer).getByRole('textbox', { name: 'Turn 1 text' })).toHaveValue('What does it mean?')
+    // Their whole turn comes back, image included, so the draft is their row and nothing is left to save.
+    const turn = within(drawer).getByRole('region', { name: 'Turn 1' })
+    expect(within(turn).getByRole('textbox', { name: 'Turn 1 text' })).toHaveValue('What does it mean?')
+    expect(within(turn).getByAltText('Current image')).toBeInTheDocument()
+    expect(within(drawer).getByRole('button', { name: 'Save' })).toBeDisabled()
   })
 
   it('leaves a row a teammate emptied to Delete instead of saving it away', async () => {

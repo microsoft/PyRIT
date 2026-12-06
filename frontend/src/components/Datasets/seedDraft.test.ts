@@ -9,6 +9,7 @@ import {
   rowSignature,
   withAttachment,
   withHarm,
+  withoutSection,
   withRole,
   withText,
   withTurn,
@@ -96,6 +97,29 @@ describe('row drafts', () => {
 
     expect(conflicts).toEqual([])
     expect(rowSections(rebased.seeds).map((section) => section.members.map((seed) => seed.value))).toEqual([['Hello'], ['Hi'], ['Theirs'], ['Mine']])
+  })
+
+  it('keeps a new turn apart from an edited turn a teammate removed, which comes back in its place', () => {
+    const old = base(TURN)
+    const edited = withTurn(withValue(draftFromBase(old), 'two', 'Hi there'), old)
+    const draft = withValue(edited, edited.seeds[edited.seeds.length - 1]?.key ?? '', 'New')
+    const latest = base([TURN[0] as SeedRecord], 'v2')
+
+    const { draft: rebased } = rebaseDraft(old, latest, draft)
+
+    expect(rowSections(rebased.seeds).map((section) => section.members.map((seed) => seed.value))).toEqual([['Hello'], ['Hi there'], ['New']])
+  })
+
+  it('keeps a new turn apart from a removed turn that Use theirs restores', () => {
+    const old = base(TURN)
+    const removed = withTurn(withoutSection(draftFromBase(old), 'turn:1'), old)
+    const draft = withValue(removed, removed.seeds[removed.seeds.length - 1]?.key ?? '', 'New')
+    const latest = base([TURN[0] as SeedRecord, { ...TURN[1] as SeedRecord, value: 'Hi teammate' }], 'v2')
+
+    const { draft: rebased, conflicts } = rebaseDraft(old, latest, draft)
+    const restored = conflicts[0]?.useTheirs(rebased) ?? rebased
+
+    expect(rowSections(restored.seeds).map((section) => section.members.map((seed) => seed.value))).toEqual([['Hello'], ['Hi teammate'], ['New']])
   })
 
   it('refuses to add a seed to a stored seed without a group, rather than split it into a new row', () => {
