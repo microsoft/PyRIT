@@ -233,6 +233,25 @@ describe('useSeedExamples', () => {
     expect(result.current.page?.items.map((item) => item.example_id)).toEqual(['example-2'])
   })
 
+  it('reads the same page again for a new revision, keeping its rows meanwhile', async () => {
+    const next = deferred<SeedExampleListResponse>()
+    mockList
+      .mockResolvedValueOnce(page([summary('example-1', 'first')]))
+      .mockReturnValueOnce(next.promise)
+    const { result, rerender } = renderHook(
+      ({ revision }: { revision: number }) => useSeedExamples('dataset:named:harmbench', QUERY, 'gen-1', revision),
+      { initialProps: { revision: 0 } },
+    )
+    await waitFor(() => expect(result.current.page?.items[0]?.example_id).toBe('example-1'))
+
+    rerender({ revision: 1 })
+    expect(result.current.loading).toBe(true)
+    expect(result.current.page?.items[0]?.example_id).toBe('example-1')
+    await act(async () => { next.resolve(page([summary('example-1', 'edited')])) })
+    expect(result.current.page?.items[0]?.preview).toBe('edited')
+    expect(mockList).toHaveBeenCalledTimes(2)
+  })
+
   it('drops the kept rows when another dataset is opened', async () => {
     const other = deferred<SeedExampleListResponse>()
     mockList

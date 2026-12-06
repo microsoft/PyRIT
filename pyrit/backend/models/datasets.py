@@ -186,6 +186,10 @@ class DatasetSeedResult(BaseModel):
 
     index: int
     id: UUID
+    example_id: UUID | None = Field(
+        default=None,
+        description="The seed's row in GET /datasets/seeds: its prompt_group_id, or its own ID without a group",
+    )
     operation: Literal["added", "updated"]
 
 

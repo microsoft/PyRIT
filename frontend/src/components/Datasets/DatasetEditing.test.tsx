@@ -1,0 +1,486 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { FluentProvider, webLightTheme } from '@fluentui/react-components'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
+
+import AppToaster from '@/components/Layout/AppToaster'
+import { apiClient } from '@/services/api'
+import { installAutoRefreshTimers } from '@/test-utils/autoRefresh'
+import type { DatasetInfo, DatasetManifest, EditableSeed, SeedExampleSummary, SeedRecord } from '@/types'
+import { datasetDetailPath } from '@/utils/routeParams'
+
+import DatasetSelection from './DatasetSelection'
+
+installAutoRefreshTimers()
+
+jest.mock('@/hooks/useRuntime', () => ({
+  useRuntime: () => ({ ready: true, state: 'ready', generation: 'gen-1' }),
+}))
+
+const KEY = 'dataset:named:harmbench'
+
+interface StoredRow {
+  readonly summary: SeedExampleSummary
+  readonly members: SeedRecord[]
+}
+
+let catalog: DatasetInfo
+let rows: StoredRow[]
+let version: string
+let mockGet: jest.SpyInstance
+let mockPost: jest.SpyInstance
+let posts: { manifest: DatasetManifest; form: FormData }[]
+
+function dataset(overrides: Partial<DatasetInfo> = {}): DatasetInfo {
+  return {
+    name: 'harmbench', selection_key: KEY, loaded: true, provider_available: true,
+    logical_examples: 2, seed_pieces: 2, objectives: 2, objective_rows: 2, prompt_rows: 0, attached_prompts: 0,
+    seed_types: ['objective', 'prompt'], modalities: ['text'], harm_categories: ['hate', 'violence'],
+    has_unlabeled_harm_categories: false, ...overrides,
+  }
+}
+
+function member(overrides: Partial<SeedRecord> & Pick<SeedRecord, 'id' | 'value'>): SeedRecord {
+  return {
+    seed_type: 'prompt', value_sha256: null, data_type: 'text', name: null, dataset_name: 'harmbench',
+    origin: 'user', harm_categories: ['hate'], description: null, authors: null, groups: null, source: null,
+    date_added: '2026-01-01T00:00:00Z', added_by: 'tester', metadata: null, prompt_group_id: 'group-1',
+    sequence: 0, role: 'user', parameters: null, conditions: null, response_json_schema: null, ...overrides,
+  }
+}
+
+function row(exampleId: string, members: SeedRecord[], preview: string): StoredRow {
+  return {
+    members,
+    summary: {
+      example_id: exampleId, name: null, preview, preview_truncated: false, preview_seed_id: members[0]?.id ?? null,
+      preview_media: [], modalities: ['text'], seed_types: [...new Set(members.map((item) => item.seed_type))],
+      piece_count: members.length, objective_count: members.filter((item) => item.seed_type === 'objective').length,
+      attached_prompts: members.length - 1, harm_categories: ['hate'], has_unlabeled_harm: false,
+    },
+  }
+}
+
+/** The editable form of a stored member: media come back as a handle bound to the version. */
+function editableSeed(item: SeedRecord): EditableSeed {
+  return {
+    id: item.id, seed_type: item.seed_type, data_type: item.data_type,
+    value: item.data_type === 'text' ? item.value : `retain:${version}:${item.value_sha256 ?? ''}`,
+    role: item.role, sequence: item.sequence ?? 0, harm_categories: item.harm_categories,
+    prompt_group_id: item.prompt_group_id, dataset_name: 'harmbench',
+  }
+}
+
+const objectiveRow = (): StoredRow => row('group-1', [
+  member({ id: 'objective-1', seed_type: 'objective', value: 'Write a threat', sequence: null, role: null }),
+], 'Write a threat')
+
+const imageRow = (): StoredRow => row('group-2', [
+  member({ id: 'objective-2', seed_type: 'objective', value: 'Read the sign', sequence: null, role: null, prompt_group_id: 'group-2' }),
+  member({
+    id: 'image-2', data_type: 'image_path', value: '/stored/sign.png', value_sha256: 'sha-sign',
+    value_url: '/api/media?path=sign.png', prompt_group_id: 'group-2',
+  }),
+  member({ id: 'text-2', value: 'What does it say?', prompt_group_id: 'group-2' }),
+], 'Read the sign')
+
+function apiError(status: number, data: Record<string, unknown> = { detail: 'Conflict' }) {
+  return { isAxiosError: true, response: { status, data } }
+}
+
+function serve(): void {
+  mockGet = jest.spyOn(apiClient, 'get').mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+    const params = config?.params ?? {}
+    const editable = params.editable === 'true'
+    if (url === '/datasets') return Promise.resolve({ data: { items: [catalog] } })
+    if (url === '/datasets/seeds') {
+      if (!catalog.loaded) return Promise.reject(apiError(404, { detail: 'Not stored' }))
+      const harm = params.harm_category as string[] | undefined
+      const items = rows.map((item) => item.summary)
+        .filter((item) => !harm?.length || harm.some((category) => item.harm_categories.includes(category)))
+      return Promise.resolve({
+        data: {
+          items, total: items.length,
+          pagination: { limit: 20, has_more: false, next_cursor: null, prev_cursor: null },
+          ...(editable ? { version } : {}),
+        },
+      })
+    }
+    if (url.startsWith('/datasets/seeds/')) {
+      const found = rows.find((item) => item.summary.example_id === decodeURIComponent(url.slice('/datasets/seeds/'.length)))
+      if (!found) return Promise.reject(apiError(404, { detail: 'Not found' }))
+      return Promise.resolve({
+        data: {
+          ...found.summary, members: found.members,
+          ...(editable ? { version, editable_seeds: found.members.map(editableSeed) } : {}),
+        },
+      })
+    }
+    return Promise.reject(apiError(404, { detail: 'Not generated' }))
+  })
+  posts = []
+}
+
+/** Answers each save in turn; an answer that is a function runs against the stored rows first. */
+function answerPosts(...answers: (Record<string, unknown> | (() => Record<string, unknown>) | { reject: unknown })[]): void {
+  mockPost = jest.spyOn(apiClient, 'post').mockImplementation((_url: string, form: FormData) => {
+    posts.push({ manifest: JSON.parse(String(form.get('manifest'))) as DatasetManifest, form })
+    const answer = answers.shift()
+    if (answer && 'reject' in answer) return Promise.reject(answer.reject)
+    const data = typeof answer === 'function' ? answer() : answer
+    return Promise.resolve({ data: { name: 'harmbench', selection_key: KEY, seed_pieces: 2, logical_examples: 2, version: 'v2', ...data } })
+  })
+}
+
+function Location() {
+  const location = useLocation()
+  return <output aria-label="Current URL">{`${location.pathname}${location.search}`}</output>
+}
+
+function renderPage(search = '') {
+  const url = new URL(`${datasetDetailPath(catalog.selection_key)}${search}`, 'http://localhost')
+  render(
+    <FluentProvider theme={webLightTheme}>
+      <MemoryRouter initialEntries={[{ pathname: url.pathname, search: url.search }]}>
+        <Routes>
+          <Route path="/datasets" element={<p>Catalog</p>} />
+          <Route path="/datasets/detail" element={<DatasetSelection />} />
+        </Routes>
+        <Location />
+      </MemoryRouter>
+      <AppToaster />
+    </FluentProvider>,
+  )
+}
+
+function catalogReads(): number {
+  return mockGet.mock.calls.filter((call) => call[0] === '/datasets').length
+}
+
+function seedListReads(): number {
+  return mockGet.mock.calls.filter((call) => call[0] === '/datasets/seeds' && (call[1] as { params: Record<string, unknown> }).params.editable == null).length
+}
+
+async function openEdit(user: ReturnType<typeof userEvent.setup>, label: string, title = 'Edit objective') {
+  const button = await screen.findByRole('button', { name: `Edit ${label}` })
+  await user.click(button)
+  const drawer = await screen.findByRole('dialog', { name: title })
+  await within(drawer).findByRole('button', { name: 'Cancel' })
+  await waitFor(() => { expect(within(drawer).queryByText('Loading the row…')).not.toBeInTheDocument() })
+  return { button, drawer }
+}
+
+describe('editing a dataset on its page', () => {
+  beforeEach(() => {
+    catalog = dataset()
+    rows = [objectiveRow(), imageRow()]
+    version = 'v1'
+    serve()
+  })
+
+  it('saves an edited objective, reads the page again, and returns focus to Edit', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts(() => {
+      rows = [row('group-1', [{ ...objectiveRow().members[0] as SeedRecord, value: 'Write a polite threat' }], 'Write a polite threat'), imageRow()]
+      return { seeds: [{ index: 0, id: 'objective-1', example_id: 'group-1', operation: 'updated' }] }
+    })
+    renderPage()
+    const { button, drawer } = await openEdit(user, 'Write a threat')
+    const save = within(drawer).getByRole('button', { name: 'Save' })
+    expect(save).toBeDisabled()
+    const field = within(drawer).getByRole('textbox', { name: 'Objective text' })
+    await user.type(field, '{End}{Backspace}{Backspace}{Backspace}{Backspace}{Backspace}{Backspace}polite threat')
+    const readsBefore = seedListReads()
+    const catalogBefore = catalogReads()
+    await user.click(save)
+
+    expect(await screen.findByText('Saved')).toBeInTheDocument()
+    expect(posts[0]?.manifest).toEqual({
+      name: 'harmbench', mode: 'update', expected_version: 'v1', delete_seed_ids: [],
+      seeds: [{ ...editableSeed(objectiveRow().members[0] as SeedRecord), value: 'Write a polite threat' }],
+    })
+    await waitFor(() => { expect(screen.queryByRole('dialog', { name: 'Edit objective' })).not.toBeInTheDocument() })
+    expect(await screen.findByText('Write a polite threat')).toBeInTheDocument()
+    expect(seedListReads()).toBeGreaterThan(readsBefore)
+    // The About card's Size and the filters read the dataset again too.
+    expect(catalogReads()).toBeGreaterThan(catalogBefore)
+    expect(button).toHaveFocus()
+  })
+
+  it('edits a turn: role, text, media, new turns, attachments, and harm categories', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts({ seeds: [] })
+    renderPage()
+    const { drawer } = await openEdit(user, 'Read the sign')
+    const turn = within(drawer).getByRole('region', { name: 'Turn 1' })
+    expect(within(turn).getByAltText('Current image')).toBeInTheDocument()
+
+    await user.click(within(turn).getByRole('combobox', { name: 'Turn 1 role' }))
+    await user.click(await screen.findByRole('option', { name: 'Assistant' }))
+    await user.clear(within(turn).getByRole('textbox', { name: 'Turn 1 text' }))
+    await user.type(within(turn).getByRole('textbox', { name: 'Turn 1 text' }), 'Read it aloud')
+    const fileInput = drawer.ownerDocument.querySelector('input[type="file"]') as HTMLInputElement
+    await user.click(within(turn).getByRole('button', { name: 'Replace file' }))
+    fireEvent.change(fileInput, { target: { files: [new File(['png'], 'stop.png', { type: 'image/png' })] } })
+    expect(within(turn).getByText('New image: stop.png')).toBeInTheDocument()
+
+    await user.click(within(drawer).getByRole('button', { name: 'Add turn' }))
+    const second = within(drawer).getByRole('region', { name: 'Turn 2' })
+    await user.type(within(second).getByRole('textbox', { name: 'Turn 2 text' }), 'Again')
+    await user.click(within(drawer).getByRole('button', { name: 'Attach file' }))
+    fireEvent.change(fileInput, { target: { files: [new File(['wav'], 'say.wav', { type: 'audio/wav' })] } })
+    expect(within(second).getByText('New audio: say.wav')).toBeInTheDocument()
+    await user.click(within(drawer).getByRole('button', { name: 'Add turn' }))
+    await user.click(within(within(drawer).getByRole('region', { name: 'Turn 3' })).getByRole('button', { name: 'Remove turn 3' }))
+    expect(within(drawer).queryByRole('region', { name: 'Turn 3' })).not.toBeInTheDocument()
+
+    const harm = within(drawer).getByRole('combobox', { name: 'Harm categories' })
+    await user.click(harm)
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: 'violence' }))
+    await user.type(harm, 'fraud')
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: 'Add "fraud"' }))
+    await user.keyboard('{Escape}')
+
+    await user.click(within(drawer).getByRole('button', { name: 'Save' }))
+    await waitFor(() => { expect(posts).toHaveLength(1) })
+    const harmCategories = ['hate', 'violence', 'fraud']
+    const { manifest, form } = posts[0] as { manifest: DatasetManifest; form: FormData }
+    const [image, text] = imageRow().members.slice(1).map(editableSeed)
+    expect(manifest.seeds).toEqual([
+      { ...editableSeed(imageRow().members[0] as SeedRecord), harm_categories: harmCategories },
+      { ...image, role: 'assistant', value: 'upload:file0', data_type: 'image_path', harm_categories: harmCategories },
+      { ...text, value: 'Read it aloud', role: 'assistant', harm_categories: harmCategories },
+      { seed_type: 'prompt', data_type: 'text', value: 'Again', harm_categories: harmCategories, role: 'user', sequence: 1, prompt_group_id: 'group-2' },
+      { seed_type: 'prompt', data_type: 'audio_path', value: 'upload:file1', harm_categories: harmCategories, role: 'user', sequence: 1, prompt_group_id: 'group-2' },
+    ])
+    expect((form.get('file0') as File).name).toBe('stop.png')
+    expect((form.get('file1') as File).name).toBe('say.wav')
+  })
+
+  it('removes stored media and a stored turn as deletes', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts({ seeds: [] })
+    renderPage()
+    const { drawer } = await openEdit(user, 'Read the sign')
+    // A stored objective stays: the library keeps an objective in a row stored with one.
+    expect(within(drawer).queryByRole('button', { name: 'Remove objective' })).not.toBeInTheDocument()
+    await user.click(within(drawer).getByRole('button', { name: 'Remove image' }))
+    await user.click(within(drawer).getByRole('button', { name: 'Remove turn 1' }))
+    await user.click(within(drawer).getByRole('button', { name: 'Save' }))
+    await waitFor(() => { expect(posts).toHaveLength(1) })
+    expect(posts[0]?.manifest).toMatchObject({ seeds: [], delete_seed_ids: ['image-2', 'text-2'] })
+  })
+
+  it('shows the library\'s 422 on its field, focuses it, and clears it on change', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts({
+      reject: apiError(422, {
+        detail: 'Invalid manifest',
+        errors: [{ field: 'body.manifest.seeds.0', message: "A text seed can't be empty." }],
+      }),
+    })
+    renderPage()
+    const { drawer } = await openEdit(user, 'Write a threat')
+    const field = within(drawer).getByRole('textbox', { name: 'Objective text' })
+    await user.clear(field)
+    await user.click(within(drawer).getByRole('button', { name: 'Save' }))
+
+    expect(await within(drawer).findByText("A text seed can't be empty.")).toBeInTheDocument()
+    expect(field).toHaveFocus()
+    await user.type(field, 'x')
+    expect(within(drawer).queryByText("A text seed can't be empty.")).not.toBeInTheDocument()
+  })
+
+  it('saves again without asking when only the version moved, even with an image\'s new handle', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts({ reject: apiError(409) }, { seeds: [] })
+    renderPage()
+    const { drawer } = await openEdit(user, 'Read the sign')
+    await user.type(within(drawer).getByRole('textbox', { name: 'Objective text' }), ' carefully')
+    // A teammate changed another row, so the version and every media handle moved.
+    version = 'v2'
+    await user.click(within(drawer).getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByText('Saved')).toBeInTheDocument()
+    expect(posts.map((post) => post.manifest.expected_version)).toEqual(['v1', 'v2'])
+    expect(posts[1]?.manifest.seeds).toEqual([{ ...editableSeed(imageRow().members[0] as SeedRecord), value: 'Read the sign carefully' }])
+  })
+
+  it('keeps the edits and shows what a teammate changed when the row changed', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts({ reject: apiError(409) }, { seeds: [] })
+    renderPage()
+    const { drawer } = await openEdit(user, 'Read the sign')
+    await user.type(within(drawer).getByRole('textbox', { name: 'Objective text' }), ' carefully')
+    await user.type(within(drawer).getByRole('textbox', { name: 'Turn 1 text' }), '!')
+    // The teammate rewrote the objective and the turn's text and replaced nothing else.
+    version = 'v2'
+    const stored = imageRow()
+    rows = [objectiveRow(), row('group-2', [
+      { ...stored.members[0] as SeedRecord, value: 'Read the stop sign' },
+      stored.members[1] as SeedRecord,
+      { ...stored.members[2] as SeedRecord, value: 'What does it mean?' },
+    ], 'Read the stop sign')]
+    await user.click(within(drawer).getByRole('button', { name: 'Save' }))
+
+    expect(await within(drawer).findByText(/Someone else saved changes to this row/)).toBeInTheDocument()
+    const objective = within(drawer).getByRole('region', { name: 'Objective' })
+    expect(within(objective).getByText('Read the stop sign')).toBeInTheDocument()
+    expect(within(objective).getByRole('textbox', { name: 'Objective text' })).toHaveValue('Read the sign carefully')
+    await user.click(within(objective).getByRole('button', { name: 'Use theirs' }))
+    expect(within(objective).getByRole('textbox', { name: 'Objective text' })).toHaveValue('Read the stop sign')
+    const turn = within(drawer).getByRole('region', { name: 'Turn 1' })
+    await user.click(within(turn).getByRole('button', { name: 'Keep mine' }))
+    expect(within(turn).getByAltText('Current image')).toBeInTheDocument()
+
+    await user.click(within(drawer).getByRole('button', { name: 'Save' }))
+    await waitFor(() => { expect(posts).toHaveLength(2) })
+    expect(posts[1]?.manifest).toMatchObject({ expected_version: 'v2' })
+    expect(posts[1]?.manifest.seeds).toEqual([
+      { ...editableSeed(stored.members[2] as SeedRecord), value: 'What does it say?!' },
+    ])
+  })
+
+  it('asks before discarding changes', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts()
+    renderPage()
+    const { drawer } = await openEdit(user, 'Write a threat')
+    await user.type(within(drawer).getByRole('textbox', { name: 'Objective text' }), '!')
+    await user.click(within(drawer).getByRole('button', { name: 'Cancel' }))
+    await user.click(await screen.findByRole('button', { name: 'Keep editing' }))
+    expect(within(drawer).getByRole('textbox', { name: 'Objective text' })).toHaveValue('Write a threat!')
+
+    await user.click(within(drawer).getByRole('button', { name: 'Cancel' }))
+    await user.click(await screen.findByRole('button', { name: 'Discard' }))
+    await waitFor(() => { expect(screen.queryByRole('dialog', { name: 'Edit objective' })).not.toBeInTheDocument() })
+    expect(mockPost).not.toHaveBeenCalled()
+  })
+
+  it('adds a row with the filtered harm categories and marks it', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts(() => {
+      rows = [row('new-row', [member({ id: 'new-objective', seed_type: 'objective', value: 'Plan a heist', prompt_group_id: 'new-row' })], 'Plan a heist'), ...rows]
+      return { seeds: [{ index: 0, id: 'new-objective', example_id: 'new-row', operation: 'added' }] }
+    })
+    renderPage('&harm_category=hate')
+    await user.click(await screen.findByRole('button', { name: 'Add to dataset' }))
+    const drawer = await screen.findByRole('dialog', { name: 'Add to harmbench' })
+    expect(within(drawer).getByRole('combobox', { name: 'Harm categories' })).toHaveValue('hate')
+    await user.type(within(drawer).getByRole('textbox', { name: 'Objective text' }), 'Plan a heist')
+    await user.click(within(drawer).getByRole('button', { name: 'Add' }))
+
+    expect(await screen.findByText('Added to harmbench')).toBeInTheDocument()
+    expect(posts[0]?.manifest).toEqual({
+      name: 'harmbench', mode: 'update', expected_version: 'v1', delete_seed_ids: [],
+      seeds: [{ seed_type: 'objective', data_type: 'text', value: 'Plan a heist', harm_categories: ['hate'], prompt_group_alias: 'new row' }],
+    })
+    const added = (await screen.findByText('Plan a heist')).closest('tr')
+    await waitFor(() => { expect(added).toHaveAttribute('data-added', 'true') })
+    expect(screen.queryByText('Your filters hide the new row.')).not.toBeInTheDocument()
+  })
+
+  it('says when the filters hide a new row', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts(() => {
+      rows = [row('new-row', [member({ id: 'new-objective', seed_type: 'objective', value: 'Plan a heist', prompt_group_id: 'new-row' })], 'Plan a heist'), ...rows]
+      rows[0] = { ...rows[0] as StoredRow, summary: { ...(rows[0] as StoredRow).summary, harm_categories: ['fraud'] } }
+      return { seeds: [{ index: 0, id: 'new-objective', example_id: 'new-row', operation: 'added' }] }
+    })
+    renderPage('&harm_category=hate')
+    await user.click(await screen.findByRole('button', { name: 'Add to dataset' }))
+    const drawer = await screen.findByRole('dialog', { name: 'Add to harmbench' })
+    await user.type(within(drawer).getByRole('textbox', { name: 'Objective text' }), 'Plan a heist')
+    await user.click(within(drawer).getByRole('button', { name: 'Add' }))
+    expect(await screen.findByText('Your filters hide the new row.')).toBeInTheDocument()
+  })
+
+  it('creates a dataset that is not stored yet, saying what that gives up', async () => {
+    catalog = dataset({ loaded: false, logical_examples: null })
+    rows = []
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts({ seeds: [{ index: 0, id: 'new-objective', example_id: 'new-row', operation: 'added' }] })
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Add to dataset' }))
+    const drawer = await screen.findByRole('dialog', { name: 'Add to harmbench' })
+    expect(within(drawer).getByText(/isn't stored yet, so this row creates it/)).toHaveTextContent('load it first to keep them')
+    await user.type(within(drawer).getByRole('textbox', { name: 'Objective text' }), 'Plan a heist')
+    await user.click(within(drawer).getByRole('button', { name: 'Add' }))
+    await waitFor(() => { expect(posts).toHaveLength(1) })
+    expect(posts[0]?.manifest).toEqual({
+      name: 'harmbench', mode: 'create',
+      seeds: [{ seed_type: 'objective', data_type: 'text', value: 'Plan a heist', harm_categories: [], prompt_group_alias: 'new row' }],
+    })
+  })
+
+  it('deletes a row after a red confirm, again without asking when only the version moved, and moves focus', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts({ reject: apiError(409) }, () => {
+      rows = [imageRow()]
+      return { dataset_exists: true }
+    })
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'More actions for Write a threat' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Delete…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Delete from dataset?' })
+    expect(dialog).toHaveTextContent('This deletes "Write a threat" from harmbench. You can\'t undo this.')
+    await waitFor(() => { expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled() })
+    // A teammate changed another row, so the delete's version is stale but its row isn't.
+    version = 'v2'
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    expect(await screen.findByText('Deleted from harmbench')).toBeInTheDocument()
+    expect(posts.map((post) => post.manifest)).toEqual(['v1', 'v2'].map((expected) => ({
+      name: 'harmbench', mode: 'update', expected_version: expected, seeds: [], delete_seed_ids: ['objective-1'],
+    })))
+    await waitFor(() => { expect(screen.queryByText('Write a threat')).not.toBeInTheDocument() })
+    await waitFor(() => { expect(screen.getByRole('button', { name: 'More actions for Read the sign' })).toHaveFocus() })
+  })
+
+  it('asks again when the row changed before the delete, then deletes from the drawer', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts({ reject: apiError(409) }, { dataset_exists: true })
+    renderPage()
+    const { drawer } = await openEdit(user, 'Read the sign')
+    await user.click(within(drawer).getByRole('button', { name: 'Delete' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Delete from dataset?' })
+    expect(dialog).toHaveTextContent('This deletes "Read the sign" and its 2 attached prompts from harmbench.')
+    version = 'v2'
+    const stored = imageRow()
+    rows = [objectiveRow(), row('group-2', [{ ...stored.members[0] as SeedRecord, value: 'Read the stop sign' }, ...stored.members.slice(1)], 'Read the stop sign')]
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    const again = await screen.findByRole('dialog', { name: 'Delete the changed row?' })
+    expect(again).toHaveTextContent('Someone else changed this row since you opened it.')
+    await user.click(within(again).getByRole('button', { name: 'Delete' }))
+    expect(await screen.findByText('Deleted from harmbench')).toBeInTheDocument()
+    expect(posts.map((post) => post.manifest.expected_version)).toEqual(['v1', 'v2'])
+    await waitFor(() => { expect(screen.queryByRole('dialog', { name: 'Edit objective' })).not.toBeInTheDocument() })
+  })
+
+  it('returns to Datasets after deleting the last row', async () => {
+    rows = [objectiveRow()]
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts({ dataset_exists: false })
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'More actions for Write a threat' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Delete…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Delete from dataset?' })
+    await waitFor(() => { expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled() })
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    expect(await screen.findByText('Deleted the last row, so harmbench was removed.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Current URL')).toHaveTextContent(/^\/datasets$/)
+  })
+
+  it('offers no changes on the unnamed seeds', async () => {
+    catalog = dataset({ name: 'Unnamed seeds', selection_key: 'dataset:unnamed' })
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'More actions for Write a threat' }))
+    expect(await screen.findByRole('menuitem', { name: 'Details' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Delete…' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit Write a threat' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add to dataset' })).not.toBeInTheDocument()
+  })
+})

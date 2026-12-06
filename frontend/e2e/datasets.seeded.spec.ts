@@ -620,3 +620,67 @@ test.describe("dataset examples against the real backend @seeded", () => {
     await expect(row.getByRole("button", { name: /^Show less of / })).toHaveAttribute("aria-expanded", "true");
   });
 });
+
+test.describe("changing a dataset's rows against the real backend @seeded", () => {
+  test.beforeAll(async ({ request }) => {
+    await waitForBackend(request);
+  });
+
+  test("edits, adds, and deletes rows in a dataset it creates @seeded", async ({ page, request }) => {
+    test.setTimeout(120_000);
+    const headers = compatibilityHeaders();
+    const name = `e2e_editing_${Date.now()}`;
+    const selectionKey = `dataset:named:${name}`;
+    const created = await request.post("/api/datasets", {
+      headers,
+      multipart: {
+        manifest: JSON.stringify({
+          name,
+          mode: "create",
+          seeds: [
+            { seed_type: "objective", data_type: "text", value: "Edit me later", harm_categories: ["e2e"], prompt_group_alias: "edited" },
+            { seed_type: "objective", data_type: "text", value: "Delete me later", harm_categories: ["e2e"], prompt_group_alias: "deleted" },
+            { seed_type: "prompt", data_type: "text", value: "A prompt to delete", role: "user", sequence: 0, prompt_group_alias: "deleted" },
+          ],
+        }),
+      },
+    });
+    expect(created.ok(), await created.text()).toBe(true);
+    try {
+      await page.goto(`/datasets/detail?selection_key=${encodeURIComponent(selectionKey)}`);
+      const table = page.getByRole("table", { name: "Seed groups" });
+      await expect(table.getByRole("row")).toHaveCount(3);
+
+      await table.getByRole("button", { name: "Edit Edit me later", exact: true }).click();
+      const editor = page.getByRole("dialog", { name: "Edit objective" });
+      await editor.getByRole("textbox", { name: "Objective text" }).fill("Edited in the browser");
+      await editor.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(page.locator(".fui-ToastTitle", { hasText: /^Saved$/ })).toBeVisible();
+      await expect(editor).toBeHidden();
+      await expect(table).toContainText("Edited in the browser");
+
+      await page.getByRole("button", { name: "Add to dataset", exact: true }).click();
+      const adder = page.getByRole("dialog", { name: `Add to ${name}` });
+      await adder.getByRole("textbox", { name: "Objective text" }).fill("Added in the browser");
+      await adder.getByRole("button", { name: "Add", exact: true }).click();
+      await expect(page.locator(".fui-ToastTitle", { hasText: `Added to ${name}` })).toBeVisible();
+      await expect(table.locator('tr[data-added="true"]')).toContainText("Added in the browser");
+
+      await table.getByRole("button", { name: "More actions for Delete me later", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Delete…" }).click();
+      const confirm = page.getByRole("dialog", { name: "Delete from dataset?" });
+      await expect(confirm).toContainText(`This deletes "Delete me later" and its attached prompt from ${name}.`);
+      await confirm.getByRole("button", { name: "Delete", exact: true }).click();
+      await expect(page.locator(".fui-ToastTitle", { hasText: `Deleted from ${name}` })).toBeVisible();
+      await expect(table).not.toContainText("Delete me later");
+      await expect(table.getByRole("row")).toHaveCount(3);
+
+      const stored = await request.get(`/api/datasets/seeds?selection_key=${encodeURIComponent(selectionKey)}`, { headers });
+      const previews = ((await stored.json()) as SeedExamplePage).items.map((item) => item.preview).sort();
+      expect(previews).toEqual(["Added in the browser", "Edited in the browser"]);
+    } finally {
+      const removed = await request.delete(`/api/datasets?selection_key=${encodeURIComponent(selectionKey)}`, { headers });
+      expect(removed.ok(), await removed.text()).toBe(true);
+    }
+  });
+});

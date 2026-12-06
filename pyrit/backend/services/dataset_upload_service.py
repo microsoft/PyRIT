@@ -31,7 +31,7 @@ from pyrit.backend.models.datasets import (
 )
 from pyrit.exceptions.dataset_exception import DatasetAPIException
 from pyrit.memory import CentralMemory, DataTypeSerializer, data_serializer_factory
-from pyrit.memory.dataset_lifecycle import DatasetNameConflictError
+from pyrit.memory.dataset_lifecycle import DatasetNameConflictError, EmptySeedValueError
 from pyrit.memory.dataset_mutation import (
     DatasetMutationLimitError,
     DatasetVersionConflictError,
@@ -431,6 +431,8 @@ async def _persist_dataset_async(
             raise
         if isinstance(error, DatasetNameConflictError):
             raise DatasetAPIException(status_code=409, message="The upload reservation is no longer active.") from error
+        if isinstance(error, EmptySeedValueError):
+            raise _invalid_manifest(field=f"seeds.{error.index}", message=str(error)) from error
         logger.exception("Dataset upload failed for operation %s", upload_id)
         raise DatasetAPIException(status_code=503, message="Dataset upload could not be stored.") from error
     finally:
@@ -608,6 +610,8 @@ async def _persist_mutation_async(
             raise DatasetAPIException(status_code=409, message=str(error)) from error
         if isinstance(error, DatasetMutationLimitError):
             raise RequestTooLargeError from error
+        if isinstance(error, EmptySeedValueError):
+            raise _invalid_manifest(field=f"seeds.{error.index}", message=str(error)) from error
         if isinstance(error, (ValueError, TypeError)):
             logger.debug("Dataset mutation validation rejected for operation %s", upload_id, exc_info=True)
             raise _invalid_manifest(field="seeds", message="Invalid final seed fields or grouping.") from error

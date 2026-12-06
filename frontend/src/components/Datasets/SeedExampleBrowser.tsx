@@ -16,7 +16,9 @@ import { useNavigate } from 'react-router'
 
 import ConfirmDialog from '@/components/ConfirmDialog'
 import SearchableMultiCombobox from '@/components/SearchableMultiCombobox'
+import { useAppToast } from '@/hooks/useAppToast'
 import { useChatDraftHandoff } from '@/hooks/useChatDraftHandoff'
+import type { RowChanges } from '@/hooks/useDatasetEditor'
 import { useRuntime } from '@/hooks/useRuntime'
 import { useSeedExampleDetail, useSeedExamples } from '@/hooks/useSeedExamples'
 import { attacksApi } from '@/services/api'
@@ -52,6 +54,14 @@ interface SeedExampleBrowserProps {
   onCatalogStale: () => void
   activeAttackId?: string | null | undefined
   activeConversationId?: string | null | undefined
+  editing?: RowEditing | undefined
+}
+
+/** Row editing on a dataset that can change; the unnamed seeds have none. */
+export interface RowEditing {
+  readonly changes: RowChanges
+  readonly onEdit: (exampleId: string) => void
+  readonly onDelete: (exampleId: string, label: string) => void
 }
 
 interface PendingImport {
@@ -120,8 +130,10 @@ export function SeedExampleBrowserView({
   browserState,
   activeAttackId,
   activeConversationId,
+  editing,
 }: SeedExampleBrowserProps & { browserState: SeedExampleBrowserState }) {
   const styles = useSeedExampleBrowserStyles()
+  const toast = useAppToast()
   const pageSizeId = useId()
   const navigate = useNavigate()
   const draftHandoff = useChatDraftHandoff()
@@ -138,12 +150,15 @@ export function SeedExampleBrowserView({
     return () => { importRequestRef.current += 1 }
   }, [dataset.selection_key, query.exampleId, generation, effectiveAttackId, effectiveConversationId,
     draftHandoff.activeSequence, runtime.generation, runtime.ready])
-  const pageState = useSeedExamples(dataset.selection_key, query, generation)
+  // A saved change reads the page again, and a saved row's details too.
+  const changes = editing?.changes
+  const pageState = useSeedExamples(dataset.selection_key, query, generation, changes?.revision ?? 0)
+  const openRowRevision = query.exampleId ? changes?.rows[query.exampleId] : undefined
   const detailState = useSeedExampleDetail(
     dataset.selection_key,
     query.exampleId,
     query.exampleRepeated,
-    generation,
+    openRowRevision ? `${generation}#${openRowRevision}` : generation,
   )
   const choice = query.exampleId
     ? singleSeedExampleChoice(dataset.selection_key, query.exampleId)
@@ -292,6 +307,32 @@ export function SeedExampleBrowserView({
     if (node) menuButtons.current.set(exampleId, node)
     else menuButtons.current.delete(exampleId)
   }, [])
+
+  // Once the page is read again after an add, say so when the filters hide the new row.
+  const addChecked = useRef(0)
+  const pageItems = pageState.page?.items
+  useEffect(() => {
+    const added = changes?.added
+    if (!added || pageState.loading || addChecked.current === changes.revision) return
+    addChecked.current = changes.revision
+    if (pageItems && !pageItems.some((item) => item.example_id === added)) toast('Your filters hide the new row.', 'info')
+  }, [changes, pageItems, pageState.loading, toast])
+
+  // A deleted row takes its focused buttons with it, so focus moves to the row now in its place.
+  const deletedAt = useRef<{ revision: number; index: number } | null>(null)
+  useEffect(() => {
+    const deleted = changes?.deleted
+    if (!deleted || !pageItems) return
+    const index = pageItems.findIndex((item) => item.example_id === deleted)
+    if (deletedAt.current?.revision !== changes.revision) deletedAt.current = { revision: changes.revision, index }
+    if (pageState.loading || index >= 0 || deletedAt.current.index < 0) return
+    const place = deletedAt.current.index
+    deletedAt.current = { revision: changes.revision, index: -1 }
+    if (document.activeElement != null && document.activeElement !== document.body) return
+    const next = pageItems[Math.min(place, pageItems.length - 1)]
+    const target = (next ? menuButtons.current.get(next.example_id) : undefined) ?? searchInputRef.current
+    target?.focus()
+  }, [changes, pageItems, pageState.loading])
 
   const isDestinationDirty = useCallback(
     (destination: ImportDestinationType): boolean => {
@@ -462,6 +503,9 @@ export function SeedExampleBrowserView({
           onDetails={showDetails}
           onRefreshPreviewMedia={pageState.refreshPreviewMedia}
           registerMenuButton={registerMenuButton}
+          {...(editing && changes
+            ? { onEdit: editing.onEdit, onDelete: editing.onDelete, highlightedExampleId: changes.added, rowRevisions: changes.rows }
+            : {})}
         />
       </div>
     )

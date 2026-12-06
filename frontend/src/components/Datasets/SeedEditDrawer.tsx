@@ -1,0 +1,353 @@
+import { useEffect, useRef, useState } from 'react'
+
+import {
+  Button,
+  DrawerBody,
+  DrawerFooter,
+  DrawerHeader,
+  DrawerHeaderTitle,
+  Dropdown,
+  Field,
+  MessageBar,
+  MessageBarBody,
+  Option,
+  OverlayDrawer,
+  Spinner,
+  Textarea,
+} from '@fluentui/react-components'
+import { AddRegular, AttachRegular, DeleteRegular, DismissRegular } from '@fluentui/react-icons'
+
+import ConfirmDialog from '@/components/ConfirmDialog'
+import SearchableMultiCombobox from '@/components/SearchableMultiCombobox'
+import type { RowEditorState } from '@/hooks/useDatasetEditor'
+import { useReturnFocus } from '@/hooks/useReturnFocus'
+import type { ChatMessageRole } from '@/types'
+
+import {
+  rowCanGrow,
+  sectionRemovable,
+  textSeed,
+  withAttachment,
+  withFile,
+  withHarm,
+  withObjective,
+  withoutSection,
+  withoutSeed,
+  withRole,
+  withText,
+  withTurn,
+  withValue,
+  type DraftConflict,
+  type DraftSeed,
+  type RowDraft,
+} from './seedDraft'
+import { SEED_TYPE_DESCRIPTIONS } from './seedExampleQuery'
+import { roleLabel, rowSections, type RowSection } from './seedRows'
+import SeedMedia from './SeedMedia'
+import { useSeedEditDrawerStyles } from './SeedEditDrawer.styles'
+
+const ROLES: readonly ChatMessageRole[] = ['user', 'assistant', 'system', 'developer', 'tool', 'simulated_assistant', 'simulated_tool']
+const MEDIA_KINDS: Partial<Record<string, string>> = { image_path: 'image', audio_path: 'audio', video_path: 'video' }
+const CANT_GROW = "This row is one seed without a group ID, and the library doesn't give a stored seed one, so nothing can join it."
+
+interface SeedEditDrawerProps {
+  readonly datasetName: string
+  /** Whether the dataset has stored rows; an add to one that hasn't creates it. */
+  readonly stored: boolean
+  /** Whether a provider could load the dataset, which an add that creates it gives up. */
+  readonly providerAvailable: boolean
+  /** The open editor; null when closed. */
+  readonly state: RowEditorState | null
+  /** Harm categories the dataset already uses. */
+  readonly harmCategories: readonly string[]
+  readonly onChange: (draft: RowDraft) => void
+  readonly onResolve: (conflict: DraftConflict, useTheirs: boolean) => void
+  readonly onSave: () => void
+  readonly onClose: () => void
+  readonly onDelete: () => void
+}
+
+function sectionTitle(section: RowSection<DraftSeed>): string {
+  if (section.kind === 'objective') return 'Objective'
+  if (section.kind === 'simulated') return 'Simulated conversation'
+  return section.turn != null ? `Turn ${section.turn}` : 'Prompt'
+}
+
+function Conflicts({ conflicts, onResolve }: { conflicts: readonly DraftConflict[]; onResolve: SeedEditDrawerProps['onResolve'] }) {
+  const styles = useSeedEditDrawerStyles()
+  return conflicts.map((conflict) => (
+    <div key={conflict.message} className={styles.conflict} role="status">
+      <strong>{conflict.message}</strong>
+      {conflict.theirs != null ? <p className={styles.conflictValue}>{conflict.theirs}</p> : null}
+      <div className={styles.actions}>
+        <Button size="small" onClick={() => { onResolve(conflict, true) }}>Use theirs</Button>
+        <Button size="small" appearance="subtle" onClick={() => { onResolve(conflict, false) }}>Keep mine</Button>
+      </div>
+    </div>
+  ))
+}
+
+/**
+ * Edits one row, or a new one: a card per objective, simulated conversation, or turn, then the
+ * harm categories that apply to every seed in it. The row's state comes from `useDatasetEditor`.
+ */
+export default function SeedEditDrawer({
+  datasetName,
+  stored,
+  providerAvailable,
+  state,
+  harmCategories,
+  onChange,
+  onResolve,
+  onSave,
+  onClose,
+  onDelete,
+}: SeedEditDrawerProps) {
+  const styles = useSeedEditDrawerStyles()
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const fileInput = useRef<HTMLInputElement>(null)
+  const pickFile = useRef<((file: File) => void) | null>(null)
+  const fields = useRef(new Map<string, HTMLElement>())
+  const open = state != null
+  useReturnFocus(open)
+
+  const saving = state?.saving ?? false
+  const wasSaving = useRef(saving)
+  const seeds = state?.draft?.seeds
+  const fieldErrors = state?.fieldErrors
+  useEffect(() => {
+    // When a save ends with fields the library rejected, focus the first; edits after that don't move focus.
+    const finished = wasSaving.current && !saving
+    wasSaving.current = saving
+    const key = finished ? seeds?.find((seed) => fieldErrors?.[seed.key] != null)?.key : undefined
+    if (key) fields.current.get(key)?.focus()
+  }, [saving, seeds, fieldErrors])
+
+  const register = (key: string) => (node: HTMLElement | null): void => {
+    if (node) fields.current.set(key, node)
+    else fields.current.delete(key)
+  }
+  const requestClose = (): void => {
+    if (state?.dirty) setConfirmDiscard(true)
+    else onClose()
+  }
+  const choose = (onPick: (file: File) => void): void => {
+    pickFile.current = onPick
+    fileInput.current?.click()
+  }
+
+  const base = state?.base ?? null
+  const draft = state?.draft ?? null
+  const sections = draft ? rowSections(draft.seeds) : []
+  const canGrow = base != null && rowCanGrow(base)
+  const conflictsFor = (section: string): DraftConflict[] => state?.conflicts.filter((item) => item.section === section) ?? []
+  const hasObjective = sections.some((section) => section.kind === 'objective')
+  let title = `Add to ${datasetName}`
+  if (state?.mode === 'edit') title = hasObjective || !draft ? 'Edit objective' : 'Edit prompt'
+
+  const mediaSeed = (row: RowDraft, seed: DraftSeed) => {
+    const kind = MEDIA_KINDS[seed.data_type] ?? 'file'
+    return (
+      <div key={seed.key} className={styles.media}>
+        {seed.file ? (
+          <p className={styles.note}>{`New ${kind}: ${seed.file.name}`}</p>
+        ) : (
+          <SeedMedia dataType={seed.data_type} value={seed.value} valueUrl={seed.valueUrl} label={`Current ${kind}`} />
+        )}
+        <Button
+          ref={register(seed.key)}
+          size="small"
+          icon={<AttachRegular />}
+          onClick={() => { choose((file) => { onChange(withFile(row, seed.key, file)) }) }}
+        >
+          Replace file
+        </Button>
+        <Button size="small" appearance="subtle" icon={<DeleteRegular />} onClick={() => { onChange(withoutSeed(row, seed.key)) }}>
+          {`Remove ${kind}`}
+        </Button>
+        {state?.fieldErrors[seed.key] ? <p className={styles.note} role="alert">{state.fieldErrors[seed.key]}</p> : null}
+      </div>
+    )
+  }
+
+  const card = (row: RowDraft, section: RowSection<DraftSeed>) => {
+    const name = sectionTitle(section)
+    const role = section.members.find((seed) => seed.role != null)?.role ?? null
+    const text = section.members.find(textSeed)
+    let content
+    if (section.kind === 'simulated') {
+      content = <p className={styles.note}>{SEED_TYPE_DESCRIPTIONS.simulated_conversation} It isn&apos;t edited here.</p>
+    } else if (section.kind === 'objective') {
+      content = section.members.map((seed) => (
+        <Field key={seed.key} validationMessage={state?.fieldErrors[seed.key] ?? null}>
+          <Textarea
+            ref={register(seed.key)}
+            aria-label="Objective text"
+            resize="vertical"
+            rows={3}
+            value={seed.value}
+            onChange={(_event, data) => { onChange(withValue(row, seed.key, data.value)) }}
+          />
+        </Field>
+      ))
+    } else {
+      content = (
+        <>
+          {section.members.filter((seed) => !textSeed(seed)).map((seed) => mediaSeed(row, seed))}
+          <Field validationMessage={text ? state?.fieldErrors[text.key] ?? null : null}>
+            <Textarea
+              aria-label={`${name} text`}
+              {...(text ? { ref: register(text.key) } : {})}
+              resize="vertical"
+              rows={3}
+              value={text?.value ?? ''}
+              onChange={(_event, data) => { onChange(withText(row, section, data.value)) }}
+            />
+          </Field>
+        </>
+      )
+    }
+    return (
+      <section key={section.key} className={styles.card} aria-label={name}>
+        <div className={styles.cardHeader}>
+          <h3 className={styles.cardTitle}>{name}</h3>
+          {(section.kind === 'turn' || section.kind === 'prompt') ? (
+            <Dropdown
+              size="small"
+              aria-label={`${name} role`}
+              value={role ? roleLabel(role) : ''}
+              selectedOptions={role ? [role] : []}
+              onOptionSelect={(_event, data) => {
+                const sequence = section.members[0]?.sequence ?? null
+                if (data.optionValue) onChange(withRole(row, sequence, data.optionValue as ChatMessageRole))
+              }}
+            >
+              {ROLES.map((item) => <Option key={item} value={item}>{roleLabel(item)}</Option>)}
+            </Dropdown>
+          ) : null}
+          {sectionRemovable(row, section.key) ? (
+            <Button
+              className={styles.cardRemove}
+              size="small"
+              appearance="subtle"
+              icon={<DeleteRegular />}
+              aria-label={`Remove ${name.toLowerCase()}`}
+              onClick={() => { onChange(withoutSection(row, section.key)) }}
+            />
+          ) : null}
+        </div>
+        <Conflicts conflicts={conflictsFor(section.key)} onResolve={onResolve} />
+        {content}
+      </section>
+    )
+  }
+
+  let body
+  if (state?.loadError) {
+    body = <MessageBar intent="error"><MessageBarBody>{state.loadError}</MessageBarBody></MessageBar>
+  } else if (!base || !draft) {
+    body = <Spinner label="Loading the row…" />
+  } else {
+    const harmOptions = [...new Set([...harmCategories, ...draft.harm])].sort().map((value) => ({ value, label: value }))
+    body = (
+      <>
+        {state?.mode === 'add' && !stored ? (
+          <MessageBar intent="info" layout="multiline">
+            <MessageBarBody>
+              {`${datasetName} isn't stored yet, so this row creates it.`}
+              {providerAvailable ? " Once stored, Load dataset no longer applies, so the source's rows won't load here; load it first to keep them." : ''}
+            </MessageBarBody>
+          </MessageBar>
+        ) : null}
+        {state?.conflicts.length ? (
+          <MessageBar intent="warning" layout="multiline">
+            <MessageBarBody>
+              Someone else saved changes to this row after you opened it. Their version is shown above each field
+              they changed. Your edits are kept; save again to apply them.
+            </MessageBarBody>
+          </MessageBar>
+        ) : null}
+        {state?.formError ? <MessageBar intent="error" layout="multiline"><MessageBarBody>{state.formError}</MessageBarBody></MessageBar> : null}
+        {sections.map((section) => card(draft, section))}
+        <div className={styles.actions}>
+          {hasObjective ? null : (
+            <Button icon={<AddRegular />} disabled={!canGrow} onClick={() => { onChange(withObjective(draft)) }}>Add objective</Button>
+          )}
+          <Button icon={<AddRegular />} disabled={!canGrow} onClick={() => { onChange(withTurn(draft, base)) }}>Add turn</Button>
+          <Button
+            icon={<AttachRegular />}
+            disabled={!canGrow}
+            onClick={() => { choose((file) => { onChange(withAttachment(draft, base, file)) }) }}
+          >
+            Attach file
+          </Button>
+        </div>
+        {canGrow ? null : <p className={styles.note}>{CANT_GROW}</p>}
+        <Conflicts conflicts={conflictsFor('harm')} onResolve={onResolve} />
+        <Field label="Harm categories" hint="Applies to every seed in this row. Type to add a new one.">
+          <SearchableMultiCombobox
+            options={harmOptions}
+            selectedOptions={[...draft.harm]}
+            onSelect={(selected) => { onChange(withHarm(draft, selected)) }}
+            placeholder="No harm categories"
+            testId="edit-harm-categories"
+            ariaLabel="Harm categories"
+            allowNew
+          />
+        </Field>
+        <input
+          ref={fileInput}
+          type="file"
+          hidden
+          aria-hidden
+          tabIndex={-1}
+          onChange={(event) => {
+            const file = event.target.files?.[0]
+            event.target.value = ''
+            if (file) pickFile.current?.(file)
+          }}
+        />
+      </>
+    )
+  }
+
+  return (
+    <>
+      <OverlayDrawer
+        className={styles.drawer}
+        position="end"
+        open={open}
+        onOpenChange={(_event, data) => { if (!data.open) requestClose() }}
+      >
+        <DrawerHeader>
+          <DrawerHeaderTitle
+            action={<Button appearance="subtle" aria-label="Close" icon={<DismissRegular />} onClick={requestClose} />}
+          >
+            {title}
+          </DrawerHeaderTitle>
+        </DrawerHeader>
+        <DrawerBody className={styles.body}>{body}</DrawerBody>
+        <DrawerFooter className={styles.footer}>
+          <Button appearance="primary" disabled={!state?.dirty || state.saving} onClick={onSave}>
+            {state?.saving ? 'Saving…' : state?.mode === 'add' ? 'Add' : 'Save'}
+          </Button>
+          <Button onClick={requestClose}>Cancel</Button>
+          {state?.mode === 'edit' && base ? (
+            <Button className={styles.footerDelete} appearance="subtle" icon={<DeleteRegular />} onClick={onDelete}>Delete</Button>
+          ) : null}
+        </DrawerFooter>
+      </OverlayDrawer>
+      <ConfirmDialog
+        open={confirmDiscard}
+        title="Discard your changes?"
+        confirmLabel="Discard"
+        cancelLabel="Keep editing"
+        destructive
+        onConfirm={() => { setConfirmDiscard(false); onClose() }}
+        onCancel={() => { setConfirmDiscard(false) }}
+      >
+        Your changes to this row haven&apos;t been saved.
+      </ConfirmDialog>
+    </>
+  )
+}

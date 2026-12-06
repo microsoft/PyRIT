@@ -44,6 +44,8 @@ import type {
   AttackListResponse,
   DatasetInfo,
   DatasetListResponse,
+  DatasetManifest,
+  DatasetMutationResponse,
   SeedExampleDetailResponse,
   SeedExampleListParams,
   SeedExampleListResponse,
@@ -1100,6 +1102,7 @@ function seedListQuery(params: SeedExampleListParams): Record<string, string | n
   if (params.modality && params.modality.length > 0) query.modality = params.modality
   if (params.seed_type && params.seed_type.length > 0) query.seed_type = params.seed_type
   if (params.harm_category && params.harm_category.length > 0) query.harm_category = params.harm_category
+  if (params.editable) query.editable = 'true'
   return query
 }
 
@@ -1142,19 +1145,39 @@ export const datasetsApi = {
   /**
    * Loads every stored member of one logical example in that dataset.
    * The example id alone is not enough: the selection key keeps the group scoped.
+   * `editable` adds the row's submit-ready seeds and the dataset's version, for an update.
    */
   getSeedExample: async (
     exampleId: string,
     selectionKey: string,
     signal?: AbortSignal,
+    { editable = false }: { readonly editable?: boolean } = {},
   ): Promise<SeedExampleDetailResponse> => {
     if (!selectionKey) {
       throw new Error('A dataset selection key is required to read a seed example.')
     }
     const response = await apiClient.get<SeedExampleDetailResponse>(`/datasets/seeds/${encodeURIComponent(exampleId)}`, withConfig({
-      params: { selection_key: selectionKey },
+      params: editable ? { selection_key: selectionKey, editable: 'true' } : { selection_key: selectionKey },
       signal,
     }))
+    return response.data
+  },
+
+  /**
+   * Creates a dataset or applies one update to it (`manifest.mode`), with the files that
+   * `upload:<part>` values name. An update fails with 409 when `expected_version` is stale.
+   */
+  updateDataset: async (
+    manifest: DatasetManifest,
+    files: Readonly<Record<string, File>> = {},
+  ): Promise<DatasetMutationResponse> => {
+    const form = new FormData()
+    form.append('manifest', JSON.stringify(manifest))
+    for (const [part, file] of Object.entries(files)) form.append(part, file, file.name)
+    // Without a multipart type the client's JSON default would serialize the form; the browser adds the boundary.
+    const response = await apiClient.post<DatasetMutationResponse>('/datasets', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
     return response.data
   },
 

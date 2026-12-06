@@ -1,22 +1,26 @@
 import { useCallback, useRef } from 'react'
 
-import { MessageBar, MessageBarBody, Spinner, Text } from '@fluentui/react-components'
-import { ArrowLeftRegular } from '@fluentui/react-icons'
-import { Link, useLocation, useSearchParams } from 'react-router'
+import { Button, MessageBar, MessageBarBody, Spinner, Text } from '@fluentui/react-components'
+import { AddRegular, ArrowLeftRegular } from '@fluentui/react-icons'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 
+import ConfirmDialog from '@/components/ConfirmDialog'
 import RegenerateDatasetLink from '@/components/PromptGeneration/RegenerateDatasetLink'
 import { useAppToast } from '@/hooks/useAppToast'
+import { useDatasetEditor, type SavedChange } from '@/hooks/useDatasetEditor'
 import { useLoadedDatasets } from '@/hooks/useLoadedDatasets'
-import type { DatasetInfo } from '@/types'
+import type { DatasetInfo, SeedRecord } from '@/types'
 import {
   catalogPathFromNavigationState,
   chatOriginFromNavigationState,
+  isNamedDatasetSelectionKey,
   selectionKeyFromSearchParams,
 } from '@/utils/routeParams'
 
 import DatasetAbout from './DatasetAbout'
 import DatasetNotLoaded from './DatasetNotLoaded'
 import { SeedExampleBrowserView } from './SeedExampleBrowser'
+import SeedEditDrawer from './SeedEditDrawer'
 import { useDatasetSelectionStyles } from './DatasetSelection.styles'
 import { toggledSeedHarmCategory } from './seedExampleQuery'
 import { useSeedExampleBrowserState } from './useSeedExampleBrowserState'
@@ -28,14 +32,27 @@ function shownSelectionKey(selectionKey: string): string {
   return `${selectionKey.slice(0, MAX_SHOWN_SELECTION_KEY_LENGTH - 1)}…`
 }
 
+/** What the drawer's Delete names: the row's first text, as its table row reads. */
+function rowName(members: readonly SeedRecord[]): string {
+  const text = members.find((member) => member.data_type === 'text' && member.seed_type !== 'simulated_conversation')?.value
+  if (!text) return 'this row'
+  return text.length > 60 ? `${text.slice(0, 59)}…` : text
+}
+
+function attachedNote(count: number): string {
+  if (count === 0) return ''
+  return count === 1 ? ' and its attached prompt' : ` and its ${count.toLocaleString('en-US')} attached prompts`
+}
+
 /**
- * One dataset's page: what it is, then its rows to search and use, or a way
+ * One dataset's page: what it is, then its rows to search, use, and change, or a way
  * to load it. A missing or repeated selection key does not choose a dataset or request seeds.
  */
 export default function DatasetSelection() {
   const styles = useDatasetSelectionStyles()
   const headingRef = useRef<HTMLHeadingElement>(null)
   const location = useLocation()
+  const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const toast = useAppToast()
   const selectionKey = selectionKeyFromSearchParams(searchParams)
@@ -49,6 +66,24 @@ export default function DatasetSelection() {
   const dataset = selectionKey == null
     ? undefined
     : datasets.find((item) => item.selection_key === selectionKey)
+  // The unnamed seeds have no dataset name for the update API to change.
+  const editable = dataset != null && isNamedDatasetSelectionKey(dataset.selection_key)
+
+  const handleSaved = (change: SavedChange): void => {
+    const name = dataset?.name ?? ''
+    if (change.kind === 'delete' && !change.datasetExists) {
+      toast(`Deleted the last row, so ${name} was removed.`)
+      void navigate(catalogPath, { state: chatOrigin ? { chatOrigin } : null })
+      return
+    }
+    // Reads the dataset again, dropping a read begun before the change, so Size and the filters catch up.
+    if (dataset) replace(dataset)
+    // A new row is newest, so it's on the first page unless the filters hide it.
+    if (change.kind === 'add') seedBrowser.commit({ ...seedBrowser.query, cursor: null, cursorRepeated: false }, [], true)
+    toast(change.kind === 'edit' ? 'Saved' : change.kind === 'add' ? `Added to ${name}` : `Deleted from ${name}`)
+  }
+  const editor = useDatasetEditor({ name: dataset?.name ?? '', selectionKey: selectionKey ?? '', onSaved: handleSaved })
+  const { deletion } = editor
 
   const handleLoaded = useCallback((loaded: DatasetInfo) => {
     // Shows at once; a later read, after a runtime change or a deletion, can still say it isn't loaded.
@@ -78,9 +113,16 @@ export default function DatasetSelection() {
           <h1 id="dataset-selection-title" ref={headingRef} tabIndex={-1} className={styles.title}>
             {title}
           </h1>
-          {dataset?.loaded && (
-            <RegenerateDatasetLink key={dataset.selection_key} selectionKey={dataset.selection_key} />
-          )}
+          <div className={styles.headerActions}>
+            {dataset?.loaded && (
+              <RegenerateDatasetLink key={dataset.selection_key} selectionKey={dataset.selection_key} />
+            )}
+            {editable && (
+              <Button appearance="primary" icon={<AddRegular />} onClick={() => { editor.openAdd(seedBrowser.query.harmCategories) }}>
+                Add to dataset
+              </Button>
+            )}
+          </div>
         </div>
         {error && <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
         {loading ? (
@@ -101,6 +143,7 @@ export default function DatasetSelection() {
                 browserState={seedBrowser}
                 activeAttackId={chatOrigin?.attackId ?? null}
                 activeConversationId={chatOrigin?.conversationId ?? null}
+                editing={editable ? { changes: editor.changes, onEdit: editor.openEdit, onDelete: editor.requestDelete } : undefined}
               />
             ) : (
               <DatasetNotLoaded key={dataset.selection_key} dataset={dataset} onLoaded={handleLoaded} />
@@ -113,6 +156,36 @@ export default function DatasetSelection() {
           </>
         )}
       </div>
+      {editable && (
+        <SeedEditDrawer
+          datasetName={dataset.name}
+          stored={dataset.loaded}
+          providerAvailable={dataset.provider_available}
+          state={editor.editor}
+          harmCategories={dataset.harm_categories}
+          onChange={editor.change}
+          onResolve={editor.resolve}
+          onSave={editor.save}
+          onClose={editor.close}
+          onDelete={() => {
+            const row = editor.editor
+            if (row?.exampleId && row.base) editor.requestDelete(row.exampleId, rowName(row.base.members))
+          }}
+        />
+      )}
+      <ConfirmDialog
+        open={deletion != null}
+        title={deletion?.changed ? 'Delete the changed row?' : 'Delete from dataset?'}
+        confirmLabel="Delete"
+        destructive
+        confirmDisabled={deletion?.busy !== false || deletion.base == null}
+        onConfirm={editor.confirmDelete}
+        onCancel={editor.cancelDelete}
+      >
+        {deletion?.changed ? 'Someone else changed this row since you opened it. ' : ''}
+        {`This deletes "${deletion?.label ?? ''}"${attachedNote(deletion?.base?.attachedPrompts ?? 0)} from ${dataset?.name ?? ''}. You can't undo this.`}
+        {deletion?.error ? <MessageBar intent="error"><MessageBarBody>{deletion.error}</MessageBarBody></MessageBar> : null}
+      </ConfirmDialog>
     </section>
   )
 }

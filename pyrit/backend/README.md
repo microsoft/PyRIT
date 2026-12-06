@@ -412,8 +412,8 @@ No `id` adds a server-identified seed; an `id` replaces that exact record.
 implicitly deleted. Deletion-only updates send `"seeds":[]` with nonempty
 `delete_seed_ids`; a true no-op is rejected. Create mode forbids deletions and
 `expected_version`. Unknown/foreign record UUIDs return `404`; duplicate IDs,
-edit/delete overlap, invalid immutable fields, and invalid final groups return
-`422`. All additions, edits, and deletions are applied before validating copied
+edit/delete overlap, invalid immutable fields, invalid final groups, and a text seed with an
+empty value (on its `seeds.N` field, in creates too) return `422`. All additions, edits, and deletions are applied before validating copied
 complete affected groups. A whole group can disappear; a surviving attack group
 must retain its required objective. Validation never persists normalized roles,
 metadata, or grouping on omitted siblings.
@@ -469,7 +469,8 @@ counter: an equivalent-state ABA is accepted. Fetch another editable snapshot
 after a conflict; never blindly retry an addition with a changed version.
 
 The response includes `added`, `updated`, `deleted`, indexed `seeds` results
-(`index`, record `id`, `operation`), exact `delete_seed_ids`, final population
+(`index`, record `id`, `example_id` naming the row `GET /api/datasets/seeds` lists it
+under, `operation`), exact `delete_seed_ids`, final population
 counts, `dataset_exists`, `version`, and `cleanup`/`cleanup_location`. An unchanged
 submitted edit still counts as updated. Deleting the final record returns
 `dataset_exists:false`, zero population, and `version:null`; no empty-dataset
