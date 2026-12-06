@@ -111,7 +111,6 @@ pyrit.models.seeds.seed:_TemplateSandbox.is_safe_attribute
 pyrit.models.seeds.seed_prompt:SeedPrompt.from_yaml_with_required_parameters
 pyrit.models.seeds.seed_simulated_conversation:_keep_prompt_instance
 pyrit.models.seeds.yaml_seed_loader:load_seed_prompt_from_yaml_with_required_parameters
-pyrit.output.score.markdown:MarkdownScorePrinter._format_score
 pyrit.output.score.pretty:PrettyScorePrinter._render_score
 pyrit.prompt_normalizer.prompt_normalizer:PromptNormalizer.__init__
 pyrit.prompt_normalizer.prompt_normalizer:PromptNormalizer.add_prepended_conversation_to_memory_async
