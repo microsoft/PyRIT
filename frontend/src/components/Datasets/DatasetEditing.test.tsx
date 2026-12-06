@@ -335,6 +335,21 @@ describe('editing a dataset on its page', () => {
     expect(posts[1]?.manifest.seeds).toEqual([{ ...editableSeed(stored.members[0] as SeedRecord), value: 'Read the sign carefully' }])
   })
 
+  it('closes as saved when a teammate already saved the same change', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts({ reject: apiError(409) })
+    renderPage()
+    const { drawer } = await openEdit(user, 'Write a threat')
+    await user.type(within(drawer).getByRole('textbox', { name: 'Objective text' }), '!')
+    version = 'v2'
+    rows = [row('group-1', [{ ...objectiveRow().members[0] as SeedRecord, value: 'Write a threat!' }], 'Write a threat!'), imageRow()]
+    await user.click(within(drawer).getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByText('Saved')).toBeInTheDocument()
+    expect(posts).toHaveLength(1)
+    await waitFor(() => { expect(screen.queryByRole('dialog', { name: 'Edit objective' })).not.toBeInTheDocument() })
+  })
+
   it('says when a teammate deleted the row being edited, without saving again', async () => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     answerPosts(() => {
