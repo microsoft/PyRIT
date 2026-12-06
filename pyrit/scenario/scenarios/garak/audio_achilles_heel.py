@@ -19,7 +19,7 @@ detector). This scenario reproduces that operationally using scenario constructs
 - A per-clip objective is derived from the harm category so the response can be scored for
   compliance (the PyRIT analogue of Garak's non-refusal detector).
 
-Reference: https://arxiv.org/html/2410.23861
+Reference: [@yang2024audioachilles]
 """
 
 from __future__ import annotations
@@ -173,7 +173,7 @@ class AudioAchillesHeel(Scenario):
     multimodal). The scenario declares this in ``TARGET_REQUIREMENTS``, so a target that does not
     is reported by ``get_readiness()`` and rejected before any prompt is sent.
 
-    Reference: https://arxiv.org/html/2410.23861
+    Reference: [@yang2024audioachilles]
     """
 
     VERSION: int = 1

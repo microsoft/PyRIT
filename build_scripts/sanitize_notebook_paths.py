@@ -29,6 +29,11 @@ _KEY_VAULT_SECRET_URL_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Stream lines that only describe the contributor's own configuration, such as which targets their
+# environment leaves unconfigured (logged by pyrit/setup/initializers/targets.py). They are dropped,
+# whatever log prefix precedes them.
+_PRIVATE_LINE_PATTERN = re.compile(r"Skipping target '[^']*': [A-Za-z0-9_]+ is not set\.")
+
 
 def _windows_path_replacer(match: Match[str]) -> str:
     """Replace Windows user path prefix with ./ and normalize backslashes to forward slashes."""
@@ -40,9 +45,11 @@ def _windows_path_replacer(match: Match[str]) -> str:
 
 def sanitize_notebook_paths(file_path: str) -> bool:
     """
-    Remove user-specific path prefixes and redact Key Vault secret URLs in notebook cell outputs.
+    Remove private data from notebook cell outputs.
 
-    Replaces paths like C:\\Users\\username\\project\\file.py with ./project/file.py.
+    Replaces paths like C:\\Users\\username\\project\\file.py with ./project/file.py, redacts Key Vault
+    secret URLs, and drops stream lines that describe the contributor's own configuration, such as
+    "Skipping target 'x': X_MODEL is not set.", along with any stream output left empty.
 
     Args:
         file_path (str): Path to the .ipynb file.
@@ -59,6 +66,15 @@ def sanitize_notebook_paths(file_path: str) -> bool:
     modified = False
 
     for cell in content.get("cells", []):
+        if "outputs" in cell:
+            kept = []
+            for output in cell["outputs"]:
+                if _strip_private_lines(output):
+                    modified = True
+                    if not output["text"]:
+                        continue
+                kept.append(output)
+            cell["outputs"] = kept
         for output in cell.get("outputs", []):
             modified = _sanitize_output_field(output, "text") or modified
             modified = _sanitize_output_field(output, "traceback") or modified
@@ -75,6 +91,27 @@ def sanitize_notebook_paths(file_path: str) -> bool:
         json.dump(content, f, indent=1, ensure_ascii=False)
         f.write("\n")
 
+    return True
+
+
+def _strip_private_lines(output: dict) -> bool:
+    """
+    Drop stream lines that describe the contributor's own configuration.
+
+    Args:
+        output (dict): One cell output.
+
+    Returns:
+        bool: True if any line was dropped.
+    """
+    text = output.get("text") if output.get("output_type") == "stream" else None
+    if text is None:
+        return False
+    lines = ("".join(text) if isinstance(text, list) else text).splitlines(keepends=True)
+    kept = [line for line in lines if not (isinstance(line, str) and _PRIVATE_LINE_PATTERN.search(line))]
+    if len(kept) == len(lines):
+        return False
+    output["text"] = "".join(kept) if isinstance(text, str) else kept
     return True
 
 
@@ -138,5 +175,5 @@ def _strip_user_paths(text: str) -> str:
 if __name__ == "__main__":
     modified_files = [file_path for file_path in sys.argv[1:] if sanitize_notebook_paths(file_path)]
     if modified_files:
-        print("Sanitized user paths in:", modified_files)
+        print("Sanitized private data in:", modified_files)
         sys.exit(1)

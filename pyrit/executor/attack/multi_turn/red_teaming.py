@@ -16,6 +16,7 @@ from pyrit.executor.attack.component import (
     PrependedConversationConfig,
     _AdversarialConversationManager,
     get_adversarial_chat_messages,
+    get_prepended_turn_count,
 )
 from pyrit.executor.attack.component.modality_router import _ModalityFeedbackRouter
 from pyrit.executor.attack.core.attack_config import (
@@ -53,6 +54,7 @@ from pyrit.score.score_utils import score_is_true
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from pyrit.models import ComponentIdentifier
     from pyrit.prompt_target import PromptTarget
 
 logger = logging.getLogger(__name__)
@@ -216,6 +218,17 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
         if "max_turns" in params and params["max_turns"] <= 0:
             raise ValueError("Maximum turns must be a positive integer.")
 
+    def _build_identifier(self) -> ComponentIdentifier:
+        """
+        Build the red teaming identifier with its turn limit and last-turn scoring mode.
+
+        Returns:
+            ComponentIdentifier: The red teaming identifier.
+        """
+        return self._create_identifier(
+            params=self._non_default_params(max_turns=self._max_turns, score_last_turn_only=self._score_last_turn_only)
+        )
+
     def get_attack_scoring_config(self) -> AttackScoringConfig | None:
         """
         Get the attack scoring configuration used by this strategy.
@@ -285,8 +298,24 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
             context (MultiTurnAttackContext): Attack context with configuration
 
         Raises:
-            ValueError: If the system prompt is not defined
+            ValueError: If the system prompt is not defined, or if the prepended conversation already
+                uses every turn allowed by max_turns.
         """
+        # A prepended conversation that already uses every turn would leave no turn to send, and the
+        # attack would report FAILURE without contacting the objective target. Check it before the
+        # prepended messages go through the converters and are written to memory. Count only the
+        # messages that will be persisted, as the conversation manager does.
+        prepended_turns = get_prepended_turn_count(
+            ConversationManager.get_persistable_prepended_messages(
+                prepended_conversation=context.prepended_conversation or []
+            )
+        )
+        if prepended_turns >= self._max_turns:
+            raise ValueError(
+                f"Prepended conversation has {prepended_turns} turns, which equals or exceeds "
+                f"max_turns={self._max_turns}. Reduce prepended turns or increase max_turns."
+            )
+
         # Ensure the context has a session
         context.session = ConversationSession()
 

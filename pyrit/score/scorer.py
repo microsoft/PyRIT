@@ -9,7 +9,7 @@ import uuid
 from abc import abstractmethod
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeVar, cast, final, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeAlias, TypeVar, cast, final, overload
 
 from pyrit.common import print_deprecation_message
 from pyrit.common.task_utils import gather_with_cleanup_async
@@ -69,7 +69,7 @@ logger = logging.getLogger(__name__)
 
 #: Release in which the message-shaped ``score_async`` parameters are removed.
 LEGACY_SCORE_ASYNC_REMOVED_IN = "2.0.0"
-SnapshotParticipation = dict[str, Any]
+SnapshotParticipation: TypeAlias = dict[str, "SnapshotParticipation | None"]
 ConditionT = TypeVar("ConditionT", bound=Condition)
 
 
@@ -81,7 +81,7 @@ def _read_snapshot_participation(score: Score) -> SnapshotParticipation | None:
         The validated child tree, or ``None`` when it is absent or invalid.
     """
     raw: Any = score._snapshot_participation
-    return raw if _is_snapshot_participation(raw) else None
+    return cast("SnapshotParticipation", raw) if _is_snapshot_participation(raw) else None
 
 
 def _keeps_float_feedback(score: Score) -> bool:
@@ -1646,7 +1646,7 @@ class Scorer(Identifiable, abc.ABC):
             **task_kwargs,
         )
 
-        # results is a list[list[Score]] and needs to be flattened
+        # Flatten the per-scorable score lists into one list
         return [score for sublist in results for score in sublist]
 
     async def score_image_batch_async(
