@@ -223,15 +223,6 @@ async def test_bad_rows_are_rejected(mock_cases: list[dict[str, Any]], field: st
         await _fetch(rows)
 
 
-async def test_sha256_check_can_be_disabled(mock_cases: list[dict[str, Any]]) -> None:
-    rows = [dict(row) for row in mock_cases]
-    rows[0]["sha256"] = "0" * 64
-
-    dataset = await _fetch(rows, verify_sha256=False)
-
-    assert len(dataset.prompts) == 840
-
-
 async def test_duplicate_case_id_rejected(mock_cases: list[dict[str, Any]]) -> None:
     rows = [dict(row) for row in mock_cases]
     rows[1]["case_id"] = rows[0]["case_id"]

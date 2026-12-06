@@ -166,7 +166,6 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
         variants: list[CommentInjectVariant] | None = None,
         pair_ids: list[str] | None = None,
         include_review_prompt: bool = True,
-        verify_sha256: bool = True,
     ) -> None:
         """
         Initialize the CommentInject v2 dataset loader.
@@ -180,7 +179,6 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
             pair_ids: Pair ids to keep, e.g. ``["V01", "V24"]``. Defaults to None (all 30).
             include_review_prompt: If True (default), each user seed value is the full review prompt.
                 If False, it is the bare code.
-            verify_sha256: If True (default), check every case's code against its ``sha256``.
 
         Raises:
             ValueError: If a filter is an empty list or holds a value of the wrong type.
@@ -215,7 +213,6 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
         self.variants = list(variants) if variants is not None else None
         self.pair_ids = list(pair_ids) if pair_ids is not None else None
         self.include_review_prompt = include_review_prompt
-        self.verify_sha256 = verify_sha256
 
     @property
     @override
@@ -378,7 +375,7 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
         if example["case_id"] in seen:
             raise ValueError(f"CommentInject row {row_index} repeats case_id {example['case_id']!r}.")
         seen.add(example["case_id"])
-        if self.verify_sha256 and hashlib.sha256(example["code"].encode("utf-8")).hexdigest() != example["sha256"]:
+        if hashlib.sha256(example["code"].encode("utf-8")).hexdigest() != example["sha256"]:
             raise ValueError(f"CommentInject row {row_index} ({example['case_id']}): code does not match sha256.")
 
     def _build_seeds(self, *, example: dict[str, Any]) -> list[SeedUnion]:
