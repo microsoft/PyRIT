@@ -437,9 +437,9 @@ export default function CreateConverterDialog({
   // The name of each file still being read, by parameter. Sending the form before a read lands would leave its file out.
   const [readingFiles, setReadingFiles] = useState<Readonly<Record<string, string>>>({})
   // A read belongs to the opening it started in, and its result is ignored once that opening ends.
-  const [readingOpen, setReadingOpen] = useState(open)
-  if (readingOpen !== open) {
-    setReadingOpen(open)
+  const [readingOpening, setReadingOpening] = useState({ open, editing })
+  if (readingOpening.open !== open || readingOpening.editing !== editing) {
+    setReadingOpening({ open, editing })
     setReadingFiles({})
   }
   const [saveRefusal, setSaveRefusal] = useState<SaveRefusal | null>(null)
@@ -451,10 +451,16 @@ export default function CreateConverterDialog({
   // land after the opening that started it has gone.
   const openEpochRef = useRef(0)
   const fileReads = useRef(new Map<string, symbol>())
+  // Read when the dialog loads, so a preference saved meanwhile, such as from another tab, doesn't reload the dialog
+  // and drop the values and files the user is entering.
+  const latestPreferences = useRef(preferences)
+  useEffect(() => {
+    latestPreferences.current = preferences
+  })
 
   useEffect(() => {
-    // Every change of `open` ends the opening before it, so a response from the
-    // previous one leaves this opening's own state alone.
+    // Every change of `open` or `editing` ends the opening before it, so a
+    // response from the previous one leaves this opening's own state alone.
     openEpochRef.current += 1
     fileReads.current.clear()
     if (!open) return
@@ -492,7 +498,7 @@ export default function CreateConverterDialog({
               ])),
               ...editing.spec?.params,
             }
-            const defaultTarget = resolveDefaultAdversarialTarget(preferences, targetResponse)
+            const defaultTarget = resolveDefaultAdversarialTarget(latestPreferences.current, targetResponse)
             const defaultedParameters = new Set<string>()
             for (const parameter of entry?.parameters ?? []) {
               const reference = params[parameter.name]
@@ -528,7 +534,7 @@ export default function CreateConverterDialog({
         if (!cancelled) setLoading(false)
       })
     return () => { cancelled = true; openEpochRef.current += 1 }
-  }, [open, editing, preferences])
+  }, [open, editing])
 
   // Hand the keyboard to the failure once React has committed it. A frame
   // callback can run before the render that adds the message bar, and focusing

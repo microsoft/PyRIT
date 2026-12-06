@@ -9,7 +9,7 @@ import { makeTarget } from '@/test-utils/targetFixtures'
 import type {
   ConverterSaveabilityRequest, Parameter, RegistryEntryOrigin, SaveabilityResponse, TargetInstance, TargetReference,
 } from '@/types'
-import { DEFAULT_USER_PREFERENCES, writeUserPreferences } from '@/utils/userPreferences'
+import { DEFAULT_USER_PREFERENCES, userPreferencesStorageKey, writeUserPreferences } from '@/utils/userPreferences'
 import { targetReference } from '@/utils/targetIdentity'
 
 import CreateConverterDialog from './CreateConverterDialog'
@@ -2109,7 +2109,7 @@ describe('CreateConverterDialog saving', () => {
   })
 
   it('should keep the warning and buttons in place while edited values are checked again', async () => {
-    const user = userEvent.setup()
+    const user = setupFakeTimerUser()
     mockedConvertersApi.listConverterTypes.mockResolvedValue({
       items: [{
         ...persuasionType,
@@ -2131,24 +2131,25 @@ describe('CreateConverterDialog saving', () => {
     renderDialog()
     await selectConverterType('PersuasionConverter', user)
     await user.selectOptions(screen.getByRole('combobox', { name: /converter_target/i }), 'launch_chat')
-    await waitFor(() => expect(answers).toHaveLength(1))
+    runPastSaveabilityDebounce()
+    expect(answers).toHaveLength(1)
     await answerLast()
     expect(screen.getByRole('status')).toHaveTextContent("This converter can't be saved")
 
-    const checked = answers.length
     await user.type(screen.getByRole('textbox', { name: /language/i }), 'French')
 
     // The last answer stays where it was while the new values are checked, but it doesn't decide how they're saved.
     expect(screen.getByRole('status')).toHaveTextContent(`Checking whether this converter can be saved...${refusal}`)
     expect(screen.getByRole('button', { name: 'Save Converter' })).toBeInTheDocument()
-    await waitFor(() => expect(answers.length).toBeGreaterThan(checked))
+    runPastSaveabilityDebounce()
+    expect(answers).toHaveLength(2)
     await answerLast()
     expect(screen.getByRole('status')).toHaveTextContent(`This converter can't be saved${refusal}`)
     expect(screen.getByRole('button', { name: 'Create as Temporary' })).toBeInTheDocument()
   })
 
   it('should stop checking again when a recheck after a refusal fails', async () => {
-    const user = userEvent.setup()
+    const user = setupFakeTimerUser()
     mockedConvertersApi.listConverterTypes.mockResolvedValue({ items: [persuasionType] })
     mockedTargetsApi.listTargets.mockResolvedValue({
       items: [chatTarget('startup_chat', 'configuration'), chatTarget('launch_chat', 'temporary')],
@@ -2162,17 +2163,48 @@ describe('CreateConverterDialog saving', () => {
     await selectConverterType('PersuasionConverter', user)
     const targetSelect = screen.getByRole('combobox', { name: /converter_target/i })
     await user.selectOptions(targetSelect, 'launch_chat')
+    runPastSaveabilityDebounce()
     expect(await screen.findByRole('button', { name: 'Create as Temporary' })).toBeInTheDocument()
 
     await user.selectOptions(targetSelect, 'startup_chat')
+    expect(screen.getByRole('status')).toHaveTextContent('Checking whether this converter can be saved...')
+    runPastSaveabilityDebounce()
 
     // A failed recheck leaves the new values undetermined, so neither the old refusal nor a pending check stays.
-    await waitFor(() => expect(mockedConvertersApi.checkSaveability).toHaveBeenCalledTimes(2))
+    expect(mockedConvertersApi.checkSaveability).toHaveBeenCalledTimes(2)
     await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
     await user.click(screen.getByRole('button', { name: 'Save Converter' }))
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'persuasion_converter', type: 'PersuasionConverter', params: { converter_target: 'startup_chat' }, persist: true,
     })
+  })
+
+  it("should not show one converter type's refusal while another type is checked", async () => {
+    const user = setupFakeTimerUser()
+    mockedConvertersApi.listConverterTypes.mockResolvedValue({ items: [persuasionType, converterTypes.items[0]] })
+    mockedTargetsApi.listTargets.mockResolvedValue({
+      items: [chatTarget('launch_chat', 'temporary')], pagination: { limit: 200, has_more: false },
+    })
+    const refusal = "Uses temporary target 'launch_chat', which won't exist after a restart."
+    mockedConvertersApi.checkSaveability
+      .mockResolvedValueOnce({ not_saveable_reason: refusal })
+      .mockImplementation(() => new Promise(() => undefined))
+    renderDialog()
+    await selectConverterType('PersuasionConverter', user)
+    await user.selectOptions(screen.getByRole('combobox', { name: /converter_target/i }), 'launch_chat')
+    runPastSaveabilityDebounce()
+    expect(await screen.findByRole('button', { name: 'Create as Temporary' })).toBeInTheDocument()
+
+    await selectConverterType('CaesarConverter', user)
+    await user.type(screen.getByRole('textbox', { name: /caesar_offset/i }), '5')
+    runPastSaveabilityDebounce()
+
+    // The Caesar check hasn't answered, and the Persuasion refusal says nothing about it.
+    expect(mockedConvertersApi.checkSaveability).toHaveBeenLastCalledWith(
+      { type: 'CaesarConverter', params: { caesar_offset: 5 } }, expect.any(AbortSignal),
+    )
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save Converter' })).toBeInTheDocument()
   })
 
   it('should offer a Temporary converter for the values a save was refused for', async () => {
@@ -2373,6 +2405,43 @@ describe('CreateConverterDialog saving', () => {
     expect(screen.getByText('Reading font.ttf...')).toBeInTheDocument()
 
     finishFileRead(read.mock.contexts[0], 'data:font/ttf;base64,Zm9udA==')
+    await user.click(await screen.findByRole('button', { name: 'Create as Temporary' }))
+    expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
+      name: 'add_text_image_converter',
+      type: 'AddTextImageConverter',
+      params: { text_to_add: 'hello', font_name: 'data:font/ttf;base64,Zm9udA==' },
+      persist: false,
+    })
+  })
+
+  it('should still apply a file whose read finishes after the preferences change', async () => {
+    const user = setupFakeTimerUser()
+    mockConverterParameters([
+      { name: 'text_to_add', type_name: 'str', required: true },
+      { name: 'font_name', type_name: 'Path | None', required: false, default: null },
+    ], 'AddTextImageConverter')
+    const read = jest.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(() => undefined)
+    renderDialog()
+    await selectConverterType('AddTextImageConverter', user)
+    await user.type(screen.getByRole('textbox', { name: 'text_to_add *' }), 'hello')
+    fireEvent.drop(screen.getByRole('textbox', { name: 'font_name' }), {
+      dataTransfer: { types: ['Files'], files: [new File(['font'], 'font.ttf')] },
+    })
+    expect(screen.getByText('Reading font.ttf...')).toBeInTheDocument()
+
+    // Another tab saves its preferences while the file is still being read.
+    writeUserPreferences('local', { ...DEFAULT_USER_PREFERENCES, theme: 'dark' })
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: userPreferencesStorageKey('local'), storageArea: window.localStorage,
+      }))
+    })
+    await act(async () => { await Promise.resolve() })
+    finishFileRead(read.mock.contexts[0], 'data:font/ttf;base64,Zm9udA==')
+    runPastSaveabilityDebounce()
+
+    expect(screen.queryByText('Reading font.ttf...')).not.toBeInTheDocument()
+    expect(screen.getByText('font.ttf')).toBeVisible()
     await user.click(await screen.findByRole('button', { name: 'Create as Temporary' }))
     expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
       name: 'add_text_image_converter',
