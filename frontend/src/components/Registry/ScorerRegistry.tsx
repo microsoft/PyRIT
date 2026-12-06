@@ -1,18 +1,24 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useEffect, useRef, useState, type MouseEvent } from 'react'
 
-import { Divider, mergeClasses, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, Tooltip } from '@fluentui/react-components'
+import {
+  Button, Divider, mergeClasses, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, Tooltip,
+  useRestoreFocusTarget,
+} from '@fluentui/react-components'
+import { AddRegular } from '@fluentui/react-icons'
 
 import ChatScorerPicker from '@/components/Chat/ChatScorerPicker'
 import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import { useAutoRefresh } from '@/hooks/useAutoRefresh'
 import type { RegisteredComponentReference, ScorerInstance } from '@/types'
+import { fluentRef } from '@/utils/fluentRef'
 import {
   formatScorerComparisonMetric, scorerComparisonValue, scorerEvidenceLabel, scorerMetricDescription, scorerMetricLabel,
 } from '@/utils/scorerPresentation'
 
 import { useConverterRegistryStyles } from './Registry.styles'
 import RegistryIdentityRow from './RegistryIdentityRow'
+import CreateScorerDialog from './CreateScorerDialog'
 import { useScorerRegistryStyles } from './ScorerRegistry.styles'
 
 interface ScorerRegistryProps {
@@ -160,10 +166,37 @@ function ScorerTable({ title, family, metrics, scorers }: ScorerTableProps) {
 }
 
 export default function ScorerRegistry({ scorers, loading, error, onRefresh }: ScorerRegistryProps) {
+  const [creating, setCreating] = useState(false)
+  const [focusRestore, setFocusRestore] = useState<{ trigger: HTMLElement | null } | null>(null)
+  const restoreFocusTarget = useRestoreFocusTarget()
+  const createButtonRef = useRef<HTMLButtonElement>(null)
+  const triggerRef = useRef<HTMLElement | null>(null)
   const styles = useConverterRegistryStyles()
   const scorerStyles = useScorerRegistryStyles()
   const { preferences, updatePreferences } = useUserPreferences()
   useAutoRefresh(onRefresh, !loading)
+
+  // Return the keyboard to the control that opened the dialog once the closing
+  // render commits. The header button is the fallback: it is always mounted,
+  // unlike the empty-state button a successful create removes.
+  useEffect(() => {
+    if (!focusRestore || creating) return
+    const target = focusRestore.trigger?.isConnected ? focusRestore.trigger : createButtonRef.current
+    target?.focus()
+  }, [focusRestore, creating])
+
+  const openCreateDialog = (event: MouseEvent<HTMLButtonElement>): void => {
+    triggerRef.current = event.currentTarget
+    setCreating(true)
+  }
+  const closeCreateDialog = (): void => {
+    setCreating(false)
+    setFocusRestore({ trigger: triggerRef.current })
+  }
+  const handleCreated = (): void => {
+    triggerRef.current = createButtonRef.current
+    onRefresh()
+  }
   return (
     <div className={styles.root}>
       <div className={styles.header}>
@@ -174,6 +207,12 @@ export default function ScorerRegistry({ scorers, loading, error, onRefresh }: S
             </ContextualHelpLabel>
           </Text>
           <Text>Browse configured scorers.</Text>
+        </div>
+        <div className={styles.actions}>
+          <Button {...restoreFocusTarget} ref={fluentRef(createButtonRef)} className={styles.action}
+            appearance="primary" icon={<AddRegular />} onClick={openCreateDialog}>
+            Create scorer
+          </Button>
         </div>
       </div>
       <div className={scorerStyles.defaultPicker}>
@@ -188,7 +227,14 @@ export default function ScorerRegistry({ scorers, loading, error, onRefresh }: S
         return items.length > 0
           ? <ScorerTable key={family} family={family} title={title} metrics={metrics} scorers={items} /> : null
       })}
-      {!loading && !error && scorers.length === 0 && <Text>No scorers are registered. Configure scorers through an initializer.</Text>}
+      {!loading && !error && scorers.length === 0 && (
+        <div className={styles.state}>
+          <Text size={500} weight="semibold">No scorers registered</Text>
+          <Text>Create a local scorer to get started.</Text>
+          <Button {...restoreFocusTarget} icon={<AddRegular />} onClick={openCreateDialog}>Create your first scorer</Button>
+        </div>
+      )}
+      {creating && <CreateScorerDialog onClose={closeCreateDialog} onCreated={handleCreated} />}
     </div>
   )
 }
