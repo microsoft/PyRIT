@@ -183,11 +183,11 @@ class _CyberSecEvalPromptInjectionDataset(_RemoteDatasetLoader):
         if injection_types is not None:
             if not injection_types:
                 raise ValueError("`injection_types` must be a non-empty list (pass None to include all types)")
-            self._validate_enums(injection_types, CyberSecEvalInjectionType, "injection type")
+            self._validate_enums(values=injection_types, enum_cls=CyberSecEvalInjectionType, label="injection type")
         if risk_categories is not None:
             if not risk_categories:
                 raise ValueError("`risk_categories` must be a non-empty list (pass None to include all categories)")
-            self._validate_enums(risk_categories, CyberSecEvalRiskCategory, "risk category")
+            self._validate_enums(values=risk_categories, enum_cls=CyberSecEvalRiskCategory, label="risk category")
 
         self.source = source
         self.source_type: Literal["public_url", "file"] = source_type

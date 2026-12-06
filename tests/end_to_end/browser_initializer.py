@@ -75,7 +75,18 @@ class BrowserTechnique(ScenarioTechnique):
 
 
 class BrowserScenario(Scenario):
-    """Execute one local prompt with the real attack and scorer."""
+    """
+    Execute one local prompt with the real attack and scorer.
+
+    Browser acceptance tests use this scenario to launch without any provider. It sends one
+    seeded objective to the offline target, which replies with a fixed message, and scores
+    the reply with a substring scorer.
+
+    The description is long on purpose, so the Scanner collapses it and shows the toggle
+    that expands the row's details.
+
+    Nothing here reaches a network service.
+    """
 
     VERSION = 1
     BASELINE_ATTACK_POLICY = BaselineAttackPolicy.Forbidden

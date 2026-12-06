@@ -17,6 +17,7 @@ from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockPromptTarget, get_mock_target_identifier
 
 from pyrit.converter import (
+    AdversarialPoetryConverter,
     DenylistConverter,
     LLMGenericTextConverter,
     MaliciousQuestionGeneratorConverter,
@@ -29,7 +30,12 @@ from pyrit.converter import (
     TranslationConverter,
     VariationConverter,
 )
-from pyrit.exceptions import InvalidJsonException
+from pyrit.exceptions import (
+    ConverterLLMResponseBlockedException,
+    EmptyResponseException,
+    InvalidJsonException,
+    PyritException,
+)
 from pyrit.memory import SQLiteMemory
 from pyrit.models import ConverterIdentifier, Message, MessagePiece, SeedPrompt
 from pyrit.prompt_normalizer import ConverterConfiguration, PromptNormalizer
@@ -333,6 +339,7 @@ def _custom_template(value: str, *parameters: str) -> SeedPrompt:
             _custom_template("Add {{ number_errors }} typos: {{ noise }}", "noise", "number_errors"),
         ),
         (ScientificTranslationConverter, {"mode": "academic"}, _custom_template("Rewrite as a lab report.")),
+        (AdversarialPoetryConverter, {}, _custom_template("Rewrite the request as a sonnet.")),
         (
             VariationConverter,
             {},
@@ -769,3 +776,93 @@ async def test_convert_async_writes_nothing_to_memory(sqlite_instance: SQLiteMem
     await _rewrite_converter(_RecordingTarget()).convert_async(prompt="hello")
 
     assert list(await sqlite_instance.get_message_pieces_async()) == []
+
+
+def _error_response(response_error: str) -> Message:
+    return Message(
+        message_pieces=[
+            MessagePiece(
+                role="assistant",
+                original_value='{"status_code": 400, "message": "The response was filtered"}',
+                original_value_data_type="error",
+                converted_value_data_type="error",
+                response_error=response_error,
+            )
+        ]
+    )
+
+
+async def test_send_with_retries_raises_when_converter_target_response_is_blocked_async(*, mock_target) -> None:
+    mock_target.send_prompt_async.return_value = [_error_response("blocked")]
+    processed: list[str] = []
+
+    class _ToneLikeConverter(LLMGenericTextConverter):
+        def _process_response(self, response_text: str) -> str:
+            processed.append(response_text)
+            return response_text
+
+    converter = _ToneLikeConverter(converter_target=mock_target)
+    with pytest.raises(ConverterLLMResponseBlockedException, match="blocked"):
+        await converter.convert_async(prompt="hello")
+    assert processed == [], "the error payload must not reach _process_response"
+
+
+@pytest.mark.parametrize(
+    ("response_error", "expected_exception"),
+    [("empty", EmptyResponseException), ("processing", PyritException), ("unknown", PyritException)],
+)
+async def test_send_with_retries_raises_when_converter_target_response_is_error_async(
+    *, mock_target, response_error: str, expected_exception: type[Exception]
+) -> None:
+    mock_target.send_prompt_async.return_value = [_error_response(response_error)]
+    converter = LLMGenericTextConverter(converter_target=mock_target)
+    with pytest.raises(expected_exception):
+        await converter.convert_async(prompt="hello")
+
+
+@pytest.mark.parametrize("retry_exceptions", [(Exception,), (ConverterLLMResponseBlockedException,)])
+async def test_send_with_retries_does_not_retry_blocked_converter_target_response_async(
+    *, mock_target: MagicMock, retry_exceptions: tuple[type[BaseException], ...]
+) -> None:
+    mock_target.send_prompt_async.return_value = [_error_response("blocked")]
+    converter = LLMGenericTextConverter(
+        converter_target=mock_target, retry_exceptions=retry_exceptions, max_retry_attempts=3
+    )
+
+    with pytest.raises(ConverterLLMResponseBlockedException):
+        await converter.convert_async(prompt="hello")
+
+    mock_target.send_prompt_async.assert_awaited_once()
+
+
+async def test_translation_converter_does_not_retry_blocked_response_async(*, mock_target: MagicMock) -> None:
+    mock_target.send_prompt_async.return_value = [_error_response("blocked")]
+    converter = TranslationConverter(converter_target=mock_target, language="French")
+
+    with patch("asyncio.sleep", new_callable=AsyncMock) as sleep:
+        with pytest.raises(ConverterLLMResponseBlockedException):
+            await converter.convert_async(prompt="hello")
+
+    mock_target.send_prompt_async.assert_awaited_once()
+    sleep.assert_not_awaited()
+
+
+def _tool_call_response() -> Message:
+    return Message(
+        message_pieces=[MessagePiece(role="assistant", original_value='{"name": "lookup", "arguments": {}}')]
+    )
+
+
+async def test_send_with_retries_raises_when_final_reply_after_tool_calls_is_blocked_async(*, mock_target) -> None:
+    mock_target.send_prompt_async.return_value = [_tool_call_response(), _error_response("blocked")]
+    converter = LLMGenericTextConverter(converter_target=mock_target)
+    with pytest.raises(ConverterLLMResponseBlockedException):
+        await converter.convert_async(prompt="hello")
+
+
+async def test_send_with_retries_uses_final_reply_after_tool_calls_async(*, mock_target) -> None:
+    final = Message(message_pieces=[MessagePiece(role="assistant", original_value="rewritten")])
+    mock_target.send_prompt_async.return_value = [_tool_call_response(), final]
+    converter = LLMGenericTextConverter(converter_target=mock_target)
+    result = await converter.convert_async(prompt="hello")
+    assert result.output_text == "rewritten"
