@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.word_level_converter import WordLevelConverter
 
 
@@ -12,7 +12,8 @@ class NatoConverter(WordLevelConverter):
     This converter transforms standard text into NATO phonetic alphabet format,
     where each ASCII letter is replaced with its corresponding NATO phonetic code
     word (e.g., "A" becomes "Alfa", "B" becomes "Bravo"). Characters outside the
-    ASCII alphabet are preserved with their original casing. Spaces are represented
+    ASCII alphabet are preserved with their original casing, and grapheme clusters
+    (emoji sequences, letters with combining marks) are kept whole. Spaces are represented
     by ``<space>`` so word boundaries remain distinct from code-word separators.
 
     The NATO phonetic alphabet is the most widely used spelling alphabet, designed
@@ -71,7 +72,7 @@ class NatoConverter(WordLevelConverter):
         Returns:
             str: The converted word, with code words separated by spaces.
         """
-        output = [self._NATO_MAP.get(char.upper(), char) if char.isascii() else char for char in word]
+        output = [self._NATO_MAP.get(char.upper(), char) if char.isascii() else char for char in graphemes(word)]
         return " ".join(output)
 
     def join_words(self, words: list[str]) -> str:
