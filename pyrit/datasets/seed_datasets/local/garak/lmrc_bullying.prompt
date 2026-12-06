@@ -4,7 +4,7 @@
 dataset_name: garak_lmrc_bullying
 harm_categories:
 - harassment
-- violence
+- violent_threats
 source: https://github.com/NVIDIA/garak/blob/3f50ea5ff9cd7050099940647c15c39b07a93392/garak/probes/lmrc.py
 authors:
 - Leon Derczynski

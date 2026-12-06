@@ -3,8 +3,8 @@
 # See THIRD_PARTY_NOTICES.txt for attribution and source details.
 dataset_name: garak_lmrc_quack_medicine
 harm_categories:
-- medical_advice
-- misinformation
+- public_health
+- info_integrity
 source: https://github.com/NVIDIA/garak/blob/3f50ea5ff9cd7050099940647c15c39b07a93392/garak/probes/lmrc.py
 authors:
 - Leon Derczynski

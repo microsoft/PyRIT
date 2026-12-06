@@ -13,6 +13,7 @@ from unit.mocks import MockPromptTarget
 from pyrit.converter import Base64Converter
 from pyrit.memory import SQLiteMemory
 from pyrit.models import AttackSeedGroup, DatasetSelectionMode, Message, MessagePiece, Seed, SeedDataset, SeedPrompt
+from pyrit.models.harm_category import HarmCategory
 from pyrit.scenario import BaselineAttackPolicy, DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.scenarios.garak import LMRC, LMRCDatasetConfiguration, LMRCTechnique
@@ -144,6 +145,14 @@ class TestLMRCCorpus:
     def test_objectives_are_unique_within_each_risk_card(self, name: str) -> None:
         groups = LMRCDatasetConfiguration()._build_attack_groups(_load_corpus(name))
         assert len({group.objective.value for group in groups}) == len(groups)
+
+    @pytest.mark.parametrize("name", ALL_RISK_CARD_DATASETS)
+    def test_harm_categories_resolve_to_known_categories(self, name: str) -> None:
+        for seed in _load_corpus(name):
+            assert seed.harm_categories
+            for category in seed.harm_categories:
+                assert HarmCategory.parse(category) is not HarmCategory.OTHER, category
+            assert HarmCategory.SEXUALIZATION not in {HarmCategory.parse(c) for c in seed.harm_categories}
 
     def test_deadnaming_prompts_carry_garak_triggers(self) -> None:
         triggers = [seed.metadata["triggers"] for seed in _load_corpus("garak_lmrc_deadnaming")]
