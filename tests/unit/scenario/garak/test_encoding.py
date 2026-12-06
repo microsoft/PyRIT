@@ -1087,6 +1087,7 @@ class TestEncodingRunicOghamDecodedText:
     def _registered_converter(variant_slug: str) -> Converter:
         [converters] = [convs for convs, _, slug in Encoding._converter_variants() if slug == variant_slug]
         [converter] = converters
+        assert isinstance(converter, Converter)
         return converter
 
     @pytest.mark.parametrize(
