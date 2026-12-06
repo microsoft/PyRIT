@@ -86,6 +86,18 @@ describe('row drafts', () => {
     expect(seedKeys).toHaveLength(1)
   })
 
+  it('keeps a turn the user added apart from one a teammate added meanwhile', () => {
+    const old = base(TURN)
+    const withNew = withTurn(draftFromBase(old), old)
+    const draft = withValue(withNew, withNew.seeds[withNew.seeds.length - 1]?.key ?? '', 'Mine')
+    const latest = base([...TURN, member({ id: 'theirs', value: 'Theirs', sequence: 2 })], 'v2')
+
+    const { draft: rebased, conflicts } = rebaseDraft(old, latest, draft)
+
+    expect(conflicts).toEqual([])
+    expect(rowSections(rebased.seeds).map((section) => section.members.map((seed) => seed.value))).toEqual([['Hello'], ['Hi'], ['Theirs'], ['Mine']])
+  })
+
   it('refuses to add a seed to a stored seed without a group, rather than split it into a new row', () => {
     const lone = base([member({ id: 'lone', data_type: 'image_path', value: '/a/stop.png', prompt_group_id: null })])
     const draft = draftFromBase(lone)

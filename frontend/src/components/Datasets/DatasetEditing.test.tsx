@@ -335,6 +335,42 @@ describe('editing a dataset on its page', () => {
     expect(posts[1]?.manifest.seeds).toEqual([{ ...editableSeed(stored.members[0] as SeedRecord), value: 'Read the sign carefully' }])
   })
 
+  it('asks before saving the removal of a turn a teammate changed', async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts({ reject: apiError(409) })
+    renderPage()
+    const { drawer } = await openEdit(user, 'Read the sign')
+    await user.click(within(drawer).getByRole('button', { name: 'Remove turn 1' }))
+    version = 'v2'
+    const stored = imageRow()
+    rows = [objectiveRow(), row('group-2', [
+      ...stored.members.slice(0, 2), { ...stored.members[2] as SeedRecord, value: 'What does it mean?' },
+    ], 'Read the sign')]
+    await user.click(within(drawer).getByRole('button', { name: 'Save' }))
+
+    expect(await within(drawer).findByText('Someone else changed what you removed. Saving removes it anyway.')).toBeInTheDocument()
+    expect(posts).toHaveLength(1)
+    await user.click(within(drawer).getByRole('button', { name: 'Use theirs' }))
+    expect(within(drawer).getByRole('textbox', { name: 'Turn 1 text' })).toHaveValue('What does it mean?')
+  })
+
+  it('leaves a row a teammate emptied to Delete instead of saving it away', async () => {
+    const turns = [member({ id: 'turn-a', value: 'First ask', prompt_group_id: 'group-3' }), member({ id: 'turn-b', value: 'Second ask', sequence: 1, prompt_group_id: 'group-3' })]
+    rows = [row('group-3', turns, 'First ask')]
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    answerPosts({ reject: apiError(409) })
+    renderPage()
+    const { drawer } = await openEdit(user, 'First ask', 'Edit prompt')
+    await user.click(within(drawer).getByRole('button', { name: 'Remove turn 1' }))
+    // The teammate removed the other turn.
+    version = 'v2'
+    rows = [row('group-3', [turns[0] as SeedRecord], 'First ask')]
+    await user.click(within(drawer).getByRole('button', { name: 'Save' }))
+
+    expect(await within(drawer).findByText('Someone else removed the rest of this row. Use Delete to remove it.')).toBeInTheDocument()
+    expect(posts).toHaveLength(1)
+  })
+
   it('closes as saved when a teammate already saved the same change', async () => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     answerPosts({ reject: apiError(409) })

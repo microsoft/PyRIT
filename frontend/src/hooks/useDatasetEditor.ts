@@ -60,6 +60,7 @@ export interface RowChanges {
 }
 
 const ROW_GONE = 'This row is no longer in the dataset.'
+const ROW_EMPTIED = 'Someone else removed the rest of this row. Use Delete to remove it.'
 const SEED_FIELD = /(?:^|\.)seeds\.(\d+)$/
 
 async function loadRow(selectionKey: string, exampleId: string): Promise<RowBase | null> {
@@ -206,7 +207,17 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
     const current = session.current
     update(current, (state) => ({ ...state, saving: true, formError: null, fieldErrors: {} }))
     const attempt = async (base: RowBase, draft: RowDraft, retried: boolean): Promise<void> => {
+      // A row goes only through Delete, which confirms first.
+      if (draft.seeds.length === 0) {
+        update(current, (state) => ({ ...state, saving: false, formError: ROW_EMPTIED }))
+        return
+      }
       const mutation = rowMutation({ name, base, draft })
+      if (mutation.manifest.seeds.length === 0 && (mutation.manifest.delete_seed_ids ?? []).length === 0) {
+        // The stored row already matches the draft, as when a teammate saved the same change.
+        saved(current, mode, exampleId, { dataset_exists: true })
+        return
+      }
       try {
         const result = await datasetsApi.updateDataset(mutation.manifest, mutation.files)
         saved(current, mode, exampleId, result)
@@ -225,16 +236,12 @@ export function useDatasetEditor({ name, selectionKey, onSaved }: DatasetEditorO
           update(current, (state) => ({ ...state, saving: false, formError: 'Someone else deleted this row, so your changes were not saved.' }))
           return
         }
-        // Fields only one side changed merge and save again; a field both changed waits for the user.
+        // Changes only one side made merge and save again; a change on both sides waits for the user.
         const rebased = rebaseDraft(base, latest, draft)
         initial.current = draftFromBase(latest)
-        const dirty = !draftsEqual(rebased.draft, initial.current)
         const saving = rebased.conflicts.length === 0
-        update(current, (state) => ({ ...state, base: latest, draft: rebased.draft, conflicts: rebased.conflicts, dirty, saving }))
-        if (!saving) return
-        if (dirty) await attempt(latest, rebased.draft, true)
-        // The teammate saved exactly this row, so nothing is left to save.
-        else saved(current, mode, exampleId, { dataset_exists: true })
+        update(current, (state) => ({ ...state, base: latest, draft: rebased.draft, conflicts: rebased.conflicts, dirty: true, saving }))
+        if (saving) await attempt(latest, rebased.draft, true)
       }
     }
     const start = mode === 'add' ? loadVersion(selectionKey).then(addBase) : Promise.resolve(editor.base)

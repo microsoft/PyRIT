@@ -279,11 +279,12 @@ export default function SeedEditDrawer({
           <MessageBar intent="warning" layout="multiline">
             <MessageBarBody>
               Someone else saved changes to this row after you opened it. Their version is shown above each field
-              they changed. Your edits are kept; save again to apply them.
+              you both changed. Your edits are kept; save again to apply them.
             </MessageBarBody>
           </MessageBar>
         ) : null}
         {state?.formError ? <MessageBar intent="error" layout="multiline"><MessageBarBody>{state.formError}</MessageBarBody></MessageBar> : null}
+        <Conflicts conflicts={conflictsFor('row')} onResolve={onResolve} />
         {sections.map((section) => card(draft, section))}
         <div className={styles.actions}>
           {hasObjective ? null : (

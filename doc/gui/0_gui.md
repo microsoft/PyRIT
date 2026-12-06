@@ -364,9 +364,10 @@ returns to the catalog.
 
 A change names the dataset version it started from. When a teammate changed other rows, or
 other fields of the same row, meanwhile, it saves with their changes kept; when you both
-changed a field, your edits stay in the drawer with their version above it, and **Use theirs**
-or **Keep mine** settles each one. A scan whose dataset is set to **Regenerate** gets a fresh
-copy of a provider's dataset, which replaces its stored rows, edits included.
+changed a field, or you removed something they changed, your edits stay in the drawer with
+their version above it, and **Use theirs** or **Keep mine** settles each one. A scan whose
+dataset is set to **Regenerate** gets a fresh copy of a provider's dataset, which replaces its
+stored rows, edits included.
 
 ### Generate datasets
 

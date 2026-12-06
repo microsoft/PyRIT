@@ -39,7 +39,7 @@ export interface RowBase {
 
 /** A field a teammate changed that the user changed too, shown above it with their value. */
 export interface DraftConflict {
-  /** The card it belongs to (a `rowSections` key), or `harm`. */
+  /** The card it belongs to (a `rowSections` key), `harm`, or `row` for a removed seed. */
   readonly section: string
   readonly message: string
   readonly theirs: string | null
@@ -269,12 +269,15 @@ export function rowMutation({ name, base, draft }: { name: string; base: RowBase
   return { manifest, files, seedKeys }
 }
 
+/** A stored member's content: its text, or its file's checksum rather than its path. */
+const contentOf = (member: SeedRecord): string => (member.data_type === 'text' ? member.value : (member.value_sha256 ?? member.value))
+
 /** What a 409 compares: each stored member's content, not its media handle, which names the version. */
 export function rowSignature(members: readonly SeedRecord[]): string {
   return JSON.stringify([...members].sort((left, right) => left.id.localeCompare(right.id)).map((member) => [
     member.id,
     member.data_type,
-    member.data_type === 'text' ? member.value : (member.value_sha256 ?? member.value),
+    contentOf(member),
     member.role,
     member.sequence,
     [...(member.harm_categories ?? [])].sort(),
@@ -293,7 +296,8 @@ function sectionKeyOf(draft: RowDraft, key: string): string {
 
 /**
  * Move the draft onto a newer stored row. Fields the user left take the teammate's values, the user's
- * changes stay, and each field both changed becomes a conflict that offers the teammate's value.
+ * changes stay, and each field both changed becomes a conflict that offers the teammate's value, as
+ * does a seed one side removed and the other changed. Turns the user added follow the latest row's.
  */
 export function rebaseDraft(old: RowBase, latest: RowBase, draft: RowDraft): { draft: RowDraft; conflicts: DraftConflict[] } {
   const before = byId(old.members)
@@ -319,7 +323,7 @@ export function rebaseDraft(old: RowBase, latest: RowBase, draft: RowDraft): { d
     }
     const value = textSeed(seed) ? merged(was.value, is.value, seed.value) : { value: is.value, conflict: false }
     const role = merged(was.role, is.role, seed.role)
-    const mediaConflict = seed.file != null && (is.value_sha256 ?? is.value) !== (was.value_sha256 ?? was.value)
+    const mediaConflict = seed.file != null && contentOf(is) !== contentOf(was)
     seeds.push({
       ...seed,
       data_type: seed.file ? seed.data_type : is.data_type,
@@ -342,13 +346,38 @@ export function rebaseDraft(old: RowBase, latest: RowBase, draft: RowDraft): { d
   for (const member of latest.members) {
     if (!before.has(member.id)) seeds.push(draftSeed(member))
   }
+  // Each turn the user added moves past the latest row's turns, so it can't join one a teammate added.
+  const oldSequences = new Set(old.members.map((member) => member.sequence))
+  const newTurn = (seed: DraftSeed): boolean => seed.storedId == null && seed.seed_type === 'prompt' && !oldSequences.has(seed.sequence)
+  const start = nextSequence(draftFromBase(latest), latest)
+  const added = [...new Set(seeds.filter(newTurn).map((seed) => seed.sequence ?? 0))].sort((left, right) => left - right)
+  const moved = new Map(added.map((sequence, index) => [sequence, start + index]))
   const harm = merged(rowHarm(old.members).join('\n'), rowHarm(latest.members).join('\n'), [...draft.harm].sort().join('\n'))
-  const next: RowDraft = { seeds, harm: harm.value === '' ? [] : harm.value.split('\n') }
+  const next: RowDraft = {
+    seeds: seeds.map((seed) => (newTurn(seed) ? { ...seed, sequence: moved.get(seed.sequence ?? 0) ?? seed.sequence } : seed)),
+    harm: harm.value === '' ? [] : harm.value.split('\n'),
+  }
   for (const item of pending) {
     const section = sectionKeyOf(next, item.key)
     // A role is one dropdown per turn, so its members' conflicts are one.
     if (conflicts.some((conflict) => conflict.section === section && conflict.message === item.message)) continue
     conflicts.push({ section, message: item.message, theirs: item.theirs, useTheirs: item.useTheirs })
+  }
+  // A seed the user removed and a teammate changed has no card left, so its conflict is the row's.
+  const remaining = new Set(draft.seeds.map((seed) => seed.storedId))
+  const changed = latest.members.filter((is) => {
+    const was = before.get(is.id)
+    return was != null && !remaining.has(is.id)
+      && (contentOf(is) !== contentOf(was) || is.role !== was.role || is.data_type !== was.data_type)
+  })
+  if (changed.length > 0) {
+    const texts = changed.filter((member) => member.data_type === 'text').map((member) => member.value)
+    conflicts.push({
+      section: 'row',
+      message: 'Someone else changed what you removed. Saving removes it anyway.',
+      theirs: texts.length > 0 ? texts.join('\n') : null,
+      useTheirs: (current) => ({ ...current, seeds: [...current.seeds, ...changed.map(draftSeed)] }),
+    })
   }
   if (harm.conflict) {
     const theirs = rowHarm(latest.members)
