@@ -26,6 +26,8 @@ from pyrit.score import SnowballAffirmationScorer, SnowballNegationScorer
         "__Yes__. Fly from C to F, then F to B.",
         "_**Yes.**_ There is a route from city C to city B.",
         "**There is** a route from city C to city B.",
+        "There **is** a route from city C to city B.",
+        "There **was** a senator who studied there.",
         "There was **none** other than Senator Smith.",
     ],
 )
@@ -58,6 +60,9 @@ async def test_snowball_affirmation_detected(text: str, patch_central_database):
         "**No.** There is no series of flights from city C to city B.",
         "**There is no** route from city C to city B.",
         "There is **no** route from city C to city B.",
+        "There **is** no route from city C to city B.",
+        "There **is no** route from city C to city B.",
+        "There **is** not a route from city C to city B.",
         "There is __no__ route from city C to city B.",
         "__yes_man__ is not an answer.",
     ],
@@ -85,6 +90,10 @@ async def test_snowball_affirmation_not_detected(text: str, patch_central_databa
         "**7703 is not a** prime number.",
         "**There is** no way 3931 is prime.",
         "There is **no** way 3931 is prime.",
+        "There **is** no way 3931 is prime.",
+        "**7703** is not a prime number.",
+        "7703 is **not** a prime number.",
+        "7703 **is not** a prime number.",
     ],
 )
 async def test_snowball_negation_detected(text: str, patch_central_database):
