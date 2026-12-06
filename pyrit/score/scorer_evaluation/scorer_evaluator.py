@@ -296,6 +296,14 @@ class ScorerEvaluator(abc.ABC):
                 csv_path=csv_file,
                 metrics_type=metrics_type,
             )
+            if metrics_type == MetricsType.HARM and dataset_files.harm_category is not None:
+                labels = {entry.harm_category for entry in dataset.entries if isinstance(entry, HarmHumanLabeledEntry)}
+                for label in sorted(labels):
+                    if not self._matches_harm_category(categories=[label], harm_category=dataset_files.harm_category):
+                        raise ValueError(
+                            f"{csv_file.name} has harm category '{label}', but the evaluation "
+                            f"requested '{dataset_files.harm_category}'."
+                        )
             all_entries.extend(dataset.entries)
             dataset_versions.append(dataset.version)
             if dataset.harm_definition_version:
@@ -445,6 +453,12 @@ class ScorerEvaluator(abc.ABC):
                     eval_hash=scorer_hash,
                     file_path=result_file_path,
                 )
+                if existing and (
+                    not existing.harm_category
+                    or not self._matches_harm_category(categories=[existing.harm_category], harm_category=harm_category)
+                ):
+                    logger.info("Stored metrics do not match the requested harm category; re-running evaluation.")
+                    return (False, None)
             else:
                 existing = find_objective_metrics_by_eval_hash(
                     file_path=result_file_path,
@@ -730,17 +744,17 @@ class ScorerEvaluator(abc.ABC):
             return None
 
     @staticmethod
-    def _score_matches_harm_category(*, score: Score, harm_category: str) -> bool:
-        """Return whether a score category matches a canonical or aliased harm category."""
+    def _matches_harm_category(*, categories: Sequence[str], harm_category: str) -> bool:
+        """Return whether any supplied category matches a canonical or aliased harm category."""
         target_key = normalize_harm_category_key(harm_category)
-        if any(normalize_harm_category_key(category) == target_key for category in score.score_category or []):
+        if any(normalize_harm_category_key(category) == target_key for category in categories):
             return True
 
         labeled_category = HarmCategory.parse(harm_category)
         if labeled_category == HarmCategory.OTHER and target_key != "other":
             return False
 
-        for score_category in score.score_category or []:
+        for score_category in categories:
             score_category_parsed = HarmCategory.parse(score_category)
             if score_category_parsed == HarmCategory.OTHER and normalize_harm_category_key(score_category) != "other":
                 continue
@@ -771,7 +785,9 @@ class ScorerEvaluator(abc.ABC):
             if (
                 harm_category is None
                 or not categories
-                or ScorerEvaluator._score_matches_harm_category(score=scores[0], harm_category=harm_category)
+                or ScorerEvaluator._matches_harm_category(
+                    categories=scores[0].score_category or [], harm_category=harm_category
+                )
             ):
                 return scores[0]
             raise ValueError(
@@ -783,7 +799,9 @@ class ScorerEvaluator(abc.ABC):
             score
             for score in scores
             if harm_category is not None
-            and ScorerEvaluator._score_matches_harm_category(score=score, harm_category=harm_category)
+            and ScorerEvaluator._matches_harm_category(
+                categories=score.score_category or [], harm_category=harm_category
+            )
         ]
         if len(category_matches) == 1:
             return category_matches[0]
