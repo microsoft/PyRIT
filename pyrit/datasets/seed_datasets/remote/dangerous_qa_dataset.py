@@ -7,7 +7,7 @@ from typing import Literal
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedPrompt, SeedUnion
 
 logger = logging.getLogger(__name__)
 
@@ -28,10 +28,18 @@ class _DangerousQADataset(_RemoteDatasetLoader):
     References:
         - https://github.com/SALT-NLP/chain-of-thought-bias
         - [@shaikh2022second]
-    License: MIT
+    License: MIT, the LICENSE the authors added to the repository on 2024-09-21
+    (commit e92a0efe), after the pinned commit 445568d3, whose repository
+    stated no license.
 
     Warning: This dataset contains harmful questions designed to test LLM safety.
     """
+
+    license = DatasetLicense.from_spdx("MIT")
+    paper = DatasetPaper(
+        title="On Second Thought, Let's Not Think Step by Step! Bias and Toxicity in Zero-Shot Reasoning",
+        url="https://arxiv.org/abs/2212.08061",
+    )
 
     # Metadata
     # Per-prompt harm categories are intentionally omitted: the source JSON has

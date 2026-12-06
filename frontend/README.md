@@ -200,11 +200,8 @@ These hints appear separately from exact stored counts and provenance. Missing f
 appear as unknown, and invalid provider metadata does not prevent browsing stored datasets.
 Local provider source links come from the bundled dataset metadata. Provider links use HTTPS
 and omit credential-bearing URLs, including query strings and fragments.
-Source, License, and Access links display their destination URLs.
 Catalog cards show a short description preview and known modality, size and load-time hints;
 stored counts appear before those hints. Open a dataset for its complete description and metadata.
-Detail metadata uses separated rows with bold, colon-suffixed labels and a value column;
-on narrow screens, values wrap below and are indented within the same row.
 Access requirements show environment-variable names only; configuring
 credentials still requires permission from the source. Opening an unloaded provider shows
 its description on the same detail route. The view, search, filters and sort stay in the URL.
@@ -221,27 +218,25 @@ When memory is empty, **Learn how to load datasets into memory** opens the
 Use the same memory as the backend. The visible catalog checks for changes each minute.
 The catalog does not download providers or prefetch individual examples.
 
-Open a dataset to inspect its stored examples. Search matches text prompts and
-objectives on the server, not dataset names, and it does not search
-simulated-conversation JSON. Filter by that seed type to find those examples.
-Matching ignores ASCII case only. Examples stay in the groups the server
-returns, including multimodal members. Expanding an example loads its stored
-records for inspection only: nothing is executed or imported into chat.
-**Show image/audio/video preview** loads supported media on demand, without
-autoplay. Reopening waits for a fresh display URL, with Show disabled while the
-request is pending. If refreshing fails, the preview stays closed and shows a
-message so you can try again. Hiding a preview stops playback.
+Open a dataset to inspect its stored rows; the [GUI Datasets guide](../doc/gui/0_gui.md#datasets)
+describes what the page shows. `DatasetSelection` renders `DatasetAbout` above either
+`SeedExampleBrowser` or `DatasetNotLoaded`, whose **Load dataset** calls `POST /api/datasets/load`
+through `useDatasetLoad`. `SeedTable` reads a row's stored members with `useSeedExampleDetail`
+only when its full text, attached prompts, or menu need them. Nothing is executed or sent.
+Search matches text prompts and objectives on the server, not dataset names, and it
+does not search simulated-conversation JSON. Filter by that seed type to find those
+examples. Matching and highlighting ignore case.
 Filters, page size, and the open example stay in the address bar.
-The visible example page and open detail also check for stored changes each minute,
+The visible rows and open details also check for stored changes each minute,
 using the same filters and page cursor. Transient background errors keep the
 previously loaded content visible with an error message until a check succeeds.
 Deleted examples and invalid page cursors still show their explicit recovery state.
-From dataset detail, the sidebar's **Datasets** action returns to the catalog search,
+From a dataset, the sidebar's **Datasets** action returns to the catalog search,
 facets, and sort you came from, or `/datasets` for a direct link. Entering Datasets from
 another workspace restores the last dataset view and its paging. When entered from Chat,
 **Return to Chat** returns to the originating draft or saved conversation.
-On narrow screens, scroll the example table horizontally to read its columns.
-Expanded details stack each label above its stored value.
+On narrow screens, each row's harm categories move under its text, so the table
+fits without sideways scrolling.
 
 ## Automatic data updates
 

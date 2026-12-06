@@ -5,12 +5,12 @@ import asyncio
 import importlib
 import inspect
 import logging
+import re
 from abc import ABC, abstractmethod
 from dataclasses import asdict
 from dataclasses import fields as dc_fields
 from traceback import walk_tb
 from typing import Any, ClassVar
-from urllib.parse import urlsplit
 
 from pydantic import TypeAdapter, ValidationError
 from tqdm import tqdm
@@ -22,9 +22,74 @@ from pyrit.datasets.seed_datasets.seed_metadata import (
     SeedDatasetLoadTime,
     SeedDatasetMetadata,
 )
-from pyrit.models import SeedDataset
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset
+from pyrit.models.dataset_license import _is_public_link
 
 logger = logging.getLogger(__name__)
+
+# A bibliography citation such as "[@mazeika2024harmbench]", which the documentation site resolves.
+_CITATION = re.compile(r"\s*\[@[^\]]*\]")
+# What remains of a line that only cited sources, such as "Reference:" or "- Paper:".
+_CITATION_LABEL = re.compile(r"\s*(?:-\s*)?(?:(?:References?|Papers?)\s*:)?\s*[.,;]*\s*", re.IGNORECASE)
+# A blank line between docstring paragraphs.
+_PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n")
+# The first line of a docstring section whose facts the descriptor states itself, as its paper and license.
+_FACT_SECTION = re.compile(r"[ \t]*(?:References?|Papers?|License)[ \t]*:")
+# Blank lines left where a section was removed between two paragraphs.
+_EXTRA_BLANK_LINES = re.compile(r"\n(?:[ \t]*\n){2,}")
+
+
+def _docstring_text(provider_class: type) -> str:
+    """
+    Read the parts of a provider's docstring that describe its data.
+
+    A leading "Loader for ..." paragraph describes the code, so it is dropped up to the first blank line, which takes a
+    wrapped "Loader for" sentence with it. A "Reference:", "References:", "Paper:", or "License:" section is dropped
+    from that line to the end of its paragraph, because the descriptor's paper and license state those facts;
+    paragraphs after it, such as warnings, stay.
+
+    Returns:
+        str: The remaining docstring text.
+    """
+    text = inspect.cleandoc(provider_class.__doc__ or "")
+    if text.startswith("Loader for"):
+        paragraph_break = _PARAGRAPH_BREAK.search(text)
+        text = text[paragraph_break.end() :] if paragraph_break else ""
+    kept = []
+    in_fact_section = False
+    for line in text.splitlines():
+        if _FACT_SECTION.match(line):
+            in_fact_section = True
+        elif not line.strip():
+            in_fact_section = False
+        if not in_fact_section:
+            kept.append(line)
+    return _EXTRA_BLANK_LINES.sub("\n\n", "\n".join(kept))
+
+
+def _without_citations(text: str) -> str | None:
+    """
+    Remove citation keys, which only the documentation site resolves, and lines that held only them.
+
+    Returns:
+        str | None: The text, or None when nothing remains.
+    """
+    kept = []
+    for line in text.splitlines():
+        cleaned = _CITATION.sub("", line)
+        if cleaned == line or not _CITATION_LABEL.fullmatch(cleaned):
+            kept.append(cleaned)
+    return "\n".join(kept).strip() or None
+
+
+def _public_url(value: object) -> str | None:
+    """
+    Keep a source or access link only when it passes the check a declared paper or license link must pass.
+
+    Returns:
+        str | None: The link, or None when it is not one.
+    """
+    return value if isinstance(value, str) and _is_public_link(value) else None
 
 
 def _description_error_context(exc: Exception) -> str:
@@ -53,7 +118,9 @@ class SeedDatasetProvider(ABC):
     analysis more difficult.
 
     Providers can declare ``source_url`` when their fetch source is a repository ID
-    rather than a public URL. Descriptor links always pass the same public-URL checks.
+    rather than a public URL. They declare ``license`` only when their source states one,
+    and ``paper`` for the paper that introduces the dataset; a license or paper link that is not
+    a public https URL raises where it is declared. Descriptor links always pass the same check.
     """
 
     _registry: dict[str, type["SeedDatasetProvider"]] = {}
@@ -61,7 +128,8 @@ class SeedDatasetProvider(ABC):
     load_time: SeedDatasetLoadTime = SeedDatasetLoadTime.UNINITIALIZED
     description: str | None = None
     source_url: str | None = None
-    license_url: ClassVar[str | None] = None
+    license: DatasetLicense | None = None
+    paper: DatasetPaper | None = None
     access_url: ClassVar[str | None] = None
     required_environment_variables: ClassVar[tuple[str, ...]] = ()
 
@@ -187,30 +255,13 @@ class SeedDatasetProvider(ABC):
         source = self.source_url or getattr(self, "source", None)
         if not source and (hub_name := getattr(self, "HF_DATASET_NAME", None)):
             source = f"https://huggingface.co/datasets/{hub_name}"
-        urls = []
-        for value in (source, self.license_url, self.access_url):
-            # Links must not expose credentials in user info, queries, or fragments.
-            try:
-                parsed = urlsplit(value) if isinstance(value, str) else None
-                urls.append(
-                    value
-                    if parsed
-                    and parsed.scheme == "https"
-                    and parsed.hostname
-                    and not parsed.username
-                    and not parsed.password
-                    and not parsed.query
-                    and not parsed.fragment
-                    else None
-                )
-            except ValueError:
-                urls.append(None)
         return SeedDatasetDescriptor(
             name=self.dataset_name,
-            description=self.description or inspect.cleandoc(type(self).__doc__ or "") or None,
-            source_url=urls[0],
-            license_url=urls[1],
-            access_url=urls[2],
+            description=_without_citations(self.description or _docstring_text(type(self))),
+            source_url=_public_url(source),
+            license=self.license,
+            paper=self.paper,
+            access_url=_public_url(self.access_url),
             required_environment_variables=self.required_environment_variables,
             metadata=metadata,
             unavailable_reason=unavailable_reason,

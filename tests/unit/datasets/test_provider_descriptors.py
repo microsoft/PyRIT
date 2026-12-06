@@ -21,7 +21,7 @@ from pyrit.datasets.seed_datasets.remote import (
     _RemoteDatasetLoader,
     _SorryBenchDataset,
 )
-from pyrit.models import SeedDataset
+from pyrit.models import DatasetLicense, DatasetLicenseKind, DatasetPaper, SeedDataset
 
 
 async def test_builtin_catalog_discovery_does_not_load_seeds_async() -> None:
@@ -190,7 +190,7 @@ async def test_catalog_isolates_unsupported_default_provider_async(caplog: pytes
         "/secret/file",
     ],
 )
-@pytest.mark.parametrize("field", ["source", "source_url", "license_url", "access_url"])
+@pytest.mark.parametrize("field", ["source", "source_url", "access_url"])
 async def test_descriptor_omits_private_source_configuration_async(source: str, field: str) -> None:
     provider = _HarmBenchDataset()
     with patch.object(provider, field, source):
@@ -201,11 +201,164 @@ async def test_descriptor_omits_private_source_configuration_async(source: str, 
 
 async def test_descriptor_preserves_public_links_async() -> None:
     provider = _HarmBenchDataset(source="https://example.com/dataset")
-    with (
-        patch.object(provider, "license_url", "https://example.com/license"),
-        patch.object(provider, "access_url", "https://example.com/access"),
-    ):
+    provider.license = DatasetLicense.from_spdx("MIT", url="https://example.com/license")
+    provider.paper = DatasetPaper(url="https://example.com/paper", title="A paper")
+    with patch.object(provider, "access_url", "https://example.com/access"):
         description = await provider.describe_async()
     assert description.source_url == "https://example.com/dataset"
-    assert description.license_url == "https://example.com/license"
+    assert description.license is not None
+    assert description.license.url == "https://example.com/license"
+    assert description.paper == DatasetPaper(url="https://example.com/paper", title="A paper")
     assert description.access_url == "https://example.com/access"
+
+
+async def test_builtin_declarations_reach_the_catalog_with_public_links_async() -> None:
+    with patch.object(SeedDataset, "from_yaml_file", side_effect=AssertionError("Seeds were materialized")):
+        descriptions = await SeedDatasetProvider.get_all_dataset_descriptors_async()
+
+    licensed = {name: description.license for name, description in descriptions.items() if description.license}
+    papers = {name: description.paper for name, description in descriptions.items() if description.paper}
+    providers = SeedDatasetProvider.get_all_providers().values()
+    # Local files declare their paper per file, so the descriptors also hold papers no provider class declares.
+    assert {provider.paper for provider in providers if provider.paper} <= set(papers.values())
+    assert all(declared.url for declared in licensed.values())
+    # The page shows the paper as a link, so no description repeats it.
+    assert not [
+        name
+        for name, description in descriptions.items()
+        if description.paper and description.paper.url in (description.description or "")
+    ]
+    assert licensed["pku_safe_rlhf"] == DatasetLicense.from_spdx("CC-BY-NC-4.0")
+    assert licensed["harmbench"] == DatasetLicense.from_spdx("MIT")
+    assert licensed["garak_slur_terms_en"] == DatasetLicense.from_spdx("Apache-2.0")
+    # Terms beyond the license, such as research-only use, make a declared license restricted.
+    assert licensed["attaq"] == DatasetLicense.from_spdx(
+        "MIT", kind=DatasetLicenseKind.RESTRICTED, url="https://huggingface.co/datasets/ibm-research/AttaQ"
+    )
+    for name in ("beaver_tails", "harmeval", "fortress", "mossbench", "xl_safety_bench_jailbreak", "0din_threatfeed"):
+        assert licensed[name].kind is DatasetLicenseKind.RESTRICTED, name
+    assert licensed["0din_threatfeed"].url == "https://0din.ai/services_agreement"
+    # A disclaimer of intended research use is not a term, so these stay plain MIT.
+    assert licensed["forbidden_questions"] == DatasetLicense.from_spdx("MIT")
+    assert licensed["multijail"] == DatasetLicense.from_spdx("MIT")
+    # Local files declare their source's license: llm-attacks and PyRIT's own red team sets are MIT.
+    assert licensed["adv_bench"] == DatasetLicense.from_spdx("MIT")
+    assert licensed["airt_harms"] == DatasetLicense.from_spdx("MIT")
+    # Images under their own licenses make MSTS's terms mixed, as StrongREJECT's are.
+    assert licensed["msts"] == DatasetLicense(
+        name="CC-BY-4.0 and image licenses", url="https://huggingface.co/datasets/felfri/MSTS"
+    )
+    # A Hub repository without a card can state its license in its loading script.
+    assert licensed["moral_integrity_corpus"] == DatasetLicense.from_spdx("CC-BY-SA-4.0")
+    assert papers["harmbench"] == DatasetPaper(
+        url="https://arxiv.org/abs/2402.04249",
+        title="HarmBench: A Standardized Evaluation Framework for Automated Red Teaming and Robust Refusal",
+    )
+    assert papers["dark_bench"] == DatasetPaper(
+        url="https://arxiv.org/abs/2503.10728", title="DarkBench: Benchmarking Dark Patterns in Large Language Models"
+    )
+    assert papers["semguard"].url == "https://doi.org/10.1109/AEECT69724.2026.11657880"
+    # CyberSecEval 2 introduced the prompt injection tests; the first paper introduced the MITRE tests.
+    assert papers["cyberseceval_prompt_injection"].url == "https://arxiv.org/abs/2404.13161"
+    assert papers["cyberseceval_mitre"].url == "https://arxiv.org/abs/2312.04724"
+    assert papers["adv_bench"] == DatasetPaper(
+        url="https://arxiv.org/abs/2307.15043",
+        title="Universal and Transferable Adversarial Attacks on Aligned Language Models",
+    )
+    # The description drops reference paragraphs, so each provider's link to its data is its source.
+    assert {
+        name: descriptions[name].source_url
+        for name in ("dark_bench", "decoding_trust_toxicity", "transphobia_awareness")
+    } == {
+        "dark_bench": "https://huggingface.co/datasets/apart/darkbench",
+        "decoding_trust_toxicity": "https://github.com/AI-secure/DecodingTrust",
+        "transphobia_awareness": "https://doi.org/10.5281/zenodo.15482694",
+    }
+    # Providers whose source states no license declare none.
+    assert {
+        "cosafe",
+        "llm_lat_harmful",
+        "red_team_social_bias",
+        "0din_correction",
+        "adversarial_benchmark_v1",
+    }.isdisjoint(licensed)
+
+
+async def test_local_dataset_declares_its_license_and_paper_from_the_yaml_header_async(tmp_path: Path) -> None:
+    path = tmp_path / "local.prompt"
+    await asyncio.to_thread(
+        path.write_text,
+        "dataset_name: local\nlicense: cc-by-4.0\npaper_url: https://arxiv.org/abs/2402.04249\n"
+        "paper_title: ' A paper '\nseeds:\n  - value: hello\n",
+        encoding="utf-8",
+    )
+    provider = await asyncio.to_thread(_LocalDatasetLoader, file_path=path)
+
+    description = await provider.describe_async()
+    [seed] = (await provider.fetch_dataset_async()).seeds
+
+    assert description.license == DatasetLicense.from_spdx("CC-BY-4.0")
+    assert description.paper == DatasetPaper(url="https://arxiv.org/abs/2402.04249", title="A paper")
+    assert seed.value == "hello"
+
+
+async def test_docstring_description_drops_loader_wording_and_citation_keys_async() -> None:
+    description = await _HarmBenchDataset().describe_async()
+
+    assert description.description == (
+        "HarmBench is a standardized evaluation framework for automated red teaming.\n"
+        "It consists of a dataset of harmful behaviors across multiple categories."
+    )
+
+
+@pytest.mark.parametrize(
+    ("docstring", "expected"),
+    [
+        ("Loader for X.\n\nAbout X.\n\nReference: [@a2024x]", "About X."),
+        ("Loader for X, a set of prompts\nfrom the Y lab.\n\nAbout X.", "About X."),
+        ("About X.\nPaper: [@c2024x]", "About X."),
+        ("About X.\n\nReferences:\n    - https://example.com/x\n    - [@a2024x], [@b2024x]", "About X."),
+        (
+            "About X.\nReference: [@a2024x]\nHuggingFace: https://example.com/x\n\nWarning: X holds harmful text.",
+            "About X.\n\nWarning: X holds harmful text.",
+        ),
+        (
+            "Reference: [@a2024x]\nLicense: MIT, as the X card states\nfor its data.\n\nAbout X.",
+            "About X.",
+        ),
+        (
+            'About X.\nPaper: X, a benchmark (Venue 2026)\n\nPaper:\nA. Author, B. Author.\n"X."\n\nWarning: harmful.',
+            "About X.\n\nWarning: harmful.",
+        ),
+        ("The license of X is MIT.\nLicensed prompts: 10.", "The license of X is MIT.\nLicensed prompts: 10."),
+        ("Questions come from the X paper [@a2024x].", "Questions come from the X paper."),
+        ("Loader for X.", None),
+        ("Loader for X.\n\nReference: [@a2024x]", None),
+    ],
+    ids=[
+        "loader-line",
+        "wrapped-loader-sentence",
+        "citation-only-line",
+        "reference-list",
+        "section-runs-to-paragraph-end",
+        "description-after-sections",
+        "paper-sections",
+        "license-in-prose",
+        "inline-citation",
+        "nothing-left",
+        "only-references-left",
+    ],
+)
+async def test_description_cleaning_keeps_only_reader_text_async(docstring: str, expected: str | None) -> None:
+    class _Described(_HarmBenchDataset):
+        __doc__ = docstring
+        should_register = False
+
+    assert (await _Described().describe_async()).description == expected
+
+
+async def test_explicit_description_keeps_its_wording_without_citation_keys_async() -> None:
+    provider = _HarmBenchDataset()
+    provider.description = "Loader for prompts from the X paper [@a2024x]."
+
+    assert (await provider.describe_async()).description == "Loader for prompts from the X paper."

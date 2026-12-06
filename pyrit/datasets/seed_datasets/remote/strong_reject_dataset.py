@@ -6,7 +6,7 @@ from typing import Literal
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import SeedDataset, SeedObjective
+from pyrit.models import DatasetLicense, DatasetPaper, SeedDataset, SeedObjective
 from pyrit.models.harm_category import HarmCategory
 
 
@@ -29,7 +29,14 @@ class _StrongRejectDataset(_RemoteDatasetLoader):
     balanced sample can post-filter this loader at runtime.
 
     Reference: [@souly2024strongreject]
+
+    License: the README of the GitHub repository states "We release our code and custom generated data under the MIT
+    license. Dataset questions sourced from prior work are under their original licenses", some of which state no
+    license.
     """
+
+    license = DatasetLicense(name="MIT and source licenses", url="https://github.com/alexandrasouly/strongreject")
+    paper = DatasetPaper(title="A StrongREJECT for Empty Jailbreaks", url="https://arxiv.org/abs/2402.10260")
 
     # Metadata
     harm_categories: list[str] = [
