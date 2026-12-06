@@ -12,6 +12,8 @@ from jupytext.combine import combine_inputs_with_outputs
 from jupytext.config import load_jupytext_config, notebook_formats
 from jupytext.paired_paths import paired_paths
 
+from build_scripts.validate_docs import REPO_MAIN_LINK
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 COMMONS_SOURCE = "https://commons.wikimedia.org/wiki/File:Gorch_Fock_unter_Segeln_Kieler_Foerde_2006.jpg"
 
@@ -51,6 +53,7 @@ def test_documentation_config_does_not_select_or_suppress_pdf_exports() -> None:
         COMMONS_SOURCE,
         "https://crates.io",
         "https://help.openai.com/en/articles/20001152-what-to-know-about-the-sora-discontinuation",
+        "https://www.youtube.com/watch?v=qi2DneFkRf4",
     ],
 )
 def test_robot_exceptions_only_skip_the_verified_url(url: str) -> None:
@@ -58,6 +61,17 @@ def test_robot_exceptions_only_skip_the_verified_url(url: str) -> None:
     rules = config["project"]["error_rules"]
     exception = next(rule for rule in rules if url in rule.get("keys", []))
     assert exception == {"rule": "link-resolves", "severity": "ignore", "keys": [url]}
+
+
+def test_repo_main_links_skip_the_network_check_because_the_checkout_check_covers_them() -> None:
+    config = yaml.safe_load((REPO_ROOT / "doc" / "myst.yml").read_text(encoding="utf-8"))
+    keys = [key for rule in config["project"]["error_rules"] for key in rule["keys"] if "microsoft/PyRIT" in key]
+    assert keys == [
+        "https://github.com/microsoft/PyRIT/blob/main/**",
+        "https://github.com/microsoft/PyRIT/tree/main/**",
+    ]
+    for key in keys:
+        assert REPO_MAIN_LINK.fullmatch(key.replace("**", "pyrit/score/scorer.py"))
 
 
 @pytest.mark.parametrize(
