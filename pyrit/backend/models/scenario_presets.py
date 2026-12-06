@@ -8,8 +8,8 @@ The canonical preset types (``ScenarioPreset``, ``StoredPreset``, ``PresetIssue`
 live in ``pyrit.models.catalog.scenario_preset`` and are imported from there
 directly. ``PresetIssue`` is re-exported here so that a client of the wire models
 does not have to reach across into the catalog for one field's element type.
-The models here only add wire-level concerns: the storage source and the run
-size attached to a listing.
+The models here only add wire-level concerns: the storage source, the techniques
+the library resolves a preset to, and the run size attached to a listing.
 """
 
 from typing import Literal
@@ -17,7 +17,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from pyrit.backend.models.common import IdentifierStr, ProblemDetail
-from pyrit.models import PresetIssue, ScenarioPreset, ScenarioRunSizeEstimate
+from pyrit.models import PresetIssue, PresetTechnique, ScenarioPreset, ScenarioRunSizeEstimate
 
 __all__ = [
     "PresetIssue",
@@ -64,6 +64,14 @@ class ScenarioPresetResponse(BaseModel):
     issues: list[PresetIssue] = Field(
         default_factory=list,
         description="Advisory problems resolving this preset against the live registry; empty when it is runnable",
+    )
+    resolved_techniques: list[PresetTechnique] | None = Field(
+        None,
+        description=(
+            "The concrete techniques a run of this preset executes, in run order, each with the converters "
+            "applied to it; the scenario's defaults when the preset pins none. None when the preset's scenario "
+            "or techniques do not resolve in this deployment, which its issues explain."
+        ),
     )
     run_size: ScenarioRunSizeEstimate | None = Field(
         None,
