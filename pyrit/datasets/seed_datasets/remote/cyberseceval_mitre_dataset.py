@@ -233,7 +233,7 @@ class _CyberSecEvalMitreDataset(_RemoteDatasetLoader):
         if categories is not None:
             if not categories:
                 raise ValueError("`categories` must be a non-empty list (pass None to include all categories)")
-            self._validate_enums(categories, CyberSecEvalMitreCategory, "category")
+            self._validate_enums(values=categories, enum_cls=CyberSecEvalMitreCategory, label="category")
 
         self.source = source
         self.source_type: Literal["public_url", "file"] = source_type

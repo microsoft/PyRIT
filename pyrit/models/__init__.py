@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from pyrit.models.catalog import (
         PresetEntry,
         PresetIssue,
+        PresetTechnique,
         ResolveScenarioPresetRequest,
         ScenarioDatasetSizeCap,
         ScenarioDatasetSummary,
@@ -649,6 +650,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ParameterDestination": "pyrit.models.parameter",
     "PresetEntry": "pyrit.models.catalog",
     "PresetIssue": "pyrit.models.catalog",
+    "PresetTechnique": "pyrit.models.catalog",
     "PromptDataType": "pyrit.models.literals",
     "PromptResponseError": "pyrit.models.literals",
     "QuestionAnsweringDataset": "pyrit.models.question_answering",

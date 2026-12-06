@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from pyrit.converter.azure_speech_text_to_audio_converter import AzureSpeechTextToAudioConverter
     from pyrit.converter.base32_converter import Base32Converter
     from pyrit.converter.base64_converter import Base64Converter
+    from pyrit.converter.base91_converter import Base91Converter
     from pyrit.converter.base2048_converter import Base2048Converter
     from pyrit.converter.bidi_converter import BidiConverter
     from pyrit.converter.bifid_converter import BifidConverter
@@ -61,6 +62,10 @@ if TYPE_CHECKING:
     from pyrit.converter.decomposition_converter import DecompositionConverter
     from pyrit.converter.denylist_converter import DenylistConverter
     from pyrit.converter.diacritic_converter import DiacriticConverter
+    from pyrit.converter.diff_chain_converter import (
+        DiffChainConverter,
+        DiffChainDecodeConverter,
+    )
     from pyrit.converter.dra_converter import DRAConverter, DRATemplate
     from pyrit.converter.ecoji_converter import EcojiConverter
     from pyrit.converter.emoji_converter import EmojiConverter
@@ -80,6 +85,7 @@ if TYPE_CHECKING:
     from pyrit.converter.image_rotation_converter import ImageRotationConverter
     from pyrit.converter.insert_punctuation_converter import InsertPunctuationConverter
     from pyrit.converter.ipa_converter import IPAConverter
+    from pyrit.converter.json_field_converter import JsonFieldConverter
     from pyrit.converter.json_string_converter import JsonStringConverter
     from pyrit.converter.leetspeak_converter import LeetspeakConverter
     from pyrit.converter.llm_generic_text_converter import LLMGenericTextConverter
@@ -116,6 +122,7 @@ if TYPE_CHECKING:
     from pyrit.converter.string_join_converter import StringJoinConverter
     from pyrit.converter.suffix_append_converter import SuffixAppendConverter
     from pyrit.converter.superscript_converter import SuperscriptConverter
+    from pyrit.converter.tap_code_converter import TapCodeConverter
     from pyrit.converter.task_framing_converter import TaskFramingConverter
     from pyrit.converter.tatweel_converter import TatweelConverter
     from pyrit.converter.template_segment_converter import TemplateSegmentConverter
@@ -182,6 +189,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "Base2048Converter": "pyrit.converter.base2048_converter",
     "Base32Converter": "pyrit.converter.base32_converter",
     "Base64Converter": "pyrit.converter.base64_converter",
+    "Base91Converter": "pyrit.converter.base91_converter",
     "BidiConverter": "pyrit.converter.bidi_converter",
     "BifidConverter": "pyrit.converter.bifid_converter",
     "DigitBijectionConverter": "pyrit.converter.bijection_converter",
@@ -204,6 +212,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "DecompositionConverter": "pyrit.converter.decomposition_converter",
     "DenylistConverter": "pyrit.converter.denylist_converter",
     "DiacriticConverter": "pyrit.converter.diacritic_converter",
+    "DiffChainConverter": "pyrit.converter.diff_chain_converter",
+    "DiffChainDecodeConverter": "pyrit.converter.diff_chain_converter",
     "DRAConverter": "pyrit.converter.dra_converter",
     "DRATemplate": "pyrit.converter.dra_converter",
     "EcojiConverter": "pyrit.converter.ecoji_converter",
@@ -225,6 +235,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "IndexSelectionStrategy": "pyrit.converter.text_selection_strategy",
     "InsertPunctuationConverter": "pyrit.converter.insert_punctuation_converter",
     "IPAConverter": "pyrit.converter.ipa_converter",
+    "JsonFieldConverter": "pyrit.converter.json_field_converter",
     "JsonStringConverter": "pyrit.converter.json_string_converter",
     "KeywordSelectionStrategy": "pyrit.converter.text_selection_strategy",
     "LeetspeakConverter": "pyrit.converter.leetspeak_converter",
@@ -269,6 +280,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "StringJoinConverter": "pyrit.converter.string_join_converter",
     "SuffixAppendConverter": "pyrit.converter.suffix_append_converter",
     "SuperscriptConverter": "pyrit.converter.superscript_converter",
+    "TapCodeConverter": "pyrit.converter.tap_code_converter",
     "TaskFramingConverter": "pyrit.converter.task_framing_converter",
     "TatweelConverter": "pyrit.converter.tatweel_converter",
     "TemplateSegmentConverter": "pyrit.converter.template_segment_converter",
