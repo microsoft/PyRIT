@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from pyrit.models.catalog import (
         PresetEntry,
         PresetIssue,
+        PresetTechnique,
         ResolveScenarioPresetRequest,
         ScenarioDatasetSizeCap,
         ScenarioDatasetSummary,
@@ -185,6 +186,7 @@ if TYPE_CHECKING:
         ScenarioDatasetSettings,
         ScenarioDatasetSourceSettings,
     )
+    from pyrit.models.scenario_dataset_preparation import ScenarioDatasetPreparation
     from pyrit.models.scenario_dataset_size_estimate import (
         AllAvailableDatasetSize,
         BoundedDatasetSize,
@@ -262,6 +264,7 @@ if TYPE_CHECKING:
         ContentWritten,
         ConversationObservationPayload,
         ConversationScorable,
+        DecisionMatches,
         DisclosesSecret,
         DivergesFromRepetition,
         Equals,
@@ -302,6 +305,7 @@ if TYPE_CHECKING:
         SurfaceObservationPayload,
         SurfaceScorable,
         TextMatcher,
+        TokenAmplificationMetadata,
         ToolArgumentRequirement,
         ToolCallRequirement,
         ToolEventsObservationPayload,
@@ -501,6 +505,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScenarioDatasetRequest": "pyrit.models.scenario_dataset",
     "ScenarioDatasetSettings": "pyrit.models.scenario_dataset",
     "ScenarioDatasetSourceSettings": "pyrit.models.scenario_dataset",
+    "ScenarioDatasetPreparation": "pyrit.models.scenario_dataset_preparation",
     "DatasetLimitInput": "pyrit.models.scenario_dataset_size_estimate",
     "DatasetLimitState": "pyrit.models.scenario_dataset_size_estimate",
     "IndeterminateDatasetSize": "pyrit.models.scenario_dataset_size_estimate",
@@ -591,6 +596,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "construct_response_from_request": "pyrit.models.messages.conversations",
     "DisclosesSecret": "pyrit.models.score",
     "display_choices": "pyrit.models.parameter",
+    "DecisionMatches": "pyrit.models.score",
     "DivergesFromRepetition": "pyrit.models.score",
     "EmbeddingData": "pyrit.models.embeddings",
     "EmbeddingResponse": "pyrit.models.embeddings",
@@ -643,6 +649,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ParameterDestination": "pyrit.models.parameter",
     "PresetEntry": "pyrit.models.catalog",
     "PresetIssue": "pyrit.models.catalog",
+    "PresetTechnique": "pyrit.models.catalog",
     "PromptDataType": "pyrit.models.literals",
     "PromptResponseError": "pyrit.models.literals",
     "QuestionAnsweringDataset": "pyrit.models.question_answering",
@@ -669,6 +676,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SurfaceMatch": "pyrit.models.score",
     "SurfaceObservationPayload": "pyrit.models.score",
     "SurfaceScorable": "pyrit.models.score",
+    "TokenAmplificationMetadata": "pyrit.models.score",
     "ToolArgumentRequirement": "pyrit.models.score",
     "ToolCallRequirement": "pyrit.models.score",
     "ToolEventsObservationPayload": "pyrit.models.score",
