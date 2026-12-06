@@ -50,6 +50,7 @@ from pyrit.models import (
     Message,
     MessagePiece,
     PromptDataType,
+    PromptResponseError,
     SeedGroup,
     SeedPrompt,
 )
@@ -808,6 +809,67 @@ async def test_convert_response_values_type(mock_memory_instance, response: Mess
     await normalizer.convert_values_async(converter_configurations=[response_converter], message=response)
     assert response.get_value() == "SGVsbG8="
     assert response.get_value(1) == "cGFydCAy"
+
+
+def _blocked_response() -> Message:
+    return Message(
+        message_pieces=[
+            MessagePiece(
+                role="assistant",
+                original_value='{"status_code": 400, "message": "The response was filtered"}',
+                original_value_data_type="error",
+                converted_value_data_type="error",
+                response_error="blocked",
+            )
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("response_error", "data_type"),
+    [("blocked", "error"), ("blocked", "text"), ("none", "error")],
+)
+async def test_convert_values_skips_error_pieces_without_data_type_filter_async(
+    *, mock_memory_instance: MagicMock, response_error: PromptResponseError, data_type: PromptDataType
+) -> None:
+    error_piece = _blocked_response().get_piece()
+    error_piece.response_error = response_error
+    error_piece.original_value_data_type = data_type
+    error_piece.converted_value_data_type = data_type
+    error_piece.converter_identifiers = [Base64Converter().get_identifier()]
+    original_error = error_piece.model_dump()
+    healthy_piece = MessagePiece(role="assistant", original_value="Hello", conversation_id=error_piece.conversation_id)
+    message = Message(message_pieces=[error_piece, healthy_piece])
+    converter = ROT13Converter()
+    response_converter = ConverterConfiguration(converters=[converter])
+
+    await PromptNormalizer().convert_values_async(converter_configurations=[response_converter], message=message)
+
+    assert error_piece.model_dump() == original_error
+    assert healthy_piece.converted_value == "Uryyb"
+    assert healthy_piece.converter_identifiers == [converter.get_identifier()]
+
+
+async def test_send_prompt_async_response_converters_pass_blocked_response_through_async(
+    *, mock_memory_instance, seed_group
+) -> None:
+    blocked = _blocked_response()
+    original_value = blocked.get_value()
+    prompt_target = MagicMock()
+    prompt_target.get_identifier.return_value = get_mock_target_identifier("MockTarget")
+    prompt_target.send_prompt_async = AsyncMock(return_value=[blocked])
+
+    message = Message.from_prompt(prompt=seed_group.prompts[0].value, role="user")
+    result = await PromptNormalizer().send_prompt_async(
+        message=message,
+        response_converter_configurations=[ConverterConfiguration(converters=[ROT13Converter()])],
+        target=prompt_target,
+    )
+
+    assert result.get_value() == original_value
+    assert result.message_pieces[0].response_error == "blocked"
+    persisted = [call.kwargs["request"] for call in mock_memory_instance.add_message_to_memory_async.call_args_list]
+    assert any(saved is result for saved in persisted)
 
 
 @pytest.mark.usefixtures("patch_central_database")

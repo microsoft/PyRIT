@@ -41,6 +41,7 @@ from pyrit.prompt_target.common.target_capabilities import (
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.common.tool_provider import Tool, ToolProvider
 from pyrit.prompt_target.common.utils import (
+    advertises_function_tools,
     build_empty_truncated_response,
     limit_requests_per_minute,
     validate_frequency_penalty,
@@ -57,7 +58,7 @@ logger = logging.getLogger(__name__)
 
 class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
     """
-    Facilitates multimodal (image and text) input and text output generation.
+    Facilitates multimodal (text, image, and file) input and text output generation.
 
     This works with GPT3.5, GPT4, GPT4o, GPT-V, and other compatible models
 
@@ -91,6 +92,7 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
     """
 
     _SUPPORTS_TOOL_CALL_HISTORY = True
+    _SUPPORTS_CHAT_CAPABILITY_PROBES = True
     _SUPPORTED_GENERATION_CAPABILITIES: ClassVar[frozenset[CapabilityName]] = frozenset({CapabilityName.TEMPERATURE})
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
@@ -101,8 +103,15 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
             supports_multi_message_pieces=True,
             supports_system_prompt=True,
             input_modalities=frozenset(
-                {frozenset({"text"}), frozenset({"image_path"}), frozenset({"text", "image_path"})}
+                {
+                    frozenset({"text"}),
+                    frozenset({"image_path"}),
+                    frozenset({"text", "image_path"}),
+                    frozenset({"binary_path"}),
+                    frozenset({"text", "binary_path"}),
+                }
             ),
+            # input_file_types keeps its "*/*" default because accepted file types depend on the provider and model.
         )
     )
     _response_adapter = ChatCompletionsResponseAdapter()
@@ -214,6 +223,15 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
 
         self._extra_body_parameters = extra_body_parameters
         super().__init__(custom_configuration=custom_configuration, **kwargs)
+        # Set even over a custom configuration, since recreate_instance gives a copy its source's configuration.
+        function_tools = advertises_function_tools(
+            self._extra_body_parameters, has_configured_tools=bool(self._direct_tools or self._tool_providers)
+        )
+        if function_tools != self.capabilities.supports_function_tools:
+            self.apply_capabilities(
+                capabilities=self.capabilities.model_copy(update={"supports_function_tools": function_tools})
+            )
+            self._refresh_generation_capabilities()
 
     def _generation_capabilities_for_mode(self, capabilities: TargetCapabilities) -> TargetCapabilities:
         capabilities = super()._generation_capabilities_for_mode(capabilities)

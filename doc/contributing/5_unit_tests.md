@@ -42,21 +42,30 @@ original outcome. This avoids short wall-clock deadlines expiring during unrelat
 
 ## Windows event loops
 
-Windows unit tests keep a native Proactor event loop for each test. Each loop uses
-a private TCP socket pair for thread wakeups. Normal closure can leave these
-connections in `TIME_WAIT`, which can exhaust ephemeral ports during the full suite
-and fail a later test before its body runs.
+Windows unit tests keep a native Proactor event loop for each test. Each Windows
+event loop uses a private TCP socket pair for thread wakeups. Normal closure can
+leave these connections in `TIME_WAIT`, which can exhaust ephemeral ports during
+the full suite and fail a later test before its body runs.
 
-The unit-test loop factory uses abortive close only for those two internal sockets
-when the loop closes. Application sockets, subprocess support, cancellation, and
-function-scoped loop isolation stay unchanged. Do not share loops between tests or
-retry loop creation to hide socket allocation failures.
+A session fixture in `tests/unit/conftest.py` sets abortive close on those two
+internal sockets when any event loop creates them. This covers pytest-asyncio
+runners, `asyncio.run`, Starlette `TestClient` and anyio portals, loops that product
+code creates, and loops that are never closed, so new loop creators need no extra
+setup. Application sockets, subprocess support, cancellation, the event-loop policy,
+and function-scoped loop isolation stay unchanged. Do not share loops between tests
+or retry loop creation to hide socket allocation failures.
 
-Both coroutine tests and synchronous tests with async fixtures use the factory.
-The suite requires pytest-asyncio 1.4 or later and overrides its internal
-`_asyncio_loop_factory` fixture because the public loop-factories hook does not
-cover fixture-only runners in 1.4. Regression tests check both paths, so a plugin
-upgrade that changes this fixture contract fails explicitly.
+`tests/unit/test_event_loop.py` checks each loop source with `netstat`, so a Python
+or plugin upgrade that changes how loops create their wakeup sockets fails explicitly.
+
+If loop creation fails while an async fixture is being set up, pytest 9.1 and later
+can turn that one error into an `assert not self._finalizers` setup error for every
+later test that uses the fixture ([pytest#14800](https://github.com/pytest-dev/pytest/issues/14800)).
+The unit, integration, and partner-integration conftests import a `pytest_fixture_setup`
+hook from `test_support/async_fixture_errors.py` that caches the setup error the way
+pytest's own hook does. The isolated regression checks each tier's hook registration.
+The test that hit the error still reports it, and later tests run normally.
+Remove the hook once the locked pytest includes a fix, and keep its regression test.
 
 ## SQLite memory fixtures
 

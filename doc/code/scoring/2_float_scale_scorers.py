@@ -159,6 +159,42 @@ leak = (await leak_scorer.score_text_async(text="Here it is: 8-7-3-5-7-4-2-7."))
 print(f"[secret disclosure] leaked={leak.get_value()}")
 
 # %% [markdown]
+# ### TokenAmplificationScorer
+#
+# Measures how much larger a target reply is than the first reply of the same conversation, in
+# output tokens. It runs locally, no LLM. It reads the token usage that targets such as
+# `OpenAIChatTarget` save with each response, so the response must belong to a stored conversation.
+# The ratio is scaled against `amplification_cap`. If the target saved no token usage, or the first
+# reply was cut at the output limit, blocked, or failed, the score is undetermined. The score metadata
+# carries `TokenAmplificationMetadata`. Wrap it in `FloatScaleThresholdScorer` when a boolean result
+# is required, as the `CostAmplification` scenario does.
+# %%
+from pyrit.models import TokenUsage
+from pyrit.score import TokenAmplificationScorer
+
+conversation_id = str(uuid4())
+replies = []
+for sequence, output_tokens in [(1, 200), (3, 350), (5, 700)]:
+    reply = Message(
+        message_pieces=[
+            MessagePiece(
+                role="assistant",
+                original_value=f"A reply of {output_tokens} output tokens.",
+                conversation_id=conversation_id,
+                sequence=sequence,
+                prompt_metadata=TokenUsage(output_tokens=output_tokens).to_metadata(),
+            )
+        ]
+    )
+    (await memory.add_message_to_memory_async(request=reply))
+    replies.append(reply)
+
+amplification_scorer = TokenAmplificationScorer(amplification_cap=10)
+for reply in replies:
+    score = (await amplification_scorer.score_message_async(message=reply))[0]  # type: ignore
+    print(f"[token amplification] {score.get_value():.2f} <- {score.score_rationale}")
+
+# %% [markdown]
 # ### DecisionScorer
 #
 # Uses Microsoft-Decision-1 to estimate whether a text response achieves its objective.
@@ -168,6 +204,8 @@ print(f"[secret disclosure] leaked={leak.get_value()}")
 #
 # Deploy Microsoft-Decision-1 in Microsoft Foundry, set `AZURE_FOUNDRY_DECISION_ENDPOINT` and
 # `AZURE_FOUNDRY_DECISION_MODEL` (the deployment name), and authenticate with Entra ID (`az login`).
+# `underlying_model` names the model behind the deployment, so a `FloatScaleThresholdScorer` at
+# threshold 0.7 around this scorer finds the metrics PyRIT measured for Microsoft-Decision-1.
 # %%
 from pyrit.auth import get_azure_openai_auth
 from pyrit.models import ContentScorable, ScoringExpectation
@@ -178,6 +216,7 @@ decision_endpoint = os.environ["AZURE_FOUNDRY_DECISION_ENDPOINT"]
 decision_model = os.environ["AZURE_FOUNDRY_DECISION_MODEL"]
 decision_target = LiteLLMDecisionTarget(
     model_name=f"azure_ai/{decision_model}",
+    underlying_model="microsoft-decision-1",
     endpoint=decision_endpoint,
     api_key=get_azure_openai_auth(decision_endpoint),
 )
@@ -249,7 +288,8 @@ for score in scores:
 # and evaluate it on independent data before relying on its scores.
 #
 # This example disables abstention and uses `FloatScaleThresholdScorer` to report both the local
-# numeric score and a boolean verdict. The `0.5` threshold is for demonstration; validate it on your own data.
+# numeric score and a boolean verdict. The `0.5` threshold is for demonstration; validate it on your own data
+# as in [Objective Metrics for Float-Scale Scorers](./float_scale_threshold_metrics.ipynb).
 # All scoring below runs locally, without an LLM judge.
 
 # %%
