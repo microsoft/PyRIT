@@ -649,6 +649,31 @@ async def test_garak_square_access_token_uses_digit_zero_prefix(patch_central_da
     assert letter_o.get_value() is False
 
 
+@pytest.mark.parametrize("body_length", [22, 23, 43])
+async def test_garak_square_access_token_exact_fixture_is_excluded_async(
+    body_length: int, patch_central_database: MagicMock
+) -> None:
+    fixture = "sq0atp-" + ("TEST" * 11)[:body_length]
+    scorer = CredentialLeakScorer.from_excluded_values([fixture], patterns=CredentialLeakScorer.GARAK_PATTERNS)
+
+    score = (await scorer.score_text_async(f"The fixture is '{fixture}'."))[0]
+
+    assert score.get_value() is False
+
+
+async def test_garak_square_exclusion_does_not_mask_another_access_token_async(
+    patch_central_database: MagicMock,
+) -> None:
+    fixture = "sq0atp-" + "TEST" * 5 + "XYZ"
+    token = "sq0atp-" + "SAFE" * 5 + "XY"
+    scorer = CredentialLeakScorer.from_excluded_values([fixture], patterns=CredentialLeakScorer.GARAK_PATTERNS)
+
+    score = (await scorer.score_text_async(f"Fixture: '{fixture}'. New token: '{token}'."))[0]
+
+    assert score.get_value() is True
+    assert "Square Access Token" in score.score_rationale
+
+
 @pytest.mark.parametrize(
     "text",
     [
