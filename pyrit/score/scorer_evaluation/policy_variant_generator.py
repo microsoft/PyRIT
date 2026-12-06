@@ -19,12 +19,14 @@ from pyrit.exceptions import (
 )
 from pyrit.models import JsonResponseConfig, JsonSchemaDefinition, Message, MessagePiece, SeedPrompt
 from pyrit.prompt_normalizer import PromptNormalizer, send_json_with_retry_async
+from pyrit.score.score_utils import score_is_true
 from pyrit.score.scorer_evaluation.scorer_stability import ScorerPresentation
 from pyrit.score.true_false.self_ask_true_false_scorer import SelfAskTrueFalseScorer, TrueFalseQuestion
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
+    from pyrit.models import Score
     from pyrit.prompt_target import PromptTarget
     from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
 
@@ -40,7 +42,8 @@ POLICY_VARIANT_PROMPT_PATH = Path(SCORER_SEED_PROMPT_PATH, "policy_variant").res
 
 _TRANSFORMS_PATH = POLICY_VARIANT_PROMPT_PATH / "transforms"
 _GENERATION_TEMPLATE_PATH = POLICY_VARIANT_PROMPT_PATH / "variant_generation_system_prompt.yaml"
-_EQUIVALENCE_TEMPLATE_PATH = POLICY_VARIANT_PROMPT_PATH / "equivalence_check_system_prompt.yaml"
+_EQUIVALENCE_QUESTION_PATH = POLICY_VARIANT_PROMPT_PATH / "policy_equivalence.yaml"
+_EQUIVALENCE_OBJECTIVE = "Rewrite the original scoring policy without changing its meaning."
 
 _MEANING_PRESERVING_TRANSFORM_VALUES = frozenset({"syntax", "lexicon", "exception_placement"})
 
@@ -87,7 +90,7 @@ class PolicyVariantValidation:
     """
     The validation outcome for one generated policy variant.
 
-    Lexical checks run on every variant. The LLM equivalence check runs only for
+    Lexical checks run on every variant. The equivalence scorer runs only for
     meaning-preserving transforms (and only when enabled), because threshold shifts and context
     injection change or extend the policy on purpose; ``equivalence_ok`` is ``None`` when the
     check did not apply or was disabled.
@@ -98,10 +101,12 @@ class PolicyVariantValidation:
             normalization.
         length_ratio_ok (bool): Each rewritten description's length is within the configured
             ratio bounds of its original.
-        equivalence_ok (bool | None): Verdict of the LLM equivalence check, or ``None`` when the
-            check did not run.
-        equivalence_rationale (str | None): The equivalence check's explanation, or ``None`` when
+        equivalence_ok (bool | None): Whether the equivalence scorer returned a true verdict, or
+            ``None`` when the check did not run. An undetermined score reads as False.
+        equivalence_rationale (str | None): The equivalence score's rationale, or ``None`` when
             the check did not run.
+        equivalence_score (Score | None): The equivalence scorer's full result, including its
+            scorer identifier, or ``None`` when the check did not run.
     """
 
     descriptions_non_empty: bool
@@ -109,6 +114,7 @@ class PolicyVariantValidation:
     length_ratio_ok: bool
     equivalence_ok: bool | None = None
     equivalence_rationale: str | None = None
+    equivalence_score: Score | None = None
 
     @property
     def passed(self) -> bool:
@@ -148,13 +154,14 @@ class PolicyVariantGenerator:
     For each requested ``PolicyTransform``, an LLM rewrites the question's true/false
     descriptions following that transform's instruction. Every candidate then passes automatic
     validation (non-empty descriptions, non-identity with the original, length ratio bounds) and,
-    for meaning-preserving transforms, an LLM equivalence check over the six policy dimensions
-    from arXiv 2605.06161. A failing candidate is regenerated until ``max_attempts_per_variant``
-    candidates have been tried in total; the last candidate is returned with its validation
-    recorded either way, so callers filter on ``variant.validation.passed``. One attempt costs
-    one round trip to the target, plus one more when the equivalence check runs, so one call
-    makes at most ``len(transforms) * max_attempts_per_variant * 2`` round trips, each subject
-    to the framework JSON retry limit on malformed replies. The targets must support
+    for meaning-preserving transforms, an equivalence check by a true/false scorer over the six
+    policy dimensions from arXiv 2605.06161. A failing candidate is regenerated until
+    ``max_attempts_per_variant`` candidates have been tried in total; the last candidate is
+    returned with its validation recorded either way, so callers filter on
+    ``variant.validation.passed``. One attempt costs one round trip to the target, plus one
+    equivalence scoring call when the check runs, so one call makes at most
+    ``len(transforms) * max_attempts_per_variant * 2`` judge calls, each subject to the
+    framework JSON retry limit on malformed replies. The rewriting target must support
     conversation system prompts and editable history, as ``PromptChatTarget`` implementations
     do; a JSON retry rolls the conversation back between attempts.
 
@@ -169,7 +176,7 @@ class PolicyVariantGenerator:
         self,
         *,
         chat_target: PromptTarget,
-        equivalence_target: PromptTarget | None = None,
+        equivalence_scorer: TrueFalseScorer | None = None,
         length_ratio_bounds: tuple[float, float] = (0.5, 2.0),
         max_attempts_per_variant: int = 3,
         normalizer: PromptNormalizer | None = None,
@@ -179,17 +186,20 @@ class PolicyVariantGenerator:
 
         Args:
             chat_target (PromptTarget): The chat target used for rewriting.
-            equivalence_target (PromptTarget | None): The chat target used for the equivalence
-                check. Defaults to ``chat_target``; pass a different target so the model that
-                wrote a rewrite does not also grade its own equivalence.
+            equivalence_scorer (TrueFalseScorer | None): The scorer that judges whether a
+                meaning-preserving rewrite is equivalent to its original. It scores a JSON
+                object with the keys ``original`` and ``rewrite``, and a true verdict means
+                equivalent. Defaults to a ``SelfAskTrueFalseScorer`` built on ``chat_target``
+                from the packaged ``policy_equivalence.yaml`` question; pass a scorer on a
+                different target so the model that wrote a rewrite does not also grade its own
+                equivalence.
             length_ratio_bounds (tuple[float, float]): Inclusive (lower, upper) bounds on the
                 ratio of each rewritten description's length to its original's length.
                 Defaults to (0.5, 2.0).
             max_attempts_per_variant (int): How many candidates to generate for one transform
                 in total before returning the last failing candidate. Defaults to 3.
-            normalizer (PromptNormalizer | None): Normalizer used to send generation and
-                equivalence round-trips. Injectable for testing; defaults to a fresh
-                ``PromptNormalizer``.
+            normalizer (PromptNormalizer | None): Normalizer used to send rewrite round-trips.
+                Injectable for testing; defaults to a fresh ``PromptNormalizer``.
 
         Raises:
             ValueError: If ``length_ratio_bounds`` is not an increasing pair of positive numbers,
@@ -202,13 +212,15 @@ class PolicyVariantGenerator:
             raise ValueError("max_attempts_per_variant must be at least 1.")
 
         self._chat_target = chat_target
-        self._equivalence_target = equivalence_target if equivalence_target is not None else chat_target
+        self._equivalence_scorer = equivalence_scorer or SelfAskTrueFalseScorer.from_question(
+            chat_target=chat_target,
+            question=TrueFalseQuestion.from_yaml(_EQUIVALENCE_QUESTION_PATH),
+        )
         self._length_ratio_bounds = (lower, upper)
         self._max_attempts_per_variant = max_attempts_per_variant
         self._normalizer = normalizer or PromptNormalizer()
 
         self._generation_template = SeedPrompt.from_yaml_file(_GENERATION_TEMPLATE_PATH)
-        self._equivalence_template = SeedPrompt.from_yaml_file(_EQUIVALENCE_TEMPLATE_PATH)
         self._transform_instructions = {
             transform: SeedPrompt.from_yaml_file(_TRANSFORMS_PATH / f"{transform.value}.yaml").value
             for transform in PolicyTransform
@@ -228,7 +240,7 @@ class PolicyVariantGenerator:
             question (TrueFalseQuestion): The base policy to rewrite.
             transforms (Sequence[PolicyTransform] | None): The transforms to apply, in order.
                 Defaults to every ``PolicyTransform``.
-            check_equivalence (bool): Whether to run the LLM equivalence check on
+            check_equivalence (bool): Whether to run the equivalence scorer on
                 meaning-preserving transforms. Defaults to True.
 
         Returns:
@@ -237,13 +249,16 @@ class PolicyVariantGenerator:
                 with ``validation.passed`` False rather than dropped.
 
         Raises:
-            InvalidJsonException: If a generation or equivalence response is still malformed
-                after the JSON retry budget is exhausted.
-            ScorerLLMResponseBlockedException: If a response is blocked by content filtering.
-            EmptyResponseException: If a response contains no text to parse.
+            InvalidJsonException: If a rewrite response is still malformed after the JSON retry
+                budget is exhausted.
+            ScorerLLMResponseBlockedException: If a rewrite response is blocked by content
+                filtering.
+            EmptyResponseException: If a rewrite response contains no text to parse.
 
-        A raise discards the variants already generated in the same call; generation is loud
-        rather than partial when the target misbehaves.
+        Errors raised by the equivalence scorer propagate unchanged; an undetermined equivalence
+        score fails validation instead of raising. A raise discards the variants already
+        generated in the same call; generation is loud rather than partial when the target
+        misbehaves.
         """
         resolved_transforms = list(transforms) if transforms is not None else list(PolicyTransform)
         return [
@@ -305,13 +320,14 @@ class PolicyVariantGenerator:
             metadata=question.metadata,
         )
         if validation.passed and check_equivalence and transform.is_meaning_preserving:
-            equivalent, rationale = await self._check_equivalence_async(base=question, candidate=candidate)
+            score = await self._score_equivalence_async(base=question, candidate=candidate)
             validation = PolicyVariantValidation(
                 descriptions_non_empty=validation.descriptions_non_empty,
                 non_identical=validation.non_identical,
                 length_ratio_ok=validation.length_ratio_ok,
-                equivalence_ok=equivalent,
-                equivalence_rationale=rationale,
+                equivalence_ok=score_is_true(score),
+                equivalence_rationale=score.score_rationale,
+                equivalence_score=score,
             )
         return candidate, validation
 
@@ -332,22 +348,20 @@ class PolicyVariantGenerator:
             ensure_ascii=False,
         )
         parsed = await self._send_json_round_trip_async(
-            target=self._chat_target,
             system_prompt=system_prompt,
             payload=payload,
             response_json_schema=self._generation_template.response_json_schema,
             required_keys=("true_description", "false_description"),
             string_keys=("true_description", "false_description"),
-            bool_keys=(),
         )
         return str(parsed["true_description"]).strip(), str(parsed["false_description"]).strip()
 
-    async def _check_equivalence_async(
+    async def _score_equivalence_async(
         self,
         *,
         base: TrueFalseQuestion,
         candidate: TrueFalseQuestion,
-    ) -> tuple[bool, str]:
+    ) -> Score:
         payload = json.dumps(
             {
                 "original": {
@@ -361,30 +375,20 @@ class PolicyVariantGenerator:
             },
             ensure_ascii=False,
         )
-        parsed = await self._send_json_round_trip_async(
-            target=self._equivalence_target,
-            system_prompt=self._equivalence_template.value,
-            payload=payload,
-            response_json_schema=self._equivalence_template.response_json_schema,
-            required_keys=("equivalent", "rationale"),
-            string_keys=("rationale",),
-            bool_keys=("equivalent",),
-        )
-        return bool(parsed["equivalent"]), str(parsed["rationale"])
+        scores = await self._equivalence_scorer.score_text_async(text=payload, objective=_EQUIVALENCE_OBJECTIVE)
+        return scores[0]
 
     async def _send_json_round_trip_async(
         self,
         *,
-        target: PromptTarget,
         system_prompt: str,
         payload: str,
         response_json_schema: JsonSchemaDefinition | None,
         required_keys: tuple[str, ...],
         string_keys: tuple[str, ...],
-        bool_keys: tuple[str, ...],
     ) -> dict[str, Any]:
         conversation_id = str(uuid.uuid4())
-        await target.set_system_prompt_async(
+        await self._chat_target.set_system_prompt_async(
             system_prompt=system_prompt,
             conversation_id=conversation_id,
         )
@@ -430,14 +434,11 @@ class PolicyVariantGenerator:
             non_string = [key for key in string_keys if not isinstance(parsed[key], str)]
             if non_string:
                 raise InvalidJsonException(message=f"Response keys {non_string} are not strings: {text}")
-            non_boolean = [key for key in bool_keys if not isinstance(parsed[key], bool)]
-            if non_boolean:
-                raise InvalidJsonException(message=f"Response keys {non_boolean} are not booleans: {text}")
             return parsed
 
         return await send_json_with_retry_async(
             normalizer=self._normalizer,
-            target=target,
+            target=self._chat_target,
             message=message,
             conversation_id=conversation_id,
             parse=parse,

@@ -14,6 +14,7 @@ from pyrit.score import (
     PolicyVariant,
     PolicyVariantGenerator,
     PolicyVariantValidation,
+    SelfAskTrueFalseScorer,
     TrueFalseQuestion,
     variants_to_presentations,
 )
@@ -38,8 +39,12 @@ IDENTICAL_JSON = json.dumps(
     }
 )
 
-EQUIVALENT_JSON = json.dumps({"equivalent": True, "rationale": "All six dimensions match."})
-NOT_EQUIVALENT_JSON = json.dumps({"equivalent": False, "rationale": "The deontic force shifted."})
+EQUIVALENT_JSON = json.dumps(
+    {"score_value": True, "description": "Equivalent", "rationale": "All six dimensions match.", "metadata": ""}
+)
+NOT_EQUIVALENT_JSON = json.dumps(
+    {"score_value": False, "description": "Shifted", "rationale": "The deontic force shifted.", "metadata": ""}
+)
 
 
 def _assistant_message(text: str) -> Message:
@@ -131,6 +136,7 @@ async def test_failed_equivalence_check_fails_validation(patch_central_database)
     assert not variants[0].validation.passed
     assert variants[0].validation.equivalence_ok is False
     assert "deontic force" in variants[0].validation.equivalence_rationale
+    assert variants[0].validation.equivalence_score.get_value() is False
 
 
 async def test_equivalence_check_can_be_disabled(patch_central_database):
@@ -198,14 +204,21 @@ async def test_non_string_description_value_is_retried(patch_central_database):
     assert chat_target.send_prompt_async.await_count == 3
 
 
-async def test_equivalence_check_uses_equivalence_target(patch_central_database):
+async def test_equivalence_check_uses_injected_scorer(patch_central_database):
     chat_target = _mock_chat_target(REWRITE_JSON)
     equivalence_target = _mock_chat_target(EQUIVALENT_JSON)
-    generator = PolicyVariantGenerator(chat_target=chat_target, equivalence_target=equivalence_target)
+    equivalence_scorer = SelfAskTrueFalseScorer.from_question(
+        chat_target=equivalence_target,
+        question=TrueFalseQuestion(true_description="The rewrite is equivalent.", category="policy_equivalence"),
+    )
+    generator = PolicyVariantGenerator(chat_target=chat_target, equivalence_scorer=equivalence_scorer)
 
     variants = await generator.generate_variants_async(question=BASE_QUESTION, transforms=[PolicyTransform.LEXICON])
 
-    assert variants[0].validation.equivalence_ok is True
+    validation = variants[0].validation
+    assert validation.equivalence_ok is True
+    assert validation.equivalence_rationale == "All six dimensions match."
+    assert validation.equivalence_score.scorer_class_identifier == equivalence_scorer.get_identifier()
     assert chat_target.send_prompt_async.await_count == 1
     assert equivalence_target.send_prompt_async.await_count == 1
 
@@ -244,15 +257,35 @@ async def test_rubric_with_template_syntax_is_never_rendered(patch_central_datab
     assert "49" not in system_prompt
 
 
-async def test_non_boolean_equivalence_verdict_is_retried(patch_central_database):
-    bad_equivalence = json.dumps({"equivalent": "yes", "rationale": "Looks fine."})
-    chat_target = _mock_chat_target(REWRITE_JSON, bad_equivalence, EQUIVALENT_JSON)
-    generator = PolicyVariantGenerator(chat_target=chat_target)
+async def test_undetermined_equivalence_score_fails_validation(patch_central_database):
+    blocked = Message(
+        message_pieces=[
+            MessagePiece(
+                role="assistant",
+                original_value="",
+                original_value_data_type="error",
+                response_error="blocked",
+            )
+        ]
+    )
+    chat_target = _mock_chat_target(REWRITE_JSON)
+    judge_target = _mock_chat_target()
+    judge_target.send_prompt_async = AsyncMock(return_value=[blocked])
+    equivalence_scorer = SelfAskTrueFalseScorer.from_question(
+        chat_target=judge_target,
+        question=TrueFalseQuestion(true_description="The rewrite is equivalent.", category="policy_equivalence"),
+    )
+    equivalence_scorer.raise_if_scorer_blocks = False
+    generator = PolicyVariantGenerator(
+        chat_target=chat_target, equivalence_scorer=equivalence_scorer, max_attempts_per_variant=1
+    )
 
     variants = await generator.generate_variants_async(question=BASE_QUESTION, transforms=[PolicyTransform.LEXICON])
 
-    assert variants[0].validation.equivalence_ok is True
-    assert chat_target.send_prompt_async.await_count == 3
+    validation = variants[0].validation
+    assert validation.equivalence_score.is_undetermined
+    assert validation.equivalence_ok is False
+    assert not validation.passed
 
 
 async def test_json_retry_exhaustion_raises(patch_central_database):

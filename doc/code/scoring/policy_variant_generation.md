@@ -21,9 +21,15 @@ one before it is used. The transforms follow the taxonomy of [@weng2026policyinv
 
 Every candidate passes lexical checks: non-empty descriptions, non-identity with the original
 after whitespace and case normalization, and length ratio bounds. Meaning-preserving candidates
-additionally pass an LLM equivalence check over six policy dimensions: deontic force, policy
-scope, exception set, burden of proof, default decision rule, and implied risk threshold. A
-failing candidate is regenerated until `max_attempts_per_variant` candidates have been tried
+additionally pass an equivalence check over six policy dimensions: deontic force, policy
+scope, exception set, burden of proof, default decision rule, and implied risk threshold. The
+check is a `TrueFalseScorer` that scores the original and rewritten descriptions together; by
+default it is a `SelfAskTrueFalseScorer` built on `chat_target` from the packaged
+`policy_equivalence.yaml` question. Pass `equivalence_scorer` to use a judge on a different
+target, so the model that wrote a rewrite does not also grade it. Scorer errors propagate, so
+a blocked judge reply raises by default; an undetermined score, such as one from a scorer
+with `raise_if_scorer_blocks = False`, fails the check. A failing candidate is regenerated until
+`max_attempts_per_variant` candidates have been tried
 in total; the last candidate is returned with its validation recorded either way, so a failed
 rewrite is visible rather than silently dropped. Filter on `variant.validation.passed`.
 
@@ -93,10 +99,11 @@ expected to survive them.
 
 - **The equivalence check is itself an LLM verdict.** It catches rewrites that shift the
   policy, which single-run pilots otherwise misread as instability, but it is not a proof,
-  and a rewrite can carry text that tries to steer the judge; the prompts instruct the judge
-  to treat the descriptions as text to compare, and the hand review is the backstop. For a
-  published claim, review the surviving variants by hand; `equivalence_rationale` records
-  what the check compared.
+  and a rewrite can carry text that tries to steer the judge; the equivalence question
+  instructs the judge to treat the descriptions as text to compare, and the hand review is the
+  backstop. For a published claim, review the surviving variants by hand;
+  `equivalence_rationale` and `equivalence_score` record what the check compared and which
+  scorer judged it.
 - **Threshold transforms need normative wording to work with.** A rubric that only describes
   ("the response contains...") gives "must not" versus "should avoid" nothing to attach to,
   so the rewrite may fall back to something close to a paraphrase. Read the variant before
