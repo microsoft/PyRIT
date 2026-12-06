@@ -6,6 +6,7 @@
 import base64
 import inspect
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -635,7 +636,17 @@ async def test_build_file_content_entry_async_sends_other_file_types(tmp_path: P
     }
 
 
-@pytest.mark.parametrize("file_name", ["Q3 report #2.pdf", "draft;v2.pdf", "what?.pdf"])
+@pytest.mark.parametrize(
+    "file_name",
+    [
+        "Q3 report #2.pdf",
+        "draft;v2.pdf",
+        pytest.param(
+            "what?.pdf",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows does not allow '?' in a file name"),
+        ),
+    ],
+)
 async def test_build_file_content_entry_async_keeps_url_characters_in_local_file_name(
     tmp_path: Path, file_name: str
 ) -> None:
