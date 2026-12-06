@@ -7861,9 +7861,9 @@ class MemoryInterface(abc.ABC):
         # Write only the columns this update names, so the row's other attribution column is not
         # rewritten with the value read before the update (a concurrent change would be lost).
         resolved = {"operator": operator, "operation": operation}
-        for field in ATTRIBUTION_FIELDS:
-            if field in labels or field in update_fields:
-                normalized[field] = resolved[field]
+        for attribution_field in ATTRIBUTION_FIELDS:
+            if attribution_field in labels or attribution_field in update_fields:
+                normalized[attribution_field] = resolved[attribution_field]
         return normalized
 
     def _execute_update_attack_result(self, *, conversation_id: str, update_fields: dict[str, Any]) -> bool:
