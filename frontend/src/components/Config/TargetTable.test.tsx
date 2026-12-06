@@ -507,7 +507,7 @@ describe('TargetTable', () => {
     expect(defaults.getByRole('option', { name: 'Use server default' })).toHaveValue('')
   })
 
-  it('should put Show hidden targets after the detection controls, on the side of the Hide column', () => {
+  it('should order the toolbar with the detection controls first and Show hidden targets last', () => {
     render(
       <TestWrapper>
         <TargetTable {...defaultProps} />
