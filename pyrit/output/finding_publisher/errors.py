@@ -1,0 +1,88 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT license.
+
+"""Errors that finding publishers raise."""
+
+from collections.abc import Mapping, Sequence
+
+from pyrit.models import FindingPublishProblem
+
+
+class FindingPublishError(Exception):
+    """
+    Base class of finding publishing errors.
+
+    ``diagnostics`` hold what helps an administrator read a log, such as an HTTP status, the service's error code and
+    its rate-limit headers. They never hold names, emails, titles, field values or the service's message text.
+    """
+
+    def __init__(self, message: str, *, diagnostics: Mapping[str, str] | None = None) -> None:
+        """
+        Initialize the error.
+
+        Args:
+            message (str): What happened, for the operator.
+            diagnostics (Mapping[str, str] | None): Details for logs only. Defaults to None.
+        """
+        super().__init__(message)
+        self.diagnostics: Mapping[str, str] = dict(diagnostics or {})
+
+
+class FindingPublishPlanChangedError(FindingPublishError):
+    """Raised when the plan differs from the one the preview returned, so nothing is published."""
+
+    def __init__(self) -> None:
+        """Initialize the error with its message."""
+        super().__init__("The findings changed since Check; check again.")
+
+
+class FindingPublishValidationError(FindingPublishError):
+    """Raised when a publish finds problems, before it writes anything."""
+
+    def __init__(self, *, problems: Sequence[FindingPublishProblem]) -> None:
+        """
+        Initialize the error with the problems to fix.
+
+        Args:
+            problems (Sequence[FindingPublishProblem]): Each problem, in plan order.
+        """
+        count = len(problems)
+        super().__init__(f"Fix {count} {'problem' if count == 1 else 'problems'} before publishing.")
+        self.problems: tuple[FindingPublishProblem, ...] = tuple(problems)
+
+
+class FindingPublishDestinationError(FindingPublishError, ValueError):
+    """Raised when the destination can't be parsed, doesn't exist or isn't visible, or isn't one the publisher takes."""
+
+
+class FindingPublisherUnavailableError(FindingPublishError):
+    """Raised before any item is created when the service rejects the credentials, has no token or can't be reached."""
+
+
+class FindingPublishDeadlineError(FindingPublishError):
+    """Raised when the deadline passed, or too little time is left to send another request."""
+
+
+class FindingPublishCreateError(FindingPublishError):
+    """
+    Raised by ``FindingPublisher._create_item_async`` when an item couldn't be created.
+
+    ``outcome_unknown`` is True when the item might exist anyway. The base class records the error as the run's
+    failure, so it never escapes ``publish_async``.
+    """
+
+    def __init__(self, message: str, *, outcome_unknown: bool, diagnostics: Mapping[str, str] | None = None) -> None:
+        """
+        Initialize the error.
+
+        Args:
+            message (str): What happened, for the operator.
+            outcome_unknown (bool): Whether the item might exist anyway.
+            diagnostics (Mapping[str, str] | None): Details for logs only. Defaults to None.
+        """
+        super().__init__(message, diagnostics=diagnostics)
+        self.outcome_unknown = outcome_unknown
+
+
+class FindingPublisherConfigurationError(FindingPublishError):
+    """Raised when a publisher can't represent the active finding fields."""

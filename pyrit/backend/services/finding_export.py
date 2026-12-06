@@ -22,20 +22,15 @@ from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
 from pydantic import AnyHttpUrl
 
-from pyrit.backend.models import ScoreView
 from pyrit.backend.models.operations import (
     MAX_EXPORT_FINDINGS,
-    EvidenceAvailability,
-    FindingEvidenceItem,
     FindingExportFormat,
     FindingExportRequest,
 )
-from pyrit.backend.services.operation_service import OperationService
-from pyrit.models import ScoreStatus
+from pyrit.output import FindingEvidenceLinkTarget, build_finding_report, build_finding_selection_async
 from pyrit.output.finding_report.markdown import MarkdownFindingReportPrinter
 from pyrit.output.finding_report.report import (
     DETAIL_SEPARATOR,
-    EVIDENCE_NOTE,
     NO_EVIDENCE,
     UNAVAILABLE_EVIDENCE,
     FindingReport,
@@ -43,7 +38,6 @@ from pyrit.output.finding_report.report import (
     FindingReportEntry,
     FindingReportEvidence,
     FindingReportField,
-    build_finding_report,
     plain_text,
 )
 from pyrit.output.finding_report.word import add_word_paths
@@ -52,8 +46,6 @@ from pyrit.setup.finding_fields import get_active_finding_fields
 _MARKDOWN_MEDIA_TYPE = "text/markdown; charset=utf-8"
 _DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 _LINK_COLOR = RGBColor(0x05, 0x63, 0xC1)
-_HUMAN_SCORER = "ManualScorer"
-_BOOLEAN_SCORES = {"true": "True", "false": "False"}
 # Word 2013 and later; the template's older mode opens documents in Compatibility Mode.
 _WORD_COMPATIBILITY_MODE = "15"
 _WORD_TABLE_STYLE = "Table Grid"
@@ -74,10 +66,6 @@ class FindingExportFile:
     filename: str
 
 
-class FindingExportTooLargeError(ValueError):
-    """Raised when the selected findings, with all of their sub-findings, are more than one export allows."""
-
-
 async def export_findings_async(*, operation_id: UUID, request: FindingExportRequest) -> FindingExportFile:
     """
     Build one document of an Operation's selected findings, in the dashboard's listing order, with evidence references.
@@ -90,9 +78,8 @@ async def export_findings_async(*, operation_id: UUID, request: FindingExportReq
         FindingExportFile: The complete document.
 
     Raises:
-        OperationNotFoundError: If the Operation does not exist.
-        FindingNotFoundError: If a selected finding is not in the Operation.
-        FindingExportTooLargeError: If the findings to include, with sub-findings, exceed ``MAX_EXPORT_FINDINGS``.
+        FindingSelectionNotFoundError: If the Operation does not exist, or a selected finding is not in it.
+        FindingSelectionTooLargeError: If the findings to include, with sub-findings, exceed ``MAX_EXPORT_FINDINGS``.
     """
     report = await _build_report_async(operation_id=operation_id, request=request)
     now = datetime.now(UTC)
@@ -119,90 +106,35 @@ def _export_filename(*, operation_id: UUID, extension: str, now: datetime) -> st
 
 
 async def _build_report_async(*, operation_id: UUID, request: FindingExportRequest) -> FindingReport:
-    service = OperationService()
-    operation = await service.get_async(operation_id)
-    # One snapshot of the selected trees: every path step is among these findings, so they are not read again.
-    included = await service.get_finding_subtrees_async(operation_id=operation_id, finding_ids=request.finding_ids)
-    if len(included) > MAX_EXPORT_FINDINGS:
-        raise FindingExportTooLargeError(
-            f"Select at most {MAX_EXPORT_FINDINGS:,} findings to download at once, counting sub-findings."
-        )
-    selected = await service.get_evidence_for_findings_async(findings=included)
-    finding_ids = {finding.id for finding in included}
-    evidence = {
-        finding.id: tuple(
-            _project_evidence(item=item, operation_id=operation_id, dashboard_origin=request.dashboard_origin)
-            for item in items
-        )
-        for finding, items in selected
-    }
-    part_of = await service.get_finding_titles_async(
-        operation_id=operation_id,
-        finding_ids=list(
-            {finding.parent_finding_id for finding in included if finding.parent_finding_id} - finding_ids
-        ),
+    fields = get_active_finding_fields()
+    selection = await build_finding_selection_async(
+        operation_id=operation_id, finding_ids=request.finding_ids, fields=fields, max_findings=MAX_EXPORT_FINDINGS
     )
     return build_finding_report(
-        operation_name=operation.name,
-        findings=included,
-        fields=get_active_finding_fields(),
-        evidence=evidence,
-        part_of=part_of,
+        selection=selection,
+        fields=fields,
+        link_for=partial(conversation_link, dashboard_origin=request.dashboard_origin),
     )
 
 
-def _project_evidence(
-    *, item: FindingEvidenceItem, operation_id: UUID, dashboard_origin: AnyHttpUrl
-) -> FindingReportEvidence:
-    if item.outcome is None:
-        # The attack result is gone, so its saved ID stands in for its objective.
-        return FindingReportEvidence(title=str(item.item.attack_result_id), summary=(), details=(), link_url=None)
-    objective = item.objective if item.objective and item.objective.strip() else "No objective"
-    summary = (
-        FindingReportField(label="Outcome", value=item.outcome.value.capitalize()),
-        FindingReportField(label="Score", value=_score_text(item.score)),
-    )
-    details = []
-    if item.score is not None and item.score.score_rationale:
-        details.append(FindingReportField(label="Rationale", value=item.score.score_rationale))
-    # As on the dashboard, an attack's Operation is named only when it isn't the document's own.
-    if item.source_operation_id != operation_id:
-        details.append(
-            FindingReportField(label="From operation", value=item.source_operation_name or "Not in an operation")
-        )
-    link_url = None
-    if item.availability == EvidenceAvailability.AVAILABLE and item.conversation_id is not None:
-        link_url = _conversation_link(
-            dashboard_origin=dashboard_origin, item=item, conversation_id=item.conversation_id
-        )
-    return FindingReportEvidence(title=objective, summary=summary, details=tuple(details), link_url=link_url)
-
-
-def _score_text(score: ScoreView | None) -> str:
-    if score is None:
-        return "Not scored"
-    if score.status == ScoreStatus.UNDETERMINED:
-        value = "Undetermined"
-    else:
-        value = _BOOLEAN_SCORES.get(str(score.score_value).lower(), str(score.score_value))
-    scorer = "human review" if score.scorer_type == _HUMAN_SCORER else score.scorer_type
-    return f"{value} ({scorer})"
-
-
-def _conversation_link(*, dashboard_origin: AnyHttpUrl, item: FindingEvidenceItem, conversation_id: str) -> str:
+def conversation_link(target: FindingEvidenceLinkTarget, *, dashboard_origin: AnyHttpUrl) -> str:
     """
     Build the dashboard route that opens evidence's conversation and returns to the evidence.
+
+    Args:
+        target (FindingEvidenceLinkTarget): The evidence and the conversation it opens.
+        dashboard_origin (AnyHttpUrl): The dashboard's origin, such as ``https://pyrit.example.com``.
 
     Returns:
         str: The absolute link, matching the dashboard's ``attackConversationRoutePath``; both are tested against
             ``frontend/src/utils/attackConversationRoute.cases.json``.
     """
     path = (
-        f"/attack/chat/{_encode_segment(str(item.item.attack_result_id))}"
-        f"/conversations/{_encode_segment(conversation_id)}"
+        f"/attack/chat/{_encode_segment(str(target.attack_result_id))}"
+        f"/conversations/{_encode_segment(target.conversation_id)}"
     )
-    query = {"scenarioResultId": str(item.scenario_result_id)} if item.scenario_result_id else {}
-    query["findingEvidenceId"] = str(item.item.id)
+    query = {"scenarioResultId": str(target.scenario_result_id)} if target.scenario_result_id else {}
+    query["findingEvidenceId"] = str(target.evidence_id)
     return f"{str(dashboard_origin).rstrip('/')}{path}?{urlencode(query)}"
 
 
@@ -216,7 +148,7 @@ def _render_docx(*, report: FindingReport, now: datetime) -> bytes:
     title = plain_text(f"Findings - {report.operation_name}")
     _replace_template_metadata(document=document, title=title, now=now)
     document.add_heading(title, level=1)
-    document.add_paragraph(EVIDENCE_NOTE)
+    document.add_paragraph(report.evidence_note)
     table = document.add_table(rows=1, cols=len(_WORD_COLUMNS))
     table.style = document.styles[_WORD_TABLE_STYLE]
     header = table.rows[0]

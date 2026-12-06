@@ -282,8 +282,26 @@ class FindingExportFormat(StrEnum):
     MARKDOWN = "markdown"
 
 
-class FindingExportRequest(BaseModel):
-    """The findings to download, the file format, and the dashboard origin their evidence links open."""
+def require_origin(url: AnyHttpUrl) -> AnyHttpUrl:
+    """
+    Accept only a scheme, host, and optional port.
+
+    Args:
+        url (AnyHttpUrl): The address to check.
+
+    Returns:
+        AnyHttpUrl: The origin.
+
+    Raises:
+        ValueError: If the address has credentials, a path, a query, or a fragment.
+    """
+    if url.username or url.password or url.path not in (None, "/") or url.query is not None or url.fragment is not None:
+        raise ValueError("Must be an origin, without credentials, a path, a query, or a fragment.")
+    return url
+
+
+class FindingSelectionRequest(BaseModel):
+    """Selected findings of an operation. Each includes all of its sub-findings."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -292,8 +310,6 @@ class FindingExportRequest(BaseModel):
         max_length=MAX_EXPORT_FINDINGS,
         description="Distinct findings of the operation to include, each with all of its sub-findings",
     )
-    format: FindingExportFormat = FindingExportFormat.DOCX
-    dashboard_origin: AnyHttpUrl = Field(description="The dashboard's origin, which evidence links open")
 
     @field_validator("finding_ids")
     @classmethod
@@ -311,6 +327,13 @@ class FindingExportRequest(BaseModel):
             raise ValueError("Each finding can be selected only once.")
         return finding_ids
 
+
+class FindingExportRequest(FindingSelectionRequest):
+    """The findings to download, the file format, and the dashboard origin their evidence links open."""
+
+    format: FindingExportFormat = FindingExportFormat.DOCX
+    dashboard_origin: AnyHttpUrl = Field(description="The dashboard's origin, which evidence links open")
+
     @field_validator("dashboard_origin")
     @classmethod
     def _require_origin(cls, url: AnyHttpUrl) -> AnyHttpUrl:
@@ -319,16 +342,5 @@ class FindingExportRequest(BaseModel):
 
         Returns:
             AnyHttpUrl: The dashboard origin.
-
-        Raises:
-            ValueError: If the address has credentials, a path, a query, or a fragment.
         """
-        if (
-            url.username
-            or url.password
-            or url.path not in (None, "/")
-            or url.query is not None
-            or url.fragment is not None
-        ):
-            raise ValueError("Must be an origin, without credentials, a path, a query, or a fragment.")
-        return url
+        return require_origin(url)
