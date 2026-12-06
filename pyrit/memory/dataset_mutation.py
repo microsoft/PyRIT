@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, assert_never, get_args
 
 from pydantic import TypeAdapter
-from sqlalchemy import and_, inspect, not_, or_, select
+from sqlalchemy import inspect, select
 
 from pyrit.memory.dataset_lifecycle import (
     DatasetNameConflictError,
@@ -30,6 +30,8 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
     from uuid import UUID
 
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from pyrit.memory.memory_interface import MemoryInterface
     from pyrit.memory.storage import StorageIO
     from pyrit.models import SeedRecord
@@ -41,6 +43,14 @@ class DatasetVersionConflictError(ValueError):
 
 class DatasetMutationLimitError(ValueError):
     """The affected complete groups exceed the configured work budget."""
+
+
+class DatasetDecompositionDeletionError(ValueError):
+    """A deletion would remove only part of a stored decomposition tree."""
+
+
+class DatasetDecompositionEditError(ValueError):
+    """An edit would change stored decomposition topology."""
 
 
 @dataclass(frozen=True)
@@ -315,6 +325,36 @@ def _validate_final_groups(
         group_type(seeds=members)
 
 
+async def _validate_decomposition_deletion_async(
+    *, session: AsyncSession, entries: dict[UUID, SeedEntry], delete_ids: Sequence[UUID], batch_size: int
+) -> None:
+    selected = set(delete_ids)
+    message = (
+        "Deletion must include the whole decomposition tree; select every objective in the tree "
+        "(for example, by dataset_name). No seeds were deleted."
+    )
+    if any(
+        entries[identifier].parent_objective_id is not None and entries[identifier].parent_objective_id not in selected
+        for identifier in delete_ids
+    ):
+        raise DatasetDecompositionDeletionError(message)
+    for start in range(0, len(delete_ids), batch_size):
+        children = await session.scalars(
+            select(SeedEntry.id).where(SeedEntry.parent_objective_id.in_(delete_ids[start : start + batch_size]))
+        )
+        if any(identifier not in selected for identifier in children):
+            raise DatasetDecompositionDeletionError(message)
+
+
+def _validate_decomposition_edit(*, seed: SeedObjective, stored: SeedEntry) -> None:
+    if "parent_objective_id" in seed.model_fields_set and seed.parent_objective_id != stored.parent_objective_id:
+        raise DatasetDecompositionEditError("An edit cannot change the stored objective's parent.")
+    if "paths" in seed.model_fields_set:
+        original = stored.get_seed_record().paths
+        if [(path.id, path.steps) for path in seed.paths] != [(path.id, path.steps) for path in original]:
+            raise DatasetDecompositionEditError("An edit cannot change stored decomposition path IDs, order or steps.")
+
+
 async def commit_mutation_async(
     *,
     memory: MemoryInterface,
@@ -363,22 +403,9 @@ async def commit_mutation_async(
             raise ValueError("A mutation requires at least one operation.")
         if len({seed.id for seed in seeds}) != len(seeds) or set(delete_ids) & {seed.id for seed in seeds}:
             raise ValueError("Duplicate or overlapping edit/delete record IDs.")
-        if delete_ids:
-            # Mirrors MemoryInterface._validate_decomposition_deletion for the async
-            # session: a batch that removes one end of a stored parent child link
-            # would leave the surviving side referencing a record that no longer exists.
-            deletion = select(SeedEntry.id).where(SeedEntry.id.in_(delete_ids)).cte()
-            selected = SeedEntry.id.in_(select(deletion.c.id))
-            parent_selected = SeedEntry.parent_objective_id.in_(select(deletion.c.id))
-            boundary = select(SeedEntry.id).where(
-                SeedEntry.parent_objective_id.is_not(None),
-                or_(and_(selected, not_(parent_selected)), and_(not_(selected), parent_selected)),
-            )
-            if (await session.execute(boundary)).first() is not None:
-                raise ValueError(
-                    "Deletion must include the whole decomposition tree; select every objective in the tree "
-                    "(for example, by dataset_name). No seeds were deleted."
-                )
+        await _validate_decomposition_deletion_async(
+            session=session, entries=by_id, delete_ids=delete_ids, batch_size=memory._MAX_BIND_VARS
+        )
         await asyncio.to_thread(
             _validate_final_groups,
             original=entries,
@@ -400,6 +427,8 @@ async def commit_mutation_async(
                 or seed.origin.value != old.origin
             ):
                 raise ValueError("An edit cannot change identity, type, group or original creation provenance.")
+            if old is not None and isinstance(seed, SeedObjective):
+                _validate_decomposition_edit(seed=seed, stored=old)
         await _finish_storage_write_async(write_media(seeds))
         if any(not seed.value_sha256 for seed in seeds):
             raise ValueError("Mutation checksums must be computed before persistence.")
@@ -415,10 +444,10 @@ async def commit_mutation_async(
             if old is None:
                 session.add(replacement)
             else:
-                # Decomposition links are tree invariants managed by whole-tree operations:
-                # the editable projection never carries them, so copying the submitted
-                # None/empty values would silently sever the stored parent link.
-                preserved = ("parent_objective_id", "paths")
+                # Omitted projection fields must not erase stored topology.
+                preserved = {"parent_objective_id"}
+                if "paths" not in seed.model_fields_set:
+                    preserved.add("paths")
                 for attr in inspect(SeedEntry).column_attrs:
                     if attr.key not in preserved:
                         setattr(old, attr.key, getattr(replacement, attr.key))
