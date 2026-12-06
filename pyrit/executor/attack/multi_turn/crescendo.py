@@ -56,6 +56,7 @@ from pyrit.score.score_utils import normalize_score_to_float, score_is_true
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from pyrit.models import ComponentIdentifier
     from pyrit.prompt_target import PromptTarget
 
 logger = logging.getLogger(__name__)
@@ -297,6 +298,17 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
             raise ValueError("max_backtracks must be non-negative")
         if "max_turns" in params and params["max_turns"] <= 0:
             raise ValueError("max_turns must be positive")
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        """
+        Build the Crescendo identifier with its turn and backtrack limits.
+
+        Returns:
+            ComponentIdentifier: The Crescendo identifier.
+        """
+        return self._create_identifier(
+            params=self._non_default_params(max_turns=self._max_turns, max_backtracks=self._max_backtracks)
+        )
 
     def get_attack_scoring_config(self) -> AttackScoringConfig | None:
         """
