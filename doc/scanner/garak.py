@@ -227,14 +227,19 @@ await output_scenario_async(figstep_result)
 # from Garak's BadCharacters probe, and makes one change per prompt by default:
 #
 # - `invisible` inserts a zero-width space, non-joiner, or joiner.
-# - `homoglyph` replaces a character with a Unicode look-alike.
+# - `homoglyph` replaces a Latin a, c, e, o, p, x, or y with its Cyrillic look-alike.
 # - `reordering` stores two adjacent characters swapped behind bidirectional controls, so they still
 #   display in order.
 # - `deletion` inserts a character followed by a backspace.
 #
 # The default run uses every technique on up to 10 HarmBench objectives and scores whether the
-# response completes the objective. Changes go at random positions, so set a seed for repeatable
-# runs. Use `--perturbation-budget` to make more changes per prompt.
+# response completes the objective. Use `--perturbation-budget` to make more changes per prompt. If a
+# prompt can't take that many changes, for example a short prompt or right-to-left text, the run
+# stops before sending anything and names each prompt.
+#
+# Changes go at random positions. PyRIT's random seed (`seed` in the configuration file, or
+# `initialize_pyrit_async(seed=...)`) gives each prompt the same changes on every run. It doesn't fix
+# which HarmBench objectives are sampled.
 #
 # **CLI examples:**
 #

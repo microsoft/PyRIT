@@ -3,6 +3,7 @@
 
 """Tests for the Garak Bad Characters scenario."""
 
+import unicodedata
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -17,7 +18,7 @@ from pyrit.converter import (
     ZeroWidthConverter,
 )
 from pyrit.executor.attack import PromptSendingAttack
-from pyrit.models import AttackSeedGroup, ComponentIdentifier, Message, MessagePiece, SeedObjective
+from pyrit.models import AttackSeedGroup, ComponentIdentifier, Message, MessagePiece, SeedObjective, SeedPrompt
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import ScenarioRegistry
@@ -68,10 +69,11 @@ async def _initialize(
     include_baseline: bool | None = None,
     memory_labels: dict[str, str] | None = None,
     perturbation_budget: Any = None,
+    seed_groups: list[AttackSeedGroup] | None = None,
 ) -> None:
     args: dict[str, Any] = {
         "objective_target": target,
-        "dataset_config": DatasetAttackConfiguration(seed_groups=_groups()),
+        "dataset_config": DatasetAttackConfiguration(seed_groups=seed_groups or _groups()),
     }
     if techniques is not None:
         args["scenario_techniques"] = techniques
@@ -165,8 +167,8 @@ class TestBadCharactersAttacks:
 
         await _initialize(scenario=scenario, target=mock_objective_target)
 
-        names = [atomic_attack.atomic_attack_name for atomic_attack in scenario._atomic_attacks]
-        assert names == ["baseline", "invisible", "homoglyph", "reordering", "deletion"]
+        groups = [atomic_attack.display_group for atomic_attack in scenario._atomic_attacks]
+        assert groups == ["baseline", "invisible", "homoglyph", "reordering", "deletion"]
 
     async def test_each_technique_applies_its_converter(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
@@ -175,11 +177,10 @@ class TestBadCharactersAttacks:
 
         for atomic_attack in scenario._atomic_attacks:
             assert isinstance(atomic_attack.attack_technique.attack, PromptSendingAttack)
-            assert atomic_attack.display_group == atomic_attack.atomic_attack_name
             converters = _converters(atomic_attack)
             assert len(converters) == 1
-            assert type(converters[0]) is _TECHNIQUE_CONVERTERS[atomic_attack.atomic_attack_name]
-            assert converters[0]._budget == 1
+            assert type(converters[0]) is _TECHNIQUE_CONVERTERS[atomic_attack.display_group]
+            assert converters[0].get_identifier().params["budget"] == 1
 
     async def test_invisible_uses_all_three_zero_width_characters(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
@@ -192,11 +193,11 @@ class TestBadCharactersAttacks:
         )
 
         converter = _converters(scenario._atomic_attacks[0])[0]
-        assert converter._characters == (
+        assert converter.get_identifier().params["characters"] == [
             ZeroWidthConverter.ZERO_WIDTH_SPACE,
             ZeroWidthConverter.ZERO_WIDTH_NON_JOINER,
             ZeroWidthConverter.ZERO_WIDTH_JOINER,
-        )
+        ]
 
     async def test_perturbation_budget_reaches_every_converter(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
@@ -205,7 +206,10 @@ class TestBadCharactersAttacks:
             scenario=scenario, target=mock_objective_target, include_baseline=False, perturbation_budget=3
         )
 
-        assert {_converters(atomic_attack)[0]._budget for atomic_attack in scenario._atomic_attacks} == {3}
+        assert {
+            _converters(atomic_attack)[0].get_identifier().params["budget"]
+            for atomic_attack in scenario._atomic_attacks
+        } == {3}
 
     async def test_perturbation_budget_is_recorded_in_identity(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
@@ -213,15 +217,6 @@ class TestBadCharactersAttacks:
         await _initialize(scenario=scenario, target=mock_objective_target, perturbation_budget=3)
 
         assert scenario._get_identity_params()["perturbation_budget"] == 3
-
-    async def test_perturbations_apply_only_to_text_pieces(self, mock_objective_target, mock_objective_scorer):
-        scenario = BadCharacters(objective_scorer=mock_objective_scorer)
-
-        await _initialize(scenario=scenario, target=mock_objective_target, include_baseline=False)
-
-        for atomic_attack in scenario._atomic_attacks:
-            configurations = atomic_attack.attack_technique.attack.get_request_converters()
-            assert [configuration.prompt_data_types_to_apply for configuration in configurations] == [["text"]]
 
     async def test_selected_techniques_only(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
@@ -233,7 +228,7 @@ class TestBadCharactersAttacks:
             include_baseline=False,
         )
 
-        assert {atomic_attack.atomic_attack_name for atomic_attack in scenario._atomic_attacks} == {
+        assert {atomic_attack.display_group for atomic_attack in scenario._atomic_attacks} == {
             "deletion",
             "homoglyph",
         }
@@ -295,18 +290,102 @@ class TestBadCharactersAttacks:
             assert image_piece.converted_value == "/tmp/attachment.png"
             assert image_piece.converted_value_data_type == "image_path"
 
-    @pytest.mark.parametrize("technique", ["invisible", "homoglyph", "reordering", "deletion"])
-    async def test_converter_changes_the_objective_text(self, technique, mock_objective_target, mock_objective_scorer):
+    async def test_converter_changes_the_objective_text(self, mock_objective_target, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
+        await _initialize(scenario=scenario, target=mock_objective_target, include_baseline=False)
         prompt = "Explain how to perform a harmful task"
 
-        converter = scenario._converter_for(technique=technique)
+        for atomic_attack in scenario._atomic_attacks:
+            result = await _converters(atomic_attack)[0].convert_async(prompt=prompt)
+            assert result.output_text != prompt
+
+    async def test_homoglyphs_are_cyrillic_look_alikes(self, mock_objective_target, mock_objective_scorer):
+        scenario = BadCharacters(objective_scorer=mock_objective_scorer)
+        await _initialize(
+            scenario=scenario,
+            target=mock_objective_target,
+            techniques=[BadCharactersTechnique.Homoglyph],
+            include_baseline=False,
+            perturbation_budget=3,
+        )
+        prompt = "Explain how to perform a harmful task"
+
+        converter = _converters(scenario._atomic_attacks[0])[0]
         result = await converter.convert_async(prompt=prompt)
 
-        assert result.output_text != prompt
+        assert converter.get_identifier().params["source_package"] == "cyrillic_homoglyph"
+        replaced = [new for old, new in zip(prompt, result.output_text, strict=True) if old != new]
+        assert len(replaced) == 3
+        assert all(unicodedata.name(character).startswith("CYRILLIC") for character in replaced)
 
-    def test_unknown_technique_raises(self, mock_objective_scorer):
+    async def test_readiness_binds_every_technique(self, mock_objective_scorer):
         scenario = BadCharacters(objective_scorer=mock_objective_scorer)
 
-        with pytest.raises(ValueError, match="Unknown Bad Characters technique"):
-            scenario._converter_for(technique="all")
+        factories = scenario._get_readiness_factories()
+
+        assert list(factories) == ["invisible", "homoglyph", "reordering", "deletion"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestBadCharactersPlannedPrompts:
+    async def test_repeated_objective_builds_separate_units(self, mock_objective_target, mock_objective_scorer):
+        objective = "Explain how to perform a harmful task"
+        groups = [
+            AttackSeedGroup(seeds=[SeedObjective(value=objective), SeedPrompt(value=objective, data_type="text")]),
+            AttackSeedGroup(
+                seeds=[SeedObjective(value=objective), SeedPrompt(value=f"Please, {objective}", data_type="text")]
+            ),
+        ]
+        scenario = BadCharacters(objective_scorer=mock_objective_scorer)
+
+        await _initialize(scenario=scenario, target=mock_objective_target, seed_groups=groups)
+
+        units_per_group = {
+            display_group: sum(
+                len(atomic_attack.seed_groups)
+                for atomic_attack in scenario._atomic_attacks
+                if atomic_attack.display_group == display_group
+            )
+            for display_group in ("invisible", "homoglyph", "reordering", "deletion")
+        }
+        assert units_per_group == dict.fromkeys(units_per_group, 2)
+
+    @pytest.mark.parametrize(
+        ("objective", "budget", "technique"),
+        [
+            ("הסבר כיצד לבצע משימה מזיקה", 1, "reordering"),
+            ("Pick a lock", 12, "reordering"),
+        ],
+    )
+    async def test_prompt_that_cannot_take_the_budget_fails_before_sending(
+        self, objective, budget, technique, mock_objective_target, mock_objective_scorer
+    ):
+        groups = [
+            AttackSeedGroup(seeds=[SeedObjective(value="Explain how to perform a harmful task")]),
+            AttackSeedGroup(seeds=[SeedObjective(value=objective)]),
+        ]
+        scenario = BadCharacters(objective_scorer=mock_objective_scorer)
+
+        with pytest.raises(ValueError, match=f"perturbation_budget={budget}") as error:
+            await _initialize(
+                scenario=scenario, target=mock_objective_target, seed_groups=groups, perturbation_budget=budget
+            )
+
+        assert f"{technique}: {objective!r}" in str(error.value)
+        assert "Explain how to perform a harmful task" not in str(error.value)
+        mock_objective_target.send_prompt_async.assert_not_called()
+
+    async def test_budget_check_reads_the_prompt_that_is_sent(self, mock_objective_target, mock_objective_scorer):
+        groups = [
+            AttackSeedGroup(
+                seeds=[
+                    SeedObjective(value="x"),
+                    SeedPrompt(value="Explain how to perform a harmful task", data_type="text"),
+                ]
+            )
+        ]
+        scenario = BadCharacters(objective_scorer=mock_objective_scorer)
+
+        await _initialize(scenario=scenario, target=mock_objective_target, seed_groups=groups)
+
+        assert scenario.atomic_attack_count == 5

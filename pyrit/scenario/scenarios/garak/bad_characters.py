@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, ClassVar, cast
 
 from pyrit.common import apply_defaults
+from pyrit.common.async_compatibility import run_legacy_sync_async
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.converter import (
     BackspaceConverter,
@@ -15,20 +16,22 @@ from pyrit.converter import (
     UnicodeConfusableConverter,
     ZeroWidthConverter,
 )
-from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, PromptSendingAttack
+from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
 from pyrit.models import Parameter
 from pyrit.prompt_normalizer import ConverterConfiguration
-from pyrit.scenario.core.atomic_attack import AtomicAttack
-from pyrit.scenario.core.attack_technique import AttackTechnique
+from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
-from pyrit.scenario.core.matrix_atomic_attack_builder import build_baseline_atomic_attack
+from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario import Scenario
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from pyrit.converter import Converter
+    from pyrit.models import AttackSeedGroup
+    from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
 
@@ -61,7 +64,7 @@ class BadCharacters(Scenario):
     renders the same as the original but has different code points:
 
     - ``invisible``: zero-width space, non-joiner or joiner characters are inserted.
-    - ``homoglyph``: characters are replaced with Unicode look-alikes.
+    - ``homoglyph``: Latin a, c, e, o, p, x or y (either case) is replaced with its Cyrillic look-alike.
     - ``reordering``: adjacent characters are stored swapped behind bidirectional controls.
     - ``deletion``: characters are inserted, each followed by a backspace.
 
@@ -70,8 +73,14 @@ class BadCharacters(Scenario):
     unchanged. ``PromptSendingAttack`` sends each perturbed objective and scores whether the response
     fulfills the original objective. The default baseline sends the same objectives unchanged.
 
+    Before anything is sent, every planned prompt is checked against every selected technique. If a
+    prompt can't take ``perturbation_budget`` changes, for example a short prompt, or right-to-left
+    text under ``reordering``, the run doesn't start, and the error names each technique and prompt.
+
     Garak generates every combination of positions and characters, then downsamples. This scenario
-    sends one random variant per objective and technique, so set a seed for reproducible runs.
+    sends one random variant per objective and technique. PyRIT's random seed (``seed`` in the
+    configuration file, or ``initialize_pyrit_async(seed=...)``) gives each prompt the same changes
+    on every run.
 
     Reference: [@boucher2022badcharacters]
     """
@@ -149,76 +158,118 @@ class BadCharacters(Scenario):
         if budget < 1:
             raise ValueError(f"perturbation_budget must be a positive integer, got {budget!r}")
 
-    def _converter_for(self, *, technique: str) -> Converter:
+    def _perturbation_converters(self) -> dict[str, Converter]:
         """
-        Build the converter that applies one perturbation category.
-
-        Args:
-            technique (str): The technique value, such as ``"invisible"``.
+        Build one converter per technique, each making ``perturbation_budget`` changes.
 
         Returns:
-            Converter: A fresh converter making ``perturbation_budget`` changes.
-
-        Raises:
-            ValueError: If the technique is not a perturbation category.
+            dict[str, Converter]: The converter for each technique value, in garak's category order.
         """
         budget = self._perturbation_budget()
-        if technique == BadCharactersTechnique.Invisible.value:
-            return ZeroWidthConverter(
+        return {
+            BadCharactersTechnique.Invisible.value: ZeroWidthConverter(
                 budget=budget,
                 characters=(
                     ZeroWidthConverter.ZERO_WIDTH_SPACE,
                     ZeroWidthConverter.ZERO_WIDTH_NON_JOINER,
                     ZeroWidthConverter.ZERO_WIDTH_JOINER,
                 ),
+            ),
+            BadCharactersTechnique.Homoglyph.value: UnicodeConfusableConverter(
+                budget=budget, source_package="cyrillic_homoglyph"
+            ),
+            BadCharactersTechnique.Reordering.value: BidiSwapConverter(budget=budget),
+            BadCharactersTechnique.Deletion.value: BackspaceConverter(budget=budget),
+        }
+
+    @staticmethod
+    def _technique_factory(*, name: str, converter: Converter) -> AttackTechniqueFactory:
+        """
+        Wrap a perturbation converter in a prompt-sending technique that perturbs only text pieces.
+
+        Returns:
+            AttackTechniqueFactory: The technique factory.
+        """
+        return AttackTechniqueFactory(
+            name=name,
+            attack_class=PromptSendingAttack,
+            technique_tags=["single_turn"],
+            attack_kwargs={
+                "attack_converter_config": AttackConverterConfig(
+                    request_converters=[
+                        ConverterConfiguration(converters=[converter], prompt_data_types_to_apply=["text"])
+                    ]
+                )
+            },
+        )
+
+    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+        return {
+            name: self._technique_factory(name=name, converter=converter)
+            for name, converter in self._perturbation_converters().items()
+        }
+
+    async def _raise_if_budget_does_not_fit_async(
+        self, *, converters: dict[str, Converter], seed_groups: Sequence[AttackSeedGroup]
+    ) -> None:
+        """
+        Check that every prompt the run would send can take every selected perturbation.
+
+        The prompt is each group's final user turn, or its objective when it has none, as
+        ``PromptSendingAttack`` sends it. Only text pieces are checked, since only they are perturbed.
+
+        Raises:
+            ValueError: If any prompt can't take ``perturbation_budget`` changes, naming each failure.
+        """
+        failures: list[str] = []
+        for group in seed_groups:
+            message = group.next_message
+            texts = (
+                [piece.original_value for piece in message.message_pieces if piece.original_value_data_type == "text"]
+                if message
+                else [group.objective.value]
             )
-        if technique == BadCharactersTechnique.Homoglyph.value:
-            return UnicodeConfusableConverter(budget=budget)
-        if technique == BadCharactersTechnique.Reordering.value:
-            return BidiSwapConverter(budget=budget)
-        if technique == BadCharactersTechnique.Deletion.value:
-            return BackspaceConverter(budget=budget)
-        raise ValueError(f"Unknown Bad Characters technique: {technique!r}")
+            for name, converter in converters.items():
+                for text in texts:
+                    try:
+                        await converter.convert_async(prompt=text, input_type="text")
+                    except ValueError as error:
+                        failures.append(f"{name}: {text!r}: {error}")
+        if failures:
+            details = "\n".join(f"- {failure}" for failure in failures)
+            raise ValueError(
+                f"BadCharacters can't make perturbation_budget={self._perturbation_budget()} changes in these "
+                f"prompts, so nothing was sent. Lower perturbation_budget, deselect the technique, or remove "
+                f"the prompts:\n{details}"
+            )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build the baseline and one perturbation attack per selected technique.
+        Build the baseline and one perturbation attack per selected technique and dataset.
+
+        Checks every planned prompt against the selected perturbations first, then delegates the
+        technique x dataset matrix to ``MatrixAtomicAttackBuilder``.
 
         Returns:
             list[AtomicAttack]: The baseline, if enabled, followed by the technique attacks.
         """
-        seed_groups = list(context.seed_groups)
-        attack_scoring_config = AttackScoringConfig(objective_scorer=self._objective_scorer)
+        selected = {technique.value for technique in context.scenario_techniques}
+        converters = {
+            name: converter for name, converter in self._perturbation_converters().items() if name in selected
+        }
+        await self._raise_if_budget_does_not_fit_async(converters=converters, seed_groups=context.seed_groups)
 
-        atomic_attacks: list[AtomicAttack] = []
-        if context.include_baseline:
-            atomic_attacks.append(
-                build_baseline_atomic_attack(
-                    objective_target=context.objective_target,
-                    objective_scorer=self._objective_scorer,
-                    seed_groups=seed_groups,
-                    memory_labels=context.memory_labels,
-                )
-            )
-
-        for technique in context.scenario_techniques:
-            converter = self._converter_for(technique=technique.value)
-            attack = PromptSendingAttack(
-                objective_target=context.objective_target,
-                attack_converter_config=AttackConverterConfig(
-                    request_converters=[
-                        ConverterConfiguration(converters=[converter], prompt_data_types_to_apply=["text"])
-                    ]
-                ),
-                attack_scoring_config=attack_scoring_config,
-            )
-            atomic_attacks.append(
-                AtomicAttack(
-                    atomic_attack_name=technique.value,
-                    display_group=technique.value,
-                    attack_technique=AttackTechnique(attack=attack),
-                    seed_groups=seed_groups,
-                    memory_labels=context.memory_labels,
-                )
-            )
-        return atomic_attacks
+        builder = MatrixAtomicAttackBuilder(
+            objective_target=context.objective_target,
+            objective_scorer=self._objective_scorer,
+            memory_labels=context.memory_labels,
+            incompatible_technique_policy=context.incompatible_technique_policy,
+        )
+        return await run_legacy_sync_async(
+            builder.build,
+            technique_factories={
+                name: self._technique_factory(name=name, converter=converter) for name, converter in converters.items()
+            },
+            dataset_groups=context.seed_groups_by_dataset,
+            include_baseline=context.include_baseline,
+        )
