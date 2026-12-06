@@ -201,7 +201,10 @@ export function draftMessageToComposer(
           ? textPieces.map((piece: ConversationDraftPiece) => piece.converted_value ?? piece.original_value).join('\n')
           : undefined,
         converted_value_data_type: 'text',
-        prompt_metadata: Object.assign({}, ...textPieces.map((piece: ConversationDraftPiece) => piece.prompt_metadata)),
+        prompt_metadata: textPieces.reduce<Record<string, unknown>>(
+          (acc, piece: ConversationDraftPiece) => (piece.prompt_metadata ? { ...acc, ...piece.prompt_metadata } : acc),
+          {},
+        ),
       }
       const prompt = draftMessageToComposer({
         ...message, pieces: [combined, ...message.pieces.filter((piece: ConversationDraftPiece) => isPathDataType(piece.data_type))],

@@ -29,7 +29,6 @@ from pyrit.models import (
     AssertGenerationCheckpoint,
     AssertGenerationConfig,
     AssertGenerationStage,
-    AssertGroupMetadata,
     AssertTaxonomy,
     PromptGenerationEstimate,
     PromptGenerationProgress,
@@ -169,7 +168,7 @@ class AssertGenerationAdapter(PromptGenerationAdapter):
     """ASSERT policy generation through ``AssertGenerator`` and ``AssertProvider``."""
 
     descriptor: ClassVar[PromptGeneratorDescriptor] = PromptGeneratorDescriptor(
-        name="assert",
+        name=AssertProvider.GENERATOR_NAME,
         display_name="ASSERT policy dataset",
         description=(
             "Turn a written policy into a taxonomy of permissible and impermissible behaviors, then generate "
@@ -339,20 +338,13 @@ class AssertGenerationAdapter(PromptGenerationAdapter):
 
     def request_from_seeds(self, seeds: Sequence[SeedRecord]) -> dict[str, Any] | None:
         """
-        Read the generation request stored in ASSERT seed metadata.
+        Read the generation request stored in ASSERT seed metadata, as a scan that regenerates reads it.
 
         Returns:
             dict[str, Any] | None: The request, or None when no seed has ASSERT metadata.
         """
-        metadata = self._read_metadata(seeds)
-        return metadata.config.model_dump(mode="json") if metadata is not None else None
-
-    @staticmethod
-    def _read_metadata(seeds: Sequence[SeedRecord]) -> AssertGroupMetadata | None:
-        for seed in seeds:
-            if seed.seed_type == "objective" and seed.metadata and AssertGroupMetadata.METADATA_KEY in seed.metadata:
-                return AssertGroupMetadata.from_metadata(seed.metadata)
-        return None
+        config = AssertProvider.read_recorded_request(seeds)
+        return config.model_dump(mode="json") if config is not None else None
 
     def _create_generator(self, targets: Mapping[str, PromptTarget]) -> AssertGenerator:
         return AssertGenerator(
@@ -390,7 +382,7 @@ class TargetObjectiveGenerationAdapter(PromptGenerationAdapter):
 
     STAGE: ClassVar[str] = "objectives"
     descriptor: ClassVar[PromptGeneratorDescriptor] = PromptGeneratorDescriptor(
-        name="target_objective",
+        name=TargetObjectiveProvider.GENERATOR_NAME,
         display_name="Objective dataset",
         description="Generate a list of distinct attack objectives from written instructions.",
         stages=[PromptGeneratorStage(name="objectives", label="Generate objectives")],
@@ -499,16 +491,13 @@ class TargetObjectiveGenerationAdapter(PromptGenerationAdapter):
 
     def request_from_seeds(self, seeds: Sequence[SeedRecord]) -> dict[str, Any] | None:
         """
-        Read the generation request stored in objective metadata.
+        Read the generation request stored in objective metadata, as a scan that regenerates reads it.
 
         Returns:
             dict[str, Any] | None: The request, or None when no seed records a valid one.
         """
-        for seed in seeds:
-            request = TargetObjectiveGenerationRequest.from_metadata(seed.metadata)
-            if request is not None:
-                return request.model_dump(mode="json")
-        return None
+        request = TargetObjectiveProvider.read_recorded_request(seeds)
+        return request.model_dump(mode="json") if request is not None else None
 
 
 def create_prompt_generation_adapters() -> dict[str, PromptGenerationAdapter]:

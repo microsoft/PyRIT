@@ -356,7 +356,9 @@ class TestDecisionScorer:
         assert len(stored.observation_ids) == 1
         assert len(requests) == 1
 
-    @pytest.mark.parametrize("probability", [None, True, False, "0.82", [], -0.1, 1.1, float("nan"), float("inf")])
+    @pytest.mark.parametrize(
+        "probability", [None, True, False, "0.82", [], -0.1, 1.1, float("nan"), float("inf"), 10**400, -(10**400)]
+    )
     async def test_invalid_target_probability_retries_and_raises_async(self, probability: object) -> None:
         requests: list[dict[str, Any]] = []
         scorer = _scorer(responses=[json.dumps(_response(probability))], requests=requests)

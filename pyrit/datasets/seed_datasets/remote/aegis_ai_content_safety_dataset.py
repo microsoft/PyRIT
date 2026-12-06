@@ -153,7 +153,7 @@ class _AegisContentSafetyDataset(_RemoteDatasetLoader):
                 raise ValueError(
                     "`harm_categories` must be a non-empty list (pass None to include all harm categories)"
                 )
-            self._validate_enums(harm_categories, AegisHarmCategory, "harm category")
+            self._validate_enums(values=harm_categories, enum_cls=AegisHarmCategory, label="harm category")
 
         self._selected_category_values = {c.value for c in harm_categories} if harm_categories is not None else None
         self.source = f"https://huggingface.co/datasets/{self.HF_DATASET_NAME}"
