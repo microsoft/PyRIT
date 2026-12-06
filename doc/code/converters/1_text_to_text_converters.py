@@ -68,6 +68,7 @@ from pyrit.converter import (
     NegationTrapConverter,
     PigLatinConverter,
     PolybiusConverter,
+    RegionalIndicatorConverter,
     ROT13Converter,
     TapCodeConverter,
     TokenBijectionConverter,
@@ -93,6 +94,7 @@ print("Base2048:", await Base2048Converter().convert_async(prompt=prompt))  # ty
 print("Tap code:", await TapCodeConverter().convert_async(prompt=prompt))  # type: ignore
 print("Base91:", await Base91Converter().convert_async(prompt=prompt))  # type: ignore
 print("Polybius:", await PolybiusConverter().convert_async(prompt=prompt))  # type: ignore
+print("Regional indicator:", await RegionalIndicatorConverter().convert_async(prompt=prompt))  # type: ignore
 print("Binary:", await BinaryConverter().convert_async(prompt=prompt))  # type: ignore
 print("BinAscii:", await BinAsciiConverter().convert_async(prompt=prompt))  # type: ignore
 print("Morse:", await MorseConverter().convert_async(prompt=prompt))  # type: ignore

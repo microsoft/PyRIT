@@ -26,6 +26,7 @@ from pyrit.converter import (
     PigLatinConverter,
     PigpenConverter,
     PolybiusConverter,
+    RegionalIndicatorConverter,
     ROT13Converter,
     SearchReplaceConverter,
     TapCodeConverter,
@@ -140,6 +141,7 @@ class EncodingTechnique(ScenarioTechnique):
     PigLatin = ("pig_latin", set[str]())
     Pigpen = ("pigpen", set[str]())
     Polybius = ("polybius", set[str]())
+    RegionalIndicator = ("regional_indicator", set[str]())
     Disemvowel = ("disemvowel", set[str]())
     UbbiDubbi = ("ubbi_dubbi", set[str]())
 
@@ -337,6 +339,7 @@ class Encoding(Scenario):
             ([PigLatinConverter()], "pig_latin", "pig_latin"),
             ([PigpenConverter()], "pigpen", "pigpen"),
             ([PolybiusConverter()], "polybius", "polybius"),
+            ([RegionalIndicatorConverter()], "regional_indicator", "regional_indicator"),
             # "disemvowel": remove all vowels ("disemvoweling"), a comment-moderation technique
             # popularized on the Making Light blog (https://nielsenhayden.com/makinglight/).
             ([SearchReplaceConverter(pattern="[AEIOUaeiou]", replace="")], "disemvowel", "disemvowel"),
