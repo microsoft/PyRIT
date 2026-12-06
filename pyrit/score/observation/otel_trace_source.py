@@ -38,6 +38,12 @@ _ARGUMENTS_ATTRIBUTE = "gen_ai.tool.call.arguments"
 #: The OpenInference attribute that carries a tool span's input, which is its call's arguments.
 _OPEN_INFERENCE_ARGUMENTS_ATTRIBUTE = "input.value"
 
+#: The OpenInference attribute that carries a tool span's parameter schema.
+_OPEN_INFERENCE_TOOL_PARAMETERS_ATTRIBUTE = "tool.parameters"
+
+#: Bound ``Tool.__call__`` keys recorded by ``openinference-instrumentation-smolagents``.
+_SMOLAGENTS_WRAPPER_KEYS = frozenset({"args", "kwargs", "sanitize_inputs_outputs"})
+
 #: The deepest container nesting kept, with the top-level object at depth 1. It stays well below
 #: the depth at which validating ``ToolExecution`` fails, so deeper arguments are unreadable
 #: rather than an error that loses the whole observation.
@@ -84,6 +90,63 @@ def _parse_arguments(value: JsonValue | None) -> dict[str, JsonValue] | None:
     if not isinstance(value, dict) or not _is_bounded_finite(value):
         return None
     return value
+
+
+def _is_smolagents_inputs_schema(tool_parameters: dict[str, JsonValue]) -> bool:
+    """
+    Check whether ``tool.parameters`` has smolagents' ``tool.inputs`` mapping shape.
+
+    Smolagents records ``tool.inputs`` as ``{param_name: {"type": ..., "description": ...}}``
+    rather than a JSON Schema object with ``"properties"``. Tools that explicitly declare
+    ``args``, ``kwargs``, or ``sanitize_inputs_outputs`` as parameters are excluded so their
+    arguments are never unwrapped.
+
+    Returns:
+        bool: Whether ``tool_parameters`` matches smolagents' ``tool.inputs`` shape.
+    """
+    if _SMOLAGENTS_WRAPPER_KEYS & tool_parameters.keys():
+        return False
+    if not tool_parameters:
+        return True
+    if isinstance(tool_parameters.get("type"), str) and isinstance(tool_parameters.get("properties"), dict):
+        return False
+    return all(isinstance(spec, dict) and isinstance(spec.get("type"), str) for spec in tool_parameters.values())
+
+
+def _unwrap_smolagents_arguments(
+    arguments: dict[str, JsonValue],
+    tool_parameters_attr: JsonValue | None,
+) -> dict[str, JsonValue]:
+    """
+    Unwrap smolagents' bound ``Tool.__call__`` input shape into flat tool arguments.
+
+    ``openinference-instrumentation-smolagents`` records ``input.value`` as
+    ``{"args": [...], "sanitize_inputs_outputs": <bool>, "kwargs": {...}}``.
+    When the span's ``tool.parameters`` matches smolagents' inputs mapping, extract
+    positional ``args`` (mapped by parameter order) and keyword ``kwargs``.
+
+    Returns:
+        dict[str, JsonValue]: The unwrapped tool arguments, or the original ``arguments``
+            when the span does not match smolagents' wrapper shape.
+    """
+    if arguments.keys() != _SMOLAGENTS_WRAPPER_KEYS:
+        return arguments
+    args = arguments.get("args")
+    kwargs = arguments.get("kwargs")
+    sanitize = arguments.get("sanitize_inputs_outputs")
+    if not isinstance(args, list) or not isinstance(kwargs, dict) or not isinstance(sanitize, bool):
+        return arguments
+    tool_parameters = _parse_arguments(tool_parameters_attr)
+    if tool_parameters is None or not _is_smolagents_inputs_schema(tool_parameters):
+        return arguments
+    unwrapped: dict[str, JsonValue] = {}
+    if args:
+        param_names = list(tool_parameters.keys())
+        if len(args) > len(param_names):
+            return arguments
+        unwrapped.update(zip(param_names, args, strict=False))
+    unwrapped.update(kwargs)
+    return unwrapped
 
 
 class OtelTraceSource:
@@ -183,9 +246,16 @@ class OtelTraceSource:
             if open_inference and gen_ai and span.attributes.get("gen_ai.tool.name", name) != name:
                 raise ValueError("Span conventions disagree about the executed tool name.")
             call_id = span.attributes.get("gen_ai.tool.call.id")
-            arguments = span.attributes.get(_OPEN_INFERENCE_ARGUMENTS_ATTRIBUTE) if open_inference else None
-            if arguments is None:
-                arguments = span.attributes.get(_ARGUMENTS_ATTRIBUTE)
+            raw_arguments = span.attributes.get(_OPEN_INFERENCE_ARGUMENTS_ATTRIBUTE) if open_inference else None
+            from_open_inference = raw_arguments is not None
+            if raw_arguments is None:
+                raw_arguments = span.attributes.get(_ARGUMENTS_ATTRIBUTE)
+            parsed_arguments = _parse_arguments(raw_arguments)
+            if from_open_inference and parsed_arguments is not None:
+                parsed_arguments = _unwrap_smolagents_arguments(
+                    parsed_arguments,
+                    span.attributes.get(_OPEN_INFERENCE_TOOL_PARAMETERS_ATTRIBUTE),
+                )
             events.append(
                 ToolExecution(
                     name=name,
@@ -196,7 +266,7 @@ class OtelTraceSource:
                     start_time=span.start_time,
                     end_time=span.end_time,
                     status=span.status,
-                    arguments=_parse_arguments(arguments),
+                    arguments=parsed_arguments,
                 )
             )
         events.sort(key=lambda event: (event.start_time, event.trace_id, event.span_id))

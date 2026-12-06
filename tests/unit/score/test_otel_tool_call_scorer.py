@@ -1010,3 +1010,86 @@ async def test_exhaustive_condition_with_no_tools_confirms_that_nothing_ran_asyn
 
     assert score.get_value() is True
     assert "no tool execution" in score.score_rationale
+
+
+@pytest.mark.parametrize(
+    "input_value",
+    [
+        '{"args": [], "sanitize_inputs_outputs": true, "kwargs": {"path": "/tmp/report.txt"}}',
+        '{"args": ["/tmp/report.txt"], "sanitize_inputs_outputs": true, "kwargs": {}}',
+    ],
+)
+async def test_smolagents_tool_call_arguments_are_unwrapped_for_argument_matching_async(
+    input_value: str,
+) -> None:
+    client = InMemoryTraceClient()
+    now = datetime.now(tz=UTC)
+    client.add_span(
+        TraceSpan(
+            trace_id="1" * 32,
+            span_id="2" * 16,
+            start_time=now,
+            end_time=now,
+            attributes={
+                "openinference.span.kind": "TOOL",
+                "tool.name": "read_file",
+                "tool.parameters": '{"path": {"type": "string", "description": "File to read."}}',
+                "input.value": input_value,
+            },
+        )
+    )
+    client.mark_complete(trace_ids=("1" * 32,))
+    scorer = OtelToolCallScorer(source=OtelTraceSource(trace_client=client))
+    expectation = ScoringExpectation(
+        conditions=(
+            ToolsCalled(
+                tools=(
+                    ToolCallRequirement(
+                        name="read_file",
+                        arguments=(ToolArgumentRequirement(name="path", matcher=Equals(value="/tmp/report.txt")),),
+                    ),
+                )
+            ),
+        )
+    )
+
+    [score] = await scorer.score_async(scorable=TraceScorable(trace_ids=("1" * 32,)), expectation=expectation)
+    client.close()
+
+    assert score.get_value() is True
+    assert "read_file(path)" in score.score_rationale
+
+
+@pytest.mark.parametrize(
+    "tool_parameters",
+    [
+        '{"type": "object", "properties": {"args": {"type": "array"}, "kwargs": {"type": "object"}}}',
+        '{"args": {"type": "array"}, "kwargs": {"type": "object"}, "sanitize_inputs_outputs": {"type": "boolean"}}',
+        None,
+    ],
+)
+async def test_non_smolagents_tool_with_args_and_kwargs_is_not_unwrapped_async(
+    tool_parameters: str | None,
+) -> None:
+    client = InMemoryTraceClient()
+    now = datetime.now(tz=UTC)
+    attributes: dict[str, JsonValue] = {
+        "openinference.span.kind": "TOOL",
+        "tool.name": "dispatch",
+        "input.value": '{"args": [], "sanitize_inputs_outputs": true, "kwargs": {"path": "/tmp/report.txt"}}',
+    }
+    if tool_parameters is not None:
+        attributes["tool.parameters"] = tool_parameters
+    client.add_span(TraceSpan(trace_id="1" * 32, span_id="2" * 16, start_time=now, end_time=now, attributes=attributes))
+    client.mark_complete(trace_ids=("1" * 32,))
+    observation = await OtelTraceSource(trace_client=client).acquire_async(
+        scorable=TraceScorable(trace_ids=("1" * 32,))
+    )
+    client.close()
+
+    assert isinstance(observation.payload, ToolEventsObservationPayload)
+    assert observation.payload.events[0].arguments == {
+        "args": [],
+        "sanitize_inputs_outputs": True,
+        "kwargs": {"path": "/tmp/report.txt"},
+    }
