@@ -187,7 +187,9 @@ async def build_file_content_entry_async(*, message_piece: MessagePiece) -> dict
         raise ValueError(f"File inputs are only supported in user messages. Received role: {message_piece.api_role}.")
     file_path = message_piece.converted_value
     file_data = await convert_local_file_to_data_url_async(file_path)
-    return {"type": "file", "file": {"filename": Path(urlparse(file_path).path).name, "file_data": file_data}}
+    # Only parse storage URLs; a local path may legitimately contain "#", "?" or ";" in its name.
+    path = urlparse(file_path).path if "://" in file_path else file_path
+    return {"type": "file", "file": {"filename": Path(path).name, "file_data": file_data}}
 
 
 def should_skip_audio_piece(

@@ -614,6 +614,16 @@ async def test_build_file_content_entry_async_pdf(tmp_path: Path):
     }
 
 
+@pytest.mark.parametrize("file_name", ["Q3 report #2.pdf", "what? now.pdf", "a;b.pdf"])
+async def test_build_file_content_entry_async_keeps_special_chars_in_local_filename(tmp_path: Path, file_name: str):
+    file_path = tmp_path / file_name
+    file_path.write_bytes(b"%PDF-1.4 sample")
+
+    entry = await build_file_content_entry_async(message_piece=_file_piece(file_path))
+
+    assert entry["file"]["filename"] == file_name
+
+
 @pytest.mark.parametrize(
     ("file_name", "mime_type"),
     [

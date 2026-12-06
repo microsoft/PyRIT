@@ -504,9 +504,11 @@ class OpenAIResponseTarget(OpenAITarget):
                 f"File inputs are only supported in user or developer messages. Received role: {piece.api_role}."
             )
         file_data = await convert_local_file_to_data_url_async(piece.converted_value)
+        # Only parse storage URLs; a local path may legitimately contain "#", "?" or ";" in its name.
+        file_path = urlparse(piece.converted_value).path if "://" in piece.converted_value else piece.converted_value
         file_item: ResponseInputFileParam = {
             "type": "input_file",
-            "filename": Path(urlparse(piece.converted_value).path).name,
+            "filename": Path(file_path).name,
             "file_data": file_data,
         }
         return dict(file_item)

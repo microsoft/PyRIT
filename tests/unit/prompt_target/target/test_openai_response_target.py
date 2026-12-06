@@ -2510,6 +2510,18 @@ def pdf_path(tmp_path) -> str:
 PDF_DATA_URL = f"data:application/pdf;base64,{base64.b64encode(b'%PDF-1.4 sample').decode()}"
 
 
+@pytest.mark.parametrize("file_name", ["Q3 report #2.pdf", "what? now.pdf", "a;b.pdf"])
+async def test_build_input_for_multi_modal_async_keeps_special_chars_in_local_filename(
+    target: OpenAIResponseTarget, tmp_path, file_name: str
+):
+    path = tmp_path / file_name
+    path.write_bytes(b"%PDF-1.4 sample")
+
+    result = await target._build_input_for_multi_modal_async([Message(message_pieces=[_file_piece(path=str(path))])])
+
+    assert result[0]["content"][0]["filename"] == file_name
+
+
 def test_default_capabilities_accept_binary_path(target: OpenAIResponseTarget, pdf_path: str):
     file_only = Message(message_pieces=[_file_piece(path=pdf_path)])
     text_and_file = Message(message_pieces=[_text_piece(text="Summarize this"), _file_piece(path=pdf_path)])
