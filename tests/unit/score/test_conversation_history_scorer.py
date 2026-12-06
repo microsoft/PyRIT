@@ -3,7 +3,6 @@
 
 import copy
 import uuid
-from typing import assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -47,7 +46,7 @@ from pyrit.score import (
     TrueFalseScorer,
     create_conversation_scorer,
 )
-from pyrit.score.scorer import SnapshotParticipation, _is_snapshot_participation
+from pyrit.score.scorer import _is_snapshot_participation
 
 LINE_BREAKS = ("\n", "\r", "\r\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
 
@@ -1821,10 +1820,5 @@ async def test_conversation_scorer_preserves_line_endings_for_wrapped_scorer_asy
     ("value", "valid"),
     [({"0": {"1": None}}, True), ({"0": {"01": None}}, False), ({"0": {"1": 2}}, False)],
 )
-def test_snapshot_participation_narrows_only_valid_trees(value: object, valid: bool):
-    if _is_snapshot_participation(value):
-        assert valid
-        assert_type(value, SnapshotParticipation)
-        assert_type(value["0"], SnapshotParticipation | None)
-    else:
-        assert not valid
+def test_snapshot_participation_accepts_only_valid_trees(value: object, valid: bool):
+    assert _is_snapshot_participation(value) == valid

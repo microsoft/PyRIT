@@ -9,7 +9,7 @@ import uuid
 from abc import abstractmethod
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeAlias, TypeGuard, TypeVar, cast, final, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeAlias, TypeVar, cast, final, overload
 
 from pyrit.common import print_deprecation_message
 from pyrit.common.task_utils import gather_with_cleanup_async
@@ -80,8 +80,8 @@ def _read_snapshot_participation(score: Score) -> SnapshotParticipation | None:
     Returns:
         The validated child tree, or ``None`` when it is absent or invalid.
     """
-    raw = score._snapshot_participation
-    return raw if _is_snapshot_participation(raw) else None
+    raw: Any = score._snapshot_participation
+    return cast("SnapshotParticipation", raw) if _is_snapshot_participation(raw) else None
 
 
 def _keeps_float_feedback(score: Score) -> bool:
@@ -96,7 +96,7 @@ def _keeps_float_feedback(score: Score) -> bool:
     return FloatFeedback.read(score) is not None
 
 
-def _is_snapshot_participation(value: object) -> TypeGuard[SnapshotParticipation]:
+def _is_snapshot_participation(value: Any) -> bool:
     """
     Validate persisted participation metadata before using it to skip a freshness check.
 
