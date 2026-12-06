@@ -69,6 +69,7 @@ if TYPE_CHECKING:
     from pyrit.converter.dra_converter import DRAConverter, DRATemplate
     from pyrit.converter.ecoji_converter import EcojiConverter
     from pyrit.converter.emoji_converter import EmojiConverter
+    from pyrit.converter.fenced_code_converter import FencedCodeConverter, ProgramSelectionError
     from pyrit.converter.first_letter_converter import FirstLetterConverter
     from pyrit.converter.flip_converter import FlipConverter
     from pyrit.converter.fullwidth_converter import FullwidthConverter
@@ -219,6 +220,8 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "DRATemplate": "pyrit.converter.dra_converter",
     "EcojiConverter": "pyrit.converter.ecoji_converter",
     "EmojiConverter": "pyrit.converter.emoji_converter",
+    "FencedCodeConverter": "pyrit.converter.fenced_code_converter",
+    "ProgramSelectionError": "pyrit.converter.fenced_code_converter",
     "FirstLetterConverter": "pyrit.converter.first_letter_converter",
     "FlipConverter": "pyrit.converter.flip_converter",
     "FullwidthConverter": "pyrit.converter.fullwidth_converter",
