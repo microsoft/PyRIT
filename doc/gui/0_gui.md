@@ -348,9 +348,8 @@ names its dataset. A row's **Edit** button opens a drawer with a card for its ob
 any simulated conversation, and each turn. Edit text, choose a turn's role, replace or
 remove a turn's image, audio, or video, attach a file to a turn, or remove a card;
 **Add objective** and **Add turn** add to the row. Harm categories apply to every seed in
-the row, and
-typing one that isn't listed adds it. A simulated conversation's settings show but aren't
-edited here. When PyRIT rejects a value, the drawer says so on that field. PyRIT keeps a
+the row, and typing one that isn't listed adds it. A simulated conversation's settings
+show but aren't edited here. When PyRIT rejects a value, the drawer says so on that field. PyRIT keeps a
 stored row's objective, and a row stored as one seed without a group can't take more seeds,
 so the drawer disables those changes and says why. A row's last seed goes with **Delete**.
 

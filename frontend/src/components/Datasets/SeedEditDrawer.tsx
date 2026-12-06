@@ -82,8 +82,8 @@ function Conflicts({ conflicts, onResolve }: { conflicts: readonly DraftConflict
       <strong>{conflict.message}</strong>
       {conflict.theirs != null ? <p className={styles.conflictValue}>{conflict.theirs}</p> : null}
       <div className={styles.actions}>
-        <Button size="small" onClick={() => { onResolve(conflict, true) }}>Use theirs</Button>
-        <Button size="small" appearance="subtle" onClick={() => { onResolve(conflict, false) }}>Keep mine</Button>
+        <Button className={styles.touchTarget} size="small" onClick={() => { onResolve(conflict, true) }}>Use theirs</Button>
+        <Button className={styles.touchTarget} size="small" appearance="subtle" onClick={() => { onResolve(conflict, false) }}>Keep mine</Button>
       </div>
     </div>
   ))
@@ -163,6 +163,7 @@ export default function SeedEditDrawer({
         )}
         <Button
           ref={register(seed.key)}
+          className={styles.touchTarget}
           size="small"
           icon={<AttachRegular />}
           onClick={() => { choose((file) => { onChange(withFile(row, seed.key, file)) }) }}
@@ -171,7 +172,7 @@ export default function SeedEditDrawer({
         </Button>
         {/* A row's last seed goes with Delete, which confirms first. */}
         {row.seeds.length > 1 ? (
-          <Button size="small" appearance="subtle" icon={<DeleteRegular />} onClick={() => { onChange(withoutSeed(row, seed.key)) }}>
+          <Button className={styles.touchTarget} size="small" appearance="subtle" icon={<DeleteRegular />} onClick={() => { onChange(withoutSeed(row, seed.key)) }}>
             {`Remove ${kind}`}
           </Button>
         ) : null}
@@ -243,6 +244,7 @@ export default function SeedEditDrawer({
           ) : null}
           {section.kind === 'turn' ? (
             <Button
+              className={styles.touchTarget}
               size="small"
               appearance="subtle"
               icon={<AttachRegular />}

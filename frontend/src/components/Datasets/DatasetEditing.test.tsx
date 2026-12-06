@@ -746,6 +746,9 @@ describe('editing a dataset on its page', () => {
     expect(screen.getByRole('dialog', { name: 'Delete from dataset?' })).toBe(dialog)
     await held.settle({ reject: apiError(503, { detail: 'Dataset mutation could not be stored.' }) })
     expect(await within(dialog).findByText('Dataset mutation could not be stored.')).toBeInTheDocument()
+    // Once the delete answers, Cancel closes the dialog again.
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => { expect(screen.queryByRole('dialog', { name: 'Delete from dataset?' })).not.toBeInTheDocument() })
   })
 
   it.each([

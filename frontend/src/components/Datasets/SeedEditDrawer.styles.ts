@@ -1,5 +1,7 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
+import { mobileTouchTarget } from '@/styles/touchTargets'
+
 export const useSeedEditDrawerStyles = makeStyles({
   drawer: {
     width: '36rem',
@@ -21,6 +23,7 @@ export const useSeedEditDrawerStyles = makeStyles({
   },
   cardHeader: {
     display: 'flex',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: tokens.spacingHorizontalS,
   },
@@ -31,7 +34,9 @@ export const useSeedEditDrawerStyles = makeStyles({
   },
   cardRemove: {
     marginLeft: 'auto',
+    ...mobileTouchTarget,
   },
+  touchTarget: mobileTouchTarget,
   media: {
     display: 'flex',
     flexWrap: 'wrap',
