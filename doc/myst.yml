@@ -59,9 +59,24 @@ project:
         - "https://www.nccgroup.com/us/research-blog/non-deterministic-nature-of-prompt-injection/"
         - "https://www.nccgroup.com/us/research-blog/exploring-prompt-injection-attacks/"
         - "https://www.nccgroup.com/sg/research-blog/proxying-pyrit-for-fun-and-profit/"
+    # YouTube answers CI link checks with 429 or drops the connection. The
+    # video is live (its oEmbed lookup returns 200); exempt only this talk.
+    - rule: link-resolves
+      severity: ignore
+      keys:
+        - "https://www.youtube.com/watch?v=qi2DneFkRf4"
+    # Links to this repository's main branch are checked against the checkout
+    # by build_scripts/validate_docs.py, which sees the files a change adds,
+    # moves or deletes. Fetching them from github.com would test main instead.
+    - rule: link-resolves
+      severity: ignore
+      keys:
+        - "https://github.com/microsoft/PyRIT/blob/main/**"
+        - "https://github.com/microsoft/PyRIT/tree/main/**"
   toc:
     - file: index.md
     - file: security.md
+    - file: red_teaming/0_red_teaming.md
     - file: getting_started/README.md
       children:
         - file: getting_started/install.md
@@ -90,6 +105,7 @@ project:
                 - file: getting_started/troubleshooting/hf_aml_model_endpoint_guide.md
                 - file: getting_started/troubleshooting/score_aml_endpoint.ipynb
                 - file: getting_started/troubleshooting/guide_hf_azureml.md
+    - file: faq.md
     - file: contributing/README.md
       children:
         - file: contributing/1_git.md
@@ -113,6 +129,8 @@ project:
         - file: scanner/benchmark.ipynb
         - file: scanner/foundry.ipynb
         - file: scanner/garak.ipynb
+        - file: scanner/owasp.ipynb
+        - file: scanner/promptfoo.ipynb
         - file: scanner/technique.ipynb
     - file: code/framework.md
       children:
@@ -181,7 +199,7 @@ project:
             - file: code/scoring/6_file_write_scorer.ipynb
             - file: code/scoring/7_program_execution_scorer.ipynb
             - file: code/scoring/8_trace_evidence_scoring.ipynb
-            - file: code/scoring/multi_label_true_false.md
+            - file: code/scoring/float_scale_threshold_metrics.ipynb
             - file: code/scoring/scorer_stability.md
         - file: code/memory/0_memory.md
           children:
@@ -209,6 +227,7 @@ project:
             - file: code/scenarios/2_custom_scenario_parameters.ipynb
             - file: code/scenarios/3_adaptive_scenarios.ipynb
             - file: code/scenarios/4_scenario_suites.ipynb
+            - file: code/scenarios/5_tool_call_priming.ipynb
         - file: code/registry/0_registry.md
           children:
             - file: code/registry/1_class_registry.ipynb
@@ -260,6 +279,8 @@ project:
     - file: bibliography.md
 site:
   nav:
+    - title: Learn
+      url: /red-teaming/red-teaming
     - title: Installation
       url: /getting-started/readme
     - title: GUI
