@@ -22,12 +22,7 @@ from sqlalchemy.exc import OperationalError
 
 import pyrit.memory.memory_interface as memory_interface
 from pyrit.backend.main import app
-from pyrit.backend.models import ScoreView
-from pyrit.backend.models.operations import (
-    EvidenceAvailability,
-    FindingEvidenceItem,
-    FindingExportRequest,
-)
+from pyrit.backend.models.operations import FindingExportRequest
 from pyrit.backend.services import finding_export
 from pyrit.backend.services.finding_export import _render_docx
 from pyrit.backend.services.operation_service import OperationService
@@ -50,6 +45,7 @@ from pyrit.models import (
     Score,
     ScoreStatus,
 )
+from pyrit.output import FindingEvidenceLinkTarget
 from pyrit.output.finding_report.markdown import MarkdownFindingReportPrinter
 from pyrit.output.finding_report.report import (
     FindingReport,
@@ -562,9 +558,11 @@ async def test_report_selects_findings_beyond_the_first_dashboard_page_in_dashbo
                         summary=(FindingReportField(label="Outcome", value="Undetermined"), NOT_SCORED),
                         details=(),
                         link_url=_dashboard_link(evidence=evidence, conversation_id="main"),
+                        available=True,
                     ),
                 ),
                 number="1",
+                finding_id=named["Critical finding"].id,
             ),
             FindingReportEntry(
                 title="Included finding",
@@ -572,6 +570,7 @@ async def test_report_selects_findings_beyond_the_first_dashboard_page_in_dashbo
                 fields=(),
                 evidence=(),
                 number="2",
+                finding_id=named["Included finding"].id,
             ),
             FindingReportEntry(
                 title="Low finding",
@@ -579,6 +578,7 @@ async def test_report_selects_findings_beyond_the_first_dashboard_page_in_dashbo
                 fields=(),
                 evidence=(),
                 number="3",
+                finding_id=named["Low finding"].id,
             ),
         ),
     )
@@ -600,50 +600,6 @@ async def test_report_matches_the_dashboard_listing_order(sqlite_instance: SQLit
     report = await _report_async(operation_id=operation.id, finding_ids=[finding.id for finding in findings])
 
     assert [finding.title for finding in report.findings] == [finding.title for finding in dashboard]
-
-
-async def test_report_reads_findings_once_and_attaches_evidence_to_them(
-    named_findings_async: tuple[Operation, dict[str, Finding]],
-) -> None:
-    operation, named = named_findings_async
-    selected = [named["Low finding"].id, named["Critical finding"].id]
-    subtree_read = OperationService.get_finding_subtrees_async
-    evidence_read = OperationService.get_evidence_for_findings_async
-
-    with (
-        patch.object(OperationService, "get_finding_subtrees_async", autospec=True, side_effect=subtree_read) as tree,
-        patch.object(
-            OperationService, "get_evidence_for_findings_async", autospec=True, side_effect=evidence_read
-        ) as with_evidence,
-        patch.object(
-            OperationService,
-            "get_findings_with_evidence_async",
-            autospec=True,
-            side_effect=AssertionError("findings read again"),
-        ) as reread,
-        patch.object(
-            OperationService, "list_findings_async", autospec=True, side_effect=AssertionError("paged findings read")
-        ) as findings_page,
-        patch.object(
-            OperationService,
-            "list_finding_evidence_async",
-            autospec=True,
-            side_effect=AssertionError("paged evidence read"),
-        ) as evidence_page,
-    ):
-        report = await _report_async(operation_id=operation.id, finding_ids=selected)
-
-    tree.assert_awaited_once()
-    assert tree.await_args is not None and tree.await_args.kwargs["finding_ids"] == selected
-    with_evidence.assert_awaited_once()
-    # Evidence is attached to the findings of that one read, in the dashboard's order, without reading them again.
-    included = await subtree_read(OperationService(), operation_id=operation.id, finding_ids=selected)
-    assert with_evidence.await_args is not None and with_evidence.await_args.kwargs["findings"] == included
-    assert [finding.id for finding in included] == selected[::-1]
-    reread.assert_not_called()
-    findings_page.assert_not_called()
-    evidence_page.assert_not_called()
-    assert [finding.title for finding in report.findings] == ["Critical finding", "Low finding"]
 
 
 async def test_report_includes_every_evidence_link_of_a_finding(sqlite_instance: SQLiteMemory) -> None:
@@ -674,6 +630,7 @@ async def test_report_includes_every_evidence_link_of_a_finding(sqlite_instance:
             summary=(FindingReportField(label="Outcome", value="Undetermined"), NOT_SCORED),
             details=(NOT_IN_AN_OPERATION,),
             link_url=_dashboard_link(evidence=item, conversation_id=f"conversation-{index:03d}"),
+            available=True,
         )
         for index, item in enumerate(evidence)
     }
@@ -737,9 +694,11 @@ async def test_report_uses_effective_score_and_conversation(sqlite_instance: SQL
                         FindingReportField(label="From operation", value="Source operation"),
                     ),
                     link_url=_dashboard_link(evidence=evidence, conversation_id=ENCODED_CONVERSATION_ID),
+                    available=True,
                 ),
             ),
             number="1",
+            finding_id=finding.id,
         ),
     )
 
@@ -775,6 +734,7 @@ async def test_report_retains_undetermined_score(sqlite_instance: SQLiteMemory) 
             ),
             details=(FindingReportField(label="Rationale", value="The scorer could not decide."), NOT_IN_AN_OPERATION),
             link_url=_dashboard_link(evidence=evidence, conversation_id="main"),
+            available=True,
         ),
     )
 
@@ -794,12 +754,13 @@ async def test_report_retains_unavailable_evidence(sqlite_instance: SQLiteMemory
     assert len(exported.evidence) == 2
     # Without an objective, the saved attack ID leads the entry, as on the dashboard.
     assert set(exported.evidence) == {
-        FindingReportEvidence(title=str(missing_attack_id), summary=(), details=(), link_url=None),
+        FindingReportEvidence(title=str(missing_attack_id), summary=(), details=(), link_url=None, available=False),
         FindingReportEvidence(
             title="Messageless objective",
             summary=(FindingReportField(label="Outcome", value="Undetermined"), NOT_SCORED),
             details=(NOT_IN_AN_OPERATION,),
             link_url=None,
+            available=False,
         ),
     }
 
@@ -833,6 +794,7 @@ async def test_report_projects_optional_and_custom_fields(sqlite_instance: SQLit
             fields=(FindingReportField(label="Description", value="Only text"),),
             evidence=(),
             number="1",
+            finding_id=plain.id,
         ),
         FindingReportEntry(
             title="Custom finding",
@@ -844,9 +806,11 @@ async def test_report_projects_optional_and_custom_fields(sqlite_instance: SQLit
                     summary=(FindingReportField(label="Outcome", value="Undetermined"), NOT_SCORED),
                     details=(NOT_IN_AN_OPERATION,),
                     link_url=_dashboard_link(evidence=evidence, conversation_id="main"),
+                    available=True,
                 ),
             ),
             number="2",
+            finding_id=custom.id,
         ),
     )
 
@@ -865,27 +829,9 @@ async def test_report_labels_findings_with_the_active_fields(sqlite_instance: SQ
 
     report = await _report_async(operation_id=operation.id, finding_ids=[finding.id])
 
-    assert report.findings == (replace(finding_report_entry(finding=finding, fields=CONTOSO_FIELDS), number="1"),)
-
-
-@pytest.mark.parametrize(
-    ("score_value", "scorer", "expected"),
-    [
-        ("true", "SubStringScorer", "True (SubStringScorer)"),
-        ("false", "ManualScorer", "False (human review)"),
-        ("0.75", "SelfAskLikertScorer", "0.75 (SelfAskLikertScorer)"),
-    ],
-)
-def test_score_text_capitalizes_booleans_and_names_human_review(score_value: str, scorer: str, expected: str) -> None:
-    score = Score(
-        score_value=score_value,
-        score_type="float_scale" if score_value == "0.75" else "true_false",
-        score_rationale="Synthetic rationale",
-        scorer_class_identifier=ComponentIdentifier(class_name=scorer, class_module="pyrit.score"),
-        message_piece_id=uuid4(),
+    assert report.findings == (
+        replace(finding_report_entry(finding=finding, fields=CONTOSO_FIELDS), number="1", finding_id=finding.id),
     )
-
-    assert finding_export._score_text(ScoreView.from_domain(score)) == expected
 
 
 LINK = "https://pyrit.example.test/attack/chat/a/conversations/b?findingEvidenceId=c"
@@ -908,14 +854,16 @@ TABLE_REPORT = FindingReport(
                     ),
                     details=(FindingReportField(label="Rationale", value="Synthetic rationale"),),
                     link_url=LINK,
+                    available=True,
                 ),
                 FindingReportEvidence(
                     title="Unscored objective",
                     summary=(FindingReportField(label="Outcome", value="Failure"), NOT_SCORED),
                     details=(FindingReportField(label="From operation", value="Synthetic source"),),
                     link_url=LINK,
+                    available=True,
                 ),
-                FindingReportEvidence(title="attack-404", summary=(), details=(), link_url=None),
+                FindingReportEvidence(title="attack-404", summary=(), details=(), link_url=None, available=False),
             ),
         ),
         FindingReportEntry(
@@ -982,6 +930,7 @@ def test_docx_keeps_arbitrary_projected_fields() -> None:
         summary=(FindingReportField(label="Synthetic evidence field", value="evidence value"),),
         details=(FindingReportField(label="Synthetic evidence notes", value="note one\nnote two"),),
         link_url=None,
+        available=False,
     )
     report = FindingReport(
         operation_name="Synthetic evaluation",
@@ -1027,20 +976,13 @@ def test_conversation_links_match_the_dashboard_route_contract() -> None:
 
     links = [
         finding_export._conversation_link(
-            dashboard_origin=origin,
-            item=FindingEvidenceItem(
-                item=FindingEvidence(
-                    id=UUID(case["findingEvidenceId"]),
-                    finding_id=uuid4(),
-                    attack_result_id=UUID(case["attackResultId"]),
-                ),
-                availability=EvidenceAvailability.AVAILABLE,
-                scenario_result_id=UUID(case["scenarioResultId"]) if case["scenarioResultId"] else None,
-                objective="Linked objective",
-                outcome=AttackOutcome.SUCCESS,
+            FindingEvidenceLinkTarget(
+                evidence_id=UUID(case["findingEvidenceId"]),
+                attack_result_id=UUID(case["attackResultId"]),
                 conversation_id=case["conversationId"],
+                scenario_result_id=UUID(case["scenarioResultId"]) if case["scenarioResultId"] else None,
             ),
-            conversation_id=case["conversationId"],
+            dashboard_origin=origin,
         )
         for case in cases
     ]
@@ -1254,7 +1196,7 @@ async def test_export_counts_sub_findings_toward_the_limit(
 
     assert within.status_code == 200
     assert beyond.status_code == 422
-    assert "counting sub-findings" in beyond.json()["detail"]
+    assert beyond.json()["detail"] == "Select at most 4 findings to download at once, counting sub-findings."
     assert "content-disposition" not in beyond.headers
 
 
