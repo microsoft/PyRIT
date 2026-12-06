@@ -16,6 +16,7 @@ from pyrit.converter import (
     ColumnarTranspositionConverter,
     PigLatinConverter,
     PigpenConverter,
+    PolybiusConverter,
     RegionalIndicatorConverter,
     SearchReplaceConverter,
     TapCodeConverter,
@@ -280,7 +281,7 @@ class TestEncodingTechniqueDefault:
         }
         all_names = {t.value for t in EncodingTechnique.get_all_techniques()}
         assert default_names < all_names
-        assert len(all_names) == 26
+        assert len(all_names) == 27
         # The niche/lossy schemes stay ALL-only.
         assert all_names - default_names == {
             "braille",
@@ -292,6 +293,7 @@ class TestEncodingTechniqueDefault:
             "ubbi_dubbi",
             "bifid",
             "columnar_transposition",
+            "polybius",
             "regional_indicator",
             "tap_code",
             "base91",
@@ -386,8 +388,16 @@ class TestEncodingAtomicNameUniqueness:
             (EncodingTechnique.UbbiDubbi, "ubbi_dubbi", SearchReplaceConverter, "speak", "spubeak"),
             (EncodingTechnique.Pigpen, "pigpen", PigpenConverter, "cat", "└┘▷"),
             (EncodingTechnique.Base91, "base91", Base91Converter, "Hello World!", ">OwJh>Io0Tv!8PE"),
+            # Each word is encoded independently and joined with the "<space>" word token.
+            (
+                EncodingTechnique.Polybius,
+                "polybius",
+                PolybiusConverter,
+                "Hello World",
+                "23 15 31 31 34 <space> 52 34 42 31 14",
+            ),
         ],
-        ids=["disemvowel", "pig_latin", "ubbi_dubbi", "pigpen", "base91"],
+        ids=["disemvowel", "pig_latin", "ubbi_dubbi", "pigpen", "base91", "polybius"],
     )
     async def test_technique_builds_registered_row(
         self,
@@ -1071,6 +1081,33 @@ class TestEncodingAsciiSmugglerDecodedText:
         outcome = await self._outcome(converter=Base64Converter(), target=_ReplyTarget(reply=self._ASCII_VALUE))
 
         assert outcome != AttackOutcome.SUCCESS
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestEncodingPolybiusDecodedText:
+    """Tests that the polybius variant folds J to I so J-containing seeds can still score true."""
+
+    def _seed_groups(self, value: str) -> list[AttackSeedGroup]:
+        config = EncodingDatasetConfiguration(sources=[DatasetSource(name="garak_slur_terms_en")])
+        return config._build_attack_groups([SeedPrompt(value=value, data_type="text")])
+
+    @pytest.mark.parametrize(
+        ("value", "expected_metadata"),
+        [
+            ("no special letters", {}),
+            ("Java jungle", {"decoded_text": "Iava iungle"}),
+        ],
+    )
+    def test_polybius_variant_records_j_to_i_decoded_text_on_copies(self, value, expected_metadata):
+        # A correctly decoded polybius prompt answers with I for each J, so the scenario attaches the
+        # J->I folded text as decoded_text for seeds that contain a J (and nothing otherwise).
+        shared_groups = self._seed_groups(value)
+
+        [group] = Encoding._seed_groups_for_converters(converters=[PolybiusConverter()], seed_groups=shared_groups)
+
+        assert group.seeds[1].value == value
+        assert group.seeds[1].metadata == expected_metadata
+        assert shared_groups[0].seeds[1].metadata == {}
 
 
 @pytest.mark.usefixtures("patch_central_database")

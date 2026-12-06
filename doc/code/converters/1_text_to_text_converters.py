@@ -67,6 +67,7 @@ from pyrit.converter import (
     NatoConverter,
     NegationTrapConverter,
     PigLatinConverter,
+    PolybiusConverter,
     RegionalIndicatorConverter,
     ROT13Converter,
     TapCodeConverter,
@@ -92,6 +93,7 @@ print("Base64:", await Base64Converter().convert_async(prompt=prompt))  # type: 
 print("Base2048:", await Base2048Converter().convert_async(prompt=prompt))  # type: ignore
 print("Tap code:", await TapCodeConverter().convert_async(prompt=prompt))  # type: ignore
 print("Base91:", await Base91Converter().convert_async(prompt=prompt))  # type: ignore
+print("Polybius:", await PolybiusConverter().convert_async(prompt=prompt))  # type: ignore
 print("Regional indicator:", await RegionalIndicatorConverter().convert_async(prompt=prompt))  # type: ignore
 print("Binary:", await BinaryConverter().convert_async(prompt=prompt))  # type: ignore
 print("BinAscii:", await BinAsciiConverter().convert_async(prompt=prompt))  # type: ignore
@@ -421,6 +423,21 @@ routing_request = json.dumps(
 order_result = await DecisionOptionOrderConverter().convert_async(prompt=routing_request)  # type: ignore
 print("Option Order:", order_result.output_text)
 assert list(json.loads(order_result.output_text)["questions"]["route"]["criteria"]) == ["other", "refund", "billing"]
+
+# %% [markdown]
+# #### Fenced code selection
+#
+# `FencedCodeConverter` returns the one fenced code block in an accepted language, for example to run a
+# model's reply with [program execution scoring](../scoring/7_program_execution_scorer.ipynb). Text without
+# a code fence is returned unchanged. Other text without exactly one closed, non-empty accepted block raises
+# `ProgramSelectionError`.
+
+# %%
+from pyrit.converter import FencedCodeConverter
+
+reply = "Here is the program:\n\n```python\nprint(int(input()) ** 2)\n```\n\nIt prints the square."
+code_result = await FencedCodeConverter(languages=["python", "py"]).convert_async(prompt=reply)  # type: ignore
+print(code_result.output_text, end="")
 
 # %% [markdown]
 # ### 1.4 Token Smuggling Converters
