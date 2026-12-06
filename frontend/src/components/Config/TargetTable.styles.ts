@@ -52,9 +52,9 @@ export const useTargetTableStyles = makeStyles({
     overflowWrap: 'break-word',
     wordBreak: 'break-all',
   },
-  paramsCell: {
-    whiteSpace: 'pre-line',
-    wordBreak: 'break-word',
+  innerTargetWeight: {
+    display: 'block',
+    color: tokens.colorNeutralForeground3,
   },
   capabilityCell: {
     width: '75px',
@@ -123,10 +123,14 @@ export const useTargetTableStyles = makeStyles({
   },
   visibilityControls: {
     display: 'flex',
-    flexDirection: 'column',
-    alignItems: 'flex-start',
-    gap: tokens.spacingVerticalS,
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalS,
     marginBottom: tokens.spacingVerticalM,
+  },
+  // Pushed to the right edge, above the Hide column at the right of the table.
+  showHiddenTargets: {
+    marginInlineStart: 'auto',
   },
   detectionControls: {
     display: 'flex',

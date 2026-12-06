@@ -266,8 +266,10 @@ Temporary target, or a target that only you can use or that allows credential
 updates is created as **Temporary** instead, and the dialog says why.
 A Temporary target is gone after the backend restarts or is reinitialized.
 
-The Targets table labels each target **Saved**, **From configuration**
-(registered by an initializer at startup), or **Temporary**.
+Expand a target's name in the Targets table to see where it comes from: the
+first line of its identity is `saved_target`, `from_configuration` (registered
+by an initializer at startup), or `temporary_target`. A target's parameters are
+in its identity too.
 
 New converters are saved the same way, wherever you add one: **New Converter** in
 the Converters tab, the converter panel in chat, or **New converter** in the
@@ -276,8 +278,9 @@ converter type that needs an uploaded file, a converter with an uploaded file, o
 one that uses a Temporary target is created as **Temporary** instead, and the
 dialog says why.
 **Add to registry** on a converter's changed settings, in chat or in a technique
-edit, adds a Temporary copy under a new name. The Converters and Scorers tables use the same three
-labels; scorers can be saved through the API.
+edit, adds a Temporary copy under a new name. The Converters and Scorers tables
+show where each entry comes from the same way, such as `saved_converter` or
+`from_configuration`; scorers can be saved through the API.
 
 Techniques added only to the live registry must be recreated
 after a backend restart or reinitialization. Use

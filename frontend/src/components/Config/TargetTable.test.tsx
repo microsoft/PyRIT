@@ -413,7 +413,7 @@ describe('TargetTable', () => {
     expect(screen.queryByText('https://a.example.test')).not.toBeInTheDocument()
   })
 
-  it('should display Registry Name, Type, Model, Endpoint, Inputs, Outputs, capability columns and Parameters columns', () => {
+  it('should display Registry Name, Type, Model, Endpoint, Inputs, Outputs, capability columns and Actions last', () => {
     render(
       <TestWrapper>
         <TargetTable {...defaultProps} />
@@ -433,7 +433,14 @@ describe('TargetTable', () => {
     expect(screen.getByText('JSON Output')).toBeInTheDocument()
     expect(screen.getByText('Edit History')).toBeInTheDocument()
     expect(screen.getByText('System Prompt')).toBeInTheDocument()
-    expect(screen.getByText('Parameters')).toBeInTheDocument()
+    // Parameters stay in each target's identity JSON, so they have no column; Hide is the last column.
+    expect(screen.queryByText('Parameters')).not.toBeInTheDocument()
+    const headers = screen.getAllByRole('columnheader')
+    expect(headers[0]).toHaveTextContent('Registry Name')
+    expect(headers[headers.length - 1]).toHaveTextContent('Actions')
+    const cells = within(screen.getByTestId('target-row-openai_chat_gpt4')).getAllByRole('cell')
+    expect(within(cells[cells.length - 1] as HTMLElement).getByRole('button', { name: 'Hide openai_chat_gpt4' }))
+      .toBeInTheDocument()
   })
 
   it('should offer only the supported adversarial default, without an objective default', () => {
@@ -500,7 +507,19 @@ describe('TargetTable', () => {
     expect(defaults.getByRole('option', { name: 'Use server default' })).toHaveValue('')
   })
 
-  it('should say whether each target comes back after a restart, and nothing for inner targets', async () => {
+  it('should put Show hidden targets after the detection controls, on the side of the Hide column', () => {
+    render(
+      <TestWrapper>
+        <TargetTable {...defaultProps} />
+      </TestWrapper>
+    )
+
+    const buttons = within(screen.getByRole('toolbar', { name: 'Target controls' })).getAllByRole('button')
+    expect(buttons[0]).toHaveTextContent('Auto-detect capabilities')
+    expect(buttons[buttons.length - 1]).toHaveAttribute('data-testid', 'show-hidden-targets')
+  })
+
+  it('should say in its identity whether each target comes back after a restart, and nothing for inner targets', async () => {
     const user = userEvent.setup()
     const targets = [
       makeTarget({ target_registry_name: 'saved_chat', origin: 'saved' }),
@@ -519,19 +538,21 @@ describe('TargetTable', () => {
       </TestWrapper>
     )
 
-    const labelIn = (name: string): string | null => {
-      const row = screen.getByRole('row', { name: new RegExp(`(^|\\s)${name}(\\s|$)`) })
-      const label = ['Saved', 'From configuration', 'Temporary'].find((text) => within(row).queryByText(text))
-      return label ?? null
+    const identityOf = async (name: string): Promise<string> => {
+      await user.click(screen.getByRole('button', { name: `Identity for ${name}` }))
+      return screen.getByRole('region', { name: `Identity for ${name}` }).textContent ?? ''
     }
-    expect(['saved_chat', 'startup_chat', 'temp_pool', 'unknown_chat'].map(labelIn)).toEqual([
-      'Saved',
-      'From configuration',
-      'Temporary',
-      null,
-    ])
+    expect(await identityOf('saved_chat')).toMatch(/^saved_target\n\{/)
+    expect(await identityOf('startup_chat')).toMatch(/^from_configuration\n\{/)
+    expect(await identityOf('temp_pool')).toMatch(/^temporary_target\n\{/)
+    expect(await identityOf('unknown_chat')).toMatch(/^\{/)
+    // The rows themselves carry no origin labels.
+    for (const label of ['Saved', 'From configuration', 'Temporary']) {
+      expect(screen.queryByText(label)).not.toBeInTheDocument()
+    }
     await user.click(screen.getByRole('button', { name: 'Expand inner targets' }))
-    expect(labelIn('inner_chat')).toBeNull()
+    expect(within(screen.getByRole('row', { name: /#1 inner_chat/ })).queryByText(/saved_|from_configuration|temporary_/))
+      .not.toBeInTheDocument()
   })
 
   it('should set the supported adversarial role', async () => {
@@ -591,9 +612,9 @@ describe('TargetTable', () => {
       </TestWrapper>
     )
 
-    // Dashes for model, endpoint, inputs, outputs, 6 capability columns (all unknown), and params
+    // Dashes for model, endpoint, inputs, outputs, and 6 capability columns (all unknown)
     const dashes = screen.getAllByText('—')
-    expect(dashes).toHaveLength(11)
+    expect(dashes).toHaveLength(10)
   })
 
   it('should show dash for capability columns when capabilities is absent', () => {
@@ -605,8 +626,8 @@ describe('TargetTable', () => {
 
     // TextTarget has no capabilities — all 6 should be dashes
     const dashes = screen.getAllByText('—')
-    // model (—) + endpoint (—) + inputs (—) + outputs (—) + 6 capabilities (—) + params (—) = 11
-    expect(dashes).toHaveLength(11)
+    // model (—) + endpoint (—) + inputs (—) + outputs (—) + 6 capabilities (—) = 10
+    expect(dashes).toHaveLength(10)
   })
 
   it('should render modality icons with tooltips for inputs and outputs', () => {
@@ -689,17 +710,17 @@ describe('TargetTable', () => {
     expect(positions).toBeDefined()
   })
 
-  it('should display target_specific_params when present', () => {
+  it('should show target-specific params in the identity rather than a table column', async () => {
+    const user = userEvent.setup()
+    const params = { reasoning_effort: 'high', max_output_tokens: 4096 }
     const targetWithParams: TargetInstance[] = [
       makeTarget({
         target_registry_name: 'param_target',
         target_type: 'OpenAIResponseTarget',
         endpoint: 'https://api.openai.com',
         model_name: 'o3',
-        target_specific_params: {
-          reasoning_effort: 'high',
-          max_output_tokens: 4096,
-        },
+        identifier: params,
+        target_specific_params: params,
       }),
     ]
 
@@ -709,8 +730,11 @@ describe('TargetTable', () => {
       </TestWrapper>
     )
 
-    expect(screen.getByText(/reasoning_effort: high/)).toBeInTheDocument()
-    expect(screen.getByText(/max_output_tokens: 4096/)).toBeInTheDocument()
+    expect(screen.queryByText(/reasoning_effort/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Identity for param_target' }))
+    const identity = screen.getByRole('region', { name: 'Identity for param_target' })
+    expect(identity).toHaveTextContent('"reasoning_effort": "high"')
+    expect(identity).toHaveTextContent('"max_output_tokens": 4096')
   })
 
   it('should show tooltip for model with different underlying model', () => {
@@ -1245,9 +1269,10 @@ describe('TargetTable', () => {
     expect(screen.getByText('https://b.openai.azure.com')).toBeInTheDocument()
     const firstInnerRow = screen.getByRole('row', { name: /#1 inner_a/ })
     const firstInnerCells = within(firstInnerRow).getAllByRole('cell')
-    expect(firstInnerCells[0]).toBeEmptyDOMElement()
-    expect(firstInnerCells[1]).toHaveTextContent('#1 inner_a')
-    expect(firstInnerCells[2]).toHaveTextContent('OpenAIChatTarget')
+    expect(firstInnerCells[0]).toHaveTextContent('#1 inner_aweight: 1')
+    expect(firstInnerCells[1]).toHaveTextContent('OpenAIChatTarget')
+    // Under the parent's Hide column, which an inner target doesn't have.
+    expect(firstInnerCells[firstInnerCells.length - 1]).toBeEmptyDOMElement()
   })
 
   it('should not show expand button for regular targets', () => {
@@ -1381,7 +1406,8 @@ describe('TargetTable', () => {
     it('should offer no credential row actions', () => {
       render(<TestWrapper><TargetTable {...defaultProps} targets={accountTargets} /></TestWrapper>)
 
-      const actions = within(rowFor('my_rejected').getAllByRole('cell')[0]).getAllByRole('button')
+      const cells = rowFor('my_rejected').getAllByRole('cell')
+      const actions = within(cells[cells.length - 1] as HTMLElement).getAllByRole('button')
       expect(actions.map((button: HTMLElement) => button.getAttribute('aria-label'))).toEqual(['Hide my_rejected'])
     })
 

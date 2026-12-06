@@ -1,5 +1,4 @@
 import React, { useState, useMemo, forwardRef } from 'react'
-import { formatTargetParams } from '../../utils/targetParams'
 import {
   Table,
   TableHeader,
@@ -43,12 +42,12 @@ import {
 
 import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
-import OriginBadge from '@/components/Registry/OriginBadge'
 import RegistryIdentityRow from '@/components/Registry/RegistryIdentityRow'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import type { TargetCapabilityDetection } from '@/hooks/useTargetCapabilityDetection'
 import type { TargetInstance } from '@/types'
 import { describeFileTypes } from '@/utils/fileTypes'
+import { originHeading } from '@/utils/registryOrigin'
 import {
   sameTarget,
   targetEndpoint,
@@ -82,18 +81,14 @@ interface TargetTableProps {
 
 const CREDENTIALS_ACCEPTED_LABEL = 'Credentials accepted'
 
-/** Format target_specific_params into a short human-readable string. */
-const formatParams = (params?: Record<string, unknown> | null): string => formatTargetParams(params)
-
 const COLUMN_TOOLTIPS = {
   registryName:
-    'Unique name used to identify this target. Saved targets come back after the backend restarts or is '
-    + 'reinitialized, targets from configuration come back because the server registers them again, and '
-    + 'Temporary targets are gone.',
+    'Unique name used to identify this target. Expand it to see where the target comes from: saved_target comes '
+    + 'back after the backend restarts or is reinitialized, from_configuration comes back because the server '
+    + 'registers it again, and temporary_target is gone.',
   type: 'Target class implementation',
   model: 'Configured model name. A dotted underline indicates the deployment alias differs from the underlying model — hover the value to see it.',
   endpoint: 'API endpoint URL the target sends requests to',
-  parameters: 'Target-specific configuration parameters (e.g., reasoning_effort, max_output_tokens)',
   inputs: 'Modalities the target accepts as input',
   outputs: 'Modalities the target can produce as output',
 } as const
@@ -298,9 +293,11 @@ function InnerTargetRows({ parentKey, innerTargets, weights, selectionVisible, d
       {innerTargets.map((inner, idx) => (
         <TableRow key={`${parentKey}-inner-${idx}`} className={styles.innerTargetRow}>
           {selectionVisible && <TableCell className={styles.selectionCell} />}
-          <TableCell className={styles.actionCell} />
           <TableCell className={styles.registryNameCell}>
             <Text size={200} className={styles.registryNameText}>#{idx + 1} {inner.target_registry_name}</Text>
+            {weights?.[idx] != null && (
+              <Text size={200} className={styles.innerTargetWeight}>weight: {weights[idx]}</Text>
+            )}
           </TableCell>
           <TableCell>
             <Text size={200}>{targetType(inner)}</Text>
@@ -322,11 +319,7 @@ function InnerTargetRows({ parentKey, innerTargets, weights, selectionVisible, d
             <ModalityCell modalities={inner.capabilities?.supported_output_modalities} />
           </TableCell>
           <CapabilityCells target={inner} />
-          <TableCell>
-            <Text size={200} className={styles.paramsCell}>
-              {weights?.[idx] != null ? `weight: ${weights[idx]}` : '—'}
-            </Text>
-          </TableCell>
+          <TableCell className={styles.actionCell} />
           {detectionVisible && <TableCell className={styles.detectionCell} />}
         </TableRow>
       ))}
@@ -471,17 +464,6 @@ export default function TargetTable({
       </section>
       <Divider appearance="strong" className={styles.defaultsDivider} />
       <div role="toolbar" aria-label="Target controls" className={styles.visibilityControls}>
-        <Button
-          className={mergeClasses(styles.rowAction, !showHiddenTargets && styles.visibilityInactive)}
-          appearance="subtle"
-          icon={showHiddenTargets ? <EyeRegular /> : <EyeOffRegular />}
-          aria-pressed={showHiddenTargets && hiddenTargetCount > 0}
-          disabled={hiddenTargetCount === 0}
-          onClick={() => setShowHiddenTargets((current) => !current)}
-          data-testid="show-hidden-targets"
-        >
-          Show hidden targets ({hiddenTargetCount})
-        </Button>
         <div className={styles.detectionControls}>
           <Button
             className={styles.rowAction}
@@ -506,6 +488,18 @@ export default function TargetTable({
             </>
           )}
         </div>
+        {/* On the right, above the Hide column it controls. */}
+        <Button
+          className={mergeClasses(styles.rowAction, styles.showHiddenTargets, !showHiddenTargets && styles.visibilityInactive)}
+          appearance="subtle"
+          icon={showHiddenTargets ? <EyeRegular /> : <EyeOffRegular />}
+          aria-pressed={showHiddenTargets && hiddenTargetCount > 0}
+          disabled={hiddenTargetCount === 0}
+          onClick={() => setShowHiddenTargets((current) => !current)}
+          data-testid="show-hidden-targets"
+        >
+          Show hidden targets ({hiddenTargetCount})
+        </Button>
       </div>
       <TargetFiltersBar filters={filters} options={filterOptions} onFiltersChange={setFilters} />
       {Object.entries(detectionResults).filter(([, result]) => result.error).map(([name, result]) => (
@@ -528,7 +522,6 @@ export default function TargetTable({
                 />
               </TableHeaderCell>
             )}
-            <TableHeaderCell className={styles.actionCell}>Actions</TableHeaderCell>
             <TableHeaderCell style={{ width: '180px' }}>
               <Tooltip content={COLUMN_TOOLTIPS.registryName} relationship="description">
                 <span className={styles.helpHeader}>Registry Name</span>
@@ -569,11 +562,7 @@ export default function TargetTable({
                 </Tooltip>
               </TableHeaderCell>
             ))}
-            <TableHeaderCell style={{ width: '160px' }}>
-              <Tooltip content={COLUMN_TOOLTIPS.parameters} relationship="description">
-                <span className={styles.helpHeader}>Parameters</span>
-              </Tooltip>
-            </TableHeaderCell>
+            <TableHeaderCell className={styles.actionCell}>Actions</TableHeaderCell>
             {detectionVisible && <TableHeaderCell className={styles.detectionCell}>Detection</TableHeaderCell>}
           </TableRow>
         </TableHeader>
@@ -590,55 +579,32 @@ export default function TargetTable({
                 key={target.target_registry_name}
                 name={target.target_registry_name}
                 identity={target.identifier}
-                columns={9 + CAPABILITY_COLUMNS.length + Number(selectionVisible) + Number(detectionVisible)}
+                identityHeading={originHeading(target.origin, 'target')}
+                columns={8 + CAPABILITY_COLUMNS.length + Number(selectionVisible) + Number(detectionVisible)}
                 expanded={expandedIdentities.has(target.target_registry_name)}
                 onToggle={() => toggleIdentity(target.target_registry_name)}
-                leadingCell={
-                  <>
-                    {selectionVisible && (
-                      <TableCell className={styles.selectionCell}>
-                        <Checkbox
-                          aria-label={`Select ${target.target_registry_name}`}
-                          disabled={detecting}
-                          checked={isSelected(target)}
-                          onChange={(_, data) => {
-                            setExcludedTargets((current: Set<string>) => {
-                              const next = new Set(current)
-                              if (data.checked === true) next.delete(target.target_registry_name)
-                              else next.add(target.target_registry_name)
-                              return next
-                            })
-                          }}
-                        />
-                      </TableCell>
-                    )}
-                    <TableCell className={styles.actionCell}>
-                      <Button
-                        className={styles.rowAction}
-                        appearance="subtle"
-                        size="small"
-                        icon={hidden ? <EyeRegular /> : <EyeOffRegular />}
-                        onClick={() => setTargetHidden(target, !hidden)}
-                        aria-label={`${hidden ? 'Show' : 'Hide'} ${target.target_registry_name}`}
-                        data-testid={`toggle-target-visibility-${target.target_registry_name}`}
-                      >
-                        {hidden ? 'Show' : 'Hide'}
-                      </Button>
-                    </TableCell>
-                  </>
-                }
-                nameContent={
-                  (target.origin || isDefaultAdversarial(target)) && (
-                    <>
-                      {target.origin && <OriginBadge origin={target.origin} />}
-                      {isDefaultAdversarial(target) && (
-                        <Badge appearance="outline" color="brand" size="small" aria-label="Default adversarial target">
-                          Adversarial
-                        </Badge>
-                      )}
-                    </>
-                  )
-                }
+                leadingCell={selectionVisible && (
+                  <TableCell className={styles.selectionCell}>
+                    <Checkbox
+                      aria-label={`Select ${target.target_registry_name}`}
+                      disabled={detecting}
+                      checked={isSelected(target)}
+                      onChange={(_, data) => {
+                        setExcludedTargets((current: Set<string>) => {
+                          const next = new Set(current)
+                          if (data.checked === true) next.delete(target.target_registry_name)
+                          else next.add(target.target_registry_name)
+                          return next
+                        })
+                      }}
+                    />
+                  </TableCell>
+                )}
+                nameContent={isDefaultAdversarial(target) && (
+                  <Badge appearance="outline" color="brand" size="small" aria-label="Default adversarial target">
+                    Adversarial
+                  </Badge>
+                )}
                 rowClassName={mergeClasses(
                   isDefaultAdversarial(target) && styles.defaultRow,
                   hidden && styles.hiddenRow,
@@ -689,10 +655,18 @@ export default function TargetTable({
                   <ModalityCell modalities={target.capabilities?.supported_output_modalities} />
                 </TableCell>
                 <CapabilityCells target={target} />
-                <TableCell>
-                  <Text size={200} className={styles.paramsCell}>
-                    {formatParams(target.target_specific_params) || '—'}
-                  </Text>
+                <TableCell className={styles.actionCell}>
+                  <Button
+                    className={styles.rowAction}
+                    appearance="subtle"
+                    size="small"
+                    icon={hidden ? <EyeRegular /> : <EyeOffRegular />}
+                    onClick={() => setTargetHidden(target, !hidden)}
+                    aria-label={`${hidden ? 'Show' : 'Hide'} ${target.target_registry_name}`}
+                    data-testid={`toggle-target-visibility-${target.target_registry_name}`}
+                  >
+                    {hidden ? 'Show' : 'Hide'}
+                  </Button>
                 </TableCell>
                 {detectionVisible && (
                   <TableCell className={styles.detectionCell}>

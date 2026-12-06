@@ -434,7 +434,16 @@ export default function CreateConverterDialog({
   const [error, setError] = useState<DialogError | null>(null)
   const [fileNotice, setFileNotice] = useState<string | null>(null)
   const [selectedFiles, setSelectedFiles] = useState<Record<string, SelectedFile>>({})
+  // The name of each file still being read, by parameter. Sending the form before a read lands would leave its file out.
+  const [readingFiles, setReadingFiles] = useState<Readonly<Record<string, string>>>({})
+  // A read belongs to the opening it started in, and its result is ignored once that opening ends.
+  const [readingOpen, setReadingOpen] = useState(open)
+  if (readingOpen !== open) {
+    setReadingOpen(open)
+    setReadingFiles({})
+  }
   const [saveRefusal, setSaveRefusal] = useState<SaveRefusal | null>(null)
+  const [lastCheckedReason, setLastCheckedReason] = useState<string | null>(null)
   const [nameConflict, setNameConflict] = useState<NameConflict | null>(null)
   const errorRef = useRef<HTMLDivElement>(null)
   const nameInputRef = useRef<HTMLInputElement>(null)
@@ -602,14 +611,33 @@ export default function CreateConverterDialog({
     return formParams.ok ? { type: selectedConverterType.converter_type, params: formParams.params } : null
   }, [open, editing, selectedConverterType, typeTemporaryReason, editableParameters, parameterValues])
   const checkedReason = useSaveability(saveabilityRequest, convertersApi.checkSaveability)
+  // While edited values are checked again, the last answer stays in view as a pending check, so the warning and the
+  // buttons don't move until the new answer arrives. It never decides saving: the new values are undetermined until then.
+  if (checkedReason !== undefined && checkedReason !== lastCheckedReason) setLastCheckedReason(checkedReason)
+  const recheckingReason = checkedReason === undefined && saveabilityRequest !== null ? lastCheckedReason : null
   // A refused save only applies to the values it was refused for, so any edit lets the user try saving again. The key
   // holds any uploaded file's data, so it's only built when there's a refusal to compare it with.
   const formKey = (): string => JSON.stringify([selectedType, parameterValues])
   const refusedReason = saveRefusal !== null && saveRefusal.formKey === formKey() ? saveRefusal.reason : null
   const temporaryReason = editing ? null : typeTemporaryReason ?? checkedReason ?? refusedReason
+  const warningReason = temporaryReason ?? recheckingReason
+  const readingFile = Object.keys(readingFiles).length > 0
+
+  const forgetFileRead = (parameterName: string): void => {
+    fileReads.current.delete(parameterName)
+    setReadingFiles((current) => (parameterName in current
+      ? Object.fromEntries(Object.entries(current).filter(([key]) => key !== parameterName))
+      : current))
+  }
+
+  const forgetFileReads = (): void => {
+    fileReads.current.clear()
+    setReadingFiles({})
+  }
 
   const reset = () => {
-    fileReads.current.clear()
+    forgetFileReads()
+    setLastCheckedReason(null)
     setSelectedType('')
     setRegistryName('')
     setNameEdited(false)
@@ -629,7 +657,8 @@ export default function CreateConverterDialog({
   }
 
   const selectType = (converterType: string) => {
-    fileReads.current.clear()
+    forgetFileReads()
+    setLastCheckedReason(null)
     setSelectedType(converterType)
     const typeEntry = converterTypes.find((item) => item.converter_type === converterType)
     const parameters = typeEntry?.parameters ?? []
@@ -664,12 +693,13 @@ export default function CreateConverterDialog({
     const epoch = openEpochRef.current
     const selection = Symbol(parameterName)
     fileReads.current.set(parameterName, selection)
+    setReadingFiles((current) => ({ ...current, [parameterName]: file.name }))
     const isCurrentSelection = (): boolean =>
       openEpochRef.current === epoch && fileReads.current.get(parameterName) === selection
     const reader = new FileReader()
     reader.onload = () => {
       if (!isCurrentSelection()) return
-      fileReads.current.delete(parameterName)
+      forgetFileRead(parameterName)
       const value = typeof reader.result === 'string' ? reader.result : ''
       onReadSuccess?.()
       setError((current) => current?.fileReadParameter === parameterName ? null : current)
@@ -684,7 +714,7 @@ export default function CreateConverterDialog({
     }
     const reportReadFailure = (): void => {
       if (!isCurrentSelection()) return
-      fileReads.current.delete(parameterName)
+      forgetFileRead(parameterName)
       setError({
         message: `Could not read "${file.name}". Select a file you can open and try again.`,
         fromSubmit: false,
@@ -723,6 +753,8 @@ export default function CreateConverterDialog({
   }
 
   const submit = async () => {
+    // Enter in a field submits the form even while the button is disabled.
+    if (readingFile) return
     const missingParameters = editableParameters.some(
       (parameter) => parameter.required
         && !parameter.default
@@ -800,7 +832,7 @@ export default function CreateConverterDialog({
   // out of the open dialog, and Escape then stops dismissing it because Tabster
   // handles that key on the dialog surface. aria-disabled still blocks a second
   // submit, because Fluent drops the click and key handlers instead.
-  const submitDisabled = loading || submitting || converterTypes.length === 0
+  const submitDisabled = loading || submitting || readingFile || converterTypes.length === 0
 
   return (
     <Dialog open={open} onOpenChange={(_, data) => { if (!data.open) close() }}>
@@ -953,7 +985,7 @@ export default function CreateConverterDialog({
                             && !formValueIsSet(parameterValues[parameter.name])
                           }
                           onChange={(value) => {
-                            fileReads.current.delete(parameter.name)
+                            forgetFileRead(parameter.name)
                             setFileNotice(null)
                             setSelectedFiles((current) =>
                               Object.fromEntries(Object.entries(current).filter(([key]) => key !== parameter.name)),
@@ -968,6 +1000,10 @@ export default function CreateConverterDialog({
                           disabled={submitting}
                           selectedFile={selectedFiles[parameter.name]}
                         />}
+                        {readingFiles[parameter.name] !== undefined && (
+                          <Spinner size="extra-tiny" labelPosition="after"
+                            label={`Reading ${readingFiles[parameter.name]}...`} />
+                        )}
                       </div>
                     ))}
                   </div>
@@ -976,15 +1012,17 @@ export default function CreateConverterDialog({
             </form>
           </DialogContent>
           {/* Outside the scrolling form, so it shows next to the button it explains without moving the fields. */}
-          {temporaryReason && (
+          {warningReason && (
             <MessageBar intent="warning" className={styles.temporaryWarning} role="status">
               <MessageBarBody>
-                <MessageBarTitle>This converter can&apos;t be saved</MessageBarTitle>
-                {temporaryReason} {TEMPORARY_CONVERTER_NOTE}
+                <MessageBarTitle>
+                  {temporaryReason ? "This converter can't be saved" : 'Checking whether this converter can be saved...'}
+                </MessageBarTitle>
+                {warningReason} {TEMPORARY_CONVERTER_NOTE}
               </MessageBarBody>
             </MessageBar>
           )}
-          <DialogActions className={temporaryReason ? styles.actionsBelowWarning : undefined}>
+          <DialogActions className={warningReason ? styles.actionsBelowWarning : undefined}>
             <Button appearance="secondary" onClick={close}>Cancel</Button>
             <Button
               appearance="primary"
@@ -994,7 +1032,8 @@ export default function CreateConverterDialog({
             >
               {submitting
                 ? editing ? 'Saving...' : 'Adding...'
-                : editing ? 'Apply Settings' : temporaryReason === null ? 'Save Converter' : 'Create as Temporary'}
+                : readingFile ? 'Reading file...'
+                  : editing ? 'Apply Settings' : temporaryReason === null ? 'Save Converter' : 'Create as Temporary'}
             </Button>
           </DialogActions>
         </DialogBody>
