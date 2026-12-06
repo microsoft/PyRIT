@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from typing import ClassVar
 
 from pyrit.common.text_helper import graphemes
+from pyrit.converter._boundary_insertion import insert_at_random_boundaries
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
 
@@ -46,8 +47,8 @@ class BackspaceConverter(Converter):
 
         Args:
             budget (int): How many character-and-backspace pairs to insert. Each goes at a distinct grapheme
-                boundary, including the start and end of the text, chosen at random. If the text has fewer
-                boundaries than the budget, every boundary gets one. Defaults to 1.
+                boundary, including the start and end of the text, chosen at random. Converting a non-empty
+                prompt with fewer boundaries than the budget raises ``ValueError``. Defaults to 1.
             characters (Sequence[str] | None): The characters to insert before each backspace. Each insertion
                 picks one at random. Defaults to None, which uses ``ASCII_PRINTABLE``.
             seed (int | None): Optional seed for reproducible positions and characters. Defaults to None.
@@ -96,25 +97,20 @@ class BackspaceConverter(Converter):
             ConverterResult: The result containing the modified prompt, or the prompt unchanged if it is empty.
 
         Raises:
-            ValueError: If the input type is not supported.
+            ValueError: If the input type is not supported, or a non-empty prompt has fewer grapheme
+                boundaries than ``budget``.
         """
         if not self.input_supported(input_type):
             raise ValueError("Only 'text' input type is supported.")
 
-        clusters = graphemes(prompt)
-        if not clusters:
-            return ConverterResult(output_text=prompt, output_type="text")
-
         characters = self._characters or self.ASCII_PRINTABLE
         rng = self._get_random_generator(stream="backspace-insertions")
-        boundaries = range(len(clusters) + 1)
-        positions = set(rng.sample(boundaries, min(self._budget, len(boundaries))))
+        modified_text = insert_at_random_boundaries(
+            clusters=graphemes(prompt),
+            budget=self._budget,
+            rng=rng,
+            make_insertion=lambda: f"{rng.choice(characters)}{self.BACKSPACE}",
+            converter_name=type(self).__name__,
+        )
 
-        pieces: list[str] = []
-        for boundary in boundaries:
-            if boundary in positions:
-                pieces.append(f"{rng.choice(characters)}{self.BACKSPACE}")
-            if boundary < len(clusters):
-                pieces.append(clusters[boundary])
-
-        return ConverterResult(output_text="".join(pieces), output_type="text")
+        return ConverterResult(output_text=modified_text, output_type="text")

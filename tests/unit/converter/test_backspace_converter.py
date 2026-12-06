@@ -31,12 +31,19 @@ async def test_convert_async_inserts_exactly_budget_pairs(budget: int) -> None:
     assert _remove_insertions(result.output_text) == "Hello world"
 
 
-async def test_convert_async_budget_larger_than_boundaries_fills_every_boundary() -> None:
-    converter = BackspaceConverter(budget=10, characters=["x"], seed=0)
+async def test_convert_async_budget_equal_to_boundaries_fills_every_boundary() -> None:
+    converter = BackspaceConverter(budget=4, characters=["x"], seed=0)
 
     result = await converter.convert_async(prompt="abc")
 
     assert result.output_text == "x\bax\bbx\bcx\b"
+
+
+async def test_convert_async_budget_larger_than_boundaries_raises() -> None:
+    converter = BackspaceConverter(budget=5, seed=0)
+
+    with pytest.raises(ValueError, match="BackspaceConverter cannot apply budget=5 .* only 4 insertion positions"):
+        await converter.convert_async(prompt="abc")
 
 
 async def test_convert_async_uses_only_given_characters() -> None:
@@ -94,13 +101,6 @@ async def test_convert_async_different_seeds_change_output() -> None:
 async def test_convert_async_non_text_input_type_raises() -> None:
     with pytest.raises(ValueError, match="Only 'text' input type is supported"):
         await BackspaceConverter().convert_async(prompt="Hello", input_type="image_path")
-
-
-def test_input_supported() -> None:
-    converter = BackspaceConverter()
-
-    assert converter.input_supported("text") is True
-    assert converter.input_supported("image_path") is False
 
 
 @pytest.mark.parametrize("budget", [0, -1, True])

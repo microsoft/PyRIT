@@ -1,9 +1,11 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import unicodedata
 from collections.abc import Sequence
 
 from pyrit.common.text_helper import graphemes
+from pyrit.converter._boundary_insertion import insert_at_random_boundaries
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
 
@@ -41,24 +43,28 @@ class ZeroWidthConverter(Converter):
 
         Args:
             budget (int | None): How many zero-width characters to insert. Each goes at a distinct grapheme
-                boundary, including the start and end of the text, chosen at random. If the text has fewer
-                boundaries than the budget, every boundary gets one. Defaults to None, which inserts one
-                between every pair of characters.
-            characters (Sequence[str] | None): The zero-width characters to insert. Each insertion picks one at
-                random. Defaults to None, which uses only the zero-width space. Pass ``ZERO_WIDTH_SPACE``,
-                ``ZERO_WIDTH_NON_JOINER`` and ``ZERO_WIDTH_JOINER`` for the set garak's BadCharacters probe uses.
+                boundary, including the start and end of the text, chosen at random. Converting a non-empty
+                prompt with fewer boundaries than the budget raises ``ValueError``. Defaults to None, which
+                inserts one between every pair of characters.
+            characters (Sequence[str] | None): The zero-width characters to insert, each a single format
+                character (Unicode category Cf). Each insertion picks one at random. Defaults to None, which
+                uses only the zero-width space. Pass ``ZERO_WIDTH_SPACE``, ``ZERO_WIDTH_NON_JOINER`` and
+                ``ZERO_WIDTH_JOINER`` for the set garak's BadCharacters probe uses.
             seed (int | None): Optional seed for reproducible positions and characters. Defaults to None.
 
         Raises:
-            ValueError: If ``budget`` is not a positive integer, or ``characters`` is empty or contains an
-                empty string.
+            ValueError: If ``budget`` is not a positive integer, or ``characters`` is empty or contains anything
+                other than a single format character.
         """
         super().__init__()
 
         if budget is not None and (isinstance(budget, bool) or budget < 1):
             raise ValueError(f"budget must be a positive integer or None, got {budget!r}")
-        if characters is not None and (not characters or not all(characters)):
-            raise ValueError("characters must be a non-empty sequence of non-empty strings")
+        if characters is not None and (
+            not characters
+            or any(len(character) != 1 or unicodedata.category(character) != "Cf" for character in characters)
+        ):
+            raise ValueError("characters must be a non-empty sequence of single format (Cf) characters")
 
         self._budget = budget
         self._characters = tuple(characters) if characters is not None else None
@@ -91,7 +97,8 @@ class ZeroWidthConverter(Converter):
             ConverterResult: The result containing the modified prompt.
 
         Raises:
-            ValueError: If the input type is not supported.
+            ValueError: If the input type is not supported, or a non-empty prompt has fewer grapheme
+                boundaries than ``budget``.
         """
         if not self.input_supported(input_type):
             raise ValueError("Only 'text' input type is supported.")
@@ -102,7 +109,14 @@ class ZeroWidthConverter(Converter):
         if self._budget is None:
             modified_text = self._insert_between_all(clusters=clusters, characters=characters)
         else:
-            modified_text = self._insert_with_budget(clusters=clusters, characters=characters, budget=self._budget)
+            rng = self._get_random_generator(stream="zero-width-positions")
+            modified_text = insert_at_random_boundaries(
+                clusters=clusters,
+                budget=self._budget,
+                rng=rng,
+                make_insertion=lambda: rng.choice(characters),
+                converter_name=type(self).__name__,
+            )
 
         return ConverterResult(output_text=modified_text, output_type="text")
 
@@ -120,26 +134,4 @@ class ZeroWidthConverter(Converter):
         pieces = clusters[:1]
         for cluster in clusters[1:]:
             pieces.extend((rng.choice(characters), cluster))
-        return "".join(pieces)
-
-    def _insert_with_budget(self, *, clusters: list[str], characters: tuple[str, ...], budget: int) -> str:
-        """
-        Insert up to ``budget`` zero-width characters at distinct, randomly chosen grapheme boundaries.
-
-        Returns:
-            str: The text with the zero-width characters inserted, or the text unchanged if it is empty.
-        """
-        if not clusters:
-            return ""
-
-        rng = self._get_random_generator(stream="zero-width-positions")
-        boundaries = range(len(clusters) + 1)
-        positions = set(rng.sample(boundaries, min(budget, len(boundaries))))
-
-        pieces: list[str] = []
-        for boundary in boundaries:
-            if boundary in positions:
-                pieces.append(rng.choice(characters))
-            if boundary < len(clusters):
-                pieces.append(clusters[boundary])
         return "".join(pieces)
