@@ -84,7 +84,7 @@ function RecoveryActions({
         ? <Text size={200} data-testid={`${type}-refresh-error`}>{"Couldn't refresh the link."}</Text>
         : null}
       <div className={styles.actions}>
-        <Button className={styles.button} appearance="secondary" onClick={() => { void onRetry() }}>
+        <Button className={styles.button} appearance="secondary" onClick={() => { onRetry() }}>
           {`Retry ${label}`}
         </Button>
         <MediaAccessLink className={styles.download} url={src} filename={basenameFromValue(src, label)} />
