@@ -83,7 +83,6 @@ pyrit.exceptions.exception_classes:_DynamicWaitRandomExponential.__init__
 pyrit.exceptions.exception_classes:handle_bad_request_exception
 pyrit.exceptions.exception_classes:pyrit_custom_result_retry
 pyrit.executor.attack.multi_turn.crescendo:CrescendoAttack._check_refusal_async
-pyrit.executor.benchmark.fairness_bias:FairnessBiasBenchmark._format_experiment_results_async
 pyrit.executor.core.strategy:StrategyLogAdapter.process
 pyrit.executor.promptgen.core.prompt_generator_strategy:PromptGeneratorStrategy.__init__
 pyrit.memory._seed_decomposition:_apply_identity.<locals>.mapped
@@ -113,7 +112,6 @@ pyrit.models.seeds.seed:_TemplateSandbox.is_safe_attribute
 pyrit.models.seeds.seed_prompt:SeedPrompt.from_yaml_with_required_parameters
 pyrit.models.seeds.seed_simulated_conversation:_keep_prompt_instance
 pyrit.models.seeds.yaml_seed_loader:load_seed_prompt_from_yaml_with_required_parameters
-pyrit.output.conversation.pretty:PrettyConversationPrinter._render_wrapped_text
 pyrit.output.score.markdown:MarkdownScorePrinter._format_score
 pyrit.output.score.pretty:PrettyScorePrinter._render_score
 pyrit.prompt_normalizer.prompt_normalizer:PromptNormalizer.__init__
