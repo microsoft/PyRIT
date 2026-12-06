@@ -97,7 +97,12 @@ class TestSeedConditions:
         def read_entry(session):
             entry = session.scalars(select(SeedEntry)).one()
             assert entry.conditions == [
-                {"condition_type": "answer_matches", "correct_answer": "Paris", "correct_answer_label": "A"}
+                {
+                    "condition_type": "answer_matches",
+                    "correct_answer": "Paris",
+                    "correct_answer_label": "A",
+                    "other_answer_labels": [],
+                }
             ]
             return entry.get_seed()
 

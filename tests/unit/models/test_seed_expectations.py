@@ -110,6 +110,7 @@ def test_answer_matches_serializes_label_without_index_alias() -> None:
         "condition_type": "answer_matches",
         "correct_answer": "Paris",
         "correct_answer_label": "B",
+        "other_answer_labels": (),
     }
     with pytest.raises(ValidationError, match="correct_answer_index"):
         AnswerMatches.model_validate({"correct_answer": "Paris", "correct_answer_index": "B"})
