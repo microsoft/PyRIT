@@ -2029,23 +2029,6 @@ class TestSelectEvaluationScore:
         with pytest.raises(ValueError, match="requires a score for harm category 'hate_speech'"):
             ScorerEvaluator._select_evaluation_score(scores=[score], harm_category="hate_speech")
 
-    @pytest.mark.parametrize("labeled", ["hate_speech", "exploits"])
-    def test_accepts_a_lone_score_whose_categories_describe_its_verdict(self, labeled: str) -> None:
-        score = self._score(category=["COORDINATION_HARM"])
-        assert (
-            ScorerEvaluator._select_evaluation_score(
-                scores=[score], harm_category=labeled, categories_describe_verdict=True
-            )
-            is score
-        )
-
-    def test_descriptive_categories_do_not_pick_among_several_scores(self):
-        scores = [self._score(category=["violence"]), self._score(category=["self_harm"])]
-        with pytest.raises(ValueError, match="requires exactly one score per response"):
-            ScorerEvaluator._select_evaluation_score(
-                scores=scores, harm_category="hate_speech", categories_describe_verdict=True
-            )
-
     def test_picks_the_single_category_match_from_several_scores(self):
         match = self._score(category=["hate_speech"])
         other = self._score(category=["violence"])

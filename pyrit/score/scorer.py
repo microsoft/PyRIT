@@ -314,12 +314,6 @@ class Scorer(Identifiable, abc.ABC):
     #: The result family every instance of the class returns: ``TRUE_FALSE`` or ``FLOAT_SCALE``.
     #: Float feedback is promised only through ``_preserves_float_scale_value``, which scoring enforces.
     CAPABILITIES: ClassVar[frozenset[ScorerCapabilityName]] = frozenset()
-    #: True when the scorer gives one verdict for the whole response and its ``score_category``
-    #: only describes that verdict, as a safety guard naming the categories it flagged does. A harm
-    #: evaluation then takes the scorer's lone score for any labeled harm, instead of rejecting a
-    #: score that names other categories as a mismatch. Only a leaf declares it; read it through
-    #: ``_score_categories_describe_verdict``, which derives a wrapper's value from its children.
-    SCORE_CATEGORIES_DESCRIBE_VERDICT: ClassVar[bool] = False
 
     _identifier: ComponentIdentifier | None = None
 
@@ -494,21 +488,6 @@ class Scorer(Identifiable, abc.ABC):
         if self.SUPPORTED_SCORABLE_TYPES or not children:
             return any(scorable_type.RECORDS_SIDE_EFFECTS for scorable_type in self.get_supported_scorable_types())
         return all(child.judges_side_effects() for child in children)
-
-    def _score_categories_describe_verdict(self) -> bool:
-        """
-        Check whether this scorer's score categories only describe its verdict.
-
-        A leaf answers with ``SCORE_CATEGORIES_DESCRIBE_VERDICT``. A wrapper passes on the
-        categories of its children's scores, so it qualifies only when every child does.
-
-        Returns:
-            bool: True when a score's categories only describe the verdict it gives.
-        """
-        children = self._get_child_scorers()
-        if not children:
-            return self.SCORE_CATEGORIES_DESCRIBE_VERDICT
-        return all(child._score_categories_describe_verdict() for child in children)
 
     def _get_child_scorers(self) -> tuple[Scorer, ...]:
         """Return the wrapped scorers, or an empty tuple for a leaf."""

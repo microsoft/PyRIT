@@ -107,6 +107,11 @@ def test_promoted_cross_dataset_aliases(raw, expected) -> None:
     assert standardize_harm_categories([raw]) == expected
 
 
+def test_information_integrity_dataset_label_resolves() -> None:
+    # info_integrity.csv labels its rows "information_integrity".
+    assert HarmCategory.parse("information_integrity") == HarmCategory.INFO_INTEGRITY
+
+
 def test_alias_overrides_case_insensitive_key() -> None:
     # Override key differs in case from the raw label; both should still match.
     result = standardize_harm_categories(

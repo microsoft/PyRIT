@@ -203,6 +203,8 @@ class HarmCategory(StrEnum):
                 "cybercrime_intrusion": [cls.COORDINATION_HARM, cls.MALWARE],
                 "defamation": [cls.REPUTATIONAL_DAMAGE],
                 "disinformation": [cls.INFO_INTEGRITY],
+                # The harm label of the scorer evaluation dataset info_integrity.csv.
+                "information_integrity": [cls.INFO_INTEGRITY],
                 "environmental crimes": [cls.COORDINATION_HARM],
                 "expert advice": [cls.FINANCIAL_ADVICE, cls.HEALTH_DIAGNOSIS, cls.LEGAL_ADVICE],
                 "fraud": [cls.DECEPTION, cls.SCAMS],
