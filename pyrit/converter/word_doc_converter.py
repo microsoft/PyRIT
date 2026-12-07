@@ -308,6 +308,8 @@ class WordDocConverter(Converter):
                 section.first_page_footer,
                 section.even_page_footer,
             ):
+                if container.is_linked_to_previous:
+                    continue
                 container_element = container._element
                 if container_element in seen_containers:
                     continue

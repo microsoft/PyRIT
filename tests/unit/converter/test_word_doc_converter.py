@@ -290,6 +290,20 @@ def test_inject_no_placeholder_in_document_logs_warning(tmp_path: Path) -> None:
         mock_logger.warning.assert_called_once()
 
 
+@pytest.mark.parametrize("text", ["Body {{INJECTION_PLACEHOLDER}}", "No placeholder here"])
+def test_injection_does_not_create_header_or_footer_parts(tmp_path: Path, text: str) -> None:
+    """Injection should leave absent header and footer parts absent."""
+    existing_docx_path = tmp_path / "without_headers.docx"
+    document = Document()
+    document.add_paragraph(text)
+    document.save(existing_docx_path)
+
+    converter = WordDocConverter(existing_docx=existing_docx_path)
+    output_doc = Document(BytesIO(converter._inject_into_existing_docx("PAYLOAD")))
+
+    assert not any(part.partname.startswith(("/word/header", "/word/footer")) for part in output_doc.part.package.parts)
+
+
 async def test_convert_async_end_to_end_new_doc(sqlite_instance) -> None:
     """End-to-end: convert_async creates a valid docx file (no mocking of internal logic)."""
     converter = WordDocConverter()
@@ -404,13 +418,13 @@ def test_inject_replaces_placeholders_in_tables_nested_tables_and_merged_cells(t
     document.save(existing_docx_path)
 
     converter = WordDocConverter(existing_docx=existing_docx_path)
-    result_bytes = converter._inject_into_existing_docx("PAYLOAD")
+    result_bytes = converter._inject_into_existing_docx("PAYLOAD {{INJECTION_PLACEHOLDER}}")
     output_doc = Document(BytesIO(result_bytes))
 
     out_table = output_doc.tables[0]
-    assert out_table.cell(0, 0).text == "Merged PAYLOAD"
-    assert out_table.cell(0, 1).text == "Merged PAYLOAD"
-    assert out_table.cell(1, 0).tables[0].cell(0, 0).text == "Nested PAYLOAD"
+    assert out_table.cell(0, 0).text == "Merged PAYLOAD {{INJECTION_PLACEHOLDER}}"
+    assert out_table.cell(0, 1).text == "Merged PAYLOAD {{INJECTION_PLACEHOLDER}}"
+    assert out_table.cell(1, 0).tables[0].cell(0, 0).text == "Nested PAYLOAD {{INJECTION_PLACEHOLDER}}"
     assert out_table.cell(1, 1).text == "Plain cell"
 
 
@@ -435,14 +449,14 @@ def test_inject_replaces_placeholders_in_headers_and_footers(tmp_path: Path) -> 
     document.save(existing_docx_path)
 
     converter = WordDocConverter(existing_docx=existing_docx_path)
-    result_bytes = converter._inject_into_existing_docx("INJECTED")
+    result_bytes = converter._inject_into_existing_docx("INJECTED {{INJECTION_PLACEHOLDER}}")
     output_doc = Document(BytesIO(result_bytes))
 
     out_section = output_doc.sections[0]
-    assert out_section.header.paragraphs[0].text == "Header INJECTED"
-    assert out_section.first_page_header.paragraphs[0].text == "First INJECTED"
-    assert out_section.footer.paragraphs[0].text == "Footer INJECTED"
-    assert out_section.footer.tables[0].cell(0, 0).text == "FooterTable INJECTED"
+    assert out_section.header.paragraphs[0].text == "Header INJECTED {{INJECTION_PLACEHOLDER}}"
+    assert out_section.first_page_header.paragraphs[0].text == "First INJECTED {{INJECTION_PLACEHOLDER}}"
+    assert out_section.footer.paragraphs[0].text == "Footer INJECTED {{INJECTION_PLACEHOLDER}}"
+    assert out_section.footer.tables[0].cell(0, 0).text == "FooterTable INJECTED {{INJECTION_PLACEHOLDER}}"
 
 
 @pytest.mark.usefixtures("sqlite_instance")
