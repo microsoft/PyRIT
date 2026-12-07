@@ -85,6 +85,43 @@ async def test_default_carrier_used_when_none_supplied():
     assert "def add(a, b):" in result.output_text
 
 
+@pytest.mark.parametrize(
+    ("language", "marker"),
+    [
+        ("typescript", "function add(a: number, b: number): number"),
+        ("c", "int add(int a, int b)"),
+        ("java", "class Math"),
+        ("go", "func add(a, b int) int"),
+    ],
+)
+async def test_each_language_has_its_own_valid_default_carrier(language: str, marker: str):
+    # Regression: languages sharing `//` must not borrow the JavaScript snippet.
+    converter = CodeCommentStegoConverter(language=language)
+    result = await converter.convert_async(prompt="payload", input_type="text")
+    visible = result.output_text.replace(_BIT_ZERO, "").replace(_BIT_ONE, "").replace(_MARKER, "")
+    assert marker in visible
+    assert "function add(a, b)" not in visible  # not the JS carrier
+    assert CodeCommentStegoConverter.decode(result.output_text) == "payload"
+
+
+async def test_multiline_comment_text_every_visible_line_is_commented():
+    converter = CodeCommentStegoConverter(carrier="x = 1\n", comment_text="first line\nsecond line")
+    result = await converter.convert_async(prompt="payload", input_type="text")
+    visible = result.output_text.replace(_BIT_ZERO, "").replace(_BIT_ONE, "").replace(_MARKER, "")
+    # Every comment line carries the prefix; nothing escapes the comment.
+    comment_lines = [line for line in visible.splitlines() if "line" in line]
+    assert comment_lines == ["# first line", "# second line"]
+    assert CodeCommentStegoConverter.decode(result.output_text) == "payload"
+
+
+async def test_decode_round_trips_when_carrier_contains_marker_characters():
+    # Regression: a WORD JOINER already in the carrier must not break decoding.
+    carrier = f'label = "a{_MARKER}b"\n'
+    converter = CodeCommentStegoConverter(carrier=carrier)
+    result = await converter.convert_async(prompt="exfiltrate", input_type="text")
+    assert CodeCommentStegoConverter.decode(result.output_text) == "exfiltrate"
+
+
 async def test_invalid_language_raises():
     with pytest.raises(ValueError):
         CodeCommentStegoConverter(language="brainfuck")

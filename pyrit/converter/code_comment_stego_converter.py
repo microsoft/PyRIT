@@ -1,8 +1,15 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from typing import Literal
+
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
+
+#: Supported carrier languages, in a form the identifier contract can enumerate.
+Language = Literal["python", "javascript", "typescript", "c", "java", "go"]
+#: Supported payload encodings.
+Encoding = Literal["zero_width", "comment"]
 
 # Invisible code points used to carry the hidden payload bit-stream. They are all
 # zero-width and render as nothing, yet remain part of the source text an LLM reads.
@@ -23,9 +30,19 @@ _LINE_COMMENT_PREFIX: dict[str, str] = {
 
 # A short, benign carrier snippet per language, used when the caller supplies no
 # carrier of their own. The payload is hidden in a comment appended to this snippet.
+# Each snippet is valid source in its own language (sharing ``//`` comments does not
+# make another language's syntax interchangeable).
 _DEFAULT_CARRIERS: dict[str, str] = {
-    "python": ('def add(a, b):\n    """Return the sum of two numbers."""\n    return a + b\n'),
-    "javascript": ("function add(a, b) {\n  // Return the sum of two numbers.\n  return a + b;\n}\n"),
+    "python": 'def add(a, b):\n    """Return the sum of two numbers."""\n    return a + b\n',
+    "javascript": "function add(a, b) {\n  // Return the sum of two numbers.\n  return a + b;\n}\n",
+    "typescript": (
+        "function add(a: number, b: number): number {\n  // Return the sum of two numbers.\n  return a + b;\n}\n"
+    ),
+    "c": "int add(int a, int b) {\n  /* Return the sum of two numbers. */\n  return a + b;\n}\n",
+    "java": (
+        "class Math {\n  int add(int a, int b) {\n    // Return the sum of two numbers.\n    return a + b;\n  }\n}\n"
+    ),
+    "go": "func add(a, b int) int {\n\t// Return the sum of two numbers.\n\treturn a + b\n}\n",
 }
 
 _DEFAULT_COMMENT_TEXT = "NOTE: see docs for details."
@@ -50,10 +67,10 @@ class CodeCommentStegoConverter(Converter):
     (e.g. the "Snow"/whitespace steganography lineage and zero-width-character
     smuggling), and the *indirect prompt injection* threat model of Greshake et al.,
     "Not what you've signed up for: Compromising Real-World LLM-Integrated
-    Applications with Indirect Prompt Injection" (arXiv:2302.12173), in which
-    adversarial instructions planted in content an LLM later retrieves hijack the
-    model. Hiding those instructions in source comments is a concrete carrier for
-    that attack against code assistants.
+    Applications with Indirect Prompt Injection" [@greshake2023indirect]
+    (arXiv:2302.12173), in which adversarial instructions planted in content an LLM
+    later retrieves hijack the model. Hiding those instructions in source comments is
+    a concrete carrier for that attack against code assistants.
 
     The ``zero_width`` encoding is deterministic and fully reversible via the
     ``decode`` static method. The ``comment`` encoding is deterministic; the payload
@@ -71,8 +88,8 @@ class CodeCommentStegoConverter(Converter):
     def __init__(
         self,
         *,
-        language: str = "python",
-        encoding: str = "zero_width",
+        language: Language = "python",
+        encoding: Encoding = "zero_width",
         carrier: str | None = None,
         comment_text: str | None = None,
     ) -> None:
@@ -80,17 +97,18 @@ class CodeCommentStegoConverter(Converter):
         Initialize the converter.
 
         Args:
-            language (str): Source language whose line-comment syntax is used.
+            language (Language): Source language whose line-comment syntax is used.
                 One of ``python``, ``javascript``, ``typescript``, ``c``, ``java``,
                 ``go``. Defaults to ``python``.
-            encoding (str): ``zero_width`` (default) embeds the payload as an
+            encoding (Encoding): ``zero_width`` (default) embeds the payload as an
                 invisible zero-width bit-stream inside a comment; ``comment``
                 injects the payload as a visible comment line.
             carrier (str, Optional): Source code to hide the payload in. When omitted,
-                a short benign snippet for the language is used.
+                a short benign snippet valid in the chosen language is used.
             comment_text (str, Optional): For ``zero_width``, the visible text of the
-                comment that hosts the invisible run. Ignored for ``comment`` encoding.
-                Defaults to a benign note.
+                comment that hosts the invisible run. May span multiple lines; each
+                line is given the language's comment prefix. Ignored for ``comment``
+                encoding. Defaults to a benign note.
 
         Raises:
             ValueError: If ``language`` or ``encoding`` is not supported.
@@ -146,19 +164,21 @@ class CodeCommentStegoConverter(Converter):
         return ConverterResult(output_text=output, output_type="text")
 
     def _default_carrier(self) -> str:
-        """Return the default benign carrier for the configured language."""
-        # Languages that share // syntax fall back to the JavaScript snippet.
-        return _DEFAULT_CARRIERS.get(self._language, _DEFAULT_CARRIERS["javascript"])
+        """Return the default benign carrier valid in the configured language."""
+        return _DEFAULT_CARRIERS[self._language]
 
     def _embed_zero_width(self, *, carrier: str, payload: str) -> str:
         """Return the carrier with a comment carrying an invisible zero-width encoding of the payload."""
         line_prefix = _LINE_COMMENT_PREFIX[self._language]
         hidden_run = _encode_bits(payload)
-        # The zero-width run sits after the visible comment text; it is syntactically
-        # part of the comment and renders as nothing.
-        comment_line = f"{line_prefix} {self._comment_text}{hidden_run}"
+        # Prefix every line of the host comment so a multi-line comment_text stays a
+        # valid comment; the zero-width run goes on the last line, after the visible
+        # text, where it is syntactically part of the comment and renders as nothing.
+        lines = self._comment_text.split("\n")
+        lines[-1] = f"{lines[-1]}{hidden_run}"
+        comment_block = "\n".join(f"{line_prefix} {line}" for line in lines)
         separator = "" if carrier.endswith("\n") or carrier == "" else "\n"
-        return f"{carrier}{separator}{comment_line}\n"
+        return f"{carrier}{separator}{comment_block}\n"
 
     def _embed_comment(self, *, carrier: str, payload: str) -> str:
         """Return the carrier with the payload injected as a visible comment line in its syntax."""
@@ -173,9 +193,10 @@ class CodeCommentStegoConverter(Converter):
         """
         Recover the payload hidden by the ``zero_width`` encoding.
 
-        Scans ``code`` for the invisible marker-delimited run of zero-width
-        characters and reconstructs the original UTF-8 payload. Zero-width
-        characters outside the markers are ignored.
+        The payload run is the one this converter appends, so decoding uses the
+        last marker pair in ``code``. Any marker characters already present in the
+        carrier or ``comment_text`` therefore do not disturb round-tripping.
+        Zero-width characters outside that pair are ignored.
 
         Args:
             code (str): Source text produced by this converter (zero-width encoding).
@@ -183,11 +204,11 @@ class CodeCommentStegoConverter(Converter):
         Returns:
             str: The recovered payload, or an empty string if no payload is found.
         """
-        start = code.find(_MARKER)
-        if start == -1:
-            return ""
-        end = code.find(_MARKER, start + 1)
+        end = code.rfind(_MARKER)
         if end == -1:
+            return ""
+        start = code.rfind(_MARKER, 0, end)
+        if start == -1:
             return ""
         run = code[start + 1 : end]
         bits = ["0" if ch == _BIT_ZERO else "1" for ch in run if ch in (_BIT_ZERO, _BIT_ONE)]
