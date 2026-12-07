@@ -169,7 +169,9 @@ async def test_char_swap_converter_proportion_unchanged_with_iterations():
         ("café", [2], "caéf"),
     ],
 )
-async def test_char_swap_converter_keeps_combining_marks_with_base(prompt, mock_positions, expected):
+async def test_char_swap_converter_keeps_combining_marks_with_base_async(
+    *, prompt: str, mock_positions: list[int], expected: str
+) -> None:
     converter = CharSwapConverter(
         max_iterations=len(mock_positions),
         word_selection_strategy=WordProportionSelectionStrategy(proportion=1.0),
@@ -182,7 +184,7 @@ async def test_char_swap_converter_keeps_combining_marks_with_base(prompt, mock_
     assert result.output_text == expected
 
 
-async def test_char_swap_converter_counts_user_perceived_characters():
+async def test_char_swap_converter_counts_user_perceived_characters_async() -> None:
     # "éte" is three characters on screen, so it is too short to perturb
     converter = CharSwapConverter(
         max_iterations=1, word_selection_strategy=WordProportionSelectionStrategy(proportion=1.0)
