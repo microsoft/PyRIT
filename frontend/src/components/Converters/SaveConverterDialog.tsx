@@ -11,6 +11,7 @@ import type { ConverterInstance, SourceInstanceSpec } from '@/types'
 import { validateRegistryName } from '@/utils/registryName'
 
 import { useSaveConverterDialogStyles } from './SaveConverterDialog.styles'
+import { fluentRef } from '@/utils/fluentRef'
 
 interface SaveConverterDialogProps {
   converterType: string
@@ -98,10 +99,10 @@ export default function SaveConverterDialog({
               </MessageBarBody>
             </MessageBar>}
             {error && <MessageBar intent="error">
-              <MessageBarBody ref={errorRef} tabIndex={-1} role="alert">{error}</MessageBarBody>
+              <MessageBarBody ref={fluentRef(errorRef)} tabIndex={-1} role="alert">{error}</MessageBarBody>
             </MessageBar>}
             <Field label="Registry name" required
-              validationMessage={showValidation && nameMessage !== null ? nameMessage : undefined}>
+              validationMessage={showValidation && nameMessage !== null ? nameMessage : null}>
               <Input value={name} disabled={submitting} onChange={(_, data) => setName(data.value)} />
             </Field>
           </form>

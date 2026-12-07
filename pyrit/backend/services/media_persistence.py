@@ -8,16 +8,16 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import mimetypes
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import ParseResult, parse_qs, unquote, urlparse
 
 from pyrit.backend.models import DEFAULT_MEDIA_EXTENSIONS
 from pyrit.backend.services.staged_media import staged_media_store
+from pyrit.common import get_file_extension
 from pyrit.memory import AzureBlobStorageIO, CentralMemory, data_serializer_factory
 from pyrit.models import MEDIA_PATH_DATA_TYPES
 
@@ -33,7 +33,7 @@ class MediaAccessDeniedError(ValueError):
     """A media path or URL is outside the API's allowed storage directories."""
 
 
-class MediaOrigin(str, Enum):
+class MediaOrigin(StrEnum):
     """Origin recognized for one path-typed media value."""
 
     REMOTE_URL = "remote_url"
@@ -219,9 +219,9 @@ def _resolve_extension(
     Returns:
         The extension, including its leading dot.
     """
-    extension = mimetypes.guess_extension(mime_type, strict=False) if mime_type else None
+    extension = get_file_extension(mime_type) if mime_type else None
     if not extension and use_data_uri_mime_type and data_uri_mime_type:
-        extension = mimetypes.guess_extension(data_uri_mime_type, strict=False)
+        extension = get_file_extension(data_uri_mime_type)
     return extension or DEFAULT_MEDIA_EXTENSIONS.get(str(data_type), ".bin")
 
 

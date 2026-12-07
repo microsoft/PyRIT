@@ -14,7 +14,7 @@ from contextlib import AbstractAsyncContextManager, nullcontext
 from contextvars import copy_context
 from functools import partial
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from typing import Any, TypeVar
 from uuid import uuid4
 
 from pyrit.common.attack_result_scope import get_current_attack_result_id
@@ -336,7 +336,7 @@ class PromptNormalizer:
             "send_context",
         ]
 
-        responses = await batch_task_async(
+        return await batch_task_async(
             prompt_target=target,
             batch_size=batch_size,
             items_to_batch=batch_items,
@@ -344,8 +344,6 @@ class PromptNormalizer:
             task_arguments=batch_item_keys,
             target=target,
         )
-        # Each batch result is the Message returned by send_prompt_async.
-        return cast("list[Message]", responses)
 
     async def convert_values_async(
         self,
@@ -354,6 +352,9 @@ class PromptNormalizer:
     ) -> None:
         """
         Apply converter configurations to message pieces.
+
+        Error pieces (for example a content-filtered response) are left unchanged: they carry the
+        provider's error payload rather than content, so they are never passed to converters.
 
         Args:
             converter_configurations (list[ConverterConfiguration]): List of configurations specifying
@@ -371,6 +372,8 @@ class PromptNormalizer:
                 if indexes and piece_index not in indexes:
                     continue
                 if data_types and piece.converted_value_data_type not in data_types:
+                    continue
+                if piece.has_error() or piece.converted_value_data_type == "error":
                     continue
 
                 piece.converter_identifiers.extend(

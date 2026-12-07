@@ -35,12 +35,13 @@ import { useAutoRefresh } from '@/hooks/useAutoRefresh'
 import { convertersApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type { ConverterInstance } from '@/types'
+import { originHeading } from '@/utils/registryOrigin'
 
 import CreateConverterDialog from './CreateConverterDialog'
-import OriginBadge from './OriginBadge'
 import { useConverterRegistryPageStyles } from './ConverterRegistry.styles'
 import RegistryIdentityRow from './RegistryIdentityRow'
 import { useConverterRegistryStyles } from './Registry.styles'
+import { fluentRef } from '@/utils/fluentRef'
 
 const SAVED_CONVERTER_REMOVAL_NOTE =
   "Saved converters can't be removed here yet. Delete the converter's saved file and restart the backend."
@@ -188,7 +189,7 @@ export default function ConverterRegistry() {
   useEffect(() => {
     mounted.current = true
     let active = true
-    Promise.resolve().then(() => {
+    void Promise.resolve().then(() => {
       if (active) void loadConverters()
     })
     return () => { active = false; mounted.current = false; listEpoch.current = {} }
@@ -278,7 +279,7 @@ export default function ConverterRegistry() {
         <div className={styles.actions}>
           <Button
             {...restoreFocusTarget}
-            ref={newConverterRef}
+            ref={fluentRef(newConverterRef)}
             className={styles.action}
             appearance="primary"
             icon={<AddRegular />}
@@ -344,7 +345,7 @@ export default function ConverterRegistry() {
           <Table className={mergeClasses(styles.table, pageStyles.table)} aria-label="Converter instances">
             <TableHeader>
               <TableRow>
-                <TableHeaderCell aria-label="Name" className={pageStyles.nameColumn}><ContextualHelpLabel term="Name">The registry name used to select this configured converter. Saved converters come back after the backend restarts or is reinitialized, converters from configuration come back because the server registers them again, and Temporary converters are gone.</ContextualHelpLabel></TableHeaderCell>
+                <TableHeaderCell aria-label="Name" className={pageStyles.nameColumn}><ContextualHelpLabel term="Name">The registry name used to select this configured converter. Expand it to see where the converter comes from: saved_converter comes back after the backend restarts or is reinitialized, from_configuration comes back because the server registers it again, and temporary_converter is gone.</ContextualHelpLabel></TableHeaderCell>
                 <TableHeaderCell aria-label="Type"><ContextualHelpLabel term="Type">The converter class that performs the transformation.</ContextualHelpLabel></TableHeaderCell>
                 <TableHeaderCell aria-label="Inputs" className={pageStyles.modalityColumn}><ContextualHelpLabel term="Inputs">Content types this converter accepts.</ContextualHelpLabel></TableHeaderCell>
                 <TableHeaderCell aria-label="Outputs" className={pageStyles.modalityColumn}><ContextualHelpLabel term="Outputs">Content types this converter can produce.</ContextualHelpLabel></TableHeaderCell>
@@ -356,7 +357,7 @@ export default function ConverterRegistry() {
                 <RegistryIdentityRow key={converter.converter_id} name={converter.converter_id}
                   identity={converter.identifier} columns={5} expanded={expanded.has(converter.converter_id)}
                   onToggle={() => toggleDetails(converter.converter_id)}
-                  nameContent={converter.origin && <OriginBadge origin={converter.origin} />}>
+                  identityHeading={originHeading(converter.origin, 'converter')}>
                   <TableCell>
                     <div className={pageStyles.type}>
                     <Text>{converter.identifier.class_name}</Text>

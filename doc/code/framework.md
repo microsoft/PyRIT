@@ -219,7 +219,8 @@ Core components are pluggable bricks. Each one can be swapped, combined, or repl
 **Responsibility**: Tell the attack what happened. Was this blocked? Was the objective achieved? Was this tool called? Was this file written?
 
 - Score the evidence a `Scorable` identifies (a message, a trace, a file location, or a program run) against an optional `ScoringExpectation`: the objective and its typed conditions.
-- Build on a result family: `TrueFalseScorer`, `FloatScaleScorer`, or `MultiLabelTrueFalseScorer` for independent labeled verdicts, where `TrueFalseScoreSelector` picks the verdict an attack uses. `MessageScorer` adds message handling. Declare the evidence a scorer reads, such as roles and data types, instead of making callers filter it.
+- Build on a result family: `TrueFalseScorer` or `FloatScaleScorer`. `MessageScorer` adds message handling. Declare the evidence a scorer reads, such as roles and data types, instead of making callers filter it.
+- A `TrueFalseScorer` makes one decision. When a scorer produces several results, such as a classifier's harm categories, make it a `FloatScaleScorer` that returns one score per category, even if each is 0 or 1. `FloatScaleThresholdScorer` turns those scores into a decision.
 - Score what the target actually produced. Simulated and injected messages are excluded unless a scorer explicitly selects them.
 - Compose instead of special-casing. A condition-based leaf checks exactly one condition type, and a leaf configured through its constructor takes none. Composites and wrappers, such as `TrueFalseCompositeScorer` and `TrueFalseInverterScorer`, combine results and route conditions. Every condition must reach a leaf that supports it.
 - Acquire evidence through injected sources and clients (traces, file surfaces, program execution), and judge what they return. The caller owns the environment: isolation, workspaces, and sandboxes.
@@ -310,8 +311,8 @@ These modules support every component.
 
 **Responsibility**: Run programs through caller-configured execution backends and return typed results. The API (`pyrit._code_execution`) is private and may change without deprecation.
 
-- Give every component that runs code (targets, converters, dataset generators, and scorers) the same injected client contract, `SandboxClient`. Select a runtime profile by name; the client owns its configuration.
-- Leave environments to the caller, who provisions and isolates them. The one exception is `DockerSandboxClient`, which manages disposable containers from a caller-supplied daemon and pinned image.
+- Give every component that runs code (targets, converters, dataset generators, and scorers) the same injected client contract, `ExecutionClient`. Select a runtime profile by name; the client owns its configuration.
+- Leave environments to the caller, who provisions and isolates them. The one exception is `DockerExecutionClient`, which manages disposable containers from a caller-supplied daemon and pinned image. Isolation is a property of the environment, which a client cannot guarantee.
 - **Does not own**: interpreting results, scoring criteria, or persistence. The consumer does.
 
 # Application Surfaces
@@ -320,7 +321,7 @@ Surfaces put PyRIT in front of people. Keep them thin: they expose and present t
 
 ## Backend
 
-**Responsibility**: Expose the library through a FastAPI REST API for the GUI and CLI.
+**Responsibility**: Expose the library through a FastAPI REST API for the GUI, CLI, and MCP clients.
 
 The backend is an adapter, not a second library. It owns HTTP and process concerns: routes, request validation and limits, authentication, error mapping, background runs, and runtime lifecycle. Everything else belongs in the library.
 

@@ -8,6 +8,8 @@ import { useRegistryIdentityRowStyles } from './RegistryIdentityRow.styles'
 interface RegistryIdentityRowProps {
   readonly name: string
   readonly identity: object | null
+  /** A line shown above the identity JSON, such as where the entry comes from. */
+  readonly identityHeading?: string | undefined
   readonly columns: number
   readonly expanded: boolean
   readonly onToggle: () => void
@@ -22,7 +24,7 @@ interface RegistryIdentityRowProps {
 }
 
 export default function RegistryIdentityRow({
-  name, identity, columns, expanded, onToggle, children, additionalRows, leadingCell,
+  name, identity, identityHeading, columns, expanded, onToggle, children, additionalRows, leadingCell,
   nameContent, nameCellClassName, rowClassName, rowTestId, rowProps,
 }: RegistryIdentityRowProps) {
   const styles = useRegistryIdentityRowStyles()
@@ -41,7 +43,7 @@ export default function RegistryIdentityRow({
       </TableRow>
       {expanded && identity && <TableRow className={styles.row}>
         <TableCell colSpan={columns}>
-          <IdentityJson id={detailsId} name={name} identity={identity} />
+          <IdentityJson id={detailsId} name={name} identity={identity} heading={identityHeading} />
         </TableCell>
       </TableRow>}
       {additionalRows}
