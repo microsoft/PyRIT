@@ -447,7 +447,8 @@ describe('TechniqueRegistry', () => {
     }))
     render(tree())
     const user = await openCreate()
-    await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'encoded')
+    const name = screen.getByRole('textbox', { name: 'Registry name' })
+    await user.type(name, 'encoded')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
     await user.click(screen.getByRole('combobox', { name: 'Request converters' }))
     await user.click(screen.getByTestId('converter-option-b64'))
@@ -457,10 +458,14 @@ describe('TechniqueRegistry', () => {
 
     expect(await screen.findByText("This technique can't be saved")).toBeInTheDocument()
     expect(screen.getByText(/Uses temporary converter 'rot13', which won't exist after a restart\. A Temporary technique is gone after the backend restarts or is reinitialized\./)).toBeInTheDocument()
+    // The saved-name rule doesn't apply to a Temporary technique, so it takes a name the rule refuses.
+    await user.clear(name)
+    await user.type(name, 'Encoded')
+    expect(screen.queryByText(/Use lowercase letters/)).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Create as Temporary' }))
     await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(1))
     expect(techniques.createTechnique.mock.calls[0][0]).toMatchObject({
-      name: 'encoded', request_converters: ['b64', 'rot13'], persist: false,
+      name: 'Encoded', request_converters: ['b64', 'rot13'], persist: false,
     })
   })
 
