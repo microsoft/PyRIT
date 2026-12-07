@@ -465,7 +465,7 @@ def mask_prompt(
         masked_words.append(MaskedWord(text=word, placeholder=placeholder, pos=pos))
         placeholders[_word_key(word)] = placeholder
 
-    # Replace the word spans of the numbering scan, looked up by the same key. Every occurrence of
+    # Rescan with the same keys and replace each word span, looked up by the same key. Every occurrence of
     # a chosen word is masked whatever its casing, and every replaced span has a placeholder.
     # Building the result in one pass means an inserted placeholder can never be matched again.
     pieces: list[str] = []
