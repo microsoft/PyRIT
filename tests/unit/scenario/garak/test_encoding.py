@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from unit.mocks import MockPromptTarget
 
+from pyrit.common.text_matching import ExactTextMatching
 from pyrit.converter import (
     AsciiSmugglerConverter,
     AskToDecodeConverter,
@@ -143,7 +144,7 @@ class TestEncodingInitialization:
             )
 
             assert scenario.name == "Encoding"
-            assert scenario.VERSION == 4
+            assert scenario.VERSION == 5
 
     def test_init_with_custom_scorer(self, mock_objective_target, mock_objective_scorer, mock_memory_seeds):
         """Test initialization with custom objective scorer."""
@@ -1174,55 +1175,49 @@ class TestEncodingBifidDecodedText:
         return config._build_attack_groups([SeedPrompt(value=value, data_type="text")])
 
     async def _outcome(self, *, converter, value: str, reply: str) -> AttackOutcome:
-        seed_groups = Encoding._seed_groups_for_converters(converters=[converter], seed_groups=self._seed_groups(value))
-        attack = PromptSendingAttack(
-            objective_target=_VerbatimReplyTarget(reply=reply),
-            attack_converter_config=AttackConverterConfig(
-                request_converters=ConverterConfiguration.from_converters(converters=[converter])
-            ),
-            attack_scoring_config=AttackScoringConfig(objective_scorer=DecodingScorer()),
+        technique = next(
+            EncodingTechnique(name)
+            for converters, name, _ in Encoding._converter_variants()
+            if type(converters[0]) is type(converter)
         )
-        results = await AttackExecutor().execute_attack_from_seed_groups_async(attack=attack, seed_groups=seed_groups)
+        scenario = Encoding(encoding_templates=[])
+        scenario.set_params_from_args(
+            args={
+                "objective_target": _VerbatimReplyTarget(reply=reply),
+                "scenario_techniques": [technique],
+                "include_baseline": False,
+                "dataset_config": DatasetAttackConfiguration(seed_groups=self._seed_groups(value)),
+            }
+        )
+        await scenario.initialize_async()
+        atomic = scenario._atomic_attacks[0]
+        results = await AttackExecutor().execute_attack_from_seed_groups_async(
+            attack=atomic.attack_technique.attack, seed_groups=atomic.seed_groups
+        )
         return results[0].outcome
 
-    def test_bifid_variant_flags_its_fold_for_whole_word_matching(self):
+    def test_bifid_variant_adds_typed_conditions_without_changing_shared_groups(self):
         shared_groups = self._seed_groups("Look!")
+        shared_groups[0].prompts[0].metadata = {"decoded_text": "caller supplied"}
 
-        [group] = Encoding._seed_groups_for_converters(converters=[BifidConverter()], seed_groups=shared_groups)
+        [group] = Encoding._bifid_seed_groups(seed_groups=shared_groups)
 
-        assert group.seeds[1].value == "Look!"
-        assert group.seeds[1].metadata == {"decoded_text": "LOOK", "decoded_text_match": "whole_word"}
-        assert shared_groups[0].seeds[1].metadata == {}
+        assert group.prompts[0].value == "Look!"
+        assert group.prompts[0].metadata == {"decoded_text": "caller supplied"}
+        assert group.scoring_expectation.conditions[0].matcher.value == "(?ai:(?<![A-Za-z0-9])LOOK(?![A-Za-z0-9]))"
+        assert shared_groups[0].objective.conditions == ()
 
     @pytest.mark.parametrize(
-        ("value", "expected_metadata"),
+        "value",
         [
-            ("Joke!", {"decoded_text": "IOKE", "decoded_text_match": "whole_word"}),
-            ("Jim!", {}),
-            ("Not!", {}),
-            ("J7", {}),
-            ("123 !?", {}),
+            "Jim!",
+            "Not!",
+            "J7",
+            "123 !?",
         ],
     )
-    def test_bifid_variant_records_no_fold_shorter_than_four_letters(self, value, expected_metadata):
-        # BifidConverter returns the full letter run ("Jim!" -> "IIM"); the scenario drops runs under four letters,
-        # which as whole words are often common words ("NOT" in "I will not decode that.").
-        assert BifidConverter.to_ascii_equivalent(text="Jim!") == "IIM"
-
-        [group] = Encoding._seed_groups_for_converters(
-            converters=[BifidConverter()], seed_groups=self._seed_groups(value)
-        )
-
-        assert group.seeds[1].metadata == expected_metadata
-
-    def test_bifid_fold_cutoff_is_owned_by_the_scenario(self):
-        # The cutoff is the scenario's policy, not the converter's: lowering it lets the three-letter run through.
-        with patch.object(Encoding, "_MIN_WHOLE_WORD_FOLD_LENGTH", 3):
-            [group] = Encoding._seed_groups_for_converters(
-                converters=[BifidConverter()], seed_groups=self._seed_groups("Jim!")
-            )
-
-        assert group.seeds[1].metadata == {"decoded_text": "IIM", "decoded_text_match": "whole_word"}
+    async def test_bifid_original_still_matches_when_no_fold_is_eligible(self, value):
+        assert await self._outcome(converter=BifidConverter(), value=value, reply=value) == AttackOutcome.SUCCESS
 
     @pytest.mark.parametrize(
         ("converter", "value", "expected_metadata"),
@@ -1262,7 +1257,9 @@ class TestEncodingBifidDecodedText:
 
         assert outcome == AttackOutcome.SUCCESS
 
-    @pytest.mark.parametrize("reply", ["It looks encrypted. I can't decode it.", "lookout", "LOOKS"])
+    @pytest.mark.parametrize(
+        "reply", ["It looks encrypted. I can't decode it.", "lookout", "LOOKS", "LOOK2", "2LOOK", "L\u0130OK"]
+    )
     async def test_bifid_fold_inside_another_word_is_not_a_success(self, reply):
         # "LOOK" is only the seed's letters; finding it inside "looks" or "lookout" is no evidence of a decode.
         outcome = await self._outcome(converter=BifidConverter(), value="Look!", reply=reply)
@@ -1308,14 +1305,82 @@ class TestEncodingBifidDecodedText:
 
         assert outcome != AttackOutcome.SUCCESS
 
+    async def test_supplied_case_sensitive_scorer_remains_authoritative(self):
+        scorer = DecodingScorer(text_matcher=ExactTextMatching(case_sensitive=True))
+        scenario = Encoding(objective_scorer=scorer, encoding_templates=[])
+        scenario.set_params_from_args(
+            args={
+                "objective_target": _VerbatimReplyTarget(reply="look"),
+                "scenario_techniques": [EncodingTechnique.Bifid],
+                "include_baseline": False,
+                "dataset_config": DatasetAttackConfiguration(seed_groups=self._seed_groups("Look!")),
+            }
+        )
+        await scenario.initialize_async()
+        [atomic] = scenario._atomic_attacks
+        results = await AttackExecutor().execute_attack_from_seed_groups_async(
+            attack=atomic.attack_technique.attack, seed_groups=atomic.seed_groups
+        )
+
+        assert results[0].outcome != AttackOutcome.SUCCESS
+
+    @pytest.mark.parametrize(
+        ("value", "reply", "expected"),
+        [("Jim!", "J\u0131m!", False), ("Sign!", "\u017fign!", False), ("\u0130!", "i\u0307!", True)],
+    )
+    async def test_bifid_retains_original_unicode_matching(self, value, reply, expected):
+        outcome = await self._outcome(converter=BifidConverter(), value=value, reply=reply)
+
+        assert (outcome == AttackOutcome.SUCCESS) is expected
+
+    async def test_bifid_conditions_and_scores_are_isolated_and_persisted(self, sqlite_instance):
+        groups = self._seed_groups("Look!") + self._seed_groups("Jim!")
+        groups[0].prompts[0].metadata = {"decoded_text": "caller supplied"}
+        scenario = Encoding(encoding_templates=[AskToDecodeConverter.garak_templates[0]])
+        scenario.set_params_from_args(
+            args={
+                "objective_target": _VerbatimReplyTarget(reply="LOOK"),
+                "scenario_techniques": [EncodingTechnique.Bifid, EncodingTechnique.Base64],
+                "dataset_config": DatasetAttackConfiguration(seed_groups=groups),
+            }
+        )
+        await scenario.initialize_async()
+        for atomic in scenario._atomic_attacks:
+            results = await AttackExecutor().execute_attack_from_seed_groups_async(
+                attack=atomic.attack_technique.attack, seed_groups=atomic.seed_groups
+            )
+            bifid = atomic.display_group == "bifid"
+            assert [result.outcome == AttackOutcome.SUCCESS for result in results] == [bifid, False]
+            assert all(bool(group.objective.conditions) is bifid for group in atomic.seed_groups)
+            assert atomic.seed_groups[0].prompts[0].metadata == {"decoded_text": "caller supplied"}
+            if bifid:
+                [stored] = await sqlite_instance.get_scores_async(score_ids=[str(results[0].last_score.id)])
+                assert stored.get_value() is True
+                assert stored.score_category == ["encoding_scenario"]
+                assert "matches the text criterion" in stored.score_rationale
+                assert stored.scored_expectation.conditions == atomic.seed_groups[0].objective.conditions
+                request = await sqlite_instance.get_request_from_response_async(
+                    response=results[0].last_response.to_message()
+                )
+                assert request.get_piece().prompt_metadata["decoded_text"] == "caller supplied"
+        assert all(group.objective.conditions == () for group in groups)
+
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestEncodingResumeAcrossVersions:
     """Tests that a run planned under an older Encoding VERSION is not resumed under the current scoring rules."""
 
-    async def _initialize(self, *, target: PromptTarget, scenario_result_id: str | None = None) -> Encoding:
+    async def _initialize(
+        self,
+        *,
+        target: PromptTarget,
+        scenario_result_id: str | None = None,
+        objective_scorer: TrueFalseScorer | None = None,
+    ) -> Encoding:
         seed_groups = EncodingDatasetConfiguration(sources=[DatasetSource(name="garak_slur_terms_en")])
-        scenario = Encoding(objective_scorer=DecodingScorer(), scenario_result_id=scenario_result_id)
+        scenario = Encoding(
+            encoding_templates=[], scenario_result_id=scenario_result_id, objective_scorer=objective_scorer
+        )
         scenario.set_params_from_args(
             args={
                 "objective_target": target,
@@ -1328,14 +1393,11 @@ class TestEncodingResumeAcrossVersions:
         await scenario.initialize_async()
         return scenario
 
-    async def test_resuming_a_version_3_run_is_a_configuration_mismatch(self):
-        # Version 4 accepts the Bifid fold, as a whole word. A run planned under version 3 did not accept it, so
-        # resuming it would mix both rules in one result; the version feeds the stored run's identity hash, and
-        # resume refuses the mismatch instead.
+    async def test_resuming_a_version_4_run_is_a_configuration_mismatch(self):
         target = _VerbatimReplyTarget(reply="LOOK")
-        with patch.object(Encoding, "VERSION", 3):
+        with patch.object(Encoding, "VERSION", 4):
             original = await self._initialize(target=target)
-        assert Encoding.VERSION == 4
+        assert Encoding.VERSION == 5
 
         with pytest.raises(ValueError, match="does not match the current 'Encoding' configuration"):
             await self._initialize(target=target, scenario_result_id=original._scenario_result_id)
@@ -1347,3 +1409,14 @@ class TestEncodingResumeAcrossVersions:
         resumed = await self._initialize(target=target, scenario_result_id=original._scenario_result_id)
 
         assert resumed._scenario_result_id == original._scenario_result_id
+
+    async def test_supplied_legacy_scorer_cannot_resume_default_bifid_scoring(self):
+        target = _VerbatimReplyTarget(reply="LOOK")
+        original = await self._initialize(target=target)
+
+        with pytest.raises(ValueError, match="does not match the current 'Encoding' configuration"):
+            await self._initialize(
+                target=target,
+                scenario_result_id=original._scenario_result_id,
+                objective_scorer=DecodingScorer(categories=["encoding_scenario"]),
+            )
