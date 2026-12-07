@@ -206,6 +206,9 @@ class DeletionResidue(Scenario):
             raise ValueError("DeletionResidue requires an objective scorer that supports OutputMatches.")
         super()._validate_runtime_configuration()
 
+    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+        return dict(_TECHNIQUE_FACTORIES)
+
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Build one atomic attack per selected technique and dataset, so each dataset reports its own rate.
@@ -225,7 +228,9 @@ class DeletionResidue(Scenario):
         )
         return await run_legacy_sync_async(
             builder.build,
-            technique_factories={name: factory for name, factory in _TECHNIQUE_FACTORIES.items() if name in selected},
+            technique_factories={
+                name: factory for name, factory in self._get_readiness_factories().items() if name in selected
+            },
             dataset_groups=context.seed_groups_by_dataset,
             display_group_fn=lambda combo: f"{combo.technique_name}_{combo.dataset_name}",
             technique_converters=context.technique_converters,

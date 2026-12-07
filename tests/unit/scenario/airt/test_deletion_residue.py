@@ -127,6 +127,19 @@ class TestDeletionResidueInitialization:
         metadata = ScenarioRegistry()._build_metadata("airt.deletion_residue", DeletionResidue)
         assert metadata.uses_default_adversarial_target is False
 
+    def test_readiness_binds_the_factory_the_run_uses(self) -> None:
+        scenario = DeletionResidue()
+        scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
+
+        readiness = scenario.get_readiness()
+
+        factory = scenario._get_readiness_factories()[DeletionResidueTechnique.PromptSending.value]
+        assert factory.attack_class is PromptSendingAttack
+        assert any(
+            binding.role == "technique:prompt_sending" and binding.identifier.hash == factory.get_identifier().hash
+            for binding in readiness.bindings
+        )
+
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestDeletionResidueAttackGeneration:
@@ -239,7 +252,7 @@ async def test_small_cap_keeps_one_group_per_dataset_async(sqlite_instance, seed
             "dataset_config": DatasetAttackConfiguration(
                 sources=[DatasetSource(name=name) for name in DATASET_FILES],
                 max_total=3,
-                fetch=DatasetFetchPolicy.NEVER,
+                fetch=DatasetFetchPolicy.IF_MISSING,
             ),
         }
     )
