@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 from pyrit.common import default_values
 from pyrit.exceptions import EmptyResponseException, pyrit_target_retry
-from pyrit.models import ComponentIdentifier, Message, construct_response_from_request
+from pyrit.models import ComponentIdentifier, Message, TokenUsage, construct_response_from_request
 from pyrit.prompt_target.common.prompt_target import PromptTarget
 from pyrit.prompt_target.common.target_capabilities import TargetCapabilities
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
@@ -21,6 +21,7 @@ from pyrit.prompt_target.common.utils import (
     build_empty_truncated_response,
     limit_requests_per_minute,
     set_response_metadata,
+    set_token_usage_metadata,
     warn_truncated_response,
 )
 
@@ -44,11 +45,13 @@ class HuggingFaceChatTarget(PromptTarget):
             supports_multi_turn=True,
             supports_editable_history=True,
             supports_system_prompt=True,
+            supports_prefill=True,
         )
     )
 
     code_execution_parameter: ClassVar[str | None] = "trust_remote_code"
     server_fallback_parameters: ClassVar[Mapping[str, str | None]] = MappingProxyType({"hf_access_token": None})
+    environment_backed_parameters: ClassVar[frozenset[str]] = frozenset({"hf_access_token"})
     not_saveable_reason: ClassVar[str | None] = (
         "It needs a Hugging Face token or model files on this server, and saved targets can hold neither yet."
     )
@@ -164,7 +167,7 @@ class HuggingFaceChatTarget(PromptTarget):
             self.huggingface_token = None
 
         try:
-            import torch  # type: ignore[ty:unresolved-import]
+            import torch  # type: ignore[ty:import-not-found]
         except ModuleNotFoundError as e:
             raise RuntimeError("Could not import torch. You may need to install it via 'pip install pyrit[all]'") from e
 
@@ -401,10 +404,14 @@ class HuggingFaceChatTarget(PromptTarget):
 
             assistant_response = cast(
                 "str",
-                self.tokenizer.decode(generated_tokens, skip_special_tokens=self.skip_special_tokens),  # type: ignore[ty:unresolved-attribute]
+                self.tokenizer.decode(generated_tokens, skip_special_tokens=self.skip_special_tokens),  # type: ignore[ty:missing-union-attribute]
             ).strip()
 
             truncated = self._is_truncated(generated_tokens=generated_tokens)
+            output_length = len(generated_tokens)
+            usage = TokenUsage(
+                input_tokens=input_length, output_tokens=output_length, total_tokens=input_length + output_length
+            )
             if truncated:
                 warn_truncated_response(signal="max_new_tokens reached", limit_parameter="max_new_tokens")
 
@@ -422,6 +429,7 @@ class HuggingFaceChatTarget(PromptTarget):
                     empty_response.message_pieces[0].prompt_metadata.update(response_metadata)
                     empty_response.message_pieces[0].mark_as_truncated()
                     set_response_metadata(pieces=empty_response.message_pieces, finish_reason="length")
+                    set_token_usage_metadata(pieces=empty_response.message_pieces, usage=usage)
                     return [empty_response]
                 raise EmptyResponseException
 
@@ -435,6 +443,7 @@ class HuggingFaceChatTarget(PromptTarget):
             if truncated:
                 response.message_pieces[0].mark_as_truncated()
             set_response_metadata(pieces=response.message_pieces, finish_reason="length" if truncated else "stop")
+            set_token_usage_metadata(pieces=response.message_pieces, usage=usage)
             return [response]
 
         except Exception as e:
@@ -586,7 +595,7 @@ class HuggingFaceChatTarget(PromptTarget):
             the same process may interfere with determinism.
         """
         if self._random_seed is not None:
-            import torch  # type: ignore[ty:unresolved-import]
+            import torch  # type: ignore[ty:import-not-found]
 
             torch.manual_seed(self._random_seed)
             if self.use_cuda:
@@ -633,6 +642,9 @@ class HuggingFaceChatTarget(PromptTarget):
         """
         Apply the chat template to the input messages and tokenize them.
 
+        A trailing assistant message is treated as a prefill and continued. Templates that rewrite
+        assistant content (for example by dropping reasoning blocks) may reject this.
+
         Args:
             messages: The input messages to apply the chat template to.
 
@@ -646,13 +658,17 @@ class HuggingFaceChatTarget(PromptTarget):
         if hasattr(self.tokenizer, "chat_template") and self.tokenizer.chat_template is not None:
             logger.info("Tokenizer has a chat template. Applying it to the input messages.")
 
+            # A trailing assistant message is a prefill: the model must continue it rather than open a new turn.
+            continue_final_message = bool(messages) and messages[-1]["role"] == "assistant"
+
             # Apply the chat template to format and tokenize the messages
             return cast(
                 "BatchEncoding",
                 self.tokenizer.apply_chat_template(
                     messages,
                     tokenize=True,
-                    add_generation_prompt=True,
+                    add_generation_prompt=not continue_final_message,
+                    continue_final_message=continue_final_message,
                     return_tensors=self.tensor_format,
                     return_dict=True,
                 ),
@@ -715,7 +731,7 @@ class HuggingFaceChatTarget(PromptTarget):
             use_cuda (bool): Whether the target asks for CUDA.
         """
         try:
-            import torch  # type: ignore[ty:unresolved-import]
+            import torch  # type: ignore[ty:import-not-found]
         except ModuleNotFoundError:
             return
         if use_cuda:

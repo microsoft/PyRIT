@@ -1,10 +1,13 @@
-import type { Parameter, RegisteredScenario } from '@/types'
+import type { Parameter, RegisteredScenario, ScenarioDatasetSourceSettings } from '@/types'
 
 import {
   buildEstimateRequest,
   buildRunRequest,
+  linkedDatasetProblem,
+  minimumSelectionMessage,
   scenarioDynamicParameters,
   type ScenarioLaunchInput,
+  usesScenarioDatasets,
 } from './scenarioLaunchRequest'
 
 const OBJECTIVE: Parameter = {
@@ -109,6 +112,32 @@ describe('scenario launch requests', () => {
     expect(run.ok && 'operation_id' in run.request).toBe(false)
   })
 
+  it('asks the run to prepare datasets only when the launch does, keeping it out of the estimate', () => {
+    const input = makeInput({ prepareDatasetsInBackground: true })
+    const run = buildRunRequest(input)
+    const estimate = buildEstimateRequest(input)
+    const eager = buildRunRequest(makeInput({ prepareDatasetsInBackground: false }))
+
+    expect(run.ok && run.request.prepare_in_background).toBe(true)
+    expect(estimate.ok && 'prepare_in_background' in estimate.request).toBe(false)
+    expect(eager.ok && 'prepare_in_background' in eager.request).toBe(false)
+  })
+
+  const FIXED_SOURCE: ScenarioDatasetSourceSettings = {
+    name: 'fixed', max_size: 'all', fetch: 'if_missing', configured_provider: false,
+  }
+  it.each<[string, Partial<RegisteredScenario>, ScenarioDatasetSourceSettings[], boolean]>([
+    ['takes dataset input', {}, [], true],
+    ['has default datasets', { supported_parameter_names: ['objective_target'], default_datasets: ['harmbench'] }, [], true],
+    ['has fixed sources', { supported_parameter_names: ['objective_target'] }, [FIXED_SOURCE], true],
+    ['uses only inline seeds', { supported_parameter_names: ['objective_target'] }, [], false],
+  ])('reports whether a scenario that %s has datasets to prepare', (_, overrides, sources, expected) => {
+    const scenario = makeScenario({ default_datasets: [], ...overrides })
+    const defaults = { sources, max_per_dataset: 'all' as const, max_total: 'all' as const, fetch: 'if_missing' as const, filters: {} }
+
+    expect(usesScenarioDatasets(scenario, defaults)).toBe(expected)
+  })
+
   it.each<[string, Partial<ScenarioLaunchInput>, string]>([
     ['no target', { targetName: '' }, 'Select a target.'],
     ['no technique', { techniques: [] }, 'Select at least one technique.'],
@@ -118,6 +147,7 @@ describe('scenario launch requests', () => {
     ['pending technique edits', { techniqueEditError: 'Wait for valid technique settings before launch.' },
       'Wait for valid technique settings before launch.'],
     ['invalid datasets', { datasetError: 'Bad dataset limit.' }, 'Bad dataset limit.'],
+    ['linked datasets that cannot launch', { linkedDatasetError: 'Linked problem.' }, 'Linked problem.'],
     ['an unsupported conversation', {
       supportsPrependedConversation: false,
       scenarioParamValues: { objective: '', prepended_conversation_id: 'saved' },
@@ -132,6 +162,20 @@ describe('scenario launch requests', () => {
     expect(buildEstimateRequest(makeInput({ targetName: '' })).ok).toBe(true)
   })
 
+  it('does not estimate a configuration whose linked datasets cannot launch', () => {
+    expect(buildEstimateRequest(makeInput({ linkedDatasetError: 'Linked problem.' })))
+      .toEqual({ ok: false, error: 'Linked problem.' })
+  })
+
+  it('reports only linked names the client knows cannot launch, keeping whitespace visible', () => {
+    expect(linkedDatasetProblem([], false)).toBeNull()
+    expect(linkedDatasetProblem([' returns ', 'returns ', 'missing'], true)).toBeNull()
+    expect(linkedDatasetProblem(['ds_a', ' returns ', ''], false)).toBe(
+      'This scenario can\'t take the linked datasets: ds_a, " returns ", "".',
+    )
+    expect(linkedDatasetProblem(['ds_a', ' '], true)).toBeNull()
+  })
+
   it('keeps run-only limits out of the estimate', () => {
     const before = buildEstimateRequest(makeInput())
     const after = buildEstimateRequest(makeInput({ maxConcurrency: 0, maxRetries: -1 }))
@@ -141,62 +185,10 @@ describe('scenario launch requests', () => {
     expect(after).toEqual(before)
   })
 
-  it('uses default ASSERT scoring and rejects saved custom scoring instead of replaying it as defaults', () => {
-    const samples: Parameter = {
-      name: 'judge_samples', description: 'Samples.', type_name: 'int', choices: null, default: '1', required: false,
-    }
-    const presets: Parameter = {
-      name: 'judge_presets', description: 'Presets.', type_name: 'list[str] | None', choices: null, default: null,
-      required: false, is_list: true,
-    }
-    const prompt: Parameter = {
-      name: 'target_system_prompt', description: 'Instructions.', type_name: 'str | None', choices: null,
-      default: null, required: false,
-    }
-    const scenario = makeScenario({
-      scenario_name: 'foundry.assert_policy',
-      supported_parameter_names: [
-        'objective_target', 'scenario_techniques', 'dataset_config', 'judge_samples', 'scoring_target',
-        'judge_presets', 'target_system_prompt',
-      ],
-      supported_parameters: [samples, presets, prompt, {
-        name: 'scoring_target', description: 'Judge.', type_name: 'PromptTarget | None', choices: null,
-        default: null, required: false,
-      }],
-    })
-    const input = makeInput({ scenario, scenarioParamValues: {}, presetScenarioParams: { judge_samples: 1 } })
-    expect(scenarioDynamicParameters(scenario)).toEqual([])
-    const result = buildRunRequest(input)
-    expect(result.ok).toBe(true)
-    if (result.ok) expect(result.request.scenario_params).toBeUndefined()
-    expect(buildRunRequest({ ...input, presetScenarioParams: { judge_samples: 3 } })).toEqual({
-      ok: false,
-      error: 'This saved ASSERT configuration has custom judge settings. Use the SDK to preserve them; this form uses default scoring.',
-    })
-    for (const saved of [{ scoring_target: null }, { judge_presets: [] }, { judge_samples: '1' }]) {
-      const defaults = buildRunRequest({ ...input, presetScenarioParams: saved })
-      expect(defaults.ok).toBe(true)
-      if (defaults.ok) expect(defaults.request.scenario_params).toBeUndefined()
-    }
-    for (const saved of [
-      { scoring_target: 'registered-judge' },
-      { judge_presets: ['safety-extended'] },
-      { target_system_prompt: '' },
-      { target_system_prompt: [] },
-    ]) {
-      expect(buildRunRequest({ ...input, presetScenarioParams: saved })).toEqual({
-        ok: false,
-        error: 'This saved ASSERT configuration has custom judge settings. Use the SDK to preserve them; this form uses default scoring.',
-      })
-    }
-    for (const saved of [
-      { objectiveScorer: { registry_name: 'saved', identifier_hash: 'saved-identity' } },
-      { scoringTargetName: 'rubric' },
-    ]) {
-      expect(buildRunRequest({ ...input, ...saved })).toEqual({
-        ok: false,
-        error: 'This saved ASSERT configuration uses a custom scorer. Use the SDK to preserve it; this form uses default scoring.',
-      })
-    }
-  })
+  it.each([[1, 'Select a dataset.'], [2, 'Select at least 2 datasets.']])(
+    'words a minimum of %i datasets as validate_minimum_selection does',
+    (minimum, message) => {
+      expect(minimumSelectionMessage(minimum)).toBe(message)
+    },
+  )
 })

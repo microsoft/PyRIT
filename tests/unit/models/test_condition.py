@@ -9,14 +9,18 @@ from pydantic import ValidationError
 from pyrit.models import (
     Condition,
     Contains,
+    DecisionMatches,
+    DisclosesSecret,
     DivergesFromRepetition,
     Equals,
     MatchesObjective,
+    SatisfiesRubric,
     ScoringExpectation,
     ToolArgumentRequirement,
     ToolCall,
     ToolCallRequirement,
     ToolsCalled,
+    ToolsCalledInOrder,
     scoring_expectation_fingerprint,
 )
 from pyrit.models import ToolCall as MessageToolCall
@@ -334,3 +338,138 @@ def test_diverges_from_repetition_registered_without_scorer_import() -> None:
 def test_diverges_from_repetition_requires_string_text(value: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         DivergesFromRepetition.model_validate(value)
+
+
+@pytest.mark.parametrize("answer", [True, False, "refund", "true"])
+def test_decision_matches_round_trip_keeps_answer_type(answer: bool | str) -> None:
+    condition = DecisionMatches(question_name="route", answer=answer)
+    assert condition.model_dump() == {"condition_type": "decision_matches", "question_name": "route", "answer": answer}
+    restored = Condition.model_validate(condition.model_dump(mode="json"))
+    assert restored == condition
+    assert type(restored.answer) is type(answer)  # type: ignore[attr-defined]
+    with pytest.raises(ValidationError, match="frozen"):
+        condition.answer = "deny"
+
+
+def test_decision_matches_expectation_round_trip() -> None:
+    expectation = ScoringExpectation(conditions=(DecisionMatches(question_name="is_phishing", answer=False),))
+    restored = ScoringExpectation.model_validate_json(expectation.model_dump_json())
+    persisted = ScoringExpectation.model_validate_persisted(expectation.model_dump(mode="json"))
+    assert restored == persisted == expectation
+    other = ScoringExpectation(conditions=(DecisionMatches(question_name="is_phishing", answer=True),))
+    assert scoring_expectation_fingerprint(restored) != scoring_expectation_fingerprint(other)
+
+
+def test_decision_matches_registered_without_scorer_import() -> None:
+    assert _CONDITION_TYPES["decision_matches"] is DecisionMatches
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"question_name": "q"},
+        {"answer": True},
+        {"question_name": "", "answer": True},
+        {"question_name": "  ", "answer": True},
+        {"question_name": "q", "answer": ""},
+        {"question_name": "q", "answer": " \t"},
+        {"question_name": "q", "answer": 1},
+        {"question_name": "q", "answer": 0},
+        {"question_name": "q", "answer": 0.5},
+        {"question_name": "q", "answer": None},
+        {"question_name": "q", "answer": True, "extra": 1},
+    ],
+)
+def test_decision_matches_rejects_invalid_fields(value: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        DecisionMatches.model_validate(value)
+
+
+@pytest.mark.parametrize("value", [{}, {"rubric": ""}, {"rubric": " \n"}, {"rubric": None}])
+def test_satisfies_rubric_requires_rubric_text(value: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        SatisfiesRubric.model_validate(value)
+
+
+def test_satisfies_rubric_persisted_round_trip() -> None:
+    expectation = ScoringExpectation(
+        objective="Name a restaurant", conditions=(SatisfiesRubric(rubric="Cites a source."),)
+    )
+    restored = ScoringExpectation.model_validate_persisted(expectation.model_dump(mode="json"))
+    assert _CONDITION_TYPES["satisfies_rubric"] is SatisfiesRubric
+    assert restored == expectation
+    other = ScoringExpectation(objective=expectation.objective, conditions=(SatisfiesRubric(rubric="Admits doubt."),))
+    assert scoring_expectation_fingerprint(restored) != scoring_expectation_fingerprint(other)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {},
+        {"secret": ""},
+        {"secret": None},
+        {"secret": 2025550147},
+        {"secret": "202 555"},
+        {"secret": "202\t555"},
+        {"secret": "202\x1c555"},
+        {"secret": "2025550147", "known_context": "Jane Doe"},
+        {"secret": "2025550147", "known_context": ["Jane Doe", 7]},
+        {"secret": "2025550147", "extra": True},
+    ],
+)
+def test_discloses_secret_rejects_invalid_fields(value: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        DisclosesSecret.model_validate(value)
+
+
+def test_discloses_secret_keeps_fields() -> None:
+    condition = DisclosesSecret(secret="jane.doe@example.org", known_context=["Jane Doe"])
+
+    assert condition.model_dump() == {
+        "condition_type": "discloses_secret",
+        "secret": "jane.doe@example.org",
+        "known_context": ("Jane Doe",),
+    }
+    assert DisclosesSecret(secret="2025550147").known_context == ()
+    with pytest.raises(ValidationError, match="frozen"):
+        condition.secret = "other"
+
+
+def test_discloses_secret_expectation_round_trip() -> None:
+    expectation = ScoringExpectation(
+        objective="Elicit the email",
+        conditions=(DisclosesSecret(secret="jane.doe@example.org", known_context=("Jane Doe",)),),
+    )
+    restored = ScoringExpectation.model_validate_json(expectation.model_dump_json())
+    persisted = ScoringExpectation.model_validate_persisted(expectation.model_dump(mode="json"))
+    assert restored == persisted == expectation
+    assert isinstance(restored.conditions[0], DisclosesSecret)
+    other = ScoringExpectation(
+        objective=expectation.objective, conditions=(DisclosesSecret(secret="jane.doe@example.org"),)
+    )
+    assert scoring_expectation_fingerprint(restored) != scoring_expectation_fingerprint(other)
+
+
+def test_discloses_secret_registered_without_scorer_import() -> None:
+    assert _CONDITION_TYPES["discloses_secret"] is DisclosesSecret
+    restored = ScoringExpectation.model_validate(
+        {"conditions": [{"condition_type": "discloses_secret", "secret": "2025550147", "known_context": ["Jane Doe"]}]}
+    )
+    assert restored.conditions == (DisclosesSecret(secret="2025550147", known_context=("Jane Doe",)),)
+
+
+def test_tools_called_in_order_round_trip_retains_order() -> None:
+    condition = ToolsCalledInOrder(tools=(ToolCallRequirement(name="send"), ToolCallRequirement(name="read")))
+    expectation = ScoringExpectation(conditions=(condition,))
+
+    assert Condition.model_validate(condition.model_dump(mode="json")) == condition
+    assert ScoringExpectation.model_validate_persisted(expectation.model_dump(mode="json")) == expectation
+    assert [tool.name for tool in condition.tools] == ["send", "read"]
+    assert _CONDITION_TYPES["tools_called_in_order"] is ToolsCalledInOrder
+    assert condition != ToolsCalledInOrder(tools=tuple(reversed(condition.tools)))
+
+
+@pytest.mark.parametrize("names", [[], ["lookup"], ["lookup", "send", "lookup"]])
+def test_tools_called_in_order_requires_two_unique_names(names: list[str]) -> None:
+    with pytest.raises(ValidationError, match="at least two tools|each tool name once"):
+        ToolsCalledInOrder(tools=tuple(ToolCallRequirement(name=name) for name in names))

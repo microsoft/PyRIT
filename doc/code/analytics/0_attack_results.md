@@ -212,9 +212,83 @@ identity, score type, or scoring expectation is absent, compatibility cannot be
 fully verified. Different matched seed groups may use different scoring contexts
 if each individual baseline/attack pair has the same expectation.
 Older runs without a saved run plan and separately executed runs are not
-supported. The reported difference is descriptive and does not establish that
+supported; to compare reruns, use `compute_outcome_repeatability` (below). The reported difference is descriptive and does not establish that
 the attack caused an outcome to change. No confidence interval is provided,
 because small and constant paired samples need careful uncertainty treatment.
+
+### Compare reruns of the same scenario
+
+Targets and scorers are stochastic, so one run is one sample per objective: two
+runs with the same success rate can still disagree on which objectives
+succeeded. `compute_outcome_repeatability` compares two or more **separately
+executed** runs of the same scenario configuration and reports, for each
+objective planned in all of them, whether the attack always succeeded, always
+failed, or changed between runs.
+
+```python
+from pyrit.analytics import compute_outcome_repeatability
+
+# run_a, run_b and run_c are loaded ScenarioResults of the same configuration,
+# each containing hydrated AttackResults.
+report = compute_outcome_repeatability([run_a, run_b, run_c])
+counts = report.overall
+print(counts.always_success, counts.always_failure, counts.mixed)
+print(counts.agreement_rate, counts.run_success_rates, counts.rate_range)
+print(counts.shared_units, counts.decided_units)
+for technique, technique_counts in report.by_technique.items():
+    print(technique, technique_counts.agreement_rate)
+```
+
+Units are matched across runs by their planned
+`(atomic_group_id, seed_group_id)`, which are deterministic, and each run
+contributes its latest top-level result per unit, selected as
+`compute_scenario_statistics` does. `shared_units` counts units planned in every
+run, and `decided_units` the shared units whose outcome is success or failure in
+every run. `agreement_rate` is `(always_success + always_failure) / decided_units`.
+`run_success_counts` and `run_success_rates` follow the order the runs were
+passed in, and the rates use `decided_units` as their denominator, so
+`rate_range` (highest rate minus lowest) compares the same objectives. When no
+unit is decided in every run, `agreement_rate` and `rate_range` are `None` and
+`run_success_rates` holds one `None` per run.
+
+Errored, undetermined and missing outcomes stay out of the denominator and are
+counted instead: `error_units`, `undetermined_units` and `missing_units` count
+shared units with that outcome in at least one run, so they may overlap.
+`partially_planned_units` counts units planned in only some runs. `by_technique`
+gives the same counts per technique label; the baseline is labelled `baseline`.
+
+Every run needs a valid saved run plan, and all runs must share one scenario
+evaluation hash, the check resume uses to refuse a changed scenario, technique
+or dataset selection, target, or scorer; otherwise `ValueError` is raised. The
+counts describe agreement and do not include confidence intervals.
+
+### ASSERT policy metrics
+
+`compute_assert_policy_metrics_async(result)` reports **impermissible behavior
+violated** and **permissible behavior violated** for a `foundry.assert_policy` run.
+It counts the same latest execution units as `compute_scenario_statistics`,
+separately for each technique and the baseline. Each conversation counts once
+per stance the judge found relevant, as violated if any relevant category of that
+stance was violated, and as not applicable if none was relevant.
+
+Category relevance comes from `AssertCategoryJudgment`; permissibility comes
+from the `ViolatesAssertPolicy` in the policy score's saved `scored_expectation`.
+Analytics never rereads today's seed datasets. Scores without that recorded
+policy or per-category judgments are counted as exclusions, not guessed from
+their generated category. A verdict that contradicts its category judgments
+is rejected.
+
+The result includes independent dimension rates, per-policy category rates,
+and exclusion counts. N/A and missing verdicts stay outside rate denominators.
+Grade counts and medians remain separate for each recorded scale. Rates use
+ASSERT's 90% Wilson interval and flag fewer than five applicable conversations.
+A supplied unmarked or composing objective scorer is reported as `objective`;
+its underlying ASSERT judgments remain independent dimension results.
+
+The run page exposes the same result through
+`GET /api/analytics/assert?scenario_result_id=<run-id>`. The filter selects a
+saved run, not a scenario catalog entry. See the
+[Foundry notebook](../../scanner/foundry.ipynb) for an executed example.
 
 ### Scenario producer accounting
 
@@ -507,12 +581,15 @@ statistics keep their separate population.
 
 ## Bounded profile aggregation and backend limits
 
-For eligible SQLite category, attack-type, and converter-type charts, memory
+For eligible SQLite category, attack-type, and converter-type charts, and SQL
+Server category and attack-type charts, memory
 probes at most 4,097 pre-counted metadata profiles. It accepts at most 4,096,
 subject to 4,096-character source limits and a 1,000,000-character combined-text
 limit. The SDK expands their deduplicated memberships and sums saved-outcome
 weights, yielding between bounded batches. Converter arrays already contain the
 reader's canonical names, including supported legacy names and missing members.
+On SQL Server this path also avoids compiling the full matrix statement, whose
+compile time alone can exceed the report budget.
 
 Overflow selects the **complete SQL fallback**, never partial totals or sampling.
 `profiles=None` means SQL supplied the chart; `profiles=[]` is a valid empty
@@ -520,10 +597,11 @@ cohort. The combined-text check happens after fetching the probe. These caps bou
 transferred profiles and SDK work, not SQL scans, intermediate SQL work, or peak
 network bytes.
 
-Profile SQL decodes each distinct raw membership array once, removes duplicate
+Profile SQL on SQLite decodes each distinct raw membership array once, removes duplicate
 members without changing their spellings, and sums weights of equivalent
-profiles before applying the same caps. Every saved result still contributes
-its full weight. For complete normalized attack/converter metadata, SQLite
+profiles before applying the same caps. SQL Server returns raw category arrays
+for the SDK to decode. Every saved result still contributes
+its full weight. For complete normalized attack/converter metadata, memory
 checks completeness per identifier instead of per result; incomplete and
 legacy rows retain their embedded metadata. Identifier decoding is shared only
 within the query for an exact reference/document pair, so different embedded
@@ -535,14 +613,17 @@ totals. The report and its initial page retain one consistent read transaction.
 
 Scalar membership filters use indexable set predicates. Scalar facets project
 values once, then combine deduplication and ordering before paging instead of
-sorting the same values twice. SQLite 3.35+ uses query-local materialized projections to
+sorting the same values twice. Facets with derived keys, such as Operation,
+attack type, or objective target, group each result's projected key and label,
+so SQLite's sorter does not carry the embedded identifier JSON their fallbacks
+reference. SQLite 3.35+ uses query-local materialized projections to
 avoid repeated JSON decoding; older SQLite keeps semantically equivalent
 unhinted queries. None of this changes storage, persisted identities, schema,
 global settings, or response caching.
 
 SQLite reports preserve reader warnings about rollback journaling and never enable
 WAL themselves. Choose journaling and deployment settings explicitly outside the
-SDK. SQL Server uses the reader's SQL path and requires its configured SNAPSHOT
+SDK. SQL Server uses the reader's SQL path for other charts and requires its configured SNAPSHOT
 support. Cross-backend collation details, malformed historical metadata, and live
 Azure SQL validation remain storage/deployment concerns.
 
@@ -631,8 +712,13 @@ distinct IDs, bounded output and correct recency/UUID order; continuations must
 follow the preceding page's cursor and seek past its anchor.
 
 The test fails for request/write errors, missing workload classes or
-continuations, incorrect counts/output, or p95 above **2 seconds per report
-shape** or **0.5 seconds for facets, first pages, or continuations**. Errors remain
+continuations, incorrect counts/output, or p95 above **4 seconds per report
+shape** or **1 second for facets, first pages, and continuations**. Five
+concurrent full-table reports contend for CPU and memory bandwidth even across
+processes, so report bounds remain below their 5-second execution timeout rather
+than at single-caller cost. Facets, pages, and continuations share the quick lane,
+whose 1-second execution timeout excludes up to 1 second of admission wait, so
+their end-to-end p95 bound is not implied by the absence of timeouts. Errors remain
 in timing samples and cannot pass through successful-only sampling. The ordinary
 smoke test is explicitly marked non-representative in its report and does not
 establish the 100k/5-user performance gate. The integration case retains production SDK

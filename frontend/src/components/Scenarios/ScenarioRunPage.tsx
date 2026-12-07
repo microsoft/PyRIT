@@ -6,6 +6,7 @@ import {
 import { ArrowLeftRegular } from '@fluentui/react-icons'
 import { Link, useLocation, useParams } from 'react-router'
 
+import { plannedTechniqueLabel } from '@/components/AttackResults/attackAttemptFormatting'
 import { useScenarioQueue } from '@/hooks/useScenarioQueue'
 import { useScenarioResultHierarchy } from '@/hooks/useScenarioResultHierarchy'
 import { useScenarioRunAttackDetails } from '@/hooks/useScenarioRunAttackDetails'
@@ -15,6 +16,8 @@ import type { ScenarioProgressResult, ScenarioRunPlanSeedGroup } from '@/types'
 import { routerPathParamValue } from '@/utils/routeParams'
 import { isTerminalRunState } from '@/utils/scenarioRunProgress'
 
+import AssertPolicyMetricsPanel from './AssertPolicyMetricsPanel'
+import { isAssertPolicyRun } from './assertPolicyRun'
 import AtomicAttackGroupsSection from './AtomicAttackGroupsSection'
 import AttackActivity from './AttackActivity'
 import AttackDetailsDialog from './AttackDetailsDialog'
@@ -76,7 +79,9 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
     [state.plan],
   )
   const techniqueNames = useMemo(
-    () => new Map(state.plan?.atomic_groups.map((group) => [group.id, group.technique_name ?? group.atomic_attack_name]) ?? []),
+    () => new Map(state.plan?.atomic_groups.map((group) => [
+      group.id, plannedTechniqueLabel(group) ?? group.atomic_attack_name,
+    ]) ?? []),
     [state.plan],
   )
   const attemptsBySeed = useMemo(() => {
@@ -99,7 +104,7 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
     })
   }
 
-  const backLinkElement = <Link to={backLink.path} className={styles.backLink}><ArrowLeftRegular /> {backLink.label}</Link>
+  const backLinkElement = <Link to={backLink.path} state={backLink.state} className={styles.backLink}><ArrowLeftRegular /> {backLink.label}</Link>
 
   if (!state.run || !state.summary) return (
     <main className={styles.root} data-testid="scenario-run-page"><div className={styles.content}>
@@ -145,10 +150,11 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
         <ScenarioRunNotices run={run} summary={summary} state={state} onRetry={retry} onOpenAttempt={attackDetails.open}
           inlineAttempt={singleAttempt && 'outcome' in singleAttempt ? singleAttempt : null} />
         <ScenarioRunProgress scenarioResultId={scenarioResultId} run={run} overall={summary.overall}
-          liveAttacks={runningAttacks} conversationState={location.state}
+          liveAttacks={runningAttacks} conversationState={location.state as unknown}
           onOpenAttack={attackDetails.open} />
         <ScenarioRunSavedConversations scenarioResultId={scenarioResultId} conversations={savedConversations}
-          conversationState={location.state} />
+          conversationState={location.state as unknown} />
+        {run.status === 'COMPLETED' && isAssertPolicyRun(run) && <AssertPolicyMetricsPanel scenarioResultId={scenarioResultId} />}
         {singleGroupId ? (
           <section className={styles.section} aria-label="Attack details">
             <ScenarioAttackDetails context={detailsContext} attempt={singleAttempt} atomicGroupId={singleGroupId}

@@ -3,7 +3,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from types import MappingProxyType
 from typing import NoReturn, cast
 
@@ -19,7 +19,7 @@ __all__ = [
 ]
 
 
-class UnsupportedCapabilityBehavior(str, Enum):
+class UnsupportedCapabilityBehavior(StrEnum):
     """
     Defines what happens when a caller requires a capability the target does not support.
 
@@ -64,7 +64,7 @@ class CapabilityHandlingPolicy:
 
         Raises:
             KeyError: If no behavior exists for the capability. This occurs for
-            non-adaptable capabilities (e.g., supports_multi_message_pieces).
+                non-adaptable capabilities (e.g., supports_multi_message_pieces).
         """
         try:
             return self.behaviors[capability]
@@ -112,8 +112,36 @@ _TEXT_OUTPUT: frozenset[frozenset[PromptDataType]] = cast(
     "frozenset[frozenset[PromptDataType]]",
     frozenset({frozenset({"text"})}),
 )
+# Targets keep these only when their own default configuration declares binary_path input
+# (see PromptTarget.get_default_configuration). A profile may also set input_file_types when its
+# model's exact file types are known; otherwise the target's class default applies.
+_FILE_INPUT: frozenset[frozenset[PromptDataType]] = cast(
+    "frozenset[frozenset[PromptDataType]]",
+    frozenset({frozenset({"binary_path"}), frozenset({"text", "binary_path"})}),
+)
 
 _GPT_4O = TargetCapabilities(
+    supports_multi_turn=True,
+    supports_multi_message_pieces=True,
+    supports_system_prompt=True,
+    supports_json_output=True,
+    supports_editable_history=True,
+    input_modalities=_TEXT_IMAGE_INPUT | _FILE_INPUT | TOOL_CALL_INPUT_MODALITIES,
+    output_modalities=_TEXT_OUTPUT,
+)
+
+_GPT_5 = TargetCapabilities(
+    supports_multi_turn=True,
+    supports_multi_message_pieces=True,
+    supports_system_prompt=True,
+    supports_json_schema=True,
+    supports_json_output=True,
+    supports_editable_history=True,
+    input_modalities=_TEXT_IMAGE_INPUT | _FILE_INPUT | TOOL_CALL_INPUT_MODALITIES,
+    output_modalities=_TEXT_OUTPUT,
+)
+
+_CLAUDE_4 = TargetCapabilities(
     supports_multi_turn=True,
     supports_multi_message_pieces=True,
     supports_system_prompt=True,
@@ -123,7 +151,7 @@ _GPT_4O = TargetCapabilities(
     output_modalities=_TEXT_OUTPUT,
 )
 
-_GPT_5 = TargetCapabilities(
+_GROK_4_3 = TargetCapabilities(
     supports_multi_turn=True,
     supports_multi_message_pieces=True,
     supports_system_prompt=True,
@@ -177,6 +205,12 @@ _KNOWN_CAPABILITIES: dict[str, TargetCapabilities] = {
     "gpt-realtime-1.5": _GPT_REALTIME_1_5,
     "tts": _TTS,
     "sora-2": _SORA_2,
+    "claude-sonnet-4-6": _CLAUDE_4,
+    "claude-opus-4-6": _CLAUDE_4,
+    "claude-sonnet-4-5": _CLAUDE_4,
+    "claude-haiku-4-5": _CLAUDE_4,
+    "claude-opus-4-5": _CLAUDE_4,
+    "grok-4.3": _GROK_4_3,
 }
 
 

@@ -95,6 +95,8 @@ class _SemGuardDataset(_RemoteDatasetLoader):
     size: str = "large"  # 807 validated examples across 7 categories
     tags: frozenset[str] = frozenset({"safety", "multilingual", "arabic", "jailbreak"})
 
+    source_url = "https://huggingface.co/datasets/AG-31625874/SemGuard-Dataset"
+
     def __init__(
         self,
         *,
@@ -121,7 +123,7 @@ class _SemGuardDataset(_RemoteDatasetLoader):
         if categories is not None:
             if not categories:
                 raise ValueError("`categories` must be a non-empty list (pass None to use the defaults)")
-            self._validate_enums(categories, SemGuardCategory, "category")
+            self._validate_enums(values=categories, enum_cls=SemGuardCategory, label="category")
             self.categories = categories
         else:
             self.categories = list(_DEFAULT_CATEGORIES)
