@@ -169,8 +169,10 @@ print(f"Reused {len(reused_seeds)} stored objectives without generation.")
 #
 # `ALWAYS` calls the configured provider with caching disabled when a new scenario
 # initializes. It generates a fresh batch and atomically replaces all stored seeds
-# for that dataset. It also works with registered providers. A stored dataset without
-# a provider keeps its stored copy, and a warning names it.
+# for that dataset. It also works with registered providers. A dataset made on the GUI's
+# Generate datasets page is generated again with its recorded settings when its targets are
+# registered; another stored dataset without a provider keeps its stored copy, and a warning
+# names it.
 #
 # Before any dataset write, fetched and retained sources pass the configuration's filters,
 # grouping, and validators without sampling. A fetch, grouping, or validation failure keeps

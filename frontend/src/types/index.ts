@@ -465,6 +465,8 @@ export interface ScorerInstance {
   evaluation_identifier?: ComponentIdentifier | null
   metrics?: ScorerEvaluationMetrics | null
   chat_scoring_disabled_reason?: string | null
+  /** Saved, from the server's configuration, or Temporary. */
+  origin?: RegistryEntryOrigin | null
 }
 
 export type ScorerEvaluationMetrics = Record<string, number | string | null | undefined>
@@ -499,6 +501,8 @@ export interface TargetCapabilities {
   supports_web_search?: boolean
   supported_input_modalities: string[]
   supported_output_modalities: string[]
+  /** File types accepted as file input: MIME types, `type/*` families, or `*\/*` for any file. */
+  input_file_types?: string[]
 }
 
 export interface TargetIdentifier {
@@ -517,13 +521,13 @@ export interface TargetIdentifier {
   [key: string]: unknown
 }
 
-/** Where a registered target comes from, and so whether it is still there after a restart. */
-export type TargetOrigin = 'saved' | 'configuration' | 'temporary'
+/** Where a registered target, converter, or scorer comes from, and so whether it is still there after a restart. */
+export type RegistryEntryOrigin = 'saved' | 'configuration' | 'temporary'
 
 export interface TargetInstance {
   target_registry_name: string
   /** Saved, from the server's configuration, or Temporary. Absent for inner targets. */
-  origin?: TargetOrigin | null
+  origin?: RegistryEntryOrigin | null
   binding?: TargetBinding
   /** Typed identity: class name, endpoint, model name, generation params, content hash. */
   identifier: TargetIdentifier
@@ -640,6 +644,8 @@ export interface ConverterInstance {
   identifier: ConverterIdentifier
   is_llm_based?: boolean
   description?: string | null
+  /** Saved, from the server's configuration, or Temporary. */
+  origin?: RegistryEntryOrigin | null
 }
 
 export interface ConverterListResponse {
@@ -652,10 +658,19 @@ export type CreateConverterRequest = {
 } & ({
   params?: Record<string, unknown>
   source?: never
+  /** Save the converter so it comes back after a restart; a copy made with `source` can't be saved yet. */
+  persist?: boolean
 } | {
   source: SourceInstanceSpec
   params?: never
+  persist?: never
 })
+
+/** A converter to check before saving it, as a create request would give it. */
+export interface ConverterSaveabilityRequest {
+  type: string
+  params: Record<string, unknown>
+}
 
 export interface SourceInstanceSpec {
   source_name: string
@@ -818,6 +833,8 @@ export interface ConverterTypeEntry {
   parameters: Parameter[]
   is_llm_based: boolean
   description?: string | null
+  /** Why a converter of this type can't be saved, or null when it can be. */
+  not_saveable_reason?: string | null
 }
 
 export interface ConverterTypeListResponse {
@@ -1531,6 +1548,8 @@ export interface DatasetInfo {
   selection_key: string
   loaded: boolean
   provider_available: boolean
+  /** Whether Regenerate generates this stored dataset again with its saved generation settings. */
+  regeneration_available?: boolean
   provider?: DatasetProviderInfo | null
   origins?: string[]
   logical_examples: number | null
@@ -1780,7 +1799,7 @@ export interface ScenarioPreset {
   /** Who created the preset. Descriptive only; never used to authorize a read or a write. */
   author?: string | null
   /**
-   * Whether the Scanner lists this preset as an entry of its own. Absent means listed.
+   * Legacy listing hint the GUI no longer reads. Absent means listed.
    * A hidden preset still runs through the suites that reference it.
    */
   show_in_scanner?: boolean
@@ -1797,6 +1816,12 @@ export interface PresetIssue {
   message: string
 }
 
+/** One concrete technique a preset runs, with the converters the run applies to it, once per application. */
+export interface PresetTechnique {
+  name: string
+  converters: string[]
+}
+
 export interface ScenarioPresetResponse {
   preset: ScenarioPreset
   /**
@@ -1808,6 +1833,12 @@ export interface ScenarioPresetResponse {
   version: string | null
   /** Empty when the preset is runnable here. Never blocks a save. */
   issues: PresetIssue[]
+  /**
+   * The techniques a run of this preset executes, in run order, as the server resolves them;
+   * the scenario's defaults when the preset pins none. Null when the preset doesn't resolve here,
+   * which `issues` explains.
+   */
+  resolved_techniques?: PresetTechnique[] | null
   /**
    * How much this preset runs with its own techniques, datasets, and limits.
    * List responses fill this in only when estimates are explicitly requested

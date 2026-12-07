@@ -159,10 +159,11 @@
 # the filtered or sampled objectives. Before any dataset write, fetched and retained sources
 # pass the configuration's filters, grouping, and validators without sampling. A fetch,
 # grouping, or validation failure keeps every selected dataset unchanged.
-# Replacement can remove manual edits; started runs keep their planned seeds. A stored dataset
-# without a provider keeps its stored copy. Storage commits are per dataset: a later write
-# failure does not undo an earlier successful write. The GUI loads missing datasets
-# automatically and never refreshes them before launch.
+# Replacement can remove manual edits; started runs keep their planned seeds. A dataset made on
+# the GUI's Generate datasets page is generated again with its recorded settings, which makes
+# model calls; another stored dataset without a provider keeps its stored copy. Storage commits
+# are per dataset: a later write failure does not undo an earlier successful write. The GUI loads
+# missing datasets automatically and never refreshes them before launch.
 #
 # Custom initialization scripts are loaded by the backend at startup: list them in the
 # `initialization_scripts` section of the config the server loads (paths are relative to your

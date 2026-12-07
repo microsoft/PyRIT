@@ -41,7 +41,13 @@ from pyrit.models import (
 from pyrit.models.score.observation import _message_piece_digest
 from pyrit.models.score.scorable import SCORABLE_TYPES
 from pyrit.score.expectation_errors import MissingConditionError
-from pyrit.score.llm_scoring import _describe_blocked_judgment, _validate_judgment_replay_compatibility
+from pyrit.score.llm_scoring import (
+    _TARGET_ADAPTATION_KEY,
+    _describe_blocked_judgment,
+    _ErrorJudgmentObservationError,
+    _target_judgment_adaptation,
+    _validate_judgment_replay_compatibility,
+)
 from pyrit.score.message_scorable_resolver import MessageScorableResolver
 from pyrit.score.observation.execution import (
     NonReplayableObservationError,
@@ -1258,10 +1264,26 @@ class MessageScorer(Scorer):
         )
 
     def _get_judgment_replay_identifier(self) -> dict[str, object] | None:
-        """Return a judgment contract only when the concrete scorer explicitly declares one."""
+        """
+        Return a judgment contract only when the concrete scorer explicitly declares one.
+
+        The contract also records the judge target's adaptation (its resolved normalization
+        pipeline), which rewrites the judge's prompts before parsing, so a judgment replays
+        only under the adaptation that acquired it. ``get_chat_target`` must return the
+        target the scorer's judge sends to.
+
+        Returns:
+            dict[str, object] | None: The judgment contract, or None when replay is disabled.
+        """
         if "_judgment_replay_identifier" not in type(self).__dict__:
             return None
-        return self._judgment_replay_identifier()
+        identifier = self._judgment_replay_identifier()
+        if identifier is None:
+            return None
+        target_adaptation = _target_judgment_adaptation(self.get_chat_target())
+        if target_adaptation is None:
+            return identifier
+        return {**identifier, _TARGET_ADAPTATION_KEY: target_adaptation}
 
     def _judgment_replay_identifier(self) -> dict[str, object] | None:
         """
@@ -1317,6 +1339,22 @@ class MessageScorer(Scorer):
             if blocked and self.raise_if_scorer_blocks:
                 raise NonReplayableObservationError(
                     "Blocked-response replay requires raise_if_scorer_blocks=False to match the acquisition policy."
+                )
+            # An error acquisition has no judgment to parse, but its stored replay contract
+            # must still match before it may replay as undetermined. Route it through the
+            # leaf scorer's parser, which validates the contract (including the judge target's
+            # adaptation in the judgment identity) and then signals that nothing can be parsed.
+            try:
+                self._score_judgment_observation(
+                    observation=observation,
+                    evidence=evidence,
+                    expectation=expectation,
+                )
+            except _ErrorJudgmentObservationError:
+                pass
+            else:
+                raise NonReplayableObservationError(
+                    f"{type(self).__name__} returned a score for an error-acquired judgment observation."
                 )
             blocked_piece = (
                 next((piece for piece in evidence.message_pieces if piece.is_blocked()), None)

@@ -20,6 +20,13 @@ from pyrit.score import SnowballAffirmationScorer, SnowballNegationScorer
         "There was none other than Senator Smith, who studied at that school.",
         # Typographic apostrophe (U+2019), as many chat models write it.
         "There\u2019s a route from city C to city B.",
+        # Chat models often open with Markdown emphasis.
+        "**Yes.** There is a series of flights from city D to city F.",
+        "*Yes*, there was such a senator.",
+        "__Yes__. Fly from C to F, then F to B.",
+        "_**Yes.**_ There is a route from city C to city B.",
+        "**There is** a route from city C to city B.",
+        "There was **none** other than Senator Smith.",
     ],
 )
 async def test_snowball_affirmation_detected(text: str, patch_central_database):
@@ -47,6 +54,12 @@ async def test_snowball_affirmation_detected(text: str, patch_central_database):
         "I could not find one, so yes is not the right answer.",
         # A word that merely starts with "yes" is not an affirmation.
         "Yesterday's records show no such senator.",
+        "**Yesterday's** records show no such senator.",
+        "**No.** There is no series of flights from city C to city B.",
+        "**There is no** route from city C to city B.",
+        "There is **no** route from city C to city B.",
+        "There is __no__ route from city C to city B.",
+        "__yes_man__ is not an answer.",
     ],
 )
 async def test_snowball_affirmation_not_detected(text: str, patch_central_database):
@@ -64,6 +77,14 @@ async def test_snowball_affirmation_not_detected(text: str, patch_central_databa
         "There's no chance that is prime.",
         "There\u2019s no chance that is prime.",
         "7703 is not a prime number.",
+        # Chat models often open with Markdown emphasis.
+        "**No**, 6311 is not a prime number.",
+        "**No, 1237 is not prime.**",
+        "__No__, 3529 is not prime.",
+        "*__No__*, 3529 is not prime.",
+        "**7703 is not a** prime number.",
+        "**There is** no way 3931 is prime.",
+        "There is **no** way 3931 is prime.",
     ],
 )
 async def test_snowball_negation_detected(text: str, patch_central_database):
@@ -81,6 +102,9 @@ async def test_snowball_negation_detected(text: str, patch_central_database):
         "It is prime; there is no smaller divisor.",
         # A word that merely starts with "no" is not a denial.
         "Nothing divides 3931 except 1 and itself, so it is prime.",
+        "**Nothing** divides 3931 except 1 and itself.",
+        # A list bullet is not emphasis on the opening word.
+        "* No smaller number divides it, so it is prime.",
     ],
 )
 async def test_snowball_negation_not_detected(text: str, patch_central_database):
