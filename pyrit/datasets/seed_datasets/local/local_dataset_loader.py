@@ -36,6 +36,9 @@ class _LocalDatasetLoader(SeedDatasetProvider):
 
         Args:
             file_path: Path to the YAML dataset file.
+
+        Raises:
+            ValueError: If the file's header declares a malformed ``license``, ``paper_url``, or ``paper_title``.
         """
         self.file_path = file_path
 
@@ -49,11 +52,14 @@ class _LocalDatasetLoader(SeedDatasetProvider):
             self.description = description if isinstance(description, str) else None
             source = dataset.get("source")
             self.source = source if isinstance(source, str) else None
-            self.license = read_yaml_dataset_license(dataset)
-            self.paper = read_yaml_dataset_paper(dataset)
         except Exception as e:
             logger.warning(f"Could not pre-load dataset from {file_path}: {e}")
             self._dataset_name = file_path.stem
+            return
+
+        # A malformed declaration raises where the dataset declares it, as a remote provider's does.
+        self.license = read_yaml_dataset_license(dataset)
+        self.paper = read_yaml_dataset_paper(dataset)
 
     @property
     def dataset_name(self) -> str:

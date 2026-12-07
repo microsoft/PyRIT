@@ -302,6 +302,27 @@ async def test_local_dataset_declares_its_license_and_paper_from_the_yaml_header
     assert seed.value == "hello"
 
 
+@pytest.mark.parametrize(
+    ("declaration", "message"),
+    [
+        ("license: 42\n", "'license' must be an SPDX license ID"),
+        ("paper_title: A paper\n", "'paper_url' must be the paper's URL"),
+        ("paper_url: http://arxiv.org/abs/2402.04249\n", "must be a public https:// URL"),
+    ],
+    ids=["license-not-an-id", "title-without-url", "url-not-https"],
+)
+async def test_local_dataset_with_a_malformed_declaration_raises_async(
+    tmp_path: Path, declaration: str, message: str
+) -> None:
+    path = tmp_path / "local.prompt"
+    await asyncio.to_thread(
+        path.write_text, f"dataset_name: local\n{declaration}seeds:\n  - value: hello\n", encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match=message):
+        await asyncio.to_thread(_LocalDatasetLoader, file_path=path)
+
+
 async def test_docstring_description_drops_loader_wording_and_citation_keys_async() -> None:
     description = await _HarmBenchDataset().describe_async()
 
