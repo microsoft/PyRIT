@@ -292,6 +292,7 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         code_attack.replace("{{ wrapped_input }}", "{{ wrapped_input }} ", 1), encoding="utf-8"
     )
     return {
+        "FencedCodeConverter.languages": (["python"], ["py"], ["python", "javascript"]),
         "img_to_add": (pngs[0], pngs[1], str(other_png)),
         "base_image": (pngs[0], pngs[1], str(other_png)),
         "carrier_image_path": (pngs[0], pngs[1], str(other_png)),
@@ -448,4 +449,6 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
             SeedPrompt(value="First {{ word_guide }}", parameters=["word_guide"]),
             SeedPrompt(value="Second {{ word_guide }} {{ tools }}", parameters=["word_guide", "tools"]),
         ),
+        "ZeroWidthConverter.characters": (["\u200c"], ["\u200b", "\u200d"], ["\u200d", "\u200b"]),
+        "BackspaceConverter.characters": (["x"], ["x", "y"], ["y", "x"]),
     }
