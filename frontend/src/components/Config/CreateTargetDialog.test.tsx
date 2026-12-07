@@ -3664,6 +3664,40 @@ describe("CreateTargetDialog saving", () => {
     });
   });
 
+  it("should keep the warning and buttons in place while edited values are checked again", async () => {
+    const user = userEvent.setup();
+    const refusal = "Saved entries can't hold credentials ('auth_token').";
+    const answers: Array<(response: { not_saveable_reason: string | null }) => void> = [];
+    mockedTargetsApi.checkSaveability.mockImplementation(async (request) => request.params.auth_token
+      ? new Promise((resolve) => { answers.push(resolve); })
+      : { not_saveable_reason: null });
+    mockedTargetsApi.listTargetTypes.mockResolvedValue({ items: [...SAVEABLE_TARGET_TYPES.items, A2A_TARGET_TYPE] });
+    render(
+      <TestWrapper>
+        <CreateTargetDialog {...defaultProps} />
+      </TestWrapper>
+    );
+
+    await selectTargetType("A2ATarget");
+    await pasteInto(user, screen.getByPlaceholderText("https://example.com/"), "https://agent.example.com");
+    await user.click(screen.getByText("Advanced settings"));
+    const tokenField = screen.getByLabelText(/Auth Token/, { selector: "input" });
+    await pasteInto(user, tokenField, "secret-token");
+    await waitFor(() => expect(answers).toHaveLength(1));
+    await act(async () => { answers[0]({ not_saveable_reason: refusal }); });
+    expect(screen.getByRole("status", { name: "This target can't be saved" })).toHaveTextContent(refusal);
+
+    await user.type(tokenField, "2");
+
+    // The last answer stays in view while the new values are checked, but it doesn't decide how they're saved.
+    expect(screen.getByRole("status", { name: "Checking whether this target can be saved..." })).toHaveTextContent(refusal);
+    expect(screen.getByRole("button", { name: "Save Target" })).toBeEnabled();
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await act(async () => { answers[1]({ not_saveable_reason: refusal }); });
+    expect(screen.getByRole("status", { name: "This target can't be saved" })).toHaveTextContent(refusal);
+    expect(screen.getByRole("button", { name: "Create as Temporary" })).toBeEnabled();
+  });
+
   it("should offer Temporary after the server refuses to save, only for the values it refused", async () => {
     const user = userEvent.setup();
     const reason = "'endpoint' can carry a credential in a URL, which saved entries can't hold.";

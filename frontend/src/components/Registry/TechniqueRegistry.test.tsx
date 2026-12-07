@@ -4,7 +4,9 @@ import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
 import { convertersApi, targetsApi, techniquesApi } from '@/services/api'
 import { makeTarget } from '@/test-utils/targetFixtures'
-import type { Parameter, TechniqueInstance, TechniqueListResponse, TechniqueTypeResponse } from '@/types'
+import type {
+  Parameter, SaveabilityResponse, TechniqueInstance, TechniqueListResponse, TechniqueTypeResponse,
+} from '@/types'
 
 import TechniqueRegistry from './TechniqueRegistry'
 import { advanceAutoRefresh, installAutoRefreshTimers } from '@/test-utils/autoRefresh'
@@ -66,6 +68,33 @@ async function openCreate() {
   await screen.findByRole('table', { name: 'Registered techniques' })
   await user.click(screen.getByRole('button', { name: 'New technique' }))
   await screen.findByRole('combobox', { name: 'Attack type' })
+  return user
+}
+
+interface HeldCheck {
+  readonly resolve: (response: SaveabilityResponse) => void
+  readonly reject: (error: Error) => void
+}
+
+/** Hold each check of a technique that uses the Temporary converter 'rot13' until the test settles it. */
+function holdTemporaryConverterChecks(): HeldCheck[] {
+  converters.listConverters.mockResolvedValue({ items: [
+    { converter_id: 'rot13', origin: 'temporary',
+      identifier: { class_name: 'ROT13Converter', class_module: 'pyrit.converter', hash: 'rot13', pyrit_version: '1' } },
+  ] })
+  const checks: HeldCheck[] = []
+  techniques.checkSaveability.mockImplementation(async (request) => request.request_converters?.includes('rot13')
+    ? new Promise<SaveabilityResponse>((resolve, reject) => { checks.push({ resolve, reject }) })
+    : { not_saveable_reason: null })
+  return checks
+}
+
+async function openTemporaryConverterTechnique() {
+  const user = await openCreate()
+  await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'encoded')
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
+  await user.click(screen.getByRole('combobox', { name: 'Request converters' }))
+  await user.click(screen.getByTestId('converter-option-rot13'))
   return user
 }
 
@@ -432,6 +461,46 @@ describe('TechniqueRegistry', () => {
     await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(1))
     expect(techniques.createTechnique.mock.calls[0][0]).toMatchObject({
       name: 'encoded', request_converters: ['b64', 'rot13'], persist: false,
+    })
+  })
+
+  it('keeps the warning and buttons in place while edited values are checked again', async () => {
+    const refusal = "Uses temporary converter 'rot13', which won't exist after a restart."
+    const checks = holdTemporaryConverterChecks()
+    render(tree())
+    const user = await openTemporaryConverterTechnique()
+    await waitFor(() => expect(checks).toHaveLength(1))
+    await act(async () => { checks[0].resolve({ not_saveable_reason: refusal }) })
+    expect(screen.getByRole('status')).toHaveTextContent(`This technique can't be saved${refusal}`)
+
+    await user.type(screen.getByRole('spinbutton', { name: 'max_attempts_on_failure' }), '1')
+
+    // The last answer stays in view while the new values are checked, but it doesn't decide how they're saved.
+    expect(screen.getByRole('status')).toHaveTextContent(`Checking whether this technique can be saved...${refusal}`)
+    expect(screen.getByRole('button', { name: 'Save technique' })).toBeEnabled()
+    await waitFor(() => expect(checks).toHaveLength(2))
+    await act(async () => { checks[1].resolve({ not_saveable_reason: refusal }) })
+    expect(screen.getByRole('status')).toHaveTextContent(`This technique can't be saved${refusal}`)
+    expect(screen.getByRole('button', { name: 'Create as Temporary' })).toBeEnabled()
+  })
+
+  it('stops checking again when a recheck after a refusal fails, so saving reports its own refusal', async () => {
+    const checks = holdTemporaryConverterChecks()
+    render(tree())
+    const user = await openTemporaryConverterTechnique()
+    await waitFor(() => expect(checks).toHaveLength(1))
+    await act(async () => { checks[0].resolve({ not_saveable_reason: 'Refused.' }) })
+    await user.type(screen.getByRole('spinbutton', { name: 'max_attempts_on_failure' }), '1')
+    expect(screen.getByRole('status')).toHaveTextContent('Checking whether this technique can be saved...Refused.')
+
+    await waitFor(() => expect(checks).toHaveLength(2))
+    await act(async () => { checks[1].reject(new Error('Network Error')) })
+
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save technique' }))
+    await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(1))
+    expect(techniques.createTechnique.mock.calls[0][0]).toMatchObject({
+      name: 'encoded', params: { max_attempts_on_failure: 1 }, request_converters: ['rot13'], persist: true,
     })
   })
 
