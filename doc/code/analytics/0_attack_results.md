@@ -136,32 +136,24 @@ historical errors from completed units.
 
 ### Objective verdicts for independent trials
 
-For a complete saved plan, `compute_objective_summaries` groups the latest
-top-level trial results by logical seed, technique configuration, and objective
-scorer binding. Each summary retains the planned atomic-group IDs and counts
-missing results as `pending`. It computes a verdict from available results using
-the same exhaustive policy as `SequentialAttack`:
+`compute_objective_summaries` requires a complete saved plan. It groups each
+trial's latest top-level result by logical seed, technique configuration, and
+objective scorer binding, retaining planned atomic-group IDs and counting missing
+results as `pending`.
 
-- Any success produces SUCCESS.
-- All errors produce ERROR.
-- Otherwise, any undetermined result produces UNDETERMINED.
-- Otherwise, the verdict is FAILURE.
+Verdicts follow `SequentialAttack`'s exhaustive policy: any success gives SUCCESS;
+all errors gives ERROR; otherwise any undetermined result gives UNDETERMINED;
+otherwise FAILURE. No results means no verdict yet. An objective is complete once
+every planned trial has a result, including errors. Four failures and one error
+give FAILURE, but the errored trial remains independently resumable. These read-time
+summaries do not create parent attacks or change resume eligibility.
 
-An objective with no results has no verdict yet. Four failures and one error
-produce FAILURE, but the errored trial remains independently resumable.
-Summaries are computed on read: they do not persist synthetic parent attacks
-or change trial-level completion and resume eligibility.
-Each summary's `trial_retries` maps planned atomic-group IDs to historical retry
-pressure for that seed: retries within executions plus re-executions of the same
-unit. These counts cover the saved run, not just a loaded history page.
-
-Display-group `objective_outcomes` applies `compute_outcome_statistics` to
-objective verdicts; latest-unit `outcomes` applies it to trials. Both decided
-ASRs use successes divided by successes plus failures, excluding errors and
-undetermined outcomes. Aggregate counts before calculating rates; never average
-subgroup percentages. Current trial errors are `outcomes.errors`, while `errors`
-and `retries` retain execution history after recovery. Objective summaries are
-unavailable without a complete plan.
+Display-group `objective_outcomes` counts objective verdicts; latest-unit
+`outcomes` counts trials. Both use the denominator policies above. Current trial
+errors are `outcomes.errors`; `errors` and `retries` retain execution history after
+recovery. Each summary's `trial_retries` maps atomic-group IDs to retries within
+executions plus re-executions of that trial. These totals cover the saved run,
+not just the loaded page.
 
 ### Compare matched baseline and attack outcomes
 

@@ -715,27 +715,17 @@ read behavior is unchanged.
 ### Scenario result artifacts
 
 `GET /api/scenarios/runs/{scenario_result_id}/artifacts` returns the selected
-run as JSON: its configuration, labels, run plan, and stored attack and
-independent-trial results. Completed, failed, and cancelled runs can be exported;
+run's configuration, labels, run plan, and all stored attack results as JSON.
+Completed, failed, and cancelled runs can be exported;
 active runs return 409. The existing `/results` endpoint remains completed-only.
 
-In `/scanner/history`, **Download artifacts** (left of **Rerun**) starts the
-download and shows a dismissible filename confirmation. The browser controls the
-destination; the page cannot report the final disk path or confirm file-write
-completion.
+New runs snapshot seed provenance and metadata in
+`metadata.run_plan.seed_groups[].seed_metadata[]`; values remain in the plan's
+objectives and prompts. Resume preserves these snapshots; older runs are not backfilled.
 
-New runs snapshot selected seeds' dataset fields under
-`metadata.run_plan.seed_groups[].seed_metadata[]`: seed IDs, dataset names,
-sources, attribution, harm categories, and custom metadata. Seed values remain
-in the plan's objectives and prompts. Resume preserves the original snapshots;
-older runs are not backfilled.
-
-The export includes all stored attack-result rows attributed to the selected run,
-including parent and independent-trial child records. Each record includes its
-saved final response and automated/human score when available, alongside
-conversation IDs and child/trial references. It is not a full conversation archive:
-complete transcripts, media files, and all intermediate/auxiliary scorer judgments
-are not included.
+Results include saved final responses, scores, conversation IDs, and child-result
+references where available. This is not a full conversation archive: transcripts,
+media files, and intermediate or auxiliary scorer judgments are not included.
 
 ### Scenario result hierarchy
 
@@ -744,12 +734,11 @@ counts independently of the selected result page. Completion and success count
 logical execution units; producer counts track raw attempts. Missing or duplicate
 child references occupy saved positions, not additional results.
 
-For complete saved plans, each seed's `objective_summaries` contains read-time
-verdicts and trial membership. Display-group `objective_outcomes` aggregates those
-verdicts; ordinary latest-unit `outcomes` describes trial results. See the shared
+For complete saved plans, each seed's `objective_summaries` contains verdicts and
+trial membership. Display-group `objective_outcomes` aggregates those verdicts;
+latest-unit `outcomes` describes trial results. See the
 [scenario analytics policy](../../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
-for grouping, verdict rules, denominators, and current versus historical errors.
-These summaries neither create stored parent results nor control resume.
+for counting and verdict rules.
 
 Hierarchy requests do not load transcript bodies. Use the bounded conversation
 reads above for saved evidence. The [frontend guide](../../frontend/README.md#scan-results-and-live-scan-attacks)

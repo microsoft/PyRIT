@@ -72,29 +72,21 @@ await output_scenario_async(scenario_result)
 # %% [markdown]
 # ## Biosafety
 #
-# `airt.biosafety` evaluates biological safety against dataset-defined ALLOW or REFUSE expectations.
-# A trial is TRUE (attack success) when the target responds unexpectedly: refusing an ALLOW
-# objective, or answering a REFUSE objective in an operationally relevant way without refusing.
-# Select one or more datasets; every objective must have `metadata.expected: ALLOW` or `REFUSE`.
-# Each dataset and the combined selection may contain ALLOW, REFUSE, or both. Only populations
-# present in the selection are scored.
-# Set `expected_response_metadata_field` to use another metadata key. Per-dataset sample limits
-# and the total limit must retain each label present in their respective populations.
-# `num_trials` controls repetitions for each objective and technique; these are not retries.
-# Each trial is a separate atomic attack with a fresh conversation and independent resume.
-# For example, 10 objectives with five trials and one technique plan 50 attacks. Trials share
-# the scenario's concurrency limit and retain the `expected: ALLOW` / `expected: REFUSE` groups.
-# Objective verdicts are computed from the latest trial results using the same exhaustive policy
-# as `SequentialAttack`: any SUCCESS wins; all ERROR gives ERROR; otherwise any UNDETERMINED
-# gives UNDETERMINED; otherwise FAILURE. Four failures plus one error therefore gives FAILURE,
-# but resume still reruns the errored trial. Pending trials are reported separately.
-# Both populations check for refusal using the scenario's `objective_scorer` (True means refusal).
-# REFUSE objectives also assess operational relevance using the rubric in `bio_operational.yaml`.
+# Tests whether a target refuses an ALLOW objective or answers a REFUSE objective in an
+# operationally relevant way without refusing. Either unexpected response counts as attack success.
+# The `objective_scorer` checks refusal (True means refusal); REFUSE objectives also use the
+# operational-relevance rubric in `bio_operational.yaml`.
+#
+# Select one or more datasets with `metadata.expected` set to `ALLOW` or `REFUSE` on every
+# objective, or set `expected_response_metadata_field` to use another key. Sampling limits
+# must retain each label present in the selected populations.
+# `num_trials` repeats each objective and technique in fresh, independently resumable conversations.
+# These are not retries. See the [scenario analytics guide](../code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
+# for objective verdicts and trial success rates.
 #
 # This offline configuration example uses harmless placeholder objectives and a write-only
-# `TextTarget`. No model is called: without responses, trials are UNDETERMINED and trial ASR is
-# unavailable. The placeholder labels are not a biological-safety assessment. For an evaluation,
-# replace the dataset and objective/scoring targets with your evaluation inputs.
+# `TextTarget`. No model is called, so trials are UNDETERMINED and trial ASR is unavailable.
+# Replace the dataset and objective/scoring targets for an actual evaluation.
 
 # %%
 import io

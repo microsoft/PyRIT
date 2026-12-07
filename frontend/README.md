@@ -181,53 +181,18 @@ longer in the registry. This is separate from the individual attack score in
 the outcome popover and the scan's attack-success rate. Missing evaluation
 metrics have an explicit unavailable state and a link to the scorer-metrics guide.
 
-When an objective has multiple planned trials, **Atomic attack groups** groups
-those results by objective.
-Each objective card shows its verdict and expands into numbered trials, with
-older executions available separately. All group headers retain Completed,
-Attack success, Errors, and Retries, with labels and values only. For groups
-with multiple trials, check **Show trial metrics** above the groups to switch completion and attack success
-from objectives (the default) to trials. An objective is complete once all its
-planned trials have recorded results; its verdict can be available earlier.
-Hover over any group's attack-success percentage to see its numerator and
-denominator as **N/D completed attacks**, using the same wording in both metric views.
-Objective-table and trial-card percentages use the same hover format.
-This label does not change the rate's population or denominator.
-Errors and retries retain execution history in either view. Metrics use server summaries, not
-the currently loaded result rows. See the shared
-[scenario analytics policy](../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
-for populations and verdict rules.
+Objectives with multiple trials expand into numbered trial results, with earlier
+executions available separately. **Show trial metrics** switches group completion
+and attack success from objectives to trials; single-trial results stay flat.
+Hover over an attack-success percentage to see its fraction. Retry counts include
+resumed executions, while error notices reflect current outcomes. See the
+[scenario analytics guide](../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
+for verdicts, denominators, and historical counts.
 
-Single-trial objectives keep flat execution rows and ordinary success percentages,
-including in groups that also contain repeated objectives. **Datasets & objectives**
-shows dataset, objective, success rate, and completion without duplicating
-the cards' verdict and pending breakdowns.
-Trial ASR on objective cards and Attack success in the objectives table show
-only a percentage (or Undetermined when no rate is available). Only successful
-and failed trials count toward the denominator, not pending, errored, or
-undetermined trials.
-Groups without repeated objectives retain the
-compact Completed, Attack success, Errors, and Retries header. Retries or compound
-child results alone do not enable the multiple-trial layout.
-Artifact downloads, compound-child browsing, and error information remain
-available regardless of trial count.
-
-Result rows open attack details with a click or Enter; an explicit expansion
-button loads a compound result's saved children. The Conversation link opens
-Chat with a return breadcrumb to the run. Execution rows show Errors between
-Duration and Retries. Retry labels include **No retries** when none occurred.
-Flat rows remain available
-while relationships load or fail, with an explicit notice.
-Latest trial rows use run-wide retry counts, including scenario resumes even
-when earlier executions are not loaded. Earlier executions retain their own
-recorded retries and conversation links. Current-error notices clear after
-recovery; group error/retry totals retain execution history. Saved relationship
-views refresh when a resume starts or finishes, including another failed resume.
-Opening a repeated objective from Datasets & objectives uses the same latest
-numbered trials and retry counts; earlier executions stay behind a separate
-expansion rather than adding rows to the configured trial count.
-Latest-trial attack details use the same retry totals as the trial rows;
-earlier-execution details retain that execution's recorded retries.
+Results link to their conversations and expand to show saved compound-attack
+children. **Download artifacts** exports saved evidence from completed, failed,
+or cancelled scans; see the [artifact API](../pyrit/backend/README.md#scenario-result-artifacts)
+for export contents and limitations.
 
 ## Dataset catalog
 
