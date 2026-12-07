@@ -7,12 +7,11 @@ import MarkdownContent from '@/components/Markdown/MarkdownContent'
 import type { FollowLatest } from '@/hooks/useFollowLatest'
 import type { AgentConversationItem, AgentLookup, BackendMessage, TargetInstance } from '@/types'
 import { agentAppLink } from '@/utils/agentAppLink'
-import { agentConversationItems } from '@/utils/agentConversationItems'
+import { agentConversationItems, INTERRUPTED_TURN_TEXT } from '@/utils/agentConversationItems'
 
 import { useAgentConversationStyles } from './AgentConversation.styles'
 import { AGENT_MESSAGE_BOX_ID } from './agentPaneIds'
 
-const INTERRUPTED_TEXT = 'The backend stopped before the reply finished.'
 const START_SCAN_TOOL = 'start_scenario_run'
 
 function scans(count: number): string {
@@ -126,7 +125,7 @@ export default function AgentConversation({
       <div ref={ref} className={styles.log} role="log" aria-label="Agent conversation" aria-live="polite"
         onScroll={onScroll}>
         {items.map(renderItem)}
-        {interrupted && !responding && <Text as="p" size={200} className={styles.turnEnd}>{INTERRUPTED_TEXT}</Text>}
+        {interrupted && !responding && <Text as="p" size={200} className={styles.turnEnd}>{INTERRUPTED_TURN_TEXT}</Text>}
         {responding && (
           <Text role="status" size={200} className={styles.responding}>
             Responding<span className={styles.ellipsis}>…</span>

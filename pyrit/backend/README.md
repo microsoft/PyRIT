@@ -1018,22 +1018,23 @@ without a reply, because it was stopped, failed, hit the five-minute limit, or w
 interrupted, it is saved as an assistant error message with
 `prompt_metadata.agent_turn_outcome`. A failed turn's message names the error that ended
 it, and the backend logs it with its traceback. If the target's tool loop stops early, after 10
-rounds of tool calls or on a malformed call, the calls it made are saved and the turn ends as
-failed.
+rounds of tool calls or, for Chat Completions targets, on tool calls it can't read, the calls it
+made are saved and the turn ends as failed.
 
 Each turn sends through a copy of its agent target whose tools are this server's
 [REST tools](#rest-tools), the operations the [MCP endpoint](#mcp) serves, called in-process with the
 caller's `Authorization` header, so lookups see what the caller can. The copy runs those tools
 itself and keeps none of the target's own tools or tool settings. The model's tool calls
 and their results are saved in the conversation, and later turns send them back to the model.
-While a turn runs, `active_turn.lookups` lists the lookups it has finished; a turn that ends
-without a reply saves only its turn end. A scan the agent starts with `start_scenario_run` is
-labeled with the conversation's `operator`, replacing any the model passed. A turn end still
+While a turn runs, `active_turn.lookups` lists the lookups it has finished; a turn that is
+stopped, hits the time limit, fails with an error, or is interrupted saves only its turn end. A
+scan the agent starts with `start_scenario_run` is labeled with the conversation's `operator`,
+replacing any the model passed; a conversation without one keeps the model's. A turn end still
 records any scan the agent started, in `prompt_metadata.agent_turn_scans` (`null` if the start
 never returned) and in its text, and the next turn tells the model, so it isn't started twice.
 
 Each conversation runs one turn at a time, inside this backend process. Live runtime
-reinitialization waits for running turns, and shutdown saves them as interrupted. Nothing
+reinitialization is refused while turns run, and shutdown saves them as interrupted. Nothing
 retries a turn.
 
 ### REST tools

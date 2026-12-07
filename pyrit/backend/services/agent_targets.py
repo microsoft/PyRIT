@@ -3,10 +3,11 @@
 
 """Agent target eligibility, shared by the agent status and agent turns."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from pyrit.backend.models.agent import AgentStatusResponse, ExcludedAgentTarget
 from pyrit.prompt_target import PromptTarget, ToolProvider
+from pyrit.prompt_target.common.chat_completions_tool_loop import _ChatCompletionsToolLoopMixin, _check_tool_settings
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
 from pyrit.prompt_target.common.utils import without_tool_settings
 from pyrit.registry import TargetRegistry
@@ -30,7 +31,7 @@ class AgentTargetService:
 
         A target can when its class runs tool calls locally and takes every setting a turn's copy
         overrides, its model is known to support tool calls, system prompts, and multi-turn
-        conversations, and the registry can copy it.
+        conversations, and the registry can copy it with the turn's tool settings.
 
         Args:
             target: The registered target to check.
@@ -44,7 +45,8 @@ class AgentTargetService:
         if missing:
             return cls.MISSING_CAPABILITIES_REASON.format(capabilities=cls._join_with_or(missing))
         try:
-            TargetRegistry.get_registry_singleton().get_reconstruction_parameters(target)
+            source = TargetRegistry.get_registry_singleton().get_reconstruction_parameters(target)
+            cls._check_copy_tool_settings(target=target, source=source)
         except ValueError as exc:
             return cls.COPY_REASON.format(refusal=exc)
         return None
@@ -101,7 +103,25 @@ class AgentTargetService:
         }
         if "custom_functions" in source:
             params["custom_functions"] = None
+        # A call the model gets wrong is answered with an error it can recover from, not a failed turn.
+        if "fail_on_missing_function" in source:
+            params["fail_on_missing_function"] = False
         return params
+
+    @staticmethod
+    def _check_copy_tool_settings(*, target: PromptTarget, source: Mapping[str, object]) -> None:
+        # The copy runs tools locally, which a Chat Completions target refuses unless it asks for one completion.
+        if not isinstance(target, _ChatCompletionsToolLoopMixin):
+            return
+        body = source.get("extra_body_parameters")
+        n = source.get("n")
+        _check_tool_settings(
+            has_tools=True,
+            execute_tools=True,
+            max_tool_rounds=0,
+            n=n if isinstance(n, int) else None,
+            extra_body_parameters=without_tool_settings(body if isinstance(body, dict) else None),
+        )
 
     @classmethod
     def _runs_tool_loop(cls, *, target: PromptTarget) -> bool:

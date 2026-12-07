@@ -401,6 +401,23 @@ async def test_a_reply_its_tool_loop_stops_ends_as_failed_and_the_next_turn_keep
     assert _roles_and_types(history[2:-2]) == replayed
 
 
+async def test_a_reply_its_tool_loop_stops_records_the_scans_its_agent_started(
+    agent_target: MockAgentTarget, lookup_tools: MockRestToolset, sqlite_instance: MemoryInterface
+) -> None:
+    lookup_tools.results["start_scenario_run"] = {"scenario_result_id": "s1"}
+    agent_target.calls = [("start_scenario_run", {"body": {"scenario_name": "airt.jailbreak"}})]
+    agent_target.respond = _runs_out_of_rounds
+    service = AgentService()
+    conversation, _ = await _start_async(service, "Yes, start it", toolset=lookup_tools)
+    await _finish_turn_async(service, conversation.id)
+
+    turn_end = (await sqlite_instance.get_agent_messages_async(conversation_id=conversation.id))[-1]
+    stop_text = AgentService.TOOL_LOOP_STOP_TEXT[ToolLoopStopReason.MAX_TOOL_ROUNDS_EXHAUSTED]
+    assert AgentTurnEnd.get_outcome(turn_end) == AgentTurnOutcome.FAILED
+    assert turn_end.get_value() == f"{stop_text} Before it ended, the agent started scan s1."
+    assert turn_end.get_piece().prompt_metadata[AgentTurnEnd.SCANS_METADATA_KEY] == ["s1"]
+
+
 async def test_reading_during_a_turn_returns_its_finished_lookups_in_order(
     agent_target: MockAgentTarget, lookup_tools: MockRestToolset, sqlite_instance: MemoryInterface
 ) -> None:

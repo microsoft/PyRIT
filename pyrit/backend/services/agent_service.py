@@ -362,7 +362,7 @@ class AgentService:
             return None
         if wait_ms and (waiting := self._turns.get(conversation_id)) is not None:
             await asyncio.wait([waiting.task], timeout=wait_ms / 1000)
-        # Read before the messages: a turn leaves the active list only after its record is saved.
+        # Read before the messages: a turn leaves the active list only once saving its record finishes or fails.
         turn = self._turns.get(conversation_id)
         # With no active turn, the whole conversation is read to find its last message.
         messages = await memory.get_agent_messages_async(
@@ -612,7 +612,8 @@ class AgentService:
                 # The reply, or why it ended, still counts when the copy's clients can't be closed.
                 logger.exception("Releasing an agent turn's target copy failed")
             finally:
-                # Removed only after the record is saved, so readers never see a turn end without one.
+                # Removed once saving the record finishes or fails; a turn whose record wasn't saved reads as
+                # interrupted.
                 del self._turns[turn.conversation_id]
 
     async def _save_failure_async(self, *, turn: ActiveAgentTurn, error: BaseException, text: str) -> None:
@@ -621,28 +622,26 @@ class AgentService:
         await self._save_turn_end_async(turn=turn, outcome=AgentTurnOutcome.FAILED, text=text)
 
     async def _save_turn_end_async(self, *, turn: ActiveAgentTurn, outcome: AgentTurnOutcome, text: str) -> None:
-        # The turn's lookups aren't saved, but the scans its agent started are, so they aren't started again.
+        # The turn's lookups aren't saved, but its turn end records the scans its agent started.
+        await CentralMemory.get_memory_instance().add_agent_messages_async(
+            conversation_id=turn.conversation_id, messages=[self._turn_end(turn=turn, outcome=outcome, text=text)]
+        )
+
+    def _turn_end(self, *, turn: ActiveAgentTurn, outcome: AgentTurnOutcome, text: str) -> Message:
+        # Records the scans the turn's agent started, so they aren't started again.
         scans = turn.tools.scan_starts
         sentences = _scan_sentences(scans, started=self.STARTED_SCAN_TEXT, unconfirmed=self.UNCONFIRMED_SCAN_TEXT)
-        turn_end = AgentTurnEnd.build_message(
+        return AgentTurnEnd.build_message(
             conversation_id=str(turn.conversation_id), outcome=outcome, text=" ".join([text, *sentences]), scans=scans
-        )
-        await CentralMemory.get_memory_instance().add_agent_messages_async(
-            conversation_id=turn.conversation_id, messages=[turn_end]
         )
 
     def _with_tool_loop_stop_as_turn_end(self, *, turn: ActiveAgentTurn, messages: list[Message]) -> list[Message]:
-        # The loop's error response is replaced, so the turn reads as failed and its text is readable. Its scan
-        # starts are already in the saved calls before it.
+        # The loop's error response is replaced, so the turn reads as failed and its text is readable.
         stop = ToolLoopStop.from_metadata(metadata=messages[-1].get_piece().prompt_metadata) if messages else None
         if stop is None:
             return messages
-        turn_end = AgentTurnEnd.build_message(
-            conversation_id=str(turn.conversation_id),
-            outcome=AgentTurnOutcome.FAILED,
-            text=self.TOOL_LOOP_STOP_TEXT[stop.reason],
-        )
-        return [*messages[:-1], turn_end]
+        text = self.TOOL_LOOP_STOP_TEXT[stop.reason]
+        return [*messages[:-1], self._turn_end(turn=turn, outcome=AgentTurnOutcome.FAILED, text=text)]
 
     @staticmethod
     async def _get_owned_conversation_async(

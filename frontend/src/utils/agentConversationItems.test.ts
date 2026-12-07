@@ -1,6 +1,6 @@
 import type { AgentConversationItem, BackendMessage, BackendMessagePiece } from '@/types'
 
-import { agentConversationItems } from './agentConversationItems'
+import { agentConversationItems, INTERRUPTED_TURN_TEXT } from './agentConversationItems'
 
 const TIMESTAMP = '2026-11-30T00:00:00Z'
 
@@ -152,5 +152,20 @@ describe('agentConversationItems', () => {
     ], [], [])
 
     expect(shown(items)).toEqual([['operator', 'Search the web'], ['reply', 'Found it.']])
+  })
+
+  it('should show a line for a question a crash cut off, before the next question', () => {
+    const items = agentConversationItems([
+      message(0, 'user', text('Which targets do I have?')),
+      message(1, 'user', text('Are you there?')),
+      message(2, 'assistant', text('Yes.')),
+    ], [], [])
+
+    expect(shown(items)).toEqual([
+      ['operator', 'Which targets do I have?'],
+      ['turnEnd', INTERRUPTED_TURN_TEXT],
+      ['operator', 'Are you there?'],
+      ['reply', 'Yes.'],
+    ])
   })
 })

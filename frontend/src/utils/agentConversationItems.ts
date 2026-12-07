@@ -10,6 +10,9 @@ const TOOL_RESULT_DATA_TYPE = 'function_call_output'
 // A provider's own tool, such as a web search, is saved as a `tool_call` piece; it isn't reply text.
 const HIDDEN_DATA_TYPES: ReadonlySet<string> = new Set(['reasoning', 'tool_call', TOOL_CALL_DATA_TYPE, TOOL_RESULT_DATA_TYPE])
 
+/** Shown for a turn cut off before anything after its question was saved, as after a crash. */
+export const INTERRUPTED_TURN_TEXT = 'The backend stopped before the reply finished.'
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -120,7 +123,7 @@ export function agentConversationItems(
   let turnKey = 'start'
   let turnLookupsAt: number | undefined
   let previousTarget: string | undefined
-  for (const message of messages) {
+  for (const [index, message] of messages.entries()) {
     const key = String(message.turn_number)
     if (message.role === 'user') {
       turnKey = key
@@ -135,6 +138,10 @@ export function agentConversationItems(
     }
     const text = textItem(message, `message-${key}`)
     if (text) items.push(text)
+    // A question cut off by a crash has no saved turn end, so the next question follows it directly.
+    if (message.role === 'user' && messages[index + 1]?.role === 'user') {
+      items.push({ kind: 'turnEnd', key: `interrupted-${key}`, text: INTERRUPTED_TURN_TEXT })
+    }
     const lookups = message.message_pieces.flatMap((piece: BackendMessagePiece) => {
       const lookup = piece.converted_value_data_type === TOOL_CALL_DATA_TYPE ? parseLookup(piece, succeeded) : undefined
       return lookup ? [lookup] : []

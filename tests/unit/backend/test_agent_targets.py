@@ -136,6 +136,18 @@ class TestAgentTargetExclusionReason:
             "Separate temperature settings are not supported when extra_body_parameters sets temperature"
         )
 
+    @pytest.mark.parametrize(
+        "settings",
+        [{"n": 2}, {"extra_body_parameters": {"n": 2}}],
+        ids=["n", "n in extra_body_parameters"],
+    )
+    def test_a_chat_target_asking_for_several_completions_is_excluded(self, settings: dict[str, Any]) -> None:
+        target = OpenAIChatTarget(model_name="gpt-4o", endpoint=_ENDPOINT, api_key=_API_KEY, **settings)
+
+        reason = AgentTargetService.get_exclusion_reason(target=target)
+
+        assert reason == "It can't be copied for the agent: Automatic tool execution requires n=1."
+
 
 @pytest.mark.usefixtures("patch_central_database")
 def test_a_turn_copy_keeps_none_of_the_source_targets_own_tools_or_tool_settings() -> None:
@@ -146,6 +158,7 @@ def test_a_turn_copy_keeps_none_of_the_source_targets_own_tools_or_tool_settings
         tools=[FunctionTool(function=_list_targets, name="local_lookup")],
         custom_functions={"legacy": _legacy_function_async},
         execute_tools=False,
+        fail_on_missing_function=True,
         extra_body_parameters={"tools": [{"type": "web_search"}], "tool_choice": "required", "reasoning": {}},
     )
     provider = AgentLookupRecorder(toolset=MockRestToolset(), authorization=None)
@@ -157,5 +170,6 @@ def test_a_turn_copy_keeps_none_of_the_source_targets_own_tools_or_tool_settings
     assert copied["tools"] is None
     assert copied["custom_functions"] is None
     assert copied["execute_tools"] is True
+    assert copied["fail_on_missing_function"] is False
     assert copied["tool_providers"] == [provider]
     assert copied["extra_body_parameters"] == {"reasoning": {}}
