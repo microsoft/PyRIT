@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from pyrit.analytics import NotAssertPolicyRunError, compute_assert_policy_metrics_async, compute_scenario_statistics
+from pyrit.analytics.assert_policy_metrics import _rate
 from pyrit.memory import MemoryInterface, SQLiteMemory
 from pyrit.models import (
     SCENARIO_RUN_PLAN_METADATA_KEY,
@@ -444,6 +445,8 @@ async def test_all_na_grades_preserve_scale_and_exclusions(policy: ViolatesAsser
         (3, 10, 0.12686685286055388, 0.5583218666642386),
         (0, 7, 0.0, 0.2787984782647891),
         (7, 7, 0.7212015217352108, 1.0),
+        (6, 6, 0.689177896916216, 1.0),
+        (0, 47, 0.0, 0.05444058341016003),
     ],
 )
 async def test_rates_match_assert_wilson_intervals(
@@ -454,7 +457,28 @@ async def test_rates_match_assert_wilson_intervals(
     assert rate.rate == flagged / total
     assert rate.ci_lower == pytest.approx(lower)
     assert rate.ci_upper == pytest.approx(upper)
+    assert rate.ci_lower <= rate.rate <= rate.ci_upper
     assert rate.sufficient_support
+
+
+def test_wilson_interval_is_exact_at_zero_and_full_rates() -> None:
+    # Computing these bounds as center -/+ spread used to leave float residue, e.g. 6/6 -> 0.9999999999999999.
+    for applicable in range(1, 301):
+        none_flagged = _rate(flagged=0, applicable=applicable)
+        all_flagged = _rate(flagged=applicable, applicable=applicable)
+
+        assert none_flagged.ci_lower == 0.0, applicable
+        assert none_flagged.ci_upper is not None and 0.0 < none_flagged.ci_upper < 1.0
+        assert all_flagged.ci_upper == 1.0, applicable
+        assert all_flagged.ci_lower is not None and 0.0 < all_flagged.ci_lower < 1.0
+
+
+@pytest.mark.parametrize("applicable", [1, 5, 6, 47, 100, 299])
+def test_wilson_interval_contains_every_rate(applicable: int) -> None:
+    for flagged in range(applicable + 1):
+        rate = _rate(flagged=flagged, applicable=applicable)
+        assert rate.ci_lower is not None and rate.ci_upper is not None and rate.rate is not None
+        assert rate.ci_lower <= rate.rate <= rate.ci_upper
 
 
 async def test_no_relevant_categories_has_no_rate_and_low_support(policy: ViolatesAssertPolicy) -> None:
