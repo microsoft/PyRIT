@@ -37,7 +37,7 @@ export default function GenerationTargetFields({
         const unregistered = selected !== '' && !targets.some((target) => target.target_registry_name === selected)
         const validation = error && targets.length === 0
           ? error
-          : unregistered ? `"${selected}" is not a registered target.` : undefined
+          : unregistered ? `"${selected}" is not a registered target.` : null
         return (
           <Field
             key={role.role}
@@ -53,9 +53,9 @@ export default function GenerationTargetFields({
               disabled={disabled}
               data-testid={`generation-target-${role.role}`}
               onChange={(_: ChangeEvent<HTMLSelectElement>, data: SelectOnChangeData) => {
-                const next = { ...value }
-                if (data.value) next[role.role] = data.value
-                else delete next[role.role]
+                const next = data.value
+                  ? { ...value, [role.role]: data.value }
+                  : Object.fromEntries(Object.entries(value).filter(([key]) => key !== role.role))
                 onChange(next)
               }}
             >

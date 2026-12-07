@@ -4,15 +4,14 @@
 """
 Policy models for text ShieldGemma classifiers.
 
-Reference: Wenjun Zeng et al., "ShieldGemma: Generative AI Content Moderation Based on
-Gemma" (2024), https://arxiv.org/abs/2407.21772.
+Reference: [@zeng2024shieldgemma]
 """
 
 from __future__ import annotations
 
 import enum
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -104,7 +103,7 @@ class ShieldGemmaPolicy(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def _validate_unique_guideline_names(self) -> ShieldGemmaPolicy:
+    def _validate_unique_guideline_names(self) -> Self:
         # Matched the same way get() matches, so a policy cannot validate with two names
         # that only differ in case and then leave the second one unreachable.
         names = [name.casefold() for name in self.guideline_names]
@@ -113,7 +112,7 @@ class ShieldGemmaPolicy(BaseModel):
         return self
 
     @classmethod
-    def from_yaml(cls, path: str | Path) -> ShieldGemmaPolicy:
+    def from_yaml(cls, path: str | Path) -> Self:
         """
         Load a ShieldGemma policy from YAML.
 
@@ -133,7 +132,7 @@ class ShieldGemmaPolicy(BaseModel):
         return cls.model_validate(loaded)
 
     @classmethod
-    def default(cls) -> ShieldGemmaPolicy:
+    def default(cls) -> Self:
         """
         Load the bundled ShieldGemma policy.
 

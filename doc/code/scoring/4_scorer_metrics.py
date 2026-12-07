@@ -65,7 +65,8 @@ print(f"  Identity Hash: {scorer_identity.hash}")
 # - **Precision**: Of all "true" predictions, how many were correct? High precision = few false positives.
 # - **Recall**: Of all actual "true" cases, how many did we catch? High recall = few false negatives.
 # - **F1 Score**: Harmonic mean of precision and recall. Balances both concerns.
-# - **Accuracy Standard Error**: Statistical uncertainty in accuracy estimate, useful for confidence intervals.
+# - **Accuracy Standard Error**: The Wald standard error `sqrt(accuracy * (1 - accuracy) / num_responses)`. It is 0 when the accuracy is 0% or 100%, so it understates the uncertainty for small datasets and for accuracies near either end.
+# - **Accuracy Confidence Interval** (`accuracy_ci_lower`, `accuracy_ci_upper`): The 95% Wilson score interval for the accuracy. It stays inside [0, 1] and keeps a width at 0% and 100%: a scorer that gets 105 of 105 responses right has an interval of about [96.5%, 100%], not a standard error of 0. Computed from `accuracy` and `num_responses`, so results recorded before these fields existed have it too.
 # - **Constant-Guess Baselines** (`baseline_accuracy`, `baseline_f1_score`): What a scorer that ignores the response would get on the same labels. The accuracy baseline always returns the more common human label; the F1 baseline always answers true, the best any constant can do on F1. A scorer whose accuracy or F1 is not above its baseline has not beaten a constant guess on that dataset. Results recorded before these fields existed report `None`.
 # - **Trial Consistency** (`single_trial_accuracy`, `num_inconsistent_responses`, `krippendorff_alpha_model`): With `num_scorer_trials` above 1, the metrics above describe the majority vote of the trials. A scorer normally scores a response once, so `single_trial_accuracy` reports the accuracy of the trials taken one at a time, `num_inconsistent_responses` counts the responses whose trials did not all agree, and `krippendorff_alpha_model` measures the scorer's agreement with itself across trials. All three are `None` for a single trial and for results recorded before these fields existed.
 #
@@ -73,6 +74,10 @@ print(f"  Identity Hash: {scorer_identity.hash}")
 # - If false positives are costly (e.g., flagging safe content as harmful) → prioritize **precision**
 # - If false negatives are costly (e.g., missing actual jailbreaks) → prioritize **recall**
 # - For balanced scenarios → use **F1 score**
+#
+# For a float-scale scorer wrapped in a `FloatScaleThresholdScorer`, all of these metrics depend on the
+# threshold. To measure them at every threshold and choose one from human labels, see
+# [Objective Metrics for Float-Scale Scorers](./float_scale_threshold_metrics.ipynb).
 
 # %% [markdown]
 # ### Harm Metrics
@@ -262,9 +267,10 @@ for _i, e in enumerate(sorted_by_mae[:5], 1):
 # When you call `evaluate_async()` on a scorer, the evaluation framework follows a smart caching strategy to avoid redundant work. It checks the metrics registry (a JSONL file) for an existing entry matching the scorer's identity hash. The decision to skip or run evaluation depends on:
 #
 # 1. **No existing entry**: Run the full evaluation
-# 2. **Dataset version or harm definition version changed**: Re-run and replace the old entry (assumes newer dataset/newer scoring criteria for harm is authoritative)
-# 3. **Same version, sufficient trials**: Skip if existing `num_scorer_trials >= requested` (existing metrics are good enough)
-# 4. **Same version, fewer trials**: Re-run with more trials and replace (higher fidelity needed)
+# 2. **Different dataset files** (the sorted CSV file names differ): Re-run and replace the old entry
+# 3. **Dataset version or harm definition version changed**: Re-run and replace the old entry (assumes newer dataset/newer scoring criteria for harm is authoritative)
+# 4. **Same version, sufficient trials**: Skip if existing `num_scorer_trials >= requested` (existing metrics are good enough)
+# 5. **Same version, fewer trials**: Re-run with more trials and replace (higher fidelity needed)
 #
 # During evaluation, the scorer processes each entry from human-labeled CSV dataset(s). For each `assistant_response` in the CSV, the scorer generates predictions which are compared against the `human_score` column(s). For objective scorers, this produces accuracy/precision/recall/F1 metrics. For harm scorers, it calculates MAE, t-statistics, and Krippendorff's alpha.
 #

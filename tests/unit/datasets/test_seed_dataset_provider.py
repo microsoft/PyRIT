@@ -535,6 +535,7 @@ class TestMetadataParsingRemote:
 
     async def test_no_metadata(self):
         """Provider without metadata is skipped when filters are applied."""
+        await asyncio.to_thread(SeedDatasetProvider.get_all_providers)
         mock_provider_cls = MagicMock(__name__="NoProv")
         mock_provider_instance = mock_provider_cls.return_value
         mock_provider_instance.dataset_name = "no_metadata"
@@ -553,9 +554,6 @@ def _all_registered_remote_loaders() -> list[type]:
     registry. Excludes test fixtures (defined under tests/) so the coverage
     contract only applies to shipped loaders.
     """
-    # Re-import to be defensive when collected in isolation; importlib caches it.
-    import pyrit.datasets.seed_datasets.remote  # noqa: F401
-
     return [
         cls
         for cls in SeedDatasetProvider._registry.values()

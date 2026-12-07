@@ -133,7 +133,8 @@ describe('ConverterRegistry', () => {
     expect(screen.queryByRole('button', { name: /set active/i })).not.toBeInTheDocument()
   })
 
-  it('labels each converter with where it comes from', async () => {
+  it('says in each identity where the converter comes from', async () => {
+    const user = userEvent.setup()
     mockedConvertersApi.listConverters.mockResolvedValue({
       items: [
         { ...converter, converter_id: 'saved_base64', origin: 'saved' },
@@ -145,11 +146,15 @@ describe('ConverterRegistry', () => {
     renderRegistry()
 
     const table = await screen.findByRole('table', { name: 'Converter instances' })
-    const row = (name: string) => within(table).getByRole('row', { name: new RegExp(name) })
-    expect(within(row('saved_base64')).getByText('Saved')).toBeInTheDocument()
-    expect(within(row('startup_base64')).getByText('From configuration')).toBeInTheDocument()
-    expect(within(row('launch_base64')).getByText('Temporary')).toBeInTheDocument()
-    expect(within(row('unlabeled_base64')).queryByText(/Saved|From configuration|Temporary/)).not.toBeInTheDocument()
+    expect(within(table).queryByText(/^(Saved|From configuration|Temporary)$/)).not.toBeInTheDocument()
+    const identityOf = async (name: string): Promise<string> => {
+      await user.click(within(table).getByRole('button', { name: `Identity for ${name}` }))
+      return within(table).getByRole('region', { name: `Identity for ${name}` }).textContent ?? ''
+    }
+    expect(await identityOf('saved_base64')).toMatch(/^saved_converter\n\{/)
+    expect(await identityOf('startup_base64')).toMatch(/^from_configuration\n\{/)
+    expect(await identityOf('launch_base64')).toMatch(/^temporary_converter\n\{/)
+    expect(await identityOf('unlabeled_base64')).toMatch(/^\{/)
   })
 
   it('keeps a saved converter from being removed and says why', async () => {
