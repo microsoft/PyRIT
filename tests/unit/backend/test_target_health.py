@@ -14,6 +14,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from pyrit.auth import caller_principal_scope
 from pyrit.backend.mappers import target_object_to_instance
 from pyrit.backend.models import CreateTargetRequest
 from pyrit.backend.routes.targets import router
@@ -130,6 +131,38 @@ class TestRegistrationHealth:
 
         assert status_code == 201
         assert body["health"]["status"] == "healthy"
+
+
+@pytest.mark.usefixtures("target_health_checks_on")
+class TestPrivateTargetHealth:
+    async def test_private_target_that_cant_be_used_is_refused(self, service: TargetService) -> None:
+        request = CreateTargetRequest(name="mine", type="_RejectingTarget", private=True)
+
+        with caller_principal_scope("alice"):
+            with pytest.raises(TargetUnhealthyError, match="HTTP 401"):
+                await service.create_target_async(request=request, check_health=True)
+            assert service.get_target_object(target_registry_name="mine") is None
+
+    async def test_only_the_owner_can_check_a_private_target(self, service: TargetService) -> None:
+        with caller_principal_scope("alice"):
+            created = await service.create_target_async(
+                request=CreateTargetRequest(name="mine", type="MockPromptTarget", private=True), check_health=True
+            )
+            target = service.get_target_object(target_registry_name="mine")
+
+        with caller_principal_scope("bob"):
+            checked_by_bob = await service.check_health_async(target_registry_name="mine")
+        with caller_principal_scope("alice"):
+            checked_by_alice = await service.check_health_async(target_registry_name="mine")
+
+        assert isinstance(created, TargetInstance)
+        assert created.private
+        assert created.health is not None
+        assert created.health.status is TargetHealthStatus.HEALTHY
+        assert checked_by_bob is None
+        assert checked_by_alice is not None
+        assert isinstance(target, MockPromptTarget)
+        assert len(target.prompt_sent) == 2
 
 
 async def test_registration_sends_no_check_when_checks_are_off(service: TargetService) -> None:
