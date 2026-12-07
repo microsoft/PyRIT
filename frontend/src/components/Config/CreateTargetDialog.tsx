@@ -148,6 +148,15 @@ const AUTH_MODE_LABELS: Record<TargetAuthMode, string> = {
   none: 'No key',
 }
 
+/** The host a server credential's key is sent to, which tells two credentials apart in a short label. */
+function endpointHost(endpoint: string): string {
+  try {
+    return new URL(endpoint).host
+  } catch {
+    return endpoint
+  }
+}
+
 // A server credential is sent as an API key, but the key stays on the server, so a saved target can use it.
 type AuthChoice = TargetAuthMode | 'server_credential'
 
@@ -1343,7 +1352,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                           <Radio value="none" label="No key (for servers that need none)" />
                         )}
                         {supportsServerCredential && (
-                          <Radio value="server_credential" label="Server credential (a key kept on this server)" />
+                          <Radio value="server_credential" label="Server credential" />
                         )}
                       </RadioGroup>
                     </Field>
@@ -1352,7 +1361,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                   {serverCredential && (
                     <Field
                       label="Server credential"
-                      hint="The key stays on the server. A saved target reads it again each time the backend starts."
+                      hint="The key stays on the server."
                     >
                       <Select
                         className={styles.fullWidthSelect}
@@ -1365,7 +1374,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                       >
                         {serverCredentials.map((credential) => (
                           <option key={credential.name} value={credential.name}>
-                            {credential.name} ({credential.endpoint})
+                            {credential.name} ({endpointHost(credential.endpoint)})
                           </option>
                         ))}
                       </Select>

@@ -3587,7 +3587,12 @@ describe("CreateTargetDialog saving", () => {
     expect(endpointInput).toHaveValue("https://api.contoso.com/v1");
     expect(endpointInput).toHaveAttribute("readonly");
     expect(screen.queryByPlaceholderText("API key (stored in memory only)")).not.toBeInTheDocument();
-    await user.selectOptions(screen.getByRole("combobox", { name: "Server credential" }), "fabrikam");
+    const picker = screen.getByRole("combobox", { name: "Server credential" });
+    expect(within(picker).getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "contoso (api.contoso.com)",
+      "fabrikam (fabrikam.openai.azure.com)",
+    ]);
+    await user.selectOptions(picker, "fabrikam");
     expect(endpointInput).toHaveValue("https://fabrikam.openai.azure.com/openai/v1");
     await pasteInto(user, screen.getByRole("textbox", { name: /Model \/ Deployment Name/ }), "gpt-4o");
     await user.click(screen.getByRole("button", { name: "Save Target" }));
