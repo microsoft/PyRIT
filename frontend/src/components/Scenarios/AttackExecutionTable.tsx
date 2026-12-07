@@ -219,6 +219,7 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
         </TableCell>
         <TableCell aria-label="Attack outcome">
           <OutcomeBadge
+            className={styles.nowrap}
             appearance="tint"
             outcome={result.outcome}
             labelStyle={options.booleanOutcome ? 'success' : 'outcome'}
@@ -233,7 +234,7 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
           {error && <Text as="p" size={200} className={styles.hint}>{error}</Text>}
         </TableCell>
         <TableCell aria-label="Retries" className={styles.nowrap}>
-          <Text>{formatRetries(retryCount)}</Text>
+          <Text className={styles.nowrap}>{formatRetries(retryCount)}</Text>
         </TableCell>
         {options.showTimestamp && (
           <TableCell aria-label="Timestamp" className={styles.nowrap}>{formatTimestamp(result.timestamp)}</TableCell>

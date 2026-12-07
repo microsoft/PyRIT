@@ -224,6 +224,8 @@ views refresh when a resume starts or finishes, including another failed resume.
 Opening a repeated objective from Datasets & objectives uses the same latest
 numbered trials and retry counts; earlier executions stay behind a separate
 expansion rather than adding rows to the configured trial count.
+Latest-trial attack details use the same retry totals as the trial rows;
+earlier-execution details retain that execution's recorded retries.
 
 ## Dataset catalog
 

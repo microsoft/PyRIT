@@ -121,6 +121,7 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
     operationId: run.operation_id,
     plan: state.plan,
     summary,
+    results: state.results,
     activeConversations: state.activeConversations,
     hierarchyGroups: hierarchy.roots.groups,
     seedObjectives,

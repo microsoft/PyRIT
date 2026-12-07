@@ -783,6 +783,16 @@ describe('ScenarioRunPage', () => {
       'href', expect.stringContaining('earlier-conversation-2'),
     )
     expect(trials.getAllByRole('row')).toHaveLength(6)
+    await user.click(history.getAllByRole('row')[1])
+    const earlierDetails = within(await screen.findByRole('dialog', { name: ATTEMPT.atomic_attack_name }))
+    expect(earlierDetails.getByLabelText('Attack timing')).toHaveTextContent('No retries')
+    await user.click(earlierDetails.getByRole('button', { name: 'Close attack details' }))
+    await user.click(await screen.findByRole('button', { name: 'First objective', exact: true }))
+    const objectiveDetails = within(await screen.findByRole('dialog', { name: 'Objective' }))
+    const latestTrials = within(objectiveDetails.getByRole('table', { name: 'Trials for direct: First objective' }))
+    await user.click(latestTrials.getByRole('row', { name: 'View attack details for Trial 1: First objective' }))
+    const latestDetails = within(await screen.findByRole('dialog', { name: ATTEMPT.atomic_attack_name }))
+    expect(latestDetails.getByLabelText('Attack timing')).toHaveTextContent('2 retries')
   })
 
   it('keeps verdict and pending breakdowns out of the objectives table for repeated techniques', () => {
