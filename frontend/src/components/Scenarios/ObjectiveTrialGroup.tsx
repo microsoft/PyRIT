@@ -89,7 +89,6 @@ export default function ObjectiveTrialGroup({
             <Text weight="semibold">
               {summary.outcomes.success_rate_decided === null ? 'Undetermined'
                 : formatAnalyticsPercent(summary.outcomes.success_rate_decided)}
-              {` (${summary.outcomes.successes}/${summary.outcomes.total_decided} decided)`}
             </Text>
           </div>
           <div className={styles.displayGroupMetric}>

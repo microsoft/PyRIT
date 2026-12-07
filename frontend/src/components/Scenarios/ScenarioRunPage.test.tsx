@@ -669,6 +669,7 @@ describe('ScenarioRunPage', () => {
     expect(objectives.getByRole('row', { name: /First objective/ })).toHaveTextContent('100%')
     expect(objectives.getByRole('row', { name: /Second objective/ })).toHaveTextContent('0%')
     expect(objectives.queryByRole('columnheader', { name: 'Objective verdict' })).not.toBeInTheDocument()
+    expect(objectives.queryByRole('button', { name: 'Attack success', exact: true })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Paired outcomes' })).not.toBeInTheDocument()
   })
 
@@ -698,7 +699,7 @@ describe('ScenarioRunPage', () => {
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
     const row = within(objectives.getByRole('row', { name: /First objective/ }))
-    expect(row.getByText('60% (3/5 decided trials)', { exact: true })).toBeInTheDocument()
+    expect(row.getByText('60%', { exact: true })).toBeInTheDocument()
     expect(row.getByText('5 / 5', { exact: true })).toBeInTheDocument()
     expect(objectives.queryByRole('columnheader', { name: 'Objective verdict' })).not.toBeInTheDocument()
     expect(row.queryByText('direct: Success')).not.toBeInTheDocument()
@@ -706,7 +707,7 @@ describe('ScenarioRunPage', () => {
     expect(attacks.getByText('True', { exact: true })).toBeInTheDocument()
   })
 
-  it('shows excluded trial errors and undetermined counts beside decided trial ASR', () => {
+  it('keeps multi-trial success percentage-only with a plain column title', () => {
     const trialOutcomes = {
       successes: 1, failures: 1, errors: 2, undetermined: 1,
       total_results: 5, total_decided: 2, decided_share: 0.4,
@@ -728,7 +729,10 @@ describe('ScenarioRunPage', () => {
     })
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
-    expect(objectives.getByText('50% (1/2 decided trials; 2 errors; 1 undetermined)')).toBeInTheDocument()
+    expect(objectives.getByText('50%', { exact: true })).toBeInTheDocument()
+    expect(objectives.queryByText(/decided trials/)).not.toBeInTheDocument()
+    expect(objectives.getByRole('columnheader', { name: 'Attack success', exact: true })).toBeInTheDocument()
+    expect(objectives.queryByRole('button', { name: 'Attack success', exact: true })).not.toBeInTheDocument()
     const attacks = within(screen.getByRole('table', { name: 'Direct attack results' }))
     for (const cell of attacks.getAllByRole('cell', { name: 'Errors' })) expect(cell).toBeEmptyDOMElement()
   })

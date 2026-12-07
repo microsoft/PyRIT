@@ -155,11 +155,9 @@ export default function AtomicAttackGroupsSection({
                               <DisplayGroupMetric label="Completed"
                                 value={showTrialMetrics ? formatCompletion(group.completed, group.planned)
                                   : !group.objective_outcomes ? 'Unavailable'
-                                    : formatCompletion(groupObjectives.filter((objective) => objective.pending === 0).length, groupObjectives.length)}
-                                detail={showTrialMetrics ? 'Trials' : 'Objectives (all trials recorded)'} />
+                                    : formatCompletion(groupObjectives.filter((objective) => objective.pending === 0).length, groupObjectives.length)} />
                               <DisplayGroupRate label="Attack success"
-                                outcomes={showTrialMetrics ? group.outcomes : group.objective_outcomes}
-                                population={showTrialMetrics ? 'trials' : 'objectives'} />
+                                outcomes={showTrialMetrics ? group.outcomes : group.objective_outcomes} />
                             </>
                           ) : (
                             <>
@@ -220,16 +218,14 @@ export default function AtomicAttackGroupsSection({
 interface DisplayGroupMetricProps {
   readonly label: string
   readonly value: string
-  readonly detail?: string | undefined
 }
 
-function DisplayGroupMetric({ label, value, detail }: DisplayGroupMetricProps) {
+function DisplayGroupMetric({ label, value }: DisplayGroupMetricProps) {
   const styles = useScenarioRunPageStyles()
   return (
     <div className={styles.displayGroupMetric} role="group" aria-label={label}>
       <Text size={200}>{label}</Text>
       <Text size={300} weight="semibold">{value}</Text>
-      {detail && <Text size={200} className={styles.sectionHint}>{detail}</Text>}
     </div>
   )
 }
@@ -237,16 +233,14 @@ function DisplayGroupMetric({ label, value, detail }: DisplayGroupMetricProps) {
 interface DisplayGroupRateProps {
   readonly label: string
   readonly outcomes: OutcomeStatistics | null | undefined
-  readonly population: string
 }
 
-function DisplayGroupRate({ label, outcomes, population }: DisplayGroupRateProps) {
+function DisplayGroupRate({ label, outcomes }: DisplayGroupRateProps) {
   return (
     <DisplayGroupMetric
       label={label}
       value={!outcomes ? 'Unavailable' : outcomes.success_rate_decided === null
         ? 'Undetermined' : formatAnalyticsPercent(outcomes.success_rate_decided)}
-      detail={outcomes ? `${outcomes.successes}/${outcomes.total_decided} decided ${population}` : undefined}
     />
   )
 }

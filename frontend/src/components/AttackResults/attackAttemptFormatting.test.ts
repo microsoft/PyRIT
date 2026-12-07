@@ -1,80 +1,64 @@
-import type { OutcomeStatistics, ScenarioObjectiveSummary, ScenarioSeedGroupProgress } from '@/types'
+import type { OutcomeStatistics, ScenarioProgressCounts } from '@/types'
 
 import {
-  formatAttemptTiming, formatRetries, formatSeedGroupSuccess, formatTimestamp, objectivePreview,
+  formatAttemptTiming, formatProgressSuccess, formatRetries, formatTimestamp, objectivePreview,
 } from './attackAttemptFormatting'
 
 const LONE_SURROGATE_REGEX = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 
-describe('formatSeedGroupSuccess', () => {
+describe('formatProgressSuccess', () => {
   const trials: OutcomeStatistics = {
     successes: 3, failures: 2, errors: 0, undetermined: 0,
     total_results: 5, total_decided: 5, decided_share: 1,
     success_rate: 0.6, success_rate_decided: 0.6, success_rate_all: 0.6,
     outcome_shares: { success: 0.6, failure: 0.4, error: 0, undetermined: 0 },
   }
-  const objective: ScenarioObjectiveSummary = {
-    seed_group_id: 'fixture', technique_name: 'direct', technique_eval_hash: 'direct',
-    atomic_group_ids: ['trial-1'], outcome: 'success', planned: 5, pending: 0, outcomes: trials,
-  }
-  const seed: ScenarioSeedGroupProgress = {
-    id: 'fixture', completed: 5, planned: 5, succeeded: 3, success_percentage: 60, errors: 0, retries: 0,
-    objective_summaries: [objective],
+  const counts: ScenarioProgressCounts = {
+    completed: 5, planned: 5, succeeded: 3, success_percentage: 60, errors: 0, retries: 0,
   }
 
   it('uses ordinary latest-unit statistics for independent trials', () => {
-    expect(formatSeedGroupSuccess({ ...seed, outcomes: trials })).toBe('60% (3/5 decided trials)')
+    expect(formatProgressSuccess({ ...counts, outcomes: trials })).toBe('60%')
   })
 
-  it.each(['errors', 'undetermined'] as const)('shows decided trial ASR and excluded %s', (outcome: 'errors' | 'undetermined') => {
-    expect(formatSeedGroupSuccess({
-      ...seed, outcomes: {
+  it.each(['errors', 'undetermined'] as const)('shows only decided trial ASR while excluding %s', (outcome: 'errors' | 'undetermined') => {
+    expect(formatProgressSuccess({
+      ...counts, outcomes: {
         ...trials, [outcome]: 1, failures: 1, total_decided: 4, decided_share: 0.8,
         success_rate: 0.75, success_rate_decided: 0.75,
         outcome_shares: { success: 0.6, failure: 0.2, error: 0, undetermined: 0, [outcome]: 0.2 },
       },
-    })).toBe(`75% (3/4 decided trials; 1 ${outcome === 'errors' ? 'error' : 'undetermined'})`)
+    })).toBe('75%')
   })
 
   it('uses the explicit backend rate instead of inferring availability from generic statistics', () => {
-    expect(formatSeedGroupSuccess({
-      ...seed, outcomes: { ...trials, success_rate_decided: null },
-    })).toBe('Undetermined (3/5 decided trials)')
+    expect(formatProgressSuccess({
+      ...counts, outcomes: { ...trials, success_rate_decided: null },
+    })).toBe('Undetermined')
   })
 
   it('displays a zero backend rate instead of treating it as unavailable', () => {
-    expect(formatSeedGroupSuccess({
-      ...seed, outcomes: { ...trials, successes: 0, failures: 5, success_rate: 0,
+    expect(formatProgressSuccess({
+      ...counts, outcomes: { ...trials, successes: 0, failures: 5, success_rate: 0,
         success_rate_decided: 0, success_rate_all: 0,
         outcome_shares: { success: 0, failure: 1, error: 0, undetermined: 0 } },
-    })).toBe('0% (0/5 decided trials)')
+    })).toBe('0%')
   })
 
-  it('shows both excluded counts when there are no decided trials', () => {
-    expect(formatSeedGroupSuccess({
-      ...seed,
+  it('shows Undetermined when there are no decided trials', () => {
+    expect(formatProgressSuccess({
+      ...counts,
       outcomes: {
         successes: 0, failures: 0, errors: 2, undetermined: 3,
         total_results: 5, total_decided: 0, decided_share: 0,
         success_rate: null, success_rate_decided: null, success_rate_all: 0,
         outcome_shares: { success: 0, failure: 0, error: 0.4, undetermined: 0.6 },
       },
-    })).toBe('Undetermined (0/0 decided trials; 2 errors; 3 undetermined)')
+    })).toBe('Undetermined')
   })
 
   it('preserves ordinary and older result formatting without independent trials', () => {
-    expect(formatSeedGroupSuccess({ ...seed, objective_summaries: undefined })).toBe('60%')
-  })
-
-  it('does not use trial prose for singleton objectives, retries, or multiple techniques', () => {
-    const singleton = { ...objective, planned: 1 }
-    expect(formatSeedGroupSuccess({
-      ...seed, retries: 2, outcomes: trials, objective_summaries: [singleton],
-    })).toBe('60%')
-    expect(formatSeedGroupSuccess({
-      ...seed, outcomes: trials,
-      objective_summaries: [singleton, { ...singleton, technique_name: 'other', technique_eval_hash: 'other' }],
-    })).toBe('60%')
+    expect(formatProgressSuccess(counts)).toBe('60%')
   })
 })
 

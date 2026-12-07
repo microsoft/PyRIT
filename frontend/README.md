@@ -185,8 +185,8 @@ When an objective has multiple planned trials, **Atomic attack groups** groups
 those results by objective.
 Each objective card shows its verdict and expands into numbered trials, with
 older executions available separately. All group headers retain Completed,
-Attack success, Errors, and Retries. For groups with multiple trials, check
-**Show trial metrics** above the groups to switch completion and attack success
+Attack success, Errors, and Retries, with labels and values only. For groups
+with multiple trials, check **Show trial metrics** above the groups to switch completion and attack success
 from objectives (the default) to trials. An objective is complete once all its
 planned trials have recorded results; its verdict can be available earlier.
 Errors and retries retain execution history in either view. Metrics use server summaries, not
@@ -198,6 +198,10 @@ Single-trial objectives keep flat execution rows and ordinary success percentage
 including in groups that also contain repeated objectives. **Datasets & objectives**
 shows dataset, objective, success rate, and completion without duplicating
 the cards' verdict and pending breakdowns.
+Trial ASR on objective cards and Attack success in the objectives table show
+only a percentage (or Undetermined when no rate is available). Only successful
+and failed trials count toward the denominator, not pending, errored, or
+undetermined trials.
 Groups without repeated objectives retain the
 compact Completed, Attack success, Errors, and Retries header. Retries or compound
 child results alone do not enable the multiple-trial layout.
