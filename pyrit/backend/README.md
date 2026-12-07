@@ -825,8 +825,8 @@ Python-only.
 
 Creation does not run an attack. The scenario supplies the objective target and
 scoring configuration; an omitted adversarial target uses the execution default.
-Invalid settings or selector collisions return 400 without registering a factory;
-invalid request shapes return 422. `all` and `default` are reserved selectors;
+Invalid settings, or a selector collision without `persist`, return 400 without
+registering a factory; invalid request shapes return 422. `all` and `default` are reserved selectors;
 `types` is also a reserved name. Names cannot replace inherited `ScenarioTechnique`
 attributes such as `resolve` or `get_all_techniques`.
 Admission also checks the effective dynamic scenario pools, including local factory
@@ -843,11 +843,11 @@ name, is saved under `registry_recipes_source` with the signed-in user recorded,
 at every start. A request receives **400** with `"type": "/errors/not-saveable"`, and can be sent again without
 `persist`, if restore couldn't bring the technique back as it is: its attack type can't be saved or was added by a
 scan's launch scripts, an attack parameter holds or would use a credential or leaves a setting to this server's
-environment, or a converter, the adversarial target, or an entry an attack parameter names is Temporary. A name or tag
-that clashes with a registered technique receives **409**, whose `errors` names the field that clashes, `body.name` or
-`body.tags`, and storage that can't be written receives **503**. Each listed technique's `origin` is `saved`,
-`configuration` (registered by a startup script), or `temporary`, as for targets. Settings changed for a single run
-aren't saved.
+environment, or a converter, the adversarial target, or an entry an attack parameter names is Temporary. A technique
+to save whose name or tag clashes with a registered technique receives **409**, whose `errors` names the field that
+clashes, `body.name` or `body.tags`, and storage that can't be written receives **503**. A private technique can't be
+saved (**422**). Each listed technique's `origin` is `saved`, `configuration` (registered by a startup script), or
+`temporary`, as for targets. Settings changed for a single run aren't saved.
 
 `POST /api/techniques/saveability` takes the create request's `type`, `params`, `request_converters`,
 `response_converters`, and `adversarial_chat`, and answers `{"not_saveable_reason": ...}` with only the cause, or null

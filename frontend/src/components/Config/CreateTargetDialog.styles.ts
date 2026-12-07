@@ -95,9 +95,13 @@ export const useCreateTargetDialogStyles = makeStyles({
     gridColumnStart: 1,
     gridColumnEnd: 4,
   },
+  // The whole row, so Create as Temporary stays on one line and the dialog keeps its size while a check runs.
   actionsBelowWarning: {
     gridRowStart: 4,
     gridRowEnd: 4,
+    gridColumnStart: 1,
+    gridColumnEnd: -1,
+    justifySelf: 'end',
   },
   warningMessageBody: {
     whiteSpace: 'normal',

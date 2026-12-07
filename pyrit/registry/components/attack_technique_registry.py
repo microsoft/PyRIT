@@ -703,6 +703,21 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
         self.instances.register(factory, name=name, tags=tags)
         logger.debug(f"Registered attack technique factory: {name} ({factory.attack_class.__name__})")
 
+    def refuse_saved_selector_clashes(self, factories: Sequence[AttackTechniqueFactory]) -> None:
+        """
+        Refuse factories whose names or tags would take the place of a technique rebuilt from a saved recipe.
+
+        ``register_from_factories`` runs this too. A launch script that registers other entries for its techniques
+        runs it first, so a refused launch leaves none of them registered.
+
+        Args:
+            factories (Sequence[AttackTechniqueFactory]): The factories to be registered.
+
+        Raises:
+            SavedEntryReplacementError: If a factory clashes with a saved technique's name or tag.
+        """
+        self._refuse_saved_selector_clashes([(factory.name, factory) for factory in factories])
+
     def _refuse_saved_selector_clashes(self, techniques: Sequence[tuple[str, AttackTechniqueFactory]]) -> None:
         """
         Refuse techniques whose name or tags would take the place of a technique rebuilt from a saved recipe.
@@ -967,7 +982,7 @@ class AttackTechniqueRegistry(Registry["AttackTechniqueFactory", AttackTechnique
             SavedEntryReplacementError: If a factory's name or tag would take the place of a technique rebuilt from
                 a saved recipe, which skipping the factory would quietly use instead. No factory is registered then.
         """
-        self._refuse_saved_selector_clashes([(factory.name, factory) for factory in factories])
+        self.refuse_saved_selector_clashes(factories)
         for factory in factories:
             if factory.name not in self.instances:
                 tags: dict[str, str] = dict.fromkeys(factory.technique_tags, "")

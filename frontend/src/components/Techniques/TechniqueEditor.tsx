@@ -14,7 +14,7 @@ import ReferenceField from '@/components/Parameters/ReferenceField'
 import {
   buildParametersFromForm, getInitialFormValues, nonNullableTypeName, type ParameterFormValue,
 } from '@/components/Parameters/parameterForm'
-import { useSaveability } from '@/hooks/useSaveability'
+import { useSaveOrTemporary } from '@/hooks/useSaveOrTemporary'
 import { convertersApi, techniquesApi } from '@/services/api'
 import { isNotSaveableError, notSaveableReason, toApiError } from '@/services/errors'
 import { listRegisteredTargets } from '@/services/targetRegistry'
@@ -133,7 +133,6 @@ export default function TechniqueEditor({
   const [submitError, setSubmitError] = useState(false)
   const [revision, setRevision] = useState(0)
   const [validating, setValidating] = useState(false)
-  const [saveRefusal, setSaveRefusal] = useState<{ formKey: string, reason: string } | null>(null)
   const [selectorConflict, setSelectorConflict] = useState<{
     name: string, tags: string, field: 'name' | 'tags', detail: string,
   } | null>(null)
@@ -207,11 +206,14 @@ export default function TechniqueEditor({
       ...techniqueReferences(selected, requestConverters, responseConverters, adversarialTarget),
     }
   }, [editing, selected, parameters, values, requestConverters, responseConverters, adversarialTarget])
-  const checkedReason = useSaveability(saveabilityRequest, techniquesApi.checkSaveability)
-  // A refused save only applies to the values it was refused for, so any edit lets the user try saving again.
-  const formKey = JSON.stringify([selectedType, values, requestConverters, responseConverters, adversarialTarget])
-  const refusedReason = saveRefusal?.formKey === formKey ? saveRefusal.reason : null
-  const temporaryReason = editing ? null : checkedReason ?? refusedReason
+  const saveDecision = useSaveOrTemporary({
+    request: saveabilityRequest,
+    check: techniquesApi.checkSaveability,
+    formKey: () => JSON.stringify([selectedType, values, requestConverters, responseConverters, adversarialTarget]),
+    scope: selectedType,
+  })
+  const temporaryReason = editing ? null : saveDecision.temporaryReason
+  const warningReason = editing ? null : saveDecision.warningReason
   // A taken name or tag only applies to the name and tags it was refused for, so changing either lets the user retry.
   const conflict = selectorConflict?.name === name && selectorConflict.tags === tags ? selectorConflict : null
   const nameMessage = editing ? null
@@ -327,7 +329,7 @@ export default function TechniqueEditor({
       if (active.current) {
         const apiError = toApiError(err)
         if (!original && temporaryReason === null && isNotSaveableError(apiError)) {
-          setSaveRefusal({ formKey, reason: notSaveableReason(apiError) ?? apiError.detail })
+          saveDecision.recordRefusal(notSaveableReason(apiError) ?? apiError.detail)
         } else if (!original && apiError.status === 409 && apiError.type === undefined
           && apiError.fieldErrors.some((fieldError) => fieldError.field === 'body.name' || fieldError.field === 'body.tags')) {
           // A taken name or tag is a 409 without a problem type that says which field is taken.
@@ -467,15 +469,18 @@ export default function TechniqueEditor({
             {content}
           </DialogContent>
           {/* Outside the scrolling form, so it shows next to the button it explains without moving the fields. */}
-          {!editing && temporaryReason && (
+          {/* While edited values are checked again, the last answer stays as a pending check, so nothing moves. */}
+          {warningReason && (
             <MessageBar intent="warning" className={styles.temporaryWarning} role="status">
               <MessageBarBody>
-                <MessageBarTitle>This technique can&apos;t be saved</MessageBarTitle>
-                {temporaryReason} {TEMPORARY_TECHNIQUE_NOTE}
+                <MessageBarTitle>
+                  {temporaryReason ? "This technique can't be saved" : 'Checking whether this technique can be saved...'}
+                </MessageBarTitle>
+                {warningReason} {TEMPORARY_TECHNIQUE_NOTE}
               </MessageBarBody>
             </MessageBar>
           )}
-          <DialogActions className={!editing && temporaryReason ? styles.actionsBelowWarning : undefined}>
+          <DialogActions className={warningReason ? styles.actionsBelowWarning : undefined}>
             <Button className={styles.action} onClick={onClose}>Cancel</Button>
             <Button className={styles.action} appearance="primary"
               disabled={loading || submitting || !name.trim() || !selected || nameMessage !== null || tagsMessage !== null}
