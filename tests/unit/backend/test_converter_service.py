@@ -3331,6 +3331,36 @@ async def test_a_copy_that_changes_its_sources_key_is_refused_even_unsaved(tmp_p
     assert not (tmp_path / "converters").exists()
 
 
+@pytest.mark.parametrize("persist", [True, False])
+async def test_a_copy_of_a_temporary_converter_that_changes_a_connection_setting_is_refused_as_a_copy(
+    tmp_path: Path, persist: bool
+) -> None:
+    source = AzureSpeechTextToAudioConverter(azure_speech_region="eastus", azure_speech_key="source-key")
+    ConverterRegistry.get_registry_singleton().instances.register(source, name="launch_speech")
+    request = CreateConverterRequest(
+        name="westus_speech",
+        type="AzureSpeechTextToAudioConverter",
+        persist=persist,
+        source=SourceInstanceSpec(
+            source_name="launch_speech",
+            source_hash=source.get_identifier().hash,
+            params={"azure_speech_region": "westus"},
+        ),
+    )
+
+    with pytest.raises(ValueError) as refusal:
+        await ConverterService().create_converter_async(request=request, recipes_source=str(tmp_path))
+
+    # Not the not-saveable refusal, which would say the copy can still be created without saving it.
+    assert not isinstance(refusal.value, NotSaveableError)
+    assert str(refusal.value) == (
+        "A copy keeps its source's connection settings, so it can't set azure_speech_region. "
+        "Create a new one to use different settings."
+    )
+    assert ConverterRegistry.get_registry_singleton().instances.get("westus_speech") is None
+    assert not (tmp_path / "converters").exists()
+
+
 async def test_a_saved_copy_edited_to_change_where_its_source_sends_requests_doesnt_restore(tmp_path: Path) -> None:
     instances = ConverterRegistry.get_registry_singleton().instances
     with registration_origin(RegistryEntryOrigin.CONFIGURATION):

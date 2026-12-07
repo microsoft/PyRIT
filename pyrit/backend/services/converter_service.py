@@ -564,6 +564,9 @@ class ConverterService:
         source = self._registry.resolve_source(name=source_spec.source_name, identifier_hash=source_spec.source_hash)
         if type(source) is not converter_cls:
             raise ValueError("The source converter type does not match the requested type")
+        # A copy can't change its source's connection settings even unsaved, so that refusal comes first: the
+        # refusals below say the copy can still be created without saving it.
+        self._registry.refuse_copy_locked_changes(source=source, params=source_spec.params)
         upload_params = self._upload_params(converter_type=request.type)
         left_empty = self._optional_uploads_left_empty(upload_params=upload_params, params=source_spec.params)
         uploads = [
@@ -577,9 +580,6 @@ class ConverterService:
             self._registry.instances.validate_name_available(name)
         except RegistryNameTakenError as error:
             raise SavedEntryConflictError(str(error)) from error
-        # A copy can't change its source's connection settings even unsaved, so that refusal comes before the
-        # credential and Temporary-entry checks on the changes, whose refusal says the copy can still be created
-        # without saving it.
         converter_obj = await construct_component_async(
             self._registry.recreate_instance,
             source=source,
