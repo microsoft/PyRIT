@@ -7,6 +7,7 @@ import logging
 import os
 import warnings
 from collections.abc import MutableSequence
+from contextlib import nullcontext
 from tempfile import NamedTemporaryFile
 from types import SimpleNamespace
 from typing import Any
@@ -2479,7 +2480,8 @@ class TestOpenAIChatToolLoop:
     def test_tool_execution_requires_one_completion(
         self, *, weather_tool: tuple[FunctionTool, list[str]], n: int | None, extra: dict[str, Any] | None
     ) -> None:
-        with pytest.raises(ValueError, match="n=1"):
+        deprecation = pytest.warns(DeprecationWarning, match="The n argument") if n is not None else nullcontext()
+        with deprecation, pytest.raises(ValueError, match="n=1"):
             _tool_target(tools=[weather_tool[0]], n=n, extra_body_parameters=extra)
 
     async def test_target_without_tools_sends_and_identifies_as_before_async(self) -> None:
@@ -2782,7 +2784,7 @@ def test_init_warns_that_n_is_deprecated(*, patch_central_database: Any, n: int)
 
 def test_init_without_n_does_not_warn(*, caplog: pytest.LogCaptureFixture, patch_central_database: Any) -> None:
     with warnings.catch_warnings():
-        warnings.simplefilter("error", DeprecationWarning)
+        warnings.filterwarnings("error", message="The n argument", category=DeprecationWarning)
         with caplog.at_level(logging.WARNING):
             _make_chat_target()
     assert not [record for record in caplog.records if "only the first choice" in record.getMessage()]

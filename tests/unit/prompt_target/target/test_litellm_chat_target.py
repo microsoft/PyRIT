@@ -303,7 +303,7 @@ class TestLiteLLMToolLoop:
     def test_multiple_completions_rejected(
         self, *, weather_tool: tuple[FunctionTool, list[str]], extra: dict[str, Any]
     ) -> None:
-        with pytest.raises(ValueError, match="n=1"):
+        with pytest.warns(DeprecationWarning, match="The n argument"), pytest.raises(ValueError, match="n=1"):
             LiteLLMChatTarget(model_name="openai/gpt-4o", tools=[weather_tool[0]], n=2, extra_body_parameters=extra)
 
     async def test_multicall_multiround_and_persisted_replay_async(
@@ -975,18 +975,19 @@ def test_construct_request_body_omits_none_values(target):
 
 
 def test_construct_request_body_forwards_optional_params(patch_central_database, litellm_stub):
-    t = LiteLLMChatTarget(
-        model_name="openai/gpt-4o",
-        temperature=0.5,
-        top_p=0.9,
-        max_tokens=100,
-        frequency_penalty=0.1,
-        presence_penalty=0.2,
-        seed=7,
-        n=2,
-        stop=["END"],
-        endpoint="http://localhost:4000",
-    )
+    with pytest.warns(DeprecationWarning, match="The n argument"):
+        t = LiteLLMChatTarget(
+            model_name="openai/gpt-4o",
+            temperature=0.5,
+            top_p=0.9,
+            max_tokens=100,
+            frequency_penalty=0.1,
+            presence_penalty=0.2,
+            seed=7,
+            n=2,
+            stop=["END"],
+            endpoint="http://localhost:4000",
+        )
     body = t._construct_request_body(messages=[{"role": "user", "content": "hi"}], json_config=_disabled_json_config())
     assert body["temperature"] == 0.5
     assert body["top_p"] == 0.9
