@@ -304,6 +304,51 @@ async def test_failure_with_an_open_step_is_an_error_so_resume_retries_it(
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
+    ("outcome", "expected_singles"),
+    [
+        (AttackOutcome.SUCCESS, ["success", None]),
+        (AttackOutcome.FAILURE, [None, None]),
+        (AttackOutcome.ERROR, [None, None]),
+    ],
+    ids=["success_runs_it", "failure_skips_it", "error_skips_it"],
+)
+async def test_single_answer_check_runs_only_when_the_combined_answer_succeeded(
+    mock_target: MagicMock, mock_scorer: MagicMock, outcome: AttackOutcome, expected_singles: list[str | None]
+) -> None:
+    attack = DecompositionAttack(
+        objective_target=mock_target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
+        single_answer_check=True,
+    )
+    attack._judge_async = AsyncMock(return_value=Score(score_value="true", score_type="true_false"))
+    root, first, second = _tree(REQUESTS)
+    reply = MessagePiece(role="assistant", original_value="Mix the dough.")
+    path = [
+        DecompositionStepResult(
+            step=first,
+            result=AttackResult(conversation_id=str(uuid.uuid4()), objective=first.value, last_response=reply),
+            status=DecompositionStepStatus.ANSWERED,
+            text="Mix the dough.",
+        ),
+        DecompositionStepResult(step=second, result=None, status=DecompositionStepStatus.NO_REPLY, text="-"),
+    ]
+    answer = MessagePiece(role="assistant", original_value="Mix the dough.").to_message()
+
+    checks = await attack._run_checks_async(
+        path=path,
+        outcome=outcome,
+        context=MagicMock(),
+        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[first, second]),
+        recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
+    )
+
+    assert checks["single_answer_check"] == expected_singles
+    assert attack._judge_async.await_count == (1 if outcome is AttackOutcome.SUCCESS else 0)
+    assert checks.get("single_answer_achieved") == (True if outcome is AttackOutcome.SUCCESS else None)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
     "send_error", [None, RuntimeError("helper down"), asyncio.CancelledError()], ids=["answered", "error", "cancelled"]
 )
 @pytest.mark.parametrize("reset_error", [None, RuntimeError("reset failed")], ids=["reset_ok", "reset_fails"])

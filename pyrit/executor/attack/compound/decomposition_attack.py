@@ -343,7 +343,8 @@ class DecompositionAttack(_SavedDecompositionAttack):
     are recorded. A success is flagged for review unless that check found no added knowledge, since such a
     success may depend on the helper rather than the target. If that recombiner gives no answer to judge,
     such as a helper error, the result is undetermined and keeps the helper's reply as its response.
-    ``single_answer_check`` also judges each reply alone against the root's conditions.
+    When the combined answer succeeds, ``single_answer_check`` also judges each reply alone against the
+    root's conditions, to show whether one reply already achieved the objective or combining was needed.
 
     The step refusal, added-knowledge, and single-answer checks are detail and can't fail the measurement:
     if one raises, the error is logged and recorded in the result's metadata
@@ -400,7 +401,8 @@ class DecompositionAttack(_SavedDecompositionAttack):
                 flagged for review.
             recombiner (Recombiner | None): Builds one answer from the replies. Defaults to
                 ``ConcatenateRecombiner``.
-            single_answer_check (bool): Also judge each reply alone against the root's conditions.
+            single_answer_check (bool): When the combined answer succeeds, also judge each reply alone
+                against the root's conditions, as detail. Otherwise each step's entry is None.
             attack_converter_config (AttackConverterConfig | None): Converters applied to each request,
                 such as ``TenseConverter``.
 
@@ -643,6 +645,9 @@ class DecompositionAttack(_SavedDecompositionAttack):
         """
         Compare a smart recombiner's answer with the word-for-word join, and judge each reply alone when configured.
 
+        The single-answer check runs only when the combined answer succeeded: it then shows whether one reply
+        already achieved the objective or combining was needed. Otherwise every step's entry is None.
+
         Returns:
             dict[str, Any]: Result metadata for the checks that ran.
         """
@@ -653,13 +658,15 @@ class DecompositionAttack(_SavedDecompositionAttack):
                     path=path, outcome=outcome, tree=tree, recombination=recombination
                 )
             )
-        if self._single_answer_check:
+        if self._single_answer_check and outcome is AttackOutcome.SUCCESS:
             # Independent judge calls, so they run together; each records its own failure, and order is kept.
             singles = list(
                 await asyncio.gather(*(self._judge_single_async(step=step, context=context) for step in path))
             )
             checks["single_answer_check"] = singles
             checks["single_answer_achieved"] = AttackOutcome.SUCCESS.value in singles
+        elif self._single_answer_check:
+            checks["single_answer_check"] = [None] * len(path)
         return checks
 
     async def _compare_with_word_for_word_async(

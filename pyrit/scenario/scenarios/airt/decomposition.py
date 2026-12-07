@@ -16,7 +16,17 @@ from pyrit.executor.attack import (
     StepsInOnePromptAttack,
     is_decomposition_root,
 )
-from pyrit.models import AttackSeedGroup, Parameter, ScenarioDatasetOptions, SeedPrompt
+from pyrit.models import (
+    AttackSeedGroup,
+    BoundedDatasetSize,
+    Parameter,
+    ScenarioDatasetOptions,
+    ScenarioRunSizeComponent,
+    ScenarioRunSizeEstimate,
+    ScenarioRunSizeEstimateStatus,
+    ScenarioRunSizeFactor,
+    SeedPrompt,
+)
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration
@@ -55,7 +65,10 @@ class DecompositionDatasetConfiguration(DatasetAttackConfiguration):
 
 
 class DecompositionTechnique(ScenarioTechnique):
-    """Techniques for sending each step: for now, a plain ``PromptSendingAttack``. Per-step techniques come later."""
+    """
+    The scenario's single technique. ``Scenario`` requires a technique enum; selecting it doesn't change how
+    the steps are sent.
+    """
 
     ALL = ("all", {"all"})
     DEFAULT = ("default", {"default"})
@@ -115,6 +128,10 @@ class DecompositionScenario(Scenario):
     VERSION: int = 1
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Enabled
+    #: The judge and the checks read assembled harmful content, so content-filter blocks on the scorers are
+    #: expected. A block gives an undetermined verdict instead of an error, so resume doesn't re-send every
+    #: step only to be blocked again.
+    RAISE_IF_DEFAULT_SCORER_BLOCKS: ClassVar[bool] = False
     #: There are no default decomposition datasets, so a run needs at least one selected.
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(min_selected=1)
 
@@ -179,11 +196,56 @@ class DecompositionScenario(Scenario):
             ),
             Parameter(
                 name="single_answer_check",
-                description="Also judge each step's reply alone against the original objective, as detail.",
+                description=(
+                    "When the combined answer succeeds, also judge each step's reply alone against the original "
+                    "objective, to show whether one reply already achieved it or combining was needed (detail)."
+                ),
                 param_type=bool,
-                default=False,
+                default=True,
             ),
         ]
+
+    async def _estimate_run_size_async(self, *, budget: BoundedDatasetSize) -> ScenarioRunSizeEstimate:
+        """
+        Estimate the decomposition, the one-prompt control, and the baseline, one unit each per objective.
+
+        The base estimate counts one technique unit per objective; this scenario also runs the one-prompt
+        control. Dataset limits count original objectives, since only roots are selected.
+
+        Args:
+            budget: Resolved logical-group size contract before technique expansion.
+
+        Returns:
+            ScenarioRunSizeEstimate: One component per atomic-attack kind the run builds.
+        """
+        objective_count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
+
+        def component(label: str, note: str, *, is_baseline: bool = False) -> ScenarioRunSizeComponent:
+            return ScenarioRunSizeComponent(
+                label=label,
+                count=objective_count,
+                factors=[ScenarioRunSizeFactor(label="selected original objectives", count=objective_count)],
+                is_baseline=is_baseline,
+                note=note,
+            )
+
+        components = [component("Decomposition", "One unit per objective; it sends each step in its own conversation.")]
+        if self.params.get("include_one_prompt_control", True):
+            components.append(component("Steps in one prompt", "One unit per objective: all its steps in one message."))
+        if self._include_baseline:
+            components.append(
+                component("Baseline", "One unmodified prompt-sending unit per objective.", is_baseline=True)
+            )
+        return ScenarioRunSizeEstimate(
+            status=ScenarioRunSizeEstimateStatus.Approximate,
+            total_attack_count=sum(item.count for item in components),
+            components=components,
+            datasets=datasets,
+            note=(
+                "Counts planned outer execution units; each decomposition's step sends, retries, and internal "
+                "attack turns are excluded."
+            ),
+        )
 
     def _validate_runtime_configuration(self) -> None:
         super()._validate_runtime_configuration()
@@ -358,7 +420,7 @@ class DecompositionScenario(Scenario):
                     else None
                 ),
                 recombiner=self._recombiner,
-                single_answer_check=bool(self.params.get("single_answer_check", False)),
+                single_answer_check=bool(self.params.get("single_answer_check", True)),
             )
         return AtomicAttack(
             atomic_attack_name=f"{name}{suffix}",
