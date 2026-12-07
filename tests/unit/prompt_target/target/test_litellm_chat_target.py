@@ -2223,7 +2223,7 @@ def test_is_json_response_supported_reflects_capability(target):
 
 def test_init_warns_that_n_is_deprecated(*, patch_central_database: Any, litellm_stub: Any) -> None:
     with pytest.warns(
-        DeprecationWarning, match=r"The n argument of LiteLLMChatTarget is deprecated and will be removed in 1\.4\.0"
+        DeprecationWarning, match=r"The n argument of LiteLLMChatTarget is deprecated and will be removed in 1\.5\.0"
     ):
         LiteLLMChatTarget(model_name="openai/gpt-4o", n=1)
 

@@ -2775,9 +2775,9 @@ def _make_chat_target(*, n: int | None = None, extra_body_parameters: dict[str, 
 
 @pytest.mark.parametrize("n", [1, 3])
 def test_init_warns_that_n_is_deprecated(*, patch_central_database: Any, n: int) -> None:
-    # Passing n at all is deprecated, including n=1, because the argument goes away in 1.4.0.
+    # Passing n at all is deprecated, including n=1, because the argument goes away in 1.5.0.
     with pytest.warns(
-        DeprecationWarning, match=r"The n argument of OpenAIChatTarget is deprecated and will be removed in 1\.4\.0"
+        DeprecationWarning, match=r"The n argument of OpenAIChatTarget is deprecated and will be removed in 1\.5\.0"
     ):
         _make_chat_target(n=n)
 

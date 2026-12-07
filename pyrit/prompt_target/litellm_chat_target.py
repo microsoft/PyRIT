@@ -214,7 +214,7 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
         frequency_penalty: Penalize frequently generated tokens; a finite value in [-2, 2], or None.
         presence_penalty: Penalize tokens already present in the conversation; a finite value in [-2, 2], or None.
         seed: Best-effort deterministic sampling seed.
-        n: Deprecated, and removed in 1.4.0. Number of completions to generate; only the first is returned.
+        n: Deprecated, and removed in 1.5.0. Number of completions to generate; only the first is returned.
             Send once per sample, each in its own conversation, instead.
         stop: Stop sequence(s).
         audio_response_config: Optional audio-output configuration (voice + format). When set,
@@ -337,7 +337,7 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
             print_deprecation_message(
                 old_item=f"The n argument of {type(self).__name__}",
                 new_item="one send per sample, each in its own conversation,",
-                removed_in="1.4.0",
+                removed_in="1.5.0",
             )
         validate_temperature(temperature)
         validate_top_p(top_p)

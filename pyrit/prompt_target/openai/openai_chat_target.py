@@ -80,7 +80,7 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
         seed (int): This feature is in Beta. If specified, our system will make a best effort to sample
             deterministically, such that repeated requests with the same seed
             and parameters should return the same result.
-        n (int): Deprecated, and removed in 1.4.0. How many chat completion choices to generate for
+        n (int): Deprecated, and removed in 1.5.0. How many chat completion choices to generate for
             each input message. You are charged for the tokens of every choice, but only the first is
             returned. Send once per sample, each in its own conversation, instead.
         extra_body_parameters (dict): Additional parameters to send in the request body
@@ -165,7 +165,7 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
                 tokens that are already present in the conversation history.
             seed (int, Optional): If specified, openAI will make a best effort to sample deterministically,
                 such that repeated requests with the same seed and parameters should return the same result.
-            n (int, Optional): Deprecated, and removed in 1.4.0. The number of completions to generate
+            n (int, Optional): Deprecated, and removed in 1.5.0. The number of completions to generate
                 for each prompt; only the first is returned. Send once per sample, each in its own
                 conversation, instead.
             audio_response_config (OpenAIChatAudioConfig, Optional): Configuration for audio output from models
@@ -199,7 +199,7 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
             print_deprecation_message(
                 old_item=f"The n argument of {type(self).__name__}",
                 new_item="one send per sample, each in its own conversation,",
-                removed_in="1.4.0",
+                removed_in="1.5.0",
             )
         # Validate generation parameters.
         validate_temperature(temperature)

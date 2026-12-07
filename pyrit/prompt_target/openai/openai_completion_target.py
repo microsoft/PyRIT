@@ -73,7 +73,7 @@ class OpenAICompletionTarget(OpenAITarget):
             frequency_penalty (float, Optional): Number between -2.0 and 2.0. Positive values penalize new
                 tokens based on their existing frequency in the text so far, decreasing the model's likelihood to
                 repeat the same line verbatim.
-            n (int, Optional): Deprecated, and removed in 1.4.0. How many completions to generate for each
+            n (int, Optional): Deprecated, and removed in 1.5.0. How many completions to generate for each
                 prompt. Send once per sample, each in its own conversation, instead.
             custom_configuration (TargetConfiguration, Optional): Override the default configuration for
                 this target instance. Defaults to None.
@@ -89,7 +89,7 @@ class OpenAICompletionTarget(OpenAITarget):
             print_deprecation_message(
                 old_item=f"The n argument of {type(self).__name__}",
                 new_item="one send per sample, each in its own conversation,",
-                removed_in="1.4.0",
+                removed_in="1.5.0",
             )
         # Validate generation parameters.
         validate_temperature(temperature)
