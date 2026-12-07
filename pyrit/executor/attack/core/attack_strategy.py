@@ -203,7 +203,8 @@ class AttackContext(StrategyContext, ABC, Generic[AttackParamsT]):
     Attacks that generate certain values internally (e.g., a simulated-conversation
     technique generates next_message and prepended_conversation) can set the mutable
     override fields (_next_message_override, _prepended_conversation_override) during
-    _setup_async.
+    _setup_async. Consuming next_message hides it for the current execution without
+    discarding the configured value.
     """
 
     # Immutable parameters from the caller
@@ -217,6 +218,7 @@ class AttackContext(StrategyContext, ABC, Generic[AttackParamsT]):
 
     # Mutable overrides for attacks that generate these values internally
     _next_message_override: Message | None | _NextMessageOverrideState = _NextMessageOverrideState.UNSET
+    _next_message_consumed: bool = field(default=False, repr=False)
     _prepended_conversation_override: list[Message] | None = None
     _memory_labels_override: dict[str, str] | None = None
     _error_result_persistence_error: Exception | None = field(default=None, init=False, repr=False)
@@ -335,6 +337,8 @@ class AttackContext(StrategyContext, ABC, Generic[AttackParamsT]):
     @property
     def next_message(self) -> Message | None:
         """Optional message to send to the objective target."""
+        if self._next_message_consumed:
+            return None
         # Check override first (for attacks that generate internally)
         if not isinstance(self._next_message_override, _NextMessageOverrideState):
             return self._next_message_override
@@ -347,6 +351,18 @@ class AttackContext(StrategyContext, ABC, Generic[AttackParamsT]):
     def next_message(self, value: Message | None) -> None:
         """Set the next message (for attacks that generate internally)."""
         self._next_message_override = value
+        self._next_message_consumed = False
+
+    def _consume_next_message(self) -> Message | None:
+        """
+        Consume the first-message seed for this execution.
+
+        Returns:
+            Message | None: The effective seed, or None when already consumed.
+        """
+        message = self.next_message
+        self._next_message_consumed = True
+        return message
 
     def _record_objective_target_invocation(self, *, conversation_id: str) -> None:
         """

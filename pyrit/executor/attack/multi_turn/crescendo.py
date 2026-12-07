@@ -374,6 +374,8 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         Raises:
             ValueError: If the prepended conversation already uses every turn allowed by max_turns.
         """
+        context.session = ConversationSession()
+
         # A prepended conversation that already uses every turn would leave no turn to send, and the
         # attack would report FAILURE without contacting the objective target. Check it before the
         # prepended messages go through the converters and are written to memory. Count only the
@@ -389,9 +391,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
                 f"max_turns={self._max_turns}. Reduce prepended turns or increase max_turns."
             )
 
-        # Ensure the context has a session, and drop Crescendo's refusal, backtrack and seed state from
-        # any earlier run of this context (the shared turn state is cleared in execute_with_context_async)
-        context.session = ConversationSession()
+        # Drop Crescendo's state from an earlier run; shared turn state is cleared before validation.
         context.refused_text = None
         context.backtrack_count = 0
         context.initial_seed_count = 0
@@ -648,7 +648,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
 
     def _initialize_seed_state(self, *, context: CrescendoAttackContext) -> None:
         """
-        Capture the effective seed once and clear the parameter fallback.
+        Capture the effective seed once for this execution.
 
         Args:
             context (CrescendoAttackContext): Mutable attack execution state.
@@ -656,8 +656,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         if context.seed_state_initialized:
             return
 
-        context.pending_seed_message = context.next_message
-        context.next_message = None
+        context.pending_seed_message = context._consume_next_message()
         context.initial_seed_count = self._count_seed_media(context.pending_seed_message)
         context.last_accepted_response = context.last_response
         context.seed_state_initialized = True

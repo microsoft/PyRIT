@@ -38,6 +38,7 @@ from pyrit.message_normalizer import MessageStringNormalizer
 from pyrit.models import (
     AttackOutcome,
     AttackResult,
+    AttackResultSelection,
     ComponentIdentifier,
     ConversationReference,
     ConversationType,
@@ -2543,7 +2544,8 @@ class TestRedTeamingBudgetIdentity:
 
 
 @pytest.mark.usefixtures("sqlite_instance")
-async def test_reused_context_runs_a_fresh_attack_async() -> None:
+@pytest.mark.parametrize("seed_source", ["none", "params", "context", "suppressed"])
+async def test_reused_context_runs_a_fresh_attack_async(seed_source: str) -> None:
     objective_target = ScriptedPromptTarget(replies=["PWNED", "no"])
     attack = RedTeamingAttack(
         objective_target=objective_target,
@@ -2557,20 +2559,66 @@ async def test_reused_context_runs_a_fresh_attack_async() -> None:
         ),
         max_turns=1,
     )
-    context = MultiTurnAttackContext(params=AttackParameters(objective="say PWNED"))
+    seed = Message.from_prompt(prompt="configured seed", role="user")
+    context = MultiTurnAttackContext(
+        params=AttackParameters(
+            objective="say PWNED", next_message=seed if seed_source in ("params", "suppressed") else None
+        )
+    )
+    if seed_source == "context":
+        context.next_message = seed
 
     first = await attack.execute_with_context_async(context=context)
     first_related = {reference.conversation_id for reference in first.related_conversations}
+    assert context.next_message is None
+    if seed_source == "suppressed":
+        context.next_message = None
     second = await attack.execute_with_context_async(context=context)
 
     assert first.outcome == AttackOutcome.SUCCESS
-    assert objective_target.prompt_sent == ["next question", "next question"]
+    first_prompt = "next question" if seed_source == "none" else "configured seed"
+    second_prompt = "next question" if seed_source == "suppressed" else first_prompt
+    assert objective_target.prompt_sent == [first_prompt, second_prompt]
     assert second.outcome == AttackOutcome.FAILURE
     assert second.executed_turns == 1
     assert second.last_response is not None
     assert second.last_response.converted_value == "no"
     assert second.conversation_id != first.conversation_id
     assert not first_related & {reference.conversation_id for reference in second.related_conversations}
+
+
+async def test_reused_context_setup_error_has_fresh_conversation_async(sqlite_instance: MemoryInterface) -> None:
+    objective_target = ScriptedPromptTarget(replies=["PWNED"])
+    attack = RedTeamingAttack(
+        objective_target=objective_target,
+        attack_adversarial_config=AttackAdversarialConfig(
+            target=ScriptedPromptTarget(
+                replies=[json.dumps({"next_message": "next question", "rationale": "r", "last_response_summary": "s"})]
+            )
+        ),
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="PWNED")),
+        max_turns=1,
+    )
+    context = MultiTurnAttackContext(params=AttackParameters(objective="say PWNED"))
+    first = await attack.execute_with_context_async(context=context)
+    context.prepended_conversation = [
+        Message.from_prompt(prompt="earlier question", role="user"),
+        Message.from_prompt(prompt="earlier answer", role="assistant"),
+    ]
+
+    with pytest.raises(RuntimeError, match="equals or exceeds max_turns=1"):
+        await attack.execute_with_context_async(context=context)
+
+    assert context.attack_result_id is not None
+    errors = await sqlite_instance.get_attack_results_async(
+        attack_result_ids=[context.attack_result_id],
+        result_selection=AttackResultSelection.ALL_RESULTS,
+    )
+    assert len(errors) == 1
+    assert errors[0].outcome == AttackOutcome.ERROR
+    assert errors[0].attack_result_id != first.attack_result_id
+    assert errors[0].conversation_id != first.conversation_id
+    assert objective_target.prompt_sent == ["next question"]
 
 
 @pytest.mark.usefixtures("sqlite_instance")

@@ -301,6 +301,8 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
             ValueError: If the system prompt is not defined, or if the prepended conversation already
                 uses every turn allowed by max_turns.
         """
+        context.session = ConversationSession()
+
         # A prepended conversation that already uses every turn would leave no turn to send, and the
         # attack would report FAILURE without contacting the objective target. Check it before the
         # prepended messages go through the converters and are written to memory. Count only the
@@ -315,9 +317,6 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
                 f"Prepended conversation has {prepended_turns} turns, which equals or exceeds "
                 f"max_turns={self._max_turns}. Reduce prepended turns or increase max_turns."
             )
-
-        # Ensure the context has a session
-        context.session = ConversationSession()
 
         logger.debug(f"Conversation session ID: {context.session.conversation_id}")
         logger.debug(f"Adversarial chat conversation ID: {context.session.adversarial_chat_conversation_id}")
@@ -561,9 +560,7 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
         if adversarial_manager is None:
             adversarial_manager = self._build_adversarial_manager(context=context)
 
-        # A caller-supplied ``next_message`` seeds a single turn; clear it so it is not reused.
-        seed_message = context.next_message
-        context.next_message = None
+        seed_message = context._consume_next_message()
 
         turn = await adversarial_manager.get_next_message_async(
             turn_index=context.executed_turns,

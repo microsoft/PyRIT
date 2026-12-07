@@ -114,6 +114,7 @@ class MultiTurnAttackStrategy(AttackStrategy[MultiTurnAttackStrategyContextT, At
         conversations tracked for an earlier run would describe a conversation this run no longer
         uses. The state is cleared before validation, so turn-limit validators see the new run, and
         before setup, so prepended history can still seed ``executed_turns`` and ``last_score``.
+        A consumed first-message seed becomes available again without replacing caller overrides.
 
         Args:
             context (MultiTurnAttackStrategyContextT): The attack execution context.
@@ -124,6 +125,7 @@ class MultiTurnAttackStrategy(AttackStrategy[MultiTurnAttackStrategyContextT, At
         context.executed_turns = 0
         context.last_response = None
         context.last_score = None
+        context._next_message_consumed = False
         context.related_conversations = set(getattr(context.params, "source_conversations", ()))
         return await super().execute_with_context_async(context=context)
 
