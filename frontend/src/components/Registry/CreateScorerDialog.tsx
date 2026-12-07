@@ -5,7 +5,7 @@ import {
   DialogTitle, Field, Input, MessageBar, MessageBarBody, Select, Spinner, Text,
 } from '@fluentui/react-components'
 
-import HelpField from '@/components/HelpField'
+import TargetSelect from '@/components/Config/TargetSelect'
 import ParameterField from '@/components/Parameters/ParameterField'
 import {
   buildParametersFromForm, getParameterControlKind, nonNullableTypeName, type ParameterFormValue,
@@ -14,7 +14,6 @@ import { scorersApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import { listRegisteredTargets } from '@/services/targetRegistry'
 import type { Parameter, ScorerTypeEntry, TargetInstance } from '@/types'
-import { targetOptionLabel } from '@/utils/targetIdentity'
 
 import { useCreateConverterDialogStyles } from './Registry.styles'
 
@@ -55,11 +54,6 @@ function stringValue(value: ParameterFormValue | undefined): string {
   return typeof value === 'string' ? value : ''
 }
 
-// Scorers that list their target as optional still refuse to build without one, so the form asks for it.
-function isRequired(parameter: Parameter): boolean {
-  return parameter.required || isTargetReference(parameter)
-}
-
 export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerDialogProps) {
   // Share the converter dialog's sizing so both registry dialogs keep their actions in view.
   const styles = useCreateConverterDialogStyles()
@@ -80,7 +74,7 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
   const active = useRef(true)
   const selectedType = types.find((entry: ScorerTypeEntry) => entry.scorer_type === type)
   const parameters = selectedType?.parameters.filter(canRenderParameter) ?? []
-  const isMissing = (parameter: Parameter): boolean => isRequired(parameter) && !formValueIsSet(values[parameter.name])
+  const isMissing = (parameter: Parameter): boolean => parameter.required && !formValueIsSet(values[parameter.name])
 
   useEffect(() => {
     active.current = true
@@ -168,20 +162,15 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
                     onChange={(_event, data) => { setName(data.value); setNameEdited(true) }} />
                 </Field>
                 {parameters.map((parameter: Parameter) => isTargetReference(parameter) ? (
-                  <HelpField key={parameter.name} label={parameter.name} required
+                  <TargetSelect key={parameter.name} label={parameter.name} targets={targets}
+                    value={stringValue(values[parameter.name])} disabled={submitting} required={parameter.required}
+                    placeholder="Select a registered target"
                     help={parameter.description?.trim() || 'The registered target this scorer asks to judge each response.'}
-                    hint={targets.length === 0 ? 'No targets are registered. Add one on the Targets tab first.' : undefined}
-                    validationMessage={showValidation && isMissing(parameter) ? 'Required' : undefined}>
-                    <Select value={stringValue(values[parameter.name])} disabled={submitting}
-                      onChange={(_event, data) => setValues((current) => ({ ...current, [parameter.name]: data.value }))}>
-                      <option value="">Select a registered target</option>
-                      {targets.map((target: TargetInstance) => (
-                        <option key={target.target_registry_name} value={target.target_registry_name}>
-                          {targetOptionLabel(target)}
-                        </option>
-                      ))}
-                    </Select>
-                  </HelpField>
+                    {...(targets.length === 0 ? { hint: 'No targets are registered. Add one on the Targets tab first.' } : {})}
+                    validationMessage={showValidation && isMissing(parameter) ? 'Required' : undefined}
+                    onChange={(target: TargetInstance | null) => setValues((current) => ({
+                      ...current, [parameter.name]: target?.target_registry_name ?? '',
+                    }))} />
                 ) : (
                   <ParameterField key={parameter.name} parameter={parameter} value={values[parameter.name] ?? ''}
                     disabled={submitting} showDefaultHint

@@ -25,13 +25,17 @@ const local: ScorerTypeEntry = {
     { name: 'validator', type_name: 'ScorerValidator | None', required: false },
   ],
 }
-// The catalog lists this target as optional, as SelfAskRefusalScorer does, though the scorer can't run without it.
+// The catalog lists SelfAskRefusalScorer's target as optional and StrongRejectScorer's as required.
 const judge: ScorerTypeEntry = {
   scorer_type: 'SelfAskRefusalScorer', is_llm_based: true, supports_objective_scoring: true,
   parameters: [
     { name: 'chat_target', type_name: 'PromptChatTarget | None', reference_type: 'target', required: false },
     { name: 'trace_source', type_name: 'Source | None', reference_type: 'source', required: false },
   ],
+}
+const strictJudge: ScorerTypeEntry = {
+  scorer_type: 'StrongRejectScorer', is_llm_based: true, supports_objective_scoring: false,
+  parameters: [{ name: 'chat_target', type_name: 'PromptChatTarget', reference_type: 'target', required: true }],
 }
 const judgeTarget = makeTarget({ target_registry_name: 'judge', model_name: 'gpt-4o' })
 
@@ -90,10 +94,9 @@ describe('CreateScorerDialog', () => {
 
   it('creates an LLM scorer with a registered target', async () => {
     const user = userEvent.setup()
-    jest.mocked(scorersApi.listTypes).mockResolvedValue({ items: [local, judge] })
+    jest.mocked(scorersApi.listTypes).mockResolvedValue({ items: [local, strictJudge] })
     render(<TestWrapper><CreateScorerDialog onClose={onClose} onCreated={onCreated} /></TestWrapper>)
-    await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'SelfAskRefusalScorer')
-    expect(screen.queryByRole('combobox', { name: /trace_source/i })).not.toBeInTheDocument()
+    await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'StrongRejectScorer')
     await user.click(screen.getByRole('button', { name: 'Create' }))
     expect(await screen.findByText('Required')).toBeVisible()
     expect(scorersApi.createScorer).not.toHaveBeenCalled()
@@ -101,8 +104,25 @@ describe('CreateScorerDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
     expect(scorersApi.createScorer).toHaveBeenCalledWith({
-      type: 'SelfAskRefusalScorer', name: 'SelfAskRefusalScorer', params: { chat_target: 'judge' }, register: true, persist: false,
+      type: 'StrongRejectScorer', name: 'StrongRejectScorer', params: { chat_target: 'judge' }, register: true, persist: false,
     })
+  })
+
+  it('leaves an optional target to the backend and shows its error', async () => {
+    const user = userEvent.setup()
+    jest.mocked(scorersApi.listTypes).mockResolvedValue({ items: [judge] })
+    jest.mocked(scorersApi.createScorer).mockRejectedValueOnce(new Error('A chat_target must be provided.'))
+    render(<TestWrapper><CreateScorerDialog onClose={onClose} onCreated={onCreated} /></TestWrapper>)
+    await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'SelfAskRefusalScorer')
+    expect(screen.queryByRole('combobox', { name: /trace_source/i })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Create' }))
+    expect(await screen.findByText('A chat_target must be provided.')).toBeVisible()
+    expect(scorersApi.createScorer).toHaveBeenCalledWith(expect.objectContaining({ params: {} }))
+    expect(screen.queryByText('Required')).not.toBeInTheDocument()
+    await user.selectOptions(screen.getByRole('combobox', { name: /chat_target/i }), 'judge (gpt-4o)')
+    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
+    expect(scorersApi.createScorer).toHaveBeenLastCalledWith(expect.objectContaining({ params: { chat_target: 'judge' } }))
   })
 
   it('says to add a target when none is registered', async () => {
