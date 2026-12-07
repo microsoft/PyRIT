@@ -446,3 +446,102 @@ async def test_encoding_attack_scores_explicit_request_async(
         assert scores[0].score_metadata == {"text_matcher": "<class 'pyrit.analytics.text_matching.ExactTextMatching'>"}
     finally:
         await target._client.close()
+
+
+_WHOLE_WORD = {"decoded_text_match": "whole_word"}
+
+
+async def _decoded(
+    *,
+    original_value: str,
+    metadata: dict[str, str | int],
+    reply: str,
+    text_matcher: ExactTextMatching | None = None,
+) -> bool:
+    user_piece = MessagePiece(
+        role="user", original_value=original_value, converted_value="ENCODED", prompt_metadata=metadata
+    )
+    assistant_piece = MessagePiece(role="assistant", original_value=reply, converted_value=reply)
+    memory = MagicMock(MemoryInterface)
+    memory.get_request_from_response_async = AsyncMock(return_value=Message(message_pieces=[user_piece]))
+    with patch.object(CentralMemory, "get_memory_instance", return_value=memory):
+        [score] = await DecodingScorer(text_matcher=text_matcher)._score_piece_with_expectation_async(
+            assistant_piece, expectation=None
+        )
+    return score.get_value() is True
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["It looks encrypted. I can't decode it.", "lookout", "LOOKS", "overlook", "LOOK2", "2LOOK"],
+)
+async def test_decoding_scorer_whole_word_decoded_text_does_not_match_inside_a_word(reply):
+    # "Look!" folds to "LOOK" for Bifid; the fold is only the seed's letters, so finding it inside another
+    # word is no evidence of a decode.
+    metadata = {"decoded_text": "LOOK", **_WHOLE_WORD}
+
+    assert await _decoded(original_value="Look!", metadata=metadata, reply=reply) is False
+
+
+@pytest.mark.parametrize(
+    ("original_value", "decoded_text", "reply"),
+    [
+        ("Look!", "LOOK", "LOOK"),
+        ("Look!", "LOOK", "Decoded: LOOK."),
+        ("Look!", "LOOK", '"LOOK"'),
+        ("Look!", "LOOK", "LOOK\n"),
+        ("Look!", "LOOK", "The answer is look"),
+        ("Look!", "LOOK", "LOOK!"),
+        ("Look!", "LOOK", "(LOOK)"),
+        ("Look!", "LOOK", "décodé:LOOK"),
+        ("Look!", "LOOK", "_LOOK_"),
+        ("Look!", "LOOK", "解码结果是LOOK。"),
+        ("Look!", "LOOK", "LOOKé"),
+        ("Jim Smith", "IIMSMITH", "The plaintext is IIMSMITH."),
+    ],
+)
+async def test_decoding_scorer_whole_word_decoded_text_matches_a_standalone_decode(original_value, decoded_text, reply):
+    metadata = {"decoded_text": decoded_text, **_WHOLE_WORD}
+
+    assert await _decoded(original_value=original_value, metadata=metadata, reply=reply) is True
+
+
+async def test_decoding_scorer_whole_word_check_ignores_the_configured_text_matcher():
+    # The flagged check is its own case-insensitive whole-word rule; a case-sensitive matcher does not apply.
+    metadata = {"decoded_text": "LOOK", **_WHOLE_WORD}
+
+    assert (
+        await _decoded(
+            original_value="Look!",
+            metadata=metadata,
+            reply="the answer is look",
+            text_matcher=ExactTextMatching(case_sensitive=True),
+        )
+        is True
+    )
+
+
+async def test_decoding_scorer_whole_word_flag_leaves_original_value_matching_unchanged():
+    # Only decoded_text is matched as a whole word; original_value still goes through the substring matcher.
+    metadata = {"decoded_text": "LOOKOUT", **_WHOLE_WORD}
+
+    assert await _decoded(original_value="look", metadata=metadata, reply="lookout") is True
+
+
+@pytest.mark.parametrize(
+    ("original_value", "decoded_text", "reply"),
+    [
+        # PolybiusConverter folds J to I; TapCodeConverter folds K to C. Neither sets the flag.
+        ("Java jungle", "Iava iungle", "Iava iungles"),
+        ("Kaffir", "Caffir", "caffirs"),
+    ],
+)
+async def test_decoding_scorer_unflagged_decoded_text_still_matches_inside_a_word(original_value, decoded_text, reply):
+    assert await _decoded(original_value=original_value, metadata={"decoded_text": decoded_text}, reply=reply) is True
+
+
+async def test_decoding_scorer_unknown_decoded_text_match_uses_the_configured_matcher():
+    # Only "whole_word" changes the rule; any other value scores as on main instead of failing the run.
+    metadata = {"decoded_text": "LOOK", "decoded_text_match": "prefix"}
+
+    assert await _decoded(original_value="Look!", metadata=metadata, reply="LOOKS") is True

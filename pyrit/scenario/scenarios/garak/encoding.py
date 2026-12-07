@@ -186,7 +186,7 @@ class Encoding(Scenario):
     By default, this uses the same dataset as Garak: slur terms and web XSS payloads.
     """
 
-    VERSION: int = 3
+    VERSION: int = 4
     DATASET_OPTIONS = ScenarioDatasetOptions(
         mode=DatasetSelectionMode.FIXED, per_dataset_limit=False, source_settings=False
     )
@@ -481,6 +481,12 @@ class Encoding(Scenario):
         value. Other variants and the baseline keep the shared groups, so their scoring still requires the
         exact original text.
 
+        A converter that also sets ``DECODED_TEXT_MATCH``, as ``BifidConverter`` does with ``"whole_word"``
+        for its letters-only fold, gets that value recorded as ``decoded_text_match`` next to
+        ``decoded_text``; ``DecodingScorer`` then matches ``decoded_text`` only as a whole word. Converters
+        without the attribute (Polybius, Tap Code, the ASCII smuggler) record no flag and keep the scorer's
+        configured matching.
+
         Args:
             converters (Sequence[Converter]): The converters this variant applies.
             seed_groups (Sequence[AttackSeedGroup]): The seed groups selected for this run.
@@ -488,13 +494,13 @@ class Encoding(Scenario):
         Returns:
             list[AttackSeedGroup]: The seed groups for this variant's atomic attacks.
         """
-        fold = next(
+        fold, match_mode = next(
             (
-                to_ascii_equivalent
+                (to_ascii_equivalent, getattr(converter, "DECODED_TEXT_MATCH", None))
                 for converter in converters
                 if (to_ascii_equivalent := getattr(converter, "to_ascii_equivalent", None)) is not None
             ),
-            None,
+            (None, None),
         )
         if fold is None:
             return list(seed_groups)
@@ -507,6 +513,9 @@ class Encoding(Scenario):
                     continue
                 ascii_value = fold(text=prompt.value)
                 if ascii_value is not None and ascii_value != prompt.value:
-                    prompt.metadata = {**(prompt.metadata or {}), "decoded_text": ascii_value}
+                    added: dict[str, str] = {"decoded_text": ascii_value}
+                    if match_mode is not None:
+                        added["decoded_text_match"] = match_mode
+                    prompt.metadata = {**(prompt.metadata or {}), **added}
             variant_seed_groups.append(copied_group)
         return variant_seed_groups

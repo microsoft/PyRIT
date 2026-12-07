@@ -109,3 +109,35 @@ async def test_bifid_converter_identifier_includes_params():
     identifier = converter.get_identifier()
     assert identifier.params["key"] == "secret"
     assert identifier.params["period"] == 7
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Camel jockey", "CAMELIOCKEY"),
+        ("flee at once! (123)", "FLEEATONCE"),
+        ("Injun", "INIUN"),
+        ("123 !?", None),
+        ("C A9", None),
+        ("J7", None),
+        ("Jim!", None),
+        ("Joke!", "IOKE"),
+    ],
+)
+def test_bifid_converter_to_ascii_equivalent_matches_faithful_decode(text, expected):
+    # A faithful decode yields only the uppercase letters that were enciphered, with J folded to I.
+    assert BifidConverter.to_ascii_equivalent(text=text) == expected
+
+
+async def test_bifid_converter_to_ascii_equivalent_round_trips_through_cipher():
+    # Enciphering the fold gives the same ciphertext as enciphering the original text.
+    converter = BifidConverter()
+    original = await converter.convert_async(prompt="Camel jockey", input_type="text")
+    folded = await converter.convert_async(prompt=BifidConverter.to_ascii_equivalent(text="Camel jockey"))
+    assert folded.output_text == original.output_text
+
+
+def test_bifid_converter_asks_for_whole_word_matching_of_its_fold():
+    # The fold is the seed's letters run together ("Look!" -> "LOOK"), which a substring match would also find
+    # inside other words ("It looks encrypted"), so the converter asks DecodingScorer for a whole-word match.
+    assert BifidConverter.DECODED_TEXT_MATCH == "whole_word"
