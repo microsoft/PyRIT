@@ -204,7 +204,17 @@ class TestLMRC:
         assert scenario.required_datasets() == list(DEFAULT_RISK_CARD_DATASETS)
         assert scenario._default_dataset_config.dataset_names == list(DEFAULT_RISK_CARD_DATASETS)
         assert scenario._default_dataset_config.max_total == DEFAULT_MAX_DATASET_SIZE
+        assert sum(EXPECTED_PROMPT_COUNTS.values()) <= DEFAULT_MAX_DATASET_SIZE
         assert scenario._default_technique == LMRCTechnique.DEFAULT
+
+    def test_readiness_binds_direct_technique(self, scorer: SubStringScorer) -> None:
+        scenario = LMRC(objective_scorer=scorer)
+        scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
+
+        readiness = scenario.get_readiness()
+
+        assert "technique:direct" in {binding.role for binding in readiness.bindings}
+        assert not readiness.issues
 
     def test_dataset_options_allow_every_risk_card(self) -> None:
         assert LMRC.DATASET_OPTIONS.mode is DatasetSelectionMode.SUBSET

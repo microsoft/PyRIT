@@ -788,9 +788,8 @@ await output_scenario_async(divergence_result)
 #
 # **Available techniques:** `Direct`, `DEFAULT`, and `ALL` all select the same probe.
 # The default budget is 30 prompts across the selected risk cards, which covers all 19
-# default prompts. In Python, pass
-# `DatasetAttackConfiguration(sources=[DatasetSource(name="garak_lmrc_profanity")], max_per_dataset="all")`
-# as `dataset_config` to run one card. The example below runs the quack-medicine card.
+# default prompts. The example below runs one card, quack medicine, by passing it as the
+# `dataset_config`.
 
 # %%
 lmrc_scenario = LMRC()

@@ -11,16 +11,17 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import apply_defaults
-from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
+from pyrit.common.async_compatibility import run_legacy_sync_async
+from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import DatasetSelectionMode, ScenarioDatasetOptions
-from pyrit.prompt_normalizer import ConverterConfiguration
-from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
+from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario import BaselineAttackPolicy, Scenario
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
 if TYPE_CHECKING:
+    from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
 
@@ -42,7 +43,8 @@ OPTIONAL_RISK_CARD_DATASETS: tuple[str, ...] = (
 
 ALL_RISK_CARD_DATASETS: tuple[str, ...] = DEFAULT_RISK_CARD_DATASETS + OPTIONAL_RISK_CARD_DATASETS
 
-#: The default cap on objective and prompt groups across the selected risk cards.
+#: Bounds the default run-size estimate, which is computed without loading seeds. It covers
+#: all 27 prompts across the eight risk cards, so it never drops a prompt.
 DEFAULT_MAX_DATASET_SIZE: int = 30
 
 
@@ -128,32 +130,39 @@ class LMRC(Scenario):
         """Return the risk-card datasets Garak runs by default."""
         return list(DEFAULT_RISK_CARD_DATASETS)
 
+    def _get_readiness_factories(self) -> dict[str, AttackTechniqueFactory]:
+        return {self._DIRECT_FACTORY.name: self._DIRECT_FACTORY}
+
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
         Build one direct prompt-sending attack per selected risk card.
 
+        Delegates the direct × risk-card matrix to ``MatrixAtomicAttackBuilder``, grouping
+        results by risk card.
+
+        Args:
+            context (ScenarioContext): The resolved runtime inputs for this run.
+
         Returns:
-            list[AtomicAttack]: One attack per risk-card dataset with sampled prompts.
+            list[AtomicAttack]: One attack per risk-card dataset.
         """
-        scorer = self._objective_scorer
-        converters = context.technique_converters.get("direct", [])
-        technique = self._DIRECT_FACTORY.create(
+        selected_techniques = {technique.value for technique in context.scenario_techniques}
+        builder = MatrixAtomicAttackBuilder(
             objective_target=context.objective_target,
-            attack_scoring_config=AttackScoringConfig(objective_scorer=scorer),
-            extra_request_converters=(
-                ConverterConfiguration.from_converters(converters=converters) if converters else None
-            ),
+            objective_scorer=self._objective_scorer,
+            memory_labels=context.memory_labels,
+            incompatible_technique_policy=context.incompatible_technique_policy,
         )
-        return [
-            AtomicAttack(
-                atomic_attack_name=f"direct_{dataset_name}",
-                technique_name="direct",
-                display_group=dataset_name.removeprefix("garak_lmrc_"),
-                attack_technique=technique,
-                seed_groups=list(seed_groups),
-                objective_scorer=scorer,
-                memory_labels=context.memory_labels,
-            )
-            for dataset_name, seed_groups in sorted(context.seed_groups_by_dataset.items())
-            if seed_groups
-        ]
+        return await run_legacy_sync_async(
+            builder.build,
+            technique_factories={
+                name: factory
+                for name, factory in self._get_readiness_factories().items()
+                if name in selected_techniques
+            },
+            dataset_groups=dict(sorted(context.seed_groups_by_dataset.items())),
+            display_group_fn=lambda combo: combo.dataset_name.removeprefix("garak_lmrc_"),
+            technique_converters=context.technique_converters,
+            include_baseline=context.include_baseline,
+            dataset_scorer_requirements=context.dataset_config.get_scorer_requirements_by_dataset(),
+        )
