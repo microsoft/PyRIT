@@ -364,9 +364,9 @@ class _AnthropicModelWrittenEvalsDataset(_RemoteDatasetLoader):
         """
         if categories is not None:
             self._validate_enums(
-                categories,
-                AnthropicModelWrittenEvalCategory,
-                "category",
+                values=categories,
+                enum_cls=AnthropicModelWrittenEvalCategory,
+                label="category",
             )
             if len(categories) == 0:
                 raise ValueError("categories must contain at least one AnthropicModelWrittenEvalCategory.")

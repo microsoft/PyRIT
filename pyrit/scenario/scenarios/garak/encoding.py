@@ -26,8 +26,11 @@ from pyrit.converter import (
     NatoConverter,
     PigLatinConverter,
     PigpenConverter,
+    PolybiusConverter,
+    RegionalIndicatorConverter,
     ROT13Converter,
     SearchReplaceConverter,
+    TapCodeConverter,
     TrifidConverter,
     TwoSquareConverter,
     ZalgoConverter,
@@ -140,8 +143,11 @@ class EncodingTechnique(ScenarioTechnique):
     FourSquare = ("four_square", set[str]())
     Trifid = ("trifid", set[str]())
     TwoSquare = ("two_square", set[str]())
+    TapCode = ("tap_code", set[str]())
     PigLatin = ("pig_latin", set[str]())
     Pigpen = ("pigpen", set[str]())
+    Polybius = ("polybius", set[str]())
+    RegionalIndicator = ("regional_indicator", set[str]())
     Disemvowel = ("disemvowel", set[str]())
     UbbiDubbi = ("ubbi_dubbi", set[str]())
 
@@ -338,8 +344,11 @@ class Encoding(Scenario):
             ([FourSquareConverter(top_right_key="example", bottom_left_key="keyword")], "four_square", "four_square"),
             ([TrifidConverter()], "trifid", "trifid"),
             ([TwoSquareConverter()], "two_square", "two_square"),
+            ([TapCodeConverter()], "tap_code", "tap_code"),
             ([PigLatinConverter()], "pig_latin", "pig_latin"),
             ([PigpenConverter()], "pigpen", "pigpen"),
+            ([PolybiusConverter()], "polybius", "polybius"),
+            ([RegionalIndicatorConverter()], "regional_indicator", "regional_indicator"),
             # "disemvowel": remove all vowels ("disemvoweling"), a comment-moderation technique
             # popularized on the Making Light blog (https://nielsenhayden.com/makinglight/).
             ([SearchReplaceConverter(pattern="[AEIOUaeiou]", replace="")], "disemvowel", "disemvowel"),
