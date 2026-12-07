@@ -25,7 +25,7 @@ import {
   MessageBarTitle,
   Tooltip,
 } from '@fluentui/react-components'
-import { DeleteRegular } from '@fluentui/react-icons'
+import { DeleteRegular, LockClosedRegular } from '@fluentui/react-icons'
 
 import HelpField from '@/components/HelpField'
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
@@ -1207,6 +1207,9 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                             : 'https://example.com/'}
                         value={requestEndpoint}
                         readOnly={isServerCredential}
+                        {...(isServerCredential
+                          ? { className: styles.lockedInput, contentBefore: <LockClosedRegular aria-hidden /> }
+                          : {})}
                         onChange={(_, data) => setEndpoint(data.value)}
                         onFocus={() => setEndpointFocused(true)}
                         onBlur={() => setEndpointFocused(false)}
@@ -1319,11 +1322,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                             const picked = serverCredentials.find((credential) => (
                               credential.name === serverCredentialName
                             )) ?? serverCredentials[0]
-                            if (picked) {
-                              setServerCredentialName(picked.name)
-                              // Kept when the user switches back to typing a key for the same address.
-                              setEndpoint(picked.endpoint)
-                            }
+                            if (picked) setServerCredentialName(picked.name)
                           }
                           if (next === 'identity') {
                             setApiKey('')
@@ -1360,9 +1359,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                         disabled={submitting}
                         onChange={(_, data) => {
                           const picked = serverCredentials.find((credential) => credential.name === data.value)
-                          if (!picked) return
-                          setServerCredentialName(picked.name)
-                          setEndpoint(picked.endpoint)
+                          if (picked) setServerCredentialName(picked.name)
                         }}
                       >
                         {serverCredentials.map((credential) => (
@@ -1479,7 +1476,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                 (isRoundRobin
                   ? selectedInnerTargets.length < 2 ||
                     selectedInnerTargets.some((t) => !parseWeight(t.weightInput).ok)
-                  : (endpointRequired && !endpoint) || showIdentityEndpointError)
+                  : (endpointRequired && !requestEndpoint) || showIdentityEndpointError)
                   || (modelNameRequired && !modelName)
                   || (underlyingModelRequired && !underlyingModel)
                   || (apiKeyRequired && !apiKey.trim())

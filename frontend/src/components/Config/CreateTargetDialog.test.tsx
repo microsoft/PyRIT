@@ -3604,7 +3604,7 @@ describe("CreateTargetDialog saving", () => {
     });
   });
 
-  it("should keep the server credential's endpoint, and drop its name, when a key is typed instead", async () => {
+  it("should give back the typed endpoint, and drop the credential's name, when a key is typed instead", async () => {
     const user = userEvent.setup();
     mockedTargetsApi.listTargetTypes.mockResolvedValue(SERVER_CREDENTIAL_TYPES);
     render(
@@ -3614,10 +3614,15 @@ describe("CreateTargetDialog saving", () => {
     );
 
     await selectTargetType("OpenAIChatTarget");
-    await user.click(screen.getByRole("radio", { name: /^Server credential/ }));
     await user.click(screen.getByRole("radio", { name: "API Key" }));
     const endpointInput = screen.getByPlaceholderText("https://your-resource.openai.azure.com/");
+    await pasteInto(user, endpointInput, "https://mine.example.test/v1");
+    await user.click(screen.getByRole("radio", { name: /^Server credential/ }));
     expect(endpointInput).toHaveValue("https://api.contoso.com/v1");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Server credential" }), "fabrikam");
+    expect(endpointInput).toHaveValue("https://fabrikam.openai.azure.com/openai/v1");
+    await user.click(screen.getByRole("radio", { name: "API Key" }));
+    expect(endpointInput).toHaveValue("https://mine.example.test/v1");
     expect(endpointInput).not.toHaveAttribute("readonly");
     await pasteInto(user, screen.getByRole("textbox", { name: /Model \/ Deployment Name/ }), "gpt-4o");
     await user.type(screen.getByPlaceholderText("API key (stored in memory only)"), "test-key");
@@ -3630,7 +3635,7 @@ describe("CreateTargetDialog saving", () => {
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
       name: "openai_chat_gpt_4o",
       type: "OpenAIChatTarget",
-      params: { endpoint: "https://api.contoso.com/v1", model_name: "gpt-4o", api_key: "test-key" },
+      params: { endpoint: "https://mine.example.test/v1", model_name: "gpt-4o", api_key: "test-key" },
       private: false,
       persist: false,
     });
