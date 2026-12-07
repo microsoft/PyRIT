@@ -46,6 +46,7 @@ from pyrit.backend.models.common import (
     MAX_ITEMS,
     MAX_LABEL_KEY_LENGTH,
     MAX_LABEL_VALUE_LENGTH,
+    SaveabilityResponse,
 )
 from pyrit.backend.models.scores import ApplyChatScorerResponse
 from pyrit.backend.models.targets import TargetTypeResponse
@@ -1648,8 +1649,9 @@ class TestTargetRoutes:
         assert saved_entry_owner_from_request(request) == SavedEntryOwner(oid="user-oid", name=expected)
         assert saved_entry_owner_from_request(Request({"type": "http"})) is None
 
-    def test_types_and_create_pass_the_server_credentials_users_can_pick(self, client: TestClient) -> None:
+    def test_types_create_and_saveability_pass_the_server_credentials_users_can_pick(self, client: TestClient) -> None:
         credentials = [ServerCredential(name="contoso", env_var="CONTOSO_KEY", endpoint="https://api.contoso.com/v1")]
+        params = {"endpoint": "https://api.contoso.com/v1", "model_name": "gpt-4o"}
         with (
             patch("pyrit.backend.routes.targets.get_target_service") as mock_get_service,
             patch.object(client.app.state, "server_credentials", credentials, create=True),
@@ -1657,16 +1659,24 @@ class TestTargetRoutes:
             service = mock_get_service.return_value
             service.list_target_types_async = AsyncMock(return_value=TargetTypeResponse(items=[]))
             service.create_target_async = AsyncMock(side_effect=ValueError("stop"))
+            service.check_saveability_async = AsyncMock(return_value=SaveabilityResponse())
 
             client.get("/api/targets/types")
             client.post(
                 "/api/targets",
                 json={"name": "contoso_chat", "type": "OpenAIChatTarget", "params": {}, "server_credential": "contoso"},
             )
+            saveability = client.post(
+                "/api/targets/saveability",
+                json={"type": "OpenAIChatTarget", "params": params, "server_credential": "contoso"},
+            )
 
         assert service.list_target_types_async.call_args.kwargs["server_credentials"] == credentials
         assert service.create_target_async.call_args.kwargs["server_credentials"] == credentials
         assert service.create_target_async.call_args.kwargs["request"].server_credential == "contoso"
+        assert (saveability.status_code, saveability.json()) == (200, {"not_saveable_reason": None})
+        assert service.check_saveability_async.call_args.kwargs["server_credentials"] == credentials
+        assert service.check_saveability_async.call_args.kwargs["request"].server_credential == "contoso"
 
     def test_create_target_passes_admin_flag_from_request(self, client: TestClient) -> None:
         """The route resolves administrator access and forwards it to the service."""

@@ -3595,6 +3595,15 @@ describe("CreateTargetDialog saving", () => {
     await user.selectOptions(picker, "fabrikam");
     expect(endpointInput).toHaveValue("https://fabrikam.openai.azure.com/openai/v1");
     await pasteInto(user, screen.getByRole("textbox", { name: /Model \/ Deployment Name/ }), "gpt-4o");
+    await waitFor(() => expect(mockedTargetsApi.checkSaveability).toHaveBeenLastCalledWith(
+      {
+        type: "OpenAIChatTarget",
+        params: { endpoint: "https://fabrikam.openai.azure.com/openai/v1", model_name: "gpt-4o" },
+        auth_mode: "api_key",
+        server_credential: "fabrikam",
+      },
+      expect.any(AbortSignal),
+    ));
     await user.click(screen.getByRole("button", { name: "Save Target" }));
 
     await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
