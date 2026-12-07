@@ -159,7 +159,7 @@ Full preload can take several minutes and may require network access, provider c
 The `scenario_suite` initializer registers read-only suites with fixed presets. The
 default `horizontal_techniques` suite applies 50 jailbreak templates, translation into
 10 languages, and 10 encodings and obfuscations to the same `airt_harms` text
-objectives, with one baseline. Launch it under **Scenario suites** in the GUI Scanner.
+objectives, with one baseline. Launch it from the **Presets** tab of the GUI Scanner.
 
 ```yaml
 initializers:
@@ -202,7 +202,7 @@ Point several deployments at the same container to share presets between them. A
 
 In a local directory, PyRIT writes a small hidden `.<name>.json.lock` file beside each preset to serialize concurrent writers. These files remain after a preset is deleted, and are safe to remove when no PyRIT process is running.
 
-A preset document may set `"show_in_scanner": false` to keep the preset out of the GUI Scanner's list of individual scanners while suites can still use it. Omitting the field shows the preset; the *Add to scanner* switch on the Scenario presets registry page edits it. PyRIT versions that predate this field cannot read a hidden preset, so upgrade every deployment that shares the source before hiding presets.
+A preset document may set `"show_in_scanner": false`. The GUI no longer reads this field: the Scanner launches scenario suites, which the GUI calls presets, rather than individual scenario presets, and editing a scenario keeps the stored value. PyRIT versions that predate this field cannot read a document that sets it, so upgrade every deployment that shares the source before adding it.
 
 ### `scenario_suites_source`
 

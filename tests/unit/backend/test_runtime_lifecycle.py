@@ -46,7 +46,12 @@ from pyrit.scenario import Scenario
 from pyrit.score import SubStringScorer
 from pyrit.setup import ConfigurationLoader
 from pyrit.setup.initialization import reset_setup_registries
-from unit.async_utils import TEST_WATCHDOG_SECONDS
+from unit.async_utils import (
+    TEST_WATCHDOG_SECONDS,
+    settle_tasks_async,
+    wait_for_completion_async,
+    wait_for_event_async,
+)
 from unit.mocks import MockPromptTarget, make_scenario_result
 
 _RESTORED_REGISTRIES = (TargetRegistry, ConverterRegistry, ScorerRegistry, AttackTechniqueRegistry)
@@ -107,7 +112,7 @@ def runtime(tmp_path: Path) -> Generator[RuntimeLifecycle, None, None]:
 async def apply_async(runtime: RuntimeLifecycle) -> None:
     _, version = await runtime.source.read_with_version_async()
     result = runtime.begin_apply(version=version)
-    assert result["outcome"] == "accepted"
+    assert result.outcome == "accepted"
     assert runtime.apply_task is not None
     await runtime.apply_task
 
@@ -120,7 +125,7 @@ async def test_live_apply_runs_as_the_server_not_the_requesting_admin_async(*, r
 
     _, version = await runtime.source.read_with_version_async()
     with patch.object(runtime, "_apply_async", side_effect=apply_async), caller_principal_scope("admin"):
-        assert runtime.begin_apply(version=version)["outcome"] == "accepted"
+        assert runtime.begin_apply(version=version).outcome == "accepted"
         assert runtime.apply_task is not None
         await runtime.apply_task
 
@@ -133,7 +138,7 @@ async def test_runtime_readiness_reports_state_async(*, runtime: RuntimeLifecycl
         del runtime.app.state.runtime_lifecycle
     else:
         runtime.state = state
-        assert runtime.status()["state"] == state
+        assert runtime.status().state == state
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=runtime.app), base_url="http://test") as client:
         response = await client.get("/api/runtime")
     assert response.status_code == 200
@@ -486,7 +491,7 @@ async def test_mutation_failure_requires_restart_and_cannot_retry(runtime: Runti
     assert runtime.outcome == "restart-required"
     assert "secret" not in runtime.message
     _, version = await runtime.source.read_with_version_async()
-    assert runtime.begin_apply(version=version)["outcome"] == "restart-required"
+    assert runtime.begin_apply(version=version).outcome == "restart-required"
 
 
 async def test_apply_survives_client_and_concurrent_apply_is_busy(runtime: RuntimeLifecycle) -> None:
@@ -501,7 +506,7 @@ async def test_apply_survives_client_and_concurrent_apply_is_busy(runtime: Runti
     _, version = await runtime.source.read_with_version_async()
     runtime.begin_apply(version=version)
     await entered.wait()
-    assert runtime.begin_apply(version=version)["outcome"] == "busy"
+    assert runtime.begin_apply(version=version).outcome == "busy"
     assert runtime.state == "initializing"
     release.set()
     assert runtime.apply_task is not None
@@ -581,24 +586,24 @@ async def test_http_disconnect_retains_scenario_launch_async(runtime: RuntimeLif
                 client.post("/api/scenarios/runs", json={"scenario_name": "test", "target_name": "test"})
             )
             try:
-                await asyncio.wait_for(entered.wait(), 5)
+                await wait_for_event_async(event=entered, tasks=[request])
                 request.cancel()
                 with pytest.raises(asyncio.CancelledError):
-                    await asyncio.wait_for(request, 5)
+                    await wait_for_completion_async(future=request)
                 assert runtime.operations
                 assert service.has_active_work()
                 assert not service._abandoned_prepare_tasks
                 await apply_async(runtime)
                 assert runtime.outcome == "busy"
                 release.set()
-                await asyncio.wait_for(asyncio.gather(*runtime.operations), 5)
-                await asyncio.wait_for(executed.wait(), 5)
+                await asyncio.wait_for(asyncio.gather(*runtime.operations), TEST_WATCHDOG_SECONDS)
+                await asyncio.wait_for(executed.wait(), TEST_WATCHDOG_SECONDS)
                 scenario.run_async.assert_awaited_once()
                 assert not service._abandoned_prepare_tasks
             finally:
                 release.set()
-                await asyncio.gather(request, *runtime.operations, return_exceptions=True)
-                await asyncio.wait_for(service.shutdown_async(), 5)
+                await settle_tasks_async(request, *runtime.operations)
+                await asyncio.wait_for(service.shutdown_async(), TEST_WATCHDOG_SECONDS)
 
 
 @pytest.mark.parametrize("phase", ["preparation", "cleanup"])
@@ -657,20 +662,20 @@ async def test_runtime_retains_abandoned_preparation_until_memory_shutdown_async
         )
         shutdown: asyncio.Task[None] | None = None
         try:
-            await asyncio.wait_for(entered.wait(), 5)
+            await wait_for_event_async(event=entered, tasks=[start])
             await apply_async(runtime)
             assert runtime.outcome == "busy"
             start.cancel()
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(start, 5)
+                await wait_for_completion_async(future=start)
             if phase == "cleanup":
                 release.set()
-                await asyncio.wait_for(cleanup_entered.wait(), 5)
+                await asyncio.wait_for(cleanup_entered.wait(), TEST_WATCHDOG_SECONDS)
             await apply_async(runtime)
             assert runtime.outcome == "busy"
             lifecycle_module.close_services_async.assert_not_awaited()
             shutdown = asyncio.create_task(runtime.shutdown_async())
-            await asyncio.wait_for(stopped.wait(), 5)
+            await wait_for_event_async(event=stopped, tasks=[shutdown])
             assert service._stopping
             assert not shutdown.done()
             memory.dispose_engine_async.assert_not_awaited()
@@ -681,29 +686,29 @@ async def test_runtime_retains_abandoned_preparation_until_memory_shutdown_async
                 shutdown.cancel()
                 barrier = asyncio.Event()
                 asyncio.get_running_loop().call_soon(barrier.set)
-                await asyncio.wait_for(barrier.wait(), 5)
+                await asyncio.wait_for(barrier.wait(), TEST_WATCHDOG_SECONDS)
                 assert not shutdown.done()
                 assert all(task.cancelling() == 0 for task in service._preparations)
             release.set()
-            await asyncio.wait_for(cleanup_entered.wait(), 5)
+            await asyncio.wait_for(cleanup_entered.wait(), TEST_WATCHDOG_SECONDS)
             assert not shutdown.done()
             memory.dispose_engine_async.assert_not_awaited()
             cleanup_release.set()
             if cleanup_fails:
                 with pytest.raises(ExceptionGroup, match="shutdown transitions") as error:
-                    await asyncio.wait_for(shutdown, 5)
+                    await wait_for_completion_async(future=shutdown)
                 assert str(error.value.exceptions[0]) == "cleanup persistence failed"
             elif cancel_shutdown:
                 with pytest.raises(asyncio.CancelledError):
-                    await asyncio.wait_for(shutdown, 5)
+                    await wait_for_completion_async(future=shutdown)
             else:
-                await asyncio.wait_for(shutdown, 5)
+                await wait_for_completion_async(future=shutdown)
             assert order == ["prepared", "cleaned", "memory-closed"]
             scenario.run_async.assert_not_called()
         finally:
             release.set()
             cleanup_release.set()
-            await asyncio.gather(start, *([shutdown] if shutdown else []), return_exceptions=True)
+            await settle_tasks_async(start, *([shutdown] if shutdown else []))
 
 
 async def test_apply_denies_writes_but_allows_repair_reads(runtime: RuntimeLifecycle) -> None:
@@ -711,7 +716,7 @@ async def test_apply_denies_writes_but_allows_repair_reads(runtime: RuntimeLifec
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=runtime.app), base_url="http://test") as client:
             assert (await client.put("/api/config", json={})).status_code == 503
             assert (await client.get("/api/config")).status_code == 200
-            assert runtime.begin_apply(version="v")["outcome"] == "busy"
+            assert runtime.begin_apply(version="v").outcome == "busy"
 
 
 async def test_non_admin_apply_and_status_remain_denied(runtime: RuntimeLifecycle) -> None:
@@ -825,7 +830,7 @@ async def test_shutdown_drains_disconnected_requests_before_closing_async(
             lifecycle_module.close_services_async.assert_not_awaited()
             assert not shutdown.done()
             assert runtime.state == "ready"
-            assert runtime.status()["state"] == "stopping"
+            assert runtime.status().state == "stopping"
             readiness = await client.get("/api/runtime")
             assert readiness.status_code == 200
             assert readiness.json() == {
@@ -839,7 +844,7 @@ async def test_shutdown_drains_disconnected_requests_before_closing_async(
             assert liveness.json()["status"] == "healthy"
             assert (await client.post(path)).status_code == 503
             assert (await client.get("/api/config")).status_code == 503
-            assert runtime.begin_apply(version="ignored")["outcome"] == "stopping"
+            assert runtime.begin_apply(version="ignored").outcome == "stopping"
             assert runtime.apply_task is None
             if cancel_shutdown:
                 for _ in range(2):
@@ -869,7 +874,7 @@ async def test_shutdown_drains_disconnected_requests_before_closing_async(
                 lifecycle_module.close_services_async.assert_awaited_once()
         finally:
             release.set()
-            await asyncio.gather(request, *children, *([shutdown] if shutdown else []), return_exceptions=True)
+            await settle_tasks_async(request, *children, *([shutdown] if shutdown else []))
 
 
 async def test_shutdown_preserves_request_and_close_failures_async(runtime: RuntimeLifecycle) -> None:
@@ -892,21 +897,21 @@ async def test_shutdown_preserves_request_and_close_failures_async(runtime: Runt
         shutdown: asyncio.Task[None] | None = None
         children: list[asyncio.Task[None]] = []
         try:
-            await asyncio.wait_for(entered.wait(), timeout=5)
+            await wait_for_event_async(event=entered, tasks=[request])
             request.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await request
             children = list(runtime.operations)
             shutdown = asyncio.create_task(shutdown_async())
-            await asyncio.wait_for(shutdown_entered.wait(), timeout=5)
+            await wait_for_event_async(event=shutdown_entered, tasks=[shutdown])
             release.set()
             with pytest.raises(BaseExceptionGroup) as error:
-                await asyncio.wait_for(shutdown, timeout=5)
+                await wait_for_completion_async(future=shutdown)
             assert error.value.exceptions == (request_error, close_error)
             lifecycle_module.close_services_async.assert_awaited_once()
         finally:
             release.set()
-            await asyncio.gather(request, *children, *([shutdown] if shutdown else []), return_exceptions=True)
+            await settle_tasks_async(request, *children, *([shutdown] if shutdown else []))
 
 
 async def test_shutdown_drains_sibling_after_request_failure_async(runtime: RuntimeLifecycle) -> None:
@@ -931,7 +936,7 @@ async def test_shutdown_drains_sibling_after_request_failure_async(runtime: Runt
         shutdown: asyncio.Task[None] | None = None
         children: list[asyncio.Task[None]] = []
         try:
-            await asyncio.wait_for(asyncio.gather(*(event.wait() for event in entered)), timeout=5)
+            await asyncio.wait_for(asyncio.gather(*(event.wait() for event in entered)), timeout=TEST_WATCHDOG_SECONDS)
             children = list(runtime.operations)
             assert len(children) == 2
             for task in children:
@@ -940,22 +945,22 @@ async def test_shutdown_drains_sibling_after_request_failure_async(runtime: Runt
                 request.cancel()
             await asyncio.gather(*requests, return_exceptions=True)
             shutdown = asyncio.create_task(shutdown_async())
-            await asyncio.wait_for(shutdown_entered.wait(), timeout=5)
+            await wait_for_event_async(event=shutdown_entered, tasks=[shutdown])
             release[0].set()
-            await asyncio.wait_for(failed.wait(), timeout=5)
+            await asyncio.wait_for(failed.wait(), timeout=TEST_WATCHDOG_SECONDS)
             assert not shutdown.done()
             assert len(runtime.operations) == 1
             lifecycle_module.close_services_async.assert_not_awaited()
             release[1].set()
             with pytest.raises(ValueError, match="first request failed") as error:
-                await asyncio.wait_for(shutdown, timeout=5)
+                await wait_for_completion_async(future=shutdown)
             assert error.value is failure
             assert all(task.done() for task in children)
             lifecycle_module.close_services_async.assert_awaited_once()
         finally:
             for event in release:
                 event.set()
-            await asyncio.gather(*requests, *children, *([shutdown] if shutdown else []), return_exceptions=True)
+            await settle_tasks_async(*requests, *children, *([shutdown] if shutdown else []))
 
 
 async def test_shutdown_keeps_admission_closed_while_accepted_apply_finishes_async(runtime: RuntimeLifecycle) -> None:
@@ -983,22 +988,22 @@ async def test_shutdown_keeps_admission_closed_while_accepted_apply_finishes_asy
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=runtime.app), base_url="http://test") as client:
         request = asyncio.create_task(client.get("/api/config/draining"))
         try:
-            await asyncio.wait_for(entered.wait(), timeout=5)
-            await asyncio.wait_for(request_entered.wait(), timeout=5)
+            await asyncio.wait_for(entered.wait(), timeout=TEST_WATCHDOG_SECONDS)
+            await wait_for_event_async(event=request_entered, tasks=[request])
             shutdown = asyncio.create_task(shutdown_async())
-            await asyncio.wait_for(shutdown_entered.wait(), timeout=5)
+            await wait_for_event_async(event=shutdown_entered, tasks=[shutdown])
             assert runtime.state == "initializing"
-            assert runtime.status()["state"] == "stopping"
-            assert runtime.begin_apply(version=version)["outcome"] == "stopping"
+            assert runtime.status().state == "stopping"
+            assert runtime.begin_apply(version=version).outcome == "stopping"
             assert (await client.post("/api/config/runtime/apply", json={"version": version})).status_code == 503
             lifecycle_module.close_services_async.assert_awaited_once()
             release.set()
             assert runtime.apply_task is not None
-            await asyncio.wait_for(runtime.apply_task, timeout=5)
+            await wait_for_completion_async(future=runtime.apply_task)
             assert runtime.state == "ready"
             assert runtime.generation != "original"
             assert not shutdown.done()
-            assert runtime.status()["state"] == "stopping"
+            assert runtime.status().state == "stopping"
             readiness = await client.get("/api/runtime")
             assert readiness.status_code == 200
             assert readiness.json() == {
@@ -1009,8 +1014,8 @@ async def test_shutdown_keeps_admission_closed_while_accepted_apply_finishes_asy
             }
             assert (await client.get("/api/config")).status_code == 503
             release_request.set()
-            await asyncio.wait_for(shutdown, timeout=5)
-            assert runtime.status()["state"] == "stopping"
+            await wait_for_completion_async(future=shutdown)
+            assert runtime.status().state == "stopping"
             assert lifecycle_module.close_services_async.await_count == 2
         finally:
             release.set()
@@ -1038,21 +1043,21 @@ async def test_shutdown_cancellation_before_entry_and_during_close_async(runtime
     assert not runtime.is_stopping
     shutdown = asyncio.create_task(runtime.shutdown_async())
     try:
-        await asyncio.wait_for(entered.wait(), timeout=5)
+        await wait_for_event_async(event=entered, tasks=[shutdown])
         for _ in range(2):
             shutdown.cancel()
             barrier = asyncio.Event()
             asyncio.get_running_loop().call_soon(barrier.set)
-            await asyncio.wait_for(barrier.wait(), timeout=5)
+            await asyncio.wait_for(barrier.wait(), timeout=TEST_WATCHDOG_SECONDS)
             assert not shutdown.done()
         release.set()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(shutdown, timeout=5)
+            await wait_for_completion_async(future=shutdown)
         await runtime.shutdown_async()
         lifecycle_module.close_services_async.assert_awaited_once()
     finally:
         release.set()
-        await asyncio.gather(shutdown, return_exceptions=True)
+        await settle_tasks_async(shutdown)
 
 
 def _save_recipe(root: Path, *, kind: str, name: str, document: dict[str, object]) -> Path:
@@ -1464,23 +1469,21 @@ async def test_startup_lists_ignored_files_without_blocking_readiness_async(
 
     assert runtime.state == "ready"
     status = runtime.status()
-    assert status["restore_failures"] == []
-    assert [(item["kind"], item["file_name"]) for item in status["restore_ignored"]] == [
-        ("converters", "Not-A-Name.json")
-    ]
+    assert status.restore_failures == []
+    assert [(item.kind, item.file_name) for item in status.restore_ignored] == [("converters", "Not-A-Name.json")]
 
 
 async def test_fixing_the_file_and_restarting_reaches_ready_async(runtime: RuntimeLifecycle, tmp_path: Path) -> None:
     recipes = tmp_path / "recipes"
     broken = _save_recipe(recipes, kind="scorers", name="broken", document={"schema_version": 99})
     await _start_with_recipes_async(runtime, recipes=recipes)
-    assert runtime.status()["restore_failures"][0]["reason"] == "newer_schema_version"
+    assert runtime.status().restore_failures[0].reason == "newer_schema_version"
 
     broken.unlink()
     await _start_with_recipes_async(runtime, recipes=recipes)
 
     assert (runtime.state, runtime.outcome) == ("ready", "success")
-    assert runtime.status()["restore_failures"] == []
+    assert runtime.status().restore_failures == []
 
 
 async def test_apply_with_an_unrestorable_entry_keeps_the_new_version_async(
@@ -1496,7 +1499,7 @@ async def test_apply_with_an_unrestorable_entry_keeps_the_new_version_async(
     _, current_version = await runtime.source.read_with_version_async()
     assert (runtime.state, runtime.outcome) == ("failed", "restore-failed")
     assert runtime.version == current_version
-    assert runtime.status()["restore_failures"][0]["reason"] == "unknown_class"
+    assert runtime.status().restore_failures[0].reason == "unknown_class"
     config.apply_prepared_reinitialization_async.assert_awaited_once()
 
 
@@ -1591,7 +1594,7 @@ async def test_a_failure_before_replacement_keeps_the_restore_report_async(
     await apply_async(runtime)
 
     assert (runtime.state, runtime.outcome) == ("failed", "invalid-configuration")
-    assert [failure["name"] for failure in runtime.status()["restore_failures"]] == ["broken"]
+    assert [failure.name for failure in runtime.status().restore_failures] == ["broken"]
 
 
 async def test_restore_cancellation_propagates_from_startup_async(runtime: RuntimeLifecycle, tmp_path: Path) -> None:
@@ -1651,7 +1654,7 @@ async def test_fixing_the_file_and_applying_restores_the_entry_async(runtime: Ru
     recipes = tmp_path / "recipes"
     _save_recipe(recipes, kind="targets", name="ghost", document=_BROKEN_TARGET)
     await _start_with_recipes_async(runtime, recipes=recipes)
-    assert [failure["name"] for failure in runtime.status()["restore_failures"]] == ["ghost"]
+    assert [failure.name for failure in runtime.status().restore_failures] == ["ghost"]
     _save_recipe(recipes, kind="targets", name="ghost", document=_RESTORABLE_TARGET)
     config = await runtime._load_async()
     config.apply_prepared_reinitialization_async.side_effect = lambda **_: TargetRegistry.reset_registry_singleton()
@@ -1660,7 +1663,7 @@ async def test_fixing_the_file_and_applying_restores_the_entry_async(runtime: Ru
     await apply_async(runtime)
 
     assert (runtime.state, runtime.outcome) == ("ready", "success")
-    assert runtime.status()["restore_failures"] == []
+    assert runtime.status().restore_failures == []
     assert isinstance(TargetRegistry.get_registry_singleton().instances.get("ghost"), OpenAIChatTarget)
 
 
@@ -1697,3 +1700,45 @@ async def test_administrators_see_the_failures_while_other_routes_wait_for_ready
     assert status.status_code == 200
     assert [failure["name"] for failure in status.json()["restore_failures"]] == ["ghost"]
     assert targets.status_code == 503
+
+
+def test_runtime_status_and_apply_publish_the_same_response_contract():
+    app = FastAPI()
+    app.include_router(configuration.router, prefix="/api")
+    schema = app.openapi()
+    for path, method, code in (("/api/config/runtime", "get", "200"), ("/api/config/runtime/apply", "post", "202")):
+        response = schema["paths"][path][method]["responses"][code]["content"]["application/json"]["schema"]
+        model = schema["components"]["schemas"][response["$ref"].split("/")[-1]]
+        assert set(model["required"]) == {
+            "state",
+            "generation",
+            "version",
+            "outcome",
+            "message",
+            "enabled",
+            "applying",
+            "restore_failures",
+            "restore_ignored",
+        }
+        assert model["properties"]["restore_failures"]["items"]["$ref"].endswith("/RestoreFailure")
+        assert model["properties"]["restore_ignored"]["items"]["$ref"].endswith("/IgnoredRecipeFile")
+
+
+async def test_apply_reports_unsupported_topology_without_changing_runtime_status_async(
+    runtime: RuntimeLifecycle,
+) -> None:
+    runtime.topology_supported = False
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=runtime.app), base_url="http://test") as client:
+        before = (await client.get("/api/config/runtime")).json()
+        response = await client.post("/api/config/runtime/apply", json={"version": "v"})
+        after = (await client.get("/api/config/runtime")).json()
+
+    assert response.status_code == 202
+    assert response.json() == {
+        **before,
+        "outcome": "unsupported",
+        "message": "Reinitialization requires one backend worker and one replica.",
+    }
+    assert response.json()["enabled"] is False
+    assert after == before
+    assert runtime.apply_task is None
