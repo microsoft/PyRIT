@@ -3573,50 +3573,37 @@ class TestScenarioRunServiceListRuns:
         assert summary.total_attacks == 2
         mock_memory.get_scenario_history_aggregates_async.assert_not_called()
 
-    async def test_history_requeries_legacy_aggregates_when_plan_is_rejected(self, mock_memory) -> None:
-        """A plan the service cannot trust forces a plan-free aggregate re-query."""
+    async def test_history_uses_page_aggregate_when_plan_is_rejected(self, mock_memory) -> None:
+        """Memory counts a run with an unusable plan as legacy, so the service does not query again."""
         record = _make_history_record(result_id="sr-rejected-plan", run_state=ScenarioRunState.COMPLETED)
         record = replace(record, plan_atomic_groups="{}", plan_seed_id_map="[]")
+        aggregate = ScenarioHistoryAggregate(
+            scenario_result_id=record.scenario_result_id,
+            unit_count=3,
+            completed_units=2,
+            successful_units=1,
+            error_attempts=1,
+            total_retries=4,
+            latest_attempt_timestamp=datetime(2026, 8, 7, tzinfo=UTC),
+            atomic_attack_names=("attack",),
+            target_facing_attempts=0,
+            target_facing_error_attempts=0,
+            target_facing_retries=0,
+            orchestration_attempts=0,
+            orchestration_error_attempts=0,
+            orchestration_retries=0,
+            unknown_role_attempts=0,
+            unknown_role_error_attempts=0,
+            unknown_role_retries=0,
+        )
         mock_memory.get_scenario_run_history_page_async = AsyncMock(
-            return_value=(
-                [record],
-                {
-                    record.scenario_result_id: ScenarioHistoryAggregate.empty(
-                        scenario_result_id=record.scenario_result_id
-                    )
-                },
-                False,
-            )
+            return_value=([record], {record.scenario_result_id: aggregate}, False)
         )
-        mock_memory.get_scenario_history_aggregates_async = AsyncMock(
-            return_value={
-                record.scenario_result_id: ScenarioHistoryAggregate(
-                    scenario_result_id=record.scenario_result_id,
-                    unit_count=3,
-                    completed_units=2,
-                    successful_units=1,
-                    error_attempts=1,
-                    total_retries=4,
-                    latest_attempt_timestamp=datetime(2026, 8, 7, tzinfo=UTC),
-                    atomic_attack_names=("attack",),
-                    target_facing_attempts=0,
-                    target_facing_error_attempts=0,
-                    target_facing_retries=0,
-                    orchestration_attempts=0,
-                    orchestration_error_attempts=0,
-                    orchestration_retries=0,
-                    unknown_role_attempts=0,
-                    unknown_role_error_attempts=0,
-                    unknown_role_retries=0,
-                )
-            }
-        )
+        mock_memory.get_scenario_history_aggregates_async = AsyncMock()
 
         summary = (await ScenarioRunService().list_runs_async()).items[0]
 
-        mock_memory.get_scenario_history_aggregates_async.assert_called_once_with(
-            scenario_result_ids=[record.scenario_result_id]
-        )
+        mock_memory.get_scenario_history_aggregates_async.assert_not_called()
         assert summary.planned_total_available is False
         assert summary.total_attacks == 3
         assert summary.completed_attacks == 2

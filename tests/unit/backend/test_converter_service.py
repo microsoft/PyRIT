@@ -2340,6 +2340,7 @@ def _try_instantiate_converter(converter_name: str):
         "VigenereConverter": {"key": "testvalue"},
         "ColumnarTranspositionConverter": {"key": "testvalue"},
         "GridCompositeConverter": {"innocuous_images": ["a.png", "b.png", "c.png"]},
+        "FencedCodeConverter": {"languages": ["python"]},
     }
 
     converter_cls = getattr(converter, converter_name, None)

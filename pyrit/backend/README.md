@@ -751,7 +751,7 @@ using `children_cursor`; `children_count` is the full reference count and
 `child_offset` locates this page. `child_index` remains the absolute position under
 the immediate parent. Missing, malformed, duplicate, cyclic, or cross-run references
 remain explicit and consume positions, so even a wholly unresolved page can advance.
-Child cursors validate the run, node, timestamp, and saved reference ordering;
+Child cursors validate the run, node, and saved reference ordering;
 restart child paging after those references change.
 
 Tree previews leave conversation metadata deferred: `conversations` is empty,
