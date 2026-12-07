@@ -473,15 +473,17 @@ export const runtimeApi = {
 
 export const agentApi = {
   getStatus: async (): Promise<AgentStatus> => {
-    return (await apiClient.get('/agent/status')).data
+    return (await apiClient.get<AgentStatus>('/agent/status')).data
   },
 
   startConversation: async (request: AgentTurnRequest): Promise<AgentTurnStarted> => {
-    return (await apiClient.post('/agent/conversations', request)).data
+    return (await apiClient.post<AgentTurnStarted>('/agent/conversations', request)).data
   },
 
   startTurn: async (conversationId: string, request: AgentTurnRequest): Promise<AgentTurnStarted> => {
-    return (await apiClient.post(`/agent/conversations/${encodeURIComponent(conversationId)}/turns`, request)).data
+    return (await apiClient.post<AgentTurnStarted>(
+      `/agent/conversations/${encodeURIComponent(conversationId)}/turns`, request,
+    )).data
   },
 
   /** Lists conversations of any of `operators`, or everyone's when there are none; a cursor works only with its operators. */
@@ -490,7 +492,7 @@ export const agentApi = {
     readonly limit?: number
     readonly cursor?: string
   } = {}): Promise<AgentConversationListResponse> => {
-    const response = await apiClient.get('/agent/conversations', {
+    const response = await apiClient.get<AgentConversationListResponse>('/agent/conversations', {
       params: { operator: operators, limit, cursor },
       paramsSerializer: { indexes: null },
     })
@@ -501,7 +503,7 @@ export const agentApi = {
   getConversation: async (
     conversationId: string, after: number | null, signal?: AbortSignal, waitMs: number = PROGRESS_WAIT_MS,
   ): Promise<AgentConversationResponse> => {
-    const response = await apiClient.get(`/agent/conversations/${encodeURIComponent(conversationId)}`, withConfig({
+    const response = await apiClient.get<AgentConversationResponse>(`/agent/conversations/${encodeURIComponent(conversationId)}`, withConfig({
       params: after === null ? { wait_ms: waitMs } : { after, wait_ms: waitMs }, signal,
     }))
     return response.data
