@@ -1,5 +1,4 @@
 import React, { useState, useMemo, forwardRef } from 'react'
-import { formatTargetParams } from '../../utils/targetParams'
 import {
   Table,
   TableHeader,
@@ -47,6 +46,8 @@ import RegistryIdentityRow from '@/components/Registry/RegistryIdentityRow'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import type { TargetCapabilityDetection } from '@/hooks/useTargetCapabilityDetection'
 import type { TargetInstance } from '@/types'
+import { describeFileTypes } from '@/utils/fileTypes'
+import { originHeading } from '@/utils/registryOrigin'
 import {
   sameTarget,
   targetEndpoint,
@@ -67,7 +68,6 @@ import {
   type TargetFilters,
 } from './targetFilters'
 import TargetFiltersBar from './TargetFiltersBar'
-import TargetOriginBadge from './TargetOriginBadge'
 import { useTargetTableStyles } from './TargetTable.styles'
 import TargetSelect from './TargetSelect'
 
@@ -81,18 +81,14 @@ interface TargetTableProps {
 
 const CREDENTIALS_ACCEPTED_LABEL = 'Credentials accepted'
 
-/** Format target_specific_params into a short human-readable string. */
-const formatParams = (params?: Record<string, unknown> | null): string => formatTargetParams(params)
-
 const COLUMN_TOOLTIPS = {
   registryName:
-    'Unique name used to identify this target. Saved targets come back after the backend restarts or is '
-    + 'reinitialized, targets from configuration come back because the server registers them again, and '
-    + 'Temporary targets are gone.',
+    'Unique name used to identify this target. Expand it to see where the target comes from: saved_target comes '
+    + 'back after the backend restarts or is reinitialized, from_configuration comes back because the server '
+    + 'registers it again, and temporary_target is gone.',
   type: 'Target class implementation',
   model: 'Configured model name. A dotted underline indicates the deployment alias differs from the underlying model — hover the value to see it.',
   endpoint: 'API endpoint URL the target sends requests to',
-  parameters: 'Target-specific configuration parameters (e.g., reasoning_effort, max_output_tokens)',
   inputs: 'Modalities the target accepts as input',
   outputs: 'Modalities the target can produce as output',
 } as const
@@ -126,8 +122,8 @@ const MODALITY_ICONS: Record<string, React.ComponentType<any>> = {
   url: LinkRegular,
 }
 
-/** Render a row of modality icons; falls back to "—" when empty. */
-function ModalityCell({ modalities }: { modalities: string[] | undefined }) {
+/** Render a row of modality icons; falls back to "—" when empty. Given file types, the file icon names them on hover. */
+function ModalityCell({ modalities, fileTypes }: { modalities: string[] | undefined; fileTypes?: string[] | undefined }) {
   const styles = useTargetTableStyles()
   if (!modalities || modalities.length === 0) {
     return <Text size={200}>—</Text>
@@ -136,7 +132,8 @@ function ModalityCell({ modalities }: { modalities: string[] | undefined }) {
   return (
     <div className={styles.modalityRow}>
       {sorted.map((modality) => {
-        const label = MODALITY_LABELS[modality] ?? modality
+        const name = MODALITY_LABELS[modality] ?? modality
+        const label = modality === 'binary_path' && fileTypes ? `${name}: ${describeFileTypes(fileTypes)}` : name
         const Icon = MODALITY_ICONS[modality] ?? DocumentRegular
         return (
           <Tooltip key={modality} content={label} relationship="label">
@@ -296,9 +293,11 @@ function InnerTargetRows({ parentKey, innerTargets, weights, selectionVisible, d
       {innerTargets.map((inner, idx) => (
         <TableRow key={`${parentKey}-inner-${idx}`} className={styles.innerTargetRow}>
           {selectionVisible && <TableCell className={styles.selectionCell} />}
-          <TableCell className={styles.actionCell} />
           <TableCell className={styles.registryNameCell}>
             <Text size={200} className={styles.registryNameText}>#{idx + 1} {inner.target_registry_name}</Text>
+            {weights?.[idx] != null && (
+              <Text size={200} className={styles.innerTargetWeight}>weight: {weights[idx]}</Text>
+            )}
           </TableCell>
           <TableCell>
             <Text size={200}>{targetType(inner)}</Text>
@@ -314,17 +313,13 @@ function InnerTargetRows({ parentKey, innerTargets, weights, selectionVisible, d
             </Text>
           </TableCell>
           <TableCell className={styles.inputsModalityCell}>
-            <ModalityCell modalities={inner.capabilities?.supported_input_modalities} />
+            <ModalityCell modalities={inner.capabilities?.supported_input_modalities} fileTypes={inner.capabilities?.input_file_types} />
           </TableCell>
           <TableCell className={styles.modalityCell}>
             <ModalityCell modalities={inner.capabilities?.supported_output_modalities} />
           </TableCell>
           <CapabilityCells target={inner} />
-          <TableCell>
-            <Text size={200} className={styles.paramsCell}>
-              {weights?.[idx] != null ? `weight: ${weights[idx]}` : '—'}
-            </Text>
-          </TableCell>
+          <TableCell className={mergeClasses(styles.actionCell, detectionVisible && styles.actionCellBeforeDetection)} />
           {detectionVisible && <TableCell className={styles.detectionCell} />}
         </TableRow>
       ))}
@@ -418,6 +413,7 @@ export default function TargetTable({
   const selectedTargets = filteredTargets.filter(isSelected)
   const selectionVisible = selecting || detecting
   const detectionVisible = Object.keys(detectionResults).length > 0
+  const actionCellClassName = mergeClasses(styles.actionCell, detectionVisible && styles.actionCellBeforeDetection)
 
   const selectShown = (selected: boolean): void => {
     setExcludedTargets((current: Set<string>) => {
@@ -458,259 +454,245 @@ export default function TargetTable({
 
   return (
     <div className={styles.tableContainer} data-testid="target-table-scroll-region">
-      <section aria-label="Target defaults" className={styles.defaultsSummary}>
-        <TargetSelect
-          label="Default adversarial target"
-          targets={targets.filter((target: TargetInstance) => target.capabilities?.supports_multi_turn === true)}
-          value={defaultAdversarialTarget?.target_registry_name ?? ''}
-          onChange={onSetDefaultAdversarialTarget}
-          placeholder="Use server default"
-        />
-      </section>
-      <Divider appearance="strong" className={styles.defaultsDivider} />
-      <div role="toolbar" aria-label="Target controls" className={styles.visibilityControls}>
-        <Button
-          className={mergeClasses(styles.rowAction, !showHiddenTargets && styles.visibilityInactive)}
-          appearance="subtle"
-          icon={showHiddenTargets ? <EyeRegular /> : <EyeOffRegular />}
-          aria-pressed={showHiddenTargets && hiddenTargetCount > 0}
-          disabled={hiddenTargetCount === 0}
-          onClick={() => setShowHiddenTargets((current) => !current)}
-          data-testid="show-hidden-targets"
-        >
-          Show hidden targets ({hiddenTargetCount})
-        </Button>
-        <div className={styles.detectionControls}>
-          <Button
-            className={styles.rowAction}
-            appearance="primary"
-            disabled={detecting || (selecting ? selectedTargets.length === 0 : filteredTargets.length === 0)}
-            onClick={() => {
-              if (selecting) void beginDetection()
-              else {
-                setExcludedTargets(new Set())
-                setSelecting(true)
-              }
-            }}
-          >
-            {detecting ? 'Detecting capabilities...' : selecting ? 'Begin capability detection' : 'Auto-detect capabilities'}
-          </Button>
-          {selectionVisible && (
-            <>
-              <Button className={styles.rowAction} disabled={detecting} onClick={() => setSelecting(false)}>
-                Cancel
+      <div className={styles.scrollContent}>
+        <div className={styles.pinnedToView}>
+          <section aria-label="Target defaults" className={styles.defaultsSummary}>
+            <TargetSelect
+              label="Default adversarial target"
+              targets={targets.filter((target: TargetInstance) => target.capabilities?.supports_multi_turn === true)}
+              value={defaultAdversarialTarget?.target_registry_name ?? ''}
+              onChange={onSetDefaultAdversarialTarget}
+              placeholder="Use server default"
+            />
+          </section>
+          <Divider appearance="strong" className={styles.defaultsDivider} />
+          <div role="toolbar" aria-label="Target controls" className={styles.visibilityControls}>
+            <div className={styles.detectionControls}>
+              <Button
+                className={styles.rowAction}
+                appearance="primary"
+                disabled={detecting || (selecting ? selectedTargets.length === 0 : filteredTargets.length === 0)}
+                onClick={() => {
+                  if (selecting) void beginDetection()
+                  else {
+                    setExcludedTargets(new Set())
+                    setSelecting(true)
+                  }
+                }}
+              >
+                {detecting ? 'Detecting capabilities...' : selecting ? 'Begin capability detection' : 'Auto-detect capabilities'}
               </Button>
-              <Text size={200}>Checks may incur provider charges.</Text>
-            </>
-          )}
+              {selectionVisible && (
+                <>
+                  <Button className={styles.rowAction} disabled={detecting} onClick={() => setSelecting(false)}>
+                    Cancel
+                  </Button>
+                  <Text size={200}>Checks may incur provider charges.</Text>
+                </>
+              )}
+            </div>
+            {/* On the right, above the Hide column it controls, which stays at the right edge. */}
+            <Button
+              className={mergeClasses(styles.rowAction, styles.showHiddenTargets, !showHiddenTargets && styles.visibilityInactive)}
+              appearance="subtle"
+              icon={showHiddenTargets ? <EyeRegular /> : <EyeOffRegular />}
+              aria-pressed={showHiddenTargets && hiddenTargetCount > 0}
+              disabled={hiddenTargetCount === 0}
+              onClick={() => setShowHiddenTargets((current) => !current)}
+              data-testid="show-hidden-targets"
+            >
+              Show hidden targets ({hiddenTargetCount})
+            </Button>
+          </div>
+          <TargetFiltersBar filters={filters} options={filterOptions} onFiltersChange={setFilters} />
+          {Object.entries(detectionResults).filter(([, result]) => result.error).map(([name, result]) => (
+            <MessageBar key={name} intent="error">
+              <MessageBarBody>{name}: {result.error}</MessageBarBody>
+            </MessageBar>
+          ))}
         </div>
-      </div>
-      <TargetFiltersBar filters={filters} options={filterOptions} onFiltersChange={setFilters} />
-      {Object.entries(detectionResults).filter(([, result]) => result.error).map(([name, result]) => (
-        <MessageBar key={name} intent="error">
-          <MessageBarBody>{name}: {result.error}</MessageBarBody>
-        </MessageBar>
-      ))}
 
-      <Table aria-label="Target instances" className={styles.table}>
-        <TableHeader className={styles.stickyHeader}>
-          <TableRow>
-            {selectionVisible && (
-              <TableHeaderCell className={styles.selectionCell}>
-                <Checkbox
-                  aria-label="Select all shown targets"
-                  disabled={detecting || filteredTargets.length === 0}
-                  checked={selectedTargets.length === 0 ? false
-                    : selectedTargets.length === filteredTargets.length ? true : 'mixed'}
-                  onChange={(_, data) => selectShown(data.checked === true)}
-                />
-              </TableHeaderCell>
-            )}
-            <TableHeaderCell className={styles.actionCell}>Actions</TableHeaderCell>
-            <TableHeaderCell style={{ width: '180px' }}>
-              <Tooltip content={COLUMN_TOOLTIPS.registryName} relationship="description">
-                <span className={styles.helpHeader}>Registry Name</span>
-              </Tooltip>
-            </TableHeaderCell>
-            <TableHeaderCell style={{ width: '140px' }}>
-              <Tooltip content={COLUMN_TOOLTIPS.type} relationship="description">
-                <span className={styles.helpHeader}>Type</span>
-              </Tooltip>
-            </TableHeaderCell>
-            <TableHeaderCell aria-label="Account" className={styles.accountColumn}>
-              <ContextualHelpLabel term="Account">{HELP_DEFINITIONS.targetAccount}</ContextualHelpLabel>
-            </TableHeaderCell>
-            <TableHeaderCell style={{ width: '160px' }}>
-              <Tooltip content={COLUMN_TOOLTIPS.model} relationship="description">
-                <span className={styles.helpHeader}>Model</span>
-              </Tooltip>
-            </TableHeaderCell>
-            <TableHeaderCell style={{ width: '450px' }}>
-              <Tooltip content={COLUMN_TOOLTIPS.endpoint} relationship="description">
-                <span className={styles.helpHeader}>Endpoint</span>
-              </Tooltip>
-            </TableHeaderCell>
-            <TableHeaderCell className={styles.inputsModalityCell}>
-              <Tooltip content={COLUMN_TOOLTIPS.inputs} relationship="description">
-                <span className={styles.helpHeader}>Inputs</span>
-              </Tooltip>
-            </TableHeaderCell>
-            <TableHeaderCell className={styles.modalityCell}>
-              <Tooltip content={COLUMN_TOOLTIPS.outputs} relationship="description">
-                <span className={styles.helpHeader}>Outputs</span>
-              </Tooltip>
-            </TableHeaderCell>
-            {CAPABILITY_COLUMNS.map(({ key, label, tooltip }) => (
-              <TableHeaderCell key={key} className={styles.capabilityCell}>
-                <Tooltip content={tooltip} relationship="description">
-                  <span className={styles.helpHeader}>{label}</span>
+        <Table aria-label="Target instances" className={styles.table}>
+          <TableHeader className={styles.stickyHeader}>
+            <TableRow className={styles.headerRow}>
+              {selectionVisible && (
+                <TableHeaderCell className={styles.selectionCell}>
+                  <Checkbox
+                    aria-label="Select all shown targets"
+                    disabled={detecting || filteredTargets.length === 0}
+                    checked={selectedTargets.length === 0 ? false
+                      : selectedTargets.length === filteredTargets.length ? true : 'mixed'}
+                    onChange={(_, data) => selectShown(data.checked === true)}
+                  />
+                </TableHeaderCell>
+              )}
+              <TableHeaderCell style={{ width: '180px' }}>
+                <Tooltip content={COLUMN_TOOLTIPS.registryName} relationship="description">
+                  <span className={styles.helpHeader}>Registry Name</span>
                 </Tooltip>
               </TableHeaderCell>
-            ))}
-            <TableHeaderCell style={{ width: '160px' }}>
-              <Tooltip content={COLUMN_TOOLTIPS.parameters} relationship="description">
-                <span className={styles.helpHeader}>Parameters</span>
-              </Tooltip>
-            </TableHeaderCell>
-            {detectionVisible && <TableHeaderCell className={styles.detectionCell}>Detection</TableHeaderCell>}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {filteredTargets.map((target) => {
-            const expanded = expandedRows.has(target.target_registry_name)
-            const expandable = hasInnerTargets(target)
-            const hidden = hiddenTargetRegistryNames.has(target.target_registry_name)
-            // Extract weights from target_specific_params so we can show per-inner-target weight
-            const weights = target.target_specific_params?.weights as number[] | undefined
+              <TableHeaderCell style={{ width: '140px' }}>
+                <Tooltip content={COLUMN_TOOLTIPS.type} relationship="description">
+                  <span className={styles.helpHeader}>Type</span>
+                </Tooltip>
+              </TableHeaderCell>
+              <TableHeaderCell aria-label="Account" className={styles.accountColumn}>
+                <ContextualHelpLabel term="Account">{HELP_DEFINITIONS.targetAccount}</ContextualHelpLabel>
+              </TableHeaderCell>
+              <TableHeaderCell style={{ width: '160px' }}>
+                <Tooltip content={COLUMN_TOOLTIPS.model} relationship="description">
+                  <span className={styles.helpHeader}>Model</span>
+                </Tooltip>
+              </TableHeaderCell>
+              <TableHeaderCell style={{ width: '450px' }}>
+                <Tooltip content={COLUMN_TOOLTIPS.endpoint} relationship="description">
+                  <span className={styles.helpHeader}>Endpoint</span>
+                </Tooltip>
+              </TableHeaderCell>
+              <TableHeaderCell className={styles.inputsModalityCell}>
+                <Tooltip content={COLUMN_TOOLTIPS.inputs} relationship="description">
+                  <span className={styles.helpHeader}>Inputs</span>
+                </Tooltip>
+              </TableHeaderCell>
+              <TableHeaderCell className={styles.modalityCell}>
+                <Tooltip content={COLUMN_TOOLTIPS.outputs} relationship="description">
+                  <span className={styles.helpHeader}>Outputs</span>
+                </Tooltip>
+              </TableHeaderCell>
+              {CAPABILITY_COLUMNS.map(({ key, label, tooltip }) => (
+                <TableHeaderCell key={key} className={styles.capabilityCell}>
+                  <Tooltip content={tooltip} relationship="description">
+                    <span className={styles.helpHeader}>{label}</span>
+                  </Tooltip>
+                </TableHeaderCell>
+              ))}
+              <TableHeaderCell className={actionCellClassName}>
+                Actions
+              </TableHeaderCell>
+              {detectionVisible && <TableHeaderCell className={styles.detectionCell}>Detection</TableHeaderCell>}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {filteredTargets.map((target) => {
+              const expanded = expandedRows.has(target.target_registry_name)
+              const expandable = hasInnerTargets(target)
+              const hidden = hiddenTargetRegistryNames.has(target.target_registry_name)
+              // Extract weights from target_specific_params so we can show per-inner-target weight
+              const weights = target.target_specific_params?.weights as number[] | undefined
 
-            return (
-              <RegistryIdentityRow
-                key={target.target_registry_name}
-                name={target.target_registry_name}
-                identity={target.identifier}
-                columns={9 + CAPABILITY_COLUMNS.length + Number(selectionVisible) + Number(detectionVisible)}
-                expanded={expandedIdentities.has(target.target_registry_name)}
-                onToggle={() => toggleIdentity(target.target_registry_name)}
-                leadingCell={
-                  <>
-                    {selectionVisible && (
-                      <TableCell className={styles.selectionCell}>
-                        <Checkbox
-                          aria-label={`Select ${target.target_registry_name}`}
-                          disabled={detecting}
-                          checked={isSelected(target)}
-                          onChange={(_, data) => {
-                            setExcludedTargets((current: Set<string>) => {
-                              const next = new Set(current)
-                              if (data.checked === true) next.delete(target.target_registry_name)
-                              else next.add(target.target_registry_name)
-                              return next
-                            })
-                          }}
-                        />
-                      </TableCell>
-                    )}
-                    <TableCell className={styles.actionCell}>
-                      <Button
-                        className={styles.rowAction}
-                        appearance="subtle"
-                        size="small"
-                        icon={hidden ? <EyeRegular /> : <EyeOffRegular />}
-                        onClick={() => setTargetHidden(target, !hidden)}
-                        aria-label={`${hidden ? 'Show' : 'Hide'} ${target.target_registry_name}`}
-                        data-testid={`toggle-target-visibility-${target.target_registry_name}`}
-                      >
-                        {hidden ? 'Show' : 'Hide'}
-                      </Button>
-                    </TableCell>
-                  </>
-                }
-                nameCellClassName={styles.registryNameCell}
-                nameContent={
-                  (target.origin || isDefaultAdversarial(target)) && (
-                    <div className={styles.defaultIndicators}>
-                      {target.origin && <TargetOriginBadge origin={target.origin} />}
-                      {isDefaultAdversarial(target) && (
-                        <Badge appearance="outline" color="brand" size="small" aria-label="Default adversarial target">
-                          Adversarial
-                        </Badge>
-                      )}
-                    </div>
-                  )
-                }
-                rowClassName={mergeClasses(
-                  isDefaultAdversarial(target) && styles.defaultRow,
-                  hidden && styles.hiddenRow,
-                )}
-                rowTestId={`target-row-${target.target_registry_name}`}
-                additionalRows={
-                  expanded && target.inner_targets && (
-                    <InnerTargetRows
-                      parentKey={target.target_registry_name}
-                      innerTargets={target.inner_targets}
-                      weights={weights}
-                      selectionVisible={selectionVisible}
-                      detectionVisible={detectionVisible}
-                    />
-                  )
-                }
-              >
-                <TableCell>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    {expandable && (
-                      <Button
-                        className={styles.rowAction}
-                        appearance="subtle"
-                        size="small"
-                        icon={expanded ? <ChevronDownRegular /> : <ChevronRightRegular />}
-                        onClick={() => toggleExpanded(target.target_registry_name)}
-                        aria-label={expanded ? 'Collapse inner targets' : 'Expand inner targets'}
+              return (
+                <RegistryIdentityRow
+                  key={target.target_registry_name}
+                  name={target.target_registry_name}
+                  identity={target.identifier}
+                  identityHeading={originHeading(target.origin, 'target')}
+                  columns={8 + CAPABILITY_COLUMNS.length + Number(selectionVisible) + Number(detectionVisible)}
+                  expanded={expandedIdentities.has(target.target_registry_name)}
+                  onToggle={() => toggleIdentity(target.target_registry_name)}
+                  leadingCell={selectionVisible && (
+                    <TableCell className={styles.selectionCell}>
+                      <Checkbox
+                        aria-label={`Select ${target.target_registry_name}`}
+                        disabled={detecting}
+                        checked={isSelected(target)}
+                        onChange={(_, data) => {
+                          setExcludedTargets((current: Set<string>) => {
+                            const next = new Set(current)
+                            if (data.checked === true) next.delete(target.target_registry_name)
+                            else next.add(target.target_registry_name)
+                            return next
+                          })
+                        }}
                       />
-                    )}
-                    <Text size={200}>{targetType(target)}</Text>
-                  </div>
-                </TableCell>
-                <TableCell className={styles.accountColumn}>
-                  <AccountCell target={target} />
-                </TableCell>
-                <TableCell>
-                  <ModelCell target={target} />
-                </TableCell>
-                <TableCell>
-                  <Text size={200} className={styles.endpointCell} title={targetEndpoint(target) || undefined}>
-                    {targetEndpoint(target) || '—'}
-                  </Text>
-                </TableCell>
-                <TableCell className={styles.inputsModalityCell}>
-                  <ModalityCell modalities={target.capabilities?.supported_input_modalities} />
-                </TableCell>
-                <TableCell className={styles.modalityCell}>
-                  <ModalityCell modalities={target.capabilities?.supported_output_modalities} />
-                </TableCell>
-                <CapabilityCells target={target} />
-                <TableCell>
-                  <Text size={200} className={styles.paramsCell}>
-                    {formatParams(target.target_specific_params) || '—'}
-                  </Text>
-                </TableCell>
-                {detectionVisible && (
-                  <TableCell className={styles.detectionCell}>
-                    <span role="status">{detectionResults[target.target_registry_name]?.state ?? ''}</span>
+                    </TableCell>
+                  )}
+                  nameContent={isDefaultAdversarial(target) && (
+                    <Badge appearance="outline" color="brand" size="small" aria-label="Default adversarial target">
+                      Adversarial
+                    </Badge>
+                  )}
+                  rowClassName={mergeClasses(
+                    isDefaultAdversarial(target) && styles.defaultRow,
+                    hidden && styles.hiddenRow,
+                  )}
+                  rowTestId={`target-row-${target.target_registry_name}`}
+                  additionalRows={
+                    expanded && target.inner_targets && (
+                      <InnerTargetRows
+                        parentKey={target.target_registry_name}
+                        innerTargets={target.inner_targets}
+                        weights={weights}
+                        selectionVisible={selectionVisible}
+                        detectionVisible={detectionVisible}
+                      />
+                    )
+                  }
+                >
+                  <TableCell>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      {expandable && (
+                        <Button
+                          className={styles.rowAction}
+                          appearance="subtle"
+                          size="small"
+                          icon={expanded ? <ChevronDownRegular /> : <ChevronRightRegular />}
+                          onClick={() => toggleExpanded(target.target_registry_name)}
+                          aria-label={expanded ? 'Collapse inner targets' : 'Expand inner targets'}
+                        />
+                      )}
+                      <Text size={200}>{targetType(target)}</Text>
+                    </div>
                   </TableCell>
-                )}
-              </RegistryIdentityRow>
-            )
-          })}
-        </TableBody>
-      </Table>
-      {/* Stays mounted so screen readers announce the message when filtering hides every row. */}
-      <div role="status">
-        {noTargetsMatch && (
-          <div className={styles.noMatchState} data-testid="target-table-no-match">
-            <Text size={400}>No targets match the selected filters.</Text>
-            <Text size={200}>Try adjusting your filters.</Text>
-          </div>
-        )}
+                  <TableCell className={styles.accountColumn}>
+                    <AccountCell target={target} />
+                  </TableCell>
+                  <TableCell>
+                    <ModelCell target={target} />
+                  </TableCell>
+                  <TableCell>
+                    <Text size={200} className={styles.endpointCell} title={targetEndpoint(target) || undefined}>
+                      {targetEndpoint(target) || '—'}
+                    </Text>
+                  </TableCell>
+                  <TableCell className={styles.inputsModalityCell}>
+                    <ModalityCell modalities={target.capabilities?.supported_input_modalities} fileTypes={target.capabilities?.input_file_types} />
+                  </TableCell>
+                  <TableCell className={styles.modalityCell}>
+                    <ModalityCell modalities={target.capabilities?.supported_output_modalities} />
+                  </TableCell>
+                  <CapabilityCells target={target} />
+                  <TableCell className={actionCellClassName}>
+                    <Button
+                      className={styles.rowAction}
+                      appearance="subtle"
+                      size="small"
+                      icon={hidden ? <EyeRegular /> : <EyeOffRegular />}
+                      onClick={() => setTargetHidden(target, !hidden)}
+                      aria-label={`${hidden ? 'Show' : 'Hide'} ${target.target_registry_name}`}
+                      data-testid={`toggle-target-visibility-${target.target_registry_name}`}
+                    >
+                      {hidden ? 'Show' : 'Hide'}
+                    </Button>
+                  </TableCell>
+                  {detectionVisible && (
+                    <TableCell className={styles.detectionCell}>
+                      <span role="status">{detectionResults[target.target_registry_name]?.state ?? ''}</span>
+                    </TableCell>
+                  )}
+                </RegistryIdentityRow>
+              )
+            })}
+          </TableBody>
+        </Table>
+        {/* Stays mounted so screen readers announce the message when filtering hides every row. */}
+        <div role="status" className={styles.pinnedToView}>
+          {noTargetsMatch && (
+            <div className={styles.noMatchState} data-testid="target-table-no-match">
+              <Text size={400}>No targets match the selected filters.</Text>
+              <Text size={200}>Try adjusting your filters.</Text>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   )
