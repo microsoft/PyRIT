@@ -112,7 +112,7 @@ def runtime(tmp_path: Path) -> Generator[RuntimeLifecycle, None, None]:
 async def apply_async(runtime: RuntimeLifecycle) -> None:
     _, version = await runtime.source.read_with_version_async()
     result = runtime.begin_apply(version=version)
-    assert result["outcome"] == "accepted"
+    assert result.outcome == "accepted"
     assert runtime.apply_task is not None
     await runtime.apply_task
 
@@ -125,7 +125,7 @@ async def test_live_apply_runs_as_the_server_not_the_requesting_admin_async(*, r
 
     _, version = await runtime.source.read_with_version_async()
     with patch.object(runtime, "_apply_async", side_effect=apply_async), caller_principal_scope("admin"):
-        assert runtime.begin_apply(version=version)["outcome"] == "accepted"
+        assert runtime.begin_apply(version=version).outcome == "accepted"
         assert runtime.apply_task is not None
         await runtime.apply_task
 
@@ -138,7 +138,7 @@ async def test_runtime_readiness_reports_state_async(*, runtime: RuntimeLifecycl
         del runtime.app.state.runtime_lifecycle
     else:
         runtime.state = state
-        assert runtime.status()["state"] == state
+        assert runtime.status().state == state
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=runtime.app), base_url="http://test") as client:
         response = await client.get("/api/runtime")
     assert response.status_code == 200
@@ -491,7 +491,7 @@ async def test_mutation_failure_requires_restart_and_cannot_retry(runtime: Runti
     assert runtime.outcome == "restart-required"
     assert "secret" not in runtime.message
     _, version = await runtime.source.read_with_version_async()
-    assert runtime.begin_apply(version=version)["outcome"] == "restart-required"
+    assert runtime.begin_apply(version=version).outcome == "restart-required"
 
 
 async def test_apply_survives_client_and_concurrent_apply_is_busy(runtime: RuntimeLifecycle) -> None:
@@ -506,7 +506,7 @@ async def test_apply_survives_client_and_concurrent_apply_is_busy(runtime: Runti
     _, version = await runtime.source.read_with_version_async()
     runtime.begin_apply(version=version)
     await entered.wait()
-    assert runtime.begin_apply(version=version)["outcome"] == "busy"
+    assert runtime.begin_apply(version=version).outcome == "busy"
     assert runtime.state == "initializing"
     release.set()
     assert runtime.apply_task is not None
@@ -716,7 +716,7 @@ async def test_apply_denies_writes_but_allows_repair_reads(runtime: RuntimeLifec
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=runtime.app), base_url="http://test") as client:
             assert (await client.put("/api/config", json={})).status_code == 503
             assert (await client.get("/api/config")).status_code == 200
-            assert runtime.begin_apply(version="v")["outcome"] == "busy"
+            assert runtime.begin_apply(version="v").outcome == "busy"
 
 
 async def test_non_admin_apply_and_status_remain_denied(runtime: RuntimeLifecycle) -> None:
@@ -825,7 +825,7 @@ async def test_shutdown_drains_disconnected_requests_before_closing_async(
             lifecycle_module.close_services_async.assert_not_awaited()
             assert not shutdown.done()
             assert runtime.state == "ready"
-            assert runtime.status()["state"] == "stopping"
+            assert runtime.status().state == "stopping"
             readiness = await client.get("/api/runtime")
             assert readiness.status_code == 200
             assert readiness.json() == {
@@ -839,7 +839,7 @@ async def test_shutdown_drains_disconnected_requests_before_closing_async(
             assert liveness.json()["status"] == "healthy"
             assert (await client.post(path)).status_code == 503
             assert (await client.get("/api/config")).status_code == 503
-            assert runtime.begin_apply(version="ignored")["outcome"] == "stopping"
+            assert runtime.begin_apply(version="ignored").outcome == "stopping"
             assert runtime.apply_task is None
             if cancel_shutdown:
                 for _ in range(2):
@@ -988,8 +988,8 @@ async def test_shutdown_keeps_admission_closed_while_accepted_apply_finishes_asy
             shutdown = asyncio.create_task(shutdown_async())
             await wait_for_event_async(event=shutdown_entered, tasks=[shutdown])
             assert runtime.state == "initializing"
-            assert runtime.status()["state"] == "stopping"
-            assert runtime.begin_apply(version=version)["outcome"] == "stopping"
+            assert runtime.status().state == "stopping"
+            assert runtime.begin_apply(version=version).outcome == "stopping"
             assert (await client.post("/api/config/runtime/apply", json={"version": version})).status_code == 503
             lifecycle_module.close_services_async.assert_awaited_once()
             release.set()
@@ -998,7 +998,7 @@ async def test_shutdown_keeps_admission_closed_while_accepted_apply_finishes_asy
             assert runtime.state == "ready"
             assert runtime.generation != "original"
             assert not shutdown.done()
-            assert runtime.status()["state"] == "stopping"
+            assert runtime.status().state == "stopping"
             readiness = await client.get("/api/runtime")
             assert readiness.status_code == 200
             assert readiness.json() == {
@@ -1010,7 +1010,7 @@ async def test_shutdown_keeps_admission_closed_while_accepted_apply_finishes_asy
             assert (await client.get("/api/config")).status_code == 503
             release_request.set()
             await wait_for_completion_async(future=shutdown)
-            assert runtime.status()["state"] == "stopping"
+            assert runtime.status().state == "stopping"
             assert lifecycle_module.close_services_async.await_count == 2
         finally:
             release.set()
@@ -1432,23 +1432,21 @@ async def test_startup_lists_ignored_files_without_blocking_readiness_async(
 
     assert runtime.state == "ready"
     status = runtime.status()
-    assert status["restore_failures"] == []
-    assert [(item["kind"], item["file_name"]) for item in status["restore_ignored"]] == [
-        ("converters", "Not-A-Name.json")
-    ]
+    assert status.restore_failures == []
+    assert [(item.kind, item.file_name) for item in status.restore_ignored] == [("converters", "Not-A-Name.json")]
 
 
 async def test_fixing_the_file_and_restarting_reaches_ready_async(runtime: RuntimeLifecycle, tmp_path: Path) -> None:
     recipes = tmp_path / "recipes"
     broken = _save_recipe(recipes, kind="scorers", name="broken", document={"schema_version": 99})
     await _start_with_recipes_async(runtime, recipes=recipes)
-    assert runtime.status()["restore_failures"][0]["reason"] == "newer_schema_version"
+    assert runtime.status().restore_failures[0].reason == "newer_schema_version"
 
     broken.unlink()
     await _start_with_recipes_async(runtime, recipes=recipes)
 
     assert (runtime.state, runtime.outcome) == ("ready", "success")
-    assert runtime.status()["restore_failures"] == []
+    assert runtime.status().restore_failures == []
 
 
 async def test_apply_with_an_unrestorable_entry_keeps_the_new_version_async(
@@ -1464,7 +1462,7 @@ async def test_apply_with_an_unrestorable_entry_keeps_the_new_version_async(
     _, current_version = await runtime.source.read_with_version_async()
     assert (runtime.state, runtime.outcome) == ("failed", "restore-failed")
     assert runtime.version == current_version
-    assert runtime.status()["restore_failures"][0]["reason"] == "unknown_class"
+    assert runtime.status().restore_failures[0].reason == "unknown_class"
     config.apply_prepared_reinitialization_async.assert_awaited_once()
 
 
@@ -1559,7 +1557,7 @@ async def test_a_failure_before_replacement_keeps_the_restore_report_async(
     await apply_async(runtime)
 
     assert (runtime.state, runtime.outcome) == ("failed", "invalid-configuration")
-    assert [failure["name"] for failure in runtime.status()["restore_failures"]] == ["broken"]
+    assert [failure.name for failure in runtime.status().restore_failures] == ["broken"]
 
 
 async def test_restore_cancellation_propagates_from_startup_async(runtime: RuntimeLifecycle, tmp_path: Path) -> None:
@@ -1619,7 +1617,7 @@ async def test_fixing_the_file_and_applying_restores_the_entry_async(runtime: Ru
     recipes = tmp_path / "recipes"
     _save_recipe(recipes, kind="targets", name="ghost", document=_BROKEN_TARGET)
     await _start_with_recipes_async(runtime, recipes=recipes)
-    assert [failure["name"] for failure in runtime.status()["restore_failures"]] == ["ghost"]
+    assert [failure.name for failure in runtime.status().restore_failures] == ["ghost"]
     _save_recipe(recipes, kind="targets", name="ghost", document=_RESTORABLE_TARGET)
     config = await runtime._load_async()
     config.apply_prepared_reinitialization_async.side_effect = lambda **_: TargetRegistry.reset_registry_singleton()
@@ -1628,7 +1626,7 @@ async def test_fixing_the_file_and_applying_restores_the_entry_async(runtime: Ru
     await apply_async(runtime)
 
     assert (runtime.state, runtime.outcome) == ("ready", "success")
-    assert runtime.status()["restore_failures"] == []
+    assert runtime.status().restore_failures == []
     assert isinstance(TargetRegistry.get_registry_singleton().instances.get("ghost"), OpenAIChatTarget)
 
 
@@ -1665,3 +1663,45 @@ async def test_administrators_see_the_failures_while_other_routes_wait_for_ready
     assert status.status_code == 200
     assert [failure["name"] for failure in status.json()["restore_failures"]] == ["ghost"]
     assert targets.status_code == 503
+
+
+def test_runtime_status_and_apply_publish_the_same_response_contract():
+    app = FastAPI()
+    app.include_router(configuration.router, prefix="/api")
+    schema = app.openapi()
+    for path, method, code in (("/api/config/runtime", "get", "200"), ("/api/config/runtime/apply", "post", "202")):
+        response = schema["paths"][path][method]["responses"][code]["content"]["application/json"]["schema"]
+        model = schema["components"]["schemas"][response["$ref"].split("/")[-1]]
+        assert set(model["required"]) == {
+            "state",
+            "generation",
+            "version",
+            "outcome",
+            "message",
+            "enabled",
+            "applying",
+            "restore_failures",
+            "restore_ignored",
+        }
+        assert model["properties"]["restore_failures"]["items"]["$ref"].endswith("/RestoreFailure")
+        assert model["properties"]["restore_ignored"]["items"]["$ref"].endswith("/IgnoredRecipeFile")
+
+
+async def test_apply_reports_unsupported_topology_without_changing_runtime_status_async(
+    runtime: RuntimeLifecycle,
+) -> None:
+    runtime.topology_supported = False
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=runtime.app), base_url="http://test") as client:
+        before = (await client.get("/api/config/runtime")).json()
+        response = await client.post("/api/config/runtime/apply", json={"version": "v"})
+        after = (await client.get("/api/config/runtime")).json()
+
+    assert response.status_code == 202
+    assert response.json() == {
+        **before,
+        "outcome": "unsupported",
+        "message": "Reinitialization requires one backend worker and one replica.",
+    }
+    assert response.json()["enabled"] is False
+    assert after == before
+    assert runtime.apply_task is None

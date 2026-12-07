@@ -15,7 +15,7 @@ import json
 import logging
 import uuid
 from bisect import bisect_right
-from collections import OrderedDict, deque
+from collections import Counter, OrderedDict, deque
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -26,12 +26,11 @@ from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import TypeAdapter, ValidationError
 
-from pyrit.analytics import compute_outcome_statistics, count_execution_units
+from pyrit.analytics import compute_outcome_statistics
 from pyrit.analytics.outcome_statistics import success_percentage
 from pyrit.analytics.scenario_statistics import (
-    ScenarioAttempt,
-    ScenarioExecutionUnit,
-    resolve_execution_unit,
+    count_scenario_run,
+    parse_plan_identity,
     select_execution_attack_result_ids,
 )
 from pyrit.auth import caller_principal_context, caller_principal_scope, get_caller_principal
@@ -72,13 +71,12 @@ from pyrit.models import (
     SCENARIO_CONVERSATIONS_METADATA_KEY,
     SCENARIO_RUN_PLAN_METADATA_KEY,
     SCENARIO_RUN_STARTED_AT_METADATA_KEY,
-    AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
-    AttackResultMetadata,
     ComponentIdentifier,
     ScenarioActiveConversation,
     ScenarioAttackResultDelta,
+    ScenarioDatasetPreparation,
     ScenarioHierarchyNode,
     ScenarioHierarchyProjection,
     ScenarioIdentifier,
@@ -204,8 +202,6 @@ _SAFE_SCENARIO_PARAMETER_NAMES = frozenset(
         "version",
     }
 )
-_HISTORY_ATOMIC_GROUPS_ADAPTER = TypeAdapter(list[ScenarioRunPlanAtomicGroup])
-_HISTORY_SEED_ID_MAP_ADAPTER = TypeAdapter(list[dict[str, str]])
 _STARTED_AT_ADAPTER = TypeAdapter(datetime)
 
 
@@ -252,6 +248,7 @@ class _ActiveTask:
     cancellation_reason: str = _USER_CANCELLATION_REASON
     cancellation_error_type: str = "CancelledError"
     retain_error_on_terminalization: bool = False
+    prepare_datasets: bool = False
     # Captured at admission so a run queued behind another caller's run acts for its own caller.
     caller_principal: str | None = None
 
@@ -783,10 +780,10 @@ class ScenarioRunService:
         """
         Initialize and schedule a scenario run.
 
-        Performs all validation and initialization eagerly (initializers, target
-        resolution, technique validation, scenario.initialize_async) so errors are
-        returned immediately. On success, starts execution when idle or appends
-        the initialized run to the FIFO waiting queue.
+        Validates configuration eagerly. A fresh background-preparation request checks its
+        sources without fetching and persists a pending run; other requests finish
+        initialization before admission. On success, starts preparation/execution when
+        idle or appends the run to the FIFO queue.
 
         Args:
             request: The run request with scenario name, target, and options.
@@ -872,6 +869,7 @@ class ScenarioRunService:
             scenario_registry_name=request.scenario_name,
             created_at=persisted.creation_time,
             enqueued_at=datetime.now(UTC),
+            prepare_datasets=request.prepare_in_background and not request.scenario_result_id,
             caller_principal=get_caller_principal(),
         )
         await self._enqueue_run_async(scheduled=scheduled)
@@ -1007,7 +1005,7 @@ class ScenarioRunService:
                 fresh scenario result.
 
         Returns:
-            _PreparedRun: The initialized scenario and its scoped default.
+            _PreparedRun: The initialized or pending scenario and its scoped default.
 
         Raises:
             ValueError: If scenario, target, initializer, or technique cannot be found.
@@ -1211,18 +1209,6 @@ class ScenarioRunService:
             sort_by=sort_by,
         )
         plans = {record.scenario_result_id: self._parse_history_plan(record=record) for record in records}
-        # Memory resolves units against every persisted plan. Runs whose plan this service
-        # rejects must fall back to legacy unit identity, which needs a plan-free aggregate.
-        unusable_plan_ids = [
-            record.scenario_result_id
-            for record in records
-            if record.plan_atomic_groups is not None and plans[record.scenario_result_id] is None
-        ]
-        if unusable_plan_ids:
-            aggregates = {
-                **aggregates,
-                **(await self._memory.get_scenario_history_aggregates_async(scenario_result_ids=unusable_plan_ids)),
-            }
         aggregates = await self._recount_with_sdk_statistics_async(aggregates=aggregates, plans=plans)
         linked_ids = {record.operation_id for record in records if record.operation_id is not None}
         operation_names = (
@@ -1899,6 +1885,7 @@ class ScenarioRunService:
                 self._resolved_role_metadata,
                 expected_references=(initial_metadata or {}).get("scenario_expected_role_references_v1"),
             ),
+            defer_dataset_preparation=request.prepare_in_background and not request.scenario_result_id,
             initial_metadata={
                 **(initial_metadata or {}),
                 _SCHEDULER_METADATA_KEY: _SCHEDULER_METADATA_VALUE,
@@ -1927,7 +1914,7 @@ class ScenarioRunService:
         """
         Execute a scenario run (background task entry point).
 
-        Only calls scenario.run_async on the already-initialized scenario.
+        Completes deferred initialization before calling scenario.run_async.
 
         Terminal handoff releases executable objects. Bounded error evidence is
         retained separately for later status polling.
@@ -1941,6 +1928,8 @@ class ScenarioRunService:
 
         try:
             with override_default_adversarial_target(active.adversarial_target):
+                if active.prepare_datasets:
+                    await active.scenario.initialize_async()
                 await active.scenario.run_async()
 
         except asyncio.CancelledError:
@@ -2187,6 +2176,7 @@ class ScenarioRunService:
             scenario_registry_name=plan.scenario_registry_name if plan else None,
             scenario_version=scenario_result.scenario_version,
             status=status,
+            dataset_preparation_pending=ScenarioDatasetPreparation.is_pending(metadata=scenario_result.metadata),
             created_at=scenario_result.creation_time,
             started_at=self._load_started_at(scenario_result=scenario_result),
             updated_at=updated_at,
@@ -2230,42 +2220,45 @@ class ScenarioRunService:
         if record.plan_atomic_groups is None:
             return None
         try:
-            raw_atomic_groups = (
-                json.loads(record.plan_atomic_groups)
-                if isinstance(record.plan_atomic_groups, str)
-                else record.plan_atomic_groups
+            atomic_groups, _ = parse_plan_identity(
+                raw_atomic_groups=record.plan_atomic_groups, raw_seed_map=record.plan_seed_id_map
             )
-            atomic_groups = _HISTORY_ATOMIC_GROUPS_ADAPTER.validate_python(raw_atomic_groups)
-            group_ids = [group.id for group in atomic_groups]
-            if len(group_ids) != len(set(group_ids)):
-                raise ValueError("duplicate atomic group IDs")
-            raw_seed_map = (
-                json.loads(record.plan_seed_id_map)
-                if isinstance(record.plan_seed_id_map, str)
-                else record.plan_seed_id_map or []
-            )
-            seed_hash_by_id: dict[str, str] = {}
-            for seed in _HISTORY_SEED_ID_MAP_ADAPTER.validate_python(raw_seed_map):
-                seed_id = seed.get("id")
-                objective_sha256 = seed.get("objective_sha256")
-                if not seed_id or not objective_sha256:
-                    raise ValueError("seed projection is missing required identity fields")
-                previous_hash = seed_hash_by_id.get(seed_id)
-                if previous_hash is not None and previous_hash != objective_sha256:
-                    raise ValueError("conflicting objective hashes for seed group")
-                seed_hash_by_id[seed_id] = objective_sha256
-            for group in atomic_groups:
-                if len(group.seed_group_ids) != len(set(group.seed_group_ids)):
-                    raise ValueError("duplicate seed group IDs within atomic group")
-                if set(group.seed_group_ids) - seed_hash_by_id.keys():
-                    raise ValueError("atomic group references unknown seed groups")
             return atomic_groups
-        except (json.JSONDecodeError, ValidationError, ValueError):
+        except ValueError:
             logger.warning(
                 "Scenario run %s has an incomplete persisted plan; using legacy history totals.",
                 record.scenario_result_id,
             )
             return None
+
+    @staticmethod
+    def _history_dataset_preparation_pending(*, record: ScenarioHistoryRunRecord) -> bool:
+        """
+        Read whether one history row's run has not finished preparing its datasets.
+
+        A row whose stored state is malformed, including a JSON null, is logged and reported as pending
+        so History still lists every run but offers no Resume for it. Detail and progress reads raise.
+
+        Returns:
+            bool: True if the run recorded pending or malformed preparation; False if it recorded none.
+        """
+        if not record.dataset_preparation_present:
+            return False
+        try:
+            stored = record.dataset_preparation
+            if stored is None:
+                # The container projection reads a stored JSON null, and any scalar on SQL Server, as None.
+                raise ValueError("dataset-preparation state is not an object")
+            if isinstance(stored, str):
+                stored = json.loads(stored)
+            return ScenarioDatasetPreparation.is_pending(metadata={ScenarioDatasetPreparation.METADATA_KEY: stored})
+        except ValueError as error:
+            logger.warning(
+                "Run %s has malformed dataset-preparation state; reporting it as not resumable: %s",
+                record.scenario_result_id,
+                error,
+            )
+            return True
 
     async def _recount_with_sdk_statistics_async(
         self,
@@ -2275,10 +2268,10 @@ class ScenarioRunService:
         max_deltas: int | None = None,
     ) -> dict[str, ScenarioHistoryAggregate]:
         """
-        Recount runs the SQL aggregate can't resolve with the shared statistics.
+        Recount runs the history aggregate can't resolve with the shared statistics.
 
         Attempts identified only by their atomic identifier's seeds need the logical seed group derived
-        from those seeds, which only ``pyrit.analytics.scenario_statistics`` can do. Those runs are loaded
+        from those seeds, and the history aggregate does not read atomic identifiers. Those runs are loaded
         and counted the same way as run detail, so the history list never disagrees with it.
 
         Returns:
@@ -2318,105 +2311,11 @@ class ScenarioRunService:
                         run_id,
                     )
             plan_lookup = ScenarioPlanLookup.from_plan(plan=saved_plan)
-            attempts: list[ScenarioAttempt] = []
-            for summary in all_summaries:
-                atomic_name = str(summary.attribution_data.get("parent_collection") or "")
-                eval_hash = summary.attribution_data.get("parent_eval_hash")
-                attr_seed = summary.attribution_data.get("seed_group_id")
-                typed_identifier = (
-                    AtomicAttackIdentifier.from_component_identifier(summary.atomic_attack_identifier)
-                    if isinstance(summary.atomic_attack_identifier, ComponentIdentifier)
-                    else None
-                )
-                unit = resolve_execution_unit(
-                    atomic_attack_name=atomic_name,
-                    technique_eval_hash=str(eval_hash) if eval_hash is not None else None,
-                    attributed_seed_group_id=str(attr_seed) if attr_seed else None,
-                    atomic_attack_identifier=typed_identifier,
-                    objective=summary.objective,
-                    objective_sha256=summary.objective_sha256,
-                    plan_lookup=plan_lookup,
-                )
-                res_metadata = AttackResultMetadata.from_metadata(metadata=summary.attribution_data)
-                attempts.append(
-                    ScenarioAttempt(
-                        unit=unit,
-                        atomic_attack_name=atomic_name,
-                        outcome=summary.outcome,
-                        timestamp=summary.timestamp,
-                        attempt_id=summary.attack_result_id,
-                        total_retries=summary.total_retries,
-                        result_role=res_metadata.result_role,
-                        attempt_index=res_metadata.attempt_index,
-                        child_attack_result_ids=summary.child_attack_result_ids,
-                    )
-                )
-            attempts.sort(key=lambda a: (a.timestamp, a.attempt_id))
-            attempts_by_unit: dict[ScenarioExecutionUnit, list[ScenarioAttempt]] = {}
-            for a in attempts:
-                attempts_by_unit.setdefault(a.unit, []).append(a)
-
-            if saved_plan is not None:
-                planned_units = list(
-                    dict.fromkeys(
-                        ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id=seed_id)
-                        for group in saved_plan.atomic_groups
-                        for seed_id in group.seed_group_ids
-                    )
-                )
-                counted_units = planned_units
-                planned = len(planned_units)
-            else:
-                counted_units = list(attempts_by_unit.keys())
-                planned = None
-
-            overall = count_execution_units(
-                units=counted_units,
-                attempts_by_unit=attempts_by_unit,
-                planned=planned,
-                producer_attempts=attempts,
+            attempts = [summary.to_scenario_attempt(plan_lookup=plan_lookup) for summary in all_summaries]
+            run_counts = count_scenario_run(
+                attempts=attempts, atomic_groups=saved_plan.atomic_groups if saved_plan is not None else None
             )
-
-            recounted_group_counts: dict[str, ScenarioProgressCounts] = {}
-            if saved_plan is not None:
-                for group in saved_plan.atomic_groups:
-                    g_units = [
-                        ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id=seed_id)
-                        for seed_id in group.seed_group_ids
-                    ]
-                    g_producer_attempts = [a for a in attempts if a.unit.atomic_group_id == group.id]
-                    g_counts = count_execution_units(
-                        units=g_units,
-                        attempts_by_unit=attempts_by_unit,
-                        planned=len(g_units),
-                        producer_attempts=g_producer_attempts,
-                    )
-                    recounted_group_counts[group.id] = g_counts
-
-                unplanned_group_ids = {a.unit.atomic_group_id for a in attempts} - {
-                    g.id for g in saved_plan.atomic_groups
-                }
-                for gid in unplanned_group_ids:
-                    g_units = [u for u in attempts_by_unit if u.atomic_group_id == gid]
-                    g_producer_attempts = [a for a in attempts if a.unit.atomic_group_id == gid]
-                    g_counts = count_execution_units(
-                        units=g_units,
-                        attempts_by_unit=attempts_by_unit,
-                        planned=None,
-                        producer_attempts=g_producer_attempts,
-                    )
-                    recounted_group_counts[gid] = g_counts
-            else:
-                for gid in {a.unit.atomic_group_id for a in attempts}:
-                    g_units = [u for u in attempts_by_unit if u.atomic_group_id == gid]
-                    g_producer_attempts = [a for a in attempts if a.unit.atomic_group_id == gid]
-                    g_counts = count_execution_units(
-                        units=g_units,
-                        attempts_by_unit=attempts_by_unit,
-                        planned=None,
-                        producer_attempts=g_producer_attempts,
-                    )
-                    recounted_group_counts[gid] = g_counts
+            overall = run_counts.overall
 
             is_truncated = max_deltas is not None and len(all_summaries) >= max_deltas
             raw_total_errors = (
@@ -2428,7 +2327,7 @@ class ScenarioRunService:
                 aggregates[run_id].raw_total_retries
                 if is_truncated
                 else ScenarioProgressReadModel.total_retry_pressure(
-                    attempts_per_unit=(len(a) for a in attempts_by_unit.values()),
+                    attempts_per_unit=Counter(a.unit for a in attempts).values(),
                     persisted_retries=(d.total_retries for d in all_summaries),
                 )
             )
@@ -2437,7 +2336,7 @@ class ScenarioRunService:
                 if is_truncated
                 else sum(1 for d in all_summaries if d.has_retries or d.total_retries > 0)
             )
-            merged_group_counts = {**aggregates[run_id].group_counts, **recounted_group_counts}
+            merged_group_counts = {**aggregates[run_id].group_counts, **run_counts.atomic_groups}
 
             recounted[run_id] = replace(
                 aggregates[run_id],
@@ -2559,6 +2458,7 @@ class ScenarioRunService:
             scenario_registry_name=record.scenario_registry_name,
             scenario_version=record.scenario_version,
             status=status,
+            dataset_preparation_pending=self._history_dataset_preparation_pending(record=record),
             created_at=record.created_at,
             started_at=record.started_at,
             updated_at=max(timestamps),
@@ -2982,6 +2882,7 @@ class ScenarioRunService:
         if header_result is None:
             return None
 
+        preparing = ScenarioDatasetPreparation.is_pending(metadata=header_result.metadata)
         try:
             plan = self._load_run_plan(scenario_result=header_result)
         except (ValidationError, ValueError):
@@ -2991,12 +2892,17 @@ class ScenarioRunService:
             )
             plan = None
         plan_complete = plan is not None
-        cursor = self._decode_progress_cursor(since=since, scenario_result_id=scenario_result_id)
+        cursor, cursor_is_live = self._decode_progress_cursor(since=since, scenario_result_id=scenario_result_id)
         terminal = header_result.scenario_run_state in (
             ScenarioRunState.COMPLETED,
             ScenarioRunState.FAILED,
             ScenarioRunState.CANCELLED,
         )
+        if terminal and cursor_is_live:
+            # Concurrent attacks may save a result after a later-stamped one, so a cursor issued while
+            # the run was live can be past results saved since. Every result is saved before the run
+            # stops, so a stopped run answers that cursor from its first result; clients merge by ID.
+            cursor = None
         objective_scorer_identifier = header_result.objective_scorer_identifier
         if not isinstance(objective_scorer_identifier, ComponentIdentifier):
             objective_scorer_identifier = None
@@ -3007,6 +2913,10 @@ class ScenarioRunService:
             active_group_ids=active_group_ids,
             terminal=terminal,
             objective_scorer_identifier=objective_scorer_identifier,
+            # Results read after a preparing header may belong to the plan preparation is
+            # about to save; report none so the caller's cursor stays put and its next poll
+            # receives that plan.
+            max_deltas=0 if preparing else None,
         )
         progress = self._build_progress_response(
             header_result=header_result,
@@ -3019,6 +2929,7 @@ class ScenarioRunService:
             terminal=terminal,
             queue_position=queue_position,
             active_scenario_result_id=active_scenario_result_id,
+            preparing=preparing,
         )
         progress.recorded_conversations = self._recorded_conversations(header_result)
         if header_result.operation_id is not None:
@@ -3039,6 +2950,7 @@ class ScenarioRunService:
         terminal: bool,
         queue_position: int | None,
         active_scenario_result_id: str | None,
+        preparing: bool = False,
     ) -> ScenarioRunProgress:
         if len(progress_snapshot.deltas) != len(progress_snapshot.results):
             raise ValueError("Scenario progress deltas and results have different lengths.")
@@ -3060,9 +2972,11 @@ class ScenarioRunService:
         deltas = progress_snapshot.deltas[start:end]
         results = list(progress_snapshot.results[start:end])
         has_more = end < len(progress_snapshot.deltas)
-        response_plan = progress_snapshot.plan if since is None else None
+        response_plan = progress_snapshot.plan if since is None and not preparing else None
         next_cursor = (
-            self._encode_progress_cursor(scenario_result_id=scenario_result_id, delta=deltas[-1]) if deltas else since
+            self._encode_progress_cursor(scenario_result_id=scenario_result_id, delta=deltas[-1], live=not terminal)
+            if deltas
+            else since
         )
         scenario_identifier = header_result.scenario_identifier
         target, datasets_used, scenario_parameters = self._safe_run_metadata(scenario_identifier=scenario_identifier)
@@ -3076,6 +2990,7 @@ class ScenarioRunService:
         scenario_identity.parameters = filter_sensitive_fields(scenario_identity.parameters)
         return ScenarioRunProgress(
             run=ScenarioProgressHeader(
+                dataset_preparation_pending=preparing,
                 scenario_result_id=scenario_result_id,
                 scenario_name=header_result.scenario_name,
                 scenario_registry_name=plan.scenario_registry_name if plan else None,
@@ -3108,13 +3023,17 @@ class ScenarioRunService:
         )
 
     @staticmethod
-    def _encode_progress_cursor(*, scenario_result_id: str, delta: ScenarioAttackResultDelta) -> str:
-        payload = {
+    def _encode_progress_cursor(
+        *, scenario_result_id: str, delta: ScenarioAttackResultDelta, live: bool = False
+    ) -> str:
+        payload: dict[str, Any] = {
             "v": 1,
             "run": scenario_result_id,
             "timestamp": delta.timestamp.isoformat(),
             "attack_result_id": delta.attack_result_id,
         }
+        if live:
+            payload["live"] = True
         return base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
 
     @staticmethod
@@ -3122,9 +3041,19 @@ class ScenarioRunService:
         *,
         since: str | None,
         scenario_result_id: str,
-    ) -> AttackResultKeysetCursor | None:
+    ) -> tuple[AttackResultKeysetCursor | None, bool]:
+        """
+        Decode a progress cursor.
+
+        Returns:
+            tuple[AttackResultKeysetCursor | None, bool]: The keyset position, and whether it was
+                issued while the run was live.
+
+        Raises:
+            ValueError: If the cursor is malformed or belongs to another run.
+        """
         if since is None:
-            return None
+            return None, False
         try:
             padded = since + "=" * (-len(since) % 4)
             payload = json.loads(base64.urlsafe_b64decode(padded).decode())
@@ -3141,7 +3070,8 @@ class ScenarioRunService:
             raise ValueError("Malformed scenario progress cursor.") from exc
         if timestamp.tzinfo is None:
             raise ValueError("Cursor timestamp must include a timezone.")
-        return AttackResultKeysetCursor(timestamp=timestamp, attack_result_id=attack_result_id)
+        live = payload.get("live") is True
+        return AttackResultKeysetCursor(timestamp=timestamp, attack_result_id=attack_result_id), live
 
     async def _get_hierarchy_aggregate_async(
         self, *, scenario_result_id: str, plan: ScenarioRunPlan | None
@@ -3150,7 +3080,7 @@ class ScenarioRunService:
         Read exact shared run statistics independently of the selected hierarchy page.
 
         Returns:
-            ScenarioHistoryAggregate: The same SQL/SDK aggregate used by saved-run history.
+            ScenarioHistoryAggregate: The same aggregate used by saved-run history.
         """
         aggregates = await self._memory.get_scenario_history_aggregates_async(
             scenario_result_ids=[scenario_result_id],

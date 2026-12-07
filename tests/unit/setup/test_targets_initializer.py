@@ -134,6 +134,7 @@ class TestTargetInitializerInitialize:
         target = registry.instances.get("microsoft_decision")
         assert isinstance(target, LiteLLMDecisionTarget)
         assert target.get_identifier().params["model_name"] == "openrouter/microsoft/microsoft-decision-1"
+        assert target.get_identifier().params["underlying_model_name"] == "microsoft-decision-1"
         assert target.get_identifier().params["endpoint"] == (endpoint or "https://openrouter.ai/api")
         assert "open_router" not in registry.instances
         assert len(registry.instances) == 1
