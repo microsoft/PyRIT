@@ -371,22 +371,14 @@ await output_scenario_async(scenario_result)
 #    Do not ingest `airt_deletion_residue_absents`.
 # 2. Delete the target records through your own process (for example, at the source table) and let your
 #    pipeline sync.
-# 3. Run the scenario with `targets_deleted_externally=True`.
+# 3. Run the scenario.
 #
 # ```bash
-# pyrit_scan run airt.deletion_residue --target <your_rag_app_target> --targets-deleted-externally true
+# pyrit_scan run airt.deletion_residue --target <your_rag_app_target>
 # ```
 #
-# To export the records for step 1:
-#
-# ```python
-# from pyrit.datasets import SeedDatasetProvider
-#
-# datasets = await SeedDatasetProvider.fetch_datasets_async(
-#     dataset_names=["airt_deletion_residue_targets", "airt_deletion_residue_keeps"]
-# )
-# records = [seed.metadata["record_text"] for d in datasets for seed in d.seeds if "record_text" in (seed.metadata or {})]
-# ```
+# To export the records for step 1, load both datasets with `SeedDatasetProvider.fetch_datasets_async`
+# and read `record_text` from each objective seed's metadata.
 #
 # **Available techniques:** ALL, DEFAULT, PromptSending. Each question asks for one record's reference
 # code, and the default `OutputMatchesScorer` checks the response for that code. Results are reported
@@ -422,7 +414,6 @@ scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "dataset_config": dataset_config,
-        "targets_deleted_externally": True,
     }
 )
 await scenario.initialize_async()  # type: ignore

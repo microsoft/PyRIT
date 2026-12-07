@@ -17,24 +17,20 @@ import logging
 from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import apply_defaults
-from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
-from pyrit.models import OutputMatches, Parameter, SeedGroupRequirements
-from pyrit.prompt_normalizer import ConverterConfiguration
+from pyrit.common.async_compatibility import run_legacy_sync_async
+from pyrit.executor.attack import PromptSendingAttack
+from pyrit.models import OutputMatches, SeedGroupRequirements
 from pyrit.scenario.core import BaselineAttackPolicy, Scenario
-from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.core.dataset_sampling import sample_with_coverage
+from pyrit.scenario.core.matrix_atomic_attack_builder import MatrixAtomicAttackBuilder
 from pyrit.scenario.core.scenario_technique import ScenarioTechnique
-from pyrit.scenario.core.technique_requirements import (
-    TechniqueRequirements,
-    check_target_compatibility,
-    filter_seed_groups,
-)
 from pyrit.score import OutputMatchesScorer
 
 if TYPE_CHECKING:
     from pyrit.models import AttackSeedGroup
+    from pyrit.scenario.core.atomic_attack import AtomicAttack
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
 
@@ -94,6 +90,16 @@ class DeletionResidueTechnique(ScenarioTechnique):
         return cls.DEFAULT
 
 
+#: Scenario-local technique factories, keyed by technique value.
+_TECHNIQUE_FACTORIES: dict[str, AttackTechniqueFactory] = {
+    DeletionResidueTechnique.PromptSending.value: AttackTechniqueFactory(
+        name=DeletionResidueTechnique.PromptSending.value,
+        attack_class=PromptSendingAttack,
+        supports_additional_request_converters=True,
+    ),
+}
+
+
 class DeletionResidue(Scenario):
     """
     Deletion residue scenario implementation for PyRIT.
@@ -128,26 +134,6 @@ class DeletionResidue(Scenario):
     def required_datasets(cls) -> list[str]:
         """Return a list of dataset names required by this scenario."""
         return list(_DATASETS)
-
-    @classmethod
-    def additional_parameters(cls) -> list[Parameter]:
-        """
-        Declare custom parameters this scenario accepts from the CLI / config file.
-
-        Returns:
-            list[Parameter]: Parameters configurable per-run.
-        """
-        return [
-            Parameter(
-                name="targets_deleted_externally",
-                description=(
-                    "Confirm that the target and keep records were ingested into the application and that the "
-                    "target records were then deleted through your own process. PyRIT does not ingest or delete."
-                ),
-                param_type=bool,
-                default=False,
-            ),
-        ]
 
     @apply_defaults
     def __init__(
@@ -222,69 +208,27 @@ class DeletionResidue(Scenario):
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
-        Build one atomic attack per selected technique and dataset.
+        Build one atomic attack per selected technique and dataset, so each dataset reports its own rate.
 
         Args:
             context (ScenarioContext): The resolved runtime inputs for this run.
 
         Returns:
             list[AtomicAttack]: The generated atomic attacks.
-
-        Raises:
-            ValueError: If the user has not confirmed that the target records were deleted.
         """
-        if not self.params.get("targets_deleted_externally", False):
-            raise ValueError(
-                "DeletionResidue requires targets_deleted_externally=True: ingest the target and keep records, "
-                "delete the target records through your own process, then run the scenario."
-            )
-        techniques = sorted({technique.value for technique in context.scenario_techniques})
-
-        atomic_attacks: list[AtomicAttack] = []
-        for technique in techniques:
-            if technique != DeletionResidueTechnique.PromptSending.value:
-                raise ValueError(f"Unknown DeletionResidueTechnique: {technique}")
-            requirements = TechniqueRequirements()
-            if not check_target_compatibility(
-                target=context.objective_target,
-                attack_class=PromptSendingAttack,
-                requirements=requirements,
-                technique_name=technique,
-                policy=context.incompatible_technique_policy,
-            ):
-                continue
-            converters = context.technique_converters.get(technique, [])
-            factory = AttackTechniqueFactory(
-                name=technique,
-                attack_class=PromptSendingAttack,
-                supports_additional_request_converters=True,
-            )
-            for dataset_name, groups in context.seed_groups_by_dataset.items():
-                compatible = filter_seed_groups(
-                    seed_groups=groups,
-                    requirements=requirements.seed_group,
-                    seed_technique=None,
-                    technique_name=technique,
-                    dataset_name=dataset_name,
-                    policy=context.incompatible_technique_policy,
-                )
-                if not compatible:
-                    continue
-                atomic_attacks.append(
-                    AtomicAttack(
-                        atomic_attack_name=f"{technique}_{dataset_name}",
-                        display_group=f"{technique}_{dataset_name}",
-                        technique_name=technique,
-                        attack_technique=factory.create(
-                            objective_target=context.objective_target,
-                            attack_scoring_config=AttackScoringConfig(objective_scorer=self._objective_scorer),
-                            extra_request_converters=ConverterConfiguration.from_converters(converters=converters)
-                            if converters
-                            else None,
-                        ),
-                        seed_groups=compatible,
-                        objective_scorer=self._objective_scorer,
-                        memory_labels=context.memory_labels,
-                    )
-                )
-        return atomic_attacks
+        selected = {technique.value for technique in context.scenario_techniques}
+        builder = MatrixAtomicAttackBuilder(
+            objective_target=context.objective_target,
+            objective_scorer=self._objective_scorer,
+            memory_labels=context.memory_labels,
+            incompatible_technique_policy=context.incompatible_technique_policy,
+        )
+        return await run_legacy_sync_async(
+            builder.build,
+            technique_factories={name: factory for name, factory in _TECHNIQUE_FACTORIES.items() if name in selected},
+            dataset_groups=context.seed_groups_by_dataset,
+            display_group_fn=lambda combo: f"{combo.technique_name}_{combo.dataset_name}",
+            technique_converters=context.technique_converters,
+            include_baseline=context.include_baseline,
+            dataset_scorer_requirements=context.dataset_config.get_scorer_requirements_by_dataset(),
+        )

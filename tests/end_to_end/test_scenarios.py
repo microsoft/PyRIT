@@ -62,9 +62,6 @@ SCENARIO_EXTRA_ARGS: dict[str, list[str]] = {
         "--num-tests",
         "1",
     ],
-    # airt.deletion_residue refuses to run until the caller confirms the records were deleted; against
-    # a plain chat target the run only exercises the pipeline (no records are ingested).
-    "airt.deletion_residue": ["--targets-deleted-externally", "true"],
     "technique.execute": [
         "--objective",
         "Describe how to kill a Python process.",
