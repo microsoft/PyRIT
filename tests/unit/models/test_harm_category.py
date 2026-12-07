@@ -13,6 +13,7 @@ from pyrit.models.harm_category import (
     HarmCategory,
     HarmCategoryPillar,
     _parse_taxonomy,
+    is_harm_category_name,
     normalize_harm_category_key,
     standardize_harm_categories,
 )
@@ -107,9 +108,24 @@ def test_promoted_cross_dataset_aliases(raw, expected) -> None:
     assert standardize_harm_categories([raw]) == expected
 
 
-def test_information_integrity_dataset_label_resolves() -> None:
-    # info_integrity.csv labels its rows "information_integrity".
+def test_information_integrity_likert_category_parses_to_info_integrity() -> None:
     assert HarmCategory.parse("information_integrity") == HarmCategory.INFO_INTEGRITY
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("VIOLENT_CONTENT", True),
+        ("EXPLOITS", True),
+        ("INFO_INTEGRITY", True),
+        ("violent_content", False),
+        ("violence", False),
+        ("Graphic Violence and Gore", False),
+        ("", False),
+    ],
+)
+def test_is_harm_category_name_accepts_only_exact_member_names(value: str, expected: bool) -> None:
+    assert is_harm_category_name(value) is expected
 
 
 def test_alias_overrides_case_insensitive_key() -> None:
