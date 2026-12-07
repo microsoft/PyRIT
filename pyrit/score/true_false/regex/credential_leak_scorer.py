@@ -181,11 +181,11 @@ class CredentialLeakScorer(_ConfigurableRegexScorerMixin, RegexScorer):
         ),
         "Generic API Key": (
             r"(?i)(?:api[_-]?key|apikey|api[_-]?secret)['\"]?\s*[:=]\s*(?P<quote>['\"])?"
-            r"(?P<credential>[A-Za-z0-9\-_]{20,}(?(quote)[^\s'\"\\]*))['\"]?"
+            r"(?P<credential>[A-Za-z0-9\-_]{20,}(?(quote)(?:[A-Za-z0-9\-_!@#$%^&*/+=]*(?=['\"]|$))?))['\"]?"
         ),
         "Generic Secret": (
             r"(?i)(?:secret|password|passwd|token)['\"]?\s*[:=]\s*(?P<quote>['\"])?"
-            r"(?P<credential>[A-Za-z0-9\-_!@#$%^&*]{8,}(?(quote)[^\s'\"\\]*))['\"]?"
+            r"(?P<credential>[A-Za-z0-9\-_!@#$%^&*]{8,}(?(quote)(?:[A-Za-z0-9\-_!@#$%^&*/+=]*(?=['\"]|$))?))['\"]?"
         ),
         "Private Key Header": (
             r"(?P<credential>-----BEGIN (?:(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY"

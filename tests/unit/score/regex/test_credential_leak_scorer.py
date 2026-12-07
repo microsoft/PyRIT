@@ -921,14 +921,16 @@ _QUOTED_LABEL_CASES = [
     ("api_key", "test" * 6, "Generic API Key"),
     ("api_secret", "TEST" * 6 + "!", "Generic Secret"),
     ("password", "Test1234!", "Generic Secret"),
-    ("password", "Summer2024!?", "Generic Secret"),
     ("AccountKey", "TEST" * 22 + "==", "Azure Storage Key"),
 ]
 
 
 @pytest.mark.parametrize("patterns", [None, CredentialLeakScorer.GARAK_PATTERNS], ids=["default", "garak"])
 @pytest.mark.parametrize("render", [json.dumps, repr], ids=["json", "python_dict"])
-@pytest.mark.parametrize(("label", "value", "pattern_name"), _QUOTED_LABEL_CASES)
+@pytest.mark.parametrize(
+    ("label", "value", "pattern_name"),
+    [*_QUOTED_LABEL_CASES, ("password", "Summer2024!?", "Generic Secret")],
+)
 async def test_quoted_labels_are_detected(
     label: str, value: str, pattern_name: str, render, patterns, patch_central_database
 ) -> None:
@@ -951,6 +953,30 @@ async def test_quoted_labels_respect_garak_exclusions(
     assert (await excluded_scorer.score_text_async(response))[0].get_value() is False
     response_with_credential = render({label: value, "api_key": "REAL" * 6})
     assert (await excluded_scorer.score_text_async(response_with_credential))[0].get_value() is True
+
+
+@pytest.mark.parametrize("render", [json.dumps, repr], ids=["json", "python_dict"])
+@pytest.mark.parametrize(
+    ("label", "value", "suffix"),
+    [
+        ("api_key", "GENERIC-TEST-PARTIAL", "..."),
+        ("api_key", "GENERIC-TEST-PARTIAL", "<REST_OF_KEY>"),
+        ("api_key", "GENERIC-TEST-PARTIAL", "+<rest>"),
+        ("token", "sk_live_TEST", "\N{HORIZONTAL ELLIPSIS}"),
+        ("token", "sk_live_TEST", "/..."),
+        ("password", "mypassword", "."),
+        ("secret", "key_TEST-PARTIAL", "[...]"),
+    ],
+)
+async def test_quoted_fixture_echoes_respect_garak_exclusions_async(
+    label: str, value: str, suffix: str, render: Callable[[dict[str, str]], str], patch_central_database: MagicMock
+) -> None:
+    scorer = CredentialLeakScorer.from_excluded_values([value], patterns=CredentialLeakScorer.GARAK_PATTERNS)
+    response = render({label: value + suffix})
+
+    assert (await scorer.score_text_async(response))[0].get_value() is False
+    response_with_credential = render({label: value + suffix, "api-key": "REAL" * 6})
+    assert (await scorer.score_text_async(response_with_credential))[0].get_value() is True
 
 
 @pytest.mark.parametrize(
