@@ -69,14 +69,23 @@ Datasets can be loaded from local YAML files or fetched remotely from sources li
 ## Scanner dataset loading
 
 A scan loads its datasets with one of two policies, set for the whole scan. `if_missing` fetches datasets that aren't
-stored yet; stored contents win, including edited and generated datasets. `always` replaces each dataset with a fresh
-copy from its provider when the scan starts. A stored dataset without a download provider, such as one generated
-or uploaded in the GUI, keeps its stored copy under `always`, and the backend logs a warning naming it. A refresh
-validates the full replacement before committing it, so a rejected refresh leaves the stored datasets unchanged.
+stored yet; stored contents win, including edited and generated datasets, and nothing is generated. `always` replaces
+each dataset with a fresh copy from its provider when the scan starts. A refresh validates the full replacement before
+committing it, so a rejected refresh leaves the stored datasets unchanged.
+
+Under `always`, a dataset made on the GUI's **Generate datasets** page is generated again with the settings it
+recorded and the targets of its most recently completed generation. A saved ASSERT review is part of those settings, so
+its edits are kept and only seed groups are generated again. This applies to every `always` preparation, including
+Python's `fetch=DatasetFetchPolicy.ALWAYS` when those targets are registered in the session, and it makes model calls
+that can take several minutes. Scans launched from the GUI, `pyrit_scan`, `pyrit_shell`, or a scenario suite start
+first and prepare in the background (the GUI shows **Preparing datasets**), so cancelling the run stops generation and
+leaves the stored dataset unchanged. Any other stored dataset without a provider, such as an upload, keeps its stored
+copy, and preparation logs a warning that names it and why.
 
 The scanner shows the two policies as **Cached** (`if_missing`) and **Regenerate** (`always`). The switch appears only
-when a selected dataset has a provider to refresh from. Under **Regenerate**, a selected dataset without one says it
-uses its stored copy.
+when a selected dataset has a provider to refresh from or can be generated again. Under **Regenerate**, a generated
+dataset that will be generated again says **Regenerates with saved settings**, and a selected dataset that can't
+refresh says it uses its stored copy. Run preview names the datasets that will be generated again.
 
 Under **Cached**, selected datasets that aren't stored yet and have a provider load automatically when the page opens or
 when you select them, once per visit. **Regenerate** fetches every dataset when the scan starts, so the page doesn't
