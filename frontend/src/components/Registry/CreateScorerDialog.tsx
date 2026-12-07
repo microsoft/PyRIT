@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react'
 
 import {
   Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface,
@@ -6,14 +6,16 @@ import {
 } from '@fluentui/react-components'
 
 import TargetSelect from '@/components/Config/TargetSelect'
+import HelpField from '@/components/HelpField'
 import ParameterField from '@/components/Parameters/ParameterField'
 import {
   buildParametersFromForm, getParameterControlKind, nonNullableTypeName, type ParameterFormValue,
 } from '@/components/Parameters/parameterForm'
 import { scorersApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
+import { listRegisteredScorers } from '@/services/scorerRegistry'
 import { listRegisteredTargets } from '@/services/targetRegistry'
-import type { Parameter, ScorerTypeEntry, TargetInstance } from '@/types'
+import type { Parameter, ScorerInstance, ScorerTypeEntry, TargetInstance } from '@/types'
 
 import { useCreateConverterDialogStyles } from './Registry.styles'
 
@@ -27,8 +29,17 @@ function isTargetReference(parameter: Parameter): boolean {
   return parameter.reference_type === 'target'
 }
 
+// A wrapper scorer names the one registered scorer it wraps, such as an inverter's scorer.
+function isScorerReference(parameter: Parameter): boolean {
+  return parameter.reference_type === 'scorer' && !parameter.is_list
+}
+
+function isRegistryReference(parameter: Parameter): boolean {
+  return isTargetReference(parameter) || isScorerReference(parameter)
+}
+
 function canRenderParameter(parameter: Parameter): boolean {
-  if (isTargetReference(parameter)) return true
+  if (isRegistryReference(parameter)) return true
   if (parameter.reference_type || parameter.variants) return false
   const type = nonNullableTypeName(parameter.type_name)
   return /^(str|int|float|bool|Path)$/.test(type)
@@ -40,7 +51,7 @@ function canRenderParameter(parameter: Parameter): boolean {
 // whitespace can be part of a substring or reference text. Other controls are
 // converted to the JSON type their parameter describes.
 function sendsVerbatim(parameter: Parameter): boolean {
-  if (isTargetReference(parameter)) return true
+  if (isRegistryReference(parameter)) return true
   const kind = getParameterControlKind(parameter)
   return kind === 'text' || kind === 'multiline'
 }
@@ -60,6 +71,7 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
   const formId = useId()
   const [types, setTypes] = useState<ScorerTypeEntry[]>([])
   const [targets, setTargets] = useState<TargetInstance[]>([])
+  const [scorers, setScorers] = useState<ScorerInstance[]>([])
   const [loading, setLoading] = useState(true)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -84,11 +96,14 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
   useEffect(() => {
     let ignore = false
     const controller = new AbortController()
-    Promise.all([scorersApi.listTypes(controller.signal), listRegisteredTargets()]).then(([response, registered]) => {
+    Promise.all([
+      scorersApi.listTypes(controller.signal), listRegisteredTargets(), listRegisteredScorers(),
+    ]).then(([response, registeredTargets, registeredScorers]) => {
       if (ignore) return
       setTypes(response.items.filter((entry: ScorerTypeEntry) =>
         entry.parameters.every((parameter: Parameter) => !parameter.required || canRenderParameter(parameter))))
-      setTargets(registered)
+      setTargets(registeredTargets)
+      setScorers(registeredScorers)
     }).catch((cause: unknown) => {
       if (!ignore) setLoadError(toApiError(cause).detail)
     }).finally(() => {
@@ -96,6 +111,46 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
     })
     return () => { ignore = true; controller.abort() }
   }, [loadAttempt])
+
+  const setValue = (key: string, value: ParameterFormValue): void => setValues((current) => ({ ...current, [key]: value }))
+  const requiredMessage = (parameter: Parameter): string | undefined =>
+    showValidation && isMissing(parameter) ? 'Required' : undefined
+
+  function renderParameter(parameter: Parameter): ReactElement {
+    if (isTargetReference(parameter)) {
+      return (
+        <TargetSelect key={parameter.name} label={parameter.name} targets={targets}
+          value={stringValue(values[parameter.name])} disabled={submitting} required={parameter.required}
+          placeholder="Select a registered target"
+          help={parameter.description?.trim() || 'The registered target this scorer asks to judge each response.'}
+          {...(targets.length === 0 ? { hint: 'No targets are registered. Add one on the Targets tab first.' } : {})}
+          validationMessage={requiredMessage(parameter)}
+          onChange={(target: TargetInstance | null) => setValue(parameter.name, target?.target_registry_name ?? '')} />
+      )
+    }
+    if (isScorerReference(parameter)) {
+      return (
+        <HelpField key={parameter.name} label={parameter.name} required={parameter.required}
+          help={parameter.description?.trim() || 'The registered scorer this scorer wraps.'}
+          hint={scorers.length === 0 ? 'No scorers are registered. Create one first.' : undefined}
+          validationMessage={requiredMessage(parameter)}>
+          <Select value={stringValue(values[parameter.name])} disabled={submitting}
+            onChange={(_event, data) => setValue(parameter.name, data.value)}>
+            <option value="">Select a registered scorer</option>
+            {scorers.map((scorer: ScorerInstance) => (
+              <option key={scorer.scorer_registry_name} value={scorer.scorer_registry_name}>
+                {scorer.scorer_registry_name} ({scorer.display_type ?? scorer.identifier.class_name})
+              </option>
+            ))}
+          </Select>
+        </HelpField>
+      )
+    }
+    return (
+      <ParameterField key={parameter.name} parameter={parameter} value={values[parameter.name] ?? ''}
+        disabled={submitting} showDefaultHint validationMessage={requiredMessage(parameter)} onChange={setValue} />
+    )
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()
@@ -161,22 +216,7 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
                   <Input value={name} disabled={submitting} maxLength={64}
                     onChange={(_event, data) => { setName(data.value); setNameEdited(true) }} />
                 </Field>
-                {parameters.map((parameter: Parameter) => isTargetReference(parameter) ? (
-                  <TargetSelect key={parameter.name} label={parameter.name} targets={targets}
-                    value={stringValue(values[parameter.name])} disabled={submitting} required={parameter.required}
-                    placeholder="Select a registered target"
-                    help={parameter.description?.trim() || 'The registered target this scorer asks to judge each response.'}
-                    {...(targets.length === 0 ? { hint: 'No targets are registered. Add one on the Targets tab first.' } : {})}
-                    validationMessage={showValidation && isMissing(parameter) ? 'Required' : undefined}
-                    onChange={(target: TargetInstance | null) => setValues((current) => ({
-                      ...current, [parameter.name]: target?.target_registry_name ?? '',
-                    }))} />
-                ) : (
-                  <ParameterField key={parameter.name} parameter={parameter} value={values[parameter.name] ?? ''}
-                    disabled={submitting} showDefaultHint
-                    validationMessage={showValidation && isMissing(parameter) ? 'Required' : undefined}
-                    onChange={(key: string, value: ParameterFormValue) => setValues((current) => ({ ...current, [key]: value }))} />
-                ))}
+                {parameters.map(renderParameter)}
               </form>
             )}
           </DialogContent>

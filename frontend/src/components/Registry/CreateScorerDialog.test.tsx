@@ -4,14 +4,16 @@ import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { scorersApi } from '@/services/api'
+import { listRegisteredScorers } from '@/services/scorerRegistry'
 import { listRegisteredTargets } from '@/services/targetRegistry'
 import { makeTarget } from '@/test-utils/targetFixtures'
-import type { ScorerTypeEntry } from '@/types'
+import type { ScorerInstance, ScorerTypeEntry } from '@/types'
 
 import CreateScorerDialog from './CreateScorerDialog'
 import ScorerRegistry from './ScorerRegistry'
 
 jest.mock('@/services/api', () => ({ scorersApi: { listTypes: jest.fn(), createScorer: jest.fn() } }))
+jest.mock('@/services/scorerRegistry', () => ({ listRegisteredScorers: jest.fn() }))
 jest.mock('@/services/targetRegistry', () => ({ listRegisteredTargets: jest.fn() }))
 
 const TestWrapper = ({ children }: { children: React.ReactNode }) => (
@@ -38,6 +40,14 @@ const strictJudge: ScorerTypeEntry = {
   parameters: [{ name: 'chat_target', type_name: 'PromptChatTarget', reference_type: 'target', required: true }],
 }
 const judgeTarget = makeTarget({ target_registry_name: 'judge', model_name: 'gpt-4o' })
+const inverter: ScorerTypeEntry = {
+  scorer_type: 'TrueFalseInverterScorer', is_llm_based: false, supports_objective_scoring: true,
+  parameters: [{ name: 'scorer', type_name: 'TrueFalseScorer', reference_type: 'scorer', required: true }],
+}
+const hasYes: ScorerInstance = {
+  scorer_registry_name: 'has_yes', display_type: 'SubStringScorer',
+  identifier: { class_name: 'SubStringScorer', class_module: 'pyrit.score', hash: 'has-yes-hash' },
+}
 
 describe('CreateScorerDialog', () => {
   const onClose = jest.fn()
@@ -45,6 +55,7 @@ describe('CreateScorerDialog', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     jest.mocked(listRegisteredTargets).mockResolvedValue([judgeTarget])
+    jest.mocked(listRegisteredScorers).mockResolvedValue([hasYes])
     jest.mocked(scorersApi.listTypes).mockResolvedValue({ items: [local] })
     jest.mocked(scorersApi.createScorer).mockResolvedValue({ scorer_registry_name: 'local', identifier: { class_name: 'SubStringScorer', class_module: 'pyrit.score', hash: 'local-hash' } })
   })
@@ -79,15 +90,16 @@ describe('CreateScorerDialog', () => {
   })
 
   it('hides types with required unsupported parameters', async () => {
-    jest.mocked(scorersApi.listTypes).mockResolvedValue({ items: [local, judge,
-      { ...local, scorer_type: 'Wrapper', parameters: [{ name: 'scorer', type_name: 'Scorer', required: true, reference_type: 'scorer' }] },
+    jest.mocked(scorersApi.listTypes).mockResolvedValue({ items: [local, judge, inverter,
+      { ...local, scorer_type: 'Composite', parameters: [{ name: 'scorers', type_name: 'list[TrueFalseScorer]', is_list: true, required: true, reference_type: 'scorer' }] },
       { ...local, scorer_type: 'Validator', parameters: [{ name: 'validator', type_name: 'ScorerValidator', required: true }] },
       { ...local, scorer_type: 'Nested', parameters: [{ name: 'condition', type_name: 'Condition', required: true, variants: {} }] },
     ] })
     render(<TestWrapper><CreateScorerDialog onClose={onClose} onCreated={onCreated} /></TestWrapper>)
     await screen.findByRole('option', { name: 'SubStringScorer' })
     expect(screen.getByRole('option', { name: 'SelfAskRefusalScorer' })).toBeInTheDocument()
-    for (const name of ['Wrapper', 'Validator', 'Nested']) {
+    expect(screen.getByRole('option', { name: 'TrueFalseInverterScorer' })).toBeInTheDocument()
+    for (const name of ['Composite', 'Validator', 'Nested']) {
       expect(screen.queryByRole('option', { name })).not.toBeInTheDocument()
     }
   })
@@ -123,6 +135,32 @@ describe('CreateScorerDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
     expect(scorersApi.createScorer).toHaveBeenLastCalledWith(expect.objectContaining({ params: { chat_target: 'judge' } }))
+  })
+
+  it('creates a wrapper scorer around a registered scorer', async () => {
+    const user = userEvent.setup()
+    jest.mocked(scorersApi.listTypes).mockResolvedValue({ items: [local, inverter] })
+    render(<TestWrapper><CreateScorerDialog onClose={onClose} onCreated={onCreated} /></TestWrapper>)
+    await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'TrueFalseInverterScorer')
+    await user.click(screen.getByRole('button', { name: 'Create' }))
+    expect(await screen.findByText('Required')).toBeVisible()
+    expect(scorersApi.createScorer).not.toHaveBeenCalled()
+    await user.selectOptions(screen.getByRole('combobox', { name: /^scorer(?! type)/i }), 'has_yes (SubStringScorer)')
+    await user.click(screen.getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
+    expect(scorersApi.createScorer).toHaveBeenCalledWith({
+      type: 'TrueFalseInverterScorer', name: 'TrueFalseInverterScorer', params: { scorer: 'has_yes' }, register: true, persist: false,
+    })
+  })
+
+  it('says to create a scorer first when none is registered to wrap', async () => {
+    const user = userEvent.setup()
+    jest.mocked(listRegisteredScorers).mockResolvedValue([])
+    jest.mocked(scorersApi.listTypes).mockResolvedValue({ items: [inverter] })
+    render(<TestWrapper><CreateScorerDialog onClose={onClose} onCreated={onCreated} /></TestWrapper>)
+    await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'TrueFalseInverterScorer')
+    expect(screen.getByText('No scorers are registered. Create one first.')).toBeVisible()
+    expect(screen.getAllByRole('option', { name: /registered scorer/i })).toHaveLength(1)
   })
 
   it('says to add a target when none is registered', async () => {

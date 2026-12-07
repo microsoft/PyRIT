@@ -40,14 +40,25 @@ class ScorerIdentifier(ComponentIdentifier):
     aggregation verdict does not depend on child order.
 
     A source-backed scorer's ``source`` and ``trace_source`` constructor arguments
-    are references resolved by name from the source registry. Their identities
-    already sit in ``children``, so they are declared in ``constructor_references``
-    rather than promoted to typed fields.
+    are references resolved by name from the source registry. A wrapper scorer's
+    ``scorer``, ``fallback_scorer``, ``text_capable_scorer``, ``image_capable_scorer``
+    and ``audio_scorer`` arguments are references resolved by name from the scorer
+    registry. Their identities already sit in ``children`` (a wrapper's are its
+    ``sub_scorers``), so they are declared in ``constructor_references`` rather than
+    promoted to typed fields. Each scorer checks the kind of scorer it is given.
     """
 
     component_type: ClassVar[ComponentType | None] = ComponentType.SCORER
     constructor_references: ClassVar[Mapping[str, ComponentType]] = MappingProxyType(
-        {"source": ComponentType.SOURCE, "trace_source": ComponentType.SOURCE}
+        {
+            "source": ComponentType.SOURCE,
+            "trace_source": ComponentType.SOURCE,
+            "scorer": ComponentType.SCORER,
+            "fallback_scorer": ComponentType.SCORER,
+            "text_capable_scorer": ComponentType.SCORER,
+            "image_capable_scorer": ComponentType.SCORER,
+            "audio_scorer": ComponentType.SCORER,
+        }
     )
 
     #: The scorer category (e.g., ``"true_false"`` or ``"float_scale"``).

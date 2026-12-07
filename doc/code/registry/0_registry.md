@@ -189,7 +189,10 @@ creates one with `POST /api/scorers` (`name`, `type`, and optional `params`). Th
 type response uses the registry's shared `Parameter` contract. Instance responses
 include the complete `ScorerIdentifier`, including nested scorer and target
 identifiers; target identifiers apply their existing credential-exclusion rules.
-Construction and reference resolution remain owned by `ScorerRegistry`.
+Construction and reference resolution remain owned by `ScorerRegistry`: an LLM
+scorer's `chat_target` names a registered target, and a wrapper scorer's `scorer`,
+`fallback_scorer`, `text_capable_scorer`, `image_capable_scorer`, or `audio_scorer`
+names a registered scorer. The wrapper checks the kind of scorer it is given.
 Scorer list responses build identifiers only for the requested page. Runtime
 replacement clears the cached scorer service so requests use the new registry.
 
