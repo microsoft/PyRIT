@@ -3,6 +3,7 @@
 
 """Keys on this server that an administrator lets users pick for targets."""
 
+import unicodedata
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -52,6 +53,9 @@ class ServerCredential(BaseModel):
     @field_validator("endpoint")
     @classmethod
     def _validate_endpoint(cls, value: str) -> str:
+        # The address is sent as written, so a space or line break would reach the request instead of being ignored.
+        if value != value.strip() or any(unicodedata.category(character) == "Cc" for character in value):
+            raise ValueError("A server credential's endpoint can't have surrounding spaces or control characters.")
         parts = urlsplit(value)
         try:
             port = parts.port

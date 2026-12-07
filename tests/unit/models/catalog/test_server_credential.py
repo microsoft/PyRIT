@@ -62,6 +62,10 @@ def test_a_server_credential_names_a_variable_and_one_endpoint() -> None:
         {"endpoint": "https://api.contoso.com:99999/v1"},
         {"endpoint": "https://api.contoso.com:port/v1"},
         {"endpoint": "https://api.contoso.com:0/v1"},
+        {"endpoint": "https://api.contoso.com/v1 "},
+        {"endpoint": " https://api.contoso.com/v1"},
+        {"endpoint": "https://api.contoso.com/v1\n"},
+        {"endpoint": "https://api.contoso.com/\tv1"},
         {"extra": "field"},
     ],
 )
