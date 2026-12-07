@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react'
 
+import type { PresetSettings } from '@/components/ScenarioPresets/scenarioPresetForm'
 import { scenarioPresetsApi, scenarioSuitesApi } from '@/services/api'
 import { scenarioPresetInUse, toApiError } from '@/services/errors'
 import type { ScenarioPresetResponse, ScenarioSuite, ScenarioSuiteResponse } from '@/types'
@@ -9,11 +10,12 @@ import { suggestRegistryName } from '@/utils/registryName'
 const SUITE_SCHEMA_VERSION = 1
 
 /**
- * Where an added scenario comes from: a new scenario saved with its scenario's defaults, or
- * a scenario already saved (stored or defined in code), which is added without a copy.
+ * Where an added scenario comes from: a new scenario saved with the settings configured for
+ * it, or a scenario already saved (stored or defined in code), which is added without a copy.
+ * A new scenario without settings uses its scenario's defaults.
  */
 export type SuiteScenarioSource =
-  | { readonly kind: 'new'; readonly scenarioName: string }
+  | { readonly kind: 'new'; readonly scenarioName: string; readonly settings?: PresetSettings }
   | { readonly kind: 'saved'; readonly presetName: string }
 
 /**
@@ -154,7 +156,7 @@ export function useScenarioSuiteMutations(
     const taken = new Set([...presets.keys(), ...refusedNames.current])
     const name = suggestRegistryName(suiteName, taken, scenario.scenarioName)
     try {
-      const saved = await scenarioPresetsApi.create({ name, scenario_name: scenario.scenarioName })
+      const saved = await scenarioPresetsApi.create({ ...scenario.settings, name, scenario_name: scenario.scenarioName })
       return { entryId: generateClientId(), presetName: saved.preset.name }
     } catch (err: unknown) {
       const apiError = toApiError(err)

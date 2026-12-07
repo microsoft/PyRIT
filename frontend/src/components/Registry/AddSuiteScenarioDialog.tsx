@@ -13,10 +13,10 @@ import {
 } from '@fluentui/react-components'
 
 import type { SuiteAttempt, SuiteMutationOutcome, SuiteScenarioSource } from '@/hooks/useScenarioSuiteMutations'
+import { useScenarioSourceDraft } from '@/hooks/useScenarioSourceDraft'
 import type { RegisteredScenario, ScenarioPresetResponse } from '@/types'
 
 import PartialSaveNotice from './PartialSaveNotice'
-import { EMPTY_SOURCE, type ScenarioSourceDraft, sourceOf } from './scenarioSource'
 import ScenarioSourceField from './ScenarioSourceField'
 import { useSuiteDialogStyles } from './SuiteDialogs.styles'
 
@@ -29,7 +29,10 @@ interface AddSuiteScenarioDialogProps {
   onDismiss: () => void
 }
 
-/** Adds a new scenario with its defaults, or a saved one, to the end of a preset. */
+/**
+ * Adds a new scenario, configured here from its defaults, or a saved one to the end of a preset.
+ * Nothing is saved until Add.
+ */
 export default function AddSuiteScenarioDialog({
   suiteName,
   scenarios,
@@ -38,16 +41,16 @@ export default function AddSuiteScenarioDialog({
   onDismiss,
 }: AddSuiteScenarioDialogProps) {
   const styles = useSuiteDialogStyles()
-  const [source, setSource] = useState<ScenarioSourceDraft>(EMPTY_SOURCE)
+  const source = useScenarioSourceDraft()
   const [error, setError] = useState<string | null>(null)
   const [partial, setPartial] = useState(false)
   // Set once a try may have changed the preset, so Retry finishes that try.
   const [retry, setRetry] = useState<SuiteAttempt>()
   const [saving, setSaving] = useState(false)
-  const scenario = sourceOf(source)
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
+    const scenario = source.resolve()
     if (scenario === null) return
     setSaving(true)
     setError(null)
@@ -64,7 +67,7 @@ export default function AddSuiteScenarioDialog({
 
   return (
     <Dialog open onOpenChange={(_, data) => { if (!data.open && !saving) onDismiss() }}>
-      <DialogSurface>
+      <DialogSurface className={styles.surface}>
         <form onSubmit={(event) => void handleSubmit(event)} noValidate>
           <DialogBody>
             <DialogTitle>Add a scenario to {suiteName}</DialogTitle>
@@ -79,9 +82,8 @@ export default function AddSuiteScenarioDialog({
               <ScenarioSourceField
                 scenarios={scenarios}
                 saved={savedScenarios}
-                value={source}
+                source={source}
                 disabled={saving || retry !== undefined}
-                onChange={setSource}
               />
             </DialogContent>
             <DialogActions>
@@ -92,7 +94,7 @@ export default function AddSuiteScenarioDialog({
                 className={styles.touchTarget}
                 appearance="primary"
                 type="submit"
-                disabled={saving || scenario === null}
+                disabled={saving || !source.complete}
               >
                 {saving ? 'Adding...' : retry === undefined ? 'Add' : 'Retry'}
               </Button>

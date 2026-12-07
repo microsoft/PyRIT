@@ -173,6 +173,9 @@ function presetScenarioParams(
   return Object.keys(merged).length > 0 ? merged : null
 }
 
+/** Everything a preset stores except its name and scenario. */
+export type PresetSettings = Omit<ScenarioPreset, 'name' | 'scenario_name'>
+
 /**
  * Combines the preset's identity with the resolved scenario config, keeping fields the
  * operator left at the scenario's default unset so the preset keeps tracking them.
@@ -182,9 +185,21 @@ export function configToPreset(
   config: ScenarioConfigFields,
   context: PresetWriteContext,
 ): ScenarioPreset {
+  return { name, scenario_name: scenarioName, ...configToPresetSettings(description, config, context) }
+}
+
+/**
+ * The settings `configToPreset` writes, for a new preset whose name is chosen only when it
+ * is saved. A field left at the scenario's default stays unset.
+ */
+export function configToPresetSettings(
+  description: string,
+  config: ScenarioConfigFields,
+  context: PresetWriteContext,
+): PresetSettings {
   const { scenario, previous } = context
   const defaults = scenarioOwnedDefaults(scenario)
-  const preset: ScenarioPreset = { name, scenario_name: scenarioName }
+  const preset: PresetSettings = {}
 
   const trimmedDescription = description.trim()
   if (trimmedDescription.length > 0) {
