@@ -450,6 +450,43 @@ describe('LaunchSuiteDialog', () => {
     expect(confirm).toBeDisabled()
   })
 
+  const READINESS_SERVER_ERROR = { isAxiosError: true, response: { status: 503, data: { detail: 'Try again later.' } } }
+
+  it.each([
+    ['a server error', READINESS_SERVER_ERROR],
+    ['a network failure', { isAxiosError: true, message: 'Network Error' }],
+  ])('offers to retry a readiness check that failed with %s', async (_, failure) => {
+    mockGetReadiness.mockRejectedValue(failure)
+    renderDialog()
+
+    const bar = await screen.findByLabelText('Preset readiness error')
+    expect(within(bar).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
+  it.each([400, 404])('does not offer to retry a readiness check the server rejected with %i', async (status) => {
+    mockGetReadiness.mockRejectedValue({ isAxiosError: true, response: { status, data: { detail: 'Rejected.' } } })
+    renderDialog()
+
+    const bar = await screen.findByLabelText('Preset readiness error')
+    expect(within(bar).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+  })
+
+  it('enables Launch when a retried readiness check succeeds, keeping the selection', async () => {
+    const user = userEvent.setup()
+    mockGetReadiness.mockRejectedValueOnce(READINESS_SERVER_ERROR)
+    renderDialog({ defaultAdversarialTarget: ADVERSARIAL_TARGET })
+    const confirm = screen.getByTestId('confirm-launch-suite')
+
+    await user.click(within(await screen.findByLabelText('Preset readiness error')).getByRole('button', { name: 'Retry' }))
+
+    await waitFor(() => expect(confirm).toBeEnabled())
+    expect(screen.queryByLabelText('Preset readiness error')).not.toBeInTheDocument()
+    expect(mockGetReadiness).toHaveBeenCalledTimes(2)
+    expect(mockGetReadiness).toHaveBeenLastCalledWith('nightly_suite', expect.objectContaining({
+      target_name: 'objective-target', adversarial_target_name: 'adversarial-target',
+    }), expect.any(AbortSignal))
+  })
+
   function readinessBySource(
     sources: (request: ScenarioSuiteReadinessRequest) => Record<string, LaunchValueSource>,
   ) {
