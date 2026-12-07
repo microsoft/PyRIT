@@ -45,7 +45,8 @@ class ScorerIdentifier(ComponentIdentifier):
     and ``audio_scorer`` arguments are references resolved by name from the scorer
     registry. Their identities already sit in ``children`` (a wrapper's are its
     ``sub_scorers``), so they are declared in ``constructor_references`` rather than
-    promoted to typed fields. Each scorer checks the kind of scorer it is given.
+    promoted to typed fields. The registry does not check what kind of scorer a
+    name resolves to; each wrapper is responsible for rejecting the wrong kind.
     """
 
     component_type: ClassVar[ComponentType | None] = ComponentType.SCORER

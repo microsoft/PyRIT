@@ -6,8 +6,8 @@ import {
 } from '@fluentui/react-components'
 
 import TargetSelect from '@/components/Config/TargetSelect'
-import HelpField from '@/components/HelpField'
 import ParameterField from '@/components/Parameters/ParameterField'
+import ReferenceField from '@/components/Parameters/ReferenceField'
 import {
   buildParametersFromForm, getParameterControlKind, nonNullableTypeName, type ParameterFormValue,
 } from '@/components/Parameters/parameterForm'
@@ -15,7 +15,7 @@ import { scorersApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import { listRegisteredScorers } from '@/services/scorerRegistry'
 import { listRegisteredTargets } from '@/services/targetRegistry'
-import type { Parameter, ScorerInstance, ScorerTypeEntry, TargetInstance } from '@/types'
+import type { Parameter, RegistryReferenceOption, ScorerInstance, ScorerTypeEntry, TargetInstance } from '@/types'
 
 import { useCreateConverterDialogStyles } from './Registry.styles'
 
@@ -87,6 +87,9 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
   const selectedType = types.find((entry: ScorerTypeEntry) => entry.scorer_type === type)
   const parameters = selectedType?.parameters.filter(canRenderParameter) ?? []
   const isMissing = (parameter: Parameter): boolean => parameter.required && !formValueIsSet(values[parameter.name])
+  const scorerOptions: RegistryReferenceOption[] = scorers.map((scorer: ScorerInstance) => ({
+    name: scorer.scorer_registry_name, type: scorer.display_type ?? scorer.identifier.class_name,
+  }))
 
   useEffect(() => {
     active.current = true
@@ -130,20 +133,13 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
     }
     if (isScorerReference(parameter)) {
       return (
-        <HelpField key={parameter.name} label={parameter.name} required={parameter.required}
+        <ReferenceField key={parameter.name} label={parameter.name} options={scorerOptions}
+          value={stringValue(values[parameter.name])} disabled={submitting} required={parameter.required}
+          placeholder="Select a registered scorer"
           help={parameter.description?.trim() || 'The registered scorer this scorer wraps.'}
-          hint={scorers.length === 0 ? 'No scorers are registered. Create one first.' : undefined}
-          validationMessage={requiredMessage(parameter)}>
-          <Select value={stringValue(values[parameter.name])} disabled={submitting}
-            onChange={(_event, data) => setValue(parameter.name, data.value)}>
-            <option value="">Select a registered scorer</option>
-            {scorers.map((scorer: ScorerInstance) => (
-              <option key={scorer.scorer_registry_name} value={scorer.scorer_registry_name}>
-                {scorer.scorer_registry_name} ({scorer.display_type ?? scorer.identifier.class_name})
-              </option>
-            ))}
-          </Select>
-        </HelpField>
+          {...(scorers.length === 0 ? { hint: 'No scorers are registered. Create one first.' } : {})}
+          validationMessage={requiredMessage(parameter)}
+          onChange={(value: string | string[]) => setValue(parameter.name, value)} />
       )
     }
     return (
