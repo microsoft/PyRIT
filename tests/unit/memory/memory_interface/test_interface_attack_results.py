@@ -1273,6 +1273,40 @@ async def test_update_attack_result_keeps_legacy_operation_label_name_on_id_attr
     assert (loaded.operation_id, loaded.operation) == (operation.id, "op1")
 
 
+_OTHER_OPERATION_ID = uuid.UUID("00000000-0000-4000-8000-000000000001")
+
+
+@pytest.mark.parametrize("path", _ATTACK_RESULT_UPDATE_PATHS)
+@pytest.mark.parametrize(
+    "update_fields",
+    [
+        {"labels": {"team": "b", "operation": "Renamed"}},
+        {"operation": "Renamed"},
+        {"operation_id": None},
+        {"operation_id": _OTHER_OPERATION_ID},
+    ],
+    ids=["label-rename", "rename", "clear-id", "change-id"],
+)
+async def test_update_attack_result_rejects_operation_change_on_id_attributed_row_async(
+    *, sqlite_instance: MemoryInterface, path: str, update_fields: dict[str, object]
+) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="Engagement"))
+    await sqlite_instance.add_operation_async(Operation(id=_OTHER_OPERATION_ID, name="Other"))
+    result = AttackResult(
+        conversation_id="operation-immutable", objective="o", operation_id=operation.id, labels={"team": "a"}
+    )
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[result])
+
+    with pytest.raises(ValueError, match="immutable"):
+        await _update_attack_result_via_async(
+            memory=sqlite_instance, result=result, path=path, update_fields=update_fields
+        )
+
+    (loaded,) = await sqlite_instance.get_attack_results_async(attack_result_ids=[result.attack_result_id])
+    assert loaded.labels == {"team": "a"}
+    assert (loaded.operation_id, loaded.operation) == (operation.id, None)
+
+
 @pytest.mark.parametrize(("alias", "other"), [("operator", "operation"), ("operation", "operator")])
 def test_normalize_attack_result_label_update_only_writes_named_attribution_column(*, alias: str, other: str) -> None:
     entry = MagicMock(spec=AttackResultEntry, operator="alice", operation="op1")
