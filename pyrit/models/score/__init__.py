@@ -78,6 +78,7 @@ if TYPE_CHECKING:
     from pyrit.models.score.strongreject_answers import InvalidStrongRejectAnswersError, StrongRejectAnswers
     from pyrit.models.score.surface import SurfaceBaseline, SurfaceCoverage, SurfaceEntry, SurfaceMatch
     from pyrit.models.score.text_matcher import Contains, Equals, Regex, StartsWith, TextMatcher
+    from pyrit.models.score.token_amplification_metadata import TokenAmplificationMetadata
     from pyrit.models.score.trace import (
         ExecutionStep,
         ExecutionStepKind,
@@ -142,6 +143,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SurfaceMatch": "pyrit.models.score.surface",
     "SurfaceObservationPayload": "pyrit.models.score.observation",
     "SurfaceScorable": "pyrit.models.score.scorable",
+    "TokenAmplificationMetadata": "pyrit.models.score.token_amplification_metadata",
     "ToolArgumentRequirement": "pyrit.models.score.condition",
     "ToolCallRequirement": "pyrit.models.score.condition",
     "ToolEventsObservationPayload": "pyrit.models.score.observation",
