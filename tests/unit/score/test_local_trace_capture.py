@@ -21,12 +21,16 @@ from pyrit.models import (
     Message,
     MessagePiece,
     RequestTraceContext,
+    ScoreStatus,
+    ScoringExpectation,
+    ToolCallRequirement,
+    ToolsCalled,
     TraceQuery,
     TraceScorable,
 )
 from pyrit.prompt_target import PromptTarget, TargetCapabilities, TargetConfiguration
 from pyrit.registry import SourceRegistry
-from pyrit.score import InMemoryTraceExporter, LocalTraceCapture
+from pyrit.score import InMemoryTraceExporter, LocalTraceCapture, OtelToolCallScorer, OtelTraceSource
 
 pytestmark = pytest.mark.usefixtures("patch_central_database")
 
@@ -269,6 +273,17 @@ def _propagated(context: Context) -> Context:
     return TraceContextTextMapPropagator().extract(carrier)
 
 
+def _remote_parent(trace_id: str) -> Context:
+    """A context whose parent span arrived from another process in ``trace_id``."""
+    remote = trace.SpanContext(
+        trace_id=int(trace_id, 16),
+        span_id=int("cd" * 8, 16),
+        is_remote=True,
+        trace_flags=trace.TraceFlags(trace.TraceFlags.SAMPLED),
+    )
+    return trace.set_span_in_context(trace.NonRecordingSpan(remote), Context())
+
+
 async def test_remote_parented_span_after_completion_withdraws_it_while_open_async(capture: LocalTraceCapture) -> None:
     target = _DeferringAgentTarget(capture=capture)
     trace_id = await _send_async(target)
@@ -288,15 +303,7 @@ async def test_remote_parented_span_after_completion_withdraws_it_while_open_asy
 async def test_remote_entered_trace_keeps_each_later_span_without_completing_async(
     capture: LocalTraceCapture,
 ) -> None:
-    remote = trace.NonRecordingSpan(
-        trace.SpanContext(
-            trace_id=int("ef" * 16, 16),
-            span_id=int("cd" * 8, 16),
-            is_remote=True,
-            trace_flags=trace.TraceFlags(trace.TraceFlags.SAMPLED),
-        )
-    )
-    worker_context = trace.set_span_in_context(remote, Context())
+    worker_context = _remote_parent("ef" * 16)
     for name in ("first", "second"):
         with capture.tracer.start_as_current_span(name, context=worker_context):
             pass
@@ -314,16 +321,8 @@ async def test_remote_parented_span_of_another_trace_leaves_completion_alone_asy
     scope = TraceScorable(trace_ids=(trace_id,))
     other = _DeferringAgentTarget(capture=capture)
     other_trace_id = await _send_async(other)
-    remote = trace.NonRecordingSpan(
-        trace.SpanContext(
-            trace_id=int("ef" * 16, 16),
-            span_id=int("cd" * 8, 16),
-            is_remote=True,
-            trace_flags=trace.TraceFlags(trace.TraceFlags.SAMPLED),
-        )
-    )
 
-    with capture.tracer.start_as_current_span("worker", context=trace.set_span_in_context(remote, Context())):
+    with capture.tracer.start_as_current_span("worker", context=_remote_parent("ef" * 16)):
         new_trace_open = await capture.source().acquire_async(scorable=scope)
     with capture.tracer.start_as_current_span("late", context=_propagated(other.request_context)):
         other_trace_open = await capture.source().acquire_async(scorable=scope)
@@ -352,6 +351,75 @@ async def test_remote_parented_span_inside_an_open_trace_still_completes_it_asyn
 
     assert observation.acquisition is Acquisition.COMPLETE
     assert [step.name for step in observation.payload.steps] == ["pyrit.target", "worker", "lookup"]
+
+
+async def test_remote_parented_span_withdraws_a_completion_declared_before_any_span_async() -> None:
+    capture = LocalTraceCapture(auto_complete=False)
+    worker_trace, other_trace = "ab" * 16, "ef" * 16
+    scope = TraceScorable(trace_ids=(worker_trace,))
+    scorer = OtelToolCallScorer(source=OtelTraceSource(trace_client=capture.client))
+    expectation = ScoringExpectation(conditions=(ToolsCalled(tools=(ToolCallRequirement(name="lookup"),)),))
+    try:
+        capture.client.mark_complete(trace_ids=[worker_trace, other_trace])
+        assert (await capture.source().acquire_async(scorable=scope)).acquisition is Acquisition.COMPLETE
+
+        worker = capture.tracer.start_span("worker", context=_remote_parent(worker_trace))
+        while_open = await capture.source().acquire_async(scorable=scope)
+        (score,) = await scorer.score_async(scorable=scope, expectation=expectation)
+        other = await capture.source().acquire_async(scorable=TraceScorable(trace_ids=(other_trace,)))
+        worker.end()
+        after = await capture.source().acquire_async(scorable=scope)
+        with pytest.raises(ValueError, match="incomplete or lossy"):
+            capture.client.mark_complete(trace_ids=[worker_trace])
+    finally:
+        capture.close()
+
+    assert while_open.acquisition is Acquisition.PARTIAL
+    assert score.status is ScoreStatus.UNDETERMINED
+    assert other.acquisition is Acquisition.COMPLETE
+    assert after.acquisition is Acquisition.PARTIAL
+    assert [step.name for step in after.payload.steps] == ["worker"]
+
+
+async def test_local_child_withdraws_a_completion_declared_for_an_ignored_trace_async() -> None:
+    capture = LocalTraceCapture(auto_complete=False)
+    try:
+        agent = capture.tracer.start_span("agent", context=Context())
+        trace_id = f"{agent.get_span_context().trace_id:032x}"
+        scope = TraceScorable(trace_ids=(trace_id,))
+        capture.client.mark_complete(trace_ids=[trace_id])
+
+        child = capture.tracer.start_span("child", context=trace.set_span_in_context(agent))
+        while_open = await capture.source().acquire_async(scorable=scope)
+        child.end()
+        agent.end()
+        result = await capture.client.get_spans_async(query=_query(trace_id))
+    finally:
+        capture.close()
+
+    assert while_open.acquisition is Acquisition.PARTIAL
+    assert result.spans == ()
+
+
+async def test_remote_parented_span_leaves_an_evicted_trace_unavailable_async() -> None:
+    capture = LocalTraceCapture(max_spans=4)
+    try:
+        target = _DeferringAgentTarget(capture=capture)
+        first = await _send_async(target)
+        first_context = target.request_context
+        for _ in range(2):
+            await _send_async(_AgentTarget(capture=capture))
+        scope = TraceScorable(trace_ids=(first,))
+
+        with capture.tracer.start_as_current_span("late", context=_propagated(first_context)):
+            while_open = await capture.source().acquire_async(scorable=scope)
+        after = await capture.source().acquire_async(scorable=scope)
+    finally:
+        capture.close()
+
+    for observation in (while_open, after):
+        assert observation.acquisition is Acquisition.UNAVAILABLE
+        assert "trace_evicted" in observation.payload.coverage.reasons
 
 
 async def test_root_ending_during_a_child_export_waits_for_it_async(capture: LocalTraceCapture) -> None:
