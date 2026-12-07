@@ -20,15 +20,16 @@ interface ObjectiveTrialGroupProps {
   readonly hierarchy: UseScenarioResultHierarchyResult
   readonly seedObjectives: ReadonlyMap<string, string>
   readonly onOpenDetails: (attempt: ScenarioProgressResult | ScenarioHierarchyNode, trigger: HTMLElement) => void
+  readonly initiallyExpanded?: boolean
 }
 
 /** Present a library-computed verdict without inventing a persisted parent attack. */
 export default function ObjectiveTrialGroup({
-  summary, scenarioResultId, attempts, roots, hierarchy, seedObjectives, onOpenDetails,
+  summary, scenarioResultId, attempts, roots, hierarchy, seedObjectives, onOpenDetails, initiallyExpanded = false,
 }: ObjectiveTrialGroupProps) {
   const styles = useScenarioRunPageStyles()
   const panelId = useId()
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(initiallyExpanded)
   const [historyExpanded, setHistoryExpanded] = useState(false)
   const objective = seedObjectives.get(summary.seed_group_id) ?? ''
   const preview = objectivePreview(objective || null, summary.seed_group_id)
@@ -105,6 +106,7 @@ export default function ObjectiveTrialGroup({
           {summary.outcomes.total_results === 0 ? <Text>No trial results have been saved yet.</Text> : (
             <AttackExecutionTable
               {...tableProps}
+              trialRetries={new Map(Object.entries(summary.trial_retries ?? {}))}
               label={`Trials for ${summary.technique_name}: ${preview}`}
               attempts={orderTrials(memberAttempts.filter(latest))}
               totalAttempts={latestIds.size}

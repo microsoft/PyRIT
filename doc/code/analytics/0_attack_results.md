@@ -151,6 +151,9 @@ An objective with no results has no verdict yet. Four failures and one error
 produce FAILURE, but the errored trial remains independently resumable.
 Summaries are computed on read: they do not persist synthetic parent attacks
 or change trial-level completion and resume eligibility.
+Each summary's `trial_retries` maps planned atomic-group IDs to historical retry
+pressure for that seed: retries within executions plus re-executions of the same
+unit. These counts cover the saved run, not just a loaded history page.
 
 Display-group `objective_outcomes` applies `compute_outcome_statistics` to
 objective verdicts; latest-unit `outcomes` applies it to trials. Both decided

@@ -1282,6 +1282,10 @@ async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
         assert direct.pending == 0
         assert direct.outcomes.successes == 3
         assert direct.outcomes.errors == int(non_decided is AttackOutcome.ERROR)
+        assert direct.trial_retries == {f"direct_trial_{index}": 1 for index in range(5)}
+        if other_technique:
+            other = next(summary for summary in seed.objective_summaries if summary.technique_name == "other")
+            assert other.trial_retries == {f"other_trial_{index}": 0 for index in range(10)}
         display = next(group for group in progress.summary.display_groups if group.display_group == "direct")
         assert display.objective_outcomes is not None
         assert display.objective_outcomes.successes == display.objective_outcomes.total_decided == 1
@@ -1720,6 +1724,7 @@ class TestScenarioResultRoles:
             if isinstance(obj, dict):
                 obj.pop("producer_counts", None)
                 obj.pop("retries", None)
+                obj.pop("trial_retries", None)
                 for v in obj.values():
                     _strip(v)
             elif isinstance(obj, list):

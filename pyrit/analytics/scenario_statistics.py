@@ -638,9 +638,14 @@ def compute_objective_summaries(
     summaries: list[ScenarioObjectiveSummary] = []
     for (seed_id, name, eval_hash, _), groups in buckets.items():
         latest: list[AttackOutcome] = []
+        trial_retries: dict[str, int] = {}
         for group in groups:
             unit = ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id=seed_id)
             completions = [attempt for attempt in attempts_by_unit.get(unit, ()) if attempt.attempt_index is None]
+            trial_retries[group.id] = retry_pressure(
+                attempts_per_unit=[len(completions)],
+                persisted_retries=(attempt.total_retries for attempt in completions),
+            )
             if completions:
                 latest.append(
                     max(completions, key=lambda attempt: (attempt.timestamp, attempt.attack_result_id)).outcome
@@ -655,6 +660,7 @@ def compute_objective_summaries(
                 planned=len(groups),
                 pending=len(groups) - len(latest),
                 outcomes=compute_outcome_statistics(Counter(latest)),
+                trial_retries=trial_retries,
             )
         )
     return summaries

@@ -2320,6 +2320,7 @@ export interface ScenarioProgressResult {
   score?: ScenarioProgressScore | null
   seed_identifiers?: ScenarioComponentIdentity[]
   related_conversation_ids?: string[]
+  attempt_index?: number | null
 }
 
 export interface ScenarioRunPlanSeedGroup {
@@ -2477,6 +2478,8 @@ export interface ScenarioObjectiveSummary {
   planned: number
   pending: number
   outcomes: OutcomeStatistics
+  /** Library-computed retry pressure per trial, including scenario re-executions. */
+  trial_retries?: Record<string, number>
 }
 
 export interface ScenarioAtomicGroupProgress extends ScenarioProgressCounts {

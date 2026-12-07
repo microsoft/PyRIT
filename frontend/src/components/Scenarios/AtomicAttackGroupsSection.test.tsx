@@ -172,6 +172,7 @@ describe('AtomicAttackGroupsSection', () => {
     expect(toggle).not.toBeChecked()
     const objectiveAsr = within(screen.getByRole('group', { name: 'Attack success' }))
     expect(objectiveAsr.getByText('42.9%')).toBeInTheDocument()
+    expect(objectiveAsr.getByText('42.9%')).toHaveAttribute('title', '6/14 decided objectives')
     expect(objectiveAsr.queryByText(/decided/)).not.toBeInTheDocument()
     expect(screen.getByRole('group', { name: 'Completed' })).toHaveTextContent(/^Completed14\/14$/)
     expect(screen.getByRole('group', { name: 'Errors' })).toHaveTextContent('17')
@@ -180,6 +181,7 @@ describe('AtomicAttackGroupsSection', () => {
     await user.click(toggle)
     const trialAsr = within(screen.getByRole('group', { name: 'Attack success' }))
     expect(trialAsr.getByText('20%')).toBeInTheDocument()
+    expect(trialAsr.getByText('20%')).toHaveAttribute('title', '14/70 decided trials')
     expect(trialAsr.queryByText(/decided/)).not.toBeInTheDocument()
     expect(screen.getByRole('group', { name: 'Completed' })).toHaveTextContent(/^Completed70\/70$/)
     expect(screen.getByRole('group', { name: 'Errors' })).toHaveTextContent('17')
@@ -189,6 +191,7 @@ describe('AtomicAttackGroupsSection', () => {
     await user.click(toggle)
     expect(screen.getByRole('group', { name: 'Completed' })).toHaveTextContent('14/14')
     expect(screen.getByRole('group', { name: 'Attack success' })).toHaveTextContent('42.9%')
+    expect(objectiveAsr.getByText('42.9%')).toHaveAttribute('title', '6/14 decided objectives')
   })
 
   it('does not substitute trial success or historical errors for unavailable objective and current-error metrics', async () => {
@@ -277,6 +280,30 @@ describe('AtomicAttackGroupsSection', () => {
     expect(history.getByText('Trial 4')).toBeInTheDocument()
     expect(history.getByText('Earlier error')).toBeInTheDocument()
     expect(history.getByRole('link', { name: 'Conversation' })).toHaveAttribute('href', expect.stringContaining('earlier-conversation'))
+  })
+
+  it.each(['ready', 'loading'] as const)('shows run-wide trial retries with partial %s history and clears recovered errors', async (status) => {
+    const user = userEvent.setup()
+    const recovered = { ...ATTEMPT, outcome: 'success' as const, total_retries: 0, error_message: null }
+    const recoveredRoot = { ...ROOT, ...recovered }
+    const objective: ScenarioObjectiveSummary = {
+      ...OBJECTIVE, outcome: 'success', trial_retries: { 'trial-d': 2 },
+      outcomes: { ...OBJECTIVE.outcomes, successes: 1, errors: 0, total_decided: 4,
+        success_rate_decided: 0.25 },
+    }
+    const summary: ScenarioProgressSummary = {
+      ...SUMMARY, seed_groups: [{ ...SUMMARY.seed_groups[0], objective_summaries: [objective] }],
+    }
+    render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={summary} results={[recovered]}
+      hierarchy={makeHierarchy(status, [recoveredRoot])} /></TestWrapper>)
+    const card = within(screen.getByRole('article', { name: 'prompt_sending: Refuse objective' }))
+    expect(card.queryByText('1 error')).not.toBeInTheDocument()
+    await user.click(card.getByRole('button', { name: /Expand trials/ }))
+    const row = within(card.getByRole('row', { name: 'View attack details for Trial 4: Refuse objective' }))
+    expect(row.getByRole('cell', { name: 'Retries' })).toHaveTextContent('2 retries')
+    expect(row.getByRole('cell', { name: 'Errors' })).toBeEmptyDOMElement()
+    expect(row.getByRole('link', { name: 'Conversation' })).toHaveAttribute('href', expect.stringContaining('conversation'))
+    expect(card.queryByRole('button', { name: /Earlier executions/ })).not.toBeInTheDocument()
   })
 
   it('shows pending objectives without inventing failed trials or a zero-percent success rate', async () => {

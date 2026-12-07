@@ -189,6 +189,8 @@ Attack success, Errors, and Retries, with labels and values only. For groups
 with multiple trials, check **Show trial metrics** above the groups to switch completion and attack success
 from objectives (the default) to trials. An objective is complete once all its
 planned trials have recorded results; its verdict can be available earlier.
+Hover over a multi-trial group's attack-success percentage to see the
+successes/decided-results fraction for the selected objective or trial view.
 Errors and retries retain execution history in either view. Metrics use server summaries, not
 the currently loaded result rows. See the shared
 [scenario analytics policy](../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
@@ -214,6 +216,14 @@ Chat with a return breadcrumb to the run. Execution rows show Errors between
 Duration and Retries. Retry labels include **No retries** when none occurred.
 Flat rows remain available
 while relationships load or fail, with an explicit notice.
+Latest trial rows use run-wide retry counts, including scenario resumes even
+when earlier executions are not loaded. Earlier executions retain their own
+recorded retries and conversation links. Current-error notices clear after
+recovery; group error/retry totals retain execution history. Saved relationship
+views refresh when a resume starts or finishes, including another failed resume.
+Opening a repeated objective from Datasets & objectives uses the same latest
+numbered trials and retry counts; earlier executions stay behind a separate
+expansion rather than adding rows to the configured trial count.
 
 ## Dataset catalog
 

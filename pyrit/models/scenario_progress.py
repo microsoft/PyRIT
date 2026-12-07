@@ -368,6 +368,8 @@ class ScenarioObjectiveSummary(BaseModel):
     planned: int = Field(ge=1)
     pending: int = Field(ge=0)
     outcomes: OutcomeStatistics
+    #: Historical retry pressure per trial, including new executions of the same unit.
+    trial_retries: dict[str, int] = Field(default_factory=dict)
 
 
 class ScenarioExecutionStatistics(BaseModel):

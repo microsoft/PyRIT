@@ -46,6 +46,8 @@ interface AttackExecutionTableProps {
   readonly techniqueNames?: ReadonlyMap<string, string>
   /** Stable trial labels from the objective summary's planned atomic groups, not loaded row positions. */
   readonly trialLabels?: ReadonlyMap<string, string>
+  /** Run-wide trial counts, independent of how much execution history is loaded. */
+  readonly trialRetries?: ReadonlyMap<string, number>
   readonly showTimestamp?: boolean
   readonly showConversationLink?: boolean
   readonly booleanOutcome?: boolean
@@ -58,6 +60,7 @@ interface RowOptions {
   readonly onOpenDetails: AttackExecutionTableProps['onOpenDetails']
   readonly techniqueNames?: ReadonlyMap<string, string> | undefined
   readonly trialLabels?: ReadonlyMap<string, string> | undefined
+  readonly trialRetries?: ReadonlyMap<string, number> | undefined
   readonly showTimestamp: boolean
   readonly showConversationLink: boolean
   readonly booleanOutcome: boolean
@@ -76,13 +79,14 @@ export default function AttackExecutionTable({
   onOpenDetails,
   techniqueNames,
   trialLabels,
+  trialRetries,
   showTimestamp = true,
   showConversationLink = false,
   booleanOutcome = false,
 }: AttackExecutionTableProps) {
   const styles = useAttackExecutionTableStyles()
   const options: RowOptions = {
-    scenarioResultId, hierarchy, onOpenDetails, techniqueNames, trialLabels, showTimestamp, showConversationLink, booleanOutcome,
+    scenarioResultId, hierarchy, onOpenDetails, techniqueNames, trialLabels, trialRetries, showTimestamp, showConversationLink, booleanOutcome,
     columnCount: 5 + Number(showTimestamp) + Number(showConversationLink),
   }
   const savedRelationships = hierarchy.roots.status === 'ready'
@@ -166,6 +170,9 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
     : null
   const error = result.outcome === 'error' ? result.error_message ?? result.error_type ?? 'Error' : null
   const errorCount = Number(result.outcome === 'error')
+  const retryCount = position === null
+    ? options.trialRetries?.get(result.atomic_group_id) ?? result.total_retries
+    : result.total_retries
 
   return (
     <>
@@ -226,7 +233,7 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
           {error && <Text as="p" size={200} className={styles.hint}>{error}</Text>}
         </TableCell>
         <TableCell aria-label="Retries" className={styles.nowrap}>
-          <Text>{formatRetries(result.total_retries)}</Text>
+          <Text>{formatRetries(retryCount)}</Text>
         </TableCell>
         {options.showTimestamp && (
           <TableCell aria-label="Timestamp" className={styles.nowrap}>{formatTimestamp(result.timestamp)}</TableCell>
