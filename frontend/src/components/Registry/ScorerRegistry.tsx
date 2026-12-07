@@ -12,6 +12,7 @@ import { useUserPreferences } from '@/hooks/useUserPreferences'
 import { useAutoRefresh } from '@/hooks/useAutoRefresh'
 import type { RegisteredComponentReference, ScorerInstance } from '@/types'
 import { fluentRef } from '@/utils/fluentRef'
+import { originHeading } from '@/utils/registryOrigin'
 import {
   formatScorerComparisonMetric, scorerComparisonValue, scorerEvidenceLabel, scorerMetricDescription, scorerMetricLabel,
 } from '@/utils/scorerPresentation'
@@ -143,7 +144,8 @@ function ScorerTable({ title, family, metrics, scorers }: ScorerTableProps) {
             <RegistryIdentityRow key={scorer.scorer_registry_name}
               name={scorer.scorer_registry_name} identity={scorer.identifier} columns={metrics.length + 4}
               expanded={expanded.has(scorer.scorer_registry_name)}
-              onToggle={() => toggleDetails(scorer.scorer_registry_name)}>
+              onToggle={() => toggleDetails(scorer.scorer_registry_name)}
+              identityHeading={originHeading(scorer.origin, 'scorer')}>
               <TableCell>
                 <Text className={scorerStyles.type}>
                   {(scorer.display_type ?? scorer.identifier.class_name).split('(').map((part: string, index: number) => (

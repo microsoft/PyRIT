@@ -17,12 +17,15 @@ import { LIVE_ATTACK_POLL_INTERVAL_MS } from "./hooks/useLiveAttackMetadata";
 import type { AttackMetadata } from "./types";
 import { DEFAULT_USER_PREFERENCES, readUserPreferences, writeUserPreferences } from "./utils/userPreferences";
 import { DEFAULT_ANALYTICS_VIEW, analyticsViewToHash } from "./utils/attackAnalytics";
+import { PREFETCH_ORDER, screenLoaders } from "./screenLoaders";
+import { scheduleIdlePrefetch } from "./utils/idlePrefetch";
 
 const mockGetActiveAccount = jest.fn();
 let mockCreatedAttackRender: Promise<void> | null = null;
 let mockAnalyticsPending: Promise<void> | null = null;
 let mockAnalyticsFailure: Error | null = null;
 let mockFeedbackPending: Promise<void> | null = null;
+let mockScenarioPresetRegistryPending: Promise<void> | null = null;
 
 jest.mock("./hooks/useTargetRegistry", () => ({
   useTargetRegistry: () => {
@@ -75,6 +78,12 @@ jest.mock("./hooks/useTour", () => ({
       locale: { back: "Back", close: "Close", last: "Let's go!", next: "Next", skip: "Skip tour" },
     },
   }),
+}));
+
+// Background prefetch is covered by utils/idlePrefetch.test.ts; here App only has to schedule it.
+const mockCancelPrefetch = jest.fn();
+jest.mock("./utils/idlePrefetch", () => ({
+  scheduleIdlePrefetch: jest.fn(() => mockCancelPrefetch),
 }));
 
 // Mock MSAL — App uses useMsal() to wire the instance into the API client
@@ -641,9 +650,11 @@ jest.mock("./components/Scenarios/ScannerPresetsPage", () => {
 
 jest.mock("./components/Registry/ScenarioPresetRegistry", () => {
   const { useLocation } = jest.requireActual("react-router");
-  const MockScenarioPresetRegistry = () => (
-    <div data-testid="scenario-preset-registry" data-path={useLocation().pathname} />
-  );
+  const MockScenarioPresetRegistry = () => {
+    const pathname = useLocation().pathname;
+    if (mockScenarioPresetRegistryPending) throw mockScenarioPresetRegistryPending;
+    return <div data-testid="scenario-preset-registry" data-path={pathname} />;
+  };
   MockScenarioPresetRegistry.displayName = "MockScenarioPresetRegistry";
   return {
     __esModule: true,
@@ -767,6 +778,7 @@ describe("App", () => {
     mockAnalyticsPending = null;
     mockAnalyticsFailure = null;
     mockFeedbackPending = null;
+    mockScenarioPresetRegistryPending = null;
     mockGetActiveAccount.mockReturnValue(null);
     mockedVersionApi.getVersion.mockResolvedValue({ version: "1.0.0" });
     mockListTargets.mockResolvedValue({
@@ -956,6 +968,95 @@ describe("App", () => {
     await waitFor(() => expect(screen.getByTestId("home-labels-json")).toHaveTextContent('"custom":"backend"'));
     expect(screen.getByTestId("home-labels-json")).toHaveTextContent('"campaign":"op_saved"');
     expect(screen.getByTestId("home-labels-json")).toHaveTextContent('"operator":"alice"');
+  });
+
+  it("schedules the idle prefetch of likely next screens once the runtime is ready", async () => {
+    const schedule = jest.mocked(scheduleIdlePrefetch);
+    const { unmount } = renderApp();
+    expect(await screen.findByTestId("home-view")).toBeInTheDocument();
+
+    await waitFor(() => expect(schedule).toHaveBeenCalledTimes(1));
+    const [loaders] = schedule.mock.calls[0];
+    // The same loader functions React.lazy uses, so prefetching runs exactly what navigation runs.
+    expect(loaders).toHaveLength(PREFETCH_ORDER.length);
+    PREFETCH_ORDER.forEach((name, index) => expect(loaders[index]).toBe(screenLoaders[name]));
+    // Scheduling only queues idle work: no screen is mounted by it.
+    expect(screen.getByTestId("main-layout")).toHaveAttribute("data-current-view", "home");
+
+    unmount();
+    expect(mockCancelPrefetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for a deep-linked screen that is still loading before scheduling the idle prefetch", async () => {
+    const { runtimeApi } = jest.requireMock("./services/api");
+    const readiness = deferred<{ ready: boolean; state: string; generation: string }>();
+    runtimeApi.getReadiness.mockReturnValueOnce(readiness.promise);
+    const load = deferred<void>();
+    mockAnalyticsPending = load.promise;
+    renderApp("/analytics");
+
+    // The runtime becomes ready while the deep-linked screen is still downloading.
+    await waitFor(() => expect(runtimeApi.getReadiness).toHaveBeenCalled());
+    await act(async () => { readiness.resolve({ ready: true, state: "ready", generation: "" }); });
+    expect(screen.getByText("Loading...")).toBeInTheDocument();
+    expect(scheduleIdlePrefetch).not.toHaveBeenCalled();
+
+    mockAnalyticsPending = null;
+    await act(async () => { load.resolve(); });
+    expect(await screen.findByRole("region", { name: "Analytics explorer" })).toBeInTheDocument();
+    await waitFor(() => expect(scheduleIdlePrefetch).toHaveBeenCalledTimes(1));
+  });
+
+  it.each([
+    ["a Registry tab", "/registry/scenario-presets"],
+    ["a redirect to a Registry tab", "/registry/scenario-suites/legacy"],
+  ])("waits for %s that is still loading before scheduling the idle prefetch", async (_, path) => {
+    const { runtimeApi } = jest.requireMock("./services/api");
+    const readiness = deferred<{ ready: boolean; state: string; generation: string }>();
+    runtimeApi.getReadiness.mockReturnValueOnce(readiness.promise);
+    const load = deferred<void>();
+    mockScenarioPresetRegistryPending = load.promise;
+    renderApp(path);
+
+    // The Registry layout has rendered around the tab, which is still downloading, when the
+    // runtime becomes ready.
+    expect(await screen.findByRole("tab", { name: "Scenario presets" })).toHaveAttribute("aria-selected", "true");
+    await act(async () => { readiness.resolve({ ready: true, state: "ready", generation: "" }); });
+    expect(screen.getByText("Loading...")).toBeInTheDocument();
+    expect(scheduleIdlePrefetch).not.toHaveBeenCalled();
+
+    mockScenarioPresetRegistryPending = null;
+    await act(async () => { load.resolve(); });
+    expect(await screen.findByTestId("scenario-preset-registry")).toHaveAttribute("data-path", "/registry/scenario-presets");
+    await waitFor(() => expect(scheduleIdlePrefetch).toHaveBeenCalledTimes(1));
+  });
+
+  it("keeps the idle prefetch going when a screen opened later is still loading", async () => {
+    const user = userEvent.setup();
+    renderApp();
+    expect(await screen.findByTestId("home-view")).toBeInTheDocument();
+    await waitFor(() => expect(scheduleIdlePrefetch).toHaveBeenCalledTimes(1));
+
+    const load = deferred<void>();
+    mockAnalyticsPending = load.promise;
+    await user.click(screen.getByRole("button", { name: "Analytics" }));
+    expect(screen.getByText("Loading...")).toBeInTheDocument();
+
+    mockAnalyticsPending = null;
+    await act(async () => { load.resolve(); });
+    expect(await screen.findByRole("region", { name: "Analytics explorer" })).toBeInTheDocument();
+    expect(scheduleIdlePrefetch).toHaveBeenCalledTimes(1);
+    expect(mockCancelPrefetch).not.toHaveBeenCalled();
+  });
+
+  it("does not schedule the idle prefetch while the runtime is not ready", async () => {
+    const { runtimeApi } = jest.requireMock("./services/api");
+    runtimeApi.getReadiness.mockResolvedValueOnce({
+      ready: false, state: "failed", generation: "first", restore_failures: 1,
+    });
+    renderApp();
+    expect(await screen.findByText(/Some saved entries couldn't be restored/)).toBeInTheDocument();
+    expect(scheduleIdlePrefetch).not.toHaveBeenCalled();
   });
 
   it("starts in home view", () => {

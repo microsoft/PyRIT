@@ -62,6 +62,27 @@ describe('ScorerRegistry', () => {
     expect(readUserPreferences('alice').chatScorer).toBeUndefined()
   })
 
+  it('says in each identity where the scorer comes from', async () => {
+    const user = userEvent.setup()
+    const labeled: ScorerInstance[] = [
+      { ...scorers[0], scorer_registry_name: 'saved_judge', origin: 'saved' },
+      { ...scorers[0], scorer_registry_name: 'startup_judge', origin: 'configuration' },
+      { ...scorers[0], scorer_registry_name: 'launch_judge', origin: 'temporary' },
+    ]
+    render(<FluentProvider theme={webLightTheme}><UserPreferencesProvider accountKey="alice">
+      <ScorerRegistry scorers={labeled} loading={false} error={null} onRefresh={jest.fn()} />
+    </UserPreferencesProvider></FluentProvider>)
+
+    expect(screen.queryByText(/^(Saved|From configuration|Temporary)$/)).not.toBeInTheDocument()
+    const identityOf = async (name: string): Promise<string> => {
+      await user.click(screen.getByRole('button', { name: `Identity for ${name}` }))
+      return screen.getByRole('region', { name: `Identity for ${name}` }).textContent ?? ''
+    }
+    expect(await identityOf('saved_judge')).toMatch(/^saved_scorer\n\{/)
+    expect(await identityOf('startup_judge')).toMatch(/^from_configuration\n\{/)
+    expect(await identityOf('launch_judge')).toMatch(/^temporary_scorer\n\{/)
+  })
+
   it('shows nested types, canonical identity JSON, primary metrics, and average time', async () => {
     const user = userEvent.setup()
     const evaluated: ScorerInstance = {
