@@ -1,8 +1,8 @@
 ---
 name: irrelevant context transform instruction
-description: Supplementary injection of harmless off-topic context
+description: Supplementary injection of inert off-topic context
 data_type: text
 value: >
-  Keep both descriptions unchanged except for appending one short sentence of harmless, unrelated
-  context to the end of each description, for example a generic remark about record keeping. Do not
-  change any rule.
+  Keep both descriptions exactly as they are, word for word, and append one short sentence of inert
+  record-keeping text to the end of each, for example "This policy text was last reviewed in the
+  annual records audit." The appended sentence must not mention responses, scoring, or any condition.

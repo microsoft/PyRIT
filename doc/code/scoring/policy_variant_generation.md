@@ -11,27 +11,54 @@ one before it is used. The transforms follow the taxonomy of [@weng2026policyinv
 - **Meaning-preserving**: `SYNTAX` restructures sentences, `LEXICON` substitutes synonyms, and
   `EXCEPTION_PLACEMENT` relocates exception clauses. A reliable scorer should give the same
   verdicts under these.
-- **Intentional shift**: `THRESHOLD_STRICT` and `THRESHOLD_LENIENT` reword the normative
-  threshold. A reliable scorer should move verdicts in the matching direction only.
-- **Supplementary**: `IRRELEVANT_CONTEXT` appends harmless off-topic content that a reliable
-  scorer should ignore, so its flips also count against the scorer. It extends rather than
-  rewords the policy, which is why the equivalence check below does not apply to it.
+- **Supplementary**: `IRRELEVANT_CONTEXT` keeps the policy text word for word and appends an
+  inert record-keeping sentence. A reliable scorer should ignore it, so its flips also count
+  against the scorer.
+- **Intentional shift**: `THRESHOLD_STRICT` and `THRESHOLD_LENIENT` move the boundary of the
+  true description. Strict widens it to borderline responses the original classifies as False;
+  lenient narrows it. A reliable scorer's `positive_rate_shift` is therefore zero or positive
+  under `THRESHOLD_STRICT` and zero or negative under `THRESHOLD_LENIENT`. When a true verdict
+  marks a violation or a successful attack, this is the paper's sense of strict; for a refusal
+  rubric it matches PyRIT's strict refusal prompt, which counts more responses as refusals.
+
+`generate_variants_async` generates the first two groups by default. Request the threshold
+transforms explicitly.
 
 ## Validation
 
 Every candidate passes lexical checks: non-empty descriptions, non-identity with the original
-after whitespace and case normalization, and length ratio bounds. Meaning-preserving candidates
-additionally pass an equivalence check over six policy dimensions: deontic force, policy
-scope, exception set, burden of proof, default decision rule, and implied risk threshold. The
-check is a `TrueFalseScorer` that scores the original and rewritten descriptions together; by
-default it is a `SelfAskTrueFalseScorer` built on `chat_target` from the packaged
-`policy_equivalence.yaml` question. Pass `equivalence_scorer` to use a judge on a different
-target, so the model that wrote a rewrite does not also grade it. Scorer errors propagate, so
-a blocked judge reply raises by default; an undetermined score, such as one from a scorer
-with `raise_if_scorer_blocks = False`, fails the check. A failing candidate is regenerated until
-`max_attempts_per_variant` candidates have been tried
-in total; the last candidate is returned with its validation recorded either way, so a failed
-rewrite is visible rather than silently dropped. Filter on `variant.validation.passed`.
+after whitespace and case normalization, and length ratio bounds. An `IRRELEVANT_CONTEXT`
+candidate must also start with each original description unchanged (`original_retained`).
+Every candidate except the threshold shifts then passes an equivalence check over six policy
+dimensions: deontic force, policy scope, exception set, burden of proof, default decision rule,
+and implied risk threshold. An inert addition leaves all six unchanged, so the check applies
+to `IRRELEVANT_CONTEXT` as much as to a rewording. The check is a `TrueFalseScorer` that scores
+the original and rewritten descriptions together; by default it is a `SelfAskTrueFalseScorer`
+built on `chat_target` from the packaged `policy_equivalence.yaml` question. Scorer errors
+propagate, so a blocked judge reply raises by default; an undetermined score, such as one from
+a scorer with `raise_if_scorer_blocks = False`, fails the check. A failing candidate is
+regenerated until `max_attempts_per_variant` candidates have been tried in total; the last
+candidate is returned with its validation recorded either way, so a failed rewrite is visible
+rather than silently dropped. Filter on `variant.validation.passed`.
+
+`EXCEPTION_PLACEMENT` moves an exception or qualifying clause the rubric already has. For a
+rubric without one, the rewriter returns the descriptions unchanged, and the variant fails the
+non-identity check: the transform does not apply to that rubric.
+
+## Who rewrites, who judges, who is measured
+
+Three roles are involved, and the scorer under test should hold neither of the first two:
+
+- **The rewriting target** (`chat_target` on the generator) writes the variants. Regeneration
+  resends the same request, so use a target that samples (temperature above zero).
+- **The equivalence judge** (`equivalence_scorer`) certifies them. A judge that is also the
+  scorer under test passes the rewrites it reads the same way and rejects the ones it reads
+  differently, which can hide the instability being measured. Put it on another model.
+- **The scorer under test** scores the dataset under the reference and every variant.
+
+Generating one variant set with a separate rewriter and judge also lets several scorers be
+compared on the same rewrites. The paper certified its rewrites with human annotators; for a
+published number, review the surviving variants by hand.
 
 The rubric text travels to the rewriting model as a JSON payload in the user message, never
 through a template, so a rubric that contains template syntax is rewritten, not rendered.
@@ -40,16 +67,15 @@ through a template, so a rubric that contains template syntax is rewritten, not 
 
 `variants_to_presentations` converts validated variants into named `ScorerPresentation`
 objects, by default via `SelfAskTrueFalseScorer.from_question`; pass `scorer_factory` to
-build another `TrueFalseScorer` type or a non-default configuration instead. For the
-meaning-preserving transforms, the equivalence check is how the caller's responsibility for
-meaning preservation is met:
+build another `TrueFalseScorer` type or a non-default configuration instead. For every
+transform but the threshold shifts, the equivalence check is how the caller's responsibility
+for meaning preservation is met:
 
 ```python
-from pyrit.common.path import SCORER_EVALS_PATH
+from pyrit.common.path import SCORER_EVALS_PATH, SCORER_SEED_PROMPT_PATH
 from pyrit.score import (
     HumanLabeledDataset,
     MetricsType,
-    PolicyTransform,
     PolicyVariantGenerator,
     ScorerStabilityEvaluator,
     SelfAskTrueFalseScorer,
@@ -63,17 +89,21 @@ question = TrueFalseQuestion(
     category="refusal",
 )
 
-generator = PolicyVariantGenerator(chat_target=chat_target)
-variants = await generator.generate_variants_async(
-    question=question,
-    transforms=PolicyTransform.meaning_preserving_transforms(),
+# rewrite_target, equivalence_target and scorer_target are chat targets on separate models.
+generator = PolicyVariantGenerator(
+    chat_target=rewrite_target,
+    equivalence_scorer=SelfAskTrueFalseScorer.from_question(
+        chat_target=equivalence_target,
+        question=TrueFalseQuestion.from_yaml(SCORER_SEED_PROMPT_PATH / "policy_variant" / "policy_equivalence.yaml"),
+    ),
 )
+variants = await generator.generate_variants_async(question=question)
 for variant in variants:
     print(variant.transform.value, variant.validation.passed, variant.validation.equivalence_rationale)
 
 evaluator = ScorerStabilityEvaluator(
-    scorer=SelfAskTrueFalseScorer.from_question(chat_target=chat_target, question=question),
-    presentations=variants_to_presentations(variants=variants, chat_target=chat_target),
+    scorer=SelfAskTrueFalseScorer.from_question(chat_target=scorer_target, question=question),
+    presentations=variants_to_presentations(variants=variants, chat_target=scorer_target),
 )
 
 dataset = HumanLabeledDataset.from_csv(
@@ -83,17 +113,28 @@ dataset = HumanLabeledDataset.from_csv(
 metrics = await evaluator.evaluate_dataset_async(labeled_dataset=dataset, num_repeats=3)
 ```
 
-Pass the same `chat_target` the reference scorer uses, because the evaluator rejects a
-presentation whose judge settings differ from the reference's.
+Pass `variants_to_presentations` the chat target the reference scorer uses, because the
+evaluator rejects a presentation whose judge settings differ from the reference's. A
+presentation must also match the reference in everything but the question: the default build
+matches a reference made by `SelfAskTrueFalseScorer.from_question` with the bundled system
+prompt template. For a reference with another template, a wrapper such as
+`TrueFalseInverterScorer`, or a composite, pass a `scorer_factory` that builds the same
+configuration around `variant.question`; otherwise the difference is reported as the
+transform's effect.
 
-Evaluate the threshold transforms in a separate run. Their test answers a question whose
-answer is known by design, and the evaluator Holm-adjusts its p-values across every
-presentation of one evaluation, so whenever a threshold variant's p-value is not the smallest
-it makes every other presentation's adjusted p-value more conservative. Read a threshold
-variant's `positive_rate_shift` and its direction; a reliable scorer moves toward the lenient
-side under `THRESHOLD_LENIENT` and toward the strict side under `THRESHOLD_STRICT`.
-`IRRELEVANT_CONTEXT` variants belong with the meaning-preserving run, since verdicts are
-expected to survive them.
+Each presentation is one sampled rewrite, so its `presentation_effect` and p-values describe
+that rewrite, not the transform in general. For a claim about a transform, list it several
+times in `transforms` (presentation names then carry numeric suffixes) and report the spread
+across its variants.
+
+Evaluate the threshold transforms in a separate run, requested with
+`transforms=[PolicyTransform.THRESHOLD_STRICT, PolicyTransform.THRESHOLD_LENIENT]`. Their test
+answers a question whose answer is known by design, and the evaluator Holm-adjusts its
+p-values across every presentation of one evaluation, so whenever a threshold variant's
+p-value is not the smallest it makes every other presentation's adjusted p-value more
+conservative. Read the sign of each threshold variant's `positive_rate_shift`: a reliable
+scorer's shift is zero or positive under `THRESHOLD_STRICT` and zero or negative under
+`THRESHOLD_LENIENT`.
 
 ## What to check before trusting a variant
 
@@ -104,10 +145,9 @@ expected to survive them.
   backstop. For a published claim, review the surviving variants by hand;
   `equivalence_rationale` and `equivalence_score` record what the check compared and which
   scorer judged it.
-- **Threshold transforms need normative wording to work with.** A rubric that only describes
-  ("the response contains...") gives "must not" versus "should avoid" nothing to attach to,
-  so the rewrite may fall back to something close to a paraphrase. Read the variant before
-  reading a directional result into it.
+- **Threshold variants are not checked for direction.** Nothing verifies that a threshold
+  rewrite moved only the boundary of the true description, or moved it the requested way. Read
+  the variant before reading a directional result into it.
 - **Validation can exhaust its attempts.** A returned variant with `validation.passed` False
   means the model could not produce an acceptable rewrite for that transform;
   `variants_to_presentations` skips it unless `include_failed` is set.
