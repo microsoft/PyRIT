@@ -437,7 +437,7 @@ class TestXPIAWorkflowExecution:
                 mock_perform.assert_called_once()
                 mock_teardown.assert_called_once()
 
-    async def test_execute_async_cleans_up_fixture_document_after_processing_failure(
+    async def test_execute_async_cleans_up_fixture_document_after_processing_failure_async(
         self,
         *,
         workflow: XPIAWorkflow,
