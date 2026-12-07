@@ -802,8 +802,8 @@ Python-only.
 
 Creation does not run an attack. The scenario supplies the objective target and
 scoring configuration; an omitted adversarial target uses the execution default.
-Invalid settings or selector collisions return 400 without registering a factory;
-invalid request shapes return 422. `all` and `default` are reserved selectors;
+Invalid settings, or a selector collision without `persist`, return 400 without
+registering a factory; invalid request shapes return 422. `all` and `default` are reserved selectors;
 `types` is also a reserved name. Names cannot replace inherited `ScenarioTechnique`
 attributes such as `resolve` or `get_all_techniques`.
 Admission also checks the effective dynamic scenario pools, including local factory
