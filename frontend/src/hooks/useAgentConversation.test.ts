@@ -8,7 +8,7 @@ import { message, read, saveAgentPane } from '@/test-utils/agentFixtures'
 import { deferred } from '@/test-utils/deferred'
 import type { Deferred } from '@/test-utils/deferred'
 import type {
-  ActiveAgentTurn, AgentConversationResponse, AgentTurnStarted, BackendMessage, BackendMessagePiece,
+  ActiveAgentTurn, AgentConversationResponse, AgentMessageDetails, AgentTurnStarted, BackendMessage, BackendMessagePiece,
 } from '@/types'
 import { readUserPreferences } from '@/utils/userPreferences'
 
@@ -72,6 +72,7 @@ describe('useAgentConversation', () => {
     ])
     expect(result.current.conversation?.title).toBe('Hello')
     expect(roleAndText(result.current.messages)).toEqual([['user', 'Hello'], ['assistant', 'Hi there']])
+    expect(result.current.messageDetails.map((detail: AgentMessageDetails) => detail.sequence)).toEqual([0, 1])
 
     api.startTurn.mockResolvedValue({ conversation_id: 'c1', turn_id: 't2' })
     api.getConversation.mockResolvedValueOnce(read([message(2, 'user', 'More'), message(3, 'assistant', 'Sure')]))

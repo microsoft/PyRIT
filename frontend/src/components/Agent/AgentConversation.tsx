@@ -1,11 +1,11 @@
 import { useId, useMemo, useState, type ReactNode } from 'react'
 
-import { Button, Divider, Text } from '@fluentui/react-components'
+import { Button, Divider, mergeClasses, Text } from '@fluentui/react-components'
 import { ArrowDownRegular, ChevronDownRegular, ChevronRightRegular } from '@fluentui/react-icons'
 
 import MarkdownContent from '@/components/Markdown/MarkdownContent'
 import type { FollowLatest } from '@/hooks/useFollowLatest'
-import type { AgentConversationItem, AgentLookup, BackendMessage, TargetInstance } from '@/types'
+import type { AgentConversationItem, AgentLookup, AgentMessageDetails, BackendMessage, TargetInstance } from '@/types'
 import { agentAppLink } from '@/utils/agentAppLink'
 import { agentConversationItems, INTERRUPTED_TURN_TEXT } from '@/utils/agentConversationItems'
 
@@ -78,6 +78,8 @@ export function LookupSummary({ lookups }: LookupSummaryProps) {
 
 interface AgentConversationProps {
   readonly messages: readonly BackendMessage[]
+  /** The backend's details of `messages`, by sequence. */
+  readonly messageDetails: readonly AgentMessageDetails[]
   /** The running turn's finished lookups, until its saved messages arrive. */
   readonly activeLookups: readonly AgentLookup[]
   /** From Send until the reply ends. */
@@ -88,6 +90,8 @@ interface AgentConversationProps {
   readonly follow: FollowLatest<HTMLDivElement>
   /** Registered targets, to name the model of a target the conversation switches to. */
   readonly targets: readonly TargetInstance[]
+  /** Shown while the conversation has nothing in it; null to show nothing. */
+  readonly emptyText: string | null
 }
 
 /**
@@ -95,13 +99,15 @@ interface AgentConversationProps {
  * open in a new one.
  */
 export default function AgentConversation({
-  messages, activeLookups, responding, interrupted, follow, targets,
+  messages, messageDetails, activeLookups, responding, interrupted, follow, targets, emptyText,
 }: AgentConversationProps) {
   const styles = useAgentConversationStyles()
   const { ref, onScroll, following, jumpToLatest } = follow
   const items = useMemo(
-    () => agentConversationItems(messages, targets, activeLookups), [messages, targets, activeLookups],
+    () => agentConversationItems(messages, messageDetails, targets, activeLookups),
+    [messages, messageDetails, targets, activeLookups],
   )
+  const empty = items.length === 0 && !responding && !interrupted
 
   const renderItem = (item: AgentConversationItem): ReactNode => {
     switch (item.kind) {
@@ -112,7 +118,14 @@ export default function AgentConversation({
           <MarkdownContent key={item.key} content={item.text} className={styles.reply} appLink={agentAppLink} />
         )
       case 'turnEnd':
-        return <Text key={item.key} as="p" size={200} className={styles.turnEnd}>{item.text}</Text>
+        // A stopped or interrupted turn is routine; any other ended on an error.
+        return (
+          <Text key={item.key} as="p" size={200} className={mergeClasses(
+            styles.turnEnd, item.outcome !== 'stopped' && item.outcome !== 'interrupted' && styles.turnEndFailed,
+          )}>
+            {item.text}
+          </Text>
+        )
       case 'targetSwitch':
         return <Divider key={item.key} className={styles.targetSwitch}>{item.text}</Divider>
       case 'lookups':
@@ -124,6 +137,7 @@ export default function AgentConversation({
     <div className={styles.root}>
       <div ref={ref} className={styles.log} role="log" aria-label="Agent conversation" aria-live="polite"
         onScroll={onScroll}>
+        {empty && emptyText !== null && <Text as="p" size={300} className={styles.empty}>{emptyText}</Text>}
         {items.map(renderItem)}
         {interrupted && !responding && <Text as="p" size={200} className={styles.turnEnd}>{INTERRUPTED_TURN_TEXT}</Text>}
         {responding && (

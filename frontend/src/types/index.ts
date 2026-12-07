@@ -507,6 +507,23 @@ export interface AgentLookup {
   readonly failed: boolean
 }
 
+/** How an agent turn ended without a reply. */
+export type AgentTurnOutcome = 'stopped' | 'failed' | 'interrupted'
+
+/** What a saved agent message means for the conversation, beyond its pieces. */
+export interface AgentMessageDetails {
+  /** The message's `turn_number`. */
+  readonly sequence: number
+  /** For the operator's message, the turn's agent target. */
+  readonly target_registry_name: string | null
+  /** For a turn end, how the turn ended. */
+  readonly turn_end: AgentTurnOutcome | null
+  /** Whether this operator message follows one cut off without a reply or a saved turn end, as after a crash. */
+  readonly follows_unanswered: boolean
+  /** The tool calls the message holds, in order. */
+  readonly lookups: AgentLookup[]
+}
+
 export interface ActiveAgentTurn {
   readonly id: string
   readonly target_registry_name: string
@@ -517,6 +534,8 @@ export interface ActiveAgentTurn {
 export interface AgentConversationResponse {
   readonly conversation: AgentConversationSummary
   readonly messages: BackendMessage[]
+  /** One per message in `messages`, in order. */
+  readonly message_details: AgentMessageDetails[]
   readonly active_turn: ActiveAgentTurn | null
   /** Whether the last turn ended without a reply or a saved turn end, as after a crash. */
   readonly interrupted: boolean
@@ -526,9 +545,16 @@ export interface AgentConversationResponse {
 
 export type AgentConversationItem =
   | {
-      readonly kind: 'operator' | 'reply' | 'turnEnd' | 'targetSwitch'
+      readonly kind: 'operator' | 'reply' | 'targetSwitch'
       readonly key: string
       readonly text: string
+    }
+  | {
+      /** A turn that ended without a reply; the outcome is null for an error reply the backend didn't classify. */
+      readonly kind: 'turnEnd'
+      readonly key: string
+      readonly text: string
+      readonly outcome: AgentTurnOutcome | null
     }
   | {
       /** All of one turn's tool calls, saved or still running, shown as one summary. */

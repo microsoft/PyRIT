@@ -14,7 +14,7 @@ import { AgentPaneProvider } from '@/hooks/useAgentPane'
 import { useAgentStatus } from '@/hooks/useAgentStatus'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { agentApi, attacksApi, labelsApi } from '@/services/api'
-import { message, read, saveAgentPane } from '@/test-utils/agentFixtures'
+import { details, message, read, saveAgentPane } from '@/test-utils/agentFixtures'
 import { deferred } from '@/test-utils/deferred'
 import { mockAppWidth } from '@/test-utils/layout'
 import { installRouterTestRequest } from '@/test-utils/routerRequest'
@@ -114,8 +114,8 @@ function placeholder(): string | null {
 
 const TURN: ActiveAgentTurn = { id: 't1', target_registry_name: 'chat' }
 
-function turnEnd(sequence: number, outcome: string, text: string): BackendMessage {
-  return message(sequence, 'assistant', text, { response_error: 'processing', prompt_metadata: { agent_turn_outcome: outcome } })
+function turnEnd(sequence: number, text: string): BackendMessage {
+  return message(sequence, 'assistant', text, { response_error: 'processing' })
 }
 
 async function sendHello(user: ReturnType<typeof userEvent.setup>): Promise<void> {
@@ -157,6 +157,17 @@ describe('AgentPane', () => {
       })
     })
 
+    it('should say what to ask before the first message, once a target is chosen', async () => {
+      const user = userEvent.setup()
+      renderPane()
+      const log = screen.getByRole('log', { name: 'Agent conversation' })
+
+      await waitFor(() => expect(log).toHaveTextContent('Choose an agent target, then ask about your targets'))
+      await user.selectOptions(await waitForTargets(), 'chat')
+
+      expect(log).toHaveTextContent('Ask about your targets, attacks, and scans, or have the agent start a scan.')
+    })
+
     it('should ask for a target again when the chosen one can no longer act as the agent', async () => {
       const user = userEvent.setup()
       const { rerender } = renderPane()
@@ -193,11 +204,12 @@ describe('AgentPane', () => {
     })
 
     it.each([
-      ['no targets are registered', [], 'No targets registered', null],
-      ["one listed target can't act as the agent", [IMAGE], 'No agent targets', "1 target can't act as the agent."],
-      ["two listed targets can't act as the agent", [IMAGE, PRINTER], 'No agent targets', "2 targets can't act as the agent."],
-    ])('should link to target setup and count only the listed targets when %s', async (
-      _case: string, targets: TargetInstance[], emptyLabel: string, count: string | null,
+      ['no targets are registered', [], 'No targets registered', []],
+      ["one listed target can't act as the agent", [IMAGE], 'No agent targets', [`image: ${NO_TOOL_LOOP}`]],
+      ["two listed targets can't act as the agent", [IMAGE, PRINTER], 'No agent targets',
+        [`image: ${NO_TOOL_LOOP}`, `printer: ${NO_TOOL_LOOP}`]],
+    ])('should link to target setup and give the reason for each listed target when %s', async (
+      _case: string, targets: TargetInstance[], emptyLabel: string, reasons: string[],
     ) => {
       const user = userEvent.setup()
       getStatus.mockResolvedValue({
@@ -214,7 +226,9 @@ describe('AgentPane', () => {
       await user.click(await screen.findByRole('button', { name: 'Register a target' }))
 
       expect(placeholder()).toBe(emptyLabel)
-      expect(screen.queryByText(/can't act as the agent\./)?.textContent ?? null).toBe(count)
+      const excluded = screen.queryByRole('list', { name: "Targets that can't act as the agent" })
+      expect(excluded ? within(excluded).getAllByRole('listitem').map((item: HTMLElement) => item.textContent) : [])
+        .toEqual(reasons)
       expect(onOpenTargetSetup).toHaveBeenCalledTimes(1)
     })
   })
@@ -297,7 +311,9 @@ describe('AgentPane', () => {
       await sendHello(user)
 
       await user.click(await screen.findByRole('button', { name: 'Stop' }))
-      await act(async () => { ended.resolve(read([turnEnd(1, 'stopped', 'You stopped the reply.')])) })
+      await act(async () => { ended.resolve(read([turnEnd(1, 'You stopped the reply.')], null, false, {
+        messageDetails: [details(1, { turn_end: 'stopped' })],
+      })) })
 
       expect(stopTurn).toHaveBeenCalledWith('c1', 't1')
       expect(screen.getByText('You stopped the reply.')).toBeInTheDocument()
@@ -331,7 +347,7 @@ describe('AgentPane', () => {
           message(2, 'tool', JSON.stringify({ type: 'function_call_output', call_id: 'call_1', output: '[]' }),
             toolPiece('function_call_output')),
           message(3, 'assistant', 'You have no targets yet.'),
-        ], running))
+        ], running, false, { messageDetails: [details(1, { lookups: running.lookups }), details(2), details(3)] }))
       })
 
       expect(screen.getAllByRole('button', { name: /^Looked up/ })).toHaveLength(1)

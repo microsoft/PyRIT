@@ -5,8 +5,8 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { useFollowLatest } from '@/hooks/useFollowLatest'
-import { message } from '@/test-utils/agentFixtures'
-import type { AgentLookup, BackendMessage, BackendMessagePiece, TargetInstance } from '@/types'
+import { details, message } from '@/test-utils/agentFixtures'
+import type { AgentLookup, AgentMessageDetails, BackendMessage, TargetInstance } from '@/types'
 
 import AgentConversation, { LookupSummary } from './AgentConversation'
 import { AGENT_MESSAGE_BOX_ID } from './agentPaneIds'
@@ -17,13 +17,6 @@ const START_SCAN: AgentLookup = {
   name: 'start_scenario_run', arguments: { scenario_name: 'garak.encoding', target: { name: 'grok' } }, failed: false,
 }
 const FAILED_START: AgentLookup = { ...START_SCAN, failed: true }
-
-const sentWith = (item: BackendMessage, agentTargetName: string): BackendMessage => ({
-  ...item,
-  message_pieces: item.message_pieces.map((piece: BackendMessagePiece) => ({
-    ...piece, prompt_metadata: { agent_target_registry_name: agentTargetName },
-  })),
-})
 
 const QUESTION = message(0, 'user', 'Hello')
 const REPLY = message(1, 'assistant', 'Hi there')
@@ -40,14 +33,25 @@ const TARGETS: TargetInstance[] = [
   },
 ]
 
+interface ConversationProps {
+  readonly messages: BackendMessage[]
+  readonly messageDetails?: AgentMessageDetails[]
+  readonly targets?: TargetInstance[]
+  readonly emptyText?: string | null
+}
+
 /** The conversation with its own follow state, as the pane gives it. */
-function Conversation({ messages, targets = [] }: { readonly messages: BackendMessage[]; readonly targets?: TargetInstance[] }) {
+function Conversation({ messages, messageDetails = [], targets = [], emptyText = null }: ConversationProps) {
   const follow = useFollowLatest<HTMLDivElement>({ content: messages.length })
   return (
-    <AgentConversation messages={messages} activeLookups={[]} responding={false} interrupted={false} follow={follow}
-      targets={targets} />
+    <AgentConversation messages={messages} messageDetails={messageDetails} activeLookups={[]} responding={false}
+      interrupted={false} follow={follow} targets={targets} emptyText={emptyText} />
   )
 }
+
+/** Details saying the operator sent each message, by its turn number, to the named agent target. */
+const sentTo = (...names: Array<string | null>): AgentMessageDetails[] =>
+  names.map((name: string | null, sequence: number) => details(sequence, { target_registry_name: name }))
 
 function TestWrapper({ children }: { children: ReactNode }) {
   return (
@@ -79,11 +83,9 @@ describe('AgentConversation', () => {
 
   it('should mark the first message sent to another agent target with its name and model', () => {
     render(
-      <Conversation targets={TARGETS} messages={[
-        sentWith(QUESTION, 'grok'), sentWith(REPLY, 'grok'),
-        sentWith(FOLLOW_UP, 'claude'), sentWith(message(3, 'assistant', 'Sure'), 'claude'),
-        sentWith(message(4, 'user', 'Back'), 'retired'),
-      ]} />,
+      <Conversation targets={TARGETS}
+        messages={[QUESTION, REPLY, FOLLOW_UP, message(3, 'assistant', 'Sure'), message(4, 'user', 'Back')]}
+        messageDetails={sentTo('grok', null, 'claude', null, 'retired')} />,
       { wrapper: TestWrapper },
     )
 
@@ -96,12 +98,35 @@ describe('AgentConversation', () => {
   })
 
   it.each([
-    ['stays on one target', [sentWith(QUESTION, 'grok'), sentWith(REPLY, 'grok'), sentWith(FOLLOW_UP, 'grok')]],
-    ['follows messages saved without a target', [QUESTION, REPLY, sentWith(FOLLOW_UP, 'grok')]],
-  ])('should not mark a conversation that %s', (_case: string, messages: BackendMessage[]) => {
-    render(<Conversation targets={TARGETS} messages={messages} />, { wrapper: TestWrapper })
+    ['stays on one target', sentTo('grok', null, 'grok')],
+    ['follows messages saved without a target', sentTo(null, null, 'grok')],
+  ])('should not mark a conversation that %s', (_case: string, messageDetails: AgentMessageDetails[]) => {
+    render(<Conversation targets={TARGETS} messages={[QUESTION, REPLY, FOLLOW_UP]} messageDetails={messageDetails} />,
+      { wrapper: TestWrapper })
 
     expect(screen.queryAllByRole('separator')).toHaveLength(0)
+  })
+
+  it('should style a turn that failed apart from one the operator stopped', () => {
+    const ended = (turn: number, text: string): BackendMessage =>
+      message(turn, 'assistant', text, { response_error: 'processing' })
+    render(
+      <Conversation messages={[QUESTION, ended(1, 'Connection error.'), FOLLOW_UP, ended(3, 'Stopped')]}
+        messageDetails={[details(1, { turn_end: 'failed' }), details(3, { turn_end: 'stopped' })]} />,
+      { wrapper: TestWrapper },
+    )
+
+    expect(screen.getByText('Connection error.').className).not.toBe(screen.getByText('Stopped').className)
+  })
+
+  it('should show its empty text only until the conversation has messages', () => {
+    const { rerender } = render(<Conversation messages={[]} emptyText="Ask about your targets" />, { wrapper: TestWrapper })
+
+    expect(screen.getByRole('log', { name: 'Agent conversation' })).toHaveTextContent('Ask about your targets')
+
+    rerender(<Conversation messages={[QUESTION]} emptyText="Ask about your targets" />)
+
+    expect(screen.queryByText('Ask about your targets')).not.toBeInTheDocument()
   })
 })
 

@@ -1,5 +1,5 @@
 import type {
-  ActiveAgentTurn, AgentConversationResponse, AgentPanePreferences, BackendMessage, BackendMessagePiece,
+  ActiveAgentTurn, AgentConversationResponse, AgentMessageDetails, AgentPanePreferences, BackendMessage, BackendMessagePiece,
 } from '@/types'
 import { AGENT_PANE_DEFAULT_WIDTH_PX } from '@/utils/agentPaneWidth'
 import { DEFAULT_USER_PREFERENCES, writeUserPreferences } from '@/utils/userPreferences'
@@ -27,19 +27,28 @@ export function message(
   }
 }
 
-interface ReadOwner {
+/** The backend's details of a saved agent message; `overrides` change them. */
+export function details(sequence: number, overrides: Partial<AgentMessageDetails> = {}): AgentMessageDetails {
+  return { sequence, target_registry_name: null, turn_end: null, follows_unanswered: false, lookups: [], ...overrides }
+}
+
+interface ReadOptions {
   readonly id?: string
   readonly operator?: string
   readonly canContinue?: boolean
+  /** By default, details saying nothing beyond each message's pieces. */
+  readonly messageDetails?: AgentMessageDetails[]
 }
 
 /** A read of conversation `id`: its messages, its running turn, and whether the reader can continue it. */
 export function read(
   messages: BackendMessage[], activeTurn: ActiveAgentTurn | null = null, interrupted = false,
-  { id = 'c1', operator = 'alice', canContinue = true }: ReadOwner = {},
+  { id = 'c1', operator = 'alice', canContinue = true, messageDetails }: ReadOptions = {},
 ): AgentConversationResponse {
   return {
     conversation: { id, title: 'Hello', operator, created_at: SAVED_AT, updated_at: SAVED_AT },
-    messages, active_turn: activeTurn, interrupted, can_continue: canContinue,
+    messages,
+    message_details: messageDetails ?? messages.map((saved: BackendMessage) => details(saved.turn_number)),
+    active_turn: activeTurn, interrupted, can_continue: canContinue,
   }
 }

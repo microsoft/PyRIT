@@ -6,6 +6,7 @@ import type {
   ActiveAgentTurn,
   AgentConversationResponse,
   AgentConversationSummary,
+  AgentMessageDetails,
   AgentPageReference,
   AgentTurnRequest,
   AgentTurnStarted,
@@ -32,6 +33,8 @@ export interface AgentConversationRead {
   readonly conversation: AgentConversationSummary | null
   /** The saved messages, oldest first. */
   readonly messages: BackendMessage[]
+  /** The backend's details of the saved messages, by sequence. */
+  readonly messageDetails: AgentMessageDetails[]
   readonly activeTurn: ActiveAgentTurn | null
   readonly interrupted: boolean
   /** From Send until the backend accepts or refuses the turn. */
@@ -51,15 +54,25 @@ export interface AgentConversationRead {
 }
 
 type AgentConversationView = Pick<
-  AgentConversationRead, 'conversationId' | 'conversation' | 'messages' | 'activeTurn' | 'interrupted' | 'canContinue'
+  AgentConversationRead,
+  'conversationId' | 'conversation' | 'messages' | 'messageDetails' | 'activeTurn' | 'interrupted' | 'canContinue'
 >
 
 const EMPTY_VIEW: AgentConversationView = {
-  conversationId: null, conversation: null, messages: [], activeTurn: null, interrupted: false, canContinue: true,
+  conversationId: null, conversation: null, messages: [], messageDetails: [], activeTurn: null, interrupted: false,
+  canContinue: true,
 }
 
 function openingView(conversationId: string): AgentConversationView {
   return { ...EMPTY_VIEW, conversationId, canContinue: false }
+}
+
+function mergeDetails(
+  previous: readonly AgentMessageDetails[], incoming: readonly AgentMessageDetails[],
+): AgentMessageDetails[] {
+  const bySequence = new Map(previous.map((detail: AgentMessageDetails) => [detail.sequence, detail]))
+  for (const detail of incoming) bySequence.set(detail.sequence, detail)
+  return [...bySequence.values()].sort((a: AgentMessageDetails, b: AgentMessageDetails) => a.sequence - b.sequence)
 }
 
 function waitAsync(milliseconds: number, signal: AbortSignal): Promise<void> {
@@ -108,9 +121,10 @@ export function useAgentConversation(operator: string | null): AgentConversation
   }, [saveConversationId])
 
   const readUntilEndAsync = useCallback(async (
-    conversationId: string, known: BackendMessage[], signal: AbortSignal,
+    conversationId: string, known: BackendMessage[], knownDetails: AgentMessageDetails[], signal: AbortSignal,
   ): Promise<void> => {
     let messages = known
+    let messageDetails = knownDetails
     let firstRead = true
     while (!signal.aborted) {
       let response: AgentConversationResponse
@@ -118,6 +132,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
         const after = messages[messages.length - 1]?.turn_number ?? null
         response = await agentApi.getConversation(conversationId, after, signal, firstRead ? 0 : undefined)
         messages = mergeBackendMessages(messages, response.messages)
+        messageDetails = mergeDetails(messageDetails, response.message_details)
       } catch (cause: unknown) {
         if (signal.aborted) return
         const failure = toApiError(cause)
@@ -144,6 +159,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
         conversationId,
         conversation: response.conversation,
         messages,
+        messageDetails,
         activeTurn: response.active_turn,
         interrupted: response.interrupted,
         canContinue: response.can_continue,
@@ -152,16 +168,18 @@ export function useAgentConversation(operator: string | null): AgentConversation
     }
   }, [leave])
 
-  const startReading = useCallback((conversationId: string, known: BackendMessage[]): void => {
+  const startReading = useCallback((
+    conversationId: string, known: BackendMessage[], knownDetails: AgentMessageDetails[],
+  ): void => {
     reading.current?.abort()
     const controller = new AbortController()
     reading.current = controller
-    void readUntilEndAsync(conversationId, known, controller.signal)
+    void readUntilEndAsync(conversationId, known, knownDetails, controller.signal)
   }, [readUntilEndAsync])
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the read sets state only once the backend answers
-    if (restoredId !== null) startReading(restoredId, [])
+    if (restoredId !== null) startReading(restoredId, [], [])
     return () => {
       // A Send answered after unmount is for a conversation the operator left, so it starts no read.
       visit.current += 1
@@ -193,7 +211,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
       setActionError(apiErrorMessage(failure))
       // Another tab's turn is running, or another operator owns the conversation; reading it again shows which.
       if (view.conversationId !== null && (failure.status === 409 || failure.status === 403)) {
-        startReading(view.conversationId, view.messages)
+        startReading(view.conversationId, view.messages, view.messageDetails)
       }
       return false
     } finally {
@@ -210,9 +228,9 @@ export function useAgentConversation(operator: string | null): AgentConversation
       activeTurn: { id: started.turn_id, target_registry_name: targetRegistryName },
       interrupted: false,
     }))
-    startReading(started.conversation_id, view.messages)
+    startReading(started.conversation_id, view.messages, view.messageDetails)
     return true
-  }, [operator, saveConversationId, startReading, view.conversationId, view.messages])
+  }, [operator, saveConversationId, startReading, view.conversationId, view.messages, view.messageDetails])
 
   const stop = useCallback(async (): Promise<void> => {
     if (view.conversationId === null || view.activeTurn === null) return
@@ -229,7 +247,7 @@ export function useAgentConversation(operator: string | null): AgentConversation
 
   const open = useCallback((conversationId: string): void => {
     leave(openingView(conversationId))
-    startReading(conversationId, [])
+    startReading(conversationId, [], [])
   }, [leave, startReading])
 
   const startNew = useCallback((): void => { leave(EMPTY_VIEW) }, [leave])

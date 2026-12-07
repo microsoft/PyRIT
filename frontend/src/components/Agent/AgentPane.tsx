@@ -77,7 +77,7 @@ export default function AgentPane({
   const nothingRegistered = targets.length === 0
   const noAgentTargets = !pickerLoading && !pickerError && agentTargets.length === 0
   const listedNames = new Set(targets.map((item: TargetInstance) => item.target_registry_name))
-  const excludedCount = status?.excluded_targets.filter((item: ExcludedAgentTarget) => listedNames.has(item.name)).length ?? 0
+  const excluded = status?.excluded_targets.filter((item: ExcludedAgentTarget) => listedNames.has(item.name)) ?? []
   const opening = conversation.conversationId !== null && conversation.conversation === null
   const owner = conversation.conversation?.operator
   const readOnly = conversation.conversation !== null && !conversation.canContinue
@@ -89,6 +89,10 @@ export default function AgentPane({
     : opening ? 'Loading the conversation...'
     : !chosenTarget ? 'Choose an agent target to send.'
     : null
+  // The target block or a notice already says what's wrong when the agent can't be used.
+  const emptyText = opening || pickerLoading || pickerError || noAgentTargets || agent.error !== null ? null
+    : chosenTarget ? 'Ask about your targets, attacks, and scans, or have the agent start a scan.'
+    : 'Choose an agent target, then ask about your targets, attacks, and scans.'
 
   const send = (): void => {
     if (!chosenTarget) return
@@ -156,7 +160,7 @@ export default function AgentPane({
       ) : (
         <>
           {agent.error !== null && (
-            <MessageBar intent="info" layout="multiline" className={styles.unavailable}>
+            <MessageBar intent="error" layout="multiline" className={styles.unavailable}>
               <MessageBarBody>
                 <MessageBarTitle>Agent unavailable</MessageBarTitle>
                 {agent.error}
@@ -172,18 +176,28 @@ export default function AgentPane({
                 <Button className={styles.targetAction} onClick={onRetryTargets}>Retry targets</Button>
               ) : (
                 <>
-                  {excludedCount > 0 && (
-                    <Text as="p" size={200} className={styles.excluded}>
-                      {excludedCount} {excludedCount === 1 ? "target can't" : "targets can't"} act as the agent.
-                    </Text>
+                  {excluded.length > 0 && (
+                    <>
+                      <Text as="p" size={200} className={styles.excluded}>
+                        {excluded.length === 1 ? "This target can't" : "These targets can't"} act as the agent:
+                      </Text>
+                      <ul className={styles.excludedList} aria-label="Targets that can't act as the agent">
+                        {excluded.map((item: ExcludedAgentTarget) => (
+                          <li key={item.name}>
+                            <span className={styles.excludedName}>{item.name}</span>: {item.reason}
+                          </li>
+                        ))}
+                      </ul>
+                    </>
                   )}
                   <Button className={styles.targetAction} onClick={onOpenTargetSetup}>Register a target</Button>
                 </>
               )}
             </div>
           )}
-          <AgentConversation messages={conversation.messages} activeLookups={activeLookups} responding={responding}
-            interrupted={conversation.interrupted} follow={follow} targets={targets} />
+          <AgentConversation messages={conversation.messages} messageDetails={conversation.messageDetails}
+            activeLookups={activeLookups} responding={responding} interrupted={conversation.interrupted} follow={follow}
+            targets={targets} emptyText={emptyText} />
           {conversation.error && (
             <MessageBar intent="error" layout="multiline" className={styles.notice}>
               <MessageBarBody>{conversation.error}</MessageBarBody>

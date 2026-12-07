@@ -60,6 +60,20 @@ export const useAgentPaneStyles = makeStyles({
     margin: 0,
     color: tokens.colorNeutralForeground2,
   },
+  excludedList: {
+    margin: 0,
+    paddingLeft: tokens.spacingHorizontalXL,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalXS,
+    fontSize: tokens.fontSizeBase200,
+    lineHeight: tokens.lineHeightBase200,
+    color: tokens.colorNeutralForeground2,
+    overflowWrap: 'anywhere',
+  },
+  excludedName: {
+    fontWeight: tokens.fontWeightSemibold,
+  },
   targetAction: {
     ...mobileTouchTarget,
   },

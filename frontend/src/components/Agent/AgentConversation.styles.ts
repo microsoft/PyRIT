@@ -48,6 +48,15 @@ export const useAgentConversationStyles = makeStyles({
     color: tokens.colorNeutralForeground3,
     overflowWrap: 'anywhere',
   },
+  turnEndFailed: {
+    color: tokens.colorPaletteRedForeground1,
+  },
+  // What the operator can ask, before the conversation's first message.
+  empty: {
+    margin: 'auto 0',
+    textAlign: 'center',
+    color: tokens.colorNeutralForeground3,
+  },
   // Where the operator switched agent targets.
   targetSwitch: {
     flexGrow: 0,

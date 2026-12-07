@@ -53,7 +53,7 @@ export function mockAppWidth(width: number): (nextWidth: number) => void {
 export function mockElementWidth(width: number): (nextWidth: number) => void {
   let currentWidth = width
   const connected = new Set<() => void>()
-  // Fluent's positioning replaces the global observer in tests, so spy on the current one.
+  // Spy on the test setup's observer so jest.restoreAllMocks() puts it back.
   jest.spyOn(globalThis, 'ResizeObserver').mockImplementation((
     callback: (entries: ResizeObserverEntry[], observer: ResizeObserver) => void,
   ) => {
