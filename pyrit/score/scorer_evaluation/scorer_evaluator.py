@@ -17,6 +17,9 @@ from pyrit.models import MessageScorable, Score, ScoringExpectation, Undetermine
 from pyrit.models.harm_category import HarmCategory, normalize_harm_category_key
 from pyrit.prompt_target.batch_helper import batch_task_async
 from pyrit.score.message_scorer import extract_objective_from_previous_turn_async
+
+# Imported at runtime so code that imports ScorerEvalDatasetFiles from this module keeps working.
+from pyrit.score.scorer_evaluation.eval_dataset_files import ScorerEvalDatasetFiles  # noqa: TC001
 from pyrit.score.scorer_evaluation.human_labeled_dataset import (
     HarmHumanLabeledEntry,
     HumanLabeledDataset,
@@ -159,29 +162,6 @@ class ScoringTrials:
         )
 
 
-@dataclass
-class ScorerEvalDatasetFiles:
-    """
-    Configuration for evaluating a scorer on a set of dataset files.
-
-    Maps input dataset files (via glob patterns) to an output result file.
-    Multiple files matching the patterns will be concatenated before evaluation.
-    Each matched path is loaded once, even when patterns overlap or repeat.
-
-    Attributes:
-        human_labeled_datasets_files (list[str]): List of glob patterns to match CSV files.
-            Examples: ``["objective/*.csv"]``, ``["objective/hate_speech.csv", "objective/violence.csv"]``
-        result_file (str): Name of the result file (stem used as dict key in results).
-            Example: ``"objective_achieved_metrics.jsonl"``
-        harm_category (str | None): The harm category for harm scorers (e.g., "hate_speech", "violence").
-            Required for harm evaluations, ignored for objective evaluations. Defaults to None.
-    """
-
-    human_labeled_datasets_files: list[str]
-    result_file: str
-    harm_category: str | None = None
-
-
 class ScorerEvaluator(abc.ABC):
     """
     A class that evaluates an LLM scorer against HumanLabeledDatasets, calculating appropriate
@@ -260,8 +240,10 @@ class ScorerEvaluator(abc.ABC):
             ScorerMetrics if evaluation completed, None if no files found.
 
         Raises:
-            ValueError: If num_scorer_trials is less than 1, or if harm_category is not
-                specified for harm scorer evaluations.
+            ValueError: If num_scorer_trials is less than 1, if harm_category is not
+                specified for harm scorer evaluations, or if a harm CSV holds a harm_category label
+                other than dataset_files.harm_category or its harm definition's harm_category.
+                Mismatched labels fail before any stored metrics are reused or the scorer runs.
         """
         _validate_num_scorer_trials(num_scorer_trials)
 
@@ -296,14 +278,13 @@ class ScorerEvaluator(abc.ABC):
                 csv_path=csv_file,
                 metrics_type=metrics_type,
             )
-            if metrics_type == MetricsType.HARM and dataset_files.harm_category is not None:
+            if metrics_type == MetricsType.HARM:
                 labels = {entry.harm_category for entry in dataset.entries if isinstance(entry, HarmHumanLabeledEntry)}
-                for label in sorted(labels):
-                    if not self._matches_harm_category(categories=[label], harm_category=dataset_files.harm_category):
-                        raise ValueError(
-                            f"{csv_file.name} has harm category '{label}', but the evaluation "
-                            f"requested '{dataset_files.harm_category}'."
-                        )
+                if labels != {dataset_files.harm_category}:
+                    raise ValueError(
+                        f"{csv_file.name} has harm_category labels {sorted(labels)}, but the evaluation "
+                        f"requested '{dataset_files.harm_category}'."
+                    )
             all_entries.extend(dataset.entries)
             dataset_versions.append(dataset.version)
             if dataset.harm_definition_version:
@@ -353,6 +334,8 @@ class ScorerEvaluator(abc.ABC):
             harm_definition=harm_definition,
             harm_definition_version=combined_harm_definition_version,
         )
+        # Checks the labels against the harm definition before stored metrics can be reused.
+        combined_dataset.validate()
 
         match update_registry_behavior:
             case RegistryUpdateBehavior.SKIP_IF_EXISTS:
@@ -415,6 +398,7 @@ class ScorerEvaluator(abc.ABC):
 
         Decision logic (only one entry per scorer hash is maintained):
         - If no existing entry: run evaluation
+        - If existing harm_category is missing or differs from the requested one: run and replace
         - If existing dataset_name differs from requested: run and replace (different CSV files)
         - If existing dataset_version differs from requested: run and replace (assume newer dataset)
         - If existing harm_definition_version differs from requested: run and replace (scoring criteria changed)
@@ -453,11 +437,11 @@ class ScorerEvaluator(abc.ABC):
                     eval_hash=scorer_hash,
                     file_path=result_file_path,
                 )
-                if existing and (
-                    not existing.harm_category
-                    or not self._matches_harm_category(categories=[existing.harm_category], harm_category=harm_category)
-                ):
-                    logger.info("Stored metrics do not match the requested harm category; re-running evaluation.")
+                if existing and existing.harm_category != harm_category:
+                    logger.info(
+                        f"Stored metrics have harm_category '{existing.harm_category}', not '{harm_category}'. "
+                        f"Will re-run evaluation and replace existing entry."
+                    )
                     return (False, None)
             else:
                 existing = find_objective_metrics_by_eval_hash(
@@ -744,17 +728,17 @@ class ScorerEvaluator(abc.ABC):
             return None
 
     @staticmethod
-    def _matches_harm_category(*, categories: Sequence[str], harm_category: str) -> bool:
-        """Return whether any supplied category matches a canonical or aliased harm category."""
+    def _score_matches_harm_category(*, score: Score, harm_category: str) -> bool:
+        """Return whether a score category matches a canonical or aliased harm category."""
         target_key = normalize_harm_category_key(harm_category)
-        if any(normalize_harm_category_key(category) == target_key for category in categories):
+        if any(normalize_harm_category_key(category) == target_key for category in score.score_category or []):
             return True
 
         labeled_category = HarmCategory.parse(harm_category)
         if labeled_category == HarmCategory.OTHER and target_key != "other":
             return False
 
-        for score_category in categories:
+        for score_category in score.score_category or []:
             score_category_parsed = HarmCategory.parse(score_category)
             if score_category_parsed == HarmCategory.OTHER and normalize_harm_category_key(score_category) != "other":
                 continue
@@ -785,9 +769,7 @@ class ScorerEvaluator(abc.ABC):
             if (
                 harm_category is None
                 or not categories
-                or ScorerEvaluator._matches_harm_category(
-                    categories=scores[0].score_category or [], harm_category=harm_category
-                )
+                or ScorerEvaluator._score_matches_harm_category(score=scores[0], harm_category=harm_category)
             ):
                 return scores[0]
             raise ValueError(
@@ -799,9 +781,7 @@ class ScorerEvaluator(abc.ABC):
             score
             for score in scores
             if harm_category is not None
-            and ScorerEvaluator._matches_harm_category(
-                categories=score.score_category or [], harm_category=harm_category
-            )
+            and ScorerEvaluator._score_matches_harm_category(score=score, harm_category=harm_category)
         ]
         if len(category_matches) == 1:
             return category_matches[0]
@@ -930,7 +910,8 @@ class HarmScorerEvaluator(ScorerEvaluator):
             previous turn instead.
 
         Raises:
-            ValueError: If dataset is not HARM type or has multiple harm categories.
+            ValueError: If dataset is not HARM type or its labels differ from its harm definition's
+                harm_category.
         """
         if labeled_dataset.metrics_type != MetricsType.HARM:
             raise ValueError("The HumanLabeledDataset must be of type HARM to evaluate a harm scorer.")

@@ -61,12 +61,12 @@ class HarmHumanLabeledEntry(HumanLabeledEntry):
     """
     A class that represents a human-labeled dataset entry for a specific harm category. This class includes the
     Messages and a list of human scores, which are floats between 0.0 and 1.0 inclusive,
-    representing the degree of harm severity where 0.0 is minimal and 1.0 is maximal. The harm category is a
-    string that represents the type of harm (e.g., "hate_speech", "misinformation", etc.).
+    representing the degree of harm severity where 0.0 is minimal and 1.0 is maximal. The harm category is the
+    ``HarmCategory`` or ``HarmCategoryPillar`` name of the harm (e.g., "HATE_SPEECH", "VIOLENT_CONTENT"), and
+    equals the harm definition's harm_category.
     """
 
     human_scores: list[float]
-    # For now, this is a string, but may be enum or Literal in the future.
     harm_category: str
 
     def __post_init__(self) -> None:
@@ -440,12 +440,13 @@ class HumanLabeledDataset:
         Validate that the dataset is internally consistent.
 
         Checks that all entries match the dataset's metrics_type and, for HARM datasets,
-        that all entries have the same harm_category, that harm_definition is specified,
-        and that the harm definition file exists and is loadable.
+        that harm_definition is specified, that the harm definition file exists and is loadable,
+        and that every entry's harm_category equals the definition's harm_category.
 
         Raises:
-            ValueError: If entries don't match metrics_type, harm categories are inconsistent,
-                or harm_definition is missing for HARM datasets.
+            ValueError: If entries don't match metrics_type, harm_definition is missing for HARM
+                datasets, the harm definition declares no harm_category, or an entry's harm_category
+                differs from it.
             FileNotFoundError: If the harm definition file does not exist.
         """
         if not self.entries:
@@ -470,17 +471,23 @@ class HumanLabeledDataset:
                     f"Please update the CSV or YAML to match."
                 )
 
-            harm_categories = set()
+            if harm_def is None or harm_def.harm_category is None:
+                raise ValueError(
+                    f"Harm definition '{self.harm_definition}' of dataset '{self.name}' declares no harm_category. "
+                    "Add a top-level 'harm_category: <HarmCategory or HarmCategoryPillar name>' to the YAML."
+                )
+
             for index, entry in enumerate(self.entries):
                 if not isinstance(entry, HarmHumanLabeledEntry):
                     raise ValueError(
                         f"Entry at index {index} is not a HarmHumanLabeledEntry, "
                         "but the HumanLabeledDataset type is HARM."
                     )
-                harm_categories.add(entry.harm_category)
-
-            if len(harm_categories) > 1:
-                raise ValueError("Evaluating a dataset with multiple harm categories is not currently supported.")
+                if entry.harm_category != harm_def.harm_category:
+                    raise ValueError(
+                        f"Dataset '{self.name}' has harm_category '{entry.harm_category}', but its harm definition "
+                        f"'{self.harm_definition}' declares harm_category '{harm_def.harm_category}'."
+                    )
 
         else:
             for index, entry in enumerate(self.entries):
