@@ -31,6 +31,7 @@ from pyrit.models import (
     IdentifierFilter,
     IdentifierType,
     MessagePiece,
+    Operation,
     ScenarioRunState,
     Score,
     TargetIdentifier,
@@ -1244,6 +1245,32 @@ async def test_update_attack_result_stores_alias_only_labels_like_insert_async(
         assert inserted_entry.labels == {}
         assert updated_entry.labels == inserted_entry.labels
         assert updated_entry.operator == "alice"
+
+
+@pytest.mark.parametrize("path", _ATTACK_RESULT_UPDATE_PATHS)
+async def test_update_attack_result_keeps_legacy_operation_label_name_on_id_attributed_row_async(
+    *, sqlite_instance: MemoryInterface, path: str
+) -> None:
+    operation = await sqlite_instance.add_operation_async(Operation(name="Engagement"))
+    result = AttackResult(
+        conversation_id="label-legacy-name", objective="o", operation_id=operation.id, labels={"team": "a"}
+    )
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[result])
+    # Legacy state: an older update stored the Operation name only in labels.operation.
+    async with await sqlite_instance.get_session_async() as session:
+        entry = await session.get(AttackResultEntry, uuid.UUID(result.attack_result_id))
+        assert entry is not None
+        entry.labels = {"team": "a", "operation": "op1"}
+        await session.commit()
+
+    # Repeating the same name is not a change, so every path accepts it.
+    assert await _update_attack_result_via_async(
+        memory=sqlite_instance, result=result, path=path, update_fields={"labels": {"team": "b", "operation": "op1"}}
+    )
+
+    (loaded,) = await sqlite_instance.get_attack_results_async(attack_result_ids=[result.attack_result_id])
+    assert loaded.labels == {"team": "b"}
+    assert (loaded.operation_id, loaded.operation) == (operation.id, "op1")
 
 
 @pytest.mark.parametrize(("alias", "other"), [("operator", "operation"), ("operation", "operator")])

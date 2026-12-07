@@ -7766,11 +7766,12 @@ class MemoryInterface(abc.ABC):
                 dedicated value.
         """
         update_fields = self._normalize_attack_result_label_update(entry=entry, update_fields=dict(update_fields))
+        # Check attribution against the unchanged row before any field (such as labels) is written.
+        if "operation_id" in update_fields and update_fields["operation_id"] != entry.operation_id:
+            raise ValueError("Operation attribution is immutable")
+        if "operation" in update_fields:
+            _check_operation_name_change(existing=entry, incoming=update_fields["operation"])
         for field_name, value in update_fields.items():
-            if field_name == "operation_id" and value != entry.operation_id:
-                raise ValueError("Operation attribution is immutable")
-            if field_name == "operation":
-                _check_operation_name_change(existing=entry, incoming=value)
             if field_name == "atomic_attack_identifier" and value is not None:
                 identifier = AtomicAttackIdentifier.model_validate(value)
                 identifier = AtomicAttackIdentifier.from_component_identifier(
