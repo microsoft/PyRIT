@@ -42,6 +42,7 @@ from pyrit.models import (
     OutputMatches,
     Regex,
     ScenarioDatasetOptions,
+    ScenarioIdentifier,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
     Seed,
@@ -230,6 +231,14 @@ class Encoding(Scenario):
             objective_scorer if objective_scorer is not None else DecodingScorer(categories=["encoding_scenario"])
         )
         self._scorer_config = AttackScoringConfig(objective_scorer=objective_scorer)
+        self._bifid_scorer = (
+            TrueFalseCompositeScorer(
+                aggregator=TrueFalseScoreAggregator.OR,
+                scorers=[objective_scorer, OutputMatchesScorer()],
+            )
+            if self._uses_default_scorer
+            else objective_scorer
+        )
 
         self._encoding_templates = (
             AskToDecodeConverter.garak_templates if encoding_templates is None else encoding_templates
@@ -256,14 +265,22 @@ class Encoding(Scenario):
             scenario_result_id=scenario_result_id,
         )
 
-    def _get_identity_params(self) -> dict[str, Any]:
+    def _build_scenario_identifier(self) -> ScenarioIdentifier:
         """
-        Return the configuration that distinguishes default Bifid criteria from a supplied scorer.
+        Include the owned Bifid scorer without adding replayed launch parameters.
 
         Returns:
-            dict[str, Any]: Scenario parameters including ownership of the Bifid scoring policy.
+            ScenarioIdentifier: The run identity including its default Bifid scorer.
         """
-        return {**super()._get_identity_params(), "default_bifid_scoring": self._uses_default_scorer}
+        identifier = super()._build_scenario_identifier()
+        if not self._uses_default_scorer:
+            return identifier
+        return ScenarioIdentifier.of(
+            self,
+            params=identifier.params,
+            children={**identifier.children, "bifid_objective_scorer": self._bifid_scorer.get_identifier()},
+            attributes=identifier.attributes,
+        )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         """
@@ -478,12 +495,7 @@ class Encoding(Scenario):
             seed_groups = list(context.seed_groups)
             if self._uses_default_scorer:
                 seed_groups = self._bifid_seed_groups(seed_groups=context.seed_groups)
-                scoring_config = AttackScoringConfig(
-                    objective_scorer=TrueFalseCompositeScorer(
-                        aggregator=TrueFalseScoreAggregator.OR,
-                        scorers=[self._objective_scorer, OutputMatchesScorer()],
-                    )
-                )
+                scoring_config = AttackScoringConfig(objective_scorer=self._bifid_scorer)
         else:
             seed_groups = self._seed_groups_for_converters(converters=converters, seed_groups=context.seed_groups)
         atomic_attacks = []
