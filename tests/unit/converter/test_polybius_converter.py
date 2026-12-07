@@ -110,6 +110,12 @@ async def test_polybius_converter_to_ascii_equivalent_folds_j_to_i():
     assert PolybiusConverter.to_ascii_equivalent(text="Jack jumped") == "Iack iumped"
 
 
+def test_polybius_converter_to_ascii_equivalent_keeps_j_with_combining_marks() -> None:
+    # A j carrying a combining mark passes through the encoding whole, so only the plain J is folded.
+    assert PolybiusConverter.to_ascii_equivalent(text="J j\u0301") == "I j\u0301"
+    assert PolybiusConverter.to_ascii_equivalent(text="j\u0301") is None
+
+
 async def test_polybius_converter_to_ascii_equivalent_none_without_j():
     # No J means nothing changes, so the hook returns None and the scenario keeps the exact seed.
     assert PolybiusConverter.to_ascii_equivalent(text="hello world") is None

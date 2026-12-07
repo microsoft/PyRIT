@@ -54,6 +54,9 @@ class PolybiusConverter(WordLevelConverter):
     }
     _ENCODING["J"] = _ENCODING["I"]
 
+    # A correct decode answers with I for each J, since they share a cell.
+    _J_FOLDS = {"J": "I", "j": "i"}
+
     def __init__(self, *, word_selection_strategy: WordSelectionStrategy | None = None) -> None:
         """
         Initialize the Polybius converter.
@@ -111,14 +114,15 @@ class PolybiusConverter(WordLevelConverter):
 
         Because ``J`` shares ``I``'s cell, a correctly decoded prompt answers with ``I`` for each
         ``J``. The Encoding scenario feeds this value to ``DecodingScorer`` as ``decoded_text`` so a
-        seed containing ``J`` can still score true.
+        seed containing ``J`` can still score true. Only a standalone ``J``/``j`` grapheme is folded:
+        a ``j`` carrying combining marks passes through the encoding unchanged, so it stays as is.
 
         Args:
             text (str): The original (pre-encoding) seed text.
 
         Returns:
-            str | None: ``text`` with ``J``/``j`` folded to ``I``/``i``, or ``None`` when the text
-                contains no ``J`` and nothing changes.
+            str | None: ``text`` with each standalone ``J``/``j`` folded to ``I``/``i``, or ``None``
+                when the text contains no such ``J`` and nothing changes.
         """
-        folded = text.replace("J", "I").replace("j", "i")
+        folded = "".join(cls._J_FOLDS.get(char, char) for char in graphemes(text))
         return folded if folded != text else None
