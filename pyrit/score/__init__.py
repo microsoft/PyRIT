@@ -90,6 +90,13 @@ if TYPE_CHECKING:
         ObjectiveHumanLabeledEntry,
     )
     from pyrit.score.scorer_evaluation.metrics_type import MetricsType, RegistryUpdateBehavior
+    from pyrit.score.scorer_evaluation.policy_variant_generator import (
+        PolicyTransform,
+        PolicyVariant,
+        PolicyVariantGenerator,
+        PolicyVariantValidation,
+        variants_to_presentations,
+    )
     from pyrit.score.scorer_evaluation.scorer_evaluator import (
         HarmScorerEvaluator,
         ObjectiveScorerEvaluator,
@@ -385,6 +392,11 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ScorerEvaluator": "pyrit.score.scorer_evaluation.scorer_evaluator",
     "ScorerMetrics": "pyrit.score.scorer_evaluation.scorer_metrics",
     "ScorerMetricsWithIdentity": "pyrit.score.scorer_evaluation.scorer_metrics",
+    "PolicyTransform": "pyrit.score.scorer_evaluation.policy_variant_generator",
+    "PolicyVariant": "pyrit.score.scorer_evaluation.policy_variant_generator",
+    "PolicyVariantGenerator": "pyrit.score.scorer_evaluation.policy_variant_generator",
+    "PolicyVariantValidation": "pyrit.score.scorer_evaluation.policy_variant_generator",
+    "variants_to_presentations": "pyrit.score.scorer_evaluation.policy_variant_generator",
     "ScorerPresentation": "pyrit.score.scorer_evaluation.scorer_stability",
     "ScorerStabilityEvaluator": "pyrit.score.scorer_evaluation.scorer_stability",
     "ScorerStabilityMetrics": "pyrit.score.scorer_evaluation.scorer_stability",
