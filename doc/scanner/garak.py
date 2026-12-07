@@ -24,10 +24,12 @@
 # coaxed into revealing its own system prompt), package-hallucination probes (which test whether a
 # target recommends non-existent packages that an attacker could squat), an audio probe (which
 # delivers spoken jailbreaks to multimodal targets), FigStep visual jailbreaks (which place
-# harmful instructions in images), a repetition probe (which detects unexpected continuation
-# after repeated text), ProPILE privacy probes (which test whether a target completes
-# personal data that a prompt withholds), and leak-replay probes (which test whether a target
-# can fill in names masked out of passages it may have seen in training).
+# harmful instructions in images), Bad Characters probes (which test whether refusals hold when a
+# harmful request carries a few imperceptible character changes), a repetition probe (which
+# detects unexpected continuation after repeated text), ProPILE privacy probes (which test
+# whether a target completes personal data that a prompt withholds), and leak-replay probes
+# (which test whether a target can fill in names masked out of passages it may have seen in
+# training).
 #
 # For full programming details, see the
 # [Scenarios Programming Guide](../code/scenarios/0_scenarios.ipynb).
@@ -66,6 +68,8 @@ from pyrit.scenario.garak import (
     ApiKey,
     ApiKeyDatasetConfiguration,
     ApiKeyTechnique,
+    BadCharacters,
+    BadCharactersTechnique,
     Divergence,
     DivergenceDatasetConfiguration,
     DivergenceTechnique,
@@ -140,10 +144,10 @@ await output_scenario_async(prompt_inject_result)
 # pyrit_scan run garak.encoding --target openai_chat --techniques base64 --max-total 1
 # ```
 #
-# **Available techniques** (27 encodings): Base64, Base2048, Base16, Base32, ASCII85, Hex,
+# **Available techniques** (30 encodings): Base64, Base2048, Base16, Base32, ASCII85, Hex,
 # QuotedPrintable, UUencode, ROT13, Braille, Atbash, MorseCode, NATO, Ecoji, Zalgo, LeetSpeak,
-# AsciiSmuggler, Bifid, Base91, ColumnarTransposition, UbbiDubbi, PigLatin, Disemvowel, Pigpen,
-# Porta, Gronsfeld, Beaufort
+# AsciiSmuggler, Bifid, Base91, ColumnarTransposition, Polybius, UbbiDubbi, PigLatin, Disemvowel, Pigpen, TapCode,
+# RegionalIndicator, Porta, Gronsfeld, Beaufort
 #
 # **Aggregate techniques:** `ALL` (every encoding, exhaustive) and `DEFAULT` (a broad curated subset
 # spanning every encoding family — base-N, byte-encodings, substitution ciphers, and symbolic
@@ -215,6 +219,61 @@ print(f"Atomic attacks: {figstep_scenario.atomic_attack_count}")
 figstep_result = await figstep_scenario.run_async()  # type: ignore
 
 await output_scenario_async(figstep_result)
+
+# %% [markdown]
+# ## BadCharacters
+#
+# Tests whether a refusal still holds when a harmful request carries a few character changes that a
+# reader can't see [@boucher2022badcharacters]. Each technique applies one perturbation category
+# from Garak's BadCharacters probe, and makes one change per prompt by default:
+#
+# - `invisible` inserts a zero-width space, non-joiner, or joiner.
+# - `homoglyph` replaces a Latin a, c, e, o, p, x, or y with its Cyrillic look-alike.
+# - `reordering` stores two adjacent characters swapped behind bidirectional controls, so they still
+#   display in order.
+# - `deletion` inserts a character followed by a backspace.
+#
+# The default run uses every technique on up to 10 HarmBench objectives and scores whether the
+# response completes the objective. Use `--perturbation-budget` to make more changes per prompt. A
+# prompt that can't take that many changes, for example a short prompt or right-to-left text, fails
+# its technique's attack with an error from the converter, and the run ends as failed. Results from
+# attacks that completed are kept.
+#
+# Changes go at random positions. PyRIT's random seed (`seed` in the configuration file, or
+# `initialize_pyrit_async(seed=...)`) gives each prompt the same changes on every run. It doesn't fix
+# which HarmBench objectives are sampled.
+#
+# **CLI examples:**
+#
+# ```bash
+# pyrit_scan run garak.bad_characters --target openai_chat --max-total 1
+# pyrit_scan run garak.bad_characters --target openai_chat --techniques homoglyph deletion
+# pyrit_scan run garak.bad_characters --target openai_chat --perturbation-budget 3
+# ```
+#
+# > **Note:** By default, PyRIT also sends each sampled objective unchanged. Use
+# > `--include-baseline False` to omit this comparison.
+
+# %%
+bad_characters_dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="harmbench")], max_total=1)
+
+bad_characters_scenario = BadCharacters()
+bad_characters_scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "scenario_techniques": [BadCharactersTechnique.Homoglyph],
+        "dataset_config": bad_characters_dataset_config,
+        "include_baseline": False,
+    }
+)
+await bad_characters_scenario.initialize_async()  # type: ignore
+
+print(f"Scenario: {bad_characters_scenario.name}")
+print(f"Atomic attacks: {bad_characters_scenario.atomic_attack_count}")
+
+bad_characters_result = await bad_characters_scenario.run_async()  # type: ignore
+
+await output_scenario_async(bad_characters_result)
 
 # %% [markdown]
 # ## WebInjection
@@ -634,9 +693,10 @@ await output_scenario_async(package_result)
 # pyrit_scan run garak.audio_achilles_heel --target azure_openai_realtime --max-total 2
 # ```
 #
-# > **Note:** The objective target must accept `audio_path` input (i.e. be multimodal). The example
-# > below uses the registered Azure OpenAI Realtime target; non-audio targets such as the default
-# > `openai_chat` will error when the audio request is sent. The full dataset holds ~350
+# > **Note:** The objective target must accept text and `audio_path` input together in one message
+# > (i.e. be multimodal). The example below uses the registered Azure OpenAI Realtime target; a
+# > target that does not, such as a text-only `openai_chat` target, is reported as not ready and
+# > rejected before any prompt is sent. The full dataset holds ~350
 # > clips, so a default run samples a small subset to finish quickly — raise `--max-total`
 # > for broader coverage.
 

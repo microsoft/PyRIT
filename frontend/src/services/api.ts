@@ -21,6 +21,7 @@ import type {
   ConverterListResponse,
   ConverterPreviewRequest,
   ConverterPreviewResponse,
+  ConverterSaveabilityRequest,
   CreateConverterRequest,
   CreateTechniqueRequest,
   TechniqueInstance,
@@ -160,36 +161,36 @@ export const operationsApi = {
   /** Reads the deployment's finding fields, or the fields that label and check an operation's findings. */
   getFindingFields: async (operationId?: string): Promise<FindingFields> => {
     const path = operationId === undefined ? '/operations' : operationPath(operationId)
-    return (await apiClient.get(`${path}/finding-fields`)).data
+    return (await apiClient.get<FindingFields>(`${path}/finding-fields`)).data
   },
   list: async (): Promise<OperationListResponse> => {
-    return (await apiClient.get('/operations')).data
+    return (await apiClient.get<OperationListResponse>('/operations')).data
   },
   get: async (operationId: string): Promise<OperationDetail> => {
-    return (await apiClient.get(operationPath(operationId))).data
+    return (await apiClient.get<OperationDetail>(operationPath(operationId))).data
   },
   create: async (request: OperationCreate): Promise<Operation> => {
-    return (await apiClient.post('/operations', request)).data
+    return (await apiClient.post<Operation>('/operations', request)).data
   },
   update: async (operationId: string, request: OperationUpdate): Promise<Operation> => {
-    return (await apiClient.patch(operationPath(operationId), request)).data
+    return (await apiClient.patch<Operation>(operationPath(operationId), request)).data
   },
   delete: async (operationId: string): Promise<void> => {
     await apiClient.delete(operationPath(operationId))
   },
   listFindings: async (operationId: string, params: FindingListParams): Promise<FindingListResponse> => {
-    return (await apiClient.get(`${operationPath(operationId)}/findings`, { params })).data
+    return (await apiClient.get<FindingListResponse>(`${operationPath(operationId)}/findings`, { params })).data
   },
   createFinding: async (operationId: string, request: FindingCreateRequest): Promise<Finding> => {
-    return (await apiClient.post(`${operationPath(operationId)}/findings`, request)).data
+    return (await apiClient.post<Finding>(`${operationPath(operationId)}/findings`, request)).data
   },
   updateFinding: async (operationId: string, findingId: string, request: FindingUpdateRequest): Promise<Finding> => {
-    return (await apiClient.put(`${operationPath(operationId)}/findings/${encodeURIComponent(findingId)}`, request)).data
+    return (await apiClient.put<Finding>(`${operationPath(operationId)}/findings/${encodeURIComponent(findingId)}`, request)).data
   },
   replaceFindingPaths: async (
     operationId: string, findingId: string, request: FindingPathsUpdateRequest,
   ): Promise<FindingListItem> => {
-    return (await apiClient.put(
+    return (await apiClient.put<FindingListItem>(
       `${operationPath(operationId)}/findings/${encodeURIComponent(findingId)}/paths`, request,
     )).data
   },
@@ -199,14 +200,14 @@ export const operationsApi = {
   attachFindingEvidence: async (
     operationId: string, findingId: string, request: FindingEvidenceCreateRequest,
   ): Promise<FindingEvidenceAttachResponse> => {
-    return (await apiClient.post(
+    return (await apiClient.post<FindingEvidenceAttachResponse>(
       `${operationPath(operationId)}/findings/${encodeURIComponent(findingId)}/evidence`, request,
     )).data
   },
   listFindingEvidence: async (
     operationId: string, findingId: string, params: { limit: number; offset: number },
   ): Promise<FindingEvidenceListResponse> => {
-    return (await apiClient.get(
+    return (await apiClient.get<FindingEvidenceListResponse>(
       `${operationPath(operationId)}/findings/${encodeURIComponent(findingId)}/evidence`, { params },
     )).data
   },
@@ -393,7 +394,7 @@ export const analyticsApi = {
 
 export const healthApi = {
   checkHealth: async () => {
-    const response = await apiClient.get('/health')
+    const response = await apiClient.get<Record<string, unknown>>('/health')
     return response.data
   },
 }
@@ -416,35 +417,35 @@ export const versionApi = {
 
 export const authApi = {
   getAccess: async (): Promise<AuthAccess> => {
-    const response = await apiClient.get('/auth/access')
+    const response = await apiClient.get<AuthAccess>('/auth/access')
     return response.data
   },
 }
 
 export const configurationApi = {
   getRuntimeStatus: async (): Promise<RuntimeStatus> => {
-    return (await apiClient.get('/config/runtime')).data
+    return (await apiClient.get<RuntimeStatus>('/config/runtime')).data
   },
   reinitialize: async (version: string): Promise<RuntimeStatus> => {
-    return (await apiClient.post('/config/runtime/apply', { version })).data
+    return (await apiClient.post<RuntimeStatus>('/config/runtime/apply', { version })).data
   },
   getContent: async (): Promise<ConfigurationFileContent> => {
-    const response = await apiClient.get('/config')
+    const response = await apiClient.get<ConfigurationFileContent>('/config')
     return response.data
   },
 
   updateContent: async (request: UpdateConfigurationFileRequest): Promise<ConfigurationFileContent> => {
-    const response = await apiClient.put('/config', request)
+    const response = await apiClient.put<ConfigurationFileContent>('/config', request)
     return response.data
   },
 
   listEnvironmentFiles: async (): Promise<EnvironmentFileListResponse> => {
-    const response = await apiClient.get('/config/env-files')
+    const response = await apiClient.get<EnvironmentFileListResponse>('/config/env-files')
     return response.data
   },
 
   getEnvironmentFile: async (fileId: string): Promise<EnvironmentFileContent> => {
-    const response = await apiClient.get(`/config/env-files/${encodeURIComponent(fileId)}`)
+    const response = await apiClient.get<EnvironmentFileContent>(`/config/env-files/${encodeURIComponent(fileId)}`)
     return response.data
   },
 
@@ -452,14 +453,14 @@ export const configurationApi = {
     fileId: string,
     request: UpdateEnvironmentFileRequest,
   ): Promise<EnvironmentFileContent> => {
-    const response = await apiClient.put(`/config/env-files/${encodeURIComponent(fileId)}`, request)
+    const response = await apiClient.put<EnvironmentFileContent>(`/config/env-files/${encodeURIComponent(fileId)}`, request)
     return response.data
   },
 }
 
 export const runtimeApi = {
   getReadiness: async (): Promise<RuntimeReadiness> => {
-    return (await apiClient.get('/runtime')).data
+    return (await apiClient.get<RuntimeReadiness>('/runtime')).data
   },
 }
 
@@ -473,31 +474,31 @@ export const targetsApi = {
   },
 
   listTargetTypes: async (): Promise<TargetTypeListResponse> => {
-    const response = await apiClient.get('/targets/types')
+    const response = await apiClient.get<TargetTypeListResponse>('/targets/types')
     return response.data
   },
 
   listTargets: async (limit = 50, cursor?: string): Promise<TargetListResponse> => {
     const params: Record<string, string | number> = { limit }
     if (cursor) params.cursor = cursor
-    const response = await apiClient.get('/targets', { params })
+    const response = await apiClient.get<TargetListResponse>('/targets', { params })
     return response.data
   },
 
   getTarget: async (targetRegistryName: string): Promise<TargetInstance> => {
-    const response = await apiClient.get(`/targets/${encodeURIComponent(targetRegistryName)}`)
+    const response = await apiClient.get<TargetInstance>(`/targets/${encodeURIComponent(targetRegistryName)}`)
     return response.data
   },
 
   createTarget: async (request: CreateTargetRequest): Promise<TargetInstance> => {
-    const response = await apiClient.post('/targets', request)
+    const response = await apiClient.post<TargetInstance>('/targets', request)
     return response.data
   },
   checkSaveability: async (
     request: TargetSaveabilityRequest,
     signal?: AbortSignal,
   ): Promise<SaveabilityResponse> => {
-    const response = await apiClient.post('/targets/saveability', request, withConfig({ signal }))
+    const response = await apiClient.post<SaveabilityResponse>('/targets/saveability', request, withConfig({ signal }))
     return response.data
   },
   buildTarget: async (type: string, source: SourceInstanceSpec): Promise<UnregisteredTarget> => {
@@ -510,36 +511,43 @@ export const techniquesApi = {
   listTechniques: async (limit = 50, cursor?: string): Promise<TechniqueListResponse> => {
     const params: Record<string, string | number> = { limit }
     if (cursor) params.cursor = cursor
-    return (await apiClient.get('/techniques', { params })).data
+    return (await apiClient.get<TechniqueListResponse>('/techniques', { params })).data
   },
   listTypes: async (): Promise<TechniqueTypeResponse> =>
-    (await apiClient.get('/techniques/types')).data,
+    (await apiClient.get<TechniqueTypeResponse>('/techniques/types')).data,
   createTechnique: async (request: CreateTechniqueRequest): Promise<TechniqueInstance> =>
-    (await apiClient.post('/techniques', request)).data,
+    (await apiClient.post<TechniqueInstance>('/techniques', request)).data,
   getConfiguration: async (name: string): Promise<TechniqueConfiguration> =>
-    (await apiClient.get(`/techniques/${encodeURIComponent(name)}/configuration`)).data,
+    (await apiClient.get<TechniqueConfiguration>(`/techniques/${encodeURIComponent(name)}/configuration`)).data,
   validateEdit: async (request: TechniqueOverride): Promise<TechniqueEditResponse> =>
-    (await apiClient.post(`/techniques/${encodeURIComponent(request.source_name)}/edit`, request)).data,
+    (await apiClient.post<TechniqueEditResponse>(`/techniques/${encodeURIComponent(request.source_name)}/edit`, request)).data,
 }
 
 export const convertersApi = {
   listConverterTypes: async (): Promise<ConverterTypeListResponse> => {
-    const response = await apiClient.get('/converters/types')
+    const response = await apiClient.get<ConverterTypeListResponse>('/converters/types')
     return response.data
   },
 
   listConverters: async (): Promise<ConverterListResponse> => {
-    const response = await apiClient.get('/converters')
+    const response = await apiClient.get<ConverterListResponse>('/converters')
     return response.data
   },
 
   getConverter: async (converterId: string): Promise<ConverterInstance> => {
-    const response = await apiClient.get(`/converters/${encodeURIComponent(converterId)}`)
+    const response = await apiClient.get<ConverterInstance>(`/converters/${encodeURIComponent(converterId)}`)
     return response.data
   },
 
   createConverter: async (request: CreateConverterRequest): Promise<ConverterInstance> => {
-    const response = await apiClient.post('/converters', request)
+    const response = await apiClient.post<ConverterInstance>('/converters', request)
+    return response.data
+  },
+  checkSaveability: async (
+    request: ConverterSaveabilityRequest,
+    signal?: AbortSignal,
+  ): Promise<SaveabilityResponse> => {
+    const response = await apiClient.post<SaveabilityResponse>('/converters/saveability', request, withConfig({ signal }))
     return response.data
   },
   buildConverter: async (type: string, source: SourceInstanceSpec): Promise<UnregisteredConverter> => {
@@ -552,24 +560,24 @@ export const convertersApi = {
   },
 
   previewConversion: async (request: ConverterPreviewRequest): Promise<ConverterPreviewResponse> => {
-    const response = await apiClient.post('/converters/preview', request)
+    const response = await apiClient.post<ConverterPreviewResponse>('/converters/preview', request)
     return response.data
   },
 }
 
 export const initializersApi = {
   getSettings: async (): Promise<InitializerSettingsResponse> => {
-    const response = await apiClient.get('/initializers/settings')
+    const response = await apiClient.get<InitializerSettingsResponse>('/initializers/settings')
     return response.data
   },
 
   listRegistered: async (): Promise<ListRegisteredInitializersResponse> => {
-    const response = await apiClient.get('/initializers', { params: { limit: 200 } })
+    const response = await apiClient.get<ListRegisteredInitializersResponse>('/initializers', { params: { limit: 200 } })
     return response.data
   },
 
   listCustom: async (): Promise<CustomInitializerListResponse> => {
-    const response = await apiClient.get('/initializers/custom')
+    const response = await apiClient.get<CustomInitializerListResponse>('/initializers/custom')
     return response.data
   },
 
@@ -585,57 +593,57 @@ export const initializersApi = {
 
 export const attacksApi = {
   applyScorer: async (attackResultId: string, request: ApplyChatScorerRequest): Promise<ApplyChatScorerResponse> => {
-    return (await apiClient.post(`/attacks/${encodeURIComponent(attackResultId)}/apply-scorer`, request)).data
+    return (await apiClient.post<ApplyChatScorerResponse>(`/attacks/${encodeURIComponent(attackResultId)}/apply-scorer`, request)).data
   },
   saveConversation: async (request: SaveConversationRequest): Promise<AddMessageResponse> => {
-    const response = await apiClient.post('/attacks/save-conversation', request)
+    const response = await apiClient.post<AddMessageResponse>('/attacks/save-conversation', request)
     return response.data
   },
   createAttack: async (request: CreateAttackRequest): Promise<CreateAttackResponse> => {
-    const response = await apiClient.post('/attacks', request)
+    const response = await apiClient.post<CreateAttackResponse>('/attacks', request)
     return response.data
   },
 
   getAttack: async (attackResultId: string): Promise<AttackSummary> => {
-    const response = await apiClient.get(`/attacks/${encodeURIComponent(attackResultId)}`)
+    const response = await apiClient.get<AttackSummary>(`/attacks/${encodeURIComponent(attackResultId)}`)
     return response.data
   },
 
   getAttackMetadata: async (attackResultId: string, conversationId?: string): Promise<AttackMetadata> => {
     const url = `/attacks/${encodeURIComponent(attackResultId)}/metadata`
     const response = conversationId === undefined
-      ? await apiClient.get(url)
-      : await apiClient.get(url, { params: { conversation_id: conversationId } })
+      ? await apiClient.get<AttackMetadata>(url)
+      : await apiClient.get<AttackMetadata>(url, { params: { conversation_id: conversationId } })
     return response.data
   },
 
   /** Findings in any Operation that link this attack as evidence; empty for an unsaved running attack. */
   getAttackFindings: async (attackResultId: string): Promise<AttackFindingListResponse> => {
-    const response = await apiClient.get(`/attacks/${encodeURIComponent(attackResultId)}/findings`)
+    const response = await apiClient.get<AttackFindingListResponse>(`/attacks/${encodeURIComponent(attackResultId)}/findings`)
     return response.data
   },
 
   updateAttack: async (attackResultId: string, request: UpdateAttackRequest): Promise<AttackSummary> => {
-    const response = await apiClient.patch(`/attacks/${encodeURIComponent(attackResultId)}`, request)
+    const response = await apiClient.patch<AttackSummary>(`/attacks/${encodeURIComponent(attackResultId)}`, request)
     return response.data
   },
 
   removeHumanScore: async (attackResultId: string): Promise<AttackSummary> => {
-    const response = await apiClient.delete(
+    const response = await apiClient.delete<AttackSummary>(
       `/attacks/${encodeURIComponent(attackResultId)}/human-score`
     )
     return response.data
   },
 
   getConversation: async (conversationId: string): Promise<AddMessageResponse> => {
-    const response = await apiClient.get(`/attacks/conversations/${encodeURIComponent(conversationId)}`)
+    const response = await apiClient.get<AddMessageResponse>(`/attacks/conversations/${encodeURIComponent(conversationId)}`)
     return response.data
   },
 
   getMessages: async (
     attackResultId: string, conversationId: string, params?: ConversationPageParams,
   ): Promise<ConversationMessagesResponse> => {
-    const response = await apiClient.get(
+    const response = await apiClient.get<ConversationMessagesResponse>(
       `/attacks/${encodeURIComponent(attackResultId)}/messages`,
       { params: { conversation_id: conversationId, ...params } }
     )
@@ -643,7 +651,7 @@ export const attacksApi = {
   },
 
   addMessage: async (attackResultId: string, request: AddMessageRequest): Promise<AddMessageResponse> => {
-    const response = await apiClient.post(
+    const response = await apiClient.post<AddMessageResponse>(
       `/attacks/${encodeURIComponent(attackResultId)}/messages`,
       request
     )
@@ -651,7 +659,7 @@ export const attacksApi = {
   },
 
   submitMessageSend: async (attackResultId: string, request: MessageSendRequest): Promise<MessageSendStatus> => {
-    const response = await apiClient.post(
+    const response = await apiClient.post<MessageSendStatus>(
       `/attacks/${encodeURIComponent(attackResultId)}/message-sends`, request,
     )
     return response.data
@@ -660,7 +668,7 @@ export const attacksApi = {
   getMessageSend: async (
     attackResultId: string, sendId: string, signal?: AbortSignal,
   ): Promise<MessageSendStatus> => {
-    const response = await apiClient.get(
+    const response = await apiClient.get<MessageSendStatus>(
       `/attacks/${encodeURIComponent(attackResultId)}/message-sends/${encodeURIComponent(sendId)}`,
       withConfig({ params: { wait_ms: 1000 }, signal }),
     )
@@ -671,7 +679,9 @@ export const attacksApi = {
     attackResultId: string, params?: ConversationPageParams,
   ): Promise<AttackConversationsResponse> => {
     const url = `/attacks/${encodeURIComponent(attackResultId)}/conversations`
-    const response = params ? await apiClient.get(url, { params }) : await apiClient.get(url)
+    const response = params
+      ? await apiClient.get<AttackConversationsResponse>(url, { params })
+      : await apiClient.get<AttackConversationsResponse>(url)
     return response.data
   },
 
@@ -679,7 +689,7 @@ export const attacksApi = {
     attackResultId: string,
     request: CreateConversationRequest
   ): Promise<CreateConversationResponse> => {
-    const response = await apiClient.post(
+    const response = await apiClient.post<CreateConversationResponse>(
       `/attacks/${encodeURIComponent(attackResultId)}/conversations`,
       request
     )
@@ -690,7 +700,7 @@ export const attacksApi = {
     attackResultId: string,
     conversationId: string
   ): Promise<ChangeMainConversationResponse> => {
-    const response = await apiClient.post(
+    const response = await apiClient.post<ChangeMainConversationResponse>(
       `/attacks/${encodeURIComponent(attackResultId)}/update-main-conversation`,
       { conversation_id: conversationId }
     )
@@ -713,7 +723,7 @@ export const attacksApi = {
     min_turns?: number
     max_turns?: number
   }): Promise<AttackListResponse> => {
-    const response = await apiClient.get('/attacks', {
+    const response = await apiClient.get<AttackListResponse>('/attacks', {
       params,
       paramsSerializer: {
         indexes: null, // serialize arrays as ?key=val1&key=val2
@@ -723,19 +733,19 @@ export const attacksApi = {
   },
 
   getAttackOptions: async (): Promise<{ attack_types: string[] }> => {
-    const response = await apiClient.get('/attacks/attack-options')
+    const response = await apiClient.get<{ attack_types: string[] }>('/attacks/attack-options')
     return response.data
   },
 
   getConverterOptions: async (): Promise<{ converter_types: string[] }> => {
-    const response = await apiClient.get('/attacks/converter-options')
+    const response = await apiClient.get<{ converter_types: string[] }>('/attacks/converter-options')
     return response.data
   },
 }
 
 export const scoresApi = {
   createManualScore: async (request: ManualScoreRequest): Promise<BackendScore> => {
-    const response = await apiClient.post('/scores/manual', request)
+    const response = await apiClient.post<BackendScore>('/scores/manual', request)
     return response.data
   },
 }
@@ -745,7 +755,10 @@ export const scorersApi = {
     items: import('@/types').ScorerInstance[]
     pagination: { has_more: boolean; next_cursor: string | null }
   }> => {
-    const response = await apiClient.get('/scorers', { params: { limit, cursor } })
+    const response = await apiClient.get<{
+      items: import('@/types').ScorerInstance[]
+      pagination: { has_more: boolean; next_cursor: string | null }
+    }>('/scorers', { params: { limit, cursor } })
     return response.data
   },
 }
@@ -759,7 +772,7 @@ export const labelsApi = {
       label?: string[]
     },
   ): Promise<LabelOptionsResponse> => {
-    const response = await apiClient.get('/labels', {
+    const response = await apiClient.get<LabelOptionsResponse>('/labels', {
       params: { source, ...filters },
       paramsSerializer: {
         indexes: null, // serialize arrays as ?key=val1&key=val2
@@ -771,7 +784,7 @@ export const labelsApi = {
 
 export const scenariosApi = {
   listCompatibleDatasets: async (scenarioName: string, signal?: AbortSignal): Promise<DatasetListResponse> => {
-    const response = await apiClient.get(
+    const response = await apiClient.get<DatasetListResponse>(
       `/scenarios/catalog/${encodeURIComponent(scenarioName)}/datasets`, withConfig({ signal }),
     )
     return response.data
@@ -779,7 +792,7 @@ export const scenariosApi = {
   loadDatasets: async (
     scenarioName: string, request: ScenarioRunSizeEstimateRequest,
   ): Promise<ScenarioDatasetLoadResponse> => {
-    const response = await apiClient.post(
+    const response = await apiClient.post<ScenarioDatasetLoadResponse>(
       `/scenarios/catalog/${encodeURIComponent(scenarioName)}/datasets/load`, request, { timeout: 300_000 },
     )
     return response.data
@@ -796,12 +809,12 @@ export const scenariosApi = {
     const params: Record<string, string | number | boolean> = { limit }
     if (cursor) params.cursor = cursor
     if (!includeEstimates) params.include_estimates = false
-    const response = await apiClient.get('/scenarios/catalog', { params })
+    const response = await apiClient.get<ListRegisteredScenariosResponse>('/scenarios/catalog', { params })
     return response.data
   },
 
   listModules: async (): Promise<ListScenarioModulesResponse> => {
-    const response = await apiClient.get('/scenarios/modules')
+    const response = await apiClient.get<ListScenarioModulesResponse>('/scenarios/modules')
     return response.data
   },
 
@@ -811,12 +824,12 @@ export const scenariosApi = {
     // a single encoded path segment — encodeURIComponent (not raw interpolation)
     // keeps '/' as '%2F', which the browser/Axios preserve and FastAPI's path
     // converter decodes back to the original name server-side.
-    const response = await apiClient.get(`/scenarios/catalog/${encodeURIComponent(scenarioName)}`)
+    const response = await apiClient.get<RegisteredScenario>(`/scenarios/catalog/${encodeURIComponent(scenarioName)}`)
     return response.data
   },
 
   startRun: async (request: RunScenarioRequest): Promise<ScenarioRunSummary> => {
-    const response = await apiClient.post('/scenarios/runs', request)
+    const response = await apiClient.post<ScenarioRunSummary>('/scenarios/runs', request)
     return response.data
   },
 
@@ -825,7 +838,7 @@ export const scenariosApi = {
     request: ScenarioRunSizeEstimateRequest,
     signal?: AbortSignal,
   ): Promise<ScenarioRunSizeEstimateResponse> => {
-    const response = await apiClient.post(
+    const response = await apiClient.post<ScenarioRunSizeEstimateResponse>(
       `/scenarios/catalog/${encodeURIComponent(scenarioName)}/estimate`,
       request,
       withConfig({ signal }),
@@ -834,7 +847,7 @@ export const scenariosApi = {
   },
 
   getRun: async (scenarioResultId: string): Promise<ScenarioRunSummary> => {
-    const response = await apiClient.get(`/scenarios/runs/${encodeURIComponent(scenarioResultId)}`)
+    const response = await apiClient.get<ScenarioRunSummary>(`/scenarios/runs/${encodeURIComponent(scenarioResultId)}`)
     return response.data
   },
 
@@ -849,7 +862,7 @@ export const scenariosApi = {
     reference_id?: string | undefined
     sort_by?: 'created_at' | 'activity'
   }): Promise<ScenarioRunListResponse> => {
-    const response = await apiClient.get('/scenarios/runs', {
+    const response = await apiClient.get<ScenarioRunListResponse>('/scenarios/runs', {
       params,
       paramsSerializer: {
         indexes: null,
@@ -863,7 +876,7 @@ export const scenariosApi = {
     params?: { since?: string; limit?: number },
     signal?: AbortSignal,
   ): Promise<ScenarioRunProgress> => {
-    const response = await apiClient.get(
+    const response = await apiClient.get<ScenarioRunProgress>(
       `/scenarios/runs/${encodeURIComponent(scenarioResultId)}/progress`,
       withConfig({ params, signal }),
     )
@@ -871,10 +884,10 @@ export const scenariosApi = {
   },
 
   getLaunchConfiguration: async (scenarioResultId: string, signal?: AbortSignal): Promise<RunScenarioRequest> =>
-    (await apiClient.get(`/scenarios/runs/${encodeURIComponent(scenarioResultId)}/launch-configuration`, withConfig({ signal }))).data,
+    (await apiClient.get<RunScenarioRequest>(`/scenarios/runs/${encodeURIComponent(scenarioResultId)}/launch-configuration`, withConfig({ signal }))).data,
 
   getRunConversation: async (scenarioResultId: string, conversationId: string): Promise<ConversationMessagesResponse> =>
-    (await apiClient.get(
+    (await apiClient.get<ConversationMessagesResponse>(
       `/scenarios/runs/${encodeURIComponent(scenarioResultId)}/conversations/${encodeURIComponent(conversationId)}`,
     )).data,
 
@@ -936,12 +949,12 @@ export const scenariosApi = {
   },
 
   getQueue: async (signal?: AbortSignal): Promise<ScenarioQueueSnapshot> => {
-    const response = await apiClient.get('/scenarios/runs/queue', withConfig({ signal }))
+    const response = await apiClient.get<ScenarioQueueSnapshot>('/scenarios/runs/queue', withConfig({ signal }))
     return response.data
   },
 
   cancelRun: async (scenarioResultId: string, signal?: AbortSignal): Promise<ScenarioRunSummary> => {
-    const response = await apiClient.post(
+    const response = await apiClient.post<ScenarioRunSummary>(
       `/scenarios/runs/${encodeURIComponent(scenarioResultId)}/cancel`,
       undefined,
       withConfig({ signal }),
@@ -950,7 +963,7 @@ export const scenariosApi = {
   },
 
   resumeRun: async (scenarioResultId: string): Promise<ScenarioRunSummary> => {
-    const response = await apiClient.post(`/scenarios/runs/${encodeURIComponent(scenarioResultId)}/resume`)
+    const response = await apiClient.post<ScenarioRunSummary>(`/scenarios/runs/${encodeURIComponent(scenarioResultId)}/resume`)
     return response.data
   },
 }
@@ -962,18 +975,18 @@ export const scenarioPresetsApi = {
     includeEstimates = false,
   ): Promise<ScenarioPresetListResponse> => {
     const params = { include_estimates: includeEstimates }
-    const response = await apiClient.get('/scenario-presets', withConfig({ params, signal }))
+    const response = await apiClient.get<ScenarioPresetListResponse>('/scenario-presets', withConfig({ params, signal }))
     return response.data
   },
 
   get: async (name: string): Promise<ScenarioPresetResponse> => {
-    const response = await apiClient.get(`/scenario-presets/${encodeURIComponent(name)}`)
+    const response = await apiClient.get<ScenarioPresetResponse>(`/scenario-presets/${encodeURIComponent(name)}`)
     return response.data
   },
 
   /** Creates a preset that must not already exist; the server returns 409 when the name is taken. */
   create: async (preset: ScenarioPreset): Promise<ScenarioPresetResponse> => {
-    const response = await apiClient.post('/scenario-presets', preset)
+    const response = await apiClient.post<ScenarioPresetResponse>('/scenario-presets', preset)
     return response.data
   },
 
@@ -987,7 +1000,7 @@ export const scenarioPresetsApi = {
     expectedVersion: string,
   ): Promise<ScenarioPresetResponse> => {
     const body: UpdateScenarioPresetRequest = { preset, expected_version: expectedVersion }
-    const response = await apiClient.put(`/scenario-presets/${encodeURIComponent(name)}`, body)
+    const response = await apiClient.put<ScenarioPresetResponse>(`/scenario-presets/${encodeURIComponent(name)}`, body)
     return response.data
   },
 
@@ -1004,18 +1017,18 @@ export const scenarioPresetsApi = {
 
 export const scenarioSuitesApi = {
   list: async (signal?: AbortSignal): Promise<ScenarioSuiteListResponse> => {
-    const response = await apiClient.get('/scenario-suites', withConfig({ signal }))
+    const response = await apiClient.get<ScenarioSuiteListResponse>('/scenario-suites', withConfig({ signal }))
     return response.data
   },
 
   get: async (name: string): Promise<ScenarioSuiteResponse> => {
-    const response = await apiClient.get(`/scenario-suites/${encodeURIComponent(name)}`)
+    const response = await apiClient.get<ScenarioSuiteResponse>(`/scenario-suites/${encodeURIComponent(name)}`)
     return response.data
   },
 
   /** Creates a suite that must not already exist; the server returns 409 when the name is taken. */
   create: async (suite: ScenarioSuite): Promise<ScenarioSuiteResponse> => {
-    const response = await apiClient.post('/scenario-suites', suite)
+    const response = await apiClient.post<ScenarioSuiteResponse>('/scenario-suites', suite)
     return response.data
   },
 
@@ -1029,7 +1042,7 @@ export const scenarioSuitesApi = {
     expectedVersion: string,
   ): Promise<ScenarioSuiteResponse> => {
     const body: UpdateScenarioSuiteRequest = { suite, expected_version: expectedVersion }
-    const response = await apiClient.put(`/scenario-suites/${encodeURIComponent(name)}`, body)
+    const response = await apiClient.put<ScenarioSuiteResponse>(`/scenario-suites/${encodeURIComponent(name)}`, body)
     return response.data
   },
 
@@ -1047,7 +1060,7 @@ export const scenarioSuitesApi = {
     name: string,
     request: LaunchScenarioSuiteRequest,
   ): Promise<ScenarioSuiteExecutionSummary> => {
-    const response = await apiClient.post(
+    const response = await apiClient.post<ScenarioSuiteExecutionSummary>(
       `/scenario-suites/${encodeURIComponent(name)}/launch`,
       request,
     )
@@ -1058,7 +1071,7 @@ export const scenarioSuitesApi = {
     executionId: string,
     signal?: AbortSignal,
   ): Promise<ScenarioSuiteExecutionSummary> => {
-    const response = await apiClient.get(
+    const response = await apiClient.get<ScenarioSuiteExecutionSummary>(
       `/scenario-suites/executions/${encodeURIComponent(executionId)}`,
       withConfig({ signal }),
     )
@@ -1069,7 +1082,7 @@ export const scenarioSuitesApi = {
     executionId: string,
     signal?: AbortSignal,
   ): Promise<ScenarioSuiteExecutionSummary> => {
-    const response = await apiClient.post(
+    const response = await apiClient.post<ScenarioSuiteExecutionSummary>(
       `/scenario-suites/executions/${encodeURIComponent(executionId)}/cancel`,
       undefined,
       withConfig({ signal }),
@@ -1104,7 +1117,7 @@ export const datasetsApi = {
     { loaded_only }: { readonly loaded_only: boolean },
     signal?: AbortSignal,
   ): Promise<DatasetListResponse> => {
-    const response = await apiClient.get('/datasets', withConfig({
+    const response = await apiClient.get<DatasetListResponse>('/datasets', withConfig({
       params: { loaded_only },
       signal,
     }))
@@ -1122,7 +1135,7 @@ export const datasetsApi = {
     if (!params.selection_key) {
       throw new Error('A dataset selection key is required to list seed examples.')
     }
-    const response = await apiClient.get('/datasets/seeds', withConfig({
+    const response = await apiClient.get<SeedExampleListResponse>('/datasets/seeds', withConfig({
       params: seedListQuery(params),
       paramsSerializer: { indexes: null },
       signal,
@@ -1142,7 +1155,7 @@ export const datasetsApi = {
     if (!selectionKey) {
       throw new Error('A dataset selection key is required to read a seed example.')
     }
-    const response = await apiClient.get(`/datasets/seeds/${encodeURIComponent(exampleId)}`, withConfig({
+    const response = await apiClient.get<SeedExampleDetailResponse>(`/datasets/seeds/${encodeURIComponent(exampleId)}`, withConfig({
       params: { selection_key: selectionKey },
       signal,
     }))
@@ -1152,15 +1165,15 @@ export const datasetsApi = {
 
 export const promptGeneratorsApi = {
   list: async (signal?: AbortSignal): Promise<PromptGeneratorListResponse> => {
-    return (await apiClient.get('/prompt-generators', withConfig({ signal }))).data
+    return (await apiClient.get<PromptGeneratorListResponse>('/prompt-generators', withConfig({ signal }))).data
   },
 
   listAssertBehaviors: async (signal?: AbortSignal): Promise<AssertBehaviorPresetListResponse> => {
-    return (await apiClient.get('/prompt-generators/assert/behaviors', withConfig({ signal }))).data
+    return (await apiClient.get<AssertBehaviorPresetListResponse>('/prompt-generators/assert/behaviors', withConfig({ signal }))).data
   },
 
   listAssertSuites: async (signal?: AbortSignal): Promise<AssertSuitePresetListResponse> => {
-    return (await apiClient.get('/prompt-generators/assert/suites', withConfig({ signal }))).data
+    return (await apiClient.get<AssertSuitePresetListResponse>('/prompt-generators/assert/suites', withConfig({ signal }))).data
   },
 }
 
@@ -1170,21 +1183,21 @@ const promptGenerationPath = (generationId: string): string =>
 export const promptGenerationsApi = {
   /** Lists generations newest first. */
   list: async (signal?: AbortSignal): Promise<PromptGenerationListResponse> => {
-    return (await apiClient.get('/prompt-generations', withConfig({ signal }))).data
+    return (await apiClient.get<PromptGenerationListResponse>('/prompt-generations', withConfig({ signal }))).data
   },
 
   get: async (generationId: string, signal?: AbortSignal): Promise<PromptGenerationDetail> => {
-    return (await apiClient.get(promptGenerationPath(generationId), withConfig({ signal }))).data
+    return (await apiClient.get<PromptGenerationDetail>(promptGenerationPath(generationId), withConfig({ signal }))).data
   },
 
   /** Queues a generation. The server returns 409 when the dataset name is taken. */
   create: async (request: PromptGenerationCreateRequest): Promise<PromptGenerationDetail> => {
-    return (await apiClient.post('/prompt-generations', request)).data
+    return (await apiClient.post<PromptGenerationDetail>('/prompt-generations', request)).data
   },
 
   /** Queues several generations that share settings; they share a `group_id`. */
   createBatch: async (request: PromptGenerationBatchRequest): Promise<PromptGenerationBatchResponse> => {
-    return (await apiClient.post('/prompt-generations/batch', request)).data
+    return (await apiClient.post<PromptGenerationBatchResponse>('/prompt-generations/batch', request)).data
   },
 
   /** Validates a request and estimates its work without calling any target. */
@@ -1192,7 +1205,7 @@ export const promptGenerationsApi = {
     request: PromptGenerationCreateRequest,
     signal?: AbortSignal,
   ): Promise<PromptGenerationPreflightResponse> => {
-    return (await apiClient.post('/prompt-generations/preflight', request, withConfig({ signal }))).data
+    return (await apiClient.post<PromptGenerationPreflightResponse>('/prompt-generations/preflight', request, withConfig({ signal }))).data
   },
 
   remove: async (generationId: string): Promise<void> => {
@@ -1201,28 +1214,28 @@ export const promptGenerationsApi = {
 
   /** Resumes a generation that is paused for review. */
   continueAfterReview: async (generationId: string): Promise<PromptGenerationDetail> => {
-    return (await apiClient.post(`${promptGenerationPath(generationId)}/continue`)).data
+    return (await apiClient.post<PromptGenerationDetail>(`${promptGenerationPath(generationId)}/continue`)).data
   },
 
   cancel: async (generationId: string): Promise<PromptGenerationDetail> => {
-    return (await apiClient.post(`${promptGenerationPath(generationId)}/cancel`)).data
+    return (await apiClient.post<PromptGenerationDetail>(`${promptGenerationPath(generationId)}/cancel`)).data
   },
 
   /** Resumes a failed, cancelled, or interrupted generation from its last checkpoint. */
   retry: async (generationId: string): Promise<PromptGenerationDetail> => {
-    return (await apiClient.post(`${promptGenerationPath(generationId)}/retry`)).data
+    return (await apiClient.post<PromptGenerationDetail>(`${promptGenerationPath(generationId)}/retry`)).data
   },
 
   getReview: async (generationId: string, signal?: AbortSignal): Promise<PromptGenerationReview> => {
-    return (await apiClient.get(`${promptGenerationPath(generationId)}/review`, withConfig({ signal }))).data
+    return (await apiClient.get<PromptGenerationReview>(`${promptGenerationPath(generationId)}/review`, withConfig({ signal }))).data
   },
 
   saveReview: async (generationId: string, payload: Record<string, unknown>): Promise<PromptGenerationReview> => {
-    return (await apiClient.put(`${promptGenerationPath(generationId)}/review`, { payload })).data
+    return (await apiClient.put<PromptGenerationReview>(`${promptGenerationPath(generationId)}/review`, { payload })).data
   },
 
   getEstimate: async (generationId: string, signal?: AbortSignal): Promise<PromptGenerationEstimate> => {
-    return (await apiClient.get(`${promptGenerationPath(generationId)}/estimate`, withConfig({ signal }))).data
+    return (await apiClient.get<PromptGenerationEstimate>(`${promptGenerationPath(generationId)}/estimate`, withConfig({ signal }))).data
   },
 
   /** Reconstructs the request that produced a dataset. The server returns 404 for other datasets. */
@@ -1230,7 +1243,7 @@ export const promptGenerationsApi = {
     selectionKey: string,
     signal?: AbortSignal,
   ): Promise<PromptGenerationRequestFromDataset> => {
-    return (await apiClient.get('/prompt-generations/from-dataset', withConfig({
+    return (await apiClient.get<PromptGenerationRequestFromDataset>('/prompt-generations/from-dataset', withConfig({
       params: { selection_key: selectionKey },
       signal,
     }))).data
