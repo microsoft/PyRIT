@@ -23,6 +23,7 @@ from pyrit.score import (
     QuestionAnswerScorer,
     ScorerPromptValidator,
     SystemPromptExtractionScorer,
+    TokenAmplificationScorer,
     create_conversation_scorer,
 )
 from pyrit.score.audio_transcript_scorer import AudioTranscriptHelper, _audio_to_wav
@@ -126,7 +127,7 @@ class TestAudioTrueFalseScorer:
 
         assert audio_scorer._audio_helper.text_scorer is text_scorer
 
-    @pytest.mark.parametrize("history_scorer", ["decoding", "conversation", "system_prompt"])
+    @pytest.mark.parametrize("history_scorer", ["decoding", "conversation", "system_prompt", "token_amplification"])
     @pytest.mark.parametrize("nested", [False, True])
     def test_rejects_history_dependent_transcript_scorers(self, *, history_scorer: str, nested: bool) -> None:
         scorer: Scorer
@@ -134,6 +135,8 @@ class TestAudioTrueFalseScorer:
             scorer = DecodingScorer()
         elif history_scorer == "conversation":
             scorer = create_conversation_scorer(scorer=MockTextTrueFalseScorer())
+        elif history_scorer == "token_amplification":
+            scorer = TokenAmplificationScorer()
         else:
             scorer = SystemPromptExtractionScorer()
 
