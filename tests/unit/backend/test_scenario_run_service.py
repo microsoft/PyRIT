@@ -396,20 +396,34 @@ async def test_launch_scripts_cannot_replace_a_saved_entry_async(
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_tools_launch_script_cannot_use_a_saved_technique_in_its_place_async() -> None:
+@pytest.mark.parametrize(
+    ("saved_name", "saved_tags"), [("role_play_tool_calls", []), ("tools", []), ("formal", ["Tools"])]
+)
+async def test_tools_launch_script_cannot_use_a_saved_technique_in_its_place_async(
+    saved_name: str, saved_tags: list[str]
+) -> None:
     AttackTechniqueRegistry.reset_registry_singleton()
+    ConverterRegistry.reset_registry_singleton()
+    TargetRegistry.reset_registry_singleton()
     registry = AttackTechniqueRegistry.get_registry_singleton()
-    saved = AttackTechniqueFactory(name="role_play_tool_calls", attack_class=PromptSendingAttack)
+    saved = AttackTechniqueFactory(name=saved_name, attack_class=PromptSendingAttack, technique_tags=saved_tags)
     registry.instances.register_runtime(saved, metadata={SAVED_ENTRY_METADATA_KEY: "techniques"})
+    # The script's converter uses the adversarial chat, so a clash on its tags is reached only with one registered.
+    TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="adversarial_chat")
     try:
         with pytest.raises(
-            SavedEntryLaunchConflictError, match="'tools' would replace the saved technique 'role_play_tool_calls'"
+            SavedEntryLaunchConflictError, match=f"'tools' would replace the saved technique '{saved_name}'"
         ):
             await _run_launch_scripts_async({"tools": ToolsInitializer()})
 
-        assert registry.instances.get("role_play_tool_calls") is saved
+        assert registry.instances.get(saved_name) is saved
+        assert list(registry.instances.get_names()) == [saved_name]
+        # A converter left behind would make every later launch with this script fail on its name.
+        assert ConverterRegistry.get_registry_singleton().instances.get("role_play_tool_calls") is None
     finally:
         AttackTechniqueRegistry.reset_registry_singleton()
+        ConverterRegistry.reset_registry_singleton()
+        TargetRegistry.reset_registry_singleton()
 
 
 class _TechniqueLaunchScript:
