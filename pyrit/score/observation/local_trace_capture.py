@@ -68,9 +68,9 @@ class _TargetTraceProcessor(SpanProcessor):
                     return
                 self._completable.add(context.trace_id)
             elif (
-                not parent.is_remote
-                and context.trace_id not in self._open
+                context.trace_id not in self._open
                 and not self._client.reopen(trace_id=f"{context.trace_id:032x}")
+                and not parent.is_remote
             ):
                 return
             self._open.setdefault(context.trace_id, set()).add(context.span_id)
