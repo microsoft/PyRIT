@@ -1075,7 +1075,7 @@ export const scenarioSuitesApi = {
     request: ScenarioSuiteReadinessRequest,
     signal?: AbortSignal,
   ): Promise<ScenarioReadiness> => {
-    const response = await apiClient.post(
+    const response = await apiClient.post<ScenarioReadiness>(
       `/scenario-suites/${encodeURIComponent(name)}/readiness`,
       request,
       withConfig({ signal }),
