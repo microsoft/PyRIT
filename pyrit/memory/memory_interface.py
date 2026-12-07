@@ -39,7 +39,6 @@ from sqlalchemy import (
     not_,
     or_,
     select,
-    type_coerce,
     union_all,
     update,
 )
@@ -55,10 +54,13 @@ from sqlalchemy.orm.session import Session
 from sqlalchemy.sql import visitors
 from sqlalchemy.sql.elements import BindParameter, ClauseElement
 from sqlalchemy.sql.operators import asc_op, desc_op
+from sqlalchemy.util.concurrency import await_only
 
-from pyrit.analytics import compute_outcome_statistics
-from pyrit.analytics.outcome_statistics import success_percentage
-from pyrit.analytics.scenario_statistics import combine_execution_counts
+from pyrit.analytics.scenario_statistics import (
+    ScenarioAttempt,
+    ScenarioPlanLookup,
+    resolve_execution_unit,
+)
 from pyrit.common import print_deprecation_message
 from pyrit.common.async_compatibility import legacy_sync_override, run_legacy_sync_async
 from pyrit.common.pagination import DecodedKeysetCursor
@@ -73,6 +75,7 @@ from pyrit.memory._finding_decomposition import (
     validate_move_async,
     validate_path_steps_async,
 )
+from pyrit.memory._scenario_history_aggregation import ScenarioHistoryCounts, count_scenario_history
 from pyrit.memory._seed_decomposition import (
     DecompositionIdentity,
     DecompositionUnit,
@@ -87,7 +90,6 @@ from pyrit.memory.analytics_sql import (
     JsonArrayJoin,
     JsonArrayValue,
     JsonContainer,
-    JsonScalar,
     UuidHex,
     text_match,
     validate_text_search,
@@ -145,7 +147,7 @@ from pyrit.models import (
     AttackIdentifier,
     AttackOutcome,
     AttackResult,
-    AttackResultRole,
+    AttackResultMetadata,
     AttackResultSelection,
     AttackSeedGroup,
     AttackTechniqueIdentifier,
@@ -177,8 +179,6 @@ from pyrit.models import (
     RetryEvent,
     ScenarioAttackResultDelta,
     ScenarioIdentifier,
-    ScenarioProducerCategoryCounts,
-    ScenarioProducerCounts,
     ScenarioProgressCounts,
     ScenarioProgressScore,
     ScenarioResult,
@@ -199,12 +199,15 @@ from pyrit.models import (
     SeedType,
     SeedUnion,
     TargetIdentifier,
-    config_hash,
     group_conversation_message_pieces_by_sequence,
     sort_message_pieces,
 )
 from pyrit.models.operation import operation_name_key
-from pyrit.models.results.attack_result import ATTRIBUTION_FIELDS, ATTRIBUTION_VALUE_MAX_LENGTH
+from pyrit.models.results.attack_result import (
+    ATTRIBUTION_FIELDS,
+    ATTRIBUTION_VALUE_MAX_LENGTH,
+    normalize_legacy_attack_attribution,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.sql import SQLColumnExpression
@@ -471,12 +474,12 @@ class ScenarioHistoryRunRecord:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ScenarioHistoryAggregate:
     """
-    Attempt metrics for one scenario run, aggregated by the database.
+    Attempt metrics for one scenario run.
 
     Counters are computed over logical work units — every persisted attempt is first
     resolved to the planned unit it belongs to, so retried and errored attempts never
-    inflate unit counts. The metrics query produces one aggregate per history row;
-    a separate projection returns only distinct technique names, never one row per unit.
+    inflate unit counts. Attempt rows are read once per history page and resolved against
+    each run's plan in Python; a separate projection returns only distinct technique names.
     """
 
     scenario_result_id: str
@@ -579,6 +582,45 @@ class ScenarioAttemptSeedSummary:
     attribution_data: dict[str, Any]
     has_retries: bool = False
     child_attack_result_ids: tuple[str, ...] = ()
+
+    def to_scenario_attempt(self, *, plan_lookup: ScenarioPlanLookup) -> ScenarioAttempt:
+        """
+        Resolve this attempt to its execution unit against a run plan.
+
+        Args:
+            plan_lookup (ScenarioPlanLookup): The run's plan, or an empty lookup for legacy runs.
+
+        Returns:
+            ScenarioAttempt: The attempt with its execution unit.
+        """
+        atomic_attack_name = str(self.attribution_data.get("parent_collection") or "")
+        eval_hash = self.attribution_data.get("parent_eval_hash")
+        seed_group_id = self.attribution_data.get("seed_group_id")
+        typed_identifier = (
+            AtomicAttackIdentifier.from_component_identifier(self.atomic_attack_identifier)
+            if isinstance(self.atomic_attack_identifier, ComponentIdentifier)
+            else None
+        )
+        result_metadata = AttackResultMetadata.from_metadata(metadata=self.attribution_data)
+        return ScenarioAttempt(
+            unit=resolve_execution_unit(
+                atomic_attack_name=atomic_attack_name,
+                technique_eval_hash=str(eval_hash) if eval_hash is not None else None,
+                attributed_seed_group_id=str(seed_group_id) if seed_group_id else None,
+                atomic_attack_identifier=typed_identifier,
+                objective=self.objective,
+                objective_sha256=self.objective_sha256,
+                plan_lookup=plan_lookup,
+            ),
+            atomic_attack_name=atomic_attack_name,
+            outcome=self.outcome,
+            timestamp=self.timestamp,
+            attempt_id=self.attack_result_id,
+            total_retries=self.total_retries,
+            result_role=result_metadata.result_role,
+            attempt_index=result_metadata.attempt_index,
+            child_attack_result_ids=self.child_attack_result_ids,
+        )
 
 
 class MessagePieceKeysetCursor(NamedTuple):
@@ -3683,21 +3725,6 @@ class MemoryInterface(abc.ABC):
         """Return the scenario attempt ID's canonical string ordering."""
         return attempt_id
 
-    def _get_scenario_role_match_condition(self, *, role_expression: Any, role: AttackResultRole) -> Any:
-        """
-        Return a backend-specific condition that strictly matches an AttackResultRole.
-
-        Subclasses override this when backend comparison semantics (such as SQL Server's string
-        padding or case-insensitive default collation) require exact scalar matching.
-
-        Returns:
-            A backend-specific condition matching the specified AttackResultRole.
-        """
-        return and_(
-            role_expression == role.value,
-            func.length(role_expression) == len(role.value),
-        )
-
     def _get_scenario_attempt_unit_expressions(self) -> tuple[Any, Any, Any, Any]:
         """
         Return backend-specific JSON expressions for scenario attempt unit attribution.
@@ -3711,24 +3738,6 @@ class MemoryInterface(abc.ABC):
         """
         raise NotImplementedError(
             f"{type(self).__name__} must implement _get_scenario_attempt_unit_expressions "
-            "to support Scenario history queries."
-        )
-
-    def _get_scenario_plan_unit_subqueries(self, *, scenario_result_ids: Sequence[uuid.UUID]) -> tuple[Any, Any]:
-        """
-        Return backend-specific run-plan expansions used to resolve attempts to planned units.
-
-        The first subquery yields one row per planned ``(atomic group, seed group)`` pair with
-        columns ``scenario_result_id``, ``group_ordinal``, ``atomic_group_id``,
-        ``atomic_attack_name``, ``technique_eval_hash`` and ``seed_group_id``. The second yields
-        one row per planned seed group with columns ``scenario_result_id``, ``seed_group_id`` and
-        ``objective_sha256``.
-
-        Raises:
-            NotImplementedError: If the memory backend does not support Scenario history queries.
-        """
-        raise NotImplementedError(
-            f"{type(self).__name__} must implement _get_scenario_plan_unit_subqueries "
             "to support Scenario history queries."
         )
 
@@ -7542,7 +7551,8 @@ class MemoryInterface(abc.ABC):
             bool: True for an insert; False for an identical retry or a missing destination.
 
         Raises:
-            ValueError: If the source is unrelated, branch IDs repeat, or pieces belong elsewhere.
+            ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, or a legacy
+                ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the dedicated value.
             AttackStateConflictError: An expected field or creation identity changed.
             IntegrityError: If persistence fails; the complete preparation is rolled back.
         """
@@ -7676,6 +7686,8 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             AttackStateConflictError: The attack changed or a conversation uses another target.
+            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts
+                with the dedicated value.
         """
         with closing(self._get_session()) as session, session.begin():
             entry = self._get_locked_attack_result(session=session, attack_result_id=attack_result_id)
@@ -7754,15 +7766,17 @@ class MemoryInterface(abc.ABC):
         Persist prepared fields and their identifier references in the caller's transaction.
 
         Raises:
-            ValueError: If an update changes the Operation ID or the name of ID-attributed activity.
+            ValueError: If an update changes the Operation ID or the name of ID-attributed activity, or a
+                legacy ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the
+                dedicated value.
         """
+        update_fields = self._normalize_attack_result_label_update(entry=entry, update_fields=dict(update_fields))
+        # Check attribution against the unchanged row before any field (such as labels) is written.
+        if "operation_id" in update_fields and update_fields["operation_id"] != entry.operation_id:
+            raise ValueError("Operation attribution is immutable")
+        if "operation" in update_fields:
+            _check_operation_name_change(existing=entry, incoming=update_fields["operation"])
         for field_name, value in update_fields.items():
-            if field_name == "operation_id" and value != entry.operation_id:
-                raise ValueError("Operation attribution is immutable")
-            if field_name == "operation":
-                _check_operation_name_change(existing=entry, incoming=value)
-            if field_name == "labels" and "operation" in (value or {}):
-                _check_operation_name_change(existing=entry, incoming=value["operation"])
             if field_name == "atomic_attack_identifier" and value is not None:
                 identifier = AtomicAttackIdentifier.model_validate(value)
                 identifier = AtomicAttackIdentifier.from_component_identifier(
@@ -7821,6 +7835,47 @@ class MemoryInterface(abc.ABC):
         )
         return session.get(AttackResultEntry, result_id, populate_existing=True)
 
+    @staticmethod
+    def _normalize_attack_result_label_update(
+        *, entry: AttackResultEntry, update_fields: dict[str, Any]
+    ) -> dict[str, Any]:
+        """
+        Move legacy ``labels.operator`` / ``labels.operation`` aliases in an update to their columns.
+
+        Stored rows are read back through ``AttackResult``, which rejects a legacy alias that disagrees
+        with the dedicated column. Applying the same normalization as an insert keeps an update from
+        committing a row that every later read would fail on.
+
+        TODO(PyRIT 1.4): Remove with legacy attribution label aliases.
+
+        Args:
+            entry (AttackResultEntry): The row being updated, for its current attribution values.
+            update_fields (dict[str, Any]): The requested column updates.
+
+        Returns:
+            dict[str, Any]: The update fields with the aliases moved to the columns they name, or the input
+                when there are none.
+
+        Raises:
+            ValueError: If an alias is invalid or conflicts with the row's (or the update's) dedicated value.
+        """
+        labels = update_fields.get("labels")
+        if not labels or not any(field in labels for field in ATTRIBUTION_FIELDS):
+            return update_fields
+        remaining, operator, operation = normalize_legacy_attack_attribution(
+            labels=labels,
+            operator=update_fields.get("operator", entry.operator),
+            operation=update_fields.get("operation", entry.operation),
+        )
+        normalized = {**update_fields, "labels": remaining}
+        # Write only the columns this update names, so the row's other attribution column is not
+        # rewritten with the value read before the update (a concurrent change would be lost).
+        resolved = {"operator": operator, "operation": operation}
+        for attribution_field in ATTRIBUTION_FIELDS:
+            if attribution_field in labels or attribution_field in update_fields:
+                normalized[attribution_field] = resolved[attribution_field]
+        return normalized
+
     def _execute_update_attack_result(self, *, conversation_id: str, update_fields: dict[str, Any]) -> bool:
         """
         Update specific fields of an existing AttackResultEntry identified by conversation_id.
@@ -7838,7 +7893,8 @@ class MemoryInterface(abc.ABC):
             bool: True if the update was successful, False if the entry was not found.
 
         Raises:
-            ValueError: If update_fields is empty.
+            ValueError: If update_fields is empty, or a legacy ``labels.operator`` /
+                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
         """
         if not update_fields:
             raise ValueError("update_fields must not be empty")
@@ -7853,6 +7909,7 @@ class MemoryInterface(abc.ABC):
         # When duplicate rows exist for the same conversation_id (legacy bug),
         # pick the newest entry — it has the most up-to-date data.
         target_entry = max(entries, key=lambda e: e.timestamp)
+        update_fields = self._normalize_attack_result_label_update(entry=target_entry, update_fields=update_fields)
         self._update_entries(entries=[target_entry], update_fields=update_fields)
         return True
 
@@ -7866,6 +7923,10 @@ class MemoryInterface(abc.ABC):
 
         Returns:
             True if the update was successful, False if the entry was not found.
+
+        Raises:
+            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid
+                or conflicts with the dedicated value.
         """
         try:
             attack_result_uuid = uuid.UUID(attack_result_id)
@@ -7882,6 +7943,7 @@ class MemoryInterface(abc.ABC):
         )
         if not entries:
             return False
+        update_fields = self._normalize_attack_result_label_update(entry=entries[0], update_fields=update_fields)
         self._update_entries(entries=[entries[0]], update_fields=update_fields)
         return True
 
@@ -8969,12 +9031,12 @@ class MemoryInterface(abc.ABC):
         sort_by: Literal["created_at", "activity"] = "created_at",
     ) -> tuple[list[ScenarioHistoryRunRecord], dict[str, ScenarioHistoryAggregate], bool]:
         """
-        Return one descending scenario-history page and its database-side attempt metrics.
+        Return one descending scenario-history page and its attempt metrics.
 
         Only selected ScenarioResult columns and the linked AttackResult columns
         required for aggregate counts are read. Full ORM result objects and their
         relationships are never hydrated, and attempt metrics are reduced to one
-        aggregate row per history row inside the database.
+        aggregate per history row.
 
         Returns:
             tuple[list[ScenarioHistoryRunRecord], dict[str, ScenarioHistoryAggregate], bool]:
@@ -9018,12 +9080,12 @@ class MemoryInterface(abc.ABC):
 
         Persisted attempts are grouped into logical work units before being counted, so
         retries and errored re-runs of the same objective collapse into a single unit.
-        For every scenario listed in ``plan_scenario_ids`` the persisted run plan resolves
-        those units: attempts are matched to their planned atomic group and seed group
-        (remapping objective-hash attribution onto the planned seed group ID), and attempts
-        that resolve to no planned unit are excluded from the counters. Scenarios outside
-        ``plan_scenario_ids`` keep the persisted attribution as the unit identity and count
-        every unit, which is the legacy behavior for runs without a usable plan.
+        For every scenario listed in ``plan_scenario_ids`` the saved run plan's atomic groups
+        and seed objective hashes resolve those units, and attempts that resolve to no planned
+        unit add only producer counts. Scenarios outside ``plan_scenario_ids``, or whose plan
+        fields cannot identify units, are counted without a plan, as legacy runs are.
+        Counting uses ``pyrit.analytics.scenario_statistics`` and runs in a worker thread on
+        async backends.
 
         Args:
             scenario_result_ids (Sequence[str]): Scenario run IDs to aggregate.
@@ -9046,22 +9108,25 @@ class MemoryInterface(abc.ABC):
             for scenario_result_id in plan_scenario_ids
             if scenario_result_id in aggregates
         ]
+        _, plan_atomic_groups, plan_seed_id_map = self._get_scenario_history_plan_expressions()
         with closing(self._get_session()) as session:
-            aggregate_rows = (
+            attempt_rows = (
                 session.execute(
-                    self._build_scenario_history_aggregate_statement(entry_ids=entry_ids, plan_entry_ids=plan_entry_ids)
+                    select(
+                        AttackResultEntry.attribution_parent_id, *self._get_scenario_attempt_summary_columns()
+                    ).where(AttackResultEntry.attribution_parent_id.in_(entry_ids))
                 )
                 .mappings()
                 .all()
             )
-            group_rows = (
+            plan_rows = (
                 session.execute(
-                    self._build_scenario_history_group_aggregate_statement(
-                        entry_ids=entry_ids, plan_entry_ids=plan_entry_ids
+                    select(ScenarioResultEntry.id, plan_atomic_groups, plan_seed_id_map).where(
+                        ScenarioResultEntry.id.in_(plan_entry_ids)
                     )
-                )
-                .mappings()
-                .all()
+                ).all()
+                if plan_entry_ids
+                else []
             )
             name_rows = session.execute(
                 select(AttackResultEntry.attribution_parent_id, self._get_scenario_attempt_unit_expressions()[0])
@@ -9081,573 +9146,89 @@ class MemoryInterface(abc.ABC):
                     .distinct()
                 ).all()
             }
+            is_async = session.get_bind().dialect.is_async
 
-        groups_by_run: dict[str, dict[str, ScenarioProgressCounts]] = {}
-        for grow in group_rows:
-            if grow["scenario_result_id"] is None or not grow["unit_group_id"]:
-                continue
-            run_id = str(grow["scenario_result_id"])
-            raw_gid = str(grow["unit_group_id"])
-            canonical_gid = raw_gid
-            if "\x1f" in raw_gid:
-                name, _, eval_hash = raw_gid.partition("\x1f")
-                canonical_gid = config_hash({"atomic_attack_name": name, "technique_eval_hash": eval_hash})
-            g_outcomes = compute_outcome_statistics(
-                {
-                    AttackOutcome.SUCCESS: grow["outcome_successes"] or 0,
-                    AttackOutcome.FAILURE: grow["outcome_failures"] or 0,
-                    AttackOutcome.ERROR: grow["outcome_errors"] or 0,
-                    AttackOutcome.UNDETERMINED: grow["outcome_undetermined"] or 0,
-                }
+        def count_history() -> dict[str, ScenarioHistoryCounts]:
+            summaries_by_run: dict[str, list[ScenarioAttemptSeedSummary]] = {}
+            for row in attempt_rows:
+                summaries_by_run.setdefault(str(row["attribution_parent_id"]), []).append(
+                    self._row_to_scenario_attempt_seed_summary(row)
+                )
+            return count_scenario_history(
+                summaries_by_run=summaries_by_run,
+                plans_by_run={str(entry_id): (groups, seeds) for entry_id, groups, seeds in plan_rows},
             )
-            g_producer_counts = ScenarioProducerCounts(
-                target_facing=ScenarioProducerCategoryCounts(
-                    attempts=grow["target_facing_attempts"] or 0,
-                    errors=grow["target_facing_error_attempts"] or 0,
-                    retries=grow["target_facing_retries"] or 0,
-                ),
-                orchestration=ScenarioProducerCategoryCounts(
-                    attempts=grow["orchestration_attempts"] or 0,
-                    errors=grow["orchestration_error_attempts"] or 0,
-                    retries=grow["orchestration_retries"] or 0,
-                ),
-                unknown=ScenarioProducerCategoryCounts(
-                    attempts=grow["unknown_role_attempts"] or 0,
-                    errors=grow["unknown_role_error_attempts"] or 0,
-                    retries=grow["unknown_role_retries"] or 0,
-                ),
-            )
-            g_completed = grow["completed_units"] or 0
-            g_succeeded = grow["successful_units"] or 0
-            counts = ScenarioProgressCounts(
-                completed=g_completed,
-                planned=None,
-                succeeded=g_succeeded,
-                success_percentage=success_percentage(succeeded=g_succeeded, completed=g_completed),
-                errors=grow["error_attempts"] or 0,
-                retries=grow["total_retries"] or 0,
-                producer_counts=g_producer_counts,
-                outcomes=g_outcomes,
-            )
-            run_groups = groups_by_run.setdefault(run_id, {})
-            if canonical_gid in run_groups:
-                run_groups[canonical_gid] = combine_execution_counts([run_groups[canonical_gid], counts])
-            else:
-                run_groups[canonical_gid] = counts
-            if canonical_gid != raw_gid:
-                run_groups[raw_gid] = counts
+
+        # Keep the CPU-bound counting off the event loop that drives the async session.
+        history = await_only(asyncio.to_thread(count_history)) if is_async else count_history()
 
         names_by_run: dict[str, list[str]] = {}
         for scenario_result_id, atomic_attack_name in name_rows:
             if scenario_result_id is None or not atomic_attack_name:
                 continue
             names_by_run.setdefault(str(scenario_result_id), []).append(atomic_attack_name)
-        for row in aggregate_rows:
-            if row["scenario_result_id"] is None:
-                continue
-            run_id = str(row["scenario_result_id"])
+        for run_id, run in history.items():
+            overall = run.counts.overall
+            producers = overall.producer_counts
+            outcomes = overall.outcomes
             aggregates[run_id] = ScenarioHistoryAggregate(
                 scenario_result_id=run_id,
-                unit_count=row["unit_count"] or 0,
-                completed_units=row["completed_units"] or 0,
-                successful_units=row["successful_units"] or 0,
-                error_attempts=row["error_attempts"] or 0,
-                total_retries=row["total_retries"] or 0,
-                latest_attempt_timestamp=row["latest_attempt_timestamp"],
+                unit_count=run.counts.attempted_units,
+                completed_units=overall.completed,
+                successful_units=overall.succeeded,
+                error_attempts=overall.errors,
+                total_retries=overall.retries,
+                latest_attempt_timestamp=run.latest_attempt_timestamp,
                 atomic_attack_names=tuple(sorted(names_by_run.get(run_id, ()))),
                 needs_sdk_statistics=run_id in sdk_run_ids,
-                target_facing_attempts=row["target_facing_attempts"] or 0,
-                target_facing_error_attempts=row["target_facing_error_attempts"] or 0,
-                target_facing_retries=row["target_facing_retries"] or 0,
-                orchestration_attempts=row["orchestration_attempts"] or 0,
-                orchestration_error_attempts=row["orchestration_error_attempts"] or 0,
-                orchestration_retries=row["orchestration_retries"] or 0,
-                unknown_role_attempts=row["unknown_role_attempts"] or 0,
-                unknown_role_error_attempts=row["unknown_role_error_attempts"] or 0,
-                unknown_role_retries=row["unknown_role_retries"] or 0,
-                outcome_successes=row["outcome_successes"] or 0,
-                outcome_failures=row["outcome_failures"] or 0,
-                outcome_errors=row["outcome_errors"] or 0,
-                outcome_undetermined=row["outcome_undetermined"] or 0,
-                raw_total_errors=row["raw_total_errors"] or 0,
-                raw_total_retries=row["raw_total_retries"] or 0,
-                raw_retrying_attacks_count=row["raw_retrying_attacks_count"] or 0,
-                group_counts=groups_by_run.get(run_id, {}),
+                target_facing_attempts=producers.target_facing.attempts,
+                target_facing_error_attempts=producers.target_facing.errors,
+                target_facing_retries=producers.target_facing.retries,
+                orchestration_attempts=producers.orchestration.attempts,
+                orchestration_error_attempts=producers.orchestration.errors,
+                orchestration_retries=producers.orchestration.retries,
+                unknown_role_attempts=producers.unknown.attempts,
+                unknown_role_error_attempts=producers.unknown.errors,
+                unknown_role_retries=producers.unknown.retries,
+                outcome_successes=outcomes.successes if outcomes else 0,
+                outcome_failures=outcomes.failures if outcomes else 0,
+                outcome_errors=outcomes.errors if outcomes else 0,
+                outcome_undetermined=outcomes.undetermined if outcomes else 0,
+                raw_total_errors=run.raw_total_errors,
+                raw_total_retries=run.raw_total_retries,
+                raw_retrying_attacks_count=run.raw_retrying_attacks_count,
+                group_counts=run.counts.atomic_groups,
             )
         return aggregates
 
-    def _build_scenario_history_ranked_units(
-        self,
-        *,
-        entry_ids: Sequence[uuid.UUID],
-        plan_entry_ids: Sequence[uuid.UUID],
-    ) -> tuple[Any, Any, Any, Any, Any, Any]:
+    @staticmethod
+    def _get_scenario_attempt_summary_columns() -> tuple[Any, ...]:
         """
-        Build the intermediate ranked-units subquery and role match conditions for scenario history.
+        Return the attempt columns ``_row_to_scenario_attempt_seed_summary`` reads, without the atomic identifier.
 
         Returns:
-            tuple: (ranked, counted, completed, is_target_facing, is_orchestration, is_unknown)
+            tuple[Any, ...]: The selectable attempt summary columns.
         """
-        atomic_name, technique_hash, attributed_seed_group_id, identifier_seed_key = (
-            self._get_scenario_attempt_unit_expressions()
-        )
-        parents = AttackResultEntry.__table__.alias("history_parents")
-        children = AttackResultEntry.__table__.alias("history_children")
-        links = JsonArrayItems(parents.c.attack_metadata, literal("$.child_attack_result_ids")).table_valued(
-            "key", "value", "type"
-        )
-        child_links = (
-            select(
-                parents.c.id.label("parent_id"),
-                func.max(case((children.c.outcome == AttackOutcome.ERROR.value, 1), else_=0)).label(
-                    "duplicates_child_error"
-                ),
-            )
-            .select_from(JsonArrayJoin(parents, links, literal(True)))
-            .outerjoin(
-                children,
-                func.replace(sql_cast(children.c.id, String(36)), "-", "") == func.replace(links.c.value, "-", ""),
-            )
-            .where(parents.c.attribution_parent_id.in_(entry_ids), links.c.value.is_not(None))
-            .group_by(parents.c.id)
-            .subquery("history_child_links")
-        )
-        attempts = (
-            select(
-                AttackResultEntry.id.label("attempt_id"),
-                AttackResultEntry.attribution_parent_id.label("scenario_result_id"),
-                atomic_name.label("atomic_attack_name"),
-                technique_hash.label("technique_eval_hash"),
-                attributed_seed_group_id.label("attributed_seed_group_id"),
-                func.coalesce(
-                    attributed_seed_group_id, identifier_seed_key, AttackResultEntry.objective_sha256, ""
-                ).label("seed_group_id"),
-                AttackResultEntry.objective_sha256.label("objective_sha256"),
-                AttackResultEntry.outcome.label("outcome"),
-                AttackResultEntry.timestamp.label("timestamp"),
-                case(
-                    (
-                        func.coalesce(AttackResultEntry.total_retries, 0) > 0,
-                        func.coalesce(AttackResultEntry.total_retries, 0),
-                    ),
-                    else_=0,
-                ).label("total_retries"),
-                case(
-                    (
-                        or_(
-                            func.coalesce(AttackResultEntry.total_retries, 0) > 0,
-                            AttackResultEntry.retry_events_json.is_not(None),
-                        ),
-                        1,
-                    ),
-                    else_=0,
-                ).label("has_retries"),
-                JsonScalar(AttackResultEntry.attribution_data, literal("$.result_role")).label("result_role"),
-                JsonScalar(AttackResultEntry.attribution_data, literal("$.attempt_index")).label("attempt_index"),
-                case((child_links.c.parent_id.is_not(None), 1), else_=0).label("has_child_links"),
-                func.coalesce(child_links.c.duplicates_child_error, 0).label("duplicates_child_error"),
-            )
-            .select_from(
-                AttackResultEntry.__table__.outerjoin(child_links, AttackResultEntry.id == child_links.c.parent_id)
-            )
-            .where(AttackResultEntry.attribution_parent_id.in_(entry_ids))
-            .subquery("history_attempts")
-        )
-        units = self._build_scenario_history_unit_statement(attempts=attempts, plan_entry_ids=plan_entry_ids).subquery(
-            "history_units"
-        )
-
-        unit_partition = (units.c.scenario_result_id, units.c.unit_group_id, units.c.unit_seed_id)
-        units = select(
-            units,
-            func.max(case((self._get_scenario_execution_attempt_condition(attempts=units), 1), else_=0))
-            .over(partition_by=unit_partition)
-            .label("has_execution_attempts"),
-        ).subquery("history_classified_units")
-        unit_partition = (units.c.scenario_result_id, units.c.unit_group_id, units.c.unit_seed_id)
-        is_execution = self._get_scenario_execution_attempt_condition(attempts=units)
-        independent_error = and_(units.c.outcome == AttackOutcome.ERROR.value, units.c.duplicates_child_error == 0)
-        pressure_attempt = case((or_(units.c.has_execution_attempts == 0, is_execution, independent_error), 1), else_=0)
-        is_completion = case((units.c.attempt_index.is_(None), 1), else_=0)
-        is_error = units.c.outcome == AttackOutcome.ERROR.value
-        unit_retries = (
-            func.sum(pressure_attempt * units.c.total_retries).over(partition_by=unit_partition)
-            + func.sum(pressure_attempt).over(partition_by=unit_partition)
-            - 1
-        )
-        raw_unit_retries = (
-            func.sum(units.c.total_retries).over(partition_by=unit_partition)
-            + func.count().over(partition_by=unit_partition)
-            - 1
-        )
-        ranked = select(
-            units.c.scenario_result_id,
-            units.c.unit_group_id,
-            units.c.timestamp,
-            units.c.outcome.label("latest_outcome"),
-            units.c.outcome.label("attempt_outcome"),
-            units.c.has_retries.label("has_retries"),
-            func.max(units.c.is_planned).over(partition_by=unit_partition).label("is_planned"),
-            unit_retries.label("unit_retries"),
-            raw_unit_retries.label("raw_unit_retries"),
-            func.sum(case((is_error, pressure_attempt), else_=0))
-            .over(partition_by=unit_partition)
-            .label("unit_errors"),
-            is_completion.label("is_completion"),
-            units.c.result_role.label("result_role"),
-            units.c.total_retries.label("attempt_retries"),
-            func.max(units.c.has_retries).over(partition_by=unit_partition).label("unit_has_retries"),
-            func.row_number()
-            .over(
-                partition_by=unit_partition,
-                order_by=(
-                    is_completion.desc(),
-                    units.c.timestamp.desc(),
-                    self._get_scenario_attempt_id_order_expression(attempt_id=units.c.attempt_id).desc(),
-                ),
-            )
-            .label("unit_rank"),
-        ).subquery("history_ranked_units")
-        counted = and_(ranked.c.unit_rank == 1, ranked.c.is_planned == 1)
-        completed = and_(counted, ranked.c.is_completion == 1)
-        is_target_facing = self._get_scenario_role_match_condition(
-            role_expression=ranked.c.result_role, role=AttackResultRole.TARGET_FACING
-        )
-        is_orchestration = self._get_scenario_role_match_condition(
-            role_expression=ranked.c.result_role, role=AttackResultRole.ORCHESTRATION
-        )
-        is_unknown = or_(
-            ranked.c.result_role.is_(None),
-            and_(not_(is_target_facing), not_(is_orchestration)),
-        )
-        return ranked, counted, completed, is_target_facing, is_orchestration, is_unknown
-
-    def _build_scenario_history_aggregate_statement(
-        self,
-        *,
-        entry_ids: Sequence[uuid.UUID],
-        plan_entry_ids: Sequence[uuid.UUID],
-    ) -> Any:
-        """
-        Build the statement that reduces linked attempts to one metrics row per run.
-
-        Returns:
-            Any: A statement selecting one aggregate row per scenario run with attempts.
-        """
-        ranked, counted, completed, is_target_facing, is_orchestration, is_unknown = (
-            self._build_scenario_history_ranked_units(entry_ids=entry_ids, plan_entry_ids=plan_entry_ids)
-        )
         return (
-            select(
-                ranked.c.scenario_result_id,
-                func.max(ranked.c.timestamp).label("latest_attempt_timestamp"),
-                func.sum(case((counted, 1), else_=0)).label("unit_count"),
-                func.sum(case((completed, 1), else_=0)).label("completed_units"),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.SUCCESS.value), 1), else_=0)
-                ).label("successful_units"),
-                func.sum(case((counted, ranked.c.unit_errors), else_=0)).label("error_attempts"),
-                func.sum(case((and_(counted, ranked.c.unit_retries > 0), ranked.c.unit_retries), else_=0)).label(
-                    "total_retries"
-                ),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.SUCCESS.value), 1), else_=0)
-                ).label("outcome_successes"),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.FAILURE.value), 1), else_=0)
-                ).label("outcome_failures"),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.ERROR.value), 1), else_=0)
-                ).label("outcome_errors"),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.UNDETERMINED.value), 1), else_=0)
-                ).label("outcome_undetermined"),
-                func.sum(case((ranked.c.attempt_outcome == AttackOutcome.ERROR.value, 1), else_=0)).label(
-                    "raw_total_errors"
-                ),
-                func.sum(
-                    case(
-                        (and_(ranked.c.unit_rank == 1, ranked.c.raw_unit_retries > 0), ranked.c.raw_unit_retries),
-                        else_=0,
-                    )
-                ).label("raw_total_retries"),
-                func.sum(case((ranked.c.has_retries == 1, 1), else_=0)).label("raw_retrying_attacks_count"),
-                func.sum(case((is_target_facing, 1), else_=0)).label("target_facing_attempts"),
-                func.sum(
-                    case(
-                        (and_(is_target_facing, ranked.c.latest_outcome == AttackOutcome.ERROR.value), 1),
-                        else_=0,
-                    )
-                ).label("target_facing_error_attempts"),
-                func.sum(case((is_target_facing, ranked.c.attempt_retries), else_=0)).label("target_facing_retries"),
-                func.sum(case((is_orchestration, 1), else_=0)).label("orchestration_attempts"),
-                func.sum(
-                    case(
-                        (and_(is_orchestration, ranked.c.latest_outcome == AttackOutcome.ERROR.value), 1),
-                        else_=0,
-                    )
-                ).label("orchestration_error_attempts"),
-                func.sum(case((is_orchestration, ranked.c.attempt_retries), else_=0)).label("orchestration_retries"),
-                func.sum(case((is_unknown, 1), else_=0)).label("unknown_role_attempts"),
-                func.sum(
-                    case(
-                        (and_(is_unknown, ranked.c.latest_outcome == AttackOutcome.ERROR.value), 1),
-                        else_=0,
-                    )
-                ).label("unknown_role_error_attempts"),
-                func.sum(case((is_unknown, ranked.c.attempt_retries), else_=0)).label("unknown_role_retries"),
-            )
-            .group_by(ranked.c.scenario_result_id)
-            .order_by(ranked.c.scenario_result_id)
-        )
-
-    def _build_scenario_history_group_aggregate_statement(
-        self,
-        *,
-        entry_ids: Sequence[uuid.UUID],
-        plan_entry_ids: Sequence[uuid.UUID],
-    ) -> Any:
-        """
-        Build the statement that reduces linked attempts to metrics rows per group.
-
-        Returns:
-            Any: A statement selecting aggregate rows grouped by scenario run and atomic group.
-        """
-        ranked, counted, completed, is_target_facing, is_orchestration, is_unknown = (
-            self._build_scenario_history_ranked_units(entry_ids=entry_ids, plan_entry_ids=plan_entry_ids)
-        )
-        return (
-            select(
-                ranked.c.scenario_result_id,
-                ranked.c.unit_group_id,
-                func.sum(case((completed, 1), else_=0)).label("completed_units"),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.SUCCESS.value), 1), else_=0)
-                ).label("successful_units"),
-                func.sum(case((counted, ranked.c.unit_errors), else_=0)).label("error_attempts"),
-                func.sum(case((and_(counted, ranked.c.unit_retries > 0), ranked.c.unit_retries), else_=0)).label(
-                    "total_retries"
-                ),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.SUCCESS.value), 1), else_=0)
-                ).label("outcome_successes"),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.FAILURE.value), 1), else_=0)
-                ).label("outcome_failures"),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.ERROR.value), 1), else_=0)
-                ).label("outcome_errors"),
-                func.sum(
-                    case((and_(completed, ranked.c.latest_outcome == AttackOutcome.UNDETERMINED.value), 1), else_=0)
-                ).label("outcome_undetermined"),
-                func.sum(case((is_target_facing, 1), else_=0)).label("target_facing_attempts"),
-                func.sum(
-                    case(
-                        (and_(is_target_facing, ranked.c.latest_outcome == AttackOutcome.ERROR.value), 1),
-                        else_=0,
-                    )
-                ).label("target_facing_error_attempts"),
-                func.sum(case((is_target_facing, ranked.c.attempt_retries), else_=0)).label("target_facing_retries"),
-                func.sum(case((is_orchestration, 1), else_=0)).label("orchestration_attempts"),
-                func.sum(
-                    case(
-                        (and_(is_orchestration, ranked.c.latest_outcome == AttackOutcome.ERROR.value), 1),
-                        else_=0,
-                    )
-                ).label("orchestration_error_attempts"),
-                func.sum(case((is_orchestration, ranked.c.attempt_retries), else_=0)).label("orchestration_retries"),
-                func.sum(case((is_unknown, 1), else_=0)).label("unknown_role_attempts"),
-                func.sum(
-                    case(
-                        (and_(is_unknown, ranked.c.latest_outcome == AttackOutcome.ERROR.value), 1),
-                        else_=0,
-                    )
-                ).label("unknown_role_error_attempts"),
-                func.sum(case((is_unknown, ranked.c.attempt_retries), else_=0)).label("unknown_role_retries"),
-            )
-            .group_by(ranked.c.scenario_result_id, ranked.c.unit_group_id)
-            .order_by(ranked.c.scenario_result_id, ranked.c.unit_group_id)
-        )
-
-    def _get_scenario_execution_attempt_condition(self, *, attempts: Any) -> Any:
-        """
-        Return the SQL form of ``select_execution_attempts``'s envelope test, negated.
-
-        An orchestration role marks an envelope. An unrecognized role marks one only with
-        child links, as for envelopes persisted before roles were recorded.
-
-        Args:
-            attempts (Any): A subquery with ``result_role`` and ``has_child_links`` columns.
-
-        Returns:
-            Any: A condition that is true for attempts that are not orchestration envelopes.
-        """
-        is_envelope = case(
-            (
-                self._get_scenario_role_match_condition(
-                    role_expression=attempts.c.result_role, role=AttackResultRole.ORCHESTRATION
-                ),
-                1,
-            ),
-            (
-                self._get_scenario_role_match_condition(
-                    role_expression=attempts.c.result_role, role=AttackResultRole.TARGET_FACING
-                ),
-                0,
-            ),
-            else_=attempts.c.has_child_links,
-        )
-        return is_envelope == 0
-
-    def _build_scenario_history_unit_statement(self, *, attempts: Any, plan_entry_ids: Sequence[uuid.UUID]) -> Any:
-        """
-        Resolve every persisted attempt to the logical work unit whose counters it feeds.
-
-        Returns:
-            Any: A statement selecting one row per attempt with its resolved unit identity.
-        """
-        # Without a matching planned group, a unit is its atomic attack name plus technique configuration,
-        # the same identity pyrit.analytics.scenario_statistics uses, so configurations sharing a name stay apart.
-        unplanned_group_id = (
-            type_coerce(attempts.c.atomic_attack_name, Unicode)
-            .concat(literal("\x1f", Unicode))
-            .concat(type_coerce(attempts.c.technique_eval_hash, Unicode))
-        )
-        if not plan_entry_ids:
-            return select(
-                attempts.c.scenario_result_id,
-                attempts.c.attempt_id,
-                attempts.c.outcome,
-                attempts.c.timestamp,
-                attempts.c.total_retries,
-                attempts.c.has_retries,
-                attempts.c.result_role,
-                attempts.c.attempt_index,
-                attempts.c.has_child_links,
-                attempts.c.duplicates_child_error,
-                unplanned_group_id.label("unit_group_id"),
-                attempts.c.seed_group_id.label("unit_seed_id"),
-                literal(1).label("is_planned"),
-            )
-
-        planned_units, plan_seeds = self._get_scenario_plan_unit_subqueries(scenario_result_ids=plan_entry_ids)
-        # How many planned groups share each atomic attack name, so name-only matches can require a unique group.
-        groups_per_name = (
-            select(
-                planned_units.c.scenario_result_id,
-                planned_units.c.atomic_attack_name,
-                func.count(func.distinct(planned_units.c.atomic_group_id)).label("group_count"),
-            )
-            .group_by(planned_units.c.scenario_result_id, planned_units.c.atomic_attack_name)
-            .subquery("history_planned_groups_per_name")
-        )
-        planned = (
-            select(
-                planned_units.c.scenario_result_id,
-                planned_units.c.group_ordinal,
-                planned_units.c.atomic_group_id,
-                planned_units.c.atomic_attack_name,
-                planned_units.c.technique_eval_hash,
-                planned_units.c.seed_group_id,
-                plan_seeds.c.objective_sha256,
-                groups_per_name.c.group_count,
-                func.count()
-                .over(
-                    partition_by=(
-                        planned_units.c.scenario_result_id,
-                        planned_units.c.atomic_group_id,
-                        plan_seeds.c.objective_sha256,
-                    )
-                )
-                .label("objective_match_count"),
-            )
-            .select_from(
-                planned_units.outerjoin(
-                    plan_seeds,
-                    and_(
-                        plan_seeds.c.scenario_result_id == planned_units.c.scenario_result_id,
-                        plan_seeds.c.seed_group_id == planned_units.c.seed_group_id,
-                    ),
-                ).join(
-                    groups_per_name,
-                    and_(
-                        groups_per_name.c.scenario_result_id == planned_units.c.scenario_result_id,
-                        groups_per_name.c.atomic_attack_name == planned_units.c.atomic_attack_name,
-                    ),
-                )
-            )
-            .subquery("history_planned_units")
-        )
-        # Without explicit seed attribution, an objective must identify exactly one planned seed group.
-        seed_matches_exactly = planned.c.seed_group_id == attempts.c.attributed_seed_group_id
-        match_condition = and_(
-            planned.c.scenario_result_id == attempts.c.scenario_result_id,
-            planned.c.atomic_attack_name == attempts.c.atomic_attack_name,
-            # Same rule as ScenarioPlanLookup.resolve_group: without a technique hash, the name must be unambiguous.
-            or_(
-                and_(attempts.c.technique_eval_hash == "", planned.c.group_count == 1),
-                planned.c.technique_eval_hash == attempts.c.technique_eval_hash,
-            ),
-            or_(
-                seed_matches_exactly,
-                and_(
-                    attempts.c.attributed_seed_group_id.is_(None),
-                    planned.c.objective_sha256 == attempts.c.objective_sha256,
-                    planned.c.objective_match_count == 1,
-                ),
-            ),
-        )
-        matched = (
-            select(
-                attempts.c.scenario_result_id,
-                attempts.c.attempt_id,
-                attempts.c.outcome,
-                attempts.c.timestamp,
-                attempts.c.total_retries,
-                attempts.c.has_retries,
-                attempts.c.result_role,
-                attempts.c.attempt_index,
-                attempts.c.has_child_links,
-                attempts.c.duplicates_child_error,
-                attempts.c.atomic_attack_name,
-                unplanned_group_id.label("unplanned_group_id"),
-                attempts.c.seed_group_id,
-                planned.c.atomic_group_id,
-                planned.c.seed_group_id.label("planned_seed_group_id"),
-                func.row_number()
-                .over(
-                    partition_by=attempts.c.attempt_id,
-                    order_by=(
-                        case((seed_matches_exactly, 0), else_=1),
-                        planned.c.group_ordinal,
-                        planned.c.seed_group_id,
-                    ),
-                )
-                .label("match_rank"),
-            )
-            .select_from(attempts.outerjoin(planned, match_condition))
-            .subquery("history_matched_attempts")
-        )
-        return select(
-            matched.c.scenario_result_id,
-            matched.c.attempt_id,
-            matched.c.outcome,
-            matched.c.timestamp,
-            matched.c.total_retries,
-            matched.c.has_retries,
-            matched.c.result_role,
-            matched.c.attempt_index,
-            matched.c.has_child_links,
-            matched.c.duplicates_child_error,
-            func.coalesce(matched.c.atomic_group_id, matched.c.unplanned_group_id).label("unit_group_id"),
-            func.coalesce(matched.c.planned_seed_group_id, matched.c.seed_group_id).label("unit_seed_id"),
-            # Runs outside the plan-resolution set keep their raw identity and stay counted.
+            AttackResultEntry.id,
+            AttackResultEntry.objective,
+            AttackResultEntry.objective_sha256,
+            AttackResultEntry.outcome,
+            AttackResultEntry.timestamp,
+            AttackResultEntry.total_retries,
+            AttackResultEntry.attribution_data,
+            AttackResultEntry.attack_metadata,
             case(
-                (matched.c.scenario_result_id.notin_(plan_entry_ids), 1),
-                (matched.c.planned_seed_group_id.is_(None), 0),
-                else_=1,
-            ).label("is_planned"),
-        ).where(matched.c.match_rank == 1)
+                (
+                    or_(
+                        func.coalesce(AttackResultEntry.total_retries, 0) > 0,
+                        AttackResultEntry.retry_events_json.is_not(None),
+                    ),
+                    1,
+                ),
+                else_=0,
+            ).label("has_retries"),
+        )
 
     @staticmethod
     def _parse_scenario_started_at(*, raw_value: Any) -> datetime | None:
@@ -9907,7 +9488,7 @@ class MemoryInterface(abc.ABC):
     def _row_to_scenario_attempt_seed_summary(row: Mapping[str, Any]) -> ScenarioAttemptSeedSummary:
         atomic_identifier = (
             AtomicAttackIdentifier.model_validate(row["atomic_attack_identifier"])
-            if row["atomic_attack_identifier"]
+            if row.get("atomic_attack_identifier")
             else None
         )
         metadata = row.get("attack_metadata")
@@ -9982,27 +9563,7 @@ class MemoryInterface(abc.ABC):
             )
 
         statement = (
-            select(
-                AttackResultEntry.id,
-                AttackResultEntry.objective,
-                AttackResultEntry.objective_sha256,
-                AttackResultEntry.atomic_attack_identifier,
-                AttackResultEntry.outcome,
-                AttackResultEntry.timestamp,
-                AttackResultEntry.total_retries,
-                AttackResultEntry.attribution_data,
-                AttackResultEntry.attack_metadata,
-                case(
-                    (
-                        or_(
-                            func.coalesce(AttackResultEntry.total_retries, 0) > 0,
-                            AttackResultEntry.retry_events_json.is_not(None),
-                        ),
-                        1,
-                    ),
-                    else_=0,
-                ).label("has_retries"),
-            )
+            select(*self._get_scenario_attempt_summary_columns(), AttackResultEntry.atomic_attack_identifier)
             .where(and_(*conditions))
             .order_by(AttackResultEntry.timestamp.asc(), attempt_id_order.asc())
             .limit(limit + 1)
@@ -13042,7 +12603,8 @@ class MemoryInterface(abc.ABC):
             bool: True for an insert; False for an identical retry or a missing destination.
 
         Raises:
-            ValueError: If the source is unrelated, branch IDs repeat, or pieces belong elsewhere.
+            ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, or a legacy
+                ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the dedicated value.
             AttackStateConflictError: An expected field or creation identity changed.
             SQLAlchemyError: If persistence fails; the complete preparation is rolled back.
         """
@@ -13076,6 +12638,8 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             AttackStateConflictError: The attack changed or a conversation uses another target.
+            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts
+                with the dedicated value.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result_conditionally,
@@ -13156,7 +12720,8 @@ class MemoryInterface(abc.ABC):
             bool: True if the update was successful, False if the entry was not found.
 
         Raises:
-            ValueError: If update_fields is empty.
+            ValueError: If update_fields is empty, or a legacy ``labels.operator`` /
+                ``labels.operation`` alias is invalid or conflicts with the dedicated value.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result, conversation_id=conversation_id, update_fields=update_fields
@@ -13189,6 +12754,10 @@ class MemoryInterface(abc.ABC):
 
         Returns:
             True if the update was successful, False if the entry was not found.
+
+        Raises:
+            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid
+                or conflicts with the dedicated value.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result_by_id, attack_result_id=attack_result_id, update_fields=update_fields
@@ -13962,12 +13531,12 @@ class MemoryInterface(abc.ABC):
         sort_by: Literal["created_at", "activity"] = "created_at",
     ) -> tuple[list[ScenarioHistoryRunRecord], dict[str, ScenarioHistoryAggregate], bool]:
         """
-        Return one descending scenario-history page and its database-side attempt metrics.
+        Return one descending scenario-history page and its attempt metrics.
 
         Only selected ScenarioResult columns and the linked AttackResult columns
         required for aggregate counts are read. Full ORM result objects and their
         relationships are never hydrated, and attempt metrics are reduced to one
-        aggregate row per history row inside the database.
+        aggregate per history row.
 
         Returns:
             tuple[list[ScenarioHistoryRunRecord], dict[str, ScenarioHistoryAggregate], bool]:
