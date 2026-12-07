@@ -111,6 +111,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
 
     @staticmethod
     def _validate_enums(
+        *,
         values: Sequence[Enum],
         enum_cls: type[Enum],
         label: str,
@@ -133,6 +134,7 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
 
     @staticmethod
     def _validate_enum(
+        *,
         value: Enum,
         enum_cls: type[Enum],
         label: str,
