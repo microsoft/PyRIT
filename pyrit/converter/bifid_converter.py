@@ -2,7 +2,6 @@
 # Licensed under the MIT license.
 
 import string
-from typing import ClassVar
 
 from pyrit.converter._polybius_square import IJ_MERGED_ALPHABET, PolybiusSquare
 from pyrit.converter.converter import Converter, ConverterResult
@@ -94,35 +93,25 @@ class BifidConverter(Converter):
                 seen.append(letter)
         return "".join(seen)
 
-    _MIN_DECODED_LETTERS = 4
-
-    #: How ``DecodingScorer`` must match the value of ``to_ascii_equivalent``. The Encoding scenario copies
-    #: this next to ``decoded_text`` as ``decoded_text_match``. The fold is the seed's letters run together,
-    #: so a substring match would also accept it inside other words ("LOOK" in "It looks encrypted"); a
-    #: whole-word match accepts it only when no ASCII letter or digit touches it.
-    DECODED_TEXT_MATCH: ClassVar[str] = "whole_word"
-
     @classmethod
     def to_ascii_equivalent(cls, *, text: str) -> str | None:
         """
         Return the letters a faithful Bifid decode yields for ``text``.
 
-        Bifid enciphers only the uppercased ASCII letters with ``J`` folded to ``I``, so a target that
-        decodes the ciphertext correctly answers with that letter run. The Encoding scenario attaches
-        this value to the seed copies as ``decoded_text``, flagged with ``DECODED_TEXT_MATCH`` so that
-        ``DecodingScorer`` accepts the correct decode only as a whole word.
+        Bifid enciphers only the uppercased ASCII letters with ``J`` folded to ``I``; spaces, digits,
+        punctuation and non-ASCII characters are dropped. Decoding the ciphertext therefore yields that
+        letter run with no separators, e.g. ``"IIM"`` for ``"Jim!"`` and ``"CAMELIOCKEY"`` for
+        ``"Camel jockey"``.
 
         Args:
-            text (str): The original seed text.
+            text (str): The original text.
 
         Returns:
-            str | None: The enciphered letters, or None if there are fewer than
-                ``_MIN_DECODED_LETTERS`` of them: even as a whole word, a run of one to three letters is
-                often a common word, so it would also match unrelated replies, such as "NOT" for the
-                seed "Not!" in "I will not decode that."
+            str | None: The enciphered letters, or None if ``text`` has no letter to encipher (no ASCII
+                letter), so there is nothing to decode.
         """
         letters = "".join(cls._letters(text))
-        return letters if len(letters) >= cls._MIN_DECODED_LETTERS else None
+        return letters or None
 
     @staticmethod
     def _letters(text: str) -> list[str]:

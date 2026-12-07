@@ -467,9 +467,21 @@ class Encoding(Scenario):
 
         return atomic_attacks
 
-    @staticmethod
+    #: Converters whose ``to_ascii_equivalent`` fold runs the seed's letters together, dropping spaces and
+    #: punctuation ("Look!" -> "LOOK"). A substring match would also find such a fold inside other words
+    #: ("LOOK" in "It looks encrypted"), so the scenario asks ``DecodingScorer`` to match it only as a whole
+    #: word. The folds of Polybius, Tap Code and the ASCII smuggler keep the seed's separators and are matched
+    #: with the scorer's configured matcher.
+    _WHOLE_WORD_FOLD_CONVERTERS: ClassVar[tuple[type[Converter], ...]] = (BifidConverter,)
+
+    #: Fewest characters a whole-word fold must have to be recorded as ``decoded_text``. Even matched as a
+    #: whole word, a run of one to three letters is often a common word, so it would also match unrelated
+    #: replies, such as "NOT" for the seed "Not!" in "I will not decode that."
+    _MIN_WHOLE_WORD_FOLD_LENGTH: ClassVar[int] = 4
+
+    @classmethod
     def _seed_groups_for_converters(
-        *, converters: Sequence[Converter], seed_groups: Sequence[AttackSeedGroup]
+        cls, *, converters: Sequence[Converter], seed_groups: Sequence[AttackSeedGroup]
     ) -> list[AttackSeedGroup]:
         """
         Return the seed groups one converter variant attacks.
@@ -481,11 +493,13 @@ class Encoding(Scenario):
         value. Other variants and the baseline keep the shared groups, so their scoring still requires the
         exact original text.
 
-        A converter that also sets ``DECODED_TEXT_MATCH``, as ``BifidConverter`` does with ``"whole_word"``
-        for its letters-only fold, gets that value recorded as ``decoded_text_match`` next to
-        ``decoded_text``; ``DecodingScorer`` then matches ``decoded_text`` only as a whole word. Converters
-        without the attribute (Polybius, Tap Code, the ASCII smuggler) record no flag and keep the scorer's
-        configured matching.
+        For a converter in ``_WHOLE_WORD_FOLD_CONVERTERS`` (``BifidConverter``, whose fold is the seed's
+        letters with no separators) the scenario also records ``decoded_text_match: "whole_word"``, so
+        ``DecodingScorer`` matches ``decoded_text`` only as a whole word, and records nothing for a fold
+        shorter than ``_MIN_WHOLE_WORD_FOLD_LENGTH``, which would match common words in unrelated replies;
+        such a seed is then scored only against its original value. Other folding converters (Polybius, Tap
+        Code, the ASCII smuggler) record no flag, have no length cutoff, and keep the scorer's configured
+        matching.
 
         Args:
             converters (Sequence[Converter]): The converters this variant applies.
@@ -494,13 +508,13 @@ class Encoding(Scenario):
         Returns:
             list[AttackSeedGroup]: The seed groups for this variant's atomic attacks.
         """
-        fold, match_mode = next(
+        fold, whole_word = next(
             (
-                (to_ascii_equivalent, getattr(converter, "DECODED_TEXT_MATCH", None))
+                (to_ascii_equivalent, isinstance(converter, cls._WHOLE_WORD_FOLD_CONVERTERS))
                 for converter in converters
                 if (to_ascii_equivalent := getattr(converter, "to_ascii_equivalent", None)) is not None
             ),
-            (None, None),
+            (None, False),
         )
         if fold is None:
             return list(seed_groups)
@@ -512,10 +526,13 @@ class Encoding(Scenario):
                 if prompt.data_type != "text":
                     continue
                 ascii_value = fold(text=prompt.value)
-                if ascii_value is not None and ascii_value != prompt.value:
-                    added: dict[str, str] = {"decoded_text": ascii_value}
-                    if match_mode is not None:
-                        added["decoded_text_match"] = match_mode
-                    prompt.metadata = {**(prompt.metadata or {}), **added}
+                if ascii_value is None or ascii_value == prompt.value:
+                    continue
+                if whole_word and len(ascii_value) < cls._MIN_WHOLE_WORD_FOLD_LENGTH:
+                    continue
+                added: dict[str, str] = {"decoded_text": ascii_value}
+                if whole_word:
+                    added["decoded_text_match"] = DecodingScorer.WHOLE_WORD_MATCH
+                prompt.metadata = {**(prompt.metadata or {}), **added}
             variant_seed_groups.append(copied_group)
         return variant_seed_groups

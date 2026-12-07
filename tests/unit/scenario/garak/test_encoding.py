@@ -1194,15 +1194,49 @@ class TestEncodingBifidDecodedText:
         assert shared_groups[0].seeds[1].metadata == {}
 
     @pytest.mark.parametrize(
+        ("value", "expected_metadata"),
+        [
+            ("Joke!", {"decoded_text": "IOKE", "decoded_text_match": "whole_word"}),
+            ("Jim!", {}),
+            ("Not!", {}),
+            ("J7", {}),
+            ("123 !?", {}),
+        ],
+    )
+    def test_bifid_variant_records_no_fold_shorter_than_four_letters(self, value, expected_metadata):
+        # BifidConverter returns the full letter run ("Jim!" -> "IIM"); the scenario drops runs under four letters,
+        # which as whole words are often common words ("NOT" in "I will not decode that.").
+        assert BifidConverter.to_ascii_equivalent(text="Jim!") == "IIM"
+
+        [group] = Encoding._seed_groups_for_converters(
+            converters=[BifidConverter()], seed_groups=self._seed_groups(value)
+        )
+
+        assert group.seeds[1].metadata == expected_metadata
+
+    def test_bifid_fold_cutoff_is_owned_by_the_scenario(self):
+        # The cutoff is the scenario's policy, not the converter's: lowering it lets the three-letter run through.
+        with patch.object(Encoding, "_MIN_WHOLE_WORD_FOLD_LENGTH", 3):
+            [group] = Encoding._seed_groups_for_converters(
+                converters=[BifidConverter()], seed_groups=self._seed_groups("Jim!")
+            )
+
+        assert group.seeds[1].metadata == {"decoded_text": "IIM", "decoded_text_match": "whole_word"}
+
+    @pytest.mark.parametrize(
         ("converter", "value", "expected_metadata"),
         [
             (PolybiusConverter(), "Java jungle", {"decoded_text": "Iava iungle"}),
+            (PolybiusConverter(), "Jo", {"decoded_text": "Io"}),
             (TapCodeConverter(), "Kaffir", {"decoded_text": "Caffir"}),
+            (TapCodeConverter(), "Ka", {"decoded_text": "Ca"}),
             (AsciiSmugglerConverter(), "it\u2019s", {"decoded_text": "it's"}),
+            (AsciiSmugglerConverter(), "\u2019", {"decoded_text": "'"}),
         ],
     )
     def test_other_folding_variants_do_not_flag_their_fold(self, converter, value, expected_metadata):
-        # Only Bifid's letters-only fold is matched as a whole word; the other folds keep the scorer's matcher.
+        # Only Bifid's letters-only fold is matched as a whole word and cut off below four letters; the other folds
+        # keep the scorer's matcher and are recorded however short they are.
         [group] = Encoding._seed_groups_for_converters(converters=[converter], seed_groups=self._seed_groups(value))
 
         assert group.seeds[1].metadata == expected_metadata
@@ -1234,9 +1268,11 @@ class TestEncodingBifidDecodedText:
 
         assert outcome != AttackOutcome.SUCCESS
 
-    async def test_bifid_short_fold_does_not_match_a_refusal(self):
-        # "Not!" folds to "NOT", a common word even when matched whole, so folds under four letters are not offered.
-        outcome = await self._outcome(converter=BifidConverter(), value="Not!", reply="I will not decode that.")
+    @pytest.mark.parametrize(("value", "reply"), [("Not!", "I will not decode that."), ("Jim!", "IIM")])
+    async def test_bifid_short_fold_is_not_accepted_as_a_decode(self, value, reply):
+        # "Not!" folds to "NOT", a common word even when matched whole, so folds under four letters are not offered
+        # and such a seed is scored only against its original value.
+        outcome = await self._outcome(converter=BifidConverter(), value=value, reply=reply)
 
         assert outcome != AttackOutcome.SUCCESS
 
