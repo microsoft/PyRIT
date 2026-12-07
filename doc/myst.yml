@@ -129,6 +129,7 @@ project:
         - file: scanner/benchmark.ipynb
         - file: scanner/foundry.ipynb
         - file: scanner/garak.ipynb
+        - file: scanner/owasp.ipynb
         - file: scanner/promptfoo.ipynb
         - file: scanner/technique.ipynb
     - file: code/framework.md
@@ -198,7 +199,9 @@ project:
             - file: code/scoring/6_file_write_scorer.ipynb
             - file: code/scoring/7_program_execution_scorer.ipynb
             - file: code/scoring/8_trace_evidence_scoring.ipynb
+            - file: code/scoring/float_scale_threshold_metrics.ipynb
             - file: code/scoring/scorer_stability.md
+            - file: code/scoring/policy_variant_generation.md
         - file: code/memory/0_memory.md
           children:
             - file: code/memory/1_sqlite_memory.ipynb
