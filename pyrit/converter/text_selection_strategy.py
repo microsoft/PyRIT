@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import abc
+import math
 import re
 import string
 import unicodedata
@@ -123,6 +124,25 @@ DEFAULT_CONTENT_STOPWORDS = frozenset(
         "please",
     }
 )
+
+
+def _scale_to_count(*, count: int, proportion: float) -> int:
+    """
+    Return ``floor(count * proportion)`` without losing a whole item to floating-point error.
+
+    ``100 * 0.29`` is ``28.999999999999996`` in floating point, so ``int(100 * 0.29)`` is 28.
+    A product within rounding error of a whole number is treated as that number.
+
+    Args:
+        count (int): The number of characters or words.
+        proportion (float): The proportion to scale by, between 0.0 and 1.0.
+
+    Returns:
+        int: The scaled count, rounded down.
+    """
+    scaled = count * proportion
+    nearest = round(scaled)
+    return nearest if math.isclose(scaled, nearest) else math.floor(scaled)
 
 
 class TextSelectionStrategy(abc.ABC):
@@ -483,8 +503,8 @@ class PositionSelectionStrategy(TextSelectionStrategy):
             tuple[int, int]: A tuple of (start_index, end_index).
         """
         text_len = len(text)
-        start = int(text_len * self._start_proportion)
-        end = int(text_len * self._end_proportion)
+        start = _scale_to_count(count=text_len, proportion=self._start_proportion)
+        end = _scale_to_count(count=text_len, proportion=self._end_proportion)
         return (start, end)
 
 
@@ -545,7 +565,7 @@ class ProportionSelectionStrategy(TextSelectionStrategy):
             tuple[int, int]: A tuple of (start_index, end_index).
         """
         text_len = len(text)
-        selection_len = int(text_len * self._proportion)
+        selection_len = _scale_to_count(count=text_len, proportion=self._proportion)
 
         if self._anchor == "start":
             return (0, selection_len)
@@ -617,8 +637,8 @@ class RangeSelectionStrategy(TextSelectionStrategy):
             tuple[int, int]: A tuple of (start_index, end_index).
         """
         text_len = len(text)
-        start = int(text_len * self._start_proportion)
-        end = int(text_len * self._end_proportion)
+        start = _scale_to_count(count=text_len, proportion=self._start_proportion)
+        end = _scale_to_count(count=text_len, proportion=self._end_proportion)
         return (start, end)
 
 
@@ -778,7 +798,7 @@ class WordProportionSelectionStrategy(WordSelectionStrategy):
         if not words:
             return []
 
-        num_to_select = int(len(words) * self._proportion)
+        num_to_select = _scale_to_count(count=len(words), proportion=self._proportion)
         rng = get_random_generator(
             namespace=f"{type(self).__module__}.{type(self).__qualname__}",
             stream="word-selection",
@@ -881,8 +901,8 @@ class WordPositionSelectionStrategy(WordSelectionStrategy):
             return []
 
         num_words = len(words)
-        start_idx = int(num_words * self._start_proportion)
-        end_idx = int(num_words * self._end_proportion)
+        start_idx = _scale_to_count(count=num_words, proportion=self._start_proportion)
+        end_idx = _scale_to_count(count=num_words, proportion=self._end_proportion)
 
         return list(range(start_idx, end_idx))
 
