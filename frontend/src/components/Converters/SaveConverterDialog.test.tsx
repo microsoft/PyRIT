@@ -32,11 +32,15 @@ describe('SaveConverterDialog', () => {
     jest.mocked(convertersApi.createConverter).mockResolvedValue(saved)
   })
 
-  it('should say the copy comes back after a restart, rebuilt from the original', () => {
+  it('should say the copy comes back after a restart, and give the saved-name rule before Save', () => {
     render(tree())
 
     expect(screen.getByText(/rebuilt from the original with these changes\./)).toBeInTheDocument()
     expect(screen.queryByText(/The new converter is Temporary/)).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: /Registry name/ })).toHaveAccessibleDescription(
+      'A unique name used to select this converter in chats and techniques: lowercase letters, digits, and '
+        + 'underscores, starting with a letter.',
+    )
   })
 
   it('should require a name before creating a registry entry', async () => {
@@ -134,6 +138,9 @@ describe('SaveConverterDialog', () => {
       "This converter can't be savedCopies temporary converter 'caesar', which won't exist after a restart.",
     )
     expect(screen.queryByText(/comes back after the backend restarts/)).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: /Registry name/ })).toHaveAccessibleDescription(
+      'A unique name used to select this converter in chats and techniques.',
+    )
     expect(onSaved).not.toHaveBeenCalled()
     let finishCreate: (converter: ConverterInstance) => void = () => undefined
     jest.mocked(convertersApi.createConverter).mockImplementationOnce(
@@ -171,10 +178,9 @@ describe('SaveConverterDialog', () => {
     await user.type(name, 'Saved-Copy')
     await user.click(screen.getByRole('button', { name: 'Save', exact: true }))
 
-    // The error alone gives the rule, once.
-    await waitFor(() => expect(name).toHaveAccessibleDescription(
+    await waitFor(() => expect(name).toHaveAccessibleDescription(expect.stringContaining(
       'Use lowercase letters, digits and underscores, starting with a letter (max 64 characters).',
-    ))
+    )))
     expect(convertersApi.createConverter).not.toHaveBeenCalled()
   })
 })

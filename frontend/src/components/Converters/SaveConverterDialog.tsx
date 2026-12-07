@@ -2,9 +2,10 @@ import { useEffect, useId, useRef, useState } from 'react'
 
 import {
   Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle,
-  Field, Input, MessageBar, MessageBarBody, MessageBarTitle, Text,
+  Input, MessageBar, MessageBarBody, MessageBarTitle, Text,
 } from '@fluentui/react-components'
 
+import HelpField from '@/components/HelpField'
 import { convertersApi } from '@/services/api'
 import { isNotSaveableError, notSaveableReason, toApiError } from '@/services/errors'
 import type { ConverterInstance, SourceInstanceSpec } from '@/types'
@@ -12,6 +13,11 @@ import { validateRegistryName } from '@/utils/registryName'
 
 import { useSaveConverterDialogStyles } from './SaveConverterDialog.styles'
 import { fluentRef } from '@/utils/fluentRef'
+
+const NAME_HELP = 'A unique name used to select this converter in chats and techniques.'
+// A saved converter's name is also its file name, so it follows the saved-entry rule.
+const SAVED_NAME_HELP = 'A unique name used to select this converter in chats and techniques: lowercase letters, digits, '
+  + 'and underscores, starting with a letter.'
 
 interface SaveConverterDialogProps {
   converterType: string
@@ -103,10 +109,11 @@ export default function SaveConverterDialog({
             {error && <MessageBar intent="error">
               <MessageBarBody ref={fluentRef(errorRef)} tabIndex={-1} role="alert">{error}</MessageBarBody>
             </MessageBar>}
-            <Field label="Registry name" required
+            <HelpField label="Registry name" required
+              help={persist ? SAVED_NAME_HELP : NAME_HELP}
               validationMessage={showValidation && nameMessage !== null ? nameMessage : null}>
               <Input value={name} disabled={submitting} onChange={(_, data) => setName(data.value)} />
-            </Field>
+            </HelpField>
           </form>
         </DialogContent>
         <DialogActions>
