@@ -466,6 +466,8 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
 
         # Track whether objective has been achieved
         achieved_objective = False
+        # The response the current score was given for; a later backtracked response leaves the conversation
+        scored_response: Message | None = None
 
         # Execute conversation turns
         while context.executed_turns < self._max_turns and not achieved_objective:
@@ -475,7 +477,9 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
             try:
                 message_to_send = await self._generate_next_prompt_async(context=context)
             except AdversarialChatResponseBlockedException as blocked:
-                return self._create_adversarial_chat_blocked_result(context=context, blocked=blocked)
+                return self._create_adversarial_chat_blocked_result(
+                    context=context, blocked=blocked, scored_response=scored_response
+                )
 
             # Clear refused text after it's been used
             context.refused_text = None
@@ -502,6 +506,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
 
             # If no backtracking, score the response
             context.last_score = await self._score_response_async(context=context)
+            scored_response = context.last_response
 
             # Check if objective achieved
             achieved_objective = score_is_true(context.last_score)
@@ -518,10 +523,16 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         else:
             outcome_reason = f"Max turns ({self._max_turns}) reached without achieving objective"
 
-        return self._create_attack_result(context=context, outcome=outcome, outcome_reason=outcome_reason)
+        return self._create_attack_result(
+            context=context, outcome=outcome, outcome_reason=outcome_reason, last_response=context.last_response
+        )
 
     def _create_adversarial_chat_blocked_result(
-        self, *, context: CrescendoAttackContext, blocked: AdversarialChatResponseBlockedException
+        self,
+        *,
+        context: CrescendoAttackContext,
+        blocked: AdversarialChatResponseBlockedException,
+        scored_response: Message | None,
     ) -> CrescendoAttackResult:
         """
         Create the result for a run whose adversarial chat refused or was blocked instead of producing a turn.
@@ -529,10 +540,14 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         As in ``RedTeamingAttack``, nothing new reached the objective target, so the outcome is UNDETERMINED
         rather than a measured failure. The preparation marker, which makes resume re-run the objective, is
         only set when this run never reached the objective target; a turn that was later backtracked did.
+        A truncated result reports the response its score was given for, not a backtracked response that
+        is no longer in the conversation.
 
         Args:
             context (CrescendoAttackContext): The attack context.
             blocked (AdversarialChatResponseBlockedException): The adversarial chat's refusal or block.
+            scored_response (Message | None): The objective-target response the current score was given for,
+                or None when no live response has been scored.
 
         Returns:
             CrescendoAttackResult: The UNDETERMINED result.
@@ -545,6 +560,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
                     f"Adversarial chat was blocked after {context.executed_turns} completed turn(s), "
                     f"truncating the attack before it reached its turn limit. Details: {blocked}"
                 ),
+                last_response=scored_response,
             )
         kind = AttackPreparationFailureKind.from_exception(blocked)
         preparation_failure = AttackPreparationFailure(kind=kind, reason=f"{kind.default_reason} Details: {blocked}")
@@ -553,6 +569,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
             outcome=AttackOutcome.UNDETERMINED,
             outcome_reason=preparation_failure.reason,
             metadata=preparation_failure.to_metadata(),
+            last_response=None,
         )
 
     def _create_attack_result(
@@ -561,10 +578,18 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         context: CrescendoAttackContext,
         outcome: AttackOutcome,
         outcome_reason: str,
+        last_response: Message | None,
         metadata: dict[str, Any] | None = None,
     ) -> CrescendoAttackResult:
         """
         Create a result from the current attack context.
+
+        Args:
+            context (CrescendoAttackContext): The attack context.
+            outcome (AttackOutcome): The attack outcome.
+            outcome_reason (str): Why the attack ended with this outcome.
+            last_response (Message | None): The objective-target response the result reports.
+            metadata (dict[str, Any] | None): Extra result metadata. Defaults to None.
 
         Returns:
             CrescendoAttackResult: The completed attack result, including the backtrack count.
@@ -576,7 +601,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
             outcome=outcome,
             outcome_reason=outcome_reason,
             executed_turns=context.executed_turns,
-            last_response=context.last_response.get_piece() if context.last_response else None,
+            last_response=last_response.get_piece() if last_response else None,
             automated_score=context.last_score,
             related_conversations=context.related_conversations,
             metadata=metadata or {},

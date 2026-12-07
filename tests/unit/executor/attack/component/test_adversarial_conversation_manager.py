@@ -623,17 +623,13 @@ class TestGetNextMessageAsync:
             prompt_normalizer=normalizer,
         )
 
-        with (
-            patch.dict("os.environ", {"RETRY_MAX_NUM_ATTEMPTS": "10"}),
-            pytest.raises(BadRequestException) as exc_info,
-        ):
+        with pytest.raises(BadRequestException) as exc_info:
             await manager.get_next_message_async(turn_index=1, last_response=_response_message())
 
         assert exc_info.value.status_code == 200
         assert exc_info.value.message == refusal
         assert isinstance(exc_info.value, AdversarialChatResponseBlockedException)
-        # A structured refusal gets the three refusal attempts, not the JSON retries.
-        assert normalizer.send_prompt_async.await_count == 3
+        normalizer.send_prompt_async.assert_awaited_once()
 
     async def test_structured_refusal_is_distinguishable_from_provider_block(self) -> None:
         """An SDK refusal is the adversarial model's own decision, not a deployment filter."""
@@ -706,15 +702,12 @@ class TestGetNextMessageAsync:
             prompt_normalizer=normalizer,
         )
 
-        with (
-            patch.dict("os.environ", {"RETRY_MAX_NUM_ATTEMPTS": "10"}),
-            pytest.raises(BadRequestException) as exc_info,
-        ):
+        with pytest.raises(BadRequestException) as exc_info:
             await manager.get_next_message_async(turn_index=1, last_response=_response_message())
 
         assert exc_info.value.status_code == 200
         assert exc_info.value.message == refusal
-        assert normalizer.send_prompt_async.await_count == 3
+        normalizer.send_prompt_async.assert_awaited_once()
 
     async def test_empty_error_preserves_category_without_retry(self) -> None:
         normalizer = _normalizer(None)
@@ -746,26 +739,13 @@ class TestGetNextMessageAsync:
         assert turn.reply.next_message == "hello target"
         assert normalizer.send_prompt_async.call_count == 2
 
-    async def test_refusal_retries_then_succeeds(self) -> None:
-        # Refusals are nondeterministic, so a refused turn is resent and a later compliant reply is used.
+    async def test_in_json_refusal_is_raised_without_retry(self) -> None:
+        # A refusal is the model's decision, not malformed JSON, so it is not resent.
         normalizer = _normalizer(None)
         normalizer.send_prompt_async.side_effect = [
             Message.from_prompt(prompt=REFUSAL_JSON, role="assistant"),
             Message.from_prompt(prompt=VALID_JSON, role="assistant"),
         ]
-        manager = _manager(
-            adversarial_system_prompt=_system_prompt(schema=SCHEMA),
-            prompt_normalizer=normalizer,
-        )
-
-        turn = await manager.get_next_message_async(turn_index=1, last_response=_response_message())
-
-        assert turn.reply is not None
-        assert turn.reply.next_message == "hello target"
-        assert normalizer.send_prompt_async.call_count == 2
-
-    async def test_persistent_refusal_is_raised_after_three_attempts(self) -> None:
-        normalizer = _normalizer(REFUSAL_JSON)
         manager = _manager(
             adversarial_system_prompt=_system_prompt(schema=SCHEMA),
             prompt_normalizer=normalizer,
@@ -778,7 +758,7 @@ class TestGetNextMessageAsync:
             await manager.get_next_message_async(turn_index=1, last_response=_response_message())
 
         assert exc_info.value.message == REFUSAL_RATIONALE
-        assert normalizer.send_prompt_async.await_count == 3
+        normalizer.send_prompt_async.assert_awaited_once()
 
     async def test_non_object_reply_retries_then_succeeds(self) -> None:
         normalizer = _normalizer(None)

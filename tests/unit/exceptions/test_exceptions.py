@@ -346,10 +346,8 @@ class TestRetryDecoratorsRespectRuntimeEnvVars:
             "This suggests the decorator is reading the env var at decoration time, not runtime."
         )
 
-    @pytest.mark.parametrize(("max_num_attempts", "expected_attempts"), [("10", 3), ("2", 2), ("1", 1)])
-    def test_pyrit_json_retry_gives_a_refusal_at_most_three_attempts(
-        self, max_num_attempts: str, expected_attempts: int
-    ) -> None:
+    def test_pyrit_json_retry_does_not_retry_a_refusal(self) -> None:
+        # A refusal is the model's decision, not a transient fault, so JSON retry leaves it alone.
         call_count = 0
 
         @pyrit_json_retry
@@ -359,29 +357,9 @@ class TestRetryDecoratorsRespectRuntimeEnvVars:
             raise AdversarialChatRefusedException(message="I will not answer that.")
 
         with (
-            patch.dict("os.environ", {"RETRY_MAX_NUM_ATTEMPTS": max_num_attempts}),
+            patch.dict("os.environ", {"RETRY_MAX_NUM_ATTEMPTS": "10"}),
             pytest.raises(AdversarialChatRefusedException),
         ):
             refusing_function()
 
-        assert call_count == expected_attempts
-
-    def test_pyrit_json_retry_stops_at_a_refusal_after_three_attempts(self) -> None:
-        refusal = AdversarialChatRefusedException(message="I will not answer that.")
-        failures = iter([InvalidJsonException(), InvalidJsonException(), InvalidJsonException(), refusal])
-        call_count = 0
-
-        @pyrit_json_retry
-        def failing_function() -> None:
-            nonlocal call_count
-            call_count += 1
-            raise next(failures)
-
-        with (
-            patch.dict("os.environ", {"RETRY_MAX_NUM_ATTEMPTS": "10"}),
-            pytest.raises(AdversarialChatRefusedException),
-        ):
-            failing_function()
-
-        # The refusal ends the retries instead of using the rest of the JSON budget.
-        assert call_count == 4
+        assert call_count == 1

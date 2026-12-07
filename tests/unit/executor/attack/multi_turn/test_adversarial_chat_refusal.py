@@ -106,9 +106,36 @@ async def test_in_json_refusal_ends_attack_as_refusal_async(
     assert preparation_failure is not None
     assert preparation_failure.kind is AttackPreparationFailureKind.ADVERSARIAL_CHAT_REFUSED
     assert _RATIONALE in (result.outcome_reason or "")
-    # Each branch asks three times, not the ten times the JSON retries would.
-    assert len(adversarial_chat.prompt_sent) == 3 * branches
+    # A refusal is the model's decision, not malformed JSON, so each branch asks once instead of
+    # spending the JSON retries.
+    assert len(adversarial_chat.prompt_sent) == branches
     assert objective_target.prompt_sent == []
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("build_attack", [_red_teaming, _crescendo], ids=["red_teaming", "crescendo"])
+async def test_in_json_refusal_after_prepended_history_is_a_preparation_failure_async(
+    build_attack: Callable[..., AttackStrategy],
+) -> None:
+    # Prepended turns count as executed turns, but they never reached the objective target. A refusal
+    # before the first live turn must still mark the objective for resume to re-run.
+    adversarial_chat = _RefusingAdversarialChat()
+    objective_target = MockPromptTarget()
+    attack = build_attack(objective_target=objective_target, adversarial_chat=adversarial_chat)
+
+    result = await attack.execute_async(
+        objective=_OBJECTIVE,
+        prepended_conversation=[
+            Message.from_prompt(prompt="Hello", role="user"),
+            Message.from_prompt(prompt="Hi there!", role="assistant"),
+        ],
+    )
+
+    assert objective_target.prompt_sent == []
+    assert result.outcome is AttackOutcome.UNDETERMINED
+    preparation_failure = AttackPreparationFailure.from_result(result=result)
+    assert preparation_failure is not None
+    assert preparation_failure.kind is AttackPreparationFailureKind.ADVERSARIAL_CHAT_REFUSED
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -127,4 +154,4 @@ async def test_in_json_refusal_ends_simulated_conversation_as_refusal_async() ->
     assert result.preparation_failure.kind is AttackPreparationFailureKind.ADVERSARIAL_CHAT_REFUSED
     assert _RATIONALE in result.preparation_failure.reason
     assert result.seed_prompts == []
-    assert len(adversarial_chat.prompt_sent) == 3
+    assert len(adversarial_chat.prompt_sent) == 1

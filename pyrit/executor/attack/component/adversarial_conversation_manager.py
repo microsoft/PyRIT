@@ -205,7 +205,7 @@ def _get_error_payload(response_value: str) -> tuple[int | None, str]:
 
 def _raise_for_adversarial_error(response: Message) -> None:
     """
-    Raise an exception that preserves the adversarial response's error category.
+    Raise a terminal exception that preserves the adversarial response's error category.
 
     Args:
         response: The adversarial-chat response to inspect.
@@ -402,7 +402,7 @@ class _AdversarialConversationManager:
        schema-aware targets natively constrain the response shape.
     4. Sending the turn to the adversarial target on this manager's ``conversation_id`` and parsing
        the shared ``adversarial_chat`` schema (``next_message`` / ``rationale`` /
-       ``last_response_summary``) out of the reply, retrying on invalid JSON or a refusal.
+       ``last_response_summary``) out of the reply, retrying on invalid JSON.
     5. Building the ready-to-send objective ``Message`` from the reply — weaving in prior-response or
        seed media via the modality router, filling adversarial placeholders, or bypassing the
        adversarial chat entirely when the caller supplies a concrete seed message.
@@ -802,7 +802,7 @@ class _AdversarialConversationManager:
             ValueError: If no response is received from the adversarial chat, or a placeholder seed is
                 supplied without a modality router to fill it.
             InvalidJsonException: If the reply is not valid JSON or is missing/has unexpected keys.
-            AdversarialChatRefusedException: If the adversarial chat still refuses after its retries.
+            AdversarialChatRefusedException: If the adversarial chat refuses; a refusal is not retried.
         """
         has_placeholder = seed_message is not None and any(
             piece.is_adversarial_placeholder() for piece in seed_message.message_pieces
@@ -870,7 +870,7 @@ class _AdversarialConversationManager:
             PyritException: If the adversarial chat returns an errored response.
             ValueError: If no response is received from the adversarial chat.
             InvalidJsonException: If the reply is not valid JSON after the retry budget is exhausted.
-            AdversarialChatRefusedException: If the adversarial chat still refuses after its retries.
+            AdversarialChatRefusedException: If the adversarial chat refuses; a refusal is not retried.
         """
         return await self._send_and_parse_async(
             prompt_text=prompt_text,
@@ -929,7 +929,7 @@ class _AdversarialConversationManager:
         This is the single place adversarial-chat JSON retry lives. It delegates to
         ``send_json_with_retry_async`` so each retry sends on a clean conversation history:
         the failed turn is rolled back out of memory before the turn is resent, instead of
-        replaying the model's own malformed reply or refusal.
+        replaying the model's own malformed reply.
 
         When a ``modality_router`` is configured, the outgoing message is built via
         ``build_adversarial_input_message`` so first-turn seed media (``seed_message``) and prior
@@ -948,7 +948,7 @@ class _AdversarialConversationManager:
             PyritException: If the adversarial chat returns an errored response.
             ValueError: If no response is received from the adversarial chat.
             InvalidJsonException: If the reply is not valid JSON after the retry budget is exhausted.
-            AdversarialChatRefusedException: If the adversarial chat still refuses after its retries.
+            AdversarialChatRefusedException: If the adversarial chat refuses; a refusal is not retried.
         """
         prompt_metadata = _build_adversarial_prompt_metadata(response_json_schema=self._response_json_schema)
 

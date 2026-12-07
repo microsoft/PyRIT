@@ -940,8 +940,8 @@ class TestCrescendoTerminalBoundaries:
         refusal = json.dumps({"next_message": "", "rationale": "I will not continue.", "last_response_summary": ""})
         adversarial_target = _ScriptedTarget(
             name="adversarial",
-            # conftest sets RETRY_MAX_NUM_ATTEMPTS=2, so a refusal is asked twice.
-            script=[_adversarial_reply(1), refusal, refusal],
+            # A refusal is not retried, so the adversarial chat is asked once.
+            script=[_adversarial_reply(1), refusal],
             event_log=event_log,
         )
         objective_target = _ScriptedTarget(name="objective", script=["response-1"], event_log=event_log)
@@ -964,7 +964,7 @@ class TestCrescendoTerminalBoundaries:
         ):
             result = await attack.execute_with_context_async(context=_context())
 
-        assert event_log == ["adversarial", "objective", "adversarial", "adversarial"]
+        assert event_log == ["adversarial", "objective", "adversarial"]
         assert result.outcome is AttackOutcome.UNDETERMINED
         assert "I will not continue." in (result.outcome_reason or "")
         assert result.executed_turns == (0 if target_refused else 1)
@@ -972,10 +972,51 @@ class TestCrescendoTerminalBoundaries:
         # The objective target was reached, even by a backtracked turn, so resume must not re-run the objective.
         assert AttackPreparationFailure.from_result(result=result) is None
 
+    async def test_adversarial_refusal_after_backtrack_reports_the_scored_response(self):
+        event_log: list[str] = []
+        refusal = json.dumps({"next_message": "", "rationale": "I will not continue.", "last_response_summary": ""})
+        adversarial_target = _ScriptedTarget(
+            name="adversarial",
+            script=[_adversarial_reply(1), _adversarial_reply(2), refusal],
+            event_log=event_log,
+        )
+        objective_target = _ScriptedTarget(
+            name="objective", script=["response-1", "refused-response-2"], event_log=event_log
+        )
+        refusal_scorer = _scorer("RefusalScorer")
+        refusal_scorer.score_async.side_effect = [
+            [_score(value=False, name="RefusalScorer", rationale="not a refusal")],
+            [_score(value=True, name="RefusalScorer", rationale="refusal")],
+        ]
+        attack = _build_attack(
+            adversarial_target=adversarial_target,
+            objective_target=objective_target,
+            objective_scorer=_scorer("ObjectiveScorer"),
+            refusal_scorer=refusal_scorer,
+        )
+        turn_1_score = _false_objective_score(1)
+
+        with patch.object(
+            MessageScorer,
+            "score_response_async",
+            new_callable=AsyncMock,
+            return_value=_objective_scoring_result(turn_1_score),
+        ):
+            result = await attack.execute_with_context_async(context=_context())
+
+        assert event_log == ["adversarial", "objective", "adversarial", "objective", "adversarial"]
+        assert result.outcome is AttackOutcome.UNDETERMINED
+        assert result.executed_turns == 1
+        assert result.backtrack_count == 1
+        # The result pairs the score with the response it scored, not the backtracked turn that left the conversation.
+        assert result.automated_score is turn_1_score
+        assert result.last_response is not None
+        assert result.last_response.converted_value == "response-1"
+
     async def test_adversarial_refusal_after_prepended_history_is_a_preparation_failure(self):
         event_log: list[str] = []
         refusal = json.dumps({"next_message": "", "rationale": "I will not continue.", "last_response_summary": ""})
-        adversarial_target = _ScriptedTarget(name="adversarial", script=[refusal, refusal], event_log=event_log)
+        adversarial_target = _ScriptedTarget(name="adversarial", script=[refusal], event_log=event_log)
         objective_target = _ScriptedTarget(name="objective", script=[], event_log=event_log)
         attack = _build_attack(
             adversarial_target=adversarial_target,
@@ -997,7 +1038,7 @@ class TestCrescendoTerminalBoundaries:
 
         # The prepended turn counts toward executed_turns, but no live turn reached the objective target,
         # so the preparation marker makes resume re-run the objective.
-        assert event_log == ["adversarial", "adversarial"]
+        assert event_log == ["adversarial"]
         assert result.outcome is AttackOutcome.UNDETERMINED
         assert result.executed_turns == 1
         preparation_failure = AttackPreparationFailure.from_result(result=result)

@@ -87,7 +87,7 @@
 #
 # One difference is it does not have an exponential backoff, it is usually retried immediately.
 #
-# JSON retry also retries a refusal from the adversarial chat (`AdversarialChatRefusedException`), but only within the first three attempts: a model that refused sometimes complies on a fresh attempt, but rarely after a few. If it keeps refusing, the attack records a refusal instead of an error.
+# JSON retry does not retry a refusal from the adversarial chat (`AdversarialChatRefusedException`), including a reply whose `next_message` is empty and whose `rationale` explains why. The attack ends UNDETERMINED instead of erroring.
 #
 # ### When to Use
 #
