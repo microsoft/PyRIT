@@ -405,7 +405,7 @@ async def test_reasoning_models_resolve_logprob_support_per_model(target: OpenAI
         ("o1", False),
         ("o4-mini", False),
         ("gpt-5", False),
-        ("gpt-5.1", False),
+        ("gpt-5.1", True),
         ("gpt-4o", True),
         ("private-deployment", True),
     ]:
@@ -422,13 +422,14 @@ async def test_reasoning_models_resolve_logprob_support_per_model(target: OpenAI
     ("options", "supported"),
     [
         ({"model_name": "gpt-4o", "extra_body_parameters": {"reasoning_effort": "low"}}, False),
-        ({"model_name": "gpt-5.1", "extra_body_parameters": {"reasoning_effort": "none"}}, False),
+        ({"model_name": "gpt-5.1", "extra_body_parameters": {"reasoning_effort": "none"}}, True),
+        ({"model_name": "gpt-5.1", "extra_body_parameters": {"reasoning_effort": "medium"}}, False),
         (
             {
-                "model_name": "gpt-5.1",
-                "custom_configuration": TargetConfiguration(capabilities=TargetCapabilities(supports_logprobs=True)),
+                "model_name": "gpt-4o",
+                "custom_configuration": TargetConfiguration(capabilities=TargetCapabilities(supports_logprobs=False)),
             },
-            True,
+            False,
         ),
         (
             {

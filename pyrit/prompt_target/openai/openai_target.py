@@ -41,11 +41,7 @@ from pyrit.models import (
     RequestGenerationInfo,
 )
 from pyrit.prompt_target.common.prompt_target import AuthMode, PromptTarget
-from pyrit.prompt_target.common.target_capabilities import (
-    CapabilityName,
-    TargetCapabilities,
-    get_known_capabilities,
-)
+from pyrit.prompt_target.common.target_capabilities import CapabilityName, TargetCapabilities
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.openai._response_adapter import OpenAIResponseAdapter
 from pyrit.prompt_target.openai.openai_error_handling import (
@@ -151,18 +147,12 @@ class _OpenAIModelSampling:
         Args:
             model_name (object): Effective model or deployment name.
             reasoning_effort (object): Explicit effective effort, or None when omitted.
-            declared_support (bool | None): Override model inference, including known model profiles and
-                inferred reasoning defaults. Explicit reasoning effort other than "none" still disables logprobs.
+            declared_support (bool | None): Override model inference, including inferred reasoning defaults.
+                Explicit reasoning effort other than "none" still disables logprobs.
 
         Returns:
             bool: Inferred support. Unrecognized models default to supported; providers may still reject them.
         """
-        if declared_support is None and isinstance(model_name, str):
-            profile = get_known_capabilities(model_name) or get_known_capabilities(
-                cls._SNAPSHOT_SUFFIX.sub("", model_name).lower()
-            )
-            if profile is not None and not profile.supports_logprobs:
-                return False
         return cls.supports_temperature(
             model_name=model_name, reasoning_effort=reasoning_effort, declared_support=declared_support
         )

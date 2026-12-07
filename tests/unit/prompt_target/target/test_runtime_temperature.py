@@ -992,6 +992,7 @@ def test_sampling_resolution_does_not_modify_shared_model_profiles(patch_central
     assert target.capabilities == profile.model_copy(
         update={
             "supports_temperature": True,
+            "supports_logprobs": True,
             "supports_prefill": True,
             "input_file_types": OpenAIChatTarget._DEFAULT_CONFIGURATION.capabilities.input_file_types,
         }
