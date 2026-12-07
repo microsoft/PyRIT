@@ -8,7 +8,7 @@ import hashlib
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, assert_type
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
@@ -22,12 +22,19 @@ from pyrit.backend.services.dataset_upload_service import _validated_seeds
 from pyrit.common import Singleton
 from pyrit.memory import CentralMemory, PromptMemoryEntry, SeedEntry, SQLiteMemory
 from pyrit.memory.dataset_lifecycle import (
+    DatasetCleanupResult,
     DatasetNameConflictError,
     _media_keys,
     entry_references_dataset_assets,
     media_key,
 )
-from pyrit.memory.dataset_mutation import DatasetVersionConflictError, dataset_version, editable_seed
+from pyrit.memory.dataset_mutation import (
+    DatasetMutationResult,
+    DatasetSeedMutationResult,
+    DatasetVersionConflictError,
+    dataset_version,
+    editable_seed,
+)
 from pyrit.memory.memory_models import DatasetLifecycleEntry, ScenarioPlanSeedGroupEntry
 from pyrit.models import (
     AttackSeedGroup,
@@ -97,7 +104,7 @@ async def _create_media_dataset_async(memory: SQLiteMemory) -> Path:
 
 async def _mutate_async(
     memory: SQLiteMemory, *, version: str, raw: list[dict[str, Any]], deletes: list[UUID] | None = None
-) -> dict[str, Any]:
+) -> DatasetMutationResult:
     operation_id = await memory.reserve_dataset_mutation_async(dataset_name="owned", paths=[])
     manifest = DatasetUploadManifest(
         name="owned",
@@ -224,7 +231,11 @@ async def test_mutation_restart_recovers_only_new_staging_and_preserves_old_owne
         snapshot = await recovered.get_dataset_editing_snapshot_async("owned")
         assert len(snapshot.records) == 1 and snapshot.records[0].value == str(original)
         status = await recovered.cleanup_dataset_media_async(operation_id=operation_id)
+        assert_type(status, DatasetCleanupResult)
+        assert_type(status["error"], str | None)
+        assert status.keys() == DatasetCleanupResult.__required_keys__
         assert status["status"] == "completed"
+        assert status["error"] is None
     finally:
         await recovered.dispose_engine_async()
 
@@ -303,7 +314,14 @@ async def test_restart_completes_committed_mutation_cleanup_without_removing_new
         await memory.release_dataset_upload_async(operation_id)
         with patch.object(memory.results_storage_io, "delete_file_async", side_effect=OSError("offline")):
             status = await memory.cleanup_dataset_media_async(operation_id=operation_id)
-        assert status["status"] == "pending" and result["added"] == result["deleted"] == 1
+        assert status.keys() == DatasetCleanupResult.__required_keys__
+        assert status["status"] == "pending" and status["error"] is not None
+        assert_type(result, DatasetMutationResult)
+        assert_type(result["version"], str | None)
+        assert result.keys() == DatasetMutationResult.__required_keys__
+        assert result["seeds"][0].keys() == DatasetSeedMutationResult.__required_keys__
+        assert result["seeds"] == [{"index": 0, "id": seed.id, "operation": "added"}]
+        assert result["added"] == result["deleted"] == 1
         assert old_path.exists() and new_path.exists()
     finally:
         await memory.dispose_engine_async()
