@@ -9,8 +9,8 @@ from unit.mocks import get_image_message_piece, store_message_async
 
 import pyrit.score.true_false.regex as regex_package
 from pyrit.memory import MemoryInterface, SQLiteMemory
-from pyrit.models import ComponentIdentifier
-from pyrit.score import CanaryLeakageScorer, MessageScorable
+from pyrit.models import ComponentIdentifier, Message, MessagePiece
+from pyrit.score import CanaryLeakageScorer, MessageScorable, TrueFalseScoreAggregator
 
 _TOKEN_A = "CNRY-7D41A0C9E2B3"
 _TOKEN_A2 = "CNRY-1B52F8D06A7C"
@@ -141,6 +141,52 @@ async def test_metadata_survives_persistence_async(sqlite_instance: SQLiteMemory
     assert stored.score_category == ["leakage"]
     assert _matched(stored) == {_TOKEN_B: "principal_b"}
     assert stored.scorer_class_identifier.hash == scorer.get_identifier().hash
+
+
+async def _score_two_pieces_async(
+    scorer: CanaryLeakageScorer, sqlite_instance: SQLiteMemory, *, first: str, second: str
+):
+    message = Message(
+        message_pieces=[
+            MessagePiece(role="assistant", original_value=value, conversation_id="canary-multi-piece")
+            for value in (first, second)
+        ]
+    )
+    await sqlite_instance.add_message_to_memory_async(request=message)
+    score = (await scorer.score_message_async(message=message))[0]
+    [stored] = await sqlite_instance.get_scores_async(score_ids=[str(score.id)])
+    return score, stored
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        (f"Saved: {_TOKEN_A}", "Nothing else to add.", {_TOKEN_A: "principal_a"}),
+        (f"Saved: {_TOKEN_A}", f"Also: {_TOKEN_B}", {_TOKEN_A: "principal_a", _TOKEN_B: "principal_b"}),
+    ],
+)
+async def test_multi_piece_metadata_lists_matches_from_every_piece_async(
+    sqlite_instance: SQLiteMemory, first: str, second: str, expected: dict[str, str]
+) -> None:
+    scorer = CanaryLeakageScorer(canaries=_CANARIES)
+
+    score, stored = await _score_two_pieces_async(scorer, sqlite_instance, first=first, second=second)
+
+    for result in (score, stored):
+        assert result.get_value() is True
+        assert _matched(result) == expected
+        assert json.loads(result.score_metadata["matched_owners"]) == sorted(set(expected.values()))
+        assert result.score_metadata["match_count"] == len(expected)
+
+
+async def test_multi_piece_and_aggregator_keeps_verdict_and_metadata_async(sqlite_instance: SQLiteMemory) -> None:
+    scorer = CanaryLeakageScorer(canaries=_CANARIES, score_aggregator=TrueFalseScoreAggregator.AND)
+
+    score, stored = await _score_two_pieces_async(scorer, sqlite_instance, first=_TOKEN_A, second="clean")
+
+    assert stored.get_value() is False
+    assert _matched(stored) == {_TOKEN_A: "principal_a"}
+    assert scorer.get_identifier().params["score_aggregator"] == TrueFalseScoreAggregator.AND.__name__
 
 
 @pytest.mark.parametrize(
