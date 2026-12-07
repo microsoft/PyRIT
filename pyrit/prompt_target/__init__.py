@@ -38,7 +38,6 @@ if TYPE_CHECKING:
     )
     from pyrit.prompt_target.common.target_configuration import TargetConfiguration
     from pyrit.prompt_target.common.target_requirements import CHAT_TARGET_REQUIREMENTS, TargetRequirements
-    from pyrit.prompt_target.common.target_send_context import TargetSendContext
     from pyrit.prompt_target.common.target_trace_config import TargetTraceConfig
     from pyrit.prompt_target.common.tool_provider import (
         FunctionTool,
@@ -125,7 +124,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "TargetCapabilities": "pyrit.prompt_target.common.target_capabilities",
     "TargetConfiguration": "pyrit.prompt_target.common.target_configuration",
     "TargetRequirements": "pyrit.prompt_target.common.target_requirements",
-    "TargetSendContext": "pyrit.prompt_target.common.target_send_context",
     "Tool": "pyrit.prompt_target.common.tool_provider",
     "ToolInfrastructureError": "pyrit.prompt_target.common.tool_provider",
     "ToolProvider": "pyrit.prompt_target.common.tool_provider",

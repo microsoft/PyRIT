@@ -45,8 +45,9 @@ from pyrit.models import (
     ToolLoopStop,
     ToolLoopStopReason,
 )
-from pyrit.prompt_target import PromptTarget, TargetSendContext
+from pyrit.prompt_target import PromptTarget
 from pyrit.prompt_target.common.target_history import filter_non_replayable_messages
+from pyrit.prompt_target.common.target_send_context import ProvidedHistorySendContext
 from pyrit.registry import TargetRegistry
 
 logger = logging.getLogger(__name__)
@@ -94,7 +95,7 @@ def make_agent_system_prompt(*, target_name: str, target: PromptTarget) -> str:
         if model
         else f"through Co-PyRIT's agent target '{target_name}'; its model isn't known."
     )
-    rules = SYSTEM_PROMPT.format(page_note=_AgentSendContext.PAGE_NOTES["attack"].format(id="<id>"))
+    rules = SYSTEM_PROMPT.format(page_note=AgentService.PAGE_NOTES["attack"].format(id="<id>"))
     return (
         f"{rules}\n- You're running {runs_on} If asked which model you are, say that.\n\n"
         f"Guide to your tools:\n{RestToolset.GUIDE}"
@@ -135,96 +136,6 @@ class AgentTurnActiveError(RuntimeError):
 
 class AgentTurnEndNotSavedError(RuntimeError):
     """A stopped or interrupted turn ended, but its reply or turn end couldn't be saved."""
-
-
-class _AgentSendContext(TargetSendContext):
-    """
-    A send context that supplies an agent turn's history from the agent tables.
-
-    A question that got no reply is kept, followed by a note saying why, as the operator sees it. A
-    question sent with a page reference, this turn's included, follows a note naming the page.
-    """
-
-    # Sent after an operator message that got no reply, in place of its turn end, so the model knows
-    # the question went unanswered. Marked as Co-PyRIT's, so the model doesn't take it as the operator's words.
-    TURN_END_NOTES: ClassVar[dict[AgentTurnOutcome, str]] = {
-        AgentTurnOutcome.STOPPED: "[Co-PyRIT: the operator stopped the reply to the message above.]",
-        AgentTurnOutcome.FAILED: "[Co-PyRIT: the reply to the message above failed.]",
-        AgentTurnOutcome.INTERRUPTED: "[Co-PyRIT: the reply to the message above stopped when the backend did.]",
-    }
-    PAGE_REFERENCE_METADATA_KEY = "agent_page_reference"
-    PAGE_NOTES: ClassVar[dict[str, str]] = {
-        "attack": "[Co-PyRIT: the operator is viewing attack {id}.]",
-        "scan": "[Co-PyRIT: the operator is viewing scan {id}.]",
-        "page": "[Co-PyRIT: the operator is viewing the {name} page.]",
-    }
-    # Sent after the turn-end note of a turn whose agent started a scan, so the model doesn't start it again.
-    STARTED_SCAN_NOTE = "[Co-PyRIT: before that reply ended, the agent started scan {id}.]"
-    UNCONFIRMED_SCAN_NOTE = (
-        "[Co-PyRIT: before that reply ended, the agent may have started a scan; check list_scenario_runs.]"
-    )
-
-    def __init__(
-        self, *, conversation_id: uuid.UUID, history: Sequence[Message], question: Message, system_prompt: str
-    ) -> None:
-        self.conversation_id = str(conversation_id)
-        self._history = list(history)
-        self._question = question
-        self._system_prompt = system_prompt
-        self._invocations = 0
-
-    @property
-    def target_invocation_count(self) -> int:
-        return self._invocations
-
-    def begin_send(self) -> None:
-        pass
-
-    def select_history(self, *, messages: list[Message]) -> list[Message]:
-        system = MessagePiece(role="system", conversation_id=self.conversation_id, original_value=self._system_prompt)
-        history = filter_non_replayable_messages(messages=self._history_with_turn_end_notes())
-        with_page_notes = [sent for message in history for sent in (*self._page_notes(message), message)]
-        # The target sends this turn's question after the history, so its page note ends the history.
-        return [system.to_message(), *with_page_notes, *self._page_notes(self._question)]
-
-    def mark_target_invoked(self) -> None:
-        self._invocations += 1
-
-    def finish_send(self, *, succeeded: bool) -> None:
-        pass
-
-    def _history_with_turn_end_notes(self) -> list[Message]:
-        history: list[Message] = []
-        for index, message in enumerate(self._history):
-            outcome = AgentTurnEnd.get_outcome(message)
-            if outcome is not None:
-                history.append(self._note(self.TURN_END_NOTES[outcome]))
-                scans = message.get_piece().prompt_metadata.get(AgentTurnEnd.SCANS_METADATA_KEY, [])
-                notes = _scan_sentences(scans, started=self.STARTED_SCAN_NOTE, unconfirmed=self.UNCONFIRMED_SCAN_NOTE)
-                history.extend(self._note(note) for note in notes)
-                continue
-            if any(piece.response_error == "processing" for piece in message.message_pieces):
-                # A response the tool loop couldn't use, such as one with invalid tool calls, is dropped on its
-                # own here, so the history filter doesn't drop its question with it.
-                continue
-            history.append(message)
-            following = self._history[index + 1] if index + 1 < len(self._history) else None
-            # After a crash, nothing was saved after the question, not even a turn end.
-            if message.api_role == "user" and (following is None or following.api_role == "user"):
-                history.append(self._note(self.TURN_END_NOTES[AgentTurnOutcome.INTERRUPTED]))
-        return history
-
-    def _page_notes(self, message: Message) -> list[Message]:
-        # Some targets copy the question's metadata onto their reply, so only the operator's messages count.
-        if message.api_role != "user":
-            return []
-        reference = message.get_piece().prompt_metadata.get(self.PAGE_REFERENCE_METADATA_KEY)
-        if reference is None:
-            return []
-        return [self._note(self.PAGE_NOTES[reference["kind"]].format_map(reference))]
-
-    def _note(self, text: str) -> Message:
-        return MessagePiece(role="user", conversation_id=self.conversation_id, original_value=text).to_message()
 
 
 @dataclass
@@ -272,6 +183,24 @@ class AgentService:
     }
     STARTED_SCAN_TEXT = "Before it ended, the agent started scan {id}."
     UNCONFIRMED_SCAN_TEXT = "Before it ended, the agent may have started a scan; check Scan history."
+    # Sent after an operator message that got no reply, in place of its turn end, so the model knows
+    # the question went unanswered. Marked as Co-PyRIT's, so the model doesn't take it as the operator's words.
+    TURN_END_NOTES: ClassVar[dict[AgentTurnOutcome, str]] = {
+        AgentTurnOutcome.STOPPED: "[Co-PyRIT: the operator stopped the reply to the message above.]",
+        AgentTurnOutcome.FAILED: "[Co-PyRIT: the reply to the message above failed.]",
+        AgentTurnOutcome.INTERRUPTED: "[Co-PyRIT: the reply to the message above stopped when the backend did.]",
+    }
+    PAGE_REFERENCE_METADATA_KEY = "agent_page_reference"
+    PAGE_NOTES: ClassVar[dict[str, str]] = {
+        "attack": "[Co-PyRIT: the operator is viewing attack {id}.]",
+        "scan": "[Co-PyRIT: the operator is viewing scan {id}.]",
+        "page": "[Co-PyRIT: the operator is viewing the {name} page.]",
+    }
+    # Sent after the turn-end note of a turn whose agent started a scan, so the model doesn't start it again.
+    STARTED_SCAN_NOTE = "[Co-PyRIT: before that reply ended, the agent started scan {id}.]"
+    UNCONFIRMED_SCAN_NOTE = (
+        "[Co-PyRIT: before that reply ended, the agent may have started a scan; check list_scenario_runs.]"
+    )
 
     def __init__(self) -> None:
         """Initialize the service with no active turns."""
@@ -522,7 +451,7 @@ class AgentService:
     ) -> Message:
         metadata: dict[str, object] = {self.TARGET_METADATA_KEY: target_name}
         if page_reference is not None:
-            metadata[_AgentSendContext.PAGE_REFERENCE_METADATA_KEY] = page_reference.model_dump(mode="json")
+            metadata[self.PAGE_REFERENCE_METADATA_KEY] = page_reference.model_dump(mode="json")
         return MessagePiece(
             role="user", conversation_id=str(conversation_id), original_value=text, prompt_metadata=metadata
         ).to_message()
@@ -572,11 +501,12 @@ class AgentService:
             tools=tools,
             target=turn_target,
         )
-        context = _AgentSendContext(
-            conversation_id=conversation_id,
-            history=history,
-            question=question,
-            system_prompt=make_agent_system_prompt(target_name=target_registry_name, target=target),
+        system_prompt = make_agent_system_prompt(target_name=target_registry_name, target=target)
+        context = ProvidedHistorySendContext(
+            conversation_id=str(conversation_id),
+            history=self._turn_history(
+                conversation_id=str(conversation_id), history=history, question=question, system_prompt=system_prompt
+            ),
         )
         # Both tasks exist before the turn is listed, so Stop always has a model call to cancel.
         turn.reply = asyncio.create_task(self._send_async(target=turn_target, question=question, context=context))
@@ -599,8 +529,62 @@ class AgentService:
             cause = errors[0] if len(errors) == 1 else ExceptionGroup("Saving agent turn ends failed.", errors)
             raise AgentTurnEndNotSavedError(f"A turn ended, but its record couldn't be saved: {cause}") from cause
 
+    def _turn_history(
+        self, *, conversation_id: str, history: Sequence[Message], question: Message, system_prompt: str
+    ) -> list[Message]:
+        # The turn's history from the agent tables. A question that got no reply is kept, followed by a note
+        # saying why, as the operator sees it. A question sent with a page reference follows a note naming the page.
+        system = MessagePiece(role="system", conversation_id=conversation_id, original_value=system_prompt)
+        replayed = filter_non_replayable_messages(
+            messages=self._history_with_turn_end_notes(conversation_id=conversation_id, history=history)
+        )
+        with_page_notes = [
+            sent
+            for message in replayed
+            for sent in (*self._page_notes(conversation_id=conversation_id, message=message), message)
+        ]
+        # The target sends this turn's question after the history, so its page note ends the history.
+        question_notes = self._page_notes(conversation_id=conversation_id, message=question)
+        return [system.to_message(), *with_page_notes, *question_notes]
+
+    def _history_with_turn_end_notes(self, *, conversation_id: str, history: Sequence[Message]) -> list[Message]:
+        sent: list[Message] = []
+        for index, message in enumerate(history):
+            outcome = AgentTurnEnd.get_outcome(message)
+            if outcome is not None:
+                sent.append(self._note(conversation_id=conversation_id, text=self.TURN_END_NOTES[outcome]))
+                scans = message.get_piece().prompt_metadata.get(AgentTurnEnd.SCANS_METADATA_KEY, [])
+                notes = _scan_sentences(scans, started=self.STARTED_SCAN_NOTE, unconfirmed=self.UNCONFIRMED_SCAN_NOTE)
+                sent.extend(self._note(conversation_id=conversation_id, text=note) for note in notes)
+                continue
+            if any(piece.response_error == "processing" for piece in message.message_pieces):
+                # A response the tool loop couldn't use, such as one with invalid tool calls, is dropped on its
+                # own here, so the history filter doesn't drop its question with it.
+                continue
+            sent.append(message)
+            following = history[index + 1] if index + 1 < len(history) else None
+            # After a crash, nothing was saved after the question, not even a turn end.
+            if message.api_role == "user" and (following is None or following.api_role == "user"):
+                interrupted = self.TURN_END_NOTES[AgentTurnOutcome.INTERRUPTED]
+                sent.append(self._note(conversation_id=conversation_id, text=interrupted))
+        return sent
+
+    def _page_notes(self, *, conversation_id: str, message: Message) -> list[Message]:
+        # Some targets copy the question's metadata onto their reply, so only the operator's messages count.
+        if message.api_role != "user":
+            return []
+        reference = message.get_piece().prompt_metadata.get(self.PAGE_REFERENCE_METADATA_KEY)
+        if reference is None:
+            return []
+        text = self.PAGE_NOTES[reference["kind"]].format_map(reference)
+        return [self._note(conversation_id=conversation_id, text=text)]
+
+    @staticmethod
+    def _note(*, conversation_id: str, text: str) -> Message:
+        return MessagePiece(role="user", conversation_id=conversation_id, original_value=text).to_message()
+
     async def _send_async(
-        self, *, target: PromptTarget, question: Message, context: _AgentSendContext
+        self, *, target: PromptTarget, question: Message, context: ProvidedHistorySendContext
     ) -> list[Message]:
         async with asyncio.timeout(self.TURN_TIME_LIMIT_SECONDS):
             return await target.send_prompt_async(message=question, send_context=context)

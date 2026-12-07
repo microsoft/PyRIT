@@ -21,7 +21,6 @@ from pyrit.backend.services.agent_service import (
     AgentService,
     AgentTurnActiveError,
     AgentTurnEndNotSavedError,
-    _AgentSendContext,
     get_agent_service,
     make_agent_system_prompt,
     make_agent_title,
@@ -310,7 +309,7 @@ async def test_a_turn_stopped_without_a_reply_keeps_the_scans_its_agent_started(
     assert saved[1].get_value() == shown
     assert _roles_and_text(agent_target.received[1][1:]) == [
         ("user", "Yes, start it"),
-        ("user", _AgentSendContext.TURN_END_NOTES[AgentTurnOutcome.STOPPED]),
+        ("user", AgentService.TURN_END_NOTES[AgentTurnOutcome.STOPPED]),
         *[("user", note) for note in notes],
         ("user", "Did it start?"),
     ]
@@ -396,7 +395,7 @@ async def test_a_reply_its_tool_loop_stops_ends_as_failed_and_the_next_turn_keep
     history = agent_target.received[1]
     assert _roles_and_text([history[1], *history[-2:]]) == [
         ("user", "Which targets do I have?"),
-        ("user", _AgentSendContext.TURN_END_NOTES[AgentTurnOutcome.FAILED]),
+        ("user", AgentService.TURN_END_NOTES[AgentTurnOutcome.FAILED]),
         ("user", "Thanks"),
     ]
     assert _roles_and_types(history[2:-2]) == replayed
@@ -674,7 +673,7 @@ async def test_the_next_turn_sends_a_question_left_without_a_reply_and_a_note_sa
     assert _roles_and_text(agent_target.received[0]) == [
         ("system", make_agent_system_prompt(target_name="agent", target=agent_target)),
         ("user", "Hello"),
-        ("user", _AgentSendContext.TURN_END_NOTES[outcome or AgentTurnOutcome.INTERRUPTED]),
+        ("user", AgentService.TURN_END_NOTES[outcome or AgentTurnOutcome.INTERRUPTED]),
         ("user", "Again"),
     ]
 

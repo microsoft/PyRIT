@@ -25,8 +25,8 @@ async def send_prompt_async(
 A `Message` object contains the current request and the identifiers needed to load its conversation
 history. This is discussed in more depth [here](../memory/3_memory_data_types.md).
 
-`send_context` is a `TargetSendContext`: caller-owned execution state that selects the history a send
-uses and observes when target-specific execution begins. Attacks with prepended history own the concrete
+`send_context` is an internal protocol that lets caller-owned execution state select persisted history
+and observe when target-specific execution begins. Attacks with prepended history own the concrete
 `PrependedHistorySendContext`; targets do not construct it, clone it, or decide whether its seed should
 be replayed. Before target-specific execution, `PromptTarget` loads memory history, asks the protocol for the
 caller-approved target view, and then runs the target's capability-normalization pipeline. Request
