@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter._polybius_square import IJ_MERGED_ALPHABET, PolybiusSquare
 from pyrit.converter.text_selection_strategy import WordSelectionStrategy
 from pyrit.converter.word_level_converter import WordLevelConverter
@@ -29,6 +30,8 @@ class PolybiusConverter(WordLevelConverter):
     boundaries are written as the ``<space>`` token so that the words and any literal characters
     (including a literal ``/``) stay distinct from the coordinate pairs (``"AB CD"`` gives
     ``11 12 <space> 13 14`` while ``"ABCD"`` gives ``11 12 13 14``). Encoding is case-insensitive.
+    Characters are grapheme clusters, so emoji sequences and letters with combining marks pass
+    through whole as single tokens.
 
     Reference: https://en.wikipedia.org/wiki/Polybius_square (public domain cipher).
 
@@ -68,8 +71,10 @@ class PolybiusConverter(WordLevelConverter):
         Convert one word into Polybius square coordinates.
 
         Each ASCII letter becomes its two-digit coordinate pair; every other character (digit,
-        punctuation, non-ASCII letter) passes through unchanged. Tokens are separated by a single
-        space so that letters, literal digits, and coordinate pairs stay distinguishable.
+        punctuation, non-ASCII letter) passes through unchanged. Characters are grapheme clusters,
+        so an emoji sequence or a letter with combining marks stays one token instead of being split
+        apart by spaces. Tokens are separated by a single space so that letters, literal digits, and
+        coordinate pairs stay distinguishable.
 
         Args:
             word (str): The word to convert.
@@ -77,7 +82,7 @@ class PolybiusConverter(WordLevelConverter):
         Returns:
             str: The converted word, with per-character tokens separated by spaces.
         """
-        output = [self._ENCODING.get(char.upper(), char) if char.isascii() else char for char in word]
+        output = [self._ENCODING.get(char.upper(), char) if char.isascii() else char for char in graphemes(word)]
         return " ".join(output)
 
     def join_words(self, words: list[str]) -> str:
