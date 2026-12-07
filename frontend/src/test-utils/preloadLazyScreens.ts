@@ -1,7 +1,7 @@
 // App lazy-loads its screens. Under ts-jest (CommonJS) each lazy import becomes a require that
 // runs on first render, so the first test that opens a screen would load its whole module graph
 // inside the test timeout. Importing this file loads the screens with the test file instead.
-// Keep this list in step with the lazy imports in App.tsx.
+// Keep this list in step with screenLoaders.ts; screenLoaders.test.ts checks that it does.
 import '@/components/Chat/ChatWindow'
 import '@/components/Config/TargetConfig'
 import '@/components/Registry/ConverterRegistry'
@@ -21,7 +21,7 @@ import '@/components/Scenarios/ScenarioRunPage'
 import '@/components/Scenarios/ScanConversationRedirect'
 import '@/components/Scenarios/ScenarioQueuePage'
 import '@/components/ScenarioPresets/ScenarioPresetEditor'
-import '@/components/ScenarioSuites/ScenarioSuiteEditor'
+import '@/components/Scenarios/ScannerPresetsPage'
 import '@/components/ScenarioSuites/ScenarioSuiteExecutionPage'
 import '@/components/Datasets/DatasetCatalog'
 import '@/components/Datasets/DatasetSelection'

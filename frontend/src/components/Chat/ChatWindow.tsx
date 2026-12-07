@@ -1931,7 +1931,7 @@ export default function ChatWindow({
           <Link
             className={styles.breadcrumbLink}
             to={scenarioRunRoutePath(scenarioResultId)}
-            state={location.state ?? { fromScenarioHistory: true }}
+            state={(location.state as unknown) ?? { fromScenarioHistory: true }}
             onClick={(event: React.MouseEvent<HTMLAnchorElement>) => {
               if (onReturnToScan && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
                 event.preventDefault()
@@ -2261,7 +2261,7 @@ export default function ChatWindow({
           </MessageBar>
         )}
         {inProgress ? <AttackInProgressBar scanPath={!scenarioResultId && liveScanId ? scenarioRunRoutePath(liveScanId) : null}
-          scanState={location.state} />
+          scanState={location.state as unknown} />
           : <div hidden={editDraft !== null}>
         <ChatInputArea
           fileDropEnabled={false}
