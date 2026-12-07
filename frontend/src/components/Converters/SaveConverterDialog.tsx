@@ -90,12 +90,14 @@ export default function SaveConverterDialog({
             event.preventDefault()
             void save()
           }}>
-            <Text>Add these settings under a new name. The original converter stays unchanged. The new converter
-              comes back after the backend restarts or is reinitialized, rebuilt from the original with these changes.</Text>
+            <Text>Add these settings under a new name. The original converter stays unchanged.{persist
+              ? ' The new converter comes back after the backend restarts or is reinitialized, rebuilt from the original'
+                + ' with these changes.'
+              : null}</Text>
             {refusal !== null && <MessageBar intent="warning" role="status">
               <MessageBarBody>
                 <MessageBarTitle>This converter can&apos;t be saved</MessageBarTitle>
-                {refusal} A Temporary converter is gone after the backend restarts or is reinitialized.
+                {refusal}
               </MessageBarBody>
             </MessageBar>}
             {error && <MessageBar intent="error">
@@ -111,7 +113,7 @@ export default function SaveConverterDialog({
           <Button onClick={close}>Cancel</Button>
           <Button appearance="primary" type="submit" form={formId}
             disabled={submitting} disabledFocusable={submitting}>
-            {submitting ? 'Saving...' : persist ? 'Save' : 'Create as Temporary'}
+            {submitting ? (persist ? 'Saving...' : 'Creating...') : persist ? 'Save' : 'Create as Temporary'}
           </Button>
         </DialogActions>
       </DialogBody>

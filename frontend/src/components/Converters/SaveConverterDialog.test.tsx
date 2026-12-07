@@ -129,12 +129,19 @@ describe('SaveConverterDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Save', exact: true }))
 
     expect(await screen.findByText("This converter can't be saved")).toBeInTheDocument()
+    // The cause says what happens after a restart, once, and nothing promises the copy comes back.
     expect(screen.getByRole('status')).toHaveTextContent(
-      "Copies temporary converter 'caesar', which won't exist after a restart. "
-        + 'A Temporary converter is gone after the backend restarts or is reinitialized.',
+      "This converter can't be savedCopies temporary converter 'caesar', which won't exist after a restart.",
     )
+    expect(screen.queryByText(/comes back after the backend restarts/)).not.toBeInTheDocument()
     expect(onSaved).not.toHaveBeenCalled()
+    let finishCreate: (converter: ConverterInstance) => void = () => undefined
+    jest.mocked(convertersApi.createConverter).mockImplementationOnce(
+      () => new Promise((resolve) => { finishCreate = resolve }),
+    )
     await user.click(screen.getByRole('button', { name: 'Create as Temporary' }))
+    expect(screen.getByRole('button', { name: 'Creating...' })).toHaveAttribute('aria-disabled', 'true')
+    await act(async () => finishCreate(saved))
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(saved, true))
     expect(jest.mocked(convertersApi.createConverter).mock.calls[1][0]).toEqual({
       name: 'saved', type: 'CaesarConverter', source, persist: false,
