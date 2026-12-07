@@ -89,6 +89,27 @@ describe('AtomicAttackGroupsSection', () => {
 
   beforeEach(() => jest.clearAllMocks())
 
+  it.each([0, 2])('shows the fraction behind a single-trial group percentage with %s successes', (successes: number) => {
+    const summary: ScenarioProgressSummary = {
+      ...SUMMARY,
+      techniques: [{
+        ...SUMMARY.techniques[0],
+        completed: 5, planned: 5, succeeded: successes, success_percentage: successes * 20,
+        errors: 9, retries: 8,
+        outcomes: {
+          ...OBJECTIVE.outcomes, successes, failures: 3 - successes, total_results: 5, total_decided: 3,
+          errors: 1, undetermined: 1, success_rate_decided: successes / 3,
+        },
+      }],
+      seed_groups: SUMMARY.seed_groups.map((seed) => ({ ...seed, objective_summaries: [] })),
+    }
+    render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={summary}
+      hierarchy={makeHierarchy('loading')} /></TestWrapper>)
+    expect(within(screen.getByRole('group', { name: 'Attack success' })).getByText(`${successes * 20}%`))
+      .toHaveAttribute('title', `${successes}/5 completed trials`)
+    expect(screen.queryByRole('checkbox', { name: 'Show trial metrics' })).not.toBeInTheDocument()
+  })
+
   it.each(['ready', 'loading', 'error'] as const)(
     'keeps single-trial objectives flat with compact metrics despite retries and %s relationships',
     (status) => {
@@ -233,6 +254,7 @@ describe('AtomicAttackGroupsSection', () => {
     const objective = within(screen.getByRole('article', { name: 'prompt_sending: Refuse objective' }))
     expect(objective.getByText('Failure')).toBeInTheDocument()
     expect(objective.getByText('0%', { exact: true })).toBeInTheDocument()
+    expect(objective.getByText('0%', { exact: true })).toHaveAttribute('title', '0/3 decided trials')
     expect(objective.queryByText(/decided/)).not.toBeInTheDocument()
     expect(objective.getByText('4/5')).toBeInTheDocument()
     expect(objective.getByText('1 error')).toBeInTheDocument()

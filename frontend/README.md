@@ -189,8 +189,10 @@ Attack success, Errors, and Retries, with labels and values only. For groups
 with multiple trials, check **Show trial metrics** above the groups to switch completion and attack success
 from objectives (the default) to trials. An objective is complete once all its
 planned trials have recorded results; its verdict can be available earlier.
-Hover over a multi-trial group's attack-success percentage to see the
-successes/decided-results fraction for the selected objective or trial view.
+Hover over any group's attack-success percentage to see its numerator and
+denominator. Multi-trial groups show decided objectives or trials according to
+the selected view; single-trial groups retain their completed-trial denominator.
+Objective-table and trial-card percentages also expose their fractions on hover.
 Errors and retries retain execution history in either view. Metrics use server summaries, not
 the currently loaded result rows. See the shared
 [scenario analytics policy](../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)

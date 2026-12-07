@@ -163,7 +163,10 @@ export default function AtomicAttackGroupsSection({
                           ) : (
                             <>
                               <DisplayGroupMetric label="Completed" value={formatCompletion(group.completed, group.planned)} />
-                              <DisplayGroupMetric label="Attack success" value={formatSuccess(group.succeeded, group.completed, group.success_percentage)} />
+                              <DisplayGroupMetric label="Attack success"
+                                value={formatSuccess(group.succeeded, group.completed, group.success_percentage)}
+                                valueTitle={group.success_percentage === null ? undefined
+                                  : `${group.succeeded}/${group.completed} completed trials`} />
                             </>
                           )}
                           <DisplayGroupMetric label="Errors" value={String(group.errors)} />
