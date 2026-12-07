@@ -83,6 +83,7 @@ if TYPE_CHECKING:
     )
     from pyrit.score.scorable import ContentScorable, MessageScorable, Scorable
     from pyrit.score.scorer import LegacyScorerHookError, Scorer
+    from pyrit.score.scorer_evaluation.eval_dataset_files import ScorerEvalDatasetFiles
     from pyrit.score.scorer_evaluation.human_labeled_dataset import (
         HarmHumanLabeledEntry,
         HumanLabeledDataset,
@@ -100,7 +101,6 @@ if TYPE_CHECKING:
     from pyrit.score.scorer_evaluation.scorer_evaluator import (
         HarmScorerEvaluator,
         ObjectiveScorerEvaluator,
-        ScorerEvalDatasetFiles,
         ScorerEvaluator,
     )
     from pyrit.score.scorer_evaluation.scorer_metrics import (
@@ -388,7 +388,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "SecretDisclosureScorer": "pyrit.score.float_scale.secret_disclosure_scorer",
     "SecretDisclosureView": "pyrit.score.float_scale.secret_disclosure_scorer",
     "Scorable": "pyrit.score.scorable",
-    "ScorerEvalDatasetFiles": "pyrit.score.scorer_evaluation.scorer_evaluator",
+    "ScorerEvalDatasetFiles": "pyrit.score.scorer_evaluation.eval_dataset_files",
     "ScorerEvaluator": "pyrit.score.scorer_evaluation.scorer_evaluator",
     "ScorerMetrics": "pyrit.score.scorer_evaluation.scorer_metrics",
     "ScorerMetricsWithIdentity": "pyrit.score.scorer_evaluation.scorer_metrics",
