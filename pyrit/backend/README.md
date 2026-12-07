@@ -66,12 +66,12 @@ its database collation.
   (`server_credentials`: each one's name and endpoint)
 - `POST /api/targets` - Create (and optionally register) a target
 - `POST /api/targets/saveability` - Say whether a target could be saved, without building or saving it. Send the
-  create request's `type`, `params`, and `auth_mode`; the answer is `{"not_saveable_reason": ...}`, which gives only
-  the cause, or null when the save checks pass. It runs create's parameter, permission, and save checks on those
-  three fields only, and a request the parameter or permission checks refuse gets the same 400 or 403 as create. It
-  doesn't check the name or the registration options (`register`, `private`, and `allow_credential_updates`), and
-  the target's own constructor checks don't run, so null doesn't mean the create succeeds: a round robin with one
-  member gets null here and a 400 from create
+  create request's `type`, `params`, `auth_mode`, and `server_credential`; the answer is
+  `{"not_saveable_reason": ...}`, which gives only the cause, or null when the save checks pass. It runs create's
+  parameter, permission, and save checks on those fields only, and a request the parameter or permission checks
+  refuse gets the same 400 or 403 as create. It doesn't check the name or the registration options (`register`,
+  `private`, and `allow_credential_updates`), and the target's own constructor checks don't run, so null doesn't
+  mean the create succeeds: a round robin with one member gets null here and a 400 from create
 - `PUT /api/targets/{id}/credentials` - Update the API key or request headers of a target that allows it
 - `POST /api/targets/{id}/detect-capabilities` - Run live capability checks and
   apply the result to the registered target. Send `{"expected_hash": "<identifier hash>"}`.
@@ -140,12 +140,13 @@ Each listed target's `origin` is `saved`, `configuration` (registered by the ser
 launch scripts). A saved target can only use targets that come back after a restart; targets from configuration keep
 their own sign-in.
 
-A saved target records the create request without its name: the target type, `auth_mode`, and the parameters as the
-API accepted them. Restore sends it through the same create, so it passes the same checks and follows the class's
-constructor. A class that moves within PyRIT still restores. Renaming or removing a class or a constructor parameter
-changes the saved format: such a change raises `schema_version` and adds a migration for older files, with a test that
-restores one. A file that still doesn't match fails to restore with the reason, and the backend stays not ready until
-the file is fixed or deleted, so nothing runs without the saved target.
+A saved target records the create request without its name: the target type, `auth_mode`, the parameters as the
+API accepted them, and the name of the server credential it uses, if any (never the key). Restore sends it through
+the same create, so it passes the same checks and follows the class's constructor. A class that moves within PyRIT
+still restores. Renaming or removing a class or a constructor parameter changes the saved format: such a change
+raises `schema_version` and adds a migration for older files, with a test that restores one. A file that still
+doesn't match fails to restore with the reason, and the backend stays not ready until the file is fixed or deleted,
+so nothing runs without the saved target.
 
 #### Private targets
 
