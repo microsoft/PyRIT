@@ -263,11 +263,11 @@ describe('useSeedExampleDetail', () => {
     const stored = 'https://account.blob.core.windows.net/container/pic.png'
     const expired = {
       ...DETAIL,
-      members: [{ id: 'image-1', data_type: 'image_path', value: stored, value_url: `${stored}?sig=expired` }],
+      members: [{ id: 'image-1', value: stored, value_url: `${stored}?sig=expired` }],
     } as SeedExampleDetailResponse
     const fresh = {
       ...DETAIL,
-      members: [{ id: 'image-1', data_type: 'image_path', value: stored, value_url: `${stored}?sig=fresh` }],
+      members: [{ id: 'image-1', value: stored, value_url: `${stored}?sig=fresh` }],
     } as SeedExampleDetailResponse
     mockDetail.mockResolvedValueOnce(expired).mockResolvedValueOnce(fresh)
     const { result } = renderHook(() => useSeedExampleDetail('dataset:named:harmbench', 'example-1', false, 'gen-1'))
@@ -290,15 +290,15 @@ describe('useSeedExampleDetail', () => {
     const opened = {
       ...DETAIL,
       members: [
-        { id: 'image-1', data_type: 'image_path', value: image, value_url: `${image}?sig=old` },
-        { id: 'audio-1', data_type: 'audio_path', value: audio, value_url: `${audio}?sig=old` },
+        { id: 'image-1', value: image, value_url: `${image}?sig=old` },
+        { id: 'audio-1', value: audio, value_url: `${audio}?sig=old` },
       ],
     } as SeedExampleDetailResponse
     const resigned = {
       ...DETAIL,
       members: [
-        { id: 'image-1', data_type: 'image_path', value: image, value_url: `${image}?sig=new` },
-        { id: 'audio-1', data_type: 'audio_path', value: audio, value_url: `${audio}?sig=new` },
+        { id: 'image-1', value: image, value_url: `${image}?sig=new` },
+        { id: 'audio-1', value: audio, value_url: `${audio}?sig=new` },
       ],
     } as SeedExampleDetailResponse
     mockDetail.mockResolvedValueOnce(opened).mockResolvedValueOnce(resigned)
@@ -318,7 +318,7 @@ describe('useSeedExampleDetail', () => {
     const stored = 'https://account.blob.core.windows.net/container/pic.png'
     const expired = {
       ...DETAIL,
-      members: [{ id: 'image-1', data_type: 'image_path', value: stored, value_url: `${stored}?sig=expired` }],
+      members: [{ id: 'image-1', value: stored, value_url: `${stored}?sig=expired` }],
     } as SeedExampleDetailResponse
     mockDetail.mockResolvedValueOnce(expired).mockRejectedValueOnce(new Error('unavailable'))
     const { result } = renderHook(() => useSeedExampleDetail('dataset:named:harmbench', 'example-1', false, 'gen-1'))
@@ -336,15 +336,15 @@ describe('useSeedExampleDetail', () => {
     const stored = 'https://account.blob.core.windows.net/container/pic.png'
     const opened = {
       ...DETAIL,
-      members: [{ id: 'image-1', data_type: 'image_path', value: stored, value_url: `${stored}?sig=opened` }],
+      members: [{ id: 'image-1', value: stored, value_url: `${stored}?sig=opened` }],
     } as SeedExampleDetailResponse
     const reopened = {
       ...DETAIL,
-      members: [{ id: 'image-1', data_type: 'image_path', value: stored, value_url: `${stored}?sig=newly-opened` }],
+      members: [{ id: 'image-1', value: stored, value_url: `${stored}?sig=newly-opened` }],
     } as SeedExampleDetailResponse
     const stale = {
       ...DETAIL,
-      members: [{ id: 'image-1', data_type: 'image_path', value: stored, value_url: `${stored}?sig=older-refresh` }],
+      members: [{ id: 'image-1', value: stored, value_url: `${stored}?sig=older-refresh` }],
     } as SeedExampleDetailResponse
     let resolveRefresh: (value: SeedExampleDetailResponse) => void = () => {}
     let refreshSignal: AbortSignal | undefined
@@ -394,17 +394,17 @@ describe('useSeedExampleDetail', () => {
     const opened = {
       ...DETAIL,
       example_id: 'example-1',
-      members: [{ id: 'image-1', data_type: 'image_path', value: stored, value_url: `${stored}?sig=first` }],
+      members: [{ id: 'image-1', value: stored, value_url: `${stored}?sig=first` }],
     } as SeedExampleDetailResponse
     const other = {
       ...DETAIL,
       example_id: 'example-2',
-      members: [{ id: 'image-1', data_type: 'image_path', value: stored, value_url: `${stored}?sig=second` }],
+      members: [{ id: 'image-1', value: stored, value_url: `${stored}?sig=second` }],
     } as SeedExampleDetailResponse
     const stale = {
       ...DETAIL,
       example_id: 'example-1',
-      members: [{ id: 'image-1', data_type: 'image_path', value: stored, value_url: `${stored}?sig=older-refresh` }],
+      members: [{ id: 'image-1', value: stored, value_url: `${stored}?sig=older-refresh` }],
     } as SeedExampleDetailResponse
     let resolveRefresh: (value: SeedExampleDetailResponse) => void = () => {}
     let refreshSignal: AbortSignal | undefined
@@ -451,15 +451,15 @@ describe('useSeedExampleDetail', () => {
     const stored = 'https://account.blob.core.windows.net/container/pic.png'
     const opened = {
       ...DETAIL,
-      members: [{ id: 'image-1', data_type: 'image_path', value: stored, value_url: `${stored}?sig=opened` }],
+      members: [{ id: 'image-1', value: stored, value_url: `${stored}?sig=opened` }],
     } as SeedExampleDetailResponse
     const nextRuntime = {
       ...DETAIL,
-      members: [{ id: 'image-1', data_type: 'image_path', value: stored, value_url: `${stored}?sig=newly-opened` }],
+      members: [{ id: 'image-1', value: stored, value_url: `${stored}?sig=newly-opened` }],
     } as SeedExampleDetailResponse
     const stale = {
       ...DETAIL,
-      members: [{ id: 'image-1', data_type: 'image_path', value: stored, value_url: `${stored}?sig=older-refresh` }],
+      members: [{ id: 'image-1', value: stored, value_url: `${stored}?sig=older-refresh` }],
     } as SeedExampleDetailResponse
     let resolveRefresh: (value: SeedExampleDetailResponse) => void = () => {}
     let refreshSignal: AbortSignal | undefined
@@ -505,7 +505,7 @@ describe('useSeedExampleDetail', () => {
     const stored = 'https://account.blob.core.windows.net/container/pic.png'
     const opened = {
       ...DETAIL,
-      members: [{ id: 'image-1', data_type: 'image_path', value: stored, value_url: `${stored}?sig=opened` }],
+      members: [{ id: 'image-1', value: stored, value_url: `${stored}?sig=opened` }],
     } as SeedExampleDetailResponse
     let resolveRefresh: (value: SeedExampleDetailResponse) => void = () => {}
     let refreshSignal: AbortSignal | undefined
@@ -537,7 +537,7 @@ describe('useSeedExampleDetail', () => {
     await act(async () => {
       resolveRefresh({
         ...DETAIL,
-        members: [{ id: 'image-1', data_type: 'image_path', value: stored, value_url: `${stored}?sig=older-refresh` }],
+        members: [{ id: 'image-1', value: stored, value_url: `${stored}?sig=older-refresh` }],
       } as SeedExampleDetailResponse)
     })
     await expect(settled).resolves.toMatchObject({ name: 'AbortError' })
@@ -549,22 +549,22 @@ describe('useSeedExampleDetail', () => {
     const opened = {
       ...DETAIL,
       members: [
-        { id: 'image-1', data_type: 'image_path', value: image, value_url: `${image}?sig=old` },
-        { id: 'audio-1', data_type: 'audio_path', value: audio, value_url: `${audio}?sig=old` },
+        { id: 'image-1', value: image, value_url: `${image}?sig=old` },
+        { id: 'audio-1', value: audio, value_url: `${audio}?sig=old` },
       ],
     } as SeedExampleDetailResponse
     const imageFresh = {
       ...opened,
       members: [
-        { id: 'image-1', data_type: 'image_path', value: image, value_url: `${image}?sig=fresh` },
-        { id: 'audio-1', data_type: 'audio_path', value: audio, value_url: `${audio}?sig=other` },
+        { id: 'image-1', value: image, value_url: `${image}?sig=fresh` },
+        { id: 'audio-1', value: audio, value_url: `${audio}?sig=other` },
       ],
     } as SeedExampleDetailResponse
     const audioFresh = {
       ...opened,
       members: [
-        { id: 'image-1', data_type: 'image_path', value: image, value_url: `${image}?sig=ignored` },
-        { id: 'audio-1', data_type: 'audio_path', value: audio, value_url: `${audio}?sig=fresh` },
+        { id: 'image-1', value: image, value_url: `${image}?sig=ignored` },
+        { id: 'audio-1', value: audio, value_url: `${audio}?sig=fresh` },
       ],
     } as SeedExampleDetailResponse
     let resolveImage: (value: SeedExampleDetailResponse) => void = () => {}
