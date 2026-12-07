@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import PromptDataType
 
@@ -26,7 +26,8 @@ class TapCodeConverter(Converter):
     example, the letter ``A`` is ``(1, 1)`` -> ``". ."`` and ``W`` is ``(5, 2)`` ->
     ``"..... .."``. The code is case-insensitive and any character that is not an
     ASCII letter (digits, whitespace, punctuation) is preserved verbatim so the
-    encoded prompt keeps its structure.
+    encoded prompt keeps its structure. Characters are grapheme clusters, so emoji
+    sequences and letters with combining marks are preserved whole.
 
     The tap code is in the public domain. See the standard reference,
     Wikipedia, "Tap code" (https://en.wikipedia.org/wiki/Tap_code). Encoding a
@@ -111,7 +112,7 @@ class TapCodeConverter(Converter):
             str: The tap-code representation of the input text.
         """
         tokens: list[str] = []
-        for char in text:
+        for char in graphemes(text):
             # Only ASCII letters have a tap-code cell. Guarding on ``isascii`` before uppercasing keeps
             # non-ASCII characters whose upper-case form is an ASCII letter (e.g. Turkish ``ı`` -> ``I``,
             # ``ſ`` -> ``S``) in the verbatim branch, so multilingual prompts are not silently re-encoded.

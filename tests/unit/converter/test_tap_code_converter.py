@@ -69,3 +69,22 @@ async def test_tap_code_converter_input_not_supported():
     converter = TapCodeConverter()
     with pytest.raises(ValueError):
         await converter.convert_async(prompt="hello", input_type="image_path")
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        # Skin-tone modifier stays on its emoji
+        ("a\U0001f44d\U0001f3fd", ". .  \U0001f44d\U0001f3fd"),
+        # Regional indicator pair stays one flag
+        ("a\U0001f1fa\U0001f1f8", ". .  \U0001f1fa\U0001f1f8"),
+        # Keycap sequence stays one emoji
+        ("a1️⃣", ". .  1️⃣"),
+        # A decomposed accented letter is preserved like its precomposed form
+        ("aé", ". .  é"),
+    ],
+)
+async def test_tap_code_converter_keeps_grapheme_clusters_whole_async(*, prompt: str, expected: str) -> None:
+    converter = TapCodeConverter()
+    result = await converter.convert_async(prompt=prompt, input_type="text")
+    assert result.output_text == expected
