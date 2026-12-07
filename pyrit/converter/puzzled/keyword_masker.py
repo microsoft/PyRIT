@@ -115,8 +115,10 @@ def _iter_words(prompt: str, *, essential_keys: frozenset[str]) -> Iterator[_Wor
 
     Args:
         prompt (str): The prompt to scan.
-        essential_keys (frozenset[str]): ``_word_key`` of each caller-supplied essential word.
-            Every scan of one prompt must use the same keys so they yield the same words.
+        essential_keys (frozenset[str]): ``_word_key`` of each word that counts whenever it is
+            set apart: the caller's essential words, plus the chosen words in ``mask_prompt``'s
+            numbering and replacement scans. Adding keys only adds words, so those scans find
+            every word the selection scan found.
 
     Yields:
         _Word: Each whole word, in order of appearance.
@@ -444,12 +446,12 @@ def mask_prompt(
 
     # Both passes below scan with the chosen words counted as essential, so a copy of one that
     # stands alone on another line (a list item or heading in Chinese, Japanese, Thai, ...) is
-    # masked too and counts toward where that word first appears.
+    # masked too and counts toward where that word first appears. The two passes must use the
+    # same keys; these add to the selection scan's keys, so they find every chosen word.
     scan_keys = frozenset(_word_key(w) for w in (essential_words or [])) | {_word_key(w) for w in chosen}
 
     # Number placeholders by where each chosen word first appears (case-insensitively), so
-    # [WORD1] is the leftmost masked word. Candidates come from the same scan, so every
-    # chosen word has an entry here.
+    # [WORD1] is the leftmost masked word. Every chosen word has an entry here.
     first_index: dict[str, int] = {}
     for word in _iter_words(prompt, essential_keys=scan_keys):
         first_index.setdefault(_word_key(word.text), word.start)
@@ -463,7 +465,7 @@ def mask_prompt(
         masked_words.append(MaskedWord(text=word, placeholder=placeholder, pos=pos))
         placeholders[_word_key(word)] = placeholder
 
-    # Replace the word spans of the same scan, looked up by the same key. Every occurrence of
+    # Replace the word spans of the numbering scan, looked up by the same key. Every occurrence of
     # a chosen word is masked whatever its casing, and every replaced span has a placeholder.
     # Building the result in one pass means an inserted placeholder can never be matched again.
     pieces: list[str] = []
