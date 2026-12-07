@@ -2179,6 +2179,34 @@ class TestServerCredentials:
         assert TargetRegistry.get_registry_singleton().instances.get("contoso_chat") is None
         assert not (tmp_path / "targets").exists()
 
+    @pytest.mark.parametrize("persist", [False, True])
+    async def test_refuses_headers_that_change_how_the_listed_key_is_sent(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, persist: bool
+    ) -> None:
+        monkeypatch.setenv("CONTOSO_TEST_KEY", "listed-key")
+        request = CreateTargetRequest(
+            name="contoso_chat",
+            type="OpenAIChatTarget",
+            params={
+                "endpoint": "https://api.contoso.com/v1",
+                "model_name": "gpt-4o",
+                "headers": '{"Host": "other.internal"}',
+            },
+            server_credential="contoso",
+            persist=persist,
+        )
+
+        with pytest.raises(ValueError) as refusal:
+            await TargetService().create_target_async(
+                request=request, recipes_source=str(tmp_path), server_credentials=[_CONTOSO]
+            )
+
+        assert str(refusal.value) == (
+            "Server credential 'contoso' can't be sent with headers that control how a request is sent: Host."
+        )
+        assert TargetRegistry.get_registry_singleton().instances.get("contoso_chat") is None
+        assert not (tmp_path / "targets").exists()
+
     @pytest.mark.parametrize(
         ("credentials", "unset", "message"),
         [

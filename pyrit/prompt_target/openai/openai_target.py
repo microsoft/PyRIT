@@ -25,7 +25,7 @@ from openai._exceptions import (
 )
 from pydantic import TypeAdapter
 
-from pyrit.auth import clean_credential_value, clean_request_headers, resolve_openai_auth
+from pyrit.auth import clean_credential_value, clean_request_headers, parse_request_headers, resolve_openai_auth
 from pyrit.auth.credential_values import FRAMING_HEADER_NAMES
 from pyrit.common import default_values
 from pyrit.exceptions import (
@@ -167,6 +167,7 @@ class OpenAITarget(PromptTarget):
     )
     destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType({"endpoint": True})
     listed_credential_parameters: ClassVar[tuple[str, str] | None] = ("api_key", "endpoint")
+    request_headers_parameter: ClassVar[str | None] = "headers"
     environment_backed_parameters: ClassVar[frozenset[str]] = frozenset({"endpoint", "model_name"})
 
     COPY_LOCKED_PARAMETER_NAMES: ClassVar[frozenset[str]] = frozenset(
@@ -618,17 +619,7 @@ class OpenAITarget(PromptTarget):
         Raises:
             ValueError: If the JSON does not describe string-valued headers.
         """
-        if not isinstance(value, str) or not value:
-            return {}
-        decoded: object = json.loads(value)
-        if not isinstance(decoded, dict):
-            raise ValueError("Request headers must be a JSON object with string keys and values.")
-        headers: dict[str, str] = {}
-        for key, header_value in decoded.items():
-            if not isinstance(key, str) or not isinstance(header_value, str):
-                raise ValueError("Request headers must be a JSON object with string keys and values.")
-            headers[key] = header_value
-        return clean_request_headers(headers)
+        return parse_request_headers(value)
 
     def _extract_deployment_from_azure_url(self, url: str) -> str:
         """

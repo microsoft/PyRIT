@@ -11,6 +11,8 @@ import unicodedata
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import unquote, urlsplit
 
+from pyrit.auth import parse_request_headers
+from pyrit.auth.credential_values import FRAMING_HEADER_NAMES
 from pyrit.models.catalog import RestoreFailureReason, normalized_endpoint
 
 if TYPE_CHECKING:
@@ -94,7 +96,8 @@ def resolve_listed_credential(
 
     Raises:
         SavedEntryRefusedError: If the class can't use a server credential, the list has no such entry, the
-            entry's endpoint isn't the one the entry sends requests to, or the key isn't set on this server.
+            entry's endpoint isn't the one the entry sends requests to, its headers would change where or how a
+            request is sent, or the key isn't set on this server.
     """
     declared = cast("tuple[str, str] | None", getattr(cls, "listed_credential_parameters", None))
     if declared is None:
@@ -117,6 +120,7 @@ def resolve_listed_credential(
                 "must be that address."
             ),
         )
+    _refuse_framing_headers(cls=cls, params=params, name=name)
     key = os.environ.get(credential.env_var)
     if not key:
         raise SavedEntryRefusedError(
@@ -139,6 +143,34 @@ def _is_address(address: object, *, endpoint: str) -> bool:
         return normalized_endpoint(address) == normalized_endpoint(endpoint)
     except ValueError:
         return False
+
+
+def _refuse_framing_headers(*, cls: type, params: Mapping[str, Any], name: str) -> None:
+    """
+    Refuse headers that would change where or how a request with a server credential's key is sent.
+
+    Raises:
+        SavedEntryRefusedError: If the headers aren't a JSON object of names and values, or set such a header.
+    """
+    headers_parameter = getattr(cls, "request_headers_parameter", None)
+    if headers_parameter is None:
+        return
+    try:
+        headers = parse_request_headers(params.get(headers_parameter))
+    except ValueError as error:
+        raise SavedEntryRefusedError(
+            reason=RestoreFailureReason.INVALID_RECIPE,
+            message=f"'{headers_parameter}' must be a JSON object of header names and values.",
+        ) from error
+    framing = sorted(header for header in headers if header.lower() in FRAMING_HEADER_NAMES)
+    if framing:
+        raise SavedEntryRefusedError(
+            reason=RestoreFailureReason.UNSUPPORTED_CREDENTIAL,
+            message=(
+                f"Server credential '{name}' can't be sent with headers that control how a request is sent: "
+                f"{', '.join(framing)}."
+            ),
+        )
 
 
 def check_saveable_class(cls: type) -> tuple[str, ...]:

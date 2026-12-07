@@ -237,6 +237,10 @@ class PromptTarget(Identifiable):
     # whose address must be the credential's endpoint; None when the target can't use one.
     listed_credential_parameters: ClassVar[tuple[str, str] | None] = None
 
+    # The parameter that takes extra request headers as a JSON object, or None. With a server credential, these
+    # can't include headers that change where or how a request is sent.
+    request_headers_parameter: ClassVar[str | None] = None
+
     # Constructor parameters that choose where requests go or how they authenticate. A private
     # copy built from API input keeps its source's values for these, so a credential stays
     # with the endpoint it was configured for.

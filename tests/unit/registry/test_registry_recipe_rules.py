@@ -565,6 +565,64 @@ def test_resolve_listed_credential_refuses_a_credential_this_entry_cant_use(
     assert str(refusal.value) == message
 
 
+@pytest.mark.parametrize(
+    ("headers", "named"),
+    [
+        ('{"Host": "other.internal"}', "Host"),
+        ('{" host ": "other.internal", "x-team": "red"}', "host"),
+        ('{"Transfer-Encoding": "chunked", "Connection": "close"}', "Connection, Transfer-Encoding"),
+    ],
+)
+def test_resolve_listed_credential_refuses_headers_that_change_how_its_key_is_sent(
+    monkeypatch: pytest.MonkeyPatch, headers: str, named: str
+) -> None:
+    monkeypatch.setenv("CONTOSO_TEST_KEY", "listed-key")
+    cls = TargetRegistry.get_registry_singleton().get_class("OpenAIChatTarget")
+
+    with pytest.raises(SavedEntryRefusedError) as refusal:
+        resolve_listed_credential(
+            cls=cls,
+            params={"endpoint": "https://api.contoso.com/v1", "headers": headers},
+            name="contoso",
+            server_credentials=[_LISTED],
+        )
+
+    assert refusal.value.reason is RestoreFailureReason.UNSUPPORTED_CREDENTIAL
+    assert str(refusal.value) == (
+        f"Server credential 'contoso' can't be sent with headers that control how a request is sent: {named}."
+    )
+
+
+def test_resolve_listed_credential_refuses_headers_that_arent_a_json_object(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CONTOSO_TEST_KEY", "listed-key")
+    cls = TargetRegistry.get_registry_singleton().get_class("OpenAIChatTarget")
+
+    with pytest.raises(SavedEntryRefusedError) as refusal:
+        resolve_listed_credential(
+            cls=cls,
+            params={"endpoint": "https://api.contoso.com/v1", "headers": "Host: other.internal"},
+            name="contoso",
+            server_credentials=[_LISTED],
+        )
+
+    assert refusal.value.reason is RestoreFailureReason.INVALID_RECIPE
+    assert str(refusal.value) == "'headers' must be a JSON object of header names and values."
+
+
+def test_resolve_listed_credential_keeps_other_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CONTOSO_TEST_KEY", "listed-key")
+    cls = TargetRegistry.get_registry_singleton().get_class("OpenAIChatTarget")
+
+    resolved = resolve_listed_credential(
+        cls=cls,
+        params={"endpoint": "https://api.contoso.com/v1", "headers": '{"x-team": "red"}'},
+        name="contoso",
+        server_credentials=[_LISTED],
+    )
+
+    assert resolved == ("api_key", "listed-key")
+
+
 @pytest.mark.parametrize("value", [None, ""])
 def test_resolve_listed_credential_refuses_a_key_that_isnt_set(
     monkeypatch: pytest.MonkeyPatch, value: str | None
