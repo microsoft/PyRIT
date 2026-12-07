@@ -123,7 +123,7 @@ def test_empty_target_chars():
         ("café", "cáfé"),
     ],
 )
-async def test_convert_async_leaves_letters_with_a_combining_mark_unchanged(prompt, expected):
+async def test_convert_leaves_letters_with_a_combining_mark_unchanged_async(prompt: str, expected: str) -> None:
     converter = DiacriticConverter()
     result = await converter.convert_async(prompt=prompt)
     assert result.output_text == expected
