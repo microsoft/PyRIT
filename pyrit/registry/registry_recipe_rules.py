@@ -109,8 +109,7 @@ def resolve_listed_credential(
             reason=RestoreFailureReason.UNSUPPORTED_CREDENTIAL,
             message=f"This server has no server credential named '{name}'.",
         )
-    address = params.get(address_parameter)
-    if not isinstance(address, str) or normalized_endpoint(address) != normalized_endpoint(credential.endpoint):
+    if not _is_address(params.get(address_parameter), endpoint=credential.endpoint):
         raise SavedEntryRefusedError(
             reason=RestoreFailureReason.UNSUPPORTED_CREDENTIAL,
             message=(
@@ -125,6 +124,21 @@ def resolve_listed_credential(
             message=f"Server credential '{name}' isn't set on this server.",
         )
     return key_parameter, key
+
+
+def _is_address(address: object, *, endpoint: str) -> bool:
+    """
+    Say whether an address is a server credential's endpoint, as the two are compared.
+
+    Returns:
+        bool: True when it is; False when it isn't, or isn't an address at all, such as one with a bad port.
+    """
+    if not isinstance(address, str):
+        return False
+    try:
+        return normalized_endpoint(address) == normalized_endpoint(endpoint)
+    except ValueError:
+        return False
 
 
 def check_saveable_class(cls: type) -> tuple[str, ...]:

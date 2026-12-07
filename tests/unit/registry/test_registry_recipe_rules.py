@@ -544,6 +544,8 @@ def test_resolve_listed_credential_returns_the_key_for_its_endpoint(
             ),
         ),
         ("OpenAIChatTarget", {}, [_LISTED], _MISMATCH),
+        ("OpenAIChatTarget", {"endpoint": "https://api.contoso.com:99999/v1"}, [_LISTED], _MISMATCH),
+        ("OpenAIChatTarget", {"endpoint": "https://[2001:db8::1/v1"}, [_LISTED], _MISMATCH),
     ],
 )
 def test_resolve_listed_credential_refuses_a_credential_this_entry_cant_use(
