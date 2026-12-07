@@ -50,9 +50,9 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
             blur_radius (int): Gaussian blur radius applied when ``blur_images`` is True.
                 Defaults to 20.
             blurred_dir (str | PathLike | None): Directory to write blurred copies into.
-                When None (default), blurred files are written as ``<stem>_blurred_v2.png``
+                When None (default), blurred files are written as ``<stem>_blurred.png``
                 next to the original. When set, blurred files are written under this
-                directory using the original basename plus ``_blurred_v2.png``.
+                directory using the original basename plus ``_blurred.png``.
         """
         super().__init__(sink=sink)
         self._source = source
@@ -323,10 +323,10 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         """
         Produce a blurred copy of ``image_path`` and return its path.
 
-        By default the blurred file is written as ``<stem>_blurred_v2.png`` next to the
+        By default the blurred file is written as ``<stem>_blurred.png`` next to the
         original. When ``blurred_dir`` was supplied to the constructor, the blurred
         file is written under that directory using the original basename plus
-        ``_blurred_v2.png``. Existing blurred files are reused (cached by path). The
+        ``_blurred.png``. Existing blurred files are reused (cached by path). The
         write is atomic — bytes are written to a temp sibling then ``os.replace``\\d
         into place — so concurrent renders cannot observe a partial file. On any
         failure ``None`` is returned and a warning is logged so the caller can
@@ -379,7 +379,7 @@ class MarkdownConversationPrinter(ConversationPrinterBase):
         """
         image_path_obj = Path(image_path)
         directory = Path(self._blurred_dir) if self._blurred_dir is not None else image_path_obj.parent
-        return str(directory / f"{image_path_obj.stem}_blurred_v2.png")
+        return str(directory / f"{image_path_obj.stem}_blurred.png")
 
     def _format_audio_content(self, *, audio_path: str) -> list[str]:
         """
