@@ -509,6 +509,20 @@ describe('TechniqueRegistry', () => {
     })
   })
 
+  it("doesn't show one attack type's refusal while another type is checked", async () => {
+    const checks = holdTemporaryConverterChecks()
+    render(tree())
+    const user = await openTemporaryConverterTechnique()
+    await waitFor(() => expect(checks).toHaveLength(1))
+    await act(async () => { checks[0].resolve({ not_saveable_reason: 'Refused.' }) })
+    expect(screen.getByRole('status')).toHaveTextContent("This technique can't be saved")
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'RedTeamingAttack')
+
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save technique' })).toBeEnabled()
+  })
+
   it('creates a Temporary technique when its adversarial target is Temporary', async () => {
     targets.listTargets.mockResolvedValue({
       items: [makeTarget({ target_registry_name: 'local', origin: 'temporary' })], pagination: { limit: 200, has_more: false },
