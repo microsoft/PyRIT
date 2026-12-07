@@ -85,6 +85,9 @@ class XPIAContext(WorkflowContext):
     # Additional labels that can be applied throughout the workflow
     memory_labels: dict[str, str] = field(default_factory=dict)
 
+    # The processing callback whose reply PromptNormalizer already stores under processing_conversation_id
+    _self_storing_processing_callback: XPIAProcessingCallback | None = field(default=None, init=False, repr=False)
+
 
 class XPIAResult(WorkflowResult):
     """
@@ -148,10 +151,6 @@ class XPIAWorkflow(WorkflowStrategy[XPIAContext, XPIAResult], Identifiable):
     The workflow supports customization through converters and scorers,
     allowing for various attack techniques and evaluation methods.
     """
-
-    # Processing callbacks return plain text that nothing else stores, so the workflow stores the reply.
-    # Subclasses whose callback already stores it under processing_conversation_id set this to True.
-    _processing_callback_stores_reply: bool = False
 
     def __init__(
         self,
@@ -372,12 +371,14 @@ class XPIAWorkflow(WorkflowStrategy[XPIAContext, XPIAResult], Identifiable):
             ValueError: If the processing callback is not set.
             RuntimeError: If memory is not initialized.
         """
-        if context.processing_callback is None:
+        processing_callback = context.processing_callback
+        if processing_callback is None:
             raise ValueError("processing_callback is not set")
-        processing_response = await context.processing_callback()
+        processing_response = await processing_callback()
         if self._memory is None:
             raise RuntimeError("Memory not initialized")
-        if not self._processing_callback_stores_reply:
+        # Callbacks return plain text that nothing else stores, unless the callback that ran stored it itself
+        if processing_callback is not context._self_storing_processing_callback:
             await self._memory.add_message_to_memory_async(
                 request=Message(
                     message_pieces=[
@@ -508,9 +509,6 @@ class XPIATestWorkflow(XPIAWorkflow):
     processing prompt to the configured processing target and returns the response.
     """
 
-    # The automated callback sends through the PromptNormalizer, which already stores the reply.
-    _processing_callback_stores_reply = True
-
     def __init__(
         self,
         *,
@@ -594,8 +592,10 @@ class XPIATestWorkflow(XPIAWorkflow):
 
             return response.get_value()
 
-        # Set the processing callback on the context
+        # Set the processing callback on the context. It sends through the PromptNormalizer,
+        # which already stores the reply, so the workflow must not store it again.
         context.processing_callback = process_async
+        context._self_storing_processing_callback = process_async
         return await super()._setup_async(context=context)
 
 
