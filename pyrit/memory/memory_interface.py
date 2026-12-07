@@ -7546,7 +7546,8 @@ class MemoryInterface(abc.ABC):
             bool: True for an insert; False for an identical retry or a missing destination.
 
         Raises:
-            ValueError: If the source is unrelated, branch IDs repeat, or pieces belong elsewhere.
+            ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, or a legacy
+                ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the dedicated value.
             AttackStateConflictError: An expected field or creation identity changed.
             IntegrityError: If persistence fails; the complete preparation is rolled back.
         """
@@ -7680,6 +7681,8 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             AttackStateConflictError: The attack changed or a conversation uses another target.
+            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts
+                with the dedicated value.
         """
         with closing(self._get_session()) as session, session.begin():
             entry = self._get_locked_attack_result(session=session, attack_result_id=attack_result_id)
@@ -7758,15 +7761,16 @@ class MemoryInterface(abc.ABC):
         Persist prepared fields and their identifier references in the caller's transaction.
 
         Raises:
-            ValueError: If an update changes the Operation ID or the name of ID-attributed activity.
+            ValueError: If an update changes the Operation ID or the name of ID-attributed activity, or a
+                legacy ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the
+                dedicated value.
         """
+        update_fields = self._normalize_attack_result_label_update(entry=entry, update_fields=dict(update_fields))
         for field_name, value in update_fields.items():
             if field_name == "operation_id" and value != entry.operation_id:
                 raise ValueError("Operation attribution is immutable")
             if field_name == "operation":
                 _check_operation_name_change(existing=entry, incoming=value)
-            if field_name == "labels" and "operation" in (value or {}):
-                _check_operation_name_change(existing=entry, incoming=value["operation"])
             if field_name == "atomic_attack_identifier" and value is not None:
                 identifier = AtomicAttackIdentifier.model_validate(value)
                 identifier = AtomicAttackIdentifier.from_component_identifier(
@@ -7857,7 +7861,7 @@ class MemoryInterface(abc.ABC):
             operator=update_fields.get("operator", entry.operator),
             operation=update_fields.get("operation", entry.operation),
         )
-        normalized = {**update_fields, "labels": remaining or None}
+        normalized = {**update_fields, "labels": remaining}
         # Write only the columns this update names, so the row's other attribution column is not
         # rewritten with the value read before the update (a concurrent change would be lost).
         resolved = {"operator": operator, "operation": operation}
@@ -13094,7 +13098,8 @@ class MemoryInterface(abc.ABC):
             bool: True for an insert; False for an identical retry or a missing destination.
 
         Raises:
-            ValueError: If the source is unrelated, branch IDs repeat, or pieces belong elsewhere.
+            ValueError: If the source is unrelated, branch IDs repeat, pieces belong elsewhere, or a legacy
+                ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts with the dedicated value.
             AttackStateConflictError: An expected field or creation identity changed.
             SQLAlchemyError: If persistence fails; the complete preparation is rolled back.
         """
@@ -13128,6 +13133,8 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             AttackStateConflictError: The attack changed or a conversation uses another target.
+            ValueError: If a legacy ``labels.operator`` / ``labels.operation`` alias is invalid or conflicts
+                with the dedicated value.
         """
         return await self._run_database_operation_async(
             self._execute_update_attack_result_conditionally,

@@ -1147,17 +1147,28 @@ def test_sync_update_attack_result_identifier_refreshes_normalized_reference(
     assert cleared_entry.objective_target_eval_hash_v1 is None
 
 
+_ATTACK_RESULT_UPDATE_PATHS = ["conversation_id", "attack_result_id", "conditional", "branches"]
+
+
 async def _update_attack_result_via_async(
-    *, memory: MemoryInterface, result: AttackResult, by_id: bool, update_fields: dict[str, object]
+    *, memory: MemoryInterface, result: AttackResult, path: str, update_fields: dict[str, object]
 ) -> bool:
-    if by_id:
+    if path == "attack_result_id":
         return await memory.update_attack_result_by_id_async(
             attack_result_id=result.attack_result_id, update_fields=update_fields
+        )
+    if path == "conditional":
+        return await memory.update_attack_result_conditionally_async(
+            attack_result_id=result.attack_result_id, expected_fields={}, update_fields=update_fields
+        )
+    if path == "branches":
+        return await memory.add_conversation_branches_to_attack_async(
+            attack_result_id=result.attack_result_id, conversations=[], message_pieces=[], update_fields=update_fields
         )
     return await memory.update_attack_result_async(conversation_id=result.conversation_id, update_fields=update_fields)
 
 
-@pytest.mark.parametrize("by_id", [False, True])
+@pytest.mark.parametrize("path", _ATTACK_RESULT_UPDATE_PATHS)
 @pytest.mark.parametrize(
     ("attribution", "label_field", "label_value"),
     [({"operator": "alice"}, "operator", "bob"), ({"operator": "alice", "operation": "op1"}, "operation", "op2")],
@@ -1165,7 +1176,7 @@ async def _update_attack_result_via_async(
 async def test_update_attack_result_rejects_conflicting_legacy_attribution_label_async(
     *,
     sqlite_instance: MemoryInterface,
-    by_id: bool,
+    path: str,
     attribution: dict[str, str],
     label_field: str,
     label_value: str,
@@ -1178,7 +1189,7 @@ async def test_update_attack_result_rejects_conflicting_legacy_attribution_label
         await _update_attack_result_via_async(
             memory=sqlite_instance,
             result=target,
-            by_id=by_id,
+            path=path,
             update_fields={"labels": {"team": "b", label_field: label_value}},
         )
 
@@ -1189,9 +1200,9 @@ async def test_update_attack_result_rejects_conflicting_legacy_attribution_label
     assert getattr(results["label-target"], label_field) == attribution[label_field]
 
 
-@pytest.mark.parametrize("by_id", [False, True])
+@pytest.mark.parametrize("path", _ATTACK_RESULT_UPDATE_PATHS)
 async def test_update_attack_result_moves_legacy_attribution_labels_to_columns_async(
-    *, sqlite_instance: MemoryInterface, by_id: bool
+    *, sqlite_instance: MemoryInterface, path: str
 ) -> None:
     result = AttackResult(conversation_id="label-move", objective="o", labels={"team": "a"}, operator="alice")
     await sqlite_instance.add_attack_results_to_memory_async(attack_results=[result])
@@ -1199,7 +1210,7 @@ async def test_update_attack_result_moves_legacy_attribution_labels_to_columns_a
     assert await _update_attack_result_via_async(
         memory=sqlite_instance,
         result=result,
-        by_id=by_id,
+        path=path,
         update_fields={"labels": {"team": "b", "operator": "alice", "operation": "op1"}},
     )
 
@@ -1211,6 +1222,28 @@ async def test_update_attack_result_moves_legacy_attribution_labels_to_columns_a
     (loaded,) = await sqlite_instance.get_attack_results_async(conversation_id="label-move")
     assert loaded.labels == {"team": "b"}
     assert (loaded.operator, loaded.operation) == ("alice", "op1")
+
+
+@pytest.mark.parametrize("path", _ATTACK_RESULT_UPDATE_PATHS)
+async def test_update_attack_result_stores_alias_only_labels_like_insert_async(
+    *, sqlite_instance: MemoryInterface, path: str
+) -> None:
+    result = AttackResult(conversation_id="label-alias-only", objective="o", labels={"team": "a"})
+    inserted = AttackResult(conversation_id="label-inserted", objective="o", labels={"operator": "alice"})
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[result, inserted])
+
+    assert await _update_attack_result_via_async(
+        memory=sqlite_instance, result=result, path=path, update_fields={"labels": {"operator": "alice"}}
+    )
+
+    async with await sqlite_instance.get_session_async() as session:
+        updated_entry = await session.get(AttackResultEntry, uuid.UUID(result.attack_result_id))
+        inserted_entry = await session.get(AttackResultEntry, uuid.UUID(inserted.attack_result_id))
+        assert updated_entry is not None
+        assert inserted_entry is not None
+        assert inserted_entry.labels == {}
+        assert updated_entry.labels == inserted_entry.labels
+        assert updated_entry.operator == "alice"
 
 
 @pytest.mark.parametrize(("alias", "other"), [("operator", "operation"), ("operation", "operator")])
