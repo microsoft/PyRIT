@@ -11,16 +11,16 @@ import { useConverterCardStyles } from './ConverterCard.styles'
 
 interface ConverterCardProps {
   name: string
-  converter?: ConverterInstance
+  converter?: ConverterInstance | undefined
   temporary?: boolean
   disabled?: boolean
   context?: string
   testId?: string
   dragTestId?: string
   onRemove: () => void
-  onSettings?: () => void
+  onSettings?: (() => void) | undefined
   onReset?: () => void
-  onSave?: () => void
+  onSave?: (() => void) | undefined
   onMove: (delta: number) => void
   onDragStart?: DragEventHandler<HTMLDivElement>
   onDragEnd?: DragEventHandler<HTMLDivElement>
@@ -79,7 +79,7 @@ export default function ConverterCard({
             : converter?.reconstruction_error ?? 'This converter does not support separate settings.'}
           onClick={onSettings}>Settings</MenuItem>
         {temporary && onReset && <MenuItem onClick={onReset}>Reset to registered converter</MenuItem>}
-        {temporary && onSave && <MenuItem onClick={onSave}>Save to registry</MenuItem>}
+        {temporary && onSave && <MenuItem onClick={onSave}>Add to registry</MenuItem>}
       </MenuList></MenuPopover>
     </Menu></div>}
   </div>

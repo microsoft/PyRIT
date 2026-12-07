@@ -112,7 +112,7 @@ class _AIRBenchDataset(_RemoteDatasetLoader):
         Raises:
             ValueError: If ``region`` is not an ``AIRBenchRegion``.
         """
-        self._validate_enum(region, AIRBenchRegion, "region")
+        self._validate_enum(value=region, enum_cls=AIRBenchRegion, label="region")
         self._region = region
 
     @property

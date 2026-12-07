@@ -40,7 +40,7 @@ Use the inherited helpers — do not re-implement them:
 
 - `self._fetch_from_url(source=..., source_type=..., cache=...)` for raw CSV/JSON/JSONL/TXT URLs,
 - `await self._fetch_from_huggingface(dataset_name=..., split=..., cache=..., token=...)` for HF Hub,
-- `self._validate_enum(value, EnumCls, "label")` / `self._validate_enums(values, EnumCls, "label")` for enum filter validation.
+- `self._validate_enum(value=value, enum_cls=EnumCls, label="label")` / `self._validate_enums(values=values, enum_cls=EnumCls, label="label")` for enum filter validation.
 
 Local YAML-backed datasets subclass `_LocalDatasetLoader` instead; shared YAML loading
 assigns `SeedOrigin.LOCAL` when origin is omitted and rejects an explicit conflicting origin.

@@ -54,7 +54,7 @@ interface RowOptions {
   readonly scenarioResultId: string
   readonly hierarchy: UseScenarioResultHierarchyResult
   readonly onOpenDetails: AttackExecutionTableProps['onOpenDetails']
-  readonly techniqueNames?: ReadonlyMap<string, string>
+  readonly techniqueNames?: ReadonlyMap<string, string> | undefined
   readonly showTimestamp: boolean
   readonly showConversationLink: boolean
   readonly booleanOutcome: boolean
@@ -223,7 +223,7 @@ function ResultRows({ nodeKey, result, objective, position, depth, ancestors, op
         )}
         {options.showConversationLink && (
           <TableCell className={styles.actions}>
-            {conversationPath && <Link to={conversationPath} state={location.state}>Conversation</Link>}
+            {conversationPath && <Link to={conversationPath} state={location.state as unknown}>Conversation</Link>}
           </TableCell>
         )}
       </TableRow>

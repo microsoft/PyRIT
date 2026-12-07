@@ -231,7 +231,8 @@ restores them when the session closes. SQL Server reports require SNAPSHOT
 support; analytics never changes server isolation settings or enables SQLite
 WAL automatically. Query errors propagate rather than returning empty reports.
 
-The optional SQLite compact-profile probe returns typed raw `RawAnalyticsProfile`
+The optional compact-profile probe (SQLite, and SQL Server for category and
+attack-type charts) returns typed raw `RawAnalyticsProfile`
 dictionaries with `source0` and optional `source1`/display fields, stored
 `outcome`, and result-ID `weight` for a caller to aggregate, not statistics.
 For converter axes, the bounded probe emits canonical name arrays so supported

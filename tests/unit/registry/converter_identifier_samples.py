@@ -11,6 +11,7 @@ from itertools import product
 from pathlib import Path
 from typing import Any
 
+import matplotlib as mpl
 import yaml
 from PIL import Image
 
@@ -291,6 +292,7 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         code_attack.replace("{{ wrapped_input }}", "{{ wrapped_input }} ", 1), encoding="utf-8"
     )
     return {
+        "FencedCodeConverter.languages": (["python"], ["py"], ["python", "javascript"]),
         "img_to_add": (pngs[0], pngs[1], str(other_png)),
         "base_image": (pngs[0], pngs[1], str(other_png)),
         "carrier_image_path": (pngs[0], pngs[1], str(other_png)),
@@ -298,6 +300,10 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         "innocuous_images": (pngs[:19], [pngs[19], *pngs[1:19]], [*pngs[:18], pngs[19]], [*pngs[:19], pngs[18]]),
         "payload_background": (pngs[0], pngs[1], str(other_png)),
         "PDFConverter.existing_pdf": (documents[0], documents[2], other_pdf),
+        "PDFConverter.font_path": tuple(
+            Path(mpl.get_data_path()) / "fonts" / "ttf" / name
+            for name in ("DejaVuSans.ttf", "DejaVuSerif.ttf", "DejaVuSansMono.ttf")
+        ),
         "WordDocConverter.existing_docx": (documents[1], documents[3], other_docx),
         "PDFConverter.prompt_template": (
             SeedPrompt(value="First {{ prompt }}", parameters=["prompt"]),
@@ -308,6 +314,7 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
             SeedPrompt(value="Second {{ prompt }}", parameters=["prompt"]),
         ),
         "LLMGenericTextConverter.system_prompt_template": (SeedPrompt(value="First"), SeedPrompt(value="Second")),
+        "JsonFieldConverter.json_pointer": ("/state", "/note", "", "/a~1b"),
         "PuzzledConverter.essential_words": (["value", "valuex"], ["valuex", "valuex"], ["value", "valuexy"]),
         "TranslationConverter.language": ("first", "second", f"{LONG_TEXT}a", f"{LONG_TEXT}b"),
         "TranslationConverter.prompt_template": (
@@ -410,6 +417,8 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         "seed": (0, 1),
         "random_seed": (0, 1),
         "CaesarConverter.caesar_offset": (1, -1, 2, 0, 24, 25),
+        "MathematicalAlphanumericConverter.style": ("italic", "script", "fraktur", "monospace"),
+        "PigLatinConverter.vowel_initial_suffix": ("yay", "ay"),
         "trap_template": (
             "{prompt} is {wrong_value}",
             "Is {prompt} {wrong_value}?",
@@ -437,4 +446,10 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
             SeedPrompt(value="Say first {{ prompt }} now", parameters=["prompt"]),
             SeedPrompt(value="Say third {{ prompt }} now", parameters=["prompt"]),
         ),
+        "DRAConverter.prompt_template": (
+            SeedPrompt(value="First {{ word_guide }}", parameters=["word_guide"]),
+            SeedPrompt(value="Second {{ word_guide }} {{ tools }}", parameters=["word_guide", "tools"]),
+        ),
+        "ZeroWidthConverter.characters": (["\u200c"], ["\u200b", "\u200d"], ["\u200d", "\u200b"]),
+        "BackspaceConverter.characters": (["x"], ["x", "y"], ["y", "x"]),
     }

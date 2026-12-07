@@ -5,7 +5,7 @@ import copy
 import math
 import uuid
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Self, cast
 
 if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
@@ -24,7 +24,6 @@ from pyrit.score.float_scale.float_scale_scorer import FloatScaleScorer
 from pyrit.score.observation.execution import _merge_observation_ids
 from pyrit.score.score_utils import ORIGINAL_FLOAT_VALUE_KEY
 from pyrit.score.scorer import Scorer, SnapshotParticipation, _set_snapshot_participation
-from pyrit.score.true_false.multi_label_true_false_scorer import MultiLabelTrueFalseScorer
 from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
 
 
@@ -70,8 +69,6 @@ class FloatScaleThresholdScorer(TrueFalseScorer):
         Raises:
             ValueError: If the threshold is non-finite or not in (0, 1].
         """
-        if isinstance(scorer, MultiLabelTrueFalseScorer):
-            raise ValueError("Multi-label true/false verdicts require TrueFalseScoreSelector, not a float threshold.")
         self._scorer = scorer
         self._threshold = threshold
         self._float_scale_aggregator = float_scale_aggregator
@@ -111,7 +108,7 @@ class FloatScaleThresholdScorer(TrueFalseScorer):
         """
         return self._scorer.get_chat_target()
 
-    def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> Scorer:
+    def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> Self:
         """
         Apply the policy to the wrapped float-scale scorer.
 
@@ -122,9 +119,7 @@ class FloatScaleThresholdScorer(TrueFalseScorer):
             Scorer: ``self`` when the wrapped scorer is unchanged, otherwise a copy wrapping
             the updated scorer.
         """
-        scoped_inner = cast(
-            "FloatScaleScorer", self._scorer.with_scorer_block_policy(raise_if_scorer_blocks=raise_if_scorer_blocks)
-        )
+        scoped_inner = self._scorer.with_scorer_block_policy(raise_if_scorer_blocks=raise_if_scorer_blocks)
         if scoped_inner is self._scorer:
             return self
         scoped = copy.copy(self)
