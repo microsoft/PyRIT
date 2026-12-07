@@ -1720,7 +1720,7 @@ async def test_an_edit_that_fixes_an_entry_that_couldnt_be_restored_comes_back_o
 
     assert (edit.status_code, edit.json()["running"]) == (200, False)
     assert runtime.state == "failed"
-    assert [failure["name"] for failure in runtime.status()["restore_failures"]] == ["ghost"]
+    assert [failure.name for failure in runtime.status().restore_failures] == ["ghost"]
     assert TargetRegistry.get_registry_singleton().instances.get("ghost") is None
 
     config = await runtime._load_async()
@@ -1729,7 +1729,7 @@ async def test_an_edit_that_fixes_an_entry_that_couldnt_be_restored_comes_back_o
     await apply_async(runtime)
 
     assert (runtime.state, runtime.outcome) == ("ready", "success")
-    assert runtime.status()["restore_failures"] == []
+    assert runtime.status().restore_failures == []
     assert isinstance(TargetRegistry.get_registry_singleton().instances.get("ghost"), OpenAIChatTarget)
 
 
