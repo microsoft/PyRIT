@@ -245,7 +245,13 @@ function getDisplayedScore(scores: DisplayScore[]): DisplayScore {
 function MessageScores({ scores, groupId }: { scores: DisplayScore[]; groupId: string | number }) {
   const styles = useMessageListStyles()
   const displayedScore = getDisplayedScore(scores)
-  const [selectedScoreId, setSelectedScoreId] = useState(displayedScore.id)
+  const [pickedScore, setPickedScore] = useState<{ displayedId: string; scoreId: string } | null>(null)
+  // A tab pick lasts only while the same score is displayed; drop it when another takes over (a human score, say).
+  if (pickedScore && pickedScore.displayedId !== displayedScore.id) {
+    setPickedScore(null)
+  }
+  const selectedScoreId = pickedScore?.scoreId ?? displayedScore.id
+  const setSelectedScoreId = (scoreId: string) => setPickedScore({ displayedId: displayedScore.id, scoreId })
   const [visibleCount, setVisibleCount] = useState(Infinity)
   const [isScorePopoverOpen, setIsScorePopoverOpen] = useState(false)
   const tabBarRef = useRef<HTMLDivElement>(null)

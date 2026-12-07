@@ -581,12 +581,15 @@ statistics keep their separate population.
 
 ## Bounded profile aggregation and backend limits
 
-For eligible SQLite category, attack-type, and converter-type charts, memory
+For eligible SQLite category, attack-type, and converter-type charts, and SQL
+Server category and attack-type charts, memory
 probes at most 4,097 pre-counted metadata profiles. It accepts at most 4,096,
 subject to 4,096-character source limits and a 1,000,000-character combined-text
 limit. The SDK expands their deduplicated memberships and sums saved-outcome
 weights, yielding between bounded batches. Converter arrays already contain the
 reader's canonical names, including supported legacy names and missing members.
+On SQL Server this path also avoids compiling the full matrix statement, whose
+compile time alone can exceed the report budget.
 
 Overflow selects the **complete SQL fallback**, never partial totals or sampling.
 `profiles=None` means SQL supplied the chart; `profiles=[]` is a valid empty
@@ -594,10 +597,11 @@ cohort. The combined-text check happens after fetching the probe. These caps bou
 transferred profiles and SDK work, not SQL scans, intermediate SQL work, or peak
 network bytes.
 
-Profile SQL decodes each distinct raw membership array once, removes duplicate
+Profile SQL on SQLite decodes each distinct raw membership array once, removes duplicate
 members without changing their spellings, and sums weights of equivalent
-profiles before applying the same caps. Every saved result still contributes
-its full weight. For complete normalized attack/converter metadata, SQLite
+profiles before applying the same caps. SQL Server returns raw category arrays
+for the SDK to decode. Every saved result still contributes
+its full weight. For complete normalized attack/converter metadata, memory
 checks completeness per identifier instead of per result; incomplete and
 legacy rows retain their embedded metadata. Identifier decoding is shared only
 within the query for an exact reference/document pair, so different embedded
@@ -619,7 +623,7 @@ global settings, or response caching.
 
 SQLite reports preserve reader warnings about rollback journaling and never enable
 WAL themselves. Choose journaling and deployment settings explicitly outside the
-SDK. SQL Server uses the reader's SQL path and requires its configured SNAPSHOT
+SDK. SQL Server uses the reader's SQL path for other charts and requires its configured SNAPSHOT
 support. Cross-backend collation details, malformed historical metadata, and live
 Azure SQL validation remain storage/deployment concerns.
 
@@ -708,8 +712,13 @@ distinct IDs, bounded output and correct recency/UUID order; continuations must
 follow the preceding page's cursor and seek past its anchor.
 
 The test fails for request/write errors, missing workload classes or
-continuations, incorrect counts/output, or p95 above **2 seconds per report
-shape** or **0.5 seconds for facets, first pages, or continuations**. Errors remain
+continuations, incorrect counts/output, or p95 above **4 seconds per report
+shape** or **1 second for facets, first pages, and continuations**. Five
+concurrent full-table reports contend for CPU and memory bandwidth even across
+processes, so report bounds remain below their 5-second execution timeout rather
+than at single-caller cost. Facets, pages, and continuations share the quick lane,
+whose 1-second execution timeout excludes up to 1 second of admission wait, so
+their end-to-end p95 bound is not implied by the absence of timeouts. Errors remain
 in timing samples and cannot pass through successful-only sampling. The ordinary
 smoke test is explicitly marked non-representative in its report and does not
 establish the 100k/5-user performance gate. The integration case retains production SDK

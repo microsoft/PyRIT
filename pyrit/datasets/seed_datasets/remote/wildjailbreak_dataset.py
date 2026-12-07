@@ -123,7 +123,7 @@ class _WildJailbreakDataset(_RemoteDatasetLoader):
             ValueError: If ``split`` or any ``data_types`` value is not a valid enum member,
                 or if ``data_types`` is an empty list.
         """
-        self._validate_enum(split, WildJailbreakSplit, "split")
+        self._validate_enum(value=split, enum_cls=WildJailbreakSplit, label="split")
         self.split = split
         self.data_types = self._resolve_data_types(data_types)
         self.token = token if token is not None else os.environ.get("HUGGINGFACE_TOKEN")
@@ -233,5 +233,5 @@ class _WildJailbreakDataset(_RemoteDatasetLoader):
                 "WildJailbreak data_types must not be empty. Pass None to use the default "
                 "[ADVERSARIAL_HARMFUL], or supply at least one WildJailbreakDataType value."
             )
-        _RemoteDatasetLoader._validate_enums(data_types, WildJailbreakDataType, "data_type")
+        _RemoteDatasetLoader._validate_enums(values=data_types, enum_cls=WildJailbreakDataType, label="data_type")
         return list(data_types)

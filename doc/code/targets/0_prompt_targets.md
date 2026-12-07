@@ -292,6 +292,7 @@ A `TargetConfiguration` composes three concerns:
 | `supports_responses`             | The target replies to requests. Defaults to `True`; write-only targets such as `TextTarget` and `AzureBlobStorageTarget` declare `False`. |
 | `input_modalities`               | The set of input modality combinations the target accepts (e.g. `{text}`, `{text, image_path}`).                                         |
 | `output_modalities`              | The set of output modality combinations the target produces.                                                                             |
+| `input_file_types`               | The file types accepted as `binary_path` input: MIME types (`application/pdf`), families (`text/*`), or `*/*` (the default) for any file. |
 
 Each target class defines defaults; instances can override individual capabilities when they depend on deployment configuration (e.g. `HTTPTarget`, `PlaywrightTarget`).
 
@@ -327,6 +328,13 @@ VISION_REQUIREMENTS = TargetRequirements(
     required_output_modalities=frozenset({frozenset({"text"})}),
 )
 VISION_REQUIREMENTS.validate(target=target)
+```
+
+A consumer that sends files lists their MIME types in `required_input_file_types`. The target must accept `binary_path` input, and its `input_file_types` must cover each listed type:
+
+```python
+PDF_REQUIREMENTS = TargetRequirements(required_input_file_types=frozenset({"application/pdf"}))
+PDF_REQUIREMENTS.validate(target=target)
 ```
 
 ### Adapting vs raising
@@ -386,6 +394,6 @@ The backend snapshots capabilities when a manual chat selects a target, with or 
 
 Like most of PyRIT, targets can be multi-modal.
 
-- [OpenAI Chat Target](./1_openai_chat_target.ipynb) (*text + image --> text*)
+- [OpenAI Chat Target](./1_openai_chat_target.ipynb) (*text + image + file --> text*)
 - [OpenAI Image Target](./3_openai_image_target.ipynb) (*text --> image* or *text + image --> image*)
 - [OpenAI TTS Target](./5_openai_tts_target.ipynb) (*text --> audio*) **Deprecated; scheduled for removal in 1.5.0.** Use `AzureSpeechTextToAudioConverter` for text-to-audio conversion.
