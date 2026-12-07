@@ -306,17 +306,6 @@ export const useScenarioRunPageStyles = makeStyles({
       gridTemplateColumns: 'repeat(2, minmax(6rem, 1fr))',
     },
   },
-  executionHistory: {
-    marginBottom: tokens.spacingVerticalM,
-  },
-  executionHistoryMetrics: {
-    display: 'grid',
-    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-    gap: tokens.spacingHorizontalM,
-    [NARROW_VIEWPORT_QUERY]: {
-      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-    },
-  },
   displayGroupMetric: {
     display: 'flex',
     flexDirection: 'column',

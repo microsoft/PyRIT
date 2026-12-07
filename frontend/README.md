@@ -184,11 +184,12 @@ metrics have an explicit unavailable state and a link to the scorer-metrics guid
 When an objective has multiple planned trials, **Atomic attack groups** groups
 those results by objective.
 Each objective card shows its verdict and expands into numbered trials, with
-older executions available separately. Headers for groups with multiple
-trials show objective ASR, trial ASR, completion, and current errors.
-Expand **Execution history** within a group to see current trial errors,
-historical execution errors, and retries. Successful resume clears current
-errors without erasing execution history. Metrics use server summaries, not
+older executions available separately. All group headers retain Completed,
+Attack success, Errors, and Retries. For groups with multiple trials, check
+**Show trial metrics** above the groups to switch completion and attack success
+from objectives (the default) to trials. An objective is complete once all its
+planned trials have recorded results; its verdict can be available earlier.
+Errors and retries retain execution history in either view. Metrics use server summaries, not
 the currently loaded result rows. See the shared
 [scenario analytics policy](../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
 for populations and verdict rules.

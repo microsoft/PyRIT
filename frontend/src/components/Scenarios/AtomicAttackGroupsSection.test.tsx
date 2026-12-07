@@ -111,6 +111,7 @@ describe('AtomicAttackGroupsSection', () => {
       expect(screen.queryByRole('group', { name: 'Trial ASR' })).not.toBeInTheDocument()
       expect(screen.queryByRole('group', { name: 'Historical execution errors' })).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Execution history' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('checkbox', { name: 'Show trial metrics' })).not.toBeInTheDocument()
       expect(screen.getByRole('group', { name: 'Completed' })).toHaveTextContent('1/1')
       expect(screen.getByRole('group', { name: 'Attack success' })).toHaveTextContent('0%')
       expect(screen.getByRole('group', { name: 'Errors' })).toHaveTextContent('1')
@@ -138,13 +139,18 @@ describe('AtomicAttackGroupsSection', () => {
     expect(screen.queryByRole('button', { name: 'Expand trials for prompt_sending: Allow objective' })).not.toBeInTheDocument()
     expect(within(screen.getByRole('table', { name: 'expected: REFUSE attack results' }))
       .getByRole('row', { name: 'View attack details for single: Allow objective' })).toBeVisible()
-    expect(screen.getByRole('group', { name: 'Objective ASR' })).toBeVisible()
+    expect(screen.getByRole('checkbox', { name: 'Show trial metrics' })).toBeInTheDocument()
+    expect(screen.getByText('Show trial metrics')).toBeVisible()
   })
 
-  it('keeps current metrics visible and historical errors and retries behind expansion', async () => {
+  it('switches completion and success between objectives and trials while keeping errors and retries visible', async () => {
     const user = userEvent.setup()
     const summary: ScenarioProgressSummary = {
       ...SUMMARY,
+      seed_groups: Array.from({ length: 14 }, (_, index) => ({
+        ...COUNTS, id: `seed-${index}`,
+        objective_summaries: [{ ...OBJECTIVE, seed_group_id: `seed-${index}`, pending: 0 }],
+      })),
       display_groups: [{
         ...COUNTS, id: 'refuse', display_group: 'expected: REFUSE',
         atomic_attack_names: ['trial attack'], atomic_group_ids: TRIAL_IDS,
@@ -162,35 +168,59 @@ describe('AtomicAttackGroupsSection', () => {
       }],
     }
     render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={summary} hierarchy={makeHierarchy('loading')} /></TestWrapper>)
-    const objectiveAsr = within(screen.getByRole('group', { name: 'Objective ASR' }))
+    const toggle = screen.getByRole('checkbox', { name: 'Show trial metrics' })
+    expect(toggle).not.toBeChecked()
+    const objectiveAsr = within(screen.getByRole('group', { name: 'Attack success' }))
     expect(objectiveAsr.getByText('42.9%')).toBeInTheDocument()
     expect(objectiveAsr.getByText('6/14 decided objectives')).toBeInTheDocument()
-    const trialAsr = within(screen.getByRole('group', { name: 'Trial ASR' }))
+    expect(screen.getByRole('group', { name: 'Completed' })).toHaveTextContent('14/14')
+    expect(screen.getByRole('group', { name: 'Errors' })).toHaveTextContent('17')
+    expect(screen.getByRole('group', { name: 'Retries' })).toHaveTextContent('17')
+    expect(screen.queryByRole('button', { name: 'Execution history' })).not.toBeInTheDocument()
+    await user.click(toggle)
+    const trialAsr = within(screen.getByRole('group', { name: 'Attack success' }))
     expect(trialAsr.getByText('20%')).toBeInTheDocument()
     expect(trialAsr.getByText('14/70 decided trials')).toBeInTheDocument()
-    expect(screen.getByRole('group', { name: 'Trials completed' })).toHaveTextContent('70/70')
-    expect(screen.getByRole('group', { name: 'Errors' })).toHaveTextContent('0')
+    expect(screen.getByRole('group', { name: 'Completed' })).toHaveTextContent('70/70')
+    expect(screen.getByRole('group', { name: 'Errors' })).toHaveTextContent('17')
     expect(screen.queryByRole('group', { name: 'Current trial errors' })).not.toBeInTheDocument()
     expect(screen.queryByRole('group', { name: 'Historical execution errors' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: 'Retries' })).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Execution history', expanded: false }))
-    expect(screen.getByRole('group', { name: 'Current trial errors' })).toHaveTextContent('0')
-    expect(screen.getByRole('group', { name: 'Historical execution errors' })).toHaveTextContent('17')
     expect(screen.getByRole('group', { name: 'Retries' })).toHaveTextContent('17')
-    await user.click(screen.getByRole('button', { name: 'Execution history', expanded: true }))
-    expect(screen.queryByRole('group', { name: 'Historical execution errors' })).not.toBeInTheDocument()
-    expect(screen.getByRole('group', { name: 'Errors' })).toHaveTextContent('0')
+    await user.click(toggle)
+    expect(screen.getByRole('group', { name: 'Completed' })).toHaveTextContent('14/14')
+    expect(screen.getByRole('group', { name: 'Attack success' })).toHaveTextContent('42.9%')
   })
 
   it('does not substitute trial success or historical errors for unavailable objective and current-error metrics', async () => {
     const user = userEvent.setup()
     const summary = { ...SUMMARY, techniques: [SUMMARY.techniques[0]] }
     render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={summary} hierarchy={makeHierarchy('loading')} /></TestWrapper>)
-    expect(screen.getByRole('group', { name: 'Objective ASR' })).toHaveTextContent('Unavailable')
-    expect(screen.getByRole('group', { name: 'Errors' })).toHaveTextContent('Unavailable')
-    await user.click(screen.getByRole('button', { name: 'Execution history' }))
-    expect(screen.getByRole('group', { name: 'Current trial errors' })).toHaveTextContent('Unavailable')
-    expect(screen.getByRole('group', { name: 'Historical execution errors' })).toHaveTextContent('1')
+    expect(screen.getByRole('group', { name: 'Attack success' })).toHaveTextContent('Unavailable')
+    expect(screen.getByRole('group', { name: 'Completed' })).toHaveTextContent('Unavailable')
+    expect(screen.getByRole('group', { name: 'Errors' })).toHaveTextContent('1')
+    await user.click(screen.getByRole('checkbox', { name: 'Show trial metrics' }))
+    expect(screen.getByRole('group', { name: 'Attack success' })).toHaveTextContent('Unavailable')
+    expect(screen.getByRole('group', { name: 'Completed' })).toHaveTextContent('4/5')
+  })
+
+  it('does not mark an objective complete just because its verdict is available, or change singleton metrics', async () => {
+    const user = userEvent.setup()
+    const summary: ScenarioProgressSummary = {
+      ...SUMMARY,
+      display_groups: SUMMARY.techniques.map((group) => ({
+        ...group, objective_outcomes: {
+          ...OBJECTIVE.outcomes, failures: 1, errors: 0, total_results: 1, total_decided: 1,
+          outcome_shares: { success: 0, failure: 1, error: 0, undetermined: 0 },
+        }, outcomes: OBJECTIVE.outcomes,
+      })),
+    }
+    render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={summary} hierarchy={makeHierarchy('loading')} /></TestWrapper>)
+    const repeated = within(screen.getAllByRole('group', { name: 'Completed' })[0])
+    expect(repeated.getByText('0/1')).toBeInTheDocument()
+    expect(screen.getAllByRole('group', { name: 'Completed' })[1]).toHaveTextContent('4/5')
+    await user.click(screen.getByRole('checkbox', { name: 'Show trial metrics' }))
+    for (const metric of screen.getAllByRole('group', { name: 'Completed' })) expect(metric).toHaveTextContent('4/5')
+    expect(screen.getAllByRole('group', { name: 'Attack success' })[1]).toHaveTextContent('0%')
   })
 
   it('keeps expected-response sections and objective verdicts before plan seeds have loaded', () => {
