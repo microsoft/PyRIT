@@ -9,7 +9,7 @@ Creates ``AgentConversationEntries`` for each conversation's header and
 Agent messages are kept apart from ``PromptMemoryEntries``.
 
 Revision ID: ffd3cf3adbd9
-Revises: 5c6cb7e7554e
+Revises: e01744b2524b
 Create Date: 2026-11-17 12:00:00.000000
 """
 
@@ -22,7 +22,7 @@ from pyrit.memory.memory_models import CustomUUID, UTCDateTime
 
 # revision identifiers, used by Alembic.
 revision: str = "ffd3cf3adbd9"
-down_revision: str | None = "5c6cb7e7554e"
+down_revision: str | None = "e01744b2524b"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
