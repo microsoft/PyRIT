@@ -422,6 +422,32 @@ async def test_remote_parented_span_leaves_an_evicted_trace_unavailable_async() 
         assert "trace_evicted" in observation.payload.coverage.reasons
 
 
+async def test_withdrawn_completions_of_traces_without_spans_are_not_kept_forever_async() -> None:
+    capture = LocalTraceCapture(max_spans=2)
+    try:
+        ignored = []
+        for _ in range(12):
+            agent = capture.tracer.start_span("agent", context=Context())
+            trace_id = f"{agent.get_span_context().trace_id:032x}"
+            capture.client.mark_complete(trace_ids=[trace_id])
+            capture.tracer.start_span("child", context=trace.set_span_in_context(agent)).end()
+            agent.end()
+            ignored.append(trace_id)
+        worker_trace = "ab" * 16
+        capture.client.mark_complete(trace_ids=[worker_trace])
+        capture.tracer.start_span("worker", context=_remote_parent(worker_trace)).end()
+        for _ in range(3):
+            await _send_async(_AgentTarget(capture=capture))
+        late_after_churn = set(capture.client._late)
+        capture.client.record_capture_failure()
+        late_after_failure = set(capture.client._late)
+    finally:
+        capture.close()
+
+    assert worker_trace not in late_after_churn
+    assert late_after_failure.isdisjoint(ignored)
+
+
 async def test_root_ending_during_a_child_export_waits_for_it_async(capture: LocalTraceCapture) -> None:
     exporting, release = threading.Event(), threading.Event()
     export = InMemoryTraceExporter.export
