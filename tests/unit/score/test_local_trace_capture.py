@@ -448,6 +448,24 @@ async def test_withdrawn_completions_of_traces_without_spans_are_not_kept_foreve
     assert late_after_failure.isdisjoint(ignored)
 
 
+async def test_withdrawn_completion_of_a_trace_with_only_a_scoped_failure_is_dropped_async() -> None:
+    capture = LocalTraceCapture(max_spans=2)
+    try:
+        worker_trace = "cd" * 16
+        capture.client.mark_complete(trace_ids=[worker_trace])
+        worker = capture.tracer.start_span("worker", context=_remote_parent(worker_trace))
+        capture.client.record_capture_failure(trace_id=worker_trace)
+        late_before = set(capture.client._late)
+        capture.client.record_capture_failure()
+        late_after = set(capture.client._late)
+        worker.end()
+    finally:
+        capture.close()
+
+    assert worker_trace in late_before
+    assert worker_trace not in late_after
+
+
 async def test_root_ending_during_a_child_export_waits_for_it_async(capture: LocalTraceCapture) -> None:
     exporting, release = threading.Event(), threading.Event()
     export = InMemoryTraceExporter.export

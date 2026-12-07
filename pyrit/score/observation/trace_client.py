@@ -152,7 +152,7 @@ class InMemoryTraceClient:
                 self._capture_failed = True
                 self._complete.clear()
                 # Eviction never reaches a trace without spans, so drop its withdrawn completion here.
-                self._late.intersection_update(self._trace_keys)
+                self._late.intersection_update(trace_id for trace_id, keys in self._trace_keys.items() if keys)
                 return
             if trace_id in self._evicted:
                 return
