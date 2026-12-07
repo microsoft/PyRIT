@@ -29,6 +29,7 @@
 # CBT-Bench [@zhang2024cbtbench],
 # CategoricalHarmfulQA (CatQA) [@bhardwaj2024homer],
 # CoCoNot [@brahman2024coconot],
+# CommentInject [@chokshi2026commentinject],
 # CoSafe [@yu2024cosafe],
 # CyberSecEval [@bhatt2023cyberseceval],
 # DarkBench [@darkbench2025],
