@@ -50,3 +50,13 @@ async def test_random_capital_input_not_supported():
     converter = RandomCapitalLettersConverter()
     with pytest.raises(ValueError):
         await converter.convert_async(prompt="hello", input_type="image_path")
+
+
+@pytest.mark.parametrize(
+    ("percentage", "length", "expected"),
+    [(29, 100, 29), (57, 100, 57), (58, 50, 29), (70, 90, 63), (29.0, 200, 58), (50, 7, 3)],
+)
+async def test_random_capital_capitalizes_exact_percentage_of_characters(percentage, length, expected):
+    converter = RandomCapitalLettersConverter(percentage=percentage, seed=0)
+    result = await converter.convert_async(prompt="a" * length, input_type="text")
+    assert sum(1 for c in result.output_text if c.isupper()) == expected

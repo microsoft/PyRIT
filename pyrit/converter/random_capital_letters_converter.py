@@ -98,7 +98,8 @@ class RandomCapitalLettersConverter(Converter):
         if not self.is_percentage(percentage):
             logger.error(f"Percentage number {percentage} cannot be higher than 100 and lower than 1.")
             raise ValueError(f"Percentage number {percentage} cannot be higher than 100 and lower than 1.")
-        target_count = int(len(prompt) * (percentage / 100))
+        # Multiply before dividing: int(100 * (29 / 100)) is 28 in floating point, int(100 * 29 / 100) is 29.
+        target_count = int(len(prompt) * percentage / 100)
         random_positions = self.generate_random_positions(len(prompt), target_count)
         output = list(prompt)
         for pos in random_positions:
