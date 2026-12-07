@@ -50,7 +50,8 @@ class HarmDefinition(BaseModel):
         scale_descriptions (list[ScaleDescription]): List of scale descriptions defining score levels.
         source_path (str | None): The path to the YAML file this was loaded from.
         harm_category (str | None): The ``HarmCategory`` or ``HarmCategoryPillar`` name this definition
-            scores (e.g., "VIOLENT_CONTENT", "PRIVACY"), or None if no member fits. See ``dataset_label``.
+            scores (e.g., "VIOLENT_CONTENT", "PRIVACY"), or None if the definition declares none. See
+            ``dataset_label``.
 
     """
 
