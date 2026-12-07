@@ -79,7 +79,7 @@ class UnicodeConfusableConverter(Converter):
                 f"Invalid source package: {source_package}. Please choose 'confusable_homoglyphs', "
                 "'confusables', or 'cyrillic_homoglyph'"
             )
-        if budget is not None and (isinstance(budget, bool) or budget < 1):
+        if budget is not None and (isinstance(budget, bool) or not isinstance(budget, int) or budget < 1):
             raise ValueError(f"budget must be a positive integer or None, got {budget!r}")
         self._source_package: Literal["confusable_homoglyphs", "confusables", "cyrillic_homoglyph"] = source_package
         self._deterministic = deterministic

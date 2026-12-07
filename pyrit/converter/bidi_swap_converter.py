@@ -70,7 +70,7 @@ class BidiSwapConverter(Converter):
         """
         super().__init__()
 
-        if isinstance(budget, bool) or budget < 1:
+        if isinstance(budget, bool) or not isinstance(budget, int) or budget < 1:
             raise ValueError(f"budget must be a positive integer, got {budget!r}")
 
         self._budget = budget

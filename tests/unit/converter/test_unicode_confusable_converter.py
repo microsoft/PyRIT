@@ -264,7 +264,7 @@ async def test_budget_empty_prompt_stays_empty() -> None:
     assert result.output_text == ""
 
 
-@pytest.mark.parametrize("budget", [0, -2, True])
+@pytest.mark.parametrize("budget", [0, -2, True, 2.0, 1.5, "2"])
 def test_invalid_budget_raises(budget: int) -> None:
     with pytest.raises(ValueError, match="budget must be a positive integer"):
         UnicodeConfusableConverter(budget=budget)
