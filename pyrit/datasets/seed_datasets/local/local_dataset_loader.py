@@ -57,9 +57,12 @@ class _LocalDatasetLoader(SeedDatasetProvider):
             self._dataset_name = file_path.stem
             return
 
-        # A malformed declaration raises where the dataset declares it, as a remote provider's does.
-        self.license = read_yaml_dataset_license(dataset)
-        self.paper = read_yaml_dataset_paper(dataset)
+        # Read outside the try so a malformed declaration raises instead of falling back to the file name.
+        try:
+            self.license = read_yaml_dataset_license(dataset)
+            self.paper = read_yaml_dataset_paper(dataset)
+        except ValueError as exc:
+            raise ValueError(f"Dataset file '{file_path}' declares an invalid license or paper: {exc}") from exc
 
     @property
     def dataset_name(self) -> str:

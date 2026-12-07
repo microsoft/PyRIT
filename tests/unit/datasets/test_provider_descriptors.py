@@ -319,8 +319,11 @@ async def test_local_dataset_with_a_malformed_declaration_raises_async(
         path.write_text, f"dataset_name: local\n{declaration}seeds:\n  - value: hello\n", encoding="utf-8"
     )
 
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match=message) as raised:
         await asyncio.to_thread(_LocalDatasetLoader, file_path=path)
+
+    # Building every provider reads every file, so the error names the file that is malformed.
+    assert str(path) in str(raised.value)
 
 
 async def test_docstring_description_drops_loader_wording_and_citation_keys_async() -> None:
