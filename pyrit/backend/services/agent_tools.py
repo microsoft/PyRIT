@@ -64,13 +64,13 @@ class AgentLookupRecorder:
     async def _start_scan_async(self, *, arguments: dict[str, Any]) -> tuple[str, bool]:
         if self._operator is not None:
             arguments = _with_operator_label(arguments, operator=self._operator)
+        arguments = _with_scan_id_field(arguments)
         start = len(self.scan_starts)
         self.scan_starts.append(None)
         text, failed = await self._call_async(name=self.START_SCAN_TOOL, arguments=arguments)
         if failed:
             del self.scan_starts[start]
         else:
-            # The ID is missing when the agent's response_fields left it out.
             self.scan_starts[start] = _scan_id(text)
         return text, failed
 
@@ -89,12 +89,15 @@ class _RestTool(Tool):
         return await self._recorder._call_tool_async(name=self.name, arguments=arguments)
 
 
+_SCAN_ID_FIELD = "scenario_result_id"
+
+
 def _scan_id(text: str) -> str | None:
     try:
         summary = json.loads(text)
     except ValueError:
         return None
-    scan_id = summary.get("scenario_result_id") if isinstance(summary, dict) else None
+    scan_id = summary.get(_SCAN_ID_FIELD) if isinstance(summary, dict) else None
     return scan_id if isinstance(scan_id, str) else None
 
 
@@ -107,3 +110,11 @@ def _with_operator_label(arguments: dict[str, Any], *, operator: str) -> dict[st
         **arguments,
         "body": {**body, "labels": {**(labels if isinstance(labels, dict) else {}), "operator": operator}},
     }
+
+
+def _with_scan_id_field(arguments: dict[str, Any]) -> dict[str, Any]:
+    # A started scan's ID must come back even when the agent asks for only some fields, so its turn can report it.
+    fields = arguments.get(RestToolset.RESPONSE_FIELDS)
+    if not isinstance(fields, list) or not fields or _SCAN_ID_FIELD in fields:
+        return arguments
+    return {**arguments, RestToolset.RESPONSE_FIELDS: [*fields, _SCAN_ID_FIELD]}

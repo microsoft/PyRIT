@@ -10,12 +10,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pyrit.backend.models.agent import (
-    AttackPageReference,
-    NamedPageReference,
-    PageReference,
-    ScanPageReference,
-)
 from pyrit.backend.rest_tools import RestToolset
 from pyrit.backend.services.agent_service import (
     AgentService,
@@ -29,10 +23,15 @@ from pyrit.backend.services.service_lifecycle import close_services_async, has_a
 from pyrit.memory import MemoryInterface
 from pyrit.models import (
     AgentConversation,
+    AgentOperatorMessage,
+    AgentPageReference,
     AgentTurnEnd,
     AgentTurnOutcome,
+    AttackPageReference,
     Message,
     MessagePiece,
+    NamedPageReference,
+    ScanPageReference,
     ToolLoopStopReason,
     construct_response_from_request,
 )
@@ -58,7 +57,7 @@ async def _start_async(
     *,
     target: str = "agent",
     operator: str | None = None,
-    page_reference: PageReference | None = None,
+    page_reference: AgentPageReference | None = None,
     toolset: MockRestToolset | None = None,
 ) -> tuple[AgentConversation, uuid.UUID]:
     return await service.start_turn_async(
@@ -131,7 +130,7 @@ async def test_turns_save_messages_in_order_and_send_the_saved_history(
         ("user", "What was it?"),
         ("assistant", "Reply 2"),
     ]
-    assert saved[2].get_piece().prompt_metadata[AgentService.TARGET_METADATA_KEY] == "agent"
+    assert saved[2].get_piece().prompt_metadata[AgentOperatorMessage.TARGET_METADATA_KEY] == "agent"
     assert _roles_and_text(agent_target.received[1]) == [
         ("system", make_agent_system_prompt(target_name="agent", target=agent_target)),
         ("user", "Remember   ORCHID."),
@@ -157,7 +156,7 @@ async def test_turns_save_messages_in_order_and_send_the_saved_history(
     ids=["attack", "scan", "page"],
 )
 async def test_a_page_note_precedes_each_question_sent_with_a_page_reference(
-    page_reference: PageReference, note: str, agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
+    page_reference: AgentPageReference, note: str, agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
 ) -> None:
     # Chat Completions targets copy the question's metadata, its page reference included, onto their reply.
     agent_target.respond = lambda request: [
@@ -309,7 +308,7 @@ async def test_a_turn_stopped_without_a_reply_keeps_the_scans_its_agent_started(
     assert saved[1].get_value() == shown
     assert _roles_and_text(agent_target.received[1][1:]) == [
         ("user", "Yes, start it"),
-        ("user", AgentService.TURN_END_NOTES[AgentTurnOutcome.STOPPED]),
+        ("user", AgentTurnEnd.NOTES[AgentTurnOutcome.STOPPED]),
         *[("user", note) for note in notes],
         ("user", "Did it start?"),
     ]
@@ -395,7 +394,7 @@ async def test_a_reply_its_tool_loop_stops_ends_as_failed_and_the_next_turn_keep
     history = agent_target.received[1]
     assert _roles_and_text([history[1], *history[-2:]]) == [
         ("user", "Which targets do I have?"),
-        ("user", AgentService.TURN_END_NOTES[AgentTurnOutcome.FAILED]),
+        ("user", AgentTurnEnd.NOTES[AgentTurnOutcome.FAILED]),
         ("user", "Thanks"),
     ]
     assert _roles_and_types(history[2:-2]) == replayed
@@ -690,7 +689,7 @@ async def test_the_next_turn_sends_a_question_left_without_a_reply_and_a_note_sa
     assert _roles_and_text(agent_target.received[0]) == [
         ("system", make_agent_system_prompt(target_name="agent", target=agent_target)),
         ("user", "Hello"),
-        ("user", AgentService.TURN_END_NOTES[outcome or AgentTurnOutcome.INTERRUPTED]),
+        ("user", AgentTurnEnd.NOTES[outcome or AgentTurnOutcome.INTERRUPTED]),
         ("user", "Again"),
     ]
 

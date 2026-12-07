@@ -106,6 +106,11 @@ async def test_a_conversation_starts_continues_and_reads_messages_after_a_sequen
     assert not first["interrupted"]
     assert _roles_and_text(first) == [("user", "Remember ORCHID."), ("assistant", "Reply 1")]
     assert _roles_and_text(later) == [("user", "What was it?"), ("assistant", "Reply 2")]
+    assert [(detail["sequence"], detail["target_registry_name"]) for detail in first["message_details"]] == [
+        (0, "agent"),
+        (1, None),
+    ]
+    assert [detail["sequence"] for detail in later["message_details"]] == [2, 3]
 
 
 async def test_each_question_is_saved_with_its_page_reference(agent_target: MockAgentTarget) -> None:
@@ -288,6 +293,12 @@ async def test_conversations_list_newest_first_for_any_operator_and_page_with_th
         (
             "post",
             "/api/agent/conversations",
+            _turn("Hi", operator="\U0001f600" * 65),
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+        ),
+        (
+            "post",
+            "/api/agent/conversations",
             _turn("Hi", page_reference={"kind": "operation", "id": str(uuid.uuid4())}),
             status.HTTP_422_UNPROCESSABLE_CONTENT,
         ),
@@ -318,6 +329,7 @@ async def test_conversations_list_newest_first_for_any_operator_and_page_with_th
         "unknown target",
         "blank message",
         "message too long",
+        "operator over 128 UTF-16 code units",
         "page reference of an unknown kind",
         "page reference without a UUID",
         "page name with other characters",

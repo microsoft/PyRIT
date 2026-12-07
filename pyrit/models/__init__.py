@@ -22,7 +22,18 @@ from typing import TYPE_CHECKING
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
-    from pyrit.models.agent_conversation import AgentConversation, AgentTurnEnd, AgentTurnOutcome
+    from pyrit.models.agent_conversation import (
+        AgentConversation,
+        AgentLookup,
+        AgentMessageDetails,
+        AgentOperatorMessage,
+        AgentPageReference,
+        AgentTurnEnd,
+        AgentTurnOutcome,
+        AttackPageReference,
+        NamedPageReference,
+        ScanPageReference,
+    )
     from pyrit.models.analytics import (
         AttackAnalyticsCell,
         AttackAnalyticsConverterDirection,
@@ -438,8 +449,15 @@ _LAZY_EXPORTS: dict[str, str] = {
     "GCGSeedMetadata": "pyrit.models.seeds",
     "AdversarialPrompts": "pyrit.models.seeds.adversarial_prompts",
     "AgentConversation": "pyrit.models.agent_conversation",
+    "AgentLookup": "pyrit.models.agent_conversation",
+    "AgentMessageDetails": "pyrit.models.agent_conversation",
+    "AgentOperatorMessage": "pyrit.models.agent_conversation",
+    "AgentPageReference": "pyrit.models.agent_conversation",
     "AgentTurnEnd": "pyrit.models.agent_conversation",
     "AgentTurnOutcome": "pyrit.models.agent_conversation",
+    "AttackPageReference": "pyrit.models.agent_conversation",
+    "NamedPageReference": "pyrit.models.agent_conversation",
+    "ScanPageReference": "pyrit.models.agent_conversation",
     "AssertBehaviorCategory": "pyrit.models.seeds.assert_generation",
     "AssertBehaviorDefinition": "pyrit.models.seeds.assert_generation",
     "AssertBehaviorPreset": "pyrit.models.seeds.assert_generation",

@@ -8,6 +8,7 @@ import pytest
 
 from pyrit.common.pagination import DecodedKeysetCursor
 from pyrit.memory import MemoryInterface
+from pyrit.memory.memory_models import AgentMessageEntry
 from pyrit.models import AgentConversation, AgentTurnEnd, AgentTurnOutcome, Message, MessagePiece
 
 CREATED_AT = datetime(2026, 1, 1, tzinfo=UTC)
@@ -80,6 +81,14 @@ async def test_agent_message_pieces_read_back_in_the_order_they_were_saved(sqlit
 
     saved = await sqlite_instance.get_agent_messages_async(conversation_id=conversation.id)
     assert [piece.original_value for piece in saved[-1].message_pieces] == ["first", "second", "third"]
+
+
+def test_agent_message_saved_with_a_field_this_version_lacks_still_reads_back() -> None:
+    piece = MessagePiece(role="user", conversation_id=str(uuid.uuid4()), original_value="Hello", sequence=0)
+    entry = AgentMessageEntry(piece)
+    entry.piece = {**entry.piece, "added_by_a_later_version": True}
+
+    assert entry.get_message_piece() == piece
 
 
 async def test_agent_conversation_operators_are_listed_once_each(sqlite_instance: MemoryInterface) -> None:

@@ -70,3 +70,29 @@ async def test_only_a_scan_start_is_labeled_with_the_conversation_operator(
     sent = {"body": {"scenario_name": "airt.jailbreak", "labels": sent_labels}}
     assert [arguments for _, arguments, _ in toolset.calls] == [sent]
     assert recorder.lookups[0].arguments == sent
+
+
+@pytest.mark.parametrize(
+    ("response_fields", "sent_fields"),
+    [
+        (["status"], ["status", "scenario_result_id"]),
+        (["status", "scenario_result_id"], ["status", "scenario_result_id"]),
+        (None, None),
+    ],
+    ids=["fields without the ID", "fields with the ID", "no fields"],
+)
+async def test_a_scan_start_always_asks_for_its_id(
+    response_fields: list[str] | None, sent_fields: list[str] | None
+) -> None:
+    arguments: dict[str, object] = {"body": {"scenario_name": "airt.jailbreak"}}
+    if response_fields is not None:
+        arguments["response_fields"] = response_fields
+    toolset = MockRestToolset(results={"start_scenario_run": {"scenario_result_id": "s1"}})
+    recorder = AgentLookupRecorder(toolset=toolset, authorization=None)
+    (tool,) = await recorder.get_tools_async()
+
+    await tool.execute_async(arguments=arguments)
+
+    ((_, sent, _),) = toolset.calls
+    assert sent.get("response_fields") == sent_fields
+    assert recorder.scan_starts == ["s1"]

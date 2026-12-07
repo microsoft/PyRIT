@@ -668,8 +668,10 @@ class AgentMessageEntry(Base):
         Returns:
             MessagePiece: The stored piece.
         """
+        # A row saved by a newer PyRIT may hold fields this version's MessagePiece doesn't have.
+        known = {key: value for key, value in self.piece.items() if key in MessagePiece.model_fields}
         return MessagePiece.model_validate(
-            {**self.piece, "id": self.id, "conversation_id": str(self.conversation_id), "sequence": self.sequence}
+            {**known, "id": self.id, "conversation_id": str(self.conversation_id), "sequence": self.sequence}
         )
 
 

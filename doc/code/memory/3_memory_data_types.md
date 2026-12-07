@@ -148,6 +148,14 @@ A conversation belongs to one attack execution. Registering a conversation that 
 
 During execution the ID is available as `AttackContext.attack_result_id`, and `get_current_attack_result_id()` from `pyrit.common.attack_result_scope` returns it to any code running within the attack, including targets, scorers and converters. Manual sends establish the same scope with their existing attack result ID. A custom target can read it before it sends and pass it to the system under test, which can then tag the files, logs or traces it writes for that attack.
 
+## Agent Conversations
+
+[`AgentConversation`](../../../pyrit/models/agent_conversation.py) is the header of a conversation with Co-PyRIT's agent: its `id`, `operator`, the `owner_principal` allowed to continue it, a `title`, and `created_at` and `updated_at` times. Headers are stored in the `AgentConversationEntries` table.
+
+The conversation's messages are ordinary `Message` objects stored in the `AgentMessageEntries` table, one row per `MessagePiece`. The piece's ID, conversation, and sequence are columns and the rest of the piece is JSON, so a row saved by a newer PyRIT still loads. These tables are separate from `PromptMemoryEntries`, so attack queries, scoring, and analytics never see agent messages. Use `add_agent_conversation_async`, `add_agent_messages_async`, `get_agent_conversation_async`, `get_agent_messages_async`, and `get_agent_conversations_async` to work with them.
+
+A message's `prompt_metadata` records which agent target an operator's message was sent to, the page the operator was viewing, and, for a turn that ended without a reply, how it ended. `AgentOperatorMessage`, `AgentTurnEnd`, and `AgentMessageDetails` read these values; a value this version doesn't recognize reads as `None`.
+
 (componentidentifiers)=
 ## ComponentIdentifiers
 
