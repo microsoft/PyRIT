@@ -4,6 +4,7 @@
 import asyncio
 import json
 import threading
+from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -442,10 +443,14 @@ def test_inject_replaces_placeholders_in_headers_and_footers(tmp_path: Path) -> 
     footer_table = section.footer.add_table(rows=1, cols=1, width=section.page_width)
     footer_table.cell(0, 0).text = "FooterTable {{INJECTION_PLACEHOLDER}}"
 
-    # Add a second section linked to the first to cover deduplication of shared header/footer XML.
+    # Keep inherited headers alongside explicit references to the same parts.
     second_section = document.add_section()
     second_section.header.is_linked_to_previous = True
     second_section.footer.is_linked_to_previous = True
+    shared_section = document.add_section()
+    references = document.sections[0]._sectPr.xpath("w:headerReference | w:footerReference")
+    for index, reference in enumerate(references):
+        shared_section._sectPr.insert(index, deepcopy(reference))
     document.save(existing_docx_path)
 
     converter = WordDocConverter(existing_docx=existing_docx_path)
