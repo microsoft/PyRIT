@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
+DISPLAY_NAME = "Promptfoo"
+
 if TYPE_CHECKING:
     from pyrit.scenario.scenarios.promptfoo.hallucination import Hallucination
     from pyrit.scenario.scenarios.promptfoo.promptfoo_scenario import PromptfooScenario
