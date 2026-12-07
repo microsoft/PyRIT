@@ -51,6 +51,7 @@ if TYPE_CHECKING:
         TechniqueTokenResolution,
         converter_name_from_modifier,
         parse_technique_token,
+        resolve_preset_techniques,
         resolve_technique_tokens,
     )
 
@@ -90,6 +91,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "parse_technique_token": "pyrit.scenario.core.technique_tokens",
     "resolve_technique_factories": "pyrit.scenario.core._technique_resolution",
     "resolve_technique_factories_for_techniques": "pyrit.scenario.core._technique_resolution",
+    "resolve_preset_techniques": "pyrit.scenario.core.technique_tokens",
     "resolve_technique_tokens": "pyrit.scenario.core.technique_tokens",
 }
 

@@ -236,7 +236,14 @@ Omit `example_selection` to retain named-dataset behavior.
 
 ### Converters and scorers
 
+- `GET /api/converters/types` - List the converter types that can be created, with their parameters, and why a
+  type can't be saved at all (`not_saveable_reason`)
 - `POST /api/converters` - Create a converter
+- `POST /api/converters/saveability` - Say whether a converter could be saved, without building or saving it. Send the
+  create request's `type` and `params`; the answer is `{"not_saveable_reason": ...}`, which gives only the cause, or
+  null when the save checks pass. It runs the checks saving runs before the converter is built, and an unknown type or
+  a parameter those checks refuse gets the same **400** as create. It doesn't check the name, and the converter's own
+  constructor checks don't run, so null doesn't mean the create succeeds.
 - `DELETE /api/converters/{converter_id}` - Remove a converter
 - `POST /api/scorers` - Create a scorer
 
@@ -265,9 +272,24 @@ selected datasets that aren't stored and have a provider, once per dataset per p
 estimates never fetch or write datasets.
 
 The scan-level `datasets.fetch` is `if_missing` (the GUI's **Cached**) or `always` (**Regenerate**). Under `always`,
-a stored dataset with no configured or registered provider keeps its stored copy, and the backend logs a warning
-naming it. Requests still accept the deprecated `never` and per-source `sources[].fetch` from saved presets and older
-clients, without a server-side warning; both will be removed in 1.4.0. The GUI doesn't send them.
+a new run generates each stored dataset that has no configured or registered provider again from its recorded
+generation, through the library's `get_recorded_generation_providers_async`. It uses the name's most recently
+completed `/api/prompt-generations` record, which produced the stored seeds, and the request its newest objective
+records, as `GET /api/prompt-generations/from-dataset` reads it. That request includes a saved ASSERT review. It runs
+with the record's targets through every stage without the review pause, during dataset preparation. That makes model
+calls, can take several minutes, and creates no generation record. A stored dataset keeps its stored copy instead,
+and the backend logs a warning with the reason, when:
+
+- it has no completed generation record, or that record's generator isn't available;
+- its newest objective records no settings of that generator, or unreadable ones, such as data uploaded later under
+  its name or an objective added by hand;
+- a target the remaining stages need isn't registered for the caller, or can't run them.
+
+`GET /api/datasets` reports `regeneration_available` for each stored dataset that `always` would generate again. A
+registered provider takes precedence, and so does one a scenario configures, which only the scan knows. `if_missing`,
+the dataset load endpoint, estimates, and resumed runs never generate. Requests still accept the deprecated `never`
+and per-source `sources[].fetch` from saved presets and older clients, without a server-side warning; both will be
+removed in 1.4.0. The GUI doesn't send them.
 
 `POST /api/scenarios/runs` accepts `prepare_in_background: true` for a fresh run. Configuration, dependency, and
 Operation validation run first, and sources the run could never load, such as a missing `never` source or a missing
@@ -275,8 +297,9 @@ source without a provider, are rejected without fetching. The run is then stored
 and reported with `dataset_preparation_pending: true` in its summary and progress header until its datasets are
 prepared; attacks start only after that. Preparation honors the effective `if_missing`, `always`, or deprecated
 `never` policy. If it fails, the run fails without executing attacks and can't be resumed; start a new run instead.
-The GUI sends the flag for scans that use datasets, so a scan can launch while its datasets are still loading.
-Without it, the request prepares datasets before it returns, as before.
+The GUI sends the flag for scans that use datasets, and `pyrit_scan`, `pyrit_shell`, and scenario suites send it for
+every new run, so a scan launches while its datasets load or generate again, and cancelling the run stops them.
+Without it, the request prepares datasets before it returns, as before, and can't be cancelled meanwhile.
 
 Loads and runs that write the same dataset name in the same memory take turns, and each checks what is stored again
 when its turn comes, so a dataset that finished loading while a run waited isn't fetched twice. This coordination
@@ -761,7 +784,7 @@ using `children_cursor`; `children_count` is the full reference count and
 `child_offset` locates this page. `child_index` remains the absolute position under
 the immediate parent. Missing, malformed, duplicate, cyclic, or cross-run references
 remain explicit and consume positions, so even a wholly unresolved page can advance.
-Child cursors validate the run, node, timestamp, and saved reference ordering;
+Child cursors validate the run, node, and saved reference ordering;
 restart child paging after those references change.
 
 Tree previews leave conversation metadata deferred: `conversations` is empty,

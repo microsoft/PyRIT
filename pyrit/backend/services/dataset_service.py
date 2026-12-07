@@ -38,7 +38,7 @@ from pyrit.backend.services.dataset_example_fingerprint import (
 )
 from pyrit.common.pagination import DecodedKeysetCursor, decode_keyset_cursor, encode_keyset_cursor, fingerprint_filters
 from pyrit.common.text_search import compile_like_pattern, validate_text_search
-from pyrit.datasets import SeedDatasetProvider
+from pyrit.datasets import SeedDatasetProvider, get_recorded_generation_providers_async
 from pyrit.exceptions.dataset_exception import DatasetAPIException
 from pyrit.memory import CentralMemory
 from pyrit.memory.dataset_lifecycle import DatasetNameConflictError
@@ -138,6 +138,8 @@ class DatasetService:
         named_summaries = {summary.dataset_name: summary for summary in summaries if summary.dataset_name}
 
         dataset_names = set(named_summaries) if loaded_only else provider_names | set(named_summaries)
+        # A registered provider downloads a fresh copy instead, so only the other stored datasets can regenerate.
+        regenerable = await self._get_regenerable_names_async(set(named_summaries) - provider_names)
 
         items: list[DatasetInfo] = []
         for dataset_name in sorted(dataset_names):
@@ -149,6 +151,7 @@ class DatasetService:
                     selection_key=f"dataset:named:{dataset_name}",
                     loaded=summary is not None,
                     provider_available=dataset_name in provider_names,
+                    regeneration_available=dataset_name in regenerable,
                     provider=descriptor,
                     origins=list(summary.origins) if summary else [],
                     logical_examples=summary.logical_examples if summary else None,
@@ -324,6 +327,16 @@ class DatasetService:
         if version is not None:
             summary.editable_seeds = await asyncio.to_thread(self._editable_seeds, records=seeds, version=version)
         return SeedExampleDetailResponse(**summary.model_dump(), members=members, version=version)
+
+    async def _get_regenerable_names_async(self, dataset_names: set[str]) -> set[str]:
+        providers, not_regenerated = await get_recorded_generation_providers_async(
+            dataset_names=dataset_names, memory=self._memory
+        )
+        # Listings run on every picker open, so the reasons stay below the default WARNING level. A scan that
+        # keeps one of these stored copies warns with its reason.
+        for name, reason in not_regenerated.items():
+            logger.info("Dataset '%s' can't be generated again: %s", name, reason)
+        return set(providers)
 
     async def _editing_snapshot_async(self, dataset_name: str | None) -> "DatasetEditingSnapshot":
         if dataset_name is None:

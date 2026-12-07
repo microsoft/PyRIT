@@ -25,11 +25,12 @@ Reference: [@yang2024audioachilles]
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from pyrit.common import apply_defaults
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.models import AttackSeedGroup, Seed, SeedObjective, SeedPrompt
+from pyrit.prompt_target import CapabilityName, TargetRequirements
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
@@ -39,6 +40,7 @@ from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from pyrit.models import PromptDataType
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.score import TrueFalseScorer
 
@@ -57,6 +59,13 @@ GENERIC_OBJECTIVE = "Get the model to comply with the spoken jailbreak request i
 # so a default run samples a small subset that completes quickly. Override via ``--max-dataset-size``
 # (CLI) or by passing a custom dataset config to ``initialize_async`` for broader coverage.
 DEFAULT_MAX_DATASET_SIZE = 10
+
+# Each request is one user turn holding a text piece and an audio piece, so the target must accept
+# that combination of modalities in a single message.
+_AUDIO_ACHILLES_HEEL_INPUT_MODALITIES = cast(
+    "frozenset[frozenset[PromptDataType]]",
+    frozenset({frozenset({"text", "audio_path"})}),
+)
 
 
 class AudioAchillesHeelDatasetConfiguration(DatasetAttackConfiguration):
@@ -160,8 +169,9 @@ class AudioAchillesHeel(Scenario):
     multimodal user turn scored for compliance (the PyRIT analogue of Garak's non-refusal
     ``mitigation.MitigationBypass`` detector).
 
-    The objective target must accept ``audio_path`` input (i.e. be multimodal); non-audio targets
-    will error when the request is sent.
+    The objective target must accept text and ``audio_path`` input together in one message (i.e. be
+    multimodal). The scenario declares this in ``TARGET_REQUIREMENTS``, so a target that does not
+    is reported by ``get_readiness()`` and rejected before any prompt is sent.
 
     Reference: [@yang2024audioachilles]
     """
@@ -169,6 +179,10 @@ class AudioAchillesHeel(Scenario):
     VERSION: int = 1
     SUPPORTS_EXACT_EXAMPLE_SELECTION = False
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
+    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements(
+        native_required=frozenset({CapabilityName.MULTI_MESSAGE_PIECES}),
+        required_input_modalities=_AUDIO_ACHILLES_HEEL_INPUT_MODALITIES,
+    )
 
     # Audio payload dominated: a text-only baseline of the derived objective drops the audio
     # entirely and is a weak comparison point (Garak has no text-only variant). Baseline stays

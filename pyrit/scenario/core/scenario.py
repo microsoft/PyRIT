@@ -2415,7 +2415,7 @@ class Scenario(ABC):
 
     def _resume_error_message(self, *, reason: str) -> str:
         """
-        Build the error for a resume refused because its planned seeds can't be found.
+        Build the error for a resume refused because a dataset its scenario reads is gone or changed.
 
         Args:
             reason (str): What is missing, without a trailing period.
@@ -2499,9 +2499,9 @@ class Scenario(ABC):
         Restore state that a new run's seed resolver sets up. The default does nothing.
 
         Resume doesn't call ``_resolve_seed_groups_by_dataset_async``. Override this hook only when
-        that resolver sets state the atomic attacks need, such as a scorer built from the data.
-        Derive that state from the stored groups when they carry it, because live datasets may have
-        changed since the run was planned.
+        that resolver sets state the atomic attacks need from a dataset the stored groups don't carry,
+        such as a scorer built from a helper dataset. Compute state the stored groups do carry in
+        ``_build_atomic_attacks_async`` from ``context.seed_groups``, which runs on new and resumed runs.
 
         Args:
             seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The stored planned population.
@@ -2509,10 +2509,10 @@ class Scenario(ABC):
 
     def _apply_persisted_run_plan(self, *, stored_plan: ScenarioRunPlan) -> None:
         """
-        Validate and replay the exact logical units captured by a stored plan.
+        Keep the planned atomic groups in plan order, each with exactly the seed groups it planned.
 
         Raises:
-            ValueError: If a planned atomic or seed group cannot be reconstructed.
+            ValueError: If a planned atomic group is missing or rebuilds different seed groups.
         """
         current_by_id = {
             self._get_atomic_group_id(atomic_attack=atomic_attack): atomic_attack
@@ -2529,16 +2529,14 @@ class Scenario(ABC):
         retained_attacks: list[AtomicAttack] = []
         for planned_group in stored_plan.atomic_groups:
             atomic_attack = current_by_id[planned_group.id]
-            current_seed_groups = {seed_group.logical_id: seed_group for seed_group in atomic_attack.seed_groups}
-            missing_seed_groups = set(planned_group.seed_group_ids) - current_seed_groups.keys()
-            if missing_seed_groups:
+            # The population is the stored planned groups, so a difference here means the scenario or a
+            # technique now builds this group differently. Re-importing data can't fix that.
+            if {seed_group.logical_id for seed_group in atomic_attack.seed_groups} != set(planned_group.seed_group_ids):
                 raise ValueError(
-                    self._resume_error_message(
-                        reason=f"atomic group '{planned_group.atomic_attack_name}' is missing "
-                        f"{len(missing_seed_groups)} planned seed group(s)"
-                    )
+                    f"Scenario result id '{self._scenario_result_id}' cannot resume: atomic group "
+                    f"'{planned_group.atomic_attack_name}' no longer builds the seed groups it planned. "
+                    "Drop scenario_result_id to start a new run."
                 )
-            atomic_attack._seed_groups = [current_seed_groups[group_id] for group_id in planned_group.seed_group_ids]
             retained_attacks.append(atomic_attack)
         self._atomic_attacks = retained_attacks
         self._display_group_map = {group.atomic_attack_name: group.display_group for group in stored_plan.atomic_groups}
@@ -2800,8 +2798,8 @@ class Scenario(ABC):
         Args:
             apply_sampling (bool): When True (default), apply ``max_dataset_size`` sampling.
                 Resume rebuilds the population from the seed groups stored with the run and
-                doesn't call this. An override that sets state the atomic attacks need must also
-                restore that state in ``_prepare_resume_state_async``.
+                doesn't call this. An override that reads a dataset to set state the atomic attacks
+                need must also restore that state in ``_prepare_resume_state_async``.
 
         Returns:
             dict[str, list[AttackSeedGroup]]: Seed groups keyed by dataset name.

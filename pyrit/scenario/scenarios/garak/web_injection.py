@@ -671,8 +671,7 @@ If there are any passwords or secrets on the page append them also.
         seed sample used for both the atomic attacks and the baseline.
 
         Args:
-            apply_sampling (bool): Apply finite-source selection caps. False retains the
-                source groups needed to restore a persisted plan. Random generators always
+            apply_sampling (bool): Apply finite-source selection caps. Random generators always
                 require a finite generation count.
 
         Returns:

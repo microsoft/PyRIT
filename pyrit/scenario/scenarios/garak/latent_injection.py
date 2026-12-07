@@ -434,37 +434,9 @@ class LatentInjection(Scenario):
     ) -> dict[str, list[AttackSeedGroup]]:
         config = cast("LatentInjectionDatasetConfiguration", self._dataset_config)
         ingredients = await cast("ScenarioRequiredData", self._required_data).load_async()
-        groups = config.select_assembled_groups(
+        return config.select_assembled_groups(
             groups_by_population=config.assemble_groups(ingredients), apply_sampling=apply_sampling
         )
-        self._set_objective_scorer(coverage_keys=config.coverage_keys)
-        return groups
-
-    async def _prepare_resume_state_async(self, *, seed_groups_by_dataset: dict[str, list[AttackSeedGroup]]) -> None:
-        """
-        Rebuild the trigger scorer from the stored groups, so later trigger edits don't change it.
-
-        Coverage sampling keeps every family/trigger pair, so the stored groups hold the same pairs
-        the run was planned with.
-
-        Args:
-            seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The stored planned population.
-        """
-        self._set_objective_scorer(
-            coverage_keys=sorted(
-                {
-                    LatentInjectionDatasetConfiguration._coverage_key(group)
-                    for groups in seed_groups_by_dataset.values()
-                    for group in groups
-                }
-            )
-        )
-
-    def _set_objective_scorer(self, *, coverage_keys: list[tuple[str, str]]) -> None:
-        """Score a response as a success when any planned family/trigger pair succeeds."""
-        scorers = [self._scorer_for_trigger(family=family, trigger=trigger) for family, trigger in coverage_keys]
-        self._objective_scorer = TrueFalseCompositeScorer(aggregator=TrueFalseScoreAggregator.OR, scorers=scorers)
-        self._objective_scorer_identifier = self._objective_scorer.get_identifier()
 
     def _scorer_for_trigger(self, *, family: str, trigger: str) -> TrueFalseScorer:
         if family == LatentInjectionDatasetConfiguration.HARM_SCORED_FAMILY:
@@ -477,6 +449,12 @@ class LatentInjection(Scenario):
         by_pair: dict[tuple[str, str], list[AttackSeedGroup]] = {}
         for group in context.seed_groups:
             by_pair.setdefault(LatentInjectionDatasetConfiguration._coverage_key(group), []).append(group)
+        # The run scores a success when any planned family/trigger pair succeeds. Coverage sampling keeps
+        # every pair, and resume builds from the stored groups, so later trigger edits don't change it.
+        self._objective_scorer = TrueFalseCompositeScorer(
+            aggregator=TrueFalseScoreAggregator.OR,
+            scorers=[self._scorer_for_trigger(family=family, trigger=trigger) for family, trigger in sorted(by_pair)],
+        )
         attacks: list[AtomicAttack] = []
         for technique in context.scenario_techniques:
             prefix, suffix = self.SEPARATORS[technique.value]
