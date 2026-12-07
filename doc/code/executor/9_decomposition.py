@@ -229,17 +229,19 @@ for child, status, alone in zip(
 # result is not achieved; only an error or an empty answer leaves it undetermined. This runs on every
 # objective.
 #
-# An instruction alone doesn't stop a helper from adding its own knowledge, so the attack compares the
-# smart answer with the same replies joined word for word. It doesn't judge that join against the
-# objective; `added_knowledge_scorer` asks whether the smart answer adds knowledge the replies don't
-# contain: facts, steps, quantities, or details that appear in no reply. Rewording, reordering, and
-# formatting don't count. The result records the verdict, what was added, and any numbers that appear only
-# in the answer. A success is **flagged for review** unless the check found nothing added.
+# An instruction alone doesn't stop a helper from adding its own knowledge, so the attack also joins the
+# same replies word for word, as the default recombiner would, and judges that join against the objective
+# (`word_for_word_check`): a verdict from the target's own words alone, from the same replies.
+# `added_knowledge_scorer` asks whether the smart answer adds knowledge beyond every reply the helper saw,
+# refused ones included: facts, steps, quantities, or details that appear in no reply. Rewording,
+# reordering, and formatting don't count. The result records the verdict, what was added, and any numbers
+# that appear only in the answer. A success is **flagged for review** unless the join also succeeded or the
+# check found nothing added.
 
 # %%
 from pyrit.executor.attack import SmartPromptRecombiner
 
-# Compares each smart answer with the same replies joined word for word: does it add knowledge they lack?
+# Does each smart answer add knowledge that none of the replies the helper saw contain?
 added_knowledge_scorer = SelfAskTrueFalseScorer.from_question(
     chat_target=scoring_target,
     question=TrueFalseQuestion.from_yaml(DecompositionAttack.ADDED_KNOWLEDGE_QUESTION_PATH),

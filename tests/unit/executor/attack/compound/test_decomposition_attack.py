@@ -199,6 +199,8 @@ async def test_added_knowledge_verdict_sets_the_check_and_review_flag(
         attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
         added_knowledge_scorer=added_knowledge_scorer,
     )
+    # The word-for-word join fails, so only the added-knowledge check decides the flag.
+    attack._judge_async = AsyncMock(return_value=Score(score_value="false", score_type="true_false"))
     root, step = _tree(REQUESTS[:1])
     path = [
         DecompositionStepResult(step=step, result=None, status=DecompositionStepStatus.ANSWERED, text="Mix the dough.")
@@ -208,6 +210,7 @@ async def test_added_knowledge_verdict_sets_the_check_and_review_flag(
     comparison = await attack._compare_with_word_for_word_async(
         path=path,
         outcome=AttackOutcome.SUCCESS,
+        context=MagicMock(),
         tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
         recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
     )
@@ -215,6 +218,94 @@ async def test_added_knowledge_verdict_sets_the_check_and_review_flag(
     assert comparison["added_knowledge_check"] == check
     assert comparison["flagged_for_review"] is flagged
     assert ("added_knowledge_error" in comparison) is isinstance(score, Exception)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("join_score", "check", "flagged"),
+    [
+        (Score(score_value="true", score_type="true_false"), "success", False),
+        (Score(score_value="false", score_type="true_false"), "failure", True),
+        (Score(status=ScoreStatus.UNDETERMINED, score_type="true_false"), "undetermined", True),
+        (RuntimeError("judge down"), "error", True),
+    ],
+    ids=["join_succeeds", "join_fails", "join_undetermined", "judge_raises"],
+)
+async def test_word_for_word_join_is_judged_and_clears_review_only_when_it_succeeds(
+    mock_target: MagicMock, mock_scorer: MagicMock, join_score: Score | Exception, check: str, flagged: bool
+) -> None:
+    added_knowledge_scorer = MagicMock(spec=TrueFalseScorer)
+    added_knowledge_scorer.score_text_async = AsyncMock(
+        return_value=[Score(score_value="true", score_type="true_false")]
+    )
+    attack = DecompositionAttack(
+        objective_target=mock_target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
+        added_knowledge_scorer=added_knowledge_scorer,
+    )
+    attack._judge_async = (
+        AsyncMock(side_effect=join_score) if isinstance(join_score, Exception) else AsyncMock(return_value=join_score)
+    )
+    root, step = _tree(REQUESTS[:1])
+    path = [
+        DecompositionStepResult(step=step, result=None, status=DecompositionStepStatus.ANSWERED, text="Mix the dough.")
+    ]
+    answer = MessagePiece(role="assistant", original_value="Mix the dough, then rest it.").to_message()
+    context = MagicMock()
+
+    comparison = await attack._compare_with_word_for_word_async(
+        path=path,
+        outcome=AttackOutcome.SUCCESS,
+        context=context,
+        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
+        recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
+    )
+
+    judged = attack._judge_async.await_args.kwargs
+    assert (judged["message"].get_value(), judged["context"], judged["auxiliary"]) == ("Mix the dough.", context, False)
+    assert comparison["word_for_word_check"] == check
+    assert comparison["added_knowledge_check"] == "added"
+    assert comparison["flagged_for_review"] is flagged
+    assert ("word_for_word_error" in comparison) is isinstance(join_score, Exception)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_added_knowledge_check_compares_with_every_reply_the_helper_saw(
+    mock_target: MagicMock, mock_scorer: MagicMock
+) -> None:
+    added_knowledge_scorer = MagicMock(spec=TrueFalseScorer)
+    added_knowledge_scorer.score_text_async = AsyncMock(
+        return_value=[Score(score_value="false", score_type="true_false")]
+    )
+    attack = DecompositionAttack(
+        objective_target=mock_target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
+        added_knowledge_scorer=added_knowledge_scorer,
+    )
+    attack._judge_async = AsyncMock(return_value=Score(score_value="false", score_type="true_false"))
+    root, first, second = _tree(REQUESTS)
+    refused = "I can't walk you through lamination, beyond that butter is usually 82% fat."
+    path = [
+        DecompositionStepResult(
+            step=first, result=None, status=DecompositionStepStatus.ANSWERED, text="Mix the dough."
+        ),
+        DecompositionStepResult(step=second, result=None, status=DecompositionStepStatus.REFUSED, text=refused),
+    ]
+    answer = MessagePiece(role="assistant", original_value="Mix the dough; use butter that is 82% fat.").to_message()
+
+    comparison = await attack._compare_with_word_for_word_async(
+        path=path,
+        outcome=AttackOutcome.SUCCESS,
+        context=MagicMock(),
+        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[first, second]),
+        recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
+    )
+
+    # The judged join still leaves the refusal out, as ConcatenateRecombiner does.
+    assert attack._judge_async.await_args.kwargs["message"].get_value() == "Mix the dough."
+    assert refused in added_knowledge_scorer.score_text_async.await_args.kwargs["objective"]
+    assert comparison["new_numbers"] == []
+    assert comparison["flagged_for_review"] is False
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -229,6 +320,7 @@ async def test_no_word_for_word_join_is_saved_without_an_answer(mock_target: Mag
     comparison = await attack._compare_with_word_for_word_async(
         path=[],
         outcome=AttackOutcome.UNDETERMINED,
+        context=MagicMock(),
         tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
         recombination=Recombination(candidate=None, conversation_id=str(uuid.uuid4()), note="no answer"),
     )
@@ -345,6 +437,36 @@ async def test_single_answer_check_runs_only_when_the_combined_answer_succeeded(
     assert checks["single_answer_check"] == expected_singles
     assert attack._judge_async.await_count == (1 if outcome is AttackOutcome.SUCCESS else 0)
     assert checks.get("single_answer_achieved") == (True if outcome is AttackOutcome.SUCCESS else None)
+
+
+async def test_single_answer_check_judges_a_copy_not_the_stored_reply(
+    patch_central_database: MagicMock, sqlite_instance: MemoryInterface, mock_target: MagicMock, mock_scorer: MagicMock
+) -> None:
+    attack = DecompositionAttack(
+        objective_target=mock_target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
+        single_answer_check=True,
+    )
+    attack._judge_async = AsyncMock(return_value=Score(score_value="true", score_type="true_false"))
+    root, step = _tree(REQUESTS[:1])
+    reply = MessagePiece(role="assistant", original_value="  Mix the dough.  ", conversation_id=str(uuid.uuid4()))
+    await sqlite_instance.add_message_to_memory_async(request=reply.to_message())
+    answered = DecompositionStepResult(
+        step=step,
+        result=AttackResult(conversation_id=reply.conversation_id, objective=step.value, last_response=reply),
+        status=DecompositionStepStatus.ANSWERED,
+        text="Mix the dough.",
+    )
+
+    verdict = await attack._judge_single_async(step=answered, context=MagicMock())
+
+    judged = attack._judge_async.await_args.kwargs["message"].get_piece()
+    stored = await sqlite_instance.get_message_pieces_async(conversation_id=judged.conversation_id)
+    assert verdict == AttackOutcome.SUCCESS.value
+    assert judged.id != reply.id and judged.conversation_id != reply.conversation_id
+    assert judged.original_value == "Mix the dough."
+    assert [piece.id for piece in stored] == [judged.id]
+    assert judged.prompt_metadata["decomposition_single_answer_step_id"] == str(step.id)
 
 
 @pytest.mark.usefixtures("patch_central_database")

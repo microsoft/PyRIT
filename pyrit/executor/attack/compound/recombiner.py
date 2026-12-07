@@ -176,8 +176,9 @@ class SmartPromptRecombiner(Recombiner):
     undetermined, and the result keeps the helper's reply. The helper's target-side state for that
     conversation is released after every recombination, best effort, even on an error or cancellation;
     its stored messages are kept.
-    ``DecompositionAttack`` compares its answer with the replies joined word for word and flags a success
-    for review unless its added-knowledge check finds nothing beyond the replies.
+    ``DecompositionAttack`` also judges the same replies joined word for word, and flags a success for review
+    unless that join also succeeded or its added-knowledge check finds nothing beyond the replies the helper
+    saw.
     """
 
     DEFAULT_SYSTEM_PROMPT_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "combine_system_prompt.yaml"

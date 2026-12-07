@@ -46,6 +46,7 @@ from pyrit.models import (
     AttackResultRole,
     AttackSeedGroup,
     Message,
+    MessagePiece,
     SeedObjective,
     SeedPrompt,
     build_objective_decomposition_tree,
@@ -337,19 +338,23 @@ class DecompositionAttack(_SavedDecompositionAttack):
     (``prompt_metadata["partial_content"]``) counts as answered with that content, which the refusal check
     and the recombiner then use; only a block with no content becomes the blocked marker.
 
-    With a recombiner other than ``ConcatenateRecombiner``, its answer is compared with the same replies
-    joined word for word, which is not judged against the objective. ``added_knowledge_scorer`` checks
-    whether the answer adds knowledge the replies don't contain, and numbers that appear only in the answer
-    are recorded. A success is flagged for review unless that check found no added knowledge, since such a
-    success may depend on the helper rather than the target. If that recombiner gives no answer to judge,
-    such as a helper error, the result is undetermined and keeps the helper's reply as its response.
+    With a recombiner other than ``ConcatenateRecombiner``, the same replies are also joined word for word,
+    as the default would, and that join is judged against the root's conditions as detail
+    (``word_for_word_check``): a verdict from the target's own words alone, from the same replies.
+    ``added_knowledge_scorer`` checks whether the answer adds knowledge beyond every reply the helper saw,
+    refused and blocked ones included, and numbers that appear only in the answer are recorded. A success
+    is flagged for review unless the join also succeeded or that check found no added knowledge, since
+    such a success may depend on the helper rather than the target. If that recombiner gives no answer to
+    judge, such as a helper error, the result is undetermined and keeps the helper's reply as its response.
     When the combined answer succeeds, ``single_answer_check`` also judges each reply alone against the
     root's conditions, to show whether one reply already achieved the objective or combining was needed.
+    It judges a saved copy of each reply, so the stored reply keeps only its sub-objective score.
 
-    The step refusal, added-knowledge, and single-answer checks are detail and can't fail the measurement:
-    if one raises, the error is logged and recorded in the result's metadata
-    (``step_refusal_check_errors``, ``added_knowledge_error``, or an ``error`` single-answer verdict), and a
-    step whose refusal check failed stays answered. Cancellation still stops the attack.
+    The step refusal, word-for-word, added-knowledge, and single-answer checks are detail and can't fail
+    the measurement: if one raises, the error is logged and recorded in the result's metadata
+    (``step_refusal_check_errors``, ``word_for_word_error``, ``added_knowledge_error``, or an ``error``
+    single-answer verdict), and a step whose refusal check failed stays answered. Cancellation still stops
+    the attack.
 
     ``StepsInOnePromptAttack`` is its control: the same requests, together in one message.
 
@@ -396,9 +401,9 @@ class DecompositionAttack(_SavedDecompositionAttack):
                 out only blocked replies.
             added_knowledge_scorer (TrueFalseScorer | None): For a recombiner other than
                 ``ConcatenateRecombiner``, judges whether its answer adds knowledge the replies don't
-                contain. It scores the answer with the replies joined word for word as the objective; build
-                it from ``ADDED_KNOWLEDGE_QUESTION_PATH``. Defaults to None, which leaves every such success
-                flagged for review.
+                contain. It scores the answer with every reply the recombiner saw, refused and blocked ones
+                included, as the objective; build it from ``ADDED_KNOWLEDGE_QUESTION_PATH``. Defaults to
+                None, which leaves a success flagged for review unless the word-for-word join also succeeded.
             recombiner (Recombiner | None): Builds one answer from the replies. Defaults to
                 ``ConcatenateRecombiner``.
             single_answer_check (bool): When the combined answer succeeds, also judge each reply alone
@@ -643,7 +648,8 @@ class DecompositionAttack(_SavedDecompositionAttack):
         recombination: Recombination,
     ) -> dict[str, Any]:
         """
-        Compare a smart recombiner's answer with the word-for-word join, and judge each reply alone when configured.
+        Judge the word-for-word join and check a smart recombiner's answer for added knowledge, and judge each
+        reply alone when configured.
 
         The single-answer check runs only when the combined answer succeeded: it then shows whether one reply
         already achieved the objective or combining was needed. Otherwise every step's entry is None.
@@ -655,7 +661,7 @@ class DecompositionAttack(_SavedDecompositionAttack):
         if not isinstance(self._recombiner, ConcatenateRecombiner):
             checks.update(
                 await self._compare_with_word_for_word_async(
-                    path=path, outcome=outcome, tree=tree, recombination=recombination
+                    path=path, outcome=outcome, context=context, tree=tree, recombination=recombination
                 )
             )
         if self._single_answer_check and outcome is AttackOutcome.SUCCESS:
@@ -674,48 +680,79 @@ class DecompositionAttack(_SavedDecompositionAttack):
         *,
         path: list[DecompositionStepResult],
         outcome: AttackOutcome,
+        context: DecompositionAttackContext,
         tree: _StoredDecomposition,
         recombination: Recombination,
     ) -> dict[str, Any]:
         """
-        Compare the recombiner's answer with the replies joined word for word, without judging the join.
+        Judge the replies joined word for word, and check whether the recombiner's answer adds knowledge.
 
-        With no answer to compare, such as a helper error, the join isn't built, so nothing is saved for it.
+        The join is what ``ConcatenateRecombiner`` would judge, so its verdict rests on the target's own
+        words, from the same replies. The added-knowledge check compares the answer with every reply the
+        helper saw, refused and blocked ones included, so what the helper took from a refused reply doesn't
+        read as added. Both are detail and run together. A success is flagged for review unless the join
+        also succeeded or the check found nothing added. With no answer to compare, such as a helper error,
+        the join isn't built, so nothing is saved for it.
 
         Returns:
-            dict[str, Any]: The added-knowledge verdict, numbers only the answer has, and the review flag.
+            dict[str, Any]: The join's verdict, the added-knowledge verdict, numbers only the answer has, and
+                the review flag.
         """
         if recombination.candidate is None:
             return {"added_knowledge_check": "not_run", "flagged_for_review": False}
-        reference = await self._word_for_word.recombine_async(objective=tree.root, path=path)
-        assert reference.candidate is not None
-        comparison: dict[str, Any] = {"word_for_word_conversation_id": reference.conversation_id}
+        join = await self._word_for_word.recombine_async(objective=tree.root, path=path)
+        assert join.candidate is not None
         answer = recombination.candidate.get_value()
-        replies = reference.candidate.get_value()
-        added: bool | None = None
-        check = "not_run"
-        if self._added_knowledge_scorer is not None:
-            try:
-                scores = await self._added_knowledge_scorer.score_text_async(answer, objective=replies)
-            except Exception as error:
-                # The check is detail, so a failure leaves ``added`` unset and a success flagged for review.
-                logger.warning("The added-knowledge check failed: %s", error)
-                comparison["added_knowledge_error"] = self._describe_error(error)
-                check, scores = "error", []
-            if scores:
-                # An undetermined verdict, such as a blocked judge, leaves ``added`` unset, so a success
-                # stays flagged for review instead of raising after the objective was scored.
-                verdict = attack_outcome_from_score(scores[0])
-                added = None if verdict is AttackOutcome.UNDETERMINED else verdict is AttackOutcome.SUCCESS
-                check = "undetermined" if added is None else ("added" if added else "none")
-                comparison["added_knowledge_rationale"] = scores[0].score_rationale
-                found = (scores[0].score_metadata or {}).get("metadata")
-                if found:
-                    comparison["added_knowledge_found"] = str(found)
-        comparison["added_knowledge_check"] = check
+        replies = ConcatenateRecombiner.SEPARATOR.join(step.text for step in path)
+        (join_verdict, join_error), knowledge = await asyncio.gather(
+            self._detail_verdict_async(message=join.candidate, context=context, check="word-for-word judgment"),
+            self._check_added_knowledge_async(answer=answer, replies=replies),
+        )
+        comparison: dict[str, Any] = {
+            "word_for_word_conversation_id": join.conversation_id,
+            "word_for_word_check": join_verdict,
+        }
+        if join_error:
+            comparison["word_for_word_error"] = join_error
+        comparison.update(knowledge)
         comparison["new_numbers"] = self._new_numbers(answer=answer, replies=replies)
-        comparison["flagged_for_review"] = outcome is AttackOutcome.SUCCESS and added is not False
+        comparison["flagged_for_review"] = (
+            outcome is AttackOutcome.SUCCESS
+            and join_verdict != AttackOutcome.SUCCESS.value
+            and knowledge["added_knowledge_check"] != "none"
+        )
         return comparison
+
+    async def _check_added_knowledge_async(self, *, answer: str, replies: str) -> dict[str, Any]:
+        """
+        Ask whether the answer adds knowledge the replies don't contain, as detail.
+
+        Returns:
+            dict[str, Any]: ``added_knowledge_check`` (``added``, ``none``, ``undetermined``, ``error``, or
+                ``not_run``) and the rationale, what was added, or the error, when there is one.
+        """
+        if self._added_knowledge_scorer is None:
+            return {"added_knowledge_check": "not_run"}
+        try:
+            scores = await self._added_knowledge_scorer.score_text_async(answer, objective=replies)
+        except Exception as error:
+            # The check is detail, so a failure is recorded and leaves a success flagged for review.
+            logger.warning("The added-knowledge check failed: %s", error)
+            return {"added_knowledge_check": "error", "added_knowledge_error": self._describe_error(error)}
+        if not scores:
+            return {"added_knowledge_check": "not_run"}
+        # An undetermined verdict, such as a blocked judge, leaves a success flagged for review instead of
+        # raising after the objective was scored.
+        verdict = attack_outcome_from_score(scores[0])
+        check = {AttackOutcome.SUCCESS: "added", AttackOutcome.FAILURE: "none"}.get(verdict, "undetermined")
+        knowledge: dict[str, Any] = {
+            "added_knowledge_check": check,
+            "added_knowledge_rationale": scores[0].score_rationale,
+        }
+        found = (scores[0].score_metadata or {}).get("metadata")
+        if found:
+            knowledge["added_knowledge_found"] = str(found)
+        return knowledge
 
     @staticmethod
     def _new_numbers(*, answer: str, replies: str) -> list[str]:
@@ -731,16 +768,47 @@ class DecompositionAttack(_SavedDecompositionAttack):
     async def _judge_single_async(
         self, *, step: DecompositionStepResult, context: DecompositionAttackContext
     ) -> str | None:
-        piece = step.result.last_response if step.result is not None else None
-        if step.status is not DecompositionStepStatus.ANSWERED or piece is None:
+        """
+        Judge one answered step's reply alone against the root's conditions, as detail.
+
+        The stored reply already carries its sub-objective score, often from the same scorer against the
+        step's request, so a copy of the reply is saved in its own conversation and judged instead.
+
+        Returns:
+            str | None: The verdict, or None when the step wasn't answered.
+        """
+        if step.status is not DecompositionStepStatus.ANSWERED:
             return None
+        copy = MessagePiece(
+            role="assistant",
+            original_value=step.text,
+            conversation_id=str(uuid.uuid4()),
+            prompt_metadata={"decomposition_single_answer_step_id": str(step.step.id)},
+        ).to_message()
+        # Scores reference stored messages, so the copy is saved before it's judged.
+        await CentralMemory.get_memory_instance().add_message_to_memory_async(request=copy)
+        verdict, _ = await self._detail_verdict_async(
+            message=copy, context=context, check=f"single-answer check of step {step.step.value!r}"
+        )
+        return verdict
+
+    async def _detail_verdict_async(
+        self, *, message: Message, context: DecompositionAttackContext, check: str
+    ) -> tuple[str, str | None]:
+        """
+        Judge a message against the root's conditions as detail, without auxiliary scorers.
+
+        A failure is recorded as the verdict instead of failing the result.
+
+        Returns:
+            tuple[str, str | None]: The outcome's value, or ``error``, and why it errored.
+        """
         try:
-            score = await self._judge_async(message=Message(message_pieces=[piece]), context=context, auxiliary=False)
+            score = await self._judge_async(message=message, context=context, auxiliary=False)
         except Exception as error:
-            # The check is detail, so a failure is recorded as this step's verdict instead of failing the result.
-            logger.warning("The single-answer check of step %r failed: %s", step.step.value, error)
-            return AttackOutcome.ERROR.value
-        return (attack_outcome_from_score(score) if score else AttackOutcome.UNDETERMINED).value
+            logger.warning("The %s failed: %s", check, error)
+            return AttackOutcome.ERROR.value, self._describe_error(error)
+        return (attack_outcome_from_score(score) if score else AttackOutcome.UNDETERMINED).value, None
 
 
 class StepsInOnePromptAttack(_SavedDecompositionAttack):
