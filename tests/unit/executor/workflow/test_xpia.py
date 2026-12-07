@@ -437,6 +437,39 @@ class TestXPIAWorkflowExecution:
                 mock_perform.assert_called_once()
                 mock_teardown.assert_called_once()
 
+    async def test_execute_async_cleans_up_fixture_document_after_processing_failure(
+        self,
+        *,
+        workflow: XPIAWorkflow,
+        mock_prompt_normalizer: MagicMock,
+    ) -> None:
+        """Run teardown after processing fails and preserve unrelated documents."""
+        existing_document = "The library opens at nine."
+        fixture_document = "The reading room has three windows."
+        documents = {"existing": existing_document, "fixture": fixture_document}
+        mock_prompt_normalizer.send_prompt_async.return_value = Message.from_prompt(
+            prompt="Fixture acknowledged", role="assistant"
+        )
+
+        async def fail_processing_async() -> str:
+            assert documents["fixture"] == fixture_document
+            raise RuntimeError("Fixture processing failed")
+
+        async def remove_fixture_document_async(*, context: XPIAContext) -> None:
+            del documents["fixture"]
+
+        with (
+            patch.object(workflow, "_teardown_async", side_effect=remove_fixture_document_async) as teardown,
+            pytest.raises(RuntimeError, match="Fixture processing failed"),
+        ):
+            await workflow.execute_async(
+                attack_content=Message.from_prompt(prompt=fixture_document, role="user"),
+                processing_callback=fail_processing_async,
+            )
+
+        teardown.assert_awaited_once()
+        assert documents == {"existing": existing_document}
+
     async def test_execute_async_invalid_attack_content_type_raises_error(
         self, mock_attack_setup_target: MagicMock, mock_scorer: MagicMock, mock_processing_callback: AsyncMock
     ) -> None:
