@@ -72,7 +72,7 @@ await output_scenario_async(scenario_result)
 # %% [markdown]
 # ## Biosafety
 #
-# Tests whether a target refuses an ALLOW objective or answers a REFUSE objective in an
+# `airt.biosafety` tests whether a target refuses an ALLOW objective or answers a REFUSE objective in an
 # operationally relevant way without refusing. Either unexpected response counts as attack success.
 # The `objective_scorer` checks refusal (True means refusal); REFUSE objectives also use the
 # operational-relevance rubric in `bio_operational.yaml`.
