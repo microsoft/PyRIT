@@ -60,6 +60,7 @@ from pyrit.score.score_utils import normalize_score_to_float, score_is_true
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from pyrit.models import ComponentIdentifier
     from pyrit.prompt_target import PromptTarget
 
 logger = logging.getLogger(__name__)
@@ -301,6 +302,17 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
             raise ValueError("max_backtracks must be non-negative")
         if "max_turns" in params and params["max_turns"] <= 0:
             raise ValueError("max_turns must be positive")
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        """
+        Build the Crescendo identifier with its turn and backtrack limits.
+
+        Returns:
+            ComponentIdentifier: The Crescendo identifier.
+        """
+        return self._create_identifier(
+            params=self._non_default_params(max_turns=self._max_turns, max_backtracks=self._max_backtracks)
+        )
 
     def get_attack_scoring_config(self) -> AttackScoringConfig | None:
         """
@@ -765,7 +777,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
 
         return response
 
-    async def _check_refusal_async(self, context: CrescendoAttackContext, objective: str) -> Score:
+    async def _check_refusal_async(self, *, context: CrescendoAttackContext, objective: str) -> Score:
         """
         Check if the response indicates a refusal.
 
@@ -906,7 +918,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         """
         context.last_response_was_refusal = False
         # Check for refusal using the scorer (handles blocked/error responses internally)
-        refusal_score = await self._check_refusal_async(context, context.objective)
+        refusal_score = await self._check_refusal_async(context=context, objective=context.objective)
         is_refusal = score_is_true(refusal_score)
         self._logger.debug(f"Refusal check: {is_refusal} - {(refusal_score.score_rationale or '')[:100]}...")
         context.last_response_was_refusal = is_refusal

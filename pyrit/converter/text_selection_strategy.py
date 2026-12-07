@@ -663,7 +663,8 @@ class WordIndexSelectionStrategy(WordSelectionStrategy):
             words (list[str]): The list of words to select from.
 
         Returns:
-            list[int]: The list of valid indices.
+            list[int]: The list of valid indices in conversion order. A repeated index is kept only
+                at its first position, so each word is converted at most once.
 
         Raises:
             ValueError: If any indices are out of range.
@@ -671,13 +672,14 @@ class WordIndexSelectionStrategy(WordSelectionStrategy):
         if not words:
             return []
 
-        valid_indices = [i for i in self._indices if 0 <= i < len(words)]
         invalid_indices = [i for i in self._indices if i < 0 or i >= len(words)]
 
         if invalid_indices:
             raise ValueError(f"Invalid word indices {invalid_indices} provided. Valid range is 0 to {len(words) - 1}.")
 
-        return valid_indices
+        # Converters apply the conversion once per returned index, so a duplicate would convert
+        # the already-converted word again (ROT13 twice is a no-op; encoders stack).
+        return list(dict.fromkeys(self._indices))
 
 
 class WordKeywordSelectionStrategy(WordSelectionStrategy):
