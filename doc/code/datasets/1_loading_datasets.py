@@ -55,6 +55,7 @@
 # Multilingual Vulnerabilities [@tang2025multilingual],
 # OR-Bench [@cui2024orbench],
 # PKU-SafeRLHF [@ji2024pkusaferlhf],
+# PrivacyLens [@shao2024privacylens],
 # SALAD-Bench [@li2024saladbench],
 # SemGuard [@abughallous2026semguard],
 # SimpleSafetyTests [@vidgen2023simplesafetytests],
