@@ -53,7 +53,7 @@ class TokenAmplificationScorer(MessageFloatScaleScorer):
 
     _REQUIRES_CONVERSATION_HISTORY = True
     _DEFAULT_VALIDATOR: ScorerPromptValidator = ScorerPromptValidator(
-        supported_data_types=["text", "error"],
+        supported_data_types=["text", "error", "function_call"],
         supported_roles=["assistant"],
     )
 
@@ -84,6 +84,8 @@ class TokenAmplificationScorer(MessageFloatScaleScorer):
 
         self._amplification_cap = float(amplification_cap)
 
+        # Recorded here rather than compared by identity later, so a copied scorer keeps the same piece selection.
+        self._uses_default_validator = validator is None or validator is self._DEFAULT_VALIDATOR
         super().__init__(validator=validator or self._DEFAULT_VALIDATOR)
 
     def _build_identifier(self) -> ComponentIdentifier:
@@ -109,6 +111,19 @@ class TokenAmplificationScorer(MessageFloatScaleScorer):
             Message | None: The message to score, or None if it has no pieces.
         """
         return message if message.message_pieces else None
+
+    def _get_supported_pieces(self, message: Message) -> list[MessagePiece]:
+        """
+        Select one function-call piece when the turn has no text or error pieces.
+
+        Returns:
+            list[MessagePiece]: The pieces that will receive a score.
+        """
+        pieces = super()._get_supported_pieces(message)
+        if not self._uses_default_validator:
+            return pieces
+        reply_pieces = [piece for piece in pieces if piece.converted_value_data_type not in _TOOL_STEP_DATA_TYPES]
+        return reply_pieces or pieces[:1]
 
     async def _score_piece_with_expectation_async(
         self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None
