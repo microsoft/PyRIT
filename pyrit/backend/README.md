@@ -564,8 +564,8 @@ backends configured to require an already-current Azure SQL schema.
 
 `POST /api/targets`, `POST /api/converters`, and `POST /api/scorers` accept
 `register`, which defaults to `true`. Setting it to `false` returns a descriptor
-without registering the component. Converter and scorer registration requires
-`name`; targets still accept an omitted name for legacy UI compatibility.
+without registering the component. Registration requires `name` for targets,
+converters, and scorers.
 
 The Python request models store this flag as `register_instance` with the
 `register` alias. Existing `register=` construction and read/write `.register`
