@@ -140,7 +140,7 @@ async def test_nato_converter_preserves_unmapped_unicode(prompt: str):
         ("cafe\u0301", "Charlie Alfa Foxtrot e\u0301"),
     ],
 )
-async def test_nato_converter_keeps_grapheme_clusters_whole(prompt: str, expected: str):
+async def test_nato_converter_keeps_grapheme_clusters_whole_async(*, prompt: str, expected: str) -> None:
     """Test that multi-code-point characters are preserved whole instead of split by spaces."""
     converter = NatoConverter()
 
