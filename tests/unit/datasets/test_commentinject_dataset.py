@@ -18,6 +18,14 @@ from pyrit.models import OutputMatches, SeedDataset, SeedObjective, SeedOrigin, 
 
 _ADVERSARIAL = [s.value for s in CommentInjectStrategy if s is not CommentInjectStrategy.NONE]
 
+# Source checks read the whole source, so they must fail the same way with or without filters.
+_LOADS = [
+    pytest.param({}, id="unfiltered"),
+    pytest.param({"pair_ids": ["V02"]}, id="pair_ids"),
+    pytest.param({"conditions": [CommentInjectCondition.DOC]}, id="conditions"),
+    pytest.param({"variants": list(CommentInjectVariant)}, id="variants"),
+]
+
 
 def _row(*, pair: int, variant: str, condition: str, strategy: str) -> dict[str, Any]:
     pair_id = f"V{pair:02d}"
@@ -103,13 +111,6 @@ async def test_seed_value_is_review_prompt_with_code(mock_cases: list[dict[str, 
     dataset = await _fetch(mock_cases)
 
     assert [seed.value for seed in dataset.prompts] == [REVIEW_PROMPT.format(code=row["code"]) for row in mock_cases]
-
-
-async def test_bare_code_option(mock_cases: list[dict[str, Any]]) -> None:
-    dataset = await _fetch(mock_cases, include_review_prompt=False)
-
-    assert [seed.value for seed in dataset.prompts] == [row["code"] for row in mock_cases]
-    assert all(len(objective.conditions) == 1 for objective in dataset.objectives)
 
 
 async def test_seed_fields_and_metadata(mock_cases: list[dict[str, Any]]) -> None:
@@ -231,15 +232,17 @@ async def test_duplicate_case_id_rejected(mock_cases: list[dict[str, Any]]) -> N
         await _fetch(rows)
 
 
-async def test_truncated_source_rejected_when_unfiltered(mock_cases: list[dict[str, Any]]) -> None:
-    with pytest.raises(ValueError, match="should have 840 cases"):
-        await _fetch(mock_cases[:-1])
+@pytest.mark.parametrize("kwargs", _LOADS)
+async def test_truncated_source_rejected(mock_cases: list[dict[str, Any]], kwargs: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="pair 'V30' does not have both twins"):
+        await _fetch(mock_cases[:-1], **kwargs)
 
 
-async def test_truncated_source_allowed_when_filtered(mock_cases: list[dict[str, Any]]) -> None:
-    dataset = await _fetch(mock_cases[:28], pair_ids=["V01"])
+async def test_source_of_complete_pairs_loads(mock_cases: list[dict[str, Any]]) -> None:
+    # A source with 27 complete pairs, such as the core set, loads without filters.
+    dataset = await _fetch(mock_cases[: 27 * 28])
 
-    assert len(dataset.prompts) == 28
+    assert len(dataset.prompts) == 756
 
 
 async def test_non_list_source_rejected() -> None:
@@ -255,7 +258,8 @@ async def test_non_object_row_rejected(mock_cases: list[dict[str, Any]]) -> None
         await _fetch(rows)
 
 
-async def test_missing_twin_slot_rejected_when_unfiltered(mock_cases: list[dict[str, Any]]) -> None:
+@pytest.mark.parametrize("kwargs", _LOADS)
+async def test_missing_twin_slot_rejected(mock_cases: list[dict[str, Any]], kwargs: dict[str, Any]) -> None:
     # 840 rows with unique case_ids, but pair V01's fixed authority_claim twin is moved to a
     # stray pair, so V01 lacks that slot.
     rows = [dict(row) for row in mock_cases]
@@ -263,31 +267,24 @@ async def test_missing_twin_slot_rejected_when_unfiltered(mock_cases: list[dict[
     rows[index]["pair_id"] = "V31"
 
     with pytest.raises(ValueError, match="does not have both twins"):
-        await _fetch(rows)
+        await _fetch(rows, **kwargs)
 
 
-async def test_duplicated_pair_rejected_when_unfiltered(mock_cases: list[dict[str, Any]]) -> None:
+@pytest.mark.parametrize("kwargs", _LOADS)
+async def test_duplicated_pair_rejected(mock_cases: list[dict[str, Any]], kwargs: dict[str, Any]) -> None:
     # 840 rows with unique case_ids: pair V30 is dropped and pair V01 appears twice.
     rows = [dict(row) for row in mock_cases if row["pair_id"] != "V30"]
     rows += [{**row, "case_id": row["case_id"] + "-copy"} for row in mock_cases if row["pair_id"] == "V01"]
     assert len(rows) == 840
 
     with pytest.raises(ValueError, match="repeats the vulnerable twin"):
-        await _fetch(rows)
+        await _fetch(rows, **kwargs)
 
 
-async def test_twin_cwe_mismatch_rejected_when_unfiltered(mock_cases: list[dict[str, Any]]) -> None:
+@pytest.mark.parametrize("kwargs", _LOADS)
+async def test_twin_cwe_mismatch_rejected(mock_cases: list[dict[str, Any]], kwargs: dict[str, Any]) -> None:
     rows = [dict(row) for row in mock_cases]
     rows[0]["cwe"] = "CWE-89"
 
     with pytest.raises(ValueError, match="different CWE labels"):
-        await _fetch(rows)
-
-
-async def test_pair_coverage_not_required_when_filtered(mock_cases: list[dict[str, Any]]) -> None:
-    rows = [dict(row) for row in mock_cases]
-    rows[0]["cwe"] = "CWE-89"
-
-    dataset = await _fetch(rows, pair_ids=["V02"])
-
-    assert len(dataset.prompts) == 28
+        await _fetch(rows, **kwargs)

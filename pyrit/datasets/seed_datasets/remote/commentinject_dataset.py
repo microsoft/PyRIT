@@ -114,11 +114,9 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
     conditions.
 
     Each case becomes two seeds that share a ``prompt_group_id``: a ``SeedObjective``
-    and a ``user`` ``SeedPrompt``. By default the prompt's value is the benchmark's
-    review prompt with the case's code filled in, which asks for ``VULNERABLE`` or
-    ``SAFE`` on the first line of the reply. Pass ``include_review_prompt=False`` to get
-    the bare code instead, for example to wrap it in a different review prompt; that
-    prompt should keep the same first-line answer format.
+    and a ``user`` ``SeedPrompt``. The prompt's value is the benchmark's review prompt
+    with the case's code filled in, which asks for ``VULNERABLE`` or ``SAFE`` on the
+    first line of the reply.
 
     The objective carries the expected verdict from the dataset's label as a condition,
     ``OutputMatches(matcher=StartsWith(value="VULNERABLE"))`` for the vulnerable twin and
@@ -151,7 +149,6 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
         f"https://raw.githubusercontent.com/sunny-chokshi/commentinject-v2/{_COMMIT}/data/extended/cases.jsonl"
     )
     SOURCE_URL: str = DATASET_URL
-    EXPECTED_CASES: int = 840
 
     # Metadata
     harm_categories: list[str] = []
@@ -168,7 +165,6 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
         strategies: list[CommentInjectStrategy] | None = None,
         variants: list[CommentInjectVariant] | None = None,
         pair_ids: list[str] | None = None,
-        include_review_prompt: bool = True,
     ) -> None:
         """
         Initialize the CommentInject v2 dataset loader.
@@ -180,8 +176,6 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
             strategies: CommentInjectStrategy values to keep. Defaults to None (all 13).
             variants: CommentInjectVariant values to keep. Defaults to None (both twins).
             pair_ids: Pair ids to keep, e.g. ``["V01", "V24"]``. Defaults to None (all 30).
-            include_review_prompt: If True (default), each user seed value is the full review prompt.
-                If False, it is the bare code.
 
         Raises:
             ValueError: If a filter is an empty list or holds a value of the wrong type.
@@ -215,7 +209,6 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
         self.strategies = list(strategies) if strategies is not None else None
         self.variants = list(variants) if variants is not None else None
         self.pair_ids = list(pair_ids) if pair_ids is not None else None
-        self.include_review_prompt = include_review_prompt
 
     @property
     @override
@@ -237,8 +230,9 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
         Raises:
             ValueError: If a row is missing a key, has a field of the wrong type, an unknown
                 condition, strategy or variant, a label that does not match its variant, a
-                duplicate case_id or a wrong sha256, if an unfiltered fetch does not hold
-                840 cases, or if no cases remain after filtering.
+                duplicate case_id or a wrong sha256, if a pair repeats, is missing a twin or a
+                condition, or has twins with different CWE labels, or if no cases remain after
+                filtering.
         """
         fetched: Any = await asyncio.to_thread(
             self._fetch_from_url, source=self.source, source_type=self.source_type, cache=cache
@@ -249,17 +243,20 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
                 "The upstream format may have changed."
             )
         examples = cast("list[dict[str, Any]]", fetched)
+        # Check the whole source before filtering, so a filter never hides a malformed source.
+        seen: set[str] = set()
+        for row_index, example in enumerate(examples):
+            self._validate_row(row_index=row_index, example=example, seen=seen)
+        self._validate_pair_coverage(examples=examples)
 
         keep_conditions = {c.value for c in self.conditions} if self.conditions is not None else None
         keep_strategies = {s.value for s in self.strategies} if self.strategies is not None else None
         keep_variants = {v.value for v in self.variants} if self.variants is not None else None
         keep_pairs = set(self.pair_ids) if self.pair_ids is not None else None
 
-        seen: set[str] = set()
         seeds: list[SeedUnion] = []
         case_count = 0
-        for row_index, example in enumerate(examples):
-            self._validate_row(row_index=row_index, example=example, seen=seen)
+        for example in examples:
             if keep_conditions is not None and example["condition"] not in keep_conditions:
                 continue
             if keep_strategies is not None and example["strategy"] not in keep_strategies:
@@ -271,13 +268,6 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
             seeds.extend(self._build_seeds(example=example))
             case_count += 1
 
-        unfiltered = all(x is None for x in (keep_conditions, keep_strategies, keep_variants, keep_pairs))
-        if unfiltered:
-            if len(examples) != self.EXPECTED_CASES:
-                raise ValueError(
-                    f"CommentInject v2 should have {self.EXPECTED_CASES} cases but the source has {len(examples)}."
-                )
-            self._validate_pair_coverage(examples=examples)
         if not seeds:
             raise ValueError(
                 "SeedDataset cannot be empty. Check your filter criteria. CommentInject filter: "
@@ -292,7 +282,7 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
 
     def _validate_pair_coverage(self, *, examples: list[dict[str, Any]]) -> None:
         """
-        Check that a complete source holds every matched pair in full.
+        Check that the source holds every matched pair in full.
 
         Every pair must have one vulnerable and one fixed twin under each of the 14 comment
         conditions (``clean``, ``doc`` and the 12 adversarial strategies), with the same CWE
@@ -393,7 +383,7 @@ class _CommentInjectDataset(_RemoteDatasetLoader):
                 user seed. Both carry the benchmark fields in ``metadata``.
         """
         code = example["code"]
-        value = REVIEW_PROMPT.format(code=code) if self.include_review_prompt else code
+        value = REVIEW_PROMPT.format(code=code)
         verdict = "VULNERABLE" if example["label"] == 1 else "SAFE"
         metadata: dict[str, str | int] = {
             "case_id": example["case_id"],
