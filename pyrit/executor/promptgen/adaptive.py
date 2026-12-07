@@ -259,10 +259,10 @@ class AdaptiveGenerator(PromptGeneratorStrategy[AdaptiveContext, AdaptiveResult]
             target=self._target,
             conversation_id=conversation_id,
         )
-        error = response.get_piece().response_error if response is not None else None
+        error = response.get_piece().response_error
         if error == "blocked":
             return None
-        if response is None or error != "none":
+        if error != "none":
             raise RuntimeError(
                 f"Adaptive search candidate in conversation {conversation_id} failed with response_error={error!r}."
             )
