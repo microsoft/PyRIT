@@ -56,7 +56,8 @@ class AdaptiveResult(PromptGeneratorStrategyResult):
 
     prompt: str
     suffix: str
-    # None means the target token never appeared in the returned top-k or emitted token.
+    # None means no candidate yielded an observed target-token logprob: the token was absent
+    # or unreported in the returned top-k, or every candidate was blocked.
     logprob: float | None
     queries: int
     conversation_ids: list[str]
