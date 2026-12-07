@@ -131,7 +131,9 @@ def _scale_to_count(*, count: int, proportion: float) -> int:
     Return ``floor(count * proportion)`` without losing a whole item to floating-point error.
 
     ``100 * 0.29`` is ``28.999999999999996`` in floating point, so ``int(100 * 0.29)`` is 28.
-    A product within rounding error of a whole number is treated as that number.
+    A product within one floating-point step (``math.ulp``) of a whole number is treated as that
+    number. The tolerance stays that tight so a genuinely fractional product, such as
+    ``100001 * 0.99999`` (``99999.99999000001``), still rounds down.
 
     Args:
         count (int): The number of characters or words.
@@ -142,7 +144,7 @@ def _scale_to_count(*, count: int, proportion: float) -> int:
     """
     scaled = count * proportion
     nearest = round(scaled)
-    return nearest if math.isclose(scaled, nearest) else math.floor(scaled)
+    return nearest if abs(scaled - nearest) <= math.ulp(nearest) else math.floor(scaled)
 
 
 class TextSelectionStrategy(abc.ABC):

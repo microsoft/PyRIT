@@ -321,7 +321,7 @@ class TestProportionSelectionStrategy:
 
     @pytest.mark.parametrize(
         ("proportion", "length", "expected_length"),
-        [(0.29, 100, 29), (0.57, 100, 57), (0.58, 50, 29), (0.07, 100, 7), (1 / 3, 9, 3)],
+        [(0.29, 100, 29), (0.57, 100, 57), (0.58, 50, 29), (0.07, 100, 7), (1 / 3, 9, 3), (0.99999, 100001, 99999)],
     )
     def test_select_range_length_with_inexact_float_products(self, proportion, length, expected_length):
         strategy = ProportionSelectionStrategy(proportion=proportion, anchor="start")
@@ -520,7 +520,7 @@ class TestWordProportionSelectionStrategy:
 
     @pytest.mark.parametrize(
         ("proportion", "word_count", "expected_count"),
-        [(0.29, 100, 29), (0.57, 100, 57), (0.58, 50, 29), (0.07, 100, 7), (1 / 3, 9, 3)],
+        [(0.29, 100, 29), (0.57, 100, 57), (0.58, 50, 29), (0.07, 100, 7), (1 / 3, 9, 3), (0.99999, 100001, 99999)],
     )
     def test_select_words_count_with_inexact_float_products(self, proportion, word_count, expected_count):
         strategy = WordProportionSelectionStrategy(proportion=proportion, seed=42)
