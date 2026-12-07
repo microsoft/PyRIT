@@ -832,7 +832,7 @@ async def test_prepare_and_restore_preserve_common_input_support_async(
     await service.close_async()
 
 
-@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
 @pytest.mark.parametrize("technique", [EncodingTechnique.Bifid, EncodingTechnique.Base64])
 @pytest.mark.parametrize("action", ["resume", "rerun"])
 async def test_encoding_saved_launch_restores_scoring_identity_async(
