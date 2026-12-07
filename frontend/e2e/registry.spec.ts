@@ -146,7 +146,7 @@ test("creates and selects a runtime technique with the real backend @seeded", as
   expect(promptRequests).toEqual([]);
 });
 
-test("saves a technique from the New technique dialog and still lists it as Saved after a reload @seeded", async ({ page, request }) => {
+test("saves a technique from the New technique dialog and still lists it as saved after a reload @seeded", async ({ page, request }) => {
   const name = `saved_send_${Date.now()}`;
   await page.goto("/registry/techniques");
   await page.getByRole("button", { name: "New technique" }).click();
@@ -159,15 +159,14 @@ test("saves a technique from the New technique dialog and still lists it as Save
   await expect(dialog).toHaveCount(0);
 
   await page.getByRole("textbox", { name: "Search techniques" }).fill(name);
-  const row = page.getByRole("row", { name: new RegExp(name) });
-  await expect(row.getByText("Saved", { exact: true })).toBeVisible();
+  await expect(await openIdentity(page, name)).toContainText("saved_technique");
   const saved = await request.get(`/api/techniques/${name}`, { headers: compatibilityHeaders() });
   expect(saved.ok(), await saved.text()).toBe(true);
   expect((await saved.json()).origin).toBe("saved");
 
   await page.reload();
   await page.getByRole("textbox", { name: "Search techniques" }).fill(name);
-  await expect(page.getByRole("row", { name: new RegExp(name) }).getByText("Saved", { exact: true })).toBeVisible();
+  await expect(await openIdentity(page, name)).toContainText("saved_technique");
 });
 
 test("saves a converter from the New Converter dialog and still lists it as saved after a reload @seeded", async ({ page, request }) => {
@@ -778,28 +777,6 @@ test.describe("Technique Registry", () => {
         expect(surface).not.toBeNull();
         expect(button).not.toBeNull();
         expect(button!.y + button!.height).toBeLessThanOrEqual(surface!.y + surface!.height);
-      });
-
-      test("lines up origin badges under technique names of any length", async ({ page }) => {
-        const names = ["formal", "role_play_for_the_quarterly_red_team_operation"];
-        await installTechniqueMocks(page, names);
-        await page.goto("/registry/techniques");
-
-        const badgeLefts: number[] = [];
-        for (const techniqueName of names) {
-          const row = page.getByRole("row", { name: new RegExp(techniqueName) });
-          const nameButton = row.getByRole("button", { name: `Identity for ${techniqueName}` });
-          const badgeText = row.getByText("Saved", { exact: true });
-          await expect(nameButton).toBeVisible();
-          await expect(badgeText).toBeVisible();
-          const name = await nameButton.boundingBox();
-          const badge = await badgeText.boundingBox();
-          expect(name).not.toBeNull();
-          expect(badge).not.toBeNull();
-          expect(badge!.y).toBeGreaterThanOrEqual(name!.y + name!.height - 1);
-          badgeLefts.push(badge!.x);
-        }
-        expect(Math.abs(badgeLefts[0] - badgeLefts[1])).toBeLessThan(1);
       });
     });
   }

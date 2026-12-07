@@ -286,7 +286,8 @@ show where each entry comes from the same way, such as `saved_converter` or
 lowercase letters, digits, and underscores that starts with a letter. A technique
 the backend can't save, such as one that uses a Temporary converter or adversarial
 target, is created as **Temporary** instead, and the dialog says why. Settings changed for a single run
-in Scanner stay with that run. The Techniques table uses the same three labels. To
+in Scanner stay with that run. The Techniques table shows where each technique
+comes from the same way, such as `saved_technique`. To
 remove a saved technique, delete its file (`techniques/<name>.json`) in
 `registry_recipes_source`, then restart the backend.
 
