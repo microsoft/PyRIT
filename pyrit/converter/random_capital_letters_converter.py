@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import logging
+from decimal import Decimal
 
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
@@ -98,8 +99,9 @@ class RandomCapitalLettersConverter(Converter):
         if not self.is_percentage(percentage):
             logger.error(f"Percentage number {percentage} cannot be higher than 100 and lower than 1.")
             raise ValueError(f"Percentage number {percentage} cannot be higher than 100 and lower than 1.")
-        # Multiply before dividing: int(100 * (29 / 100)) is 28 in floating point, int(100 * 29 / 100) is 29.
-        target_count = int(len(prompt) * percentage / 100)
+        # Use Decimal so the count is exact: in floating point, 100 * (29 / 100) is 28.999999999999996
+        # and 3000 * 2.3 is 6899.999999999999, which would truncate to one position too few.
+        target_count = int(len(prompt) * Decimal(str(percentage)) / 100)
         random_positions = self.generate_random_positions(len(prompt), target_count)
         output = list(prompt)
         for pos in random_positions:

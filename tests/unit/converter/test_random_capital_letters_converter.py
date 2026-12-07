@@ -54,7 +54,7 @@ async def test_random_capital_input_not_supported():
 
 @pytest.mark.parametrize(
     ("percentage", "length", "expected"),
-    [(29, 100, 29), (57, 100, 57), (58, 50, 29), (70, 90, 63), (29.0, 200, 58), (50, 7, 3)],
+    [(29, 100, 29), (57, 100, 57), (58, 50, 29), (70, 90, 63), (29.0, 200, 58), (2.3, 3000, 69), (50, 7, 3)],
 )
 async def test_random_capital_capitalizes_exact_percentage_of_characters(percentage, length, expected):
     converter = RandomCapitalLettersConverter(percentage=percentage, seed=0)
