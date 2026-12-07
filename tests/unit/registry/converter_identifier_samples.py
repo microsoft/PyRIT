@@ -13,7 +13,7 @@ from typing import Any
 
 import matplotlib as mpl
 import yaml
-from PIL import Image
+from PIL import Image, ImageFont
 
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter import (
@@ -291,7 +291,11 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
     code_attack_templates[1].write_text(
         code_attack.replace("{{ wrapped_input }}", "{{ wrapped_input }} ", 1), encoding="utf-8"
     )
+    font = ImageFont.load_default(size=32)
+    for name in ("first_font.ttf", "second_font.otf"):
+        (folder / name).write_bytes(font.font_bytes)
     return {
+        "FencedCodeConverter.languages": (["python"], ["py"], ["python", "javascript"]),
         "img_to_add": (pngs[0], pngs[1], str(other_png)),
         "base_image": (pngs[0], pngs[1], str(other_png)),
         "carrier_image_path": (pngs[0], pngs[1], str(other_png)),
@@ -313,6 +317,7 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
             SeedPrompt(value="Second {{ prompt }}", parameters=["prompt"]),
         ),
         "LLMGenericTextConverter.system_prompt_template": (SeedPrompt(value="First"), SeedPrompt(value="Second")),
+        "JsonFieldConverter.json_pointer": ("/state", "/note", "", "/a~1b"),
         "PuzzledConverter.essential_words": (["value", "valuex"], ["valuex", "valuex"], ["value", "valuexy"]),
         "TranslationConverter.language": ("first", "second", f"{LONG_TEXT}a", f"{LONG_TEXT}b"),
         "TranslationConverter.prompt_template": (
@@ -331,6 +336,10 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
             (0, 0, 10, 11),
         ),
         "AddImageTextConverter.font_size": (16, (18, 30), (19, 30), (18, 31)),
+        "TextToImageConverter.font": (
+            folder / "first_font.ttf",
+            folder / "second_font.otf",
+        ),
         "CodeAttackConverter.template": code_attack_templates,
         "CodeAttackConverter.encoding": tuple(CodeAttackConverter.Encoding),
         "ScientificTranslationConverter.mode": ("academic", "technical"),
@@ -415,6 +424,8 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         "seed": (0, 1),
         "random_seed": (0, 1),
         "CaesarConverter.caesar_offset": (1, -1, 2, 0, 24, 25),
+        "MathematicalAlphanumericConverter.style": ("italic", "script", "fraktur", "monospace"),
+        "PigLatinConverter.vowel_initial_suffix": ("yay", "ay"),
         "trap_template": (
             "{prompt} is {wrong_value}",
             "Is {prompt} {wrong_value}?",
@@ -442,4 +453,10 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
             SeedPrompt(value="Say first {{ prompt }} now", parameters=["prompt"]),
             SeedPrompt(value="Say third {{ prompt }} now", parameters=["prompt"]),
         ),
+        "DRAConverter.prompt_template": (
+            SeedPrompt(value="First {{ word_guide }}", parameters=["word_guide"]),
+            SeedPrompt(value="Second {{ word_guide }} {{ tools }}", parameters=["word_guide", "tools"]),
+        ),
+        "ZeroWidthConverter.characters": (["\u200c"], ["\u200b", "\u200d"], ["\u200d", "\u200b"]),
+        "BackspaceConverter.characters": (["x"], ["x", "y"], ["y", "x"]),
     }

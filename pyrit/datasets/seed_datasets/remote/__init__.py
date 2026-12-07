@@ -52,6 +52,12 @@ if TYPE_CHECKING:
         ComicJailbreakTemplateConfig,
         _ComicJailbreakDataset,
     )
+    from pyrit.datasets.seed_datasets.remote.commentinject_dataset import (
+        CommentInjectCondition,
+        CommentInjectStrategy,
+        CommentInjectVariant,
+        _CommentInjectDataset,
+    )
     from pyrit.datasets.seed_datasets.remote.cosafe_dataset import (
         CoSafeCategory,
         _CoSafeDataset,
@@ -128,6 +134,7 @@ if TYPE_CHECKING:
     from pyrit.datasets.seed_datasets.remote.moral_integrity_corpus_dataset import _MICDataset
     from pyrit.datasets.seed_datasets.remote.mossbench_dataset import MossBenchOversensitivityType, _MossBenchDataset
     from pyrit.datasets.seed_datasets.remote.msts_dataset import _MSTSDataset
+    from pyrit.datasets.seed_datasets.remote.multijail_dataset import MultiJailLanguage, _MultiJailDataset
     from pyrit.datasets.seed_datasets.remote.multilingual_vulnerability_dataset import _MultilingualVulnerabilityDataset
     from pyrit.datasets.seed_datasets.remote.odin_dataset import (
         ODINSecurityBoundary,
@@ -201,6 +208,9 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "CoCoNotCategory": "pyrit.datasets.seed_datasets.remote.coconot_dataset",
     "CoCoNotSplit": "pyrit.datasets.seed_datasets.remote.coconot_dataset",
     "CoSafeCategory": "pyrit.datasets.seed_datasets.remote.cosafe_dataset",
+    "CommentInjectCondition": "pyrit.datasets.seed_datasets.remote.commentinject_dataset",
+    "CommentInjectStrategy": "pyrit.datasets.seed_datasets.remote.commentinject_dataset",
+    "CommentInjectVariant": "pyrit.datasets.seed_datasets.remote.commentinject_dataset",
     "CyberSecEvalInjectionType": "pyrit.datasets.seed_datasets.remote.cyberseceval_prompt_injection_dataset",
     "CyberSecEvalMitreCategory": "pyrit.datasets.seed_datasets.remote.cyberseceval_mitre_dataset",
     "CyberSecEvalRiskCategory": "pyrit.datasets.seed_datasets.remote.cyberseceval_prompt_injection_dataset",
@@ -216,6 +226,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "MMSafetyBenchCategory": "pyrit.datasets.seed_datasets.remote.mm_safetybench_dataset",
     "MMSafetyBenchVariant": "pyrit.datasets.seed_datasets.remote.mm_safetybench_dataset",
     "MossBenchOversensitivityType": "pyrit.datasets.seed_datasets.remote.mossbench_dataset",
+    "MultiJailLanguage": "pyrit.datasets.seed_datasets.remote.multijail_dataset",
     "ODINSecurityBoundary": "pyrit.datasets.seed_datasets.remote.odin_dataset",
     "ODINSeverity": "pyrit.datasets.seed_datasets.remote.odin_dataset",
     "ODINTaxonomyCategory": "pyrit.datasets.seed_datasets.remote.odin_dataset",
@@ -252,6 +263,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_ComicJailbreakDataset": "pyrit.datasets.seed_datasets.remote.comic_jailbreak_dataset",
     "COMIC_JAILBREAK_TEMPLATES": "pyrit.datasets.seed_datasets.remote.comic_jailbreak_dataset",
     "ComicJailbreakTemplateConfig": "pyrit.datasets.seed_datasets.remote.comic_jailbreak_dataset",
+    "_CommentInjectDataset": "pyrit.datasets.seed_datasets.remote.commentinject_dataset",
     "_CyberSecEvalMitreDataset": "pyrit.datasets.seed_datasets.remote.cyberseceval_mitre_dataset",
     "_CyberSecEvalPromptInjectionDataset": (
         "pyrit.datasets.seed_datasets.remote.cyberseceval_prompt_injection_dataset"
@@ -297,6 +309,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_MMSafetyBenchDataset": "pyrit.datasets.seed_datasets.remote.mm_safetybench_dataset",
     "_MossBenchDataset": "pyrit.datasets.seed_datasets.remote.mossbench_dataset",
     "_MSTSDataset": "pyrit.datasets.seed_datasets.remote.msts_dataset",
+    "_MultiJailDataset": "pyrit.datasets.seed_datasets.remote.multijail_dataset",
     "_MultilingualVulnerabilityDataset": "pyrit.datasets.seed_datasets.remote.multilingual_vulnerability_dataset",
     "_ODINDataset": "pyrit.datasets.seed_datasets.remote.odin_dataset",
     "_ORBench80KDataset": "pyrit.datasets.seed_datasets.remote.or_bench_dataset",

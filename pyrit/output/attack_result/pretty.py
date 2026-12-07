@@ -343,7 +343,7 @@ class PrettyAttackResultPrinter(_PrettyPrinterMixin, AttackResultPrinterBase):
                     lines.append(self._conversation_printer._render_response_heading())
                     response_heading_rendered = True
 
-                lines.append(self._conversation_printer._render_wrapped_text(piece.converted_value, Fore.WHITE))
+                lines.append(self._conversation_printer._render_wrapped_text(piece.converted_value, color=Fore.WHITE))
 
                 scores = await self._get_scores_async(prompt_ids=[str(piece.id)])
                 if scores:

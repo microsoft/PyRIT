@@ -169,6 +169,29 @@ export function notSaveableReason(error: ApiError): string | null {
   return typeof data.not_saveable_reason === 'string' ? data.not_saveable_reason : null
 }
 
+/** Problem type the backend gives a scenario delete it refused because presets use the scenario. */
+const SCENARIO_PRESET_IN_USE_ERROR_TYPE = '/errors/scenario-preset-in-use'
+
+export interface ScenarioPresetInUse {
+  /** Presets (backend scenario suites) that use the scenario. */
+  readonly suiteNames: string[]
+  /** Saved presets that can't be read, so they may use the scenario. */
+  readonly unreadableSuiteNames: string[]
+}
+
+function stringList(data: object, key: string): string[] {
+  const value: unknown = Reflect.get(data, key)
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+}
+
+/** Which presets the backend named when it refused to delete a scenario they use, or null for any other error. */
+export function scenarioPresetInUse(error: ApiError): ScenarioPresetInUse | null {
+  if (error.status !== 409 || error.type !== SCENARIO_PRESET_IN_USE_ERROR_TYPE || !isAxiosError(error.raw)) return null
+  const data: unknown = error.raw.response?.data
+  if (typeof data !== 'object' || data === null) return null
+  return { suiteNames: stringList(data, 'suite_names'), unreadableSuiteNames: stringList(data, 'unreadable_suite_names') }
+}
+
 /** Respect a server-directed cooldown before a user retries a busy read. */
 export function retryAfterMilliseconds(error: unknown): number {
   if (!isAxiosError(error) || error.response?.status !== 503) return 0
@@ -216,14 +239,14 @@ const HTML_ROOT_PATTERN = /^<(?:!doctype\s+html|html|head|body)\b/i
 
 /** Type-guard for Axios errors. */
 function isAxiosError(err: unknown): err is AxiosError {
-  return typeof err === 'object' && err !== null && (err as AxiosError).isAxiosError === true
+  return typeof err === 'object' && err !== null && (err as { isAxiosError?: unknown }).isAxiosError === true
 }
 
 function readBlobText(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(reader.result as string)
-    reader.onerror = () => reject(reader.error)
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read blob text'))
     reader.readAsText(blob)
   })
 }
