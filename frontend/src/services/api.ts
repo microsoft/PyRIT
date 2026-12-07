@@ -467,7 +467,7 @@ export const runtimeApi = {
 
 export const savedEntriesApi = {
   get: async (kind: RegistryRecipeKind, name: string): Promise<SavedEntry> => {
-    return (await apiClient.get(`/saved-entries/${kind}/${encodeURIComponent(name)}`)).data
+    return (await apiClient.get<SavedEntry>(`/saved-entries/${kind}/${encodeURIComponent(name)}`)).data
   },
   delete: async (kind: RegistryRecipeKind, name: string, expectedVersion: string | null): Promise<void> => {
     const params = expectedVersion === null ? {} : { expected_version: expectedVersion }
