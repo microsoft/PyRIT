@@ -98,7 +98,7 @@ from pyrit.scenario.core import (
 )
 from pyrit.scenario.core.dataset_overrides import apply_dataset_overrides
 from pyrit.scenario.scenarios.airt import Jailbreak, Scam
-from pyrit.scenario.scenarios.garak.encoding import Encoding, EncodingTechnique
+from pyrit.scenario.scenarios.garak import Encoding, EncodingTechnique
 from pyrit.setup.finding_fields import get_active_finding_fields
 from pyrit.setup.initializers import ConverterInitializer, FindingsInitializer, ToolsInitializer
 from pyrit.setup.pyrit_initializer import PyRITInitializer
