@@ -16,6 +16,7 @@ from pyrit.exceptions import (
 from pyrit.models import (
     ComponentIdentifier,
     JsonResponseConfig,
+    LogprobParameterResolution,
     Message,
     MessagePiece,
     PromptDataType,
@@ -23,7 +24,6 @@ from pyrit.models import (
     RequestGenerationInfo,
     TokenLogprobs,
 )
-from pyrit.models.target.request_generation_config import LogprobParameterResolution
 from pyrit.prompt_target.common.chat_completions_message_builder import (
     build_multimodal_chat_messages_async,
     build_response_format,
@@ -327,7 +327,7 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
         # Response probabilities are provider evidence, never inherited request metadata.
         # Clear before dispatch so content-filter and SDK error paths cannot copy stale values.
         for piece in request.message_pieces:
-            piece.prompt_metadata.pop(TokenLogprobs.METADATA_KEY, None)
+            TokenLogprobs.clear_metadata(piece.prompt_metadata)
         super()._prepare_request_generation(body=body, request=request)
         metadata = request.get_piece().prompt_metadata
         info = RequestGenerationInfo.from_metadata(metadata=metadata)
@@ -458,7 +458,7 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
             if truncated:
                 empty_message = build_empty_truncated_response(request=request)
                 for piece in empty_message.message_pieces:
-                    piece.prompt_metadata.pop(TokenLogprobs.METADATA_KEY, None)
+                    TokenLogprobs.clear_metadata(piece.prompt_metadata)
                 self._capture_response_metadata(response=response, pieces=empty_message.message_pieces)
                 empty_message.message_pieces[0].mark_as_truncated()
                 return empty_message
@@ -467,7 +467,7 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
         # Capture token usage and the stop reason from the API response into the first piece.
         self._capture_response_metadata(response=response, pieces=pieces)
         for piece in pieces:
-            piece.prompt_metadata.pop(TokenLogprobs.METADATA_KEY, None)
+            TokenLogprobs.clear_metadata(piece.prompt_metadata)
         logprobs = response.choices[0].logprobs
         if logprobs is not None:
             # OpenAI-compatible providers may add fields (for example llama.cpp's token IDs).

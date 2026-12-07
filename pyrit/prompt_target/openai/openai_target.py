@@ -41,7 +41,11 @@ from pyrit.models import (
     RequestGenerationInfo,
 )
 from pyrit.prompt_target.common.prompt_target import AuthMode, PromptTarget
-from pyrit.prompt_target.common.target_capabilities import CapabilityName, TargetCapabilities
+from pyrit.prompt_target.common.target_capabilities import (
+    CapabilityName,
+    TargetCapabilities,
+    get_known_capabilities,
+)
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 from pyrit.prompt_target.openai._response_adapter import OpenAIResponseAdapter
 from pyrit.prompt_target.openai.openai_error_handling import (
@@ -55,7 +59,8 @@ logger = logging.getLogger(__name__)
 
 class _GenerationDeclarations(TypedDict, total=False):
     supports_temperature: bool
-    ranges: dict[str, tuple[float, float]]
+    supports_logprobs: bool
+    ranges: dict[CapabilityName, tuple[float, float]]
 
 
 class _OpenAIModelSampling:
@@ -135,6 +140,32 @@ class _OpenAIModelSampling:
         if model in cls._REASONING_DEFAULT_MODELS:
             return reasoning_effort == "none"
         return True
+
+    @classmethod
+    def supports_logprobs(
+        cls, *, model_name: object, reasoning_effort: object = None, declared_support: bool | None = None
+    ) -> bool:
+        """
+        Resolve log probability support; reasoning modes reject logprobs as they reject temperature.
+
+        Args:
+            model_name (object): Effective model or deployment name.
+            reasoning_effort (object): Explicit effective effort, or None when omitted.
+            declared_support (bool | None): Override model inference, including known model profiles and
+                inferred reasoning defaults. Explicit reasoning effort other than "none" still disables logprobs.
+
+        Returns:
+            bool: Inferred support. Unrecognized models default to supported; providers may still reject them.
+        """
+        if declared_support is None and isinstance(model_name, str):
+            profile = get_known_capabilities(model_name) or get_known_capabilities(
+                cls._SNAPSHOT_SUFFIX.sub("", model_name).lower()
+            )
+            if profile is not None and not profile.supports_logprobs:
+                return False
+        return cls.supports_temperature(
+            model_name=model_name, reasoning_effort=reasoning_effort, declared_support=declared_support
+        )
 
 
 class OpenAITarget(PromptTarget):
@@ -254,6 +285,7 @@ class OpenAITarget(PromptTarget):
                 this target instance. If None, uses the class-level defaults. Defaults to None.
             generation_ranges (dict[str, GenerationRange] | None): Inclusive runtime bounds keyed by generation
                 option name, overriding model inference for those options. Omitted entries retain inference.
+                Logprob options are rejected; the provider enforces its own limits.
                 Does not enable unsupported options or model modes, or change configured defaults.
 
         Raises:
@@ -287,20 +319,21 @@ class OpenAITarget(PromptTarget):
             env_var_name=self.endpoint_environment_variable, passed_value=endpoint
         )
         self._declared_generation: _GenerationDeclarations = {}
-        if (
-            custom_configuration is not None
-            and "supports_temperature" in custom_configuration.capabilities.model_fields_set
-        ):
-            self._declared_generation["supports_temperature"] = custom_configuration.capabilities.supports_temperature
+        if custom_configuration is not None:
+            declared = custom_configuration.capabilities
+            if "supports_temperature" in declared.model_fields_set:
+                self._declared_generation["supports_temperature"] = declared.supports_temperature
+            if "supports_logprobs" in declared.model_fields_set:
+                self._declared_generation["supports_logprobs"] = declared.supports_logprobs
         self._effective_generation = deepcopy(self._declared_generation)
         if generation_ranges is not None:
             for name, bounds in self._GENERATION_RANGES_ADAPTER.validate_python(generation_ranges).items():
                 capability = RequestGenerationConfig.FIELD_CAPABILITIES.get(name)
                 if capability is None:
                     raise ValueError(f"Unknown generation option: {name}")
-                if name == "logprobs":
-                    raise ValueError("logprobs is boolean and cannot have numeric generation bounds.")
-                self._apply_generation_range(name=name, bounds=bounds)
+                if capability == CapabilityName.LOGPROBS:
+                    raise ValueError(f"{name} has no generation range; the provider enforces its own limit.")
+                self._apply_generation_range(capability=capability, bounds=bounds)
         self._declared_generation = deepcopy(self._effective_generation)
 
         # Initialize parent with endpoint and model_name
@@ -337,56 +370,42 @@ class OpenAITarget(PromptTarget):
         self._effective_generation.pop("supports_temperature", None)
         if "supports_temperature" in capabilities.model_fields_set:
             self._effective_generation["supports_temperature"] = capabilities.supports_temperature
+        self._effective_generation.pop("supports_logprobs", None)
+        if "supports_logprobs" in capabilities.model_fields_set:
+            self._effective_generation["supports_logprobs"] = capabilities.supports_logprobs
         if self._SUPPORTED_GENERATION_CAPABILITIES:
             capabilities = self._generation_capabilities_for_mode(capabilities)
         super().apply_capabilities(capabilities=capabilities)
 
     def generation_range(self, *, capability: CapabilityName) -> tuple[float, float] | None:
         """
-        Resolve bounds for a capability identifying exactly one generation option.
+        Resolve declared or inferred bounds independently of the current sampling mode.
 
         Returns:
-            tuple[float, float] | None: Inclusive bounds, or None if unspecified or ambiguous.
+            tuple[float, float] | None: Inclusive bounds for implemented generation options.
         """
-        names = [name for name, flag in RequestGenerationConfig.FIELD_CAPABILITIES.items() if flag == capability]
-        if len(names) != 1 or capability not in self._SUPPORTED_GENERATION_CAPABILITIES:
+        if capability not in self._SUPPORTED_GENERATION_CAPABILITIES:
             return None
-        bounds = self._effective_generation.get("ranges", {}).get(names[0])
+        bounds = self._effective_generation.get("ranges", {}).get(capability)
         if bounds is not None:
             return bounds
         return _OpenAIModelSampling.generation_range(
             capability=capability, model_name=self._effective_generation_parameters()["model"]
         )
 
-    def _generation_range_for_option(self, *, name: str, capability: CapabilityName) -> tuple[float, float] | None:
+    def _apply_generation_range(self, *, capability: CapabilityName, bounds: tuple[float, float] | None) -> None:
         """
-        Resolve declared or inferred bounds for one numeric generation option.
-
-        Returns:
-            tuple[float, float] | None: Inclusive bounds, or None when unspecified.
-        """
-        if name == "logprobs":
-            return None
-        if list(RequestGenerationConfig.FIELD_CAPABILITIES.values()).count(capability) == 1:
-            return self.generation_range(capability=capability)
-        if capability not in self._SUPPORTED_GENERATION_CAPABILITIES:
-            return None
-        return self._effective_generation.get("ranges", {}).get(name)
-
-    def _apply_generation_range(self, *, name: str, bounds: tuple[float, float] | None) -> None:
-        """
-        Apply validated option-specific bounds until the next model change; None restores inference.
+        Apply validated capability-specific bounds until the next model change; None restores inference.
 
         Raises:
             ValueError: The adapter does not implement the generation capability.
         """
         if bounds is None:
-            self._effective_generation.get("ranges", {}).pop(name, None)
+            self._effective_generation.get("ranges", {}).pop(capability, None)
             return
-        capability = RequestGenerationConfig.FIELD_CAPABILITIES[name]
         if capability not in self._SUPPORTED_GENERATION_CAPABILITIES:
             raise ValueError(f"{type(self).__name__} does not implement runtime {capability.name.lower()}.")
-        self._effective_generation.setdefault("ranges", {})[name] = bounds
+        self._effective_generation.setdefault("ranges", {})[capability] = bounds
 
     def _refresh_generation_capabilities(self) -> None:
         self._effective_generation = deepcopy(self._declared_generation)
@@ -397,6 +416,12 @@ class OpenAITarget(PromptTarget):
                 model_name=parameters["model"],
                 reasoning_effort=parameters.get("reasoning_effort"),
                 declared_support=self._declared_generation.get("supports_temperature"),
+            )
+        if CapabilityName.LOGPROBS in self._SUPPORTED_GENERATION_CAPABILITIES:
+            support["supports_logprobs"] = _OpenAIModelSampling.supports_logprobs(
+                model_name=parameters["model"],
+                reasoning_effort=parameters.get("reasoning_effort"),
+                declared_support=self._declared_generation.get("supports_logprobs"),
             )
         super().apply_capabilities(
             capabilities=self._generation_capabilities_for_mode(self.capabilities.model_copy(update=support))
@@ -422,7 +447,18 @@ class OpenAITarget(PromptTarget):
             )
             and not parameters.get("stream", False)
         )
-        return capabilities.model_copy(update={"supports_temperature": temperature_supported})
+        logprobs_supported = (
+            CapabilityName.LOGPROBS in self._SUPPORTED_GENERATION_CAPABILITIES
+            and capabilities.includes(capability=CapabilityName.LOGPROBS)
+            and _OpenAIModelSampling.supports_logprobs(
+                model_name=parameters["model"],
+                reasoning_effort=parameters.get("reasoning_effort"),
+                declared_support=self._effective_generation.get("supports_logprobs"),
+            )
+        )
+        return capabilities.model_copy(
+            update={"supports_temperature": temperature_supported, "supports_logprobs": logprobs_supported}
+        )
 
     def _validate_request_generation_config(self, config: RequestGenerationConfig) -> None:
         if config.temperature is None:
@@ -517,7 +553,11 @@ class OpenAITarget(PromptTarget):
             "httpx_client_kwargs": dict(self._httpx_client_kwargs),
             "underlying_model": self._underlying_model,
             "custom_configuration": self.configuration,
-            "generation_ranges": dict(self._effective_generation.get("ranges", {})),
+            "generation_ranges": {
+                name: bounds
+                for name, capability in RequestGenerationConfig.FIELD_CAPABILITIES.items()
+                if (bounds := self._effective_generation.get("ranges", {}).get(capability)) is not None
+            },
         }
 
     async def cleanup_target_async(self) -> None:

@@ -19,6 +19,7 @@ from pyrit.models import (
     ChatMessageRole,
     ComponentIdentifier,
     Conversation,
+    LogprobParameterResolution,
     Message,
     MessagePiece,
     ParameterResolution,
@@ -26,7 +27,6 @@ from pyrit.models import (
     RequestGenerationInfo,
     flatten_to_message_pieces,
 )
-from pyrit.models.target.request_generation_config import LogprobParameterResolution
 from pyrit.prompt_target import (
     AzureBlobStorageTarget,
     AzureMLChatTarget,

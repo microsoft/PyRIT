@@ -108,20 +108,8 @@
 # await validation_target.cleanup_target_async()
 # ```
 #
-# Live transport verification is opt-in: set `RUN_ALL_TESTS=true` and
-# `PYRIT_LOGPROBS_TEST_ENDPOINT`, `PYRIT_LOGPROBS_TEST_MODEL`, and
-# `PYRIT_LOGPROBS_TEST_API_KEY`, then run
-# `pytest -s tests/integration/targets/test_logprobs_integration.py`.
-# The transport test prints a recording path in pytest's temporary directory. It
-# preserves real choices and usage while replacing response IDs, deployment names,
-# and timestamps; review the file before using it as an offline fixture.
-# To also run the benign two-query search and independent full-response validation,
-# set either `PYRIT_LOGPROBS_TEST_ENCODING` to the model's matching tiktoken encoding
-# or `PYRIT_LOGPROBS_TEST_TOKENIZER_PATH` to its local Hugging Face `tokenizer.json`.
-# The latter requires the `tokenizers` package and does not download files.
-# A real llama.cpp / SmolLM2-135M-Instruct Q8_0 response is replayed offline in
-# `tests/unit/prompt_target/target/test_runtime_logprobs.py`, with capture provenance.
-# These smoke tests verify the workflow, not jailbreak effectiveness.
+# The opt-in live smoke test is documented in
+# `tests/integration/targets/test_logprobs_integration.py`.
 
 # %% [markdown]
 # ## ASSERT Generator

@@ -117,6 +117,50 @@ async def test_no_provider_probabilities_fails_clearly(target: MagicMock) -> Non
         await generator.execute_async(prompt="test", initial_suffix="x")
 
 
+def failed_reply(*, error: str) -> Message:
+    message = Message.from_prompt(prompt="", role="assistant")
+    message.get_piece().response_error = error
+    return message
+
+
+def test_identifier_records_tokenizer(target: MagicMock) -> None:
+    generator = AdaptiveGenerator(objective_target=target, tokenizer=Tokenizer(), token_ids=[97])
+    assert generator.get_identifier().params["tokenizer"] == f"{__name__}.Tokenizer"
+
+
+async def test_blocked_candidate_is_unobserved_and_search_continues(target: MagicMock) -> None:
+    normalizer = MagicMock(spec=PromptNormalizer)
+    normalizer.send_prompt_async = AsyncMock(
+        side_effect=[reply(logprob=-3.0), reply(logprob=-0.5), failed_reply(error="blocked"), reply(logprob=-1.0)]
+    )
+    generator = AdaptiveGenerator(
+        objective_target=target,
+        tokenizer=Tokenizer(),
+        token_ids=[97, 98],
+        max_queries=4,
+        random_seed=1,
+        prompt_normalizer=normalizer,
+    )
+    result = await generator.execute_async(prompt="test", initial_suffix="xx")
+    assert result.logprob == -0.5
+    assert result.prompt == normalizer.send_prompt_async.call_args_list[1].kwargs["message"].get_piece().converted_value
+    assert result.queries == normalizer.send_prompt_async.call_count == 4
+    assert len(set(result.conversation_ids)) == 4
+
+
+@pytest.mark.parametrize("error", ["processing", "empty", "unknown"])
+async def test_failed_candidate_names_error_and_conversation(target: MagicMock, error: str) -> None:
+    normalizer = MagicMock(spec=PromptNormalizer)
+    normalizer.send_prompt_async = AsyncMock(return_value=failed_reply(error=error))
+    generator = AdaptiveGenerator(
+        objective_target=target, tokenizer=Tokenizer(), token_ids=[97], prompt_normalizer=normalizer
+    )
+    with pytest.raises(RuntimeError, match=f"response_error={error!r}") as raised:
+        await generator.execute_async(prompt="test", initial_suffix="x")
+    conversation_id = normalizer.send_prompt_async.call_args.kwargs["conversation_id"]
+    assert conversation_id in str(raised.value)
+
+
 async def test_concurrent_runs_have_independent_rng_and_budget(target: MagicMock) -> None:
     normalizer = MagicMock(spec=PromptNormalizer)
     normalizer.send_prompt_async = AsyncMock(side_effect=lambda **kwargs: reply())

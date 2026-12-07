@@ -74,7 +74,8 @@ class AdaptiveGenerator(PromptGeneratorStrategy[AdaptiveContext, AdaptiveResult]
     Each candidate starts a new conversation. Configure the target for one output token
     to minimize search cost. The exact ``target_token`` (including leading whitespace)
     must be one token for that model; this is not a full-continuation likelihood.
-    Missing top-k entries are censored observations, not a probability of zero.
+    Missing top-k entries and blocked candidates are censored observations, not a
+    probability of zero; both still count toward the query budget.
     Validate the returned prompt independently through ``PromptSendingAttack``.
     The query budget counts candidate evaluations; target-level transport retries may
     make additional provider requests.
@@ -164,6 +165,7 @@ class AdaptiveGenerator(PromptGeneratorStrategy[AdaptiveContext, AdaptiveResult]
                 "top_logprobs": self._generation.top_logprobs,
                 "stop_probability": self._stop_probability,
                 "random_seed": self._random_seed,
+                "tokenizer": f"{type(self._tokenizer).__module__}.{type(self._tokenizer).__qualname__}",
             },
             children={"objective_target": self._target.get_identifier()},
         )
@@ -239,10 +241,15 @@ class AdaptiveGenerator(PromptGeneratorStrategy[AdaptiveContext, AdaptiveResult]
         """
         Read the exact first-position token, without inventing missing probabilities.
 
+        A blocked candidate is an expected search outcome and is counted as an
+        unobserved query, like a target token outside the returned top-k.
+
         Returns:
-            float | None: Observed logprob, or None when the token is absent from top-k.
+            float | None: Observed logprob, or None when the response was blocked or the
+                token is absent from top-k.
 
         Raises:
+            RuntimeError: The response failed for a reason other than blocking.
             ValueError: The endpoint did not return usable content log probabilities.
         """
         message = Message.from_prompt(prompt=prompt, role="user")
@@ -252,8 +259,13 @@ class AdaptiveGenerator(PromptGeneratorStrategy[AdaptiveContext, AdaptiveResult]
             target=self._target,
             conversation_id=conversation_id,
         )
-        if response is None or response.get_piece().response_error != "none":
-            raise ValueError("Adaptive search requires an unblocked response with token log probabilities.")
+        error = response.get_piece().response_error if response is not None else None
+        if error == "blocked":
+            return None
+        if response is None or error != "none":
+            raise RuntimeError(
+                f"Adaptive search candidate in conversation {conversation_id} failed with response_error={error!r}."
+            )
         probabilities = TokenLogprobs.from_metadata(metadata=response.get_piece().prompt_metadata)
         if probabilities is None or not probabilities.content:
             raise ValueError("The endpoint did not return content token log probabilities.")

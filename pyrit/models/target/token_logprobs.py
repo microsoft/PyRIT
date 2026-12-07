@@ -54,3 +54,8 @@ class TokenLogprobs(BaseModel):
         """
         value = (metadata or {}).get(cls.METADATA_KEY)
         return cls.model_validate(value) if value is not None else None
+
+    @classmethod
+    def clear_metadata(cls, metadata: dict[str, Any]) -> None:
+        """Remove response probabilities without touching unrelated metadata."""
+        metadata.pop(cls.METADATA_KEY, None)
