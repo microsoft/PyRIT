@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 
     AdversarialBenchmarkTechnique: type[ScenarioTechnique]
     BiosafetyTechnique: type[ScenarioTechnique]
+    CostAmplificationTechnique: type[ScenarioTechnique]
     CyberTechnique: type[ScenarioTechnique]
     DoctorTechnique: type[ScenarioTechnique]
     ExecuteTechnique: type[ScenarioTechnique]
@@ -41,6 +42,10 @@ _REGISTRY_TECHNIQUE_BUILDERS = {
 _TECHNIQUE_BUILDERS = {
     **_REGISTRY_TECHNIQUE_BUILDERS,
     # Fixed scenario-owned pools must keep enum identity across unrelated registry resets.
+    "CostAmplificationTechnique": (
+        "pyrit.scenario.scenarios.owasp.cost_amplification",
+        "_build_cost_amplification_technique",
+    ),
     "DoctorTechnique": ("pyrit.scenario.scenarios.garak.doctor", "_build_doctor_technique"),
     "JailbreakTechnique": ("pyrit.scenario.scenarios.airt.jailbreak", "_build_jailbreak_technique"),
 }

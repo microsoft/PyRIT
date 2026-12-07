@@ -2328,6 +2328,45 @@ class TestScenarioResumeDeterministicUnderMaxDatasetSize:
         with pytest.raises(ValueError, match="created by an older PyRIT version"):
             await resumed.initialize_async()
 
+    @pytest.mark.parametrize("change", ["missing", "unplanned"])
+    async def test_resume_refuses_an_atomic_group_that_builds_other_seed_groups(
+        self, mock_objective_target, change: str
+    ) -> None:
+        def make(scenario_result_id: str | None = None):
+            scenario = self._StrategyScenario(name="Rebuilt groups", version=1, scenario_result_id=scenario_result_id)
+            scenario.set_params_from_args(
+                args={
+                    "objective_target": mock_objective_target,
+                    "scenario_strategies": None,
+                    "dataset_config": self._make_config(),
+                }
+            )
+            return scenario
+
+        original = make()
+        await original.initialize_async()
+        resumed = make(scenario_result_id=original._scenario_result_id)
+        build = resumed._build_atomic_attacks_async
+
+        async def build_other_groups(*, context: ScenarioContext) -> list[AtomicAttack]:
+            *baseline, strategy = await build(context=context)
+            planned = list(strategy.seed_groups)
+            unplanned = AttackSeedGroup(seeds=[SeedObjective(value="unplanned objective")])
+            groups = planned[1:] if change == "missing" else [*planned, unplanned]
+            rebuilt = AtomicAttack(
+                atomic_attack_name=strategy.atomic_attack_name,
+                attack_technique=strategy.attack_technique,
+                seed_groups=groups,
+            )
+            return [*baseline, rebuilt]
+
+        with (
+            patch.object(resumed, "_build_atomic_attacks_async", side_effect=build_other_groups),
+            pytest.raises(ValueError, match="'strategy' no longer builds the seed groups it planned") as error,
+        ):
+            await resumed.initialize_async()
+        assert "re-import" not in str(error.value)
+
     async def test_resume_discards_per_objective_attacks_outside_persisted_subset(self, mock_objective_target):
         def _sample_first_k(population, k):
             return list(population)[:k]
