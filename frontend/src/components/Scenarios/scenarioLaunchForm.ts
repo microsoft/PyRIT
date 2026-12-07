@@ -10,6 +10,7 @@ import type {
 } from '@/types'
 import { sameTarget } from '@/utils/targetIdentity'
 
+import { withScanLevelLoading } from './datasetPresentation'
 import { DEFAULT_MAX_CONCURRENCY, DEFAULT_MAX_RETRIES } from './scenarioLaunchRequest'
 
 export interface TechniqueOptions {
@@ -41,12 +42,6 @@ export function uniqueTechniqueOptions(scenario: RegisteredScenario): TechniqueO
 export interface SelectableTechnique extends ScenarioTechniqueSummary {
   isBaseline: boolean
   disabled: boolean
-}
-
-export const BASELINE_TECHNIQUE: ScenarioTechniqueSummary = {
-  name: 'baseline',
-  description: 'Sends each objective directly to the target for comparison.',
-  tags: ['baseline', 'single_turn'],
 }
 
 /** The related launch-form fields that change together through explicit actions. */
@@ -101,11 +96,25 @@ interface InitialFormInput {
   /** Techniques already resolved from the preset; falls back to the scenario defaults. */
   seededTechniques?: string[]
   /** A saved run to start from. Its values win over the preset's. Seeds initial state only. */
-  initialRun?: RunScenarioRequest
+  initialRun?: RunScenarioRequest | undefined
+  /**
+   * Dataset names a link preselected. When given, they replace the sources from the saved run or
+   * preset; that request's other dataset settings, such as limits, still apply.
+   */
+  datasetNames?: readonly string[]
 }
 
 function defaultTargetName(target: TargetInstance | null, available: TargetInstance[]): string {
   return target && available.some((candidate) => sameTarget(candidate, target)) ? target.target_registry_name : ''
+}
+
+function initialDatasetEdits(
+  base: ScenarioDatasetRequest,
+  datasetNames: readonly string[] | undefined,
+): ScenarioDatasetRequest {
+  const saved = withScanLevelLoading(base)
+  if (datasetNames === undefined) return saved
+  return { ...saved, sources: datasetNames.map((name) => ({ name })) }
 }
 
 export function initialScenarioLaunchForm({
@@ -120,6 +129,7 @@ export function initialScenarioLaunchForm({
   preset = null,
   seededTechniques,
   initialRun,
+  datasetNames,
 }: InitialFormInput): ScenarioLaunchFormState {
   return {
     targetName: initialRun ? initialRun.target_name ?? '' : defaultTargetName(defaultObjectiveTarget, targets),
@@ -129,7 +139,7 @@ export function initialScenarioLaunchForm({
     selectedTechniques: seededTechniques ?? defaultTechniques,
     baselineChecked: scenario.baseline_policy !== 'forbidden'
       && (initialRun?.include_baseline ?? preset?.preset.include_baseline ?? scenario.include_baseline_by_default),
-    datasetEdits: initialRun?.datasets ?? preset?.preset.datasets ?? {},
+    datasetEdits: initialDatasetEdits(initialRun?.datasets ?? preset?.preset.datasets ?? {}, datasetNames),
     datasetError: null,
     maxConcurrency: initialRun?.max_concurrency ?? DEFAULT_MAX_CONCURRENCY,
     maxRetries: initialRun?.max_retries ?? DEFAULT_MAX_RETRIES,

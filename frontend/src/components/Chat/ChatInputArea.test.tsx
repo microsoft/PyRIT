@@ -147,7 +147,7 @@ describe("ChatInputArea", () => {
       capabilities: buildCapabilities({ supported_input_modalities: ["text"] }),
     })} /></TestWrapper>);
     const picker = screen.getByTestId("file-input");
-    expect(picker).toHaveAttribute("accept", "image/*,audio/*,video/*,.pdf,.doc,.docx,.txt");
+    expect(picker).not.toHaveAttribute("accept");
     if (method === "picker") await user.upload(picker, file);
     else fireEvent.drop(screen.getByTestId("prompt-editor"), { dataTransfer: { types: ["Files"], files: [file] } });
     expect(defaultProps.onAttachmentsChange).toHaveBeenLastCalledWith([
@@ -156,6 +156,26 @@ describe("ChatInputArea", () => {
     expect(screen.getByTestId("unsupported-modality-warning")).toHaveTextContent("This target does not support file attachments. Remove them to send.");
     expect(getSendButton()).toHaveAttribute("aria-disabled", "true");
     expect(defaultProps.onSend).not.toHaveBeenCalled();
+  });
+
+  it("should type files by extension and warn before sending one the target's file types exclude", async () => {
+    const user = userEvent.setup();
+    render(<TestWrapper><ChatInputArea {...defaultProps} activeTarget={makeTarget({
+      capabilities: buildCapabilities({ supported_input_modalities: ["text", "binary_path"], input_file_types: ["application/pdf", "text/*"] }),
+    })} /></TestWrapper>);
+    // Browsers may leave a type empty or, on Windows with Office installed, report CSV as Excel.
+    await user.upload(screen.getByTestId("file-input"), [
+      new File(["# a"], "notes.md", { type: "" }),
+      new File(["a,b"], "rows.csv", { type: "application/vnd.ms-excel" }),
+      new File(["PK"], "plan.docx", { type: "" }),
+    ]);
+    expect(defaultProps.onAttachmentsChange).toHaveBeenLastCalledWith([
+      expect.objectContaining({ name: "notes.md", type: "file", mimeType: "text/markdown" }),
+      expect.objectContaining({ name: "rows.csv", type: "file", mimeType: "text/csv" }),
+      expect.objectContaining({ name: "plan.docx", type: "file", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }),
+    ]);
+    expect(screen.getByTestId("unsupported-modality-warning")).toHaveTextContent("This target accepts only these file types: PDF, any text. Remove plan.docx to send.");
+    expect(getSendButton()).toHaveAttribute("aria-disabled", "true");
   });
 
   it("should render input area and send button", () => {
@@ -249,9 +269,14 @@ describe("ChatInputArea", () => {
     const reason = "The converter state is no longer available.";
     render(<TestWrapper><ChatInputArea {...defaultProps}
       undoLastSend={{ isUndoing: false, disabledReason: reason, onUndo }} /></TestWrapper>);
-    expect(screen.getByRole("button", { name: "Undo last send" })).toBeDisabled();
-    await user.hover(screen.getByLabelText(reason));
+    const undo = screen.getByRole("button", { name: "Undo last send" });
+    expect(undo).toHaveAttribute("aria-disabled", "true");
+    undo.focus();
+    expect(undo).toHaveFocus();
+    await user.hover(undo);
     expect(await screen.findByRole("tooltip")).toHaveTextContent(reason);
+    expect(undo).toHaveAccessibleDescription(reason);
+    await user.click(undo);
     expect(onUndo).not.toHaveBeenCalled();
   });
 
@@ -509,9 +534,15 @@ describe("ChatInputArea", () => {
     await user.keyboard("{Escape}");
     rerender(<TestWrapper><ChatInputArea {...defaultProps} onSend={onSend}
       convertedValue="Edited output" repeatDisabledReason={reason} /></TestWrapper>);
-    expect(screen.getByRole("button", { name: "Repetitions: 1" })).toBeDisabled();
-    await user.hover(screen.getByLabelText(reason));
+    const repetitions = screen.getByRole("button", { name: "Repetitions: 1" });
+    expect(repetitions).toHaveAttribute("aria-disabled", "true");
+    repetitions.focus();
+    expect(repetitions).toHaveFocus();
+    await user.hover(repetitions);
     expect(await screen.findByRole("tooltip")).toHaveTextContent(reason);
+    expect(repetitions).toHaveAccessibleDescription(reason);
+    await user.click(repetitions);
+    expect(screen.queryByRole("button", { name: "Increase repetitions" })).not.toBeInTheDocument();
     await user.click(getSendButton());
     expect(onSend).toHaveBeenCalledWith("Source prompt", "Edited output", []);
   });

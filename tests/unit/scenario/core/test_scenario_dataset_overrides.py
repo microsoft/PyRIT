@@ -5,30 +5,37 @@
 
 import ast
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from unit.async_utils import wait_for_completion_async
 from unit.mocks import MockPromptTarget
 
-from pyrit.backend.services import ScenarioService
+from pyrit.backend.services import ScenarioRunService, ScenarioService
 from pyrit.backend.services.scenario_configuration_resolver import ScenarioConfigurationResolver
 from pyrit.cli._cli_args import (
     build_dataset_request_fields,
     parse_run_arguments,
 )
 from pyrit.cli.pyrit_scan import _build_run_request, parse_args
+from pyrit.datasets import SeedDatasetDescriptor, SeedDatasetProvider
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     DatasetFetchPolicy,
     DatasetSelectionMode,
     DatasetSourceInput,
+    Parameter,
+    ScenarioDatasetOptions,
     ScenarioDatasetRequest,
+    ScenarioRunSizeEstimateRequest,
+    ScenarioRunState,
+    SeedDataset,
     SeedObjective,
     SeedPrompt,
 )
 from pyrit.models.catalog import RunScenarioRequest
-from pyrit.registry import ScenarioRegistry
+from pyrit.registry import ScenarioRegistry, TargetRegistry
 from pyrit.scenario import (
     AtomicAttack,
     AttackTechnique,
@@ -91,6 +98,101 @@ class _Scenario(Scenario):
         ]
 
 
+class _InlineScenario(_Scenario):
+    """Builds attacks from inline seeds instead of named datasets."""
+
+    def __init__(self, *, scenario_result_id: str | None = None) -> None:
+        Scenario.__init__(
+            self,
+            version=1,
+            technique_class=_Technique,
+            default_dataset_config=DatasetAttackConfiguration(
+                seeds=[SeedObjective(value=f"inline-{index}") for index in range(5)], max_total=5
+            ),
+            objective_scorer=SubStringScorer(substring="yes"),
+            scenario_result_id=scenario_result_id,
+        )
+
+
+class _DynamicSourceScenario(_Scenario):
+    def __init__(self, *, scenario_result_id: str | None = None) -> None:
+        super().__init__(scenario_result_id=scenario_result_id)
+        self._default_dataset_config = DatasetAttackConfiguration(
+            sources=[DatasetSource(name="static", fetch=DatasetFetchPolicy.ALWAYS)],
+            fetch=DatasetFetchPolicy.ALWAYS,
+        )
+
+    @classmethod
+    def additional_parameters(cls) -> list[Parameter]:
+        return [
+            Parameter(name="source_group", description="Select the source defaults.", param_type=str, default="static")
+        ]
+
+    def _resolve_default_dataset_config(self) -> DatasetAttackConfiguration:
+        if self.params.get("source_group") != "resolved":
+            return self._default_dataset_config
+        return DatasetAttackConfiguration(sources=[DatasetSource(name="resolved", fetch=DatasetFetchPolicy.NEVER)])
+
+
+@pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
+async def test_parameter_resolved_selection_and_policy_are_shared_by_load_and_launch() -> None:
+    provider = MagicMock(spec=SeedDatasetProvider)
+    provider.dataset_name = "resolved"
+    provider.fetch_dataset_async = AsyncMock(
+        return_value=SeedDataset(
+            dataset_name="resolved", seeds=[SeedObjective(value="Resolved objective", dataset_name="resolved")]
+        )
+    )
+    with patch.object(ScenarioRegistry, "_discover"):
+        registry = ScenarioRegistry()
+        registry.register_class(_DynamicSourceScenario, name="test.dynamic")
+    runs = ScenarioRunService()
+    try:
+        with (
+            patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
+            patch.object(TargetRegistry.get_registry_singleton().instances, "get", return_value=MockPromptTarget()),
+            patch.object(
+                SeedDatasetProvider, "get_providers_by_name_async", return_value={"resolved": provider}
+            ) as lookup,
+            patch.object(SeedDatasetProvider, "get_all_dataset_names_async", return_value=["static", "resolved"]),
+            patch.object(
+                SeedDatasetProvider,
+                "get_all_dataset_descriptors_async",
+                return_value={name: SeedDatasetDescriptor(name=name) for name in ("static", "resolved")},
+            ),
+        ):
+            service = ScenarioService()
+            request = ScenarioRunSizeEstimateRequest(scenario_params={"source_group": "resolved"})
+            estimate = await service.estimate_scenario_run_size_async(scenario_name="test.dynamic", request=request)
+            assert estimate is not None
+            assert [source.name for source in estimate.dataset_defaults.sources] == ["resolved"]
+            loaded = await service.load_datasets_async(scenario_name="test.dynamic", request=request)
+            assert loaded is not None
+            assert [(source.name, source.fetch) for source in loaded.settings.sources] == [
+                ("resolved", DatasetFetchPolicy.NEVER)
+            ]
+            # The launch keeps the resolved 'never' policy, so it uses the data Load stored.
+            started = await runs.start_run_async(
+                request=RunScenarioRequest(
+                    scenario_name="test.dynamic",
+                    target_name="offline",
+                    scenario_params=request.scenario_params,
+                    prepare_in_background=True,
+                )
+            )
+            active = runs._active_tasks.get(started.scenario_result_id)
+            if active is not None and active.task is not None:
+                await wait_for_completion_async(future=active.task)
+            completed = await runs.get_run_async(scenario_result_id=started.scenario_result_id)
+            assert completed is not None and completed.status is ScenarioRunState.COMPLETED, completed
+            assert completed.datasets_used == ["resolved"]
+            provider.fetch_dataset_async.assert_awaited_once()
+            assert all(call.kwargs["dataset_names"] == ["resolved"] for call in lookup.await_args_list)
+            assert await CentralMemory.get_memory_instance().get_seed_dataset_names_async() == ["resolved"]
+    finally:
+        await runs.shutdown_async()
+
+
 @pytest.mark.usefixtures("patch_central_database")
 async def test_python_rest_scanner_shell_resolve_identical_settings_without_fetching() -> None:
     tokens = "--datasets a b:all --max-per-dataset 3 --max-total 4 --dataset-fetch never"
@@ -149,7 +251,7 @@ async def test_resume_replays_saved_selection_without_preparation() -> None:
     selected = [group.logical_id for group in scenario._atomic_attacks[0].seed_groups]
     assert len(selected) == 4
 
-    # Changed caps do not matter on resume: the stored run plan fixes the selected seed groups.
+    # Changed caps do not matter on resume: the stored population fixes the selected seed groups.
     resumed = _Scenario(scenario_result_id=scenario._scenario_result_id)
     resumed._default_dataset_config = resumed._default_dataset_config.with_overrides(max_total=1, max_per_dataset=1)
     resumed.set_params_from_args(args={"objective_target": target, "dataset_overrides": overrides})
@@ -165,7 +267,7 @@ async def test_resume_replays_saved_selection_without_preparation() -> None:
             "dataset_overrides": ScenarioDatasetRequest(sources=[DatasetSourceInput(name="a")]),
         }
     )
-    with pytest.raises(ValueError, match="cannot resume: missing .* planned seed group"):
+    with pytest.raises(ValueError, match="does not match the current '_Scenario' configuration"):
         await diverged.initialize_async()
 
 
@@ -217,6 +319,81 @@ async def test_catalog_dataset_controls_do_not_depend_on_estimates() -> None:
     assert [source.name for source in item.dataset_defaults.sources] == ApiKey.required_datasets()
     assert item.default_datasets == ApiKey.required_datasets()
     assert item.dataset_defaults.max_total == 20
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_inline_default_seeds_fix_sources_but_keep_other_overrides() -> None:
+    with patch.object(ScenarioRegistry, "_discover"):
+        registry = ScenarioRegistry()
+        registry.register_class(_InlineScenario, name="inline")
+        with patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry):
+            [item] = (await ScenarioService().list_scenarios_async(include_estimates=False)).items
+    assert item.dataset_options.mode is DatasetSelectionMode.FIXED
+    assert item.dataset_options.supports_overrides
+    assert item.dataset_options.total_limit
+    assert item.dataset_options.filters
+    assert item.dataset_defaults.sources == []
+
+    limited = _InlineScenario()
+    limited.set_params_from_args(args={"dataset_overrides": {"max_total": 2}})
+    assert (await limited.get_run_size_estimate_async()).effective_datasets.max_total == 2
+
+    replaced = _InlineScenario()
+    replaced.set_params_from_args(args={"dataset_overrides": {"sources": [{"name": "harmbench"}]}})
+    with pytest.raises(ValueError, match="Cannot replace inline seeds"):
+        await replaced.get_run_size_estimate_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_inline_seeds_drop_a_declared_minimum_selection() -> None:
+    class _RequiredInlineScenario(_InlineScenario):
+        DATASET_OPTIONS = ScenarioDatasetOptions(min_selected=1)
+
+    options = _RequiredInlineScenario().get_dataset_options()
+    assert options.mode is DatasetSelectionMode.FIXED
+    assert options.min_selected is None
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_default_estimate_ignores_an_earlier_inline_configuration() -> None:
+    class _RequiredScenario(_Scenario):
+        DATASET_OPTIONS = ScenarioDatasetOptions(min_selected=1)
+
+        def __init__(self) -> None:
+            Scenario.__init__(
+                self,
+                version=1,
+                technique_class=_Technique,
+                default_dataset_config=DatasetAttackConfiguration(max_per_dataset="all", max_total="all"),
+                objective_scorer=SubStringScorer(substring="yes"),
+            )
+
+    scenario = _RequiredScenario()
+    inline = DatasetAttackConfiguration(seeds=[SeedObjective(value="x")], max_total=1)
+    scenario.set_params_from_args(args={"dataset_config": inline})
+    await scenario.get_run_size_estimate_async()
+
+    estimate = await scenario.get_default_run_size_estimate_async()
+    assert estimate.status.value == "unavailable"
+    assert estimate.note == "Select a dataset."
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("args", [{}, {"dataset_overrides": {"sources": [{"name": "a"}]}}])
+async def test_declared_minimum_selection_applies_with_or_without_overrides(args: dict[str, object]) -> None:
+    class _RequiredScenario(_Scenario):
+        DATASET_OPTIONS = ScenarioDatasetOptions(min_selected=3)
+
+    scenario = _RequiredScenario()
+    scenario.set_params_from_args(args=args)
+    with pytest.raises(ValueError, match=r"^Select at least 3 datasets\.$"):
+        await scenario.get_run_size_estimate_async()
+
+
+def test_dataset_options_reject_a_minimum_above_the_maximum() -> None:
+    assert ScenarioDatasetOptions(min_selected=2, max_selected=2).min_selected == 2
+    with pytest.raises(ValueError, match="min_selected can't exceed max_selected"):
+        ScenarioDatasetOptions(min_selected=2, max_selected=1)
 
 
 @pytest.mark.usefixtures("patch_central_database")

@@ -92,7 +92,7 @@ def test_dataset_name_override_applies_explicit_total(*, limit: DatasetLimit, ex
 def test_dataset_overrides_preserve_subclass_state_and_default() -> None:
     scenario = PromptInject()
     original = PromptInjectDatasetConfiguration(
-        dataset_names=PromptInject.required_datasets(),
+        sources=[DatasetSource(name=name) for name in PromptInject.required_datasets()],
         goal_texts=["first goal", "second goal"],
     )
     scenario._default_dataset_config = original
@@ -153,6 +153,24 @@ async def test_total_override_preserves_source_limits_async(
     assert resolved.max_per_dataset == 4
     assert original.max_total == "all"
     assert original.max_per_dataset == 4
+
+
+def test_request_with_deprecated_fetch_settings_applies_without_warning(recwarn: pytest.WarningsRecorder) -> None:
+    original = DatasetAttackConfiguration(sources=[DatasetSource(name="kept")])
+    request = ScenarioDatasetRequest(
+        sources=[
+            DatasetSourceInput(name="kept", fetch=DatasetFetchPolicy.ALWAYS),
+            DatasetSourceInput(name="new", fetch=DatasetFetchPolicy.NEVER),
+        ],
+        fetch=DatasetFetchPolicy.NEVER,
+    )
+    resolved = apply_dataset_overrides(config=original, request=request, options=ScenarioDatasetOptions())
+    assert not recwarn
+    assert resolved.fetch is DatasetFetchPolicy.NEVER
+    assert [(source.name, source.fetch) for source in resolved.sources] == [
+        ("kept", DatasetFetchPolicy.ALWAYS),
+        ("new", DatasetFetchPolicy.NEVER),
+    ]
 
 
 @pytest.mark.usefixtures("patch_central_database")

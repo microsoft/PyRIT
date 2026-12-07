@@ -43,25 +43,30 @@ interface IdentityJsonProps {
   readonly id: string
   readonly name: string
   readonly identity: object
+  /** A line shown above the JSON, such as where the entry comes from. */
+  readonly heading?: string | undefined
   readonly className?: string
 }
 
 /** The saved identity JSON, scrolled into view when it is revealed. */
-export function IdentityJson({ id, name, identity, className }: IdentityJsonProps) {
+export function IdentityJson({ id, name, identity, heading, className }: IdentityJsonProps) {
   const styles = useIdentityDisclosureStyles()
   const reveal = useCallback((element: HTMLDivElement | null): void => {
     element?.scrollIntoView({ block: 'nearest', inline: 'start' })
   }, [])
   return (
     <div ref={reveal} id={id} role="region" aria-label={`Identity for ${name}`} className={mergeClasses(styles.details, className)}>
-      <pre className={styles.json}>{JSON.stringify(identity, null, 2)}</pre>
+      <pre className={styles.json}>
+        {heading && <span className={styles.heading}>{heading}{'\n'}</span>}
+        {JSON.stringify(identity, null, 2)}
+      </pre>
     </div>
   )
 }
 
 interface IdentityDisclosureProps {
   readonly name: string
-  readonly identity?: object | null
+  readonly identity?: object | null | undefined
 }
 
 /** A component name with a trailing chevron that expands its identity JSON in place; plain text without one. */

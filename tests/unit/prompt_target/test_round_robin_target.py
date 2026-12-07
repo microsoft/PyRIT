@@ -10,8 +10,8 @@ import pytest
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockPromptTarget
 
-from pyrit.models import CapabilityName, Message
-from pyrit.prompt_target import RoundRobinTarget, TargetCapabilities, TargetConfiguration
+from pyrit.models import CapabilityName, Message, PromptDataType
+from pyrit.prompt_target import OpenAIChatTarget, RoundRobinTarget, TargetCapabilities, TargetConfiguration
 
 # ── Construction validation ──────────────────────────────────────────────────
 
@@ -168,6 +168,25 @@ def test_init_succeeds_with_weights():
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("enabled", [False, True])
+def test_prefill_support_requires_all_children(enabled: bool) -> None:
+    targets = [MockPromptTarget(), MockPromptTarget()]
+    for target in targets:
+        target.apply_capabilities(capabilities=target.capabilities.model_copy(update={"supports_prefill": enabled}))
+    assert RoundRobinTarget(targets=targets).capabilities.supports_prefill is enabled
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("enabled_first", [False, True])
+def test_mixed_prefill_support_is_rejected(enabled_first: bool) -> None:
+    targets = [MockPromptTarget(), MockPromptTarget()]
+    for target, enabled in zip(targets, [enabled_first, not enabled_first], strict=True):
+        target.apply_capabilities(capabilities=target.capabilities.model_copy(update={"supports_prefill": enabled}))
+    with pytest.raises(ValueError, match="identical configurations"):
+        RoundRobinTarget(targets=targets)
+
+
+@pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize("capability", list(CapabilityName))
 def test_aggregate_capabilities_requires_every_child_for_feature_support(capability: CapabilityName) -> None:
     children = [MockPromptTarget(), MockPromptTarget()]
@@ -208,6 +227,53 @@ def test_aggregate_capabilities_intersects_input_combinations_and_unions_possibl
 
 
 @pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ({"*/*"}, {"*/*"}, {"*/*"}),
+        ({"*/*"}, {"application/pdf", "text/*"}, {"application/pdf", "text/*"}),
+        ({"text/*", "application/pdf"}, {"text/plain", "application/json"}, {"text/plain"}),
+        ({"application/pdf"}, {"image/png"}, set()),
+    ],
+)
+def test_aggregate_capabilities_keeps_file_types_every_child_accepts(
+    first: set[str], second: set[str], expected: set[str]
+) -> None:
+    target = RoundRobinTarget(targets=[MockPromptTarget(), MockPromptTarget()])
+    capabilities = [TargetCapabilities(input_file_types=frozenset(file_types)) for file_types in (first, second)]
+
+    assert target.aggregate_capabilities(child_capabilities=capabilities).input_file_types == frozenset(expected)
+    assert target.aggregate_capabilities(child_capabilities=capabilities[::-1]).input_file_types == frozenset(expected)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_aggregate_capabilities_drops_file_input_without_a_shared_file_type() -> None:
+    target = RoundRobinTarget(targets=[MockPromptTarget(), MockPromptTarget()])
+    file_input = frozenset({"text", "binary_path"})
+
+    def child(*file_types: str, modalities: frozenset[frozenset[PromptDataType]]) -> TargetCapabilities:
+        return TargetCapabilities(input_modalities=modalities, input_file_types=frozenset(file_types))
+
+    text_and_files = frozenset({frozenset({"text"}), file_input})
+    result = target.aggregate_capabilities(
+        child_capabilities=[
+            child("application/pdf", modalities=text_and_files),
+            child("text/plain", modalities=text_and_files),
+        ]
+    )
+    assert result.input_modalities == frozenset({frozenset({"text"})})
+    assert result.input_file_types == frozenset()
+
+    with pytest.raises(ValueError, match="no shared"):
+        target.aggregate_capabilities(
+            child_capabilities=[
+                child("application/pdf", modalities=frozenset({file_input})),
+                child("text/plain", modalities=frozenset({file_input})),
+            ]
+        )
+
+
+@pytest.mark.usefixtures("patch_central_database")
 def test_aggregate_capabilities_rejects_missing_results_and_disjoint_inputs() -> None:
     target = RoundRobinTarget(targets=[MockPromptTarget(), MockPromptTarget()])
     with pytest.raises(ValueError, match="every round-robin child"):
@@ -221,6 +287,64 @@ def test_aggregate_capabilities_rejects_missing_results_and_disjoint_inputs() ->
                 TargetCapabilities(input_modalities=frozenset({frozenset({"image_path"})})),
             ]
         )
+
+
+def _chat_target_declaring(*names: str, parameters: dict[str, object] | None = None) -> OpenAIChatTarget:
+    declarations = [
+        {"type": "function", "function": {"name": name, "parameters": parameters or {"type": "object"}}}
+        for name in names
+    ]
+    return OpenAIChatTarget(
+        model_name="gpt-4",
+        endpoint="https://mock.azure.com",
+        api_key="mock-key",
+        extra_body_parameters={"tools": declarations},
+    )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "second", [("read_ticket", "send_email"), ("send_email", "read_ticket")], ids=["same-order", "reordered"]
+)
+async def test_get_tool_definitions_reports_the_tools_every_target_advertises(second: tuple[str, ...]) -> None:
+    target = RoundRobinTarget(
+        targets=[_chat_target_declaring("read_ticket", "send_email"), _chat_target_declaring(*second)]
+    )
+
+    definitions = await target.get_tool_definitions_async()
+
+    assert definitions is not None
+    assert [definition.name for definition in definitions] == ["read_ticket", "send_email"]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("names", "parameters"),
+    [
+        pytest.param(("send_email",), None, id="different-tools"),
+        pytest.param(
+            ("read_ticket",), {"type": "object", "properties": {"id": {"type": "string"}}}, id="different-definitions"
+        ),
+    ],
+)
+async def test_get_tool_definitions_raises_when_targets_advertise_different_tools(
+    names: tuple[str, ...], parameters: dict[str, object] | None
+) -> None:
+    target = RoundRobinTarget(
+        targets=[_chat_target_declaring("read_ticket"), _chat_target_declaring(*names, parameters=parameters)]
+    )
+
+    with pytest.raises(ValueError, match="must advertise the same function tools") as error:
+        await target.get_tool_definitions_async()
+
+    assert f"Tools by target: target 0: ['read_ticket']; target 1: {list(names)}" in str(error.value)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_get_tool_definitions_reports_none_when_targets_cannot_report_their_tools() -> None:
+    target = RoundRobinTarget(targets=[MockPromptTarget(), MockPromptTarget()])
+
+    assert await target.get_tool_definitions_async() is None
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -519,7 +643,7 @@ async def test_full_send_prompt_async_keeps_round_robin_identifier():
         piece.conversation_id = conv_id
         # Simulate what PromptNormalizer does
 
-    responses = await rr.send_prompt_async(message=message)
+    await rr.send_prompt_async(message=message)
 
     # The request should still have the round-robin's identifier
 

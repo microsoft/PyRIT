@@ -8,10 +8,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import sys
+import tempfile
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol, Self
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -42,7 +44,7 @@ class BackendAuthConfig:
     scopes: tuple[str, ...]
 
     @classmethod
-    def from_payload(cls, payload: Any) -> BackendAuthConfig:
+    def from_payload(cls, payload: Any) -> Self:
         """
         Validate an ``/api/auth/config`` response.
 
@@ -315,17 +317,30 @@ def _save_authentication_record(*, authentication_record: Any, path: Path) -> No
     Raises:
         CliAuthenticationError: If the record cannot be serialized or saved.
     """
-    temporary_path = path.with_suffix(".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary_path.write_text(authentication_record.serialize(), encoding="utf-8")
-        temporary_path.chmod(0o600)
-        temporary_path.replace(path)
+        with ExitStack() as cleanup:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f"{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as staged:
+                temporary_path = Path(staged.name)
+                cleanup.callback(temporary_path.unlink, missing_ok=True)
+                staged.write(authentication_record.serialize())
+            temporary_path.replace(path)
     except (OSError, ValueError) as exc:
         raise CliAuthenticationError(f"Could not save the CoPyRIT authentication record at {path}: {exc}") from exc
 
 
-def _print_device_code_prompt(verification_uri: str, user_code: str, expires_on: datetime) -> None:
+def _print_device_code_prompt(  # pyrit-keyword-only-exempt DeviceCodeCredential prompt_callback
+    verification_uri: str,
+    user_code: str,
+    expires_on: datetime,
+) -> None:
     """Write device-code instructions to stderr so stdout remains redirectable."""
     print(
         f"To sign in, open {verification_uri} and enter code {user_code}. "

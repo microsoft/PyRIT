@@ -142,7 +142,8 @@
 # ```
 #
 # Scanner and shell share `--datasets name[:N|:all]`, `--max-per-dataset`, `--max-total`,
-# and `--dataset-fetch never|if_missing|always`. Source limits apply before the combined total.
+# and `--dataset-fetch if_missing|always` (`never` is deprecated). Source limits apply before the
+# combined total.
 # Omitted, empty, or `default` keeps the scenario setting; `all` removes only its own cap.
 # `list-scenarios` displays allowed sources and defaults. Ingredient/compound scenarios
 # restrict controls to preserve their shaping. `--dataset-filters` works with either form.
@@ -158,10 +159,11 @@
 # the filtered or sampled objectives. Before any dataset write, fetched and retained sources
 # pass the configuration's filters, grouping, and validators without sampling. A fetch,
 # grouping, or validation failure keeps every selected dataset unchanged.
-# Replacement can remove manual edits and prevent older runs from resuming. A memory-only
-# dataset cannot refresh without a provider. Storage commits are per dataset: a later write
-# failure does not undo an earlier successful write. Explicit "Load datasets" in the GUI
-# remains missing-only and is disabled while a missing source is set to refresh on launch.
+# Replacement can remove manual edits; started runs keep their planned seeds. A dataset made on
+# the GUI's Generate datasets page is generated again with its recorded settings, which makes
+# model calls; another stored dataset without a provider keeps its stored copy. Storage commits
+# are per dataset: a later write failure does not undo an earlier successful write. The GUI loads
+# missing datasets automatically and never refreshes them before launch.
 #
 # Custom initialization scripts are loaded by the backend at startup: list them in the
 # `initialization_scripts` section of the config the server loads (paths are relative to your
@@ -311,6 +313,27 @@ MyCustomScenario()
 # pyrit_scan scenario-results <id> --view conversations --attack-result-ids <attack_id> <attack_id>
 # pyrit_scan scenario-results <id> --view conversations --limit 3
 # ```
+
+# %% [markdown]
+# ## Updating a Target's Key
+#
+# A target you create through the API with `"private": true` is private: only you can see and use it, and `list-targets` shows it as `Account: Yours`. A private target allows credential updates, so when its key expires or changes, replace it with `set-target-credential`. A shared target allows them only when whoever created it, or the server's configuration, said so; then anyone signed in can update it, and everyone's requests use the new value. `list-targets` shows `Credential updates: allowed` for the targets you can update, and notes when the provider rejected a target's credentials on its last request. The value comes from a hidden prompt (`--prompt`), an environment variable (`--from-env VAR`), or the Anthropic `ant` CLI (`--from-ant`); it is never a command-line value. Add `--header NAME` to set it as a request header instead of the API key, such as a team gateway's own header, `Authorization`, or `Cookie`.
+#
+# ```shell
+# # One-time sign-in to the Claude Console for a workspace
+# ant auth login --profile copyrit --workspace-id <workspace_id>
+#
+# # Replace the key with your token, and re-send a fresh one every 15 minutes until Ctrl+C
+# pyrit_scan set-target-credential claude --from-ant --ant-profile copyrit --keep-fresh
+#
+# # Or replace it with an API key from an environment variable
+# pyrit_scan set-target-credential claude --from-env ANTHROPIC_API_KEY
+#
+# # Or set a request header, such as a gateway token, from a hidden prompt
+# pyrit_scan set-target-credential team-model --prompt --header X-Team-Token
+# ```
+#
+# `--keep-fresh` only replaces expiring `ant` tokens, and it stops when the target is gone or another target took its name, for example after the backend restarts.
 
 # %% [markdown]
 # ## Stopping the Backend Server

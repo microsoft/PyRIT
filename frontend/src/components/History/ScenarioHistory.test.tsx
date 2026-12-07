@@ -152,8 +152,15 @@ describe('ScenarioHistory', () => {
     expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(requests)
   })
 
-  it('does not send an invalid URL ID as an unfiltered request', () => {
+  it('does not send an invalid URL ID as an unfiltered request', async () => {
     renderHistory({ ...defaultProps, filters: { ...DEFAULT_SCENARIO_HISTORY_FILTERS, referenceId: 'invalid' } })
+    await act(async () => {
+      await Promise.all([
+        mockedScenariosApi.listCatalog.mock.results[0].value,
+        mockedLabelsApi.getLabels.mock.results[0].value,
+        mockedOperationsApi.list.mock.results[0].value,
+      ])
+    })
     expect(screen.getByText('Enter a complete ID (UUID).')).toBeVisible()
     expect(mockedScenariosApi.listRuns).not.toHaveBeenCalled()
   })
@@ -351,6 +358,29 @@ describe('ScenarioHistory', () => {
       expect(mockedScenariosApi.resumeRun).not.toHaveBeenCalled()
     },
   )
+
+  it('shows runs whose datasets are still preparing, and offers no resume once they stop before execution', async () => {
+    const pending = { ...RUN, dataset_preparation_pending: true, total_attacks: null, completed_attacks: 0 }
+    mockedScenariosApi.listRuns.mockResolvedValue({
+      items: [
+        { ...pending, scenario_result_id: 'preparing', status: 'IN_PROGRESS', completed_at: null },
+        { ...pending, scenario_result_id: 'stopped', status: 'FAILED', error: 'Synthetic provider failed' },
+        { ...RUN, scenario_result_id: 'resumable', status: 'FAILED', dataset_preparation_pending: false },
+      ],
+      pagination: { limit: 25, has_more: false },
+    })
+    renderHistory()
+    await screen.findByRole('table', { name: 'Scanner history' })
+
+    const preparing = screen.getByTestId('scenario-history-row-preparing')
+    expect(within(preparing).getByText('Preparing datasets')).toBeInTheDocument()
+    const stopped = screen.getByTestId('scenario-history-row-stopped')
+    expect(within(stopped).getByText('Failed')).toBeInTheDocument()
+    expect(within(stopped).getByText('Stopped before execution')).toBeInTheDocument()
+    expect(screen.queryByTestId('scenario-history-resume-stopped')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('scenario-history-resume-preparing')).not.toBeInTheDocument()
+    expect(screen.getByTestId('scenario-history-resume-resumable')).toBeEnabled()
+  })
 
   it('keeps missing launch configuration conflicts visible after refresh without opening a dialog', async () => {
     const user = userEvent.setup()
@@ -760,8 +790,12 @@ describe('ScenarioHistory', () => {
     expect(screen.queryByRole('button', { name: 'Browse scenarios' })).not.toBeInTheDocument()
   })
 
-  it('enables the single reset icon only when filters are active', () => {
+  it('enables the single reset icon only when filters are active', async () => {
+    mockedScenariosApi.listRuns.mockResolvedValue({
+      items: [RUN], pagination: { limit: 25, has_more: false },
+    })
     const history = renderHistory()
+    await screen.findByRole('table', { name: 'Scanner history' })
     expect(screen.getByRole('button', { name: 'Reset all filters' })).toHaveAttribute('aria-disabled', 'true')
 
     history.rerender(
@@ -773,6 +807,7 @@ describe('ScenarioHistory', () => {
       </FluentProvider>,
     )
 
+    await screen.findByRole('table', { name: 'Scanner history' })
     expect(screen.getByRole('button', { name: 'Reset all filters' })).not.toHaveAttribute('aria-disabled')
   })
 
@@ -789,6 +824,7 @@ describe('ScenarioHistory', () => {
     await waitFor(() => expect(mockedScenariosApi.listRuns).toHaveBeenCalledWith(
       expect.objectContaining({ run_statuses: ['QUEUED'] }),
     ))
+    await screen.findByTestId('scenario-history-empty')
   })
 
   it('serializes filters, paginates by cursor, and refreshes from the first page', async () => {

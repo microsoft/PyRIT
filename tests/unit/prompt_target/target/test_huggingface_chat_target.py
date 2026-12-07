@@ -25,6 +25,7 @@ from pyrit.exceptions import EmptyResponseException
 from pyrit.models import (
     Message,
     MessagePiece,
+    TokenUsage,
 )
 from pyrit.prompt_target import HuggingFaceChatTarget
 
@@ -36,7 +37,7 @@ if TYPE_CHECKING:
 
 def is_torch_installed():
     try:
-        import torch  # type: ignore[ty:unresolved-import]  # noqa: F401
+        import torch  # type: ignore[ty:import-not-found]  # noqa: F401
 
         return True
     except ModuleNotFoundError:
@@ -1076,6 +1077,24 @@ async def test_effective_generation_config_in_metadata():
     assert effective_config["eos_token_id"] == 2
 
 
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("last_role", "continue_final_message"),
+    [("user", False), ("assistant", True)],
+)
+async def test_chat_template_continues_trailing_assistant_message(last_role: str, continue_final_message: bool):
+    """A trailing assistant message is continued rather than followed by a new generation prompt."""
+    target = HuggingFaceChatTarget(model_id="test_model", use_cuda=False)
+    await target.load_model_and_tokenizer_async()
+
+    target._apply_chat_template([{"role": "user", "content": "Hi"}, {"role": last_role, "content": "text"}])
+
+    kwargs = target.tokenizer.apply_chat_template.call_args.kwargs
+    assert kwargs["continue_final_message"] is continue_final_message
+    assert kwargs["add_generation_prompt"] is (not continue_final_message)
+
+
 _EOS_TOKEN_ID = 2
 _PROMPT_TOKEN_IDS = [5, 6, 7]
 
@@ -1084,7 +1103,7 @@ async def _target_generating(
     *, new_token_ids: list[int], decoded_text: str, tokenizer_eos_token_id: int = _EOS_TOKEN_ID
 ) -> HuggingFaceChatTarget:
     """Build a target whose model returns the prompt followed by ``new_token_ids``."""
-    import torch  # type: ignore[ty:unresolved-import]
+    import torch  # type: ignore[ty:import-not-found]
 
     target = HuggingFaceChatTarget(model_id="test_model", use_cuda=False, max_new_tokens=3)
     await target.load_model_and_tokenizer_async()
@@ -1169,3 +1188,37 @@ async def test_empty_response_that_was_not_truncated_still_raises() -> None:
 
     with pytest.raises(EmptyResponseException):
         await target.send_prompt_async(message=_user_message("Hello"))
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+@pytest.mark.parametrize(
+    ("new_token_ids", "decoded_text"),
+    [([101, _EOS_TOKEN_ID], "answer"), ([101, 102, 103], "")],
+    ids=["response", "empty-truncated-response"],
+)
+async def test_response_records_token_usage_async(new_token_ids: list[int], decoded_text: str) -> None:
+    target = await _target_generating(new_token_ids=new_token_ids, decoded_text=decoded_text)
+
+    response = await target.send_prompt_async(message=_user_message("Hello"))
+
+    usage = TokenUsage.from_metadata(response[0].message_pieces[0].prompt_metadata)
+    assert usage == TokenUsage(
+        input_tokens=len(_PROMPT_TOKEN_IDS),
+        output_tokens=len(new_token_ids),
+        total_tokens=len(_PROMPT_TOKEN_IDS) + len(new_token_ids),
+    )
+
+
+@pytest.mark.skipif(not is_torch_installed(), reason="torch is not installed")
+@pytest.mark.usefixtures("patch_central_database", "uncached_model")
+async def test_caller_supplied_token_usage_is_replaced_async() -> None:
+    target = await _target_generating(new_token_ids=[101, _EOS_TOKEN_ID], decoded_text="answer")
+    message = _user_message("Hello")
+    message.message_pieces[0].prompt_metadata = {"token_usage_input_tokens": 999, "token_usage_audio_tokens": 7}
+
+    response = await target.send_prompt_async(message=message)
+
+    metadata = response[0].message_pieces[0].prompt_metadata
+    assert metadata["token_usage_input_tokens"] == len(_PROMPT_TOKEN_IDS)
+    assert "token_usage_audio_tokens" not in metadata
