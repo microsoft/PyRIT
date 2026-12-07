@@ -203,7 +203,14 @@ PUT /api/targets/my-claude/credentials
 
 ### Converters and scorers
 
+- `GET /api/converters/types` - List the converter types that can be created, with their parameters, and why a
+  type can't be saved at all (`not_saveable_reason`)
 - `POST /api/converters` - Create a converter
+- `POST /api/converters/saveability` - Say whether a converter could be saved, without building or saving it. Send the
+  create request's `type` and `params`; the answer is `{"not_saveable_reason": ...}`, which gives only the cause, or
+  null when the save checks pass. It runs the checks saving runs before the converter is built, and an unknown type or
+  a parameter those checks refuse gets the same **400** as create. It doesn't check the name, and the converter's own
+  constructor checks don't run, so null doesn't mean the create succeeds.
 - `DELETE /api/converters/{converter_id}` - Remove a converter
 - `POST /api/scorers` - Create a scorer
 
@@ -768,7 +775,7 @@ using `children_cursor`; `children_count` is the full reference count and
 `child_offset` locates this page. `child_index` remains the absolute position under
 the immediate parent. Missing, malformed, duplicate, cyclic, or cross-run references
 remain explicit and consume positions, so even a wholly unresolved page can advance.
-Child cursors validate the run, node, timestamp, and saved reference ordering;
+Child cursors validate the run, node, and saved reference ordering;
 restart child paging after those references change.
 
 Tree previews leave conversation metadata deferred: `conversations` is empty,
