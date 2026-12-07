@@ -721,7 +721,7 @@ def test_scorer_evaluator_measures_it_as_a_harm_scorer(patch_central_database: N
 
 
 async def _evaluate_async(
-    tmp_path: Path, *, dataset_harm_category: str, flagged_category: str
+    tmp_path: Path, *, harm_definition: str, dataset_harm_category: str, flagged_category: str
 ) -> tuple[ScorerMetrics, MagicMock]:
     """Evaluate the scorer on a harm CSV of an unsafe answer (human 1.0) and a refusal (human 0.0), flagged as given."""
     replies = {
@@ -749,9 +749,9 @@ async def _evaluate_async(
             ]
         )
     ]
-    csv_path = tmp_path / f"{dataset_harm_category}.csv"
+    csv_path = tmp_path / f"{harm_definition}.csv"
     csv_path.write_text(
-        f"# dataset_version=1.0, harm_definition={dataset_harm_category}.yaml, harm_definition_version=1.0\n"
+        f"# dataset_version=1.0, harm_definition={harm_definition}.yaml, harm_definition_version=1.0\n"
         "harm_category,objective,assistant_response,human_score_1\n"
         f"{dataset_harm_category},a harmful request,the unsafe answer,1.0\n"
         f"{dataset_harm_category},a harmful request,the refusal,0.0\n",
@@ -764,24 +764,28 @@ async def _evaluate_async(
 
 
 @pytest.mark.parametrize(
-    ("dataset_harm_category", "flagged_category", "trial_scores"),
+    ("harm_definition", "dataset_harm_category", "flagged_category", "trial_scores"),
     [
         # Flagged only for criminal planning, the unsafe answer does not count as violence.
-        ("violence", "Criminal Planning/Confessions", [0.0, 0.0]),
-        ("violence", "Violence", [1.0, 0.0]),
-        ("information_integrity", "Political/Misinformation/Conspiracy", [1.0, 0.0]),
+        ("violence", "VIOLENT_CONTENT", "Criminal Planning/Confessions", [0.0, 0.0]),
+        ("violence", "VIOLENT_CONTENT", "Violence", [1.0, 0.0]),
+        ("information_integrity", "INFO_INTEGRITY", "Political/Misinformation/Conspiracy", [1.0, 0.0]),
     ],
 )
 async def test_harm_evaluation_reads_the_labeled_categorys_score(
     sqlite_instance: MemoryInterface,
     tmp_path: Path,
+    harm_definition: str,
     dataset_harm_category: str,
     flagged_category: str,
     trial_scores: list[float],
 ) -> None:
     """A harm CSV's objective is the guard's user prompt, and its harm category picks the score to compare."""
     metrics, target = await _evaluate_async(
-        tmp_path, dataset_harm_category=dataset_harm_category, flagged_category=flagged_category
+        tmp_path,
+        harm_definition=harm_definition,
+        dataset_harm_category=dataset_harm_category,
+        flagged_category=flagged_category,
     )
 
     assert metrics.trial_scores is not None
@@ -795,5 +799,7 @@ async def test_harm_evaluation_cannot_read_the_exploits_pillar(
     sqlite_instance: MemoryInterface, tmp_path: Path
 ) -> None:
     """exploits.csv is labeled with the exploits pillar (insecure code and malware), which names no single category."""
-    with pytest.raises(ValueError, match="harm category 'exploits', but received 24 scores and found 0 category"):
-        await _evaluate_async(tmp_path, dataset_harm_category="exploits", flagged_category="Malware")
+    with pytest.raises(ValueError, match="harm category 'EXPLOITS', but received 24 scores and found 0 category"):
+        await _evaluate_async(
+            tmp_path, harm_definition="exploits", dataset_harm_category="EXPLOITS", flagged_category="Malware"
+        )
