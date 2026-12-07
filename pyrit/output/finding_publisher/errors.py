@@ -12,8 +12,9 @@ class FindingPublishError(Exception):
     """
     Base class of finding publishing errors.
 
-    ``diagnostics`` hold what helps an administrator read a log, such as an HTTP status, the service's error code and
-    its rate-limit headers. They never hold names, emails, titles, field values or the service's message text.
+    ``diagnostics`` hold what helps an administrator read a log, such as an HTTP status, the service's error code, its
+    rate-limit headers or a transport error's type. They never hold names, emails, titles, field values, credentials
+    or the service's message text.
     """
 
     def __init__(self, message: str, *, diagnostics: Mapping[str, str] | None = None) -> None:
@@ -29,11 +30,16 @@ class FindingPublishError(Exception):
 
 
 class FindingPublishPlanChangedError(FindingPublishError):
-    """Raised when the plan differs from the one the preview returned, so nothing is published."""
+    """
+    Raised when the findings, the destination or the publisher changed since the preview, so nothing is published.
+
+    The plan digest covers the planned findings with their parents, the skipped findings, the destination as written
+    and the publisher's identifier, so a change to any of them gives a different digest.
+    """
 
     def __init__(self) -> None:
         """Initialize the error with its message."""
-        super().__init__("The findings changed since Check; check again.")
+        super().__init__("The findings, the destination or the publisher changed since the preview. Preview again.")
 
 
 class FindingPublishValidationError(FindingPublishError):

@@ -78,8 +78,8 @@ _RATE_LIMIT_HEADERS = (
 )
 
 _TOKEN_MESSAGE = (
-    "The server couldn't get an Azure DevOps token for its publishing identity. Ask an administrator to check the "
-    "deployment's identity."
+    "Couldn't get a valid Azure DevOps token from the token provider. Make sure the Azure credential it uses can "
+    "sign in."
 )
 _UNREACHABLE_MESSAGE = "Couldn't reach Azure DevOps. Try again in a few minutes."
 _STATUS_MESSAGES = {
@@ -591,7 +591,7 @@ class AzureDevOpsFindingPublisher(FindingPublisher):
         if failure.kind == _FailureKind.NO_ANSWER:
             message = (
                 f"Couldn't get an answer from Azure DevOps ({failure.detail}). This work item might exist anyway. "
-                "Check Azure DevOps before publishing this finding again."
+                "Look for it in Azure DevOps before publishing this finding again."
             )
             return FindingPublishCreateError(message, outcome_unknown=True, diagnostics=failure.diagnostics)
         email = _non_blank(requested_by.email) if requested_by else None
@@ -639,11 +639,15 @@ class AzureDevOpsFindingPublisher(FindingPublisher):
                 raise _RequestFailedError(kind=_FailureKind.TOKEN) from exc
             raise _RequestFailedError(kind=_FailureKind.NO_ANSWER, detail="timed out") from exc
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-            raise _RequestFailedError(kind=_FailureKind.UNREACHABLE) from exc
+            raise _RequestFailedError(kind=_FailureKind.UNREACHABLE, diagnostics=_error_type(exc)) from exc
         except httpx.TimeoutException as exc:
-            raise _RequestFailedError(kind=_FailureKind.NO_ANSWER, detail="timed out") from exc
+            raise _RequestFailedError(
+                kind=_FailureKind.NO_ANSWER, detail="timed out", diagnostics=_error_type(exc)
+            ) from exc
         except httpx.RequestError as exc:
-            raise _RequestFailedError(kind=_FailureKind.NO_ANSWER, detail="no response") from exc
+            raise _RequestFailedError(
+                kind=_FailureKind.NO_ANSWER, detail="no response", diagnostics=_error_type(exc)
+            ) from exc
         _warn_if_slowed(method=method, response=response, run_id=run_id)
         return _read_response(response)
 
@@ -659,6 +663,10 @@ class AzureDevOpsFindingPublisher(FindingPublisher):
             raise _RequestFailedError(kind=_FailureKind.TOKEN) from exc
         if not isinstance(token, str) or not token:
             logger.warning("The Azure DevOps token provider returned no token.")
+            raise _RequestFailedError(kind=_FailureKind.TOKEN)
+        # A token that isn't a valid header value would fail inside httpx, whose error can quote the header.
+        if not token.isascii() or not token.isprintable() or token != token.strip():
+            logger.warning("The Azure DevOps token provider returned a token that can't be sent in a header.")
             raise _RequestFailedError(kind=_FailureKind.TOKEN)
         return token
 
@@ -826,8 +834,8 @@ def _safe_link(url: str | None) -> str | None:
 def _history_note(*, run_id: str, finding_id: str, requested_by: FindingPublishRequester | None) -> str:
     name = _non_blank(requested_by.name) if requested_by else None
     email = _non_blank(requested_by.email) if requested_by else None
-    who = f"{name} ({email})" if name and email else name or email or "a CoPyRIT user"
-    return f"Published from CoPyRIT by {who}. Run {run_id}, finding {finding_id}."
+    who = f"{name} ({email})" if name and email else name or email or "an unknown requester"
+    return f"Published from PyRIT by {who}. Run {run_id}, finding {finding_id}."
 
 
 def _created_work_item(body: Mapping[str, Any]) -> tuple[str, str]:
@@ -837,7 +845,7 @@ def _created_work_item(body: Mapping[str, Any]) -> tuple[str, str]:
     if not valid_id or not 1 <= work_item_id <= _MAX_WORK_ITEM_ID or not html_url:
         raise FindingPublishCreateError(
             "Couldn't get an answer from Azure DevOps (unreadable response). This work item might exist anyway. "
-            "Check Azure DevOps before publishing this finding again.",
+            "Look for it in Azure DevOps before publishing this finding again.",
             outcome_unknown=True,
         )
     return str(work_item_id), html_url
@@ -887,6 +895,16 @@ def _diagnostics(response: httpx.Response) -> dict[str, str]:
         diagnostics["code"] = code.group(0)
     diagnostics.update({name: response.headers[name] for name in _RATE_LIMIT_HEADERS if name in response.headers})
     return diagnostics
+
+
+def _error_type(exc: httpx.RequestError) -> dict[str, str]:
+    """
+    Name a transport error by its type only: its message can quote the request, including its headers.
+
+    Returns:
+        dict[str, str]: The error's class name, such as ``RemoteProtocolError``.
+    """
+    return {"error": type(exc).__name__}
 
 
 def _warn_if_slowed(*, method: str, response: httpx.Response, run_id: str | None) -> None:

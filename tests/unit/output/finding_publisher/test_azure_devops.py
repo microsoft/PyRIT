@@ -4,6 +4,7 @@
 import asyncio
 import json
 import logging
+import traceback
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -475,6 +476,19 @@ async def test_preview_reports_azure_devops_as_unavailable(
         await _publisher().preview_async(selection=_selection(), fields=FIELDS, destination="12345")
 
 
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError, httpx.WriteError])
+async def test_preview_names_a_transport_error_by_its_type_only(
+    error: type[httpx.RequestError], ado: respx.MockRouter
+) -> None:
+    ado.get(WORK_ITEM_URL, params=API_VERSION).mock(side_effect=[error(f"Illegal header value b'Bearer {TOKEN}'")])
+
+    with pytest.raises(FindingPublisherUnavailableError) as raised:
+        await _publisher().preview_async(selection=_selection(), fields=FIELDS, destination="12345")
+
+    assert raised.value.diagnostics == {"error": error.__name__}
+    assert TOKEN not in str(raised.value)
+
+
 async def test_preview_reports_a_token_error_and_logs_it(
     ado: respx.MockRouter, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -482,7 +496,7 @@ async def test_preview_reports_a_token_error_and_logs_it(
 
     with (
         caplog.at_level(logging.WARNING),
-        pytest.raises(FindingPublisherUnavailableError, match="couldn't get an Azure"),
+        pytest.raises(FindingPublisherUnavailableError, match="Couldn't get a valid Azure DevOps token"),
     ):
         await _publisher(token_provider=provider).preview_async(
             selection=_selection(), fields=FIELDS, destination="12345"
@@ -499,11 +513,32 @@ async def test_preview_reports_a_token_that_never_arrives(ado: respx.MockRouter)
 
     with (
         patch.object(AzureDevOpsFindingPublisher, "REQUEST_TIMEOUT_SECONDS", 0.01),
-        pytest.raises(FindingPublisherUnavailableError, match="couldn't get an Azure DevOps token"),
+        pytest.raises(FindingPublisherUnavailableError, match="Couldn't get a valid Azure DevOps token"),
     ):
         await _publisher(token_provider=hang).preview_async(selection=_selection(), fields=FIELDS, destination="12345")
 
     assert not ado.calls
+
+
+@pytest.mark.parametrize(
+    "token",
+    [f"{TOKEN}\n", f"{TOKEN} ", f" {TOKEN}", f"{TOKEN}\t", f"{TOKEN}\x00", f"{TOKEN}\x7f", f"{TOKEN}é"],
+    ids=["newline", "trailing space", "leading space", "tab", "nul", "delete", "non-ascii"],
+)
+async def test_preview_rejects_a_token_that_is_not_a_header_value_without_showing_it(
+    token: str, ado: respx.MockRouter, caplog: pytest.LogCaptureFixture
+) -> None:
+    with (
+        caplog.at_level(logging.DEBUG, logger="pyrit"),
+        pytest.raises(FindingPublisherUnavailableError, match="Couldn't get a valid Azure DevOps token") as raised,
+    ):
+        await _publisher(token_provider=AsyncMock(return_value=token)).preview_async(
+            selection=_selection(), fields=FIELDS, destination="12345"
+        )
+
+    assert not ado.calls
+    assert TOKEN not in "".join(traceback.format_exception(raised.value))
+    assert TOKEN not in caplog.text
 
 
 async def test_preview_stops_before_the_token_when_less_than_a_request_timeout_is_left(ado: respx.MockRouter) -> None:
@@ -619,7 +654,7 @@ async def test_publish_sends_one_json_patch_document_per_finding(
         "System.IterationPath": "Red Team\\2026",
         "System.AssignedTo": "ada@example.com",
         "System.History": (
-            f"Published from CoPyRIT by Ada Lovelace (ada@example.com). Run {result.run_id}, finding {finding.id}."
+            f"Published from PyRIT by Ada Lovelace (ada@example.com). Run {result.run_id}, finding {finding.id}."
         ),
     }
     assert document[-1] == {
@@ -662,23 +697,23 @@ async def test_publish_appends_part_of_paths_and_retired_fields_to_the_descripti
     destination_route: respx.Route, create_route: respx.Route
 ) -> None:
     parent = _finding("Parent <one>", demonstrated=False)
-    step = _finding("Step", parent_finding_id=uuid4(), demonstrated=False)
+    step = _finding("Step <img src=x>", parent_finding_id=uuid4(), demonstrated=False)
     finding = Finding(
         operation_id=OPERATION_ID,
         title="Child",
         severity="Critical",
         parent_finding_id=parent.id,
-        field_values={"description": "Main text", "old_key": "Old & value"},
-        paths=(DecompositionPath(name="Chain", description="Two steps", steps=(step.id,)),),
+        field_values={"description": "Main\r\ntext\x07", "old_key": "Old & value"},
+        paths=(DecompositionPath(name="Chain <b>", description="Two & steps", steps=(step.id,)),),
     )
     step = step.model_copy(update={"parent_finding_id": finding.id})
 
     await _publish(_publisher(), parent, finding, step)
 
     assert _sent_fields(create_route.calls.last.request)["System.Description"] == (
-        "Main text<hr><p><b>Part of:</b> Parent &lt;one&gt;</p>"
-        "<p><b>Attack paths</b></p><ul><li><b>Chain</b> (Partial)<br>Two steps"
-        "<br>Steps: Step (not demonstrated)</li></ul>"
+        "Main<br>text�<hr><p><b>Part of:</b> Parent &lt;one&gt;</p>"
+        "<p><b>Attack paths</b></p><ul><li><b>Chain &lt;b&gt;</b> (Partial)<br>Two &amp; steps"
+        "<br>Steps: Step &lt;img src=x&gt; (not demonstrated)</li></ul>"
         "<p><b>Retired fields</b></p><ul><li>old_key: Old &amp; value</li></ul>"
     )
 
@@ -713,13 +748,44 @@ async def test_publish_lists_evidence_with_only_web_links(
 
 
 @pytest.mark.parametrize(
+    "link",
+    [
+        "ftp://copyrit.example.com/run",
+        "https://copyrit.example.com/a b",
+        "https://copyrit.example.com/a\tb",
+        " https://copyrit.example.com/run",
+        "java\nscript:alert(1)",
+        "JavaScript:alert(1)",
+        "//copyrit.example.com/run",
+        "https:///run",
+    ],
+)
+async def test_publish_writes_evidence_without_a_link_unless_it_is_an_absolute_web_link(
+    link: str, destination_route: respx.Route, create_route: respx.Route
+) -> None:
+    finding = _finding()
+    evidence = (_resolved(finding, objective="Run", conversation_id="run", source_operation_id=OPERATION_ID),)
+
+    await _publisher().publish_async(
+        selection=_selection(finding, evidence={finding.id: evidence}),
+        fields=FIELDS,
+        destination="12345",
+        link_for=lambda target: link,
+    )
+
+    assert _sent_fields(create_route.calls.last.request)["Custom.Evidence"] == (
+        "<ul><li><b>Run</b><br>Outcome: Success · Score: Not scored</li></ul>"
+    )
+
+
+@pytest.mark.parametrize(
     ("requester", "author", "assigned"),
     [
         (FindingPublishRequester(name="Ada", email="ada@example.com"), "Ada (ada@example.com)", "ada@example.com"),
         (FindingPublishRequester(name="Ada"), "Ada", None),
         (FindingPublishRequester(email="ada@example.com"), "ada@example.com", "ada@example.com"),
-        (FindingPublishRequester(name=" ", email=""), "a CoPyRIT user", None),
-        (None, "a CoPyRIT user", None),
+        (FindingPublishRequester(name=" ", email=""), "an unknown requester", None),
+        (None, "an unknown requester", None),
     ],
 )
 async def test_publish_names_the_requester_in_the_history(
@@ -736,7 +802,7 @@ async def test_publish_names_the_requester_in_the_history(
     )
 
     fields = _sent_fields(create_route.calls.last.request)
-    assert fields["System.History"] == f"Published from CoPyRIT by {author}. Run {result.run_id}, finding {finding.id}."
+    assert fields["System.History"] == f"Published from PyRIT by {author}. Run {result.run_id}, finding {finding.id}."
     assert fields.get("System.AssignedTo") == assigned
 
 
@@ -748,7 +814,7 @@ async def test_publish_escapes_the_requester_in_the_history(
     await _publisher().publish_async(selection=_selection(), fields=FIELDS, destination="12345", requested_by=requester)
 
     history = _sent_fields(create_route.calls.last.request)["System.History"]
-    assert history.startswith("Published from CoPyRIT by Ada &lt;script&gt; (ada@example.com).")
+    assert history.startswith("Published from PyRIT by Ada &lt;script&gt; (ada@example.com).")
 
 
 @pytest.mark.parametrize(
@@ -803,6 +869,24 @@ async def test_publish_classifies_a_failed_create(
     assert [item.title for item in result.not_attempted] == ["Second"]
 
 
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError, httpx.WriteError])
+async def test_publish_summary_names_a_transport_error_by_its_type_only(
+    error: type[httpx.RequestError],
+    destination_route: respx.Route,
+    ado: respx.MockRouter,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    ado.post(CREATE_URL, params=API_VERSION).mock(side_effect=[error(f"Illegal header value b'Bearer {TOKEN}'")])
+
+    with caplog.at_level(logging.DEBUG, logger="pyrit"):
+        result = await _publish(_publisher(), _finding())
+
+    logged = " ".join(record.getMessage() for record in caplog.records)
+    assert f"(error {error.__name__})" in logged
+    assert TOKEN not in logged
+    assert TOKEN not in result.model_dump_json()
+
+
 async def test_publish_reports_a_create_that_times_out_after_sending_as_unknown(
     destination_route: respx.Route, ado: respx.MockRouter
 ) -> None:
@@ -841,7 +925,7 @@ async def test_publish_reports_a_token_failure_at_a_later_create_as_known(
     assert [item.title for item in result.created] == ["First"]
     assert result.failure is not None
     assert not result.failure.outcome_unknown
-    assert "couldn't get an Azure DevOps token" in result.failure.message
+    assert "Couldn't get a valid Azure DevOps token" in result.failure.message
     assert create_route.call_count == 1
 
 
