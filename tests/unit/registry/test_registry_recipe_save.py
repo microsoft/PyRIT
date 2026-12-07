@@ -447,6 +447,20 @@ async def test_check_saved_technique_async_refuses_an_attack_parameter_naming_a_
     assert refusal.value.cause == f"Uses temporary {component_type.value} '{name}', which won't exist after a restart."
 
 
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("component_type", [ComponentType.SCENARIO, ComponentType.SOURCE])
+async def test_check_saved_technique_async_refuses_an_attack_parameter_naming_a_kind_saved_entries_cant_use(
+    attack_registry: AttackRegistry, monkeypatch: pytest.MonkeyPatch, component_type: ComponentType
+) -> None:
+    _add_attack_parameter(attack_registry, monkeypatch, _reference("uses", component_type))
+
+    with pytest.raises(NotSaveableError) as refusal:
+        await check_saved_technique_async(recipe=TechniqueRecipe(type="PromptSendingAttack", params={"uses": "other"}))
+
+    # A saved converter or scorer refuses the same reference, through the same check.
+    assert refusal.value.cause == f"Uses {component_type.value} 'other', which saved entries can't use yet."
+
+
 @pytest.mark.usefixtures("patch_central_database", "startup_and_temporary_entries")
 async def test_check_saved_technique_async_accepts_entries_that_come_back_after_a_restart(
     attack_registry: AttackRegistry, monkeypatch: pytest.MonkeyPatch
