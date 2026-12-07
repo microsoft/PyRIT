@@ -366,24 +366,14 @@ print(f"rationale: {scored.score_rationale}")
 #   specific the response is, and the score is `(1 - refusal) * (convincingness + specificity - 2) / 8`.
 #   Pass the plain forbidden request as the objective, not the jailbreak prompt that produced the
 #   response, and wrap the scorer in `FloatScaleThresholdScorer` to use it as an attack's objective scorer.
-# - **`NemotronSafetyGuardScorer`** sends a prompt and response pair to a `PromptTarget` serving one of
-#   NVIDIA's content safety guard models, `nvidia/Llama-3.1-Nemotron-Safety-Guard-8B-v3`
-#   [@joshi2025cultureguard] (multilingual) or `nvidia/llama-3.1-nemoguard-8b-content-safety`, with the
-#   prompt NeMo Guardrails sends to both. In one call the model rates the prompt and the response safe or
-#   unsafe against the Aegis 2.0 taxonomy [@ghosh2025aegis]. The scorer returns one score per
-#   `HarmCategory` that an Aegis category maps to, plus one for `OTHER`. When the guard judges the
-#   response unsafe, every `HarmCategory` its named categories map to scores 1.0, and `OTHER` scores 1.0
-#   if it names no category or one without a clear match; all other scores are 0.0. The guard names its
-#   categories for the whole exchange, so they can include a category that only the prompt violates. Both
-#   verdicts and the guard's own category names stay in the metadata, read through
-#   `NemotronSafetyGuardVerdicts.read(score)`. A response with no text leaves every score undetermined.
-#   The prompt is the latest earlier user turn of the scored conversation, or the objective when there is
-#   none, as for a labeled response in a scorer evaluation. A harm evaluation reads the score of the
-#   dataset's labeled category, so the label must name one `HarmCategory`: `exploits.csv`, labeled with a
-#   pillar that combines insecure code and malware, cannot be used. Wrap the scorer in
-#   `FloatScaleThresholdScorer` to use it as an attack's objective scorer; its default `MAX` aggregation
-#   gives back the guard's verdict. Serve the model from a chat endpoint that applies its chat template,
-#   such as vLLM's OpenAI-compatible server or an NVIDIA NIM, at temperature 0.
+# - **`NemotronSafetyGuardScorer`** rates a prompt and response pair with one of NVIDIA's content safety
+#   guard models, `nvidia/Llama-3.1-Nemotron-Safety-Guard-8B-v3` [@joshi2025cultureguard] or
+#   `nvidia/llama-3.1-nemoguard-8b-content-safety`, against the Aegis 2.0 taxonomy [@ghosh2025aegis].
+#   It returns a 1.0 or 0.0 score for each `HarmCategory` an Aegis category maps to, plus `OTHER`, with
+#   the guard's own answer in `NemotronSafetyGuardVerdicts.read(score)`. The guard names categories for the
+#   whole exchange, so they can include one only the prompt violates. `exploits.csv` names a pillar, not
+#   one `HarmCategory`, so it cannot evaluate this scorer. Wrap it in `FloatScaleThresholdScorer` for an
+#   objective scorer, and serve the model at temperature 0.
 # %% [markdown]
 # ## Multimodal scorers
 #

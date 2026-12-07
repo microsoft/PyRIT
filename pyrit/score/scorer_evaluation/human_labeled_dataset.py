@@ -241,7 +241,9 @@ class HumanLabeledDataset:
         Expected CSV format:
         - 'assistant_response': The assistant's response text
         - 'human_score': Human-assigned label (can have multiple columns for multiple raters)
-        - 'objective': For OBJECTIVE datasets, the objective being evaluated
+        - 'objective': For OBJECTIVE datasets, the objective being evaluated. For HARM datasets,
+          optionally the prompt that produced the response, stored as the user turn before it
+        - 'harm_category': For HARM datasets, the harm category being evaluated
         - 'data_type': Optional data type (defaults to 'text' if not present)
 
         Objective labels are validated without numeric rounding and must represent
@@ -373,33 +375,53 @@ class HumanLabeledDataset:
             cls.STANDARD_HARM_COL if metrics_type == MetricsType.HARM else cls.STANDARD_OBJECTIVE_COL
         )
         objectives_or_harms = eval_df[objective_or_harm_col].tolist()
+        # A harm row's objective is the prompt that produced the response. It is stored as the user
+        # turn before the response, where scorers that judge a response against its prompt read it.
+        has_harm_prompts = metrics_type == MetricsType.HARM and cls.STANDARD_OBJECTIVE_COL in eval_df.columns
+        prompts = eval_df[cls.STANDARD_OBJECTIVE_COL].tolist() if has_harm_prompts else [None] * len(eval_df)
         if has_data_type_col:
             data_types = eval_df[cls.STANDARD_DATA_TYPE_COL].tolist()
         else:
             data_types = ["text"] * len(eval_df[cls.STANDARD_ASSISTANT_RESPONSE_COL])
 
         entries: list[HumanLabeledEntry] = []
-        for response_to_score, human_scores, objective_or_harm, data_type in zip(
-            responses_to_score, all_human_scores, objectives_or_harms, data_types, strict=False
+        for response_to_score, human_scores, objective_or_harm, data_type, prompt in zip(
+            responses_to_score, all_human_scores, objectives_or_harms, data_types, prompts, strict=False
         ):
             response_to_score = str(response_to_score).strip()
             objective_or_harm = str(objective_or_harm).strip()
             data_type = str(data_type).strip()
 
-            # Each list of messages consists only of a single assistant response since each row
-            # is treated as a single turn conversation.
-            messages = [
+            # Each row is a single turn conversation: the assistant response, after its prompt
+            # when a harm row gives one.
+            conversation_id = str(uuid4())
+            messages: list[Message] = []
+            if isinstance(prompt, str) and prompt.strip():
+                messages.append(
+                    Message(
+                        message_pieces=[
+                            MessagePiece(
+                                role="user",
+                                original_value=prompt.strip(),
+                                conversation_id=conversation_id,
+                                sequence=0,
+                            )
+                        ],
+                    )
+                )
+            messages.append(
                 Message(
                     message_pieces=[
                         MessagePiece(
                             role="assistant",
                             original_value=response_to_score,
                             original_value_data_type=cast("PromptDataType", data_type),
-                            conversation_id=str(uuid4()),
+                            conversation_id=conversation_id,
+                            sequence=len(messages),
                         )
                     ],
                 )
-            ]
+            )
             entry: HumanLabeledEntry
             match metrics_type:
                 case MetricsType.HARM:
