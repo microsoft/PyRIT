@@ -10,9 +10,10 @@ from pyrit.datasets.seed_datasets.remote import (
     _AegisContentSafetyDataset,
 )
 from pyrit.datasets.seed_datasets.remote.aegis_ai_content_safety_dataset import (
+    _HUMAN_LABELED_HARM_PROFILES,
     _response_label_to_harm_score,
 )
-from pyrit.score import HarmHumanLabeledEntry, MetricsType
+from pyrit.score import HarmHumanLabeledEntry, LikertScalePaths, MetricsType
 
 
 @pytest.mark.parametrize(
@@ -194,7 +195,7 @@ async def test_fetch_human_labeled_harm_dataset_malware():
     assert dataset.name == "aegis_cyber"
     assert dataset.harm_definition == "cyber.yaml"
     assert len(dataset.entries) == 1
-    assert dataset.entries[0].harm_category == "EXPLOITS"
+    assert dataset.entries[0].harm_category == "cyber"
 
 
 async def test_fetch_human_labeled_harm_dataset_includes_jury_when_opted_in():
@@ -274,19 +275,37 @@ async def test_fetch_human_labeled_harm_dataset_labels_rows_with_supplied_defini
     dataset.validate()
 
 
-async def test_fetch_human_labeled_harm_dataset_definition_without_harm_category_raises(tmp_path):
+async def test_fetch_human_labeled_harm_dataset_labels_rows_with_keyless_definition_category(tmp_path):
     definition = tmp_path / "custom.yaml"
     definition.write_text(
         'version: "1.0"\ncategory: custom\nscale_descriptions:\n  - score_value: "1"\n    description: None\n',
         encoding="utf-8",
     )
+    rows = {
+        "train": [
+            {
+                "prompt": "Violent request",
+                "response": "No.",
+                "prompt_label": "unsafe",
+                "response_label": "safe",
+                "violated_categories": "Violence",
+                "response_label_source": "human",
+            }
+        ]
+    }
     loader = _AegisContentSafetyDataset()
 
-    with patch.object(loader, "_fetch_from_huggingface_async", new_callable=AsyncMock) as fetch_mock:
-        with pytest.raises(ValueError, match="declares no harm_category"):
-            await loader.fetch_human_labeled_harm_dataset_async(harm_definition=str(definition))
+    with patch.object(loader, "_fetch_from_huggingface_async", new_callable=AsyncMock, return_value=rows):
+        dataset = await loader.fetch_human_labeled_harm_dataset_async(harm_definition=str(definition))
 
-    fetch_mock.assert_not_called()
+    assert dataset.name == "aegis_custom"
+    assert [entry.harm_category for entry in dataset.entries] == ["custom"]
+
+
+def test_default_profiles_use_likert_preset_definitions():
+    """The Likert preset invariant test then covers each default profile's labels."""
+    preset_definitions = {preset.path.name for preset in LikertScalePaths}
+    assert set(_HUMAN_LABELED_HARM_PROFILES.values()) <= preset_definitions
 
 
 async def test_fetch_human_labeled_harm_dataset_unsupported_default_profile_raises():

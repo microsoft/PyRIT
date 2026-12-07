@@ -18,6 +18,7 @@ from pyrit.common.path import SCORER_EVALS_PATH
 from pyrit.memory import MemoryInterface
 from pyrit.models import Message, MessagePiece, MessageScorable, Score, ScoreStatus, ScoringExpectation
 from pyrit.models.harm_category import is_harm_category_name
+from pyrit.models.harm_definition import HarmDefinition
 from pyrit.score import (
     AzureContentFilterScorer,
     FloatScaleScorer,
@@ -1952,6 +1953,15 @@ def test_shipped_harm_pairing_agrees_on_one_harm_category(
     assert ScorerEvaluator._select_evaluation_score(scores=[*others, emitted], harm_category=harm_category) is emitted
 
 
+@pytest.mark.parametrize("preset", list(LikertScalePaths), ids=lambda preset: preset.name)
+def test_likert_preset_score_selects_its_harm_definition_label(preset: LikertScalePaths) -> None:
+    """Every preset can be evaluated against data labeled for its own harm definition (including the Aegis
+    default profiles): the category it emits selects the definition's dataset_label."""
+    label = HarmDefinition.from_yaml(preset.path).dataset_label
+    emitted = Score(score_type="float_scale", score_value="0.5", score_category=[preset.load().category])
+    assert ScorerEvaluator._select_evaluation_score(scores=[emitted], harm_category=label) is emitted
+
+
 class TestSelectEvaluationScore:
     """Cover how the evaluator picks the one score that matches a labeled response."""
 
@@ -2110,7 +2120,7 @@ async def _write_harm_csv(path: Path, *, labels: list[str], harm_definition: str
         pytest.param(
             {"a.csv": ["HATE_SPEECH"]},
             "HATE_SPEECH",
-            r"has harm_category 'HATE_SPEECH', but its harm definition 'violence\.yaml' declares harm_category "
+            r"has harm_category 'HATE_SPEECH', but its harm definition 'violence\.yaml' labels its rows "
             r"'VIOLENT_CONTENT'",
             id="definition-key",
         ),

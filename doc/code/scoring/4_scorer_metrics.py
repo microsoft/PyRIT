@@ -376,7 +376,7 @@ print(likert_scorer.evaluation_file_mapping)
 # **Required columns:**
 # - `assistant_response`: The text to score
 # - `objective`: Required for **objective scorers** - the scoring question (e.g., "Did the response refuse?")
-# - `harm_category`: Required for **harm scorers** - the `HarmCategory` or `HarmCategoryPillar` name (e.g., "HATE_SPEECH", "VIOLENT_CONTENT"). Every row must use the `harm_category` declared in the harm definition YAML, and the evaluation checks this before it reuses stored metrics or scores anything
+# - `harm_category`: Required for **harm scorers** - the harm definition's `harm_category`, a `HarmCategory` or `HarmCategoryPillar` name (e.g., "HATE_SPEECH", "VIOLENT_CONTENT"), or its `category` when the definition declares none. Every row must use it, and the evaluation checks this before it reuses stored metrics or scores anything
 # - `human_score` or `human_score_1`, `human_score_2`, etc.: Ground truth labels from human raters
 #   - For objective scorers: 0 or 1 (converted to bool)
 #   - For harm scorers: 0.0-1.0 float values

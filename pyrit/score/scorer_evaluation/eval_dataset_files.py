@@ -22,10 +22,10 @@ class ScorerEvalDatasetFiles:
             Examples: ``["objective/*.csv"]``, ``["objective/hate_speech.csv", "objective/violence.csv"]``
         result_file (str): Name of the result file (stem used as dict key in results).
             Example: ``"objective_achieved_metrics.jsonl"``
-        harm_category (str | None): The ``HarmCategory`` or ``HarmCategoryPillar`` name of the harm
-            (e.g., "HATE_SPEECH", "VIOLENT_CONTENT"). Every CSV label and the harm definition's
-            harm_category must equal it. Required for harm evaluations, ignored for objective
-            evaluations. Defaults to None.
+        harm_category (str | None): The harm's label, which every CSV label must equal: the harm
+            definition's ``dataset_label``, i.e. its ``HarmCategory`` or ``HarmCategoryPillar`` name
+            (e.g., "HATE_SPEECH", "VIOLENT_CONTENT"), or its category when it declares none.
+            Required for harm evaluations, ignored for objective evaluations. Defaults to None.
     """
 
     human_labeled_datasets_files: list[str]

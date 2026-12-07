@@ -242,7 +242,7 @@ class ScorerEvaluator(abc.ABC):
         Raises:
             ValueError: If num_scorer_trials is less than 1, if harm_category is not
                 specified for harm scorer evaluations, or if a harm CSV holds a harm_category label
-                other than dataset_files.harm_category or its harm definition's harm_category.
+                other than dataset_files.harm_category or its harm definition's dataset_label.
                 Mismatched labels fail before any stored metrics are reused or the scorer runs.
         """
         _validate_num_scorer_trials(num_scorer_trials)

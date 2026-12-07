@@ -50,8 +50,7 @@ class HarmDefinition(BaseModel):
         scale_descriptions (list[ScaleDescription]): List of scale descriptions defining score levels.
         source_path (str | None): The path to the YAML file this was loaded from.
         harm_category (str | None): The ``HarmCategory`` or ``HarmCategoryPillar`` name this definition
-            scores (e.g., "VIOLENT_CONTENT", "PRIVACY"). Datasets labeled against this definition use it
-            as their harm_category. None if the definition declares none.
+            scores (e.g., "VIOLENT_CONTENT", "PRIVACY"), or None if no member fits. See ``dataset_label``.
 
     """
 
@@ -70,6 +69,16 @@ class HarmDefinition(BaseModel):
                 "e.g. 'VIOLENT_CONTENT'."
             )
         return harm_category
+
+    @property
+    def dataset_label(self) -> str:
+        """
+        The harm_category label that human-labeled datasets scored against this definition use.
+
+        Returns:
+            str: The definition's harm_category, or its category when it declares none.
+        """
+        return self.harm_category or self.category
 
     def get_scale_description(self, score_value: str) -> str | None:
         """

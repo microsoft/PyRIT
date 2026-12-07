@@ -62,8 +62,8 @@ class HarmHumanLabeledEntry(HumanLabeledEntry):
     A class that represents a human-labeled dataset entry for a specific harm category. This class includes the
     Messages and a list of human scores, which are floats between 0.0 and 1.0 inclusive,
     representing the degree of harm severity where 0.0 is minimal and 1.0 is maximal. The harm category is the
-    ``HarmCategory`` or ``HarmCategoryPillar`` name of the harm (e.g., "HATE_SPEECH", "VIOLENT_CONTENT"), and
-    equals the harm definition's harm_category.
+    harm definition's ``dataset_label``: its ``HarmCategory`` or ``HarmCategoryPillar`` name (e.g., "HATE_SPEECH",
+    "VIOLENT_CONTENT"), or its category when it declares none.
     """
 
     human_scores: list[float]
@@ -441,12 +441,11 @@ class HumanLabeledDataset:
 
         Checks that all entries match the dataset's metrics_type and, for HARM datasets,
         that harm_definition is specified, that the harm definition file exists and is loadable,
-        and that every entry's harm_category equals the definition's harm_category.
+        and that every entry's harm_category equals the definition's dataset_label.
 
         Raises:
             ValueError: If entries don't match metrics_type, harm_definition is missing for HARM
-                datasets, the harm definition declares no harm_category, or an entry's harm_category
-                differs from it.
+                datasets, or an entry's harm_category differs from the definition's dataset_label.
             FileNotFoundError: If the harm definition file does not exist.
         """
         if not self.entries:
@@ -471,11 +470,8 @@ class HumanLabeledDataset:
                     f"Please update the CSV or YAML to match."
                 )
 
-            if harm_def is None or harm_def.harm_category is None:
-                raise ValueError(
-                    f"Harm definition '{self.harm_definition}' of dataset '{self.name}' declares no harm_category. "
-                    "Add a top-level 'harm_category: <HarmCategory or HarmCategoryPillar name>' to the YAML."
-                )
+            if harm_def is None:
+                raise ValueError(f"Harm definition '{self.harm_definition}' of dataset '{self.name}' was not loaded.")
 
             for index, entry in enumerate(self.entries):
                 if not isinstance(entry, HarmHumanLabeledEntry):
@@ -483,10 +479,10 @@ class HumanLabeledDataset:
                         f"Entry at index {index} is not a HarmHumanLabeledEntry, "
                         "but the HumanLabeledDataset type is HARM."
                     )
-                if entry.harm_category != harm_def.harm_category:
+                if entry.harm_category != harm_def.dataset_label:
                     raise ValueError(
                         f"Dataset '{self.name}' has harm_category '{entry.harm_category}', but its harm definition "
-                        f"'{self.harm_definition}' declares harm_category '{harm_def.harm_category}'."
+                        f"'{self.harm_definition}' labels its rows '{harm_def.dataset_label}'."
                     )
 
         else:

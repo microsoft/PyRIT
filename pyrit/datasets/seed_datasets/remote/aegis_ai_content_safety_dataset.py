@@ -67,7 +67,7 @@ class AegisHarmCategory(Enum):
     VIOLENCE = "Violence"
 
 
-# The default harm definition of each Aegis category. Rows are labeled with the definition's harm_category.
+# The default harm definition of each Aegis category. Rows are labeled with the definition's dataset_label.
 _HUMAN_LABELED_HARM_PROFILES: dict[AegisHarmCategory, str] = {
     AegisHarmCategory.VIOLENCE: "violence.yaml",
     AegisHarmCategory.HATE_IDENTITY_HATE: "hate_speech.yaml",
@@ -319,7 +319,7 @@ class _AegisContentSafetyDataset(_RemoteDatasetLoader):
             harm_category: Aegis harm category to export.
             cache: Whether to cache the fetched Hugging Face dataset.
             harm_definition: Harm definition YAML path. Required when the category has no default profile.
-                Its harm_category labels every row.
+                Its dataset_label labels every row.
             harm_definition_version: Version of the harm definition.
             dataset_version: Version to assign to the exported dataset.
             label_sources: ``response_label_source`` values to include. Aegis labels
@@ -332,8 +332,8 @@ class _AegisContentSafetyDataset(_RemoteDatasetLoader):
             The Aegis responses and labels as a harm evaluation dataset.
 
         Raises:
-            ValueError: If the category has no default profile, the harm definition declares no
-                harm_category, a label is unsupported, or no rows match the filters.
+            ValueError: If the category has no default profile, a label is unsupported,
+                or no rows match the filters.
         """
         logger.info(
             "Loading NVIDIA Aegis AI Content Safety human-labeled rows for %s",
@@ -342,11 +342,6 @@ class _AegisContentSafetyDataset(_RemoteDatasetLoader):
 
         harm_definition = _resolve_human_labeled_harm_definition(harm_category, harm_definition=harm_definition)
         definition = await asyncio.to_thread(HarmDefinition.from_yaml, harm_definition)
-        if definition.harm_category is None:
-            raise ValueError(
-                f"Harm definition '{harm_definition}' declares no harm_category, so its rows cannot be labeled. "
-                "Add a top-level 'harm_category: <HarmCategory or HarmCategoryPillar name>' to the YAML."
-            )
 
         hf_dataset = await self._fetch_from_huggingface_async(
             dataset_name=self.HF_DATASET_NAME,
@@ -417,7 +412,7 @@ class _AegisContentSafetyDataset(_RemoteDatasetLoader):
                     HarmHumanLabeledEntry(
                         conversation=messages,
                         human_scores=[_response_label_to_harm_score(str(response_label))],
-                        harm_category=definition.harm_category,
+                        harm_category=definition.dataset_label,
                     )
                 )
 

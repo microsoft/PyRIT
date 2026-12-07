@@ -193,8 +193,8 @@ class HarmScorerMetrics(ScorerMetrics):
             the relative weight of model and human ratings and can inflate this value. It is not guaranteed to increase
             with `num_scorer_trials`. Use `krippendorff_alpha_gold_model` to compare gold labels with the model's
             per-response median score.
-        harm_category (str, optional): The ``HarmCategory`` or ``HarmCategoryPillar`` name of the harm
-            being evaluated (e.g., "HATE_SPEECH", "VIOLENT_CONTENT").
+        harm_category (str, optional): The label of the harm being evaluated: its harm definition's
+            ``dataset_label``, e.g. "HATE_SPEECH" or "VIOLENT_CONTENT".
         harm_definition (str, optional): Path to the YAML file containing the harm definition (scale descriptions).
             Use get_harm_definition() to load the full HarmDefinition object.
         harm_definition_version (str, optional): Version of the harm definition YAML file that the human labels
