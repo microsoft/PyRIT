@@ -16,9 +16,8 @@ from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 from pyrit.common.path import SCORER_EVALS_PATH
 from pyrit.memory import MemoryInterface
-from pyrit.models import Message, MessagePiece, MessageScorable, Score, ScoreStatus, ScoringExpectation
+from pyrit.models import HarmDefinition, Message, MessagePiece, MessageScorable, Score, ScoreStatus, ScoringExpectation
 from pyrit.models.harm_category import is_harm_category_name
-from pyrit.models.harm_definition import HarmDefinition
 from pyrit.score import (
     AzureContentFilterScorer,
     FloatScaleScorer,

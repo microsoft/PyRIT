@@ -5,7 +5,7 @@
 
 from dataclasses import dataclass
 
-from pyrit.common.deprecation import print_deprecation_message
+from pyrit.common import print_deprecation_message
 
 
 @dataclass
