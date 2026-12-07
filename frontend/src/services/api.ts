@@ -108,6 +108,11 @@ import type {
   FindingEvidenceAttachResponse,
   FindingEvidenceListResponse,
   FindingExportRequest,
+  FindingPublisherListResponse,
+  FindingPublishPreview,
+  FindingPublishPreviewRequest,
+  FindingPublishRequest,
+  FindingPublishResult,
   Operation,
   OperationCreate,
   OperationDetail,
@@ -222,6 +227,24 @@ export const operationsApi = {
     return (await apiClient.post<Blob>(
       `${operationPath(operationId)}/findings/export`, request, withConfig({ responseType: 'blob', signal }),
     )).data
+  },
+  /** Checks where selected findings would go with a publisher. Writes nothing. */
+  previewFindingPublish: async (
+    operationId: string, request: FindingPublishPreviewRequest, signal?: AbortSignal,
+  ): Promise<FindingPublishPreview> => {
+    return (await apiClient.post(
+      `${operationPath(operationId)}/findings/publish/preview`, request, withConfig({ signal }),
+    )).data
+  },
+  /** Creates the items a Check showed. Once creating starts, every outcome comes back in the result. */
+  publishFindings: async (operationId: string, request: FindingPublishRequest): Promise<FindingPublishResult> => {
+    return (await apiClient.post(`${operationPath(operationId)}/findings/publish`, request)).data
+  },
+}
+
+export const findingPublishersApi = {
+  list: async (): Promise<FindingPublisherListResponse> => {
+    return (await apiClient.get('/finding-publishers')).data
   },
 }
 

@@ -18,6 +18,7 @@ from pyrit.backend.models.initializers import ConfiguredInitializerSetting
 from pyrit.backend.services.analytics_service import get_analytics_service
 from pyrit.backend.services.configuration_file_service import ConfigurationFileService
 from pyrit.backend.services.environment_file_service import EnvironmentFileService
+from pyrit.backend.services.finding_publish import read_public_origin
 from pyrit.backend.services.prompt_generation_service import peek_prompt_generation_service
 from pyrit.backend.services.saved_entry_restore import build_saved_entry_async
 from pyrit.backend.services.scenario_run_service import get_scenario_run_service, peek_scenario_run_service
@@ -141,6 +142,8 @@ class RuntimeLifecycle:
         # A proposal shown to users, never created or resolved to a saved Operation.
         self.app.state.default_operation = (config.operation or "").strip() or None
         self.app.state.max_concurrent_scenario_runs = config.max_concurrent_scenario_runs
+        # Read after initialization loads the environment files, so a value in ~/.pyrit/.env counts too.
+        self.app.state.public_origin = read_public_origin()
         self.generation = str(uuid.uuid4())
         self.state, self.outcome, self.message = "ready", "success", "PyRIT is ready."
 

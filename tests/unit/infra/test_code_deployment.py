@@ -4,6 +4,7 @@
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -16,6 +17,7 @@ from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 PIPELINES = REPO_ROOT / "infra" / "pipelines"
+APPLICATION_BICEP = REPO_ROOT / "infra" / "application.bicep"
 SUBSCRIPTION = "11111111-1111-1111-1111-111111111111"
 RESOURCE_GROUP = f"/subscriptions/{SUBSCRIPTION}/resourceGroups/copyrit-test"
 IMAGE = f"copyritacr.azurecr.io/pyrit@sha256:{'a' * 64}"
@@ -906,6 +908,28 @@ echo migration-started
         assert result.returncode == 1
         assert "shutdown was not confirmed" in result.stdout
         assert "migration-started" not in result.stdout
+
+    def test_stop_app_waits_out_the_termination_grace_period(self) -> None:
+        grace = re.search(r"terminationGracePeriodSeconds:\s*(\d+)", APPLICATION_BICEP.read_text(encoding="utf-8"))
+        assert grace is not None
+        result = self._run(
+            script="deploy_app.sh",
+            inputs=APP_INPUTS,
+            command="""
+sleep() { echo "slept $1"; }
+az() {
+  case "$2 $3" in
+    "revision list") echo '[{"name":"app--old","properties":{"active":false,"replicas":1}}]' ;;
+    *) exit 97 ;;
+  esac
+}
+stop_app
+""",
+        )
+        assert result.returncode == 1
+        sleeps = [int(line.split()[1]) for line in result.stdout.splitlines() if line.startswith("slept ")]
+        # The last wait follows the last check, so only the waits before it can see the app stop.
+        assert sum(sleeps[:-1]) > int(grace[1])
 
     def test_stop_app_accepts_already_stopped_revision(self) -> None:
         result = self._run(

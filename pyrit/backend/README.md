@@ -712,6 +712,38 @@ offer a bounded restart. Copy/branch, manual continuation, export and assessment
 stay disabled until the selected transcript is complete; legacy active/manual
 read behavior is unchanged.
 
+### Publishing findings
+
+A deployment offers publishing by registering a `FindingPublisher` in
+`FindingPublisherRegistry`, usually from an initializer.
+`GET /api/finding-publishers` lists each one's `name` and `info`, sorted by name;
+an empty list means publishing isn't offered.
+
+`POST /api/operations/{operation_id}/findings/publish/preview` (**Check**) takes
+`finding_ids`, `publisher_name` and `destination`, and returns where each finding
+would go, the skipped findings, any problems and a `plan_digest`, without writing
+anything. `POST /api/operations/{operation_id}/findings/publish` takes the same
+fields plus that `plan_digest`, and creates only what the Check showed. Once it
+starts creating items, it returns 200 with every finding's outcome, even after a
+failure. Publishing again creates new items.
+
+A request takes at most 100 findings, counting sub-findings, and has 210 seconds.
+The publish is for the signed-in user. Evidence links open `PYRIT_PUBLIC_ORIGIN`.
+
+| Status | Meaning |
+|---|---|
+| 400 | The destination can't be used. |
+| 404 | The Operation, a finding or the publisher doesn't exist. |
+| 409 | The plan changed since the Check; check again. |
+| 422 | Too many findings, or a Publish with problems (one `errors` entry each). |
+| 502 | The destination's service is unavailable or rejected the server's credentials. |
+| 503 | Out of time before creating anything, or `PYRIT_PUBLIC_ORIGIN` isn't set. |
+| 500 | The publisher can't represent the finding fields; the log says why. |
+
+The publisher writes with the server's own credentials, such as its managed
+identity, so that identity needs permission to create items under the
+destinations users name.
+
 ### Scenario result hierarchy
 
 These read-only APIs provide the backend foundation for compound-attack browsing.
@@ -1164,3 +1196,6 @@ Environment variables:
 - `PYRIT_API_HOST` - Host to bind to (default: localhost)
 - `PYRIT_API_PORT` - Port to listen on (default: 8000)
 - `PYRIT_API_RELOAD` - Enable auto-reload (default: false)
+- `PYRIT_PUBLIC_ORIGIN` - The deployment's public origin, such as `https://pyrit.example.com`, which links written
+  into other systems open. Read when the runtime starts or reinitializes; a value that isn't an origin is logged, and
+  publishing findings returns 503 until a valid one is set

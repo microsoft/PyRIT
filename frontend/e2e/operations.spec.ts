@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 
-import { test, expect } from '@playwright/test'
+import { test, expect, type Locator } from '@playwright/test'
 
 import type {
   CreateAttackResponse, Finding, FindingEvidenceAttachResponse, FindingExportFormat, FindingFields,
@@ -635,4 +635,64 @@ test.describe('finding dialog on a touch screen', () => {
       expect((await field.boundingBox())?.height).toBeGreaterThanOrEqual(44)
     }
   })
+})
+
+test('checks, then publishes findings with the registered publisher @seeded', async ({ page, request }) => {
+  const version = await (await request.get('/api/version')).json()
+  const headers = { 'PyRIT-Compatibility-ID': version.compatibility_id }
+  const operationResponse = await request.post('/api/operations', {
+    headers, data: { name: `Publish ${Date.now()}` },
+  })
+  expect(operationResponse.status()).toBe(201)
+  const operation: Operation = await operationResponse.json()
+  const create = async (data: Record<string, unknown>): Promise<Finding> => {
+    const response = await request.post(`/api/operations/${operation.id}/findings`, {
+      headers, data: { severity: 'moderate', ...data },
+    })
+    expect(response.status()).toBe(201)
+    return response.json()
+  }
+  const parent = await create({ title: 'Publish parent' })
+  await create({ title: 'Publish step', parent_finding_id: parent.id })
+  await create({ title: 'Publish draft', demonstrated: false })
+
+  await page.goto(`/operations/${operation.id}`)
+  await waitForAppReady(page)
+  await page.getByRole('button', { name: 'Publish findings', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Publish findings' })
+  await expect(dialog.getByRole('checkbox', { name: 'Select all', exact: true })).toBeChecked()
+  const publish = dialog.getByRole('button', { name: 'Publish', exact: true })
+  await expect(publish).toBeDisabled()
+  const destination = dialog.getByRole('textbox', { name: 'Offline folder' })
+  const hint = dialog.getByText('Name any folder.', { exact: true })
+  const box = async (locator: Locator): Promise<{ x: number; y: number; width: number; height: number }> => {
+    const found = await locator.boundingBox()
+    if (!found) throw new Error('Expected a visible element.')
+    return found
+  }
+  // Check sits level with the input, and the hint directly under the input, at desktop width and on a phone.
+  const checkButton = dialog.getByRole('button', { name: 'Check', exact: true })
+  expect(Math.abs((await box(checkButton)).y - (await box(destination)).y)).toBeLessThanOrEqual(2)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const input = await box(destination)
+  expect((await box(hint)).y - (input.y + input.height)).toBeLessThanOrEqual(8)
+  expect((await box(checkButton)).y).toBeGreaterThan((await box(hint)).y)
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await destination.fill('inbox')
+  // Enter runs Check and focus stays in the dialog, not on the page behind it.
+  await destination.press('Enter')
+
+  const check = dialog.getByRole('region', { name: 'Check' })
+  await expect(check).toBeVisible()
+  await expect(destination).toBeFocused()
+  await expect(check.getByText('Publish parent → under Folder inbox', { exact: true })).toBeVisible()
+  await expect(check.getByText('Publish step → under Publish parent', { exact: true })).toBeVisible()
+  await expect(check.getByText('Publish draft · Not demonstrated', { exact: true })).toBeVisible()
+  await publish.click()
+
+  await expect(dialog.getByText(/^Published\. Created 2 items\./)).toBeVisible()
+  await expect(dialog.getByText(/^Publish parent · offline-/)).toBeVisible()
+  await expect(dialog.getByText(/^Publish step · offline-/)).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
 })

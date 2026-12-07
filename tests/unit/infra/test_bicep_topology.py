@@ -228,6 +228,22 @@ class TestBicepTopology(unittest.TestCase):
         assert "deployInfra" not in json.dumps(template)
         assert "deployApp" not in json.dumps(template)
 
+    def test_application_lets_requests_finish_and_names_its_public_origin(self) -> None:
+        application = _compile_bicep(APPLICATION_BICEP, self.output_directory / "application-runtime.json")
+        front_door = _compile_bicep(FRONT_DOOR_BICEP, self.output_directory / "front-door-timeout.json")
+
+        template = _resources(application, "Microsoft.App/containerApps")[0]["properties"]["template"]
+        timeout = _resources(front_door, "Microsoft.Cdn/profiles")[0]["properties"]["originResponseTimeoutSeconds"]
+        # A request still running at SIGTERM can finish before ACA's SIGKILL; ACA allows at most 600 seconds.
+        assert timeout < template["terminationGracePeriodSeconds"] <= 600
+        environment = {
+            value["name"]: value["value"] for value in template["containers"][0]["env"] if isinstance(value, dict)
+        }
+        public_origin = environment["PYRIT_PUBLIC_ORIGIN"]
+        assert "parameters('enableFrontDoor')" in public_origin
+        assert ".hostName" in public_origin
+        assert ".defaultDomain" in public_origin
+
     def test_aca_nat_network_is_static_and_delegated(self):
         template = _compile_bicep(NETWORK_BICEP, self.output_directory / "network.json")
 
