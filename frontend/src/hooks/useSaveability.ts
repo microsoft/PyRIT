@@ -14,8 +14,8 @@ interface SaveabilityAnswer {
  *
  * Returns why it can't be saved, null when the save checks pass, or undefined until the backend answers for the current
  * request. An answer is dropped once its request changes or goes away, so a request that comes back, such as the same
- * values in a reopened dialog, waits for a fresh answer. Failed checks give no answer, since saving reports its own
- * refusal.
+ * values in a reopened dialog, waits for a fresh answer. A failed check answers null, as a passing one does: saving
+ * still reports its own refusal, and undefined keeps meaning that an answer is on its way.
  */
 export function useSaveability<Request>(
   request: Request | null,
@@ -40,7 +40,10 @@ export function useSaveability<Request>(
         .then((response) => {
           if (!controller.signal.aborted) setAnswer({ requestKey, reason: response.not_saveable_reason })
         })
-        .catch(() => { /* Saving reports why, if the check couldn't. */ })
+        .catch(() => {
+          // Saving reports why, if the check couldn't.
+          if (!controller.signal.aborted) setAnswer({ requestKey, reason: null })
+        })
     }, SAVEABILITY_DEBOUNCE_MS)
     return () => {
       window.clearTimeout(timer)

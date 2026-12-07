@@ -131,7 +131,7 @@ interface MemberViewProps {
   copiedField: MemberCopyField | null
   copyFailed: boolean
   onCopy: (key: string, value: string) => void
-  onRefreshUrls?: (memberId: string) => Promise<string | null>
+  onRefreshUrls?: ((memberId: string) => Promise<string | null>) | undefined
 }
 
 function memberCopyKey(memberId: string, field: MemberCopyField): string {
@@ -149,7 +149,7 @@ function MemberMedia({
   onRefreshUrls,
 }: {
   member: SeedRecord
-  onRefreshUrls?: (memberId: string) => Promise<string | null>
+  onRefreshUrls?: ((memberId: string) => Promise<string | null>) | undefined
 }) {
   const styles = useSeedExampleDetailStyles()
   const mapped = mapMediaUrl({
@@ -177,7 +177,7 @@ function MemberMedia({
   const label = member.name ?? `${mapped.kind} seed`
   const refreshUrl = onRefreshUrls == null
     ? undefined
-    : async (): Promise<string | void> => {
+    : async (): Promise<string | undefined> => {
       const next = await onRefreshUrls(member.id)
       if (next == null || next.trim() === '') return undefined
       // Same allowlist as the first paint. A refreshed data: or active URL must not become the download.
@@ -297,13 +297,13 @@ export default function SeedExampleDetail({
 
   // Stable across renders so the memoized members are not invalidated by a new callback.
   const copyText = useCallback((key: string, value: string): void => {
-    const write = navigator.clipboard?.writeText
-    if (!write) {
+    const clipboard = navigator.clipboard
+    if (!clipboard?.writeText) {
       setCopiedKey(null)
       setFailedKey(key)
       return
     }
-    write.call(navigator.clipboard, value).then(() => {
+    clipboard.writeText(value).then(() => {
       setCopiedKey(key)
       setFailedKey(null)
     }).catch(() => {

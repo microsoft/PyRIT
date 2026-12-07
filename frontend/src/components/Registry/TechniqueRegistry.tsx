@@ -14,12 +14,13 @@ import { techniquesApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type { TechniqueInstance } from '@/types'
 import { fetchAllPages } from '@/utils/fetchAllPages'
+import { originHeading } from '@/utils/registryOrigin'
 
 import CreateTechniqueDialog from './CreateTechniqueDialog'
-import OriginBadge from './OriginBadge'
 import DeleteSavedEntryButton from './DeleteSavedEntryButton'
 import RegistryIdentityRow from './RegistryIdentityRow'
 import { useTechniqueRegistryStyles } from './TechniqueRegistry.styles'
+import { fluentRef } from '@/utils/fluentRef'
 
 interface TechniqueRegistryPageProps {
   ready: boolean
@@ -125,7 +126,7 @@ function TechniqueRegistryPage({ ready, runtimeKey }: TechniqueRegistryPageProps
           <Text size={300} className={styles.subtitle}>Named configurations of existing attack techniques</Text>
         </div>
         <div className={styles.headerActions}>
-          <Button {...restoreFocusTarget} className={styles.headerAction} ref={newButton} appearance="primary" icon={<AddRegular />} disabled={!ready}
+          <Button {...restoreFocusTarget} className={styles.headerAction} ref={fluentRef(newButton)} appearance="primary" icon={<AddRegular />} disabled={!ready}
             onClick={() => setCreateOpen(true)}>New technique</Button>
         </div>
       </div>
@@ -156,15 +157,13 @@ function TechniqueRegistryPage({ ready, runtimeKey }: TechniqueRegistryPageProps
             <TableBody>{visible.map((item) => (
               <RegistryIdentityRow key={item.name} name={item.name} identity={item.identifier} columns={4}
                 expanded={expanded.has(item.name)} onToggle={() => toggleDetails(item.name)}
-                nameContent={<>
-                  {item.origin && <OriginBadge origin={item.origin} />}
-                  {item.origin === 'saved' && (
-                    <DeleteSavedEntryButton kind="techniques" name={item.name} onDeleted={() => {
-                      setFocusRestore((current) => current + 1)
-                      void load()
-                    }} />
-                  )}
-                </>}>
+                identityHeading={originHeading(item.origin, 'technique')}
+                nameContent={item.origin === 'saved' && (
+                  <DeleteSavedEntryButton kind="techniques" name={item.name} onDeleted={() => {
+                    setFocusRestore((current) => current + 1)
+                    void load()
+                  }} />
+                )}>
                 <TableCell>{item.description ?? 'No description'}</TableCell>
                 <TableCell className={styles.nameCell}>{item.attack_type}</TableCell>
                 <TableCell><div className={styles.tags}>{item.tags.map((tag) => <Badge key={tag}>{tag}</Badge>)}</div></TableCell>

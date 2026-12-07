@@ -17,6 +17,7 @@ import { useAutoRefresh } from '@/hooks/useAutoRefresh'
 import { toApiError } from '@/services/errors'
 import { listRegisteredTargets } from '@/services/targetRegistry'
 import type { TargetInstance } from '@/types'
+import { fluentRef } from '@/utils/fluentRef'
 import { sameTarget } from '@/utils/targetIdentity'
 import CreateTargetDialog from './CreateTargetDialog'
 import TargetTable from './TargetTable'
@@ -102,7 +103,7 @@ export default function TargetConfig({
       }
     }
 
-    attempt(0)
+    void attempt(0)
     return () => {
       cancelled = true
       pending.current = false
@@ -145,7 +146,7 @@ export default function TargetConfig({
         <div className={styles.headerActions}>
           <Button
             {...restoreFocusTarget}
-            ref={newTargetButton}
+            ref={fluentRef(newTargetButton)}
             className={styles.headerAction}
             appearance="primary"
             icon={<AddRegular />}

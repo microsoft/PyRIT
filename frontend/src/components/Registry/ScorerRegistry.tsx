@@ -7,11 +7,12 @@ import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import { useAutoRefresh } from '@/hooks/useAutoRefresh'
 import type { RegisteredComponentReference, ScorerInstance } from '@/types'
+import { originHeading } from '@/utils/registryOrigin'
 import {
   formatScorerComparisonMetric, scorerComparisonValue, scorerEvidenceLabel, scorerMetricDescription, scorerMetricLabel,
 } from '@/utils/scorerPresentation'
 
-import OriginBadge from './OriginBadge'
+import { fluentRef } from '@/utils/fluentRef'
 import DeleteSavedEntryButton from './DeleteSavedEntryButton'
 import { useConverterRegistryStyles } from './Registry.styles'
 import RegistryIdentityRow from './RegistryIdentityRow'
@@ -110,7 +111,7 @@ function ScorerTable({ title, family, metrics, scorers, onDeleted }: ScorerTable
         <Table className={mergeClasses(styles.table, scorerStyles.comparisonTable)} aria-label={title}>
           <TableHeader><TableRow>
             <TableHeaderCell className={scorerStyles.nameColumn} sortable
-              sortDirection={sort.column === 'name' ? sort.direction : undefined}
+              {...(sort.column === 'name' ? { sortDirection: sort.direction } : {})}
               button={{ className: scorerStyles.sortButton, onClick: () => toggleSort('name') }}>Name</TableHeaderCell>
             <TableHeaderCell className={scorerStyles.typeColumn}>Type</TableHeaderCell>
             <TableHeaderCell aria-label="Scorable" className={scorerStyles.scorableColumn}>
@@ -118,7 +119,8 @@ function ScorerTable({ title, family, metrics, scorers, onDeleted }: ScorerTable
             </TableHeaderCell>
             {metrics.map((name: string) => (
               <TableHeaderCell key={name}
-                sortable sortDirection={sort.column === name ? sort.direction : undefined}
+                sortable
+                {...(sort.column === name ? { sortDirection: sort.direction } : {})}
                 button={{ className: scorerStyles.sortButton, onClick: () => toggleSort(name) }}
                 className={family === 'float_scale' ? scorerStyles.scaleMetricColumn : scorerStyles.binaryMetricColumn}>
                 <Tooltip content={scorerMetricDescription(name)} relationship="description">
@@ -130,7 +132,7 @@ function ScorerTable({ title, family, metrics, scorers, onDeleted }: ScorerTable
               </TableHeaderCell>
             ))}
             <TableHeaderCell className={scorerStyles.timeColumn} sortable
-              sortDirection={sort.column === 'average_score_time_seconds' ? sort.direction : undefined}
+              {...(sort.column === 'average_score_time_seconds' ? { sortDirection: sort.direction } : {})}
               button={{ className: scorerStyles.sortButton, onClick: () => toggleSort('average_score_time_seconds') }}>
               <span className={scorerStyles.numeric}>Avg time</span>
             </TableHeaderCell>
@@ -140,12 +142,10 @@ function ScorerTable({ title, family, metrics, scorers, onDeleted }: ScorerTable
               name={scorer.scorer_registry_name} identity={scorer.identifier} columns={metrics.length + 4}
               expanded={expanded.has(scorer.scorer_registry_name)}
               onToggle={() => toggleDetails(scorer.scorer_registry_name)}
-              nameContent={<>
-                {scorer.origin && <OriginBadge origin={scorer.origin} />}
-                {scorer.origin === 'saved' && (
-                  <DeleteSavedEntryButton kind="scorers" name={scorer.scorer_registry_name} onDeleted={onDeleted} />
-                )}
-              </>}>
+              identityHeading={originHeading(scorer.origin, 'scorer')}
+              nameContent={scorer.origin === 'saved' && (
+                <DeleteSavedEntryButton kind="scorers" name={scorer.scorer_registry_name} onDeleted={onDeleted} />
+              )}>
               <TableCell>
                 <Text className={scorerStyles.type}>
                   {(scorer.display_type ?? scorer.identifier.class_name).split('(').map((part: string, index: number) => (
@@ -186,7 +186,7 @@ export default function ScorerRegistry({ scorers, loading, error, onRefresh }: S
     <div className={styles.root}>
       <div className={styles.header}>
         <div className={styles.headerText}>
-          <Text as="h1" ref={heading} tabIndex={-1} aria-label="Scorer Registry" size={600} weight="semibold">
+          <Text as="h1" ref={fluentRef(heading)} tabIndex={-1} aria-label="Scorer Registry" size={600} weight="semibold">
             <ContextualHelpLabel term="Scorer Registry" labelProps={{ weight: 'semibold' }}>
               Components that evaluate evidence and return a score or verdict. The attack decides what to do with that result.
             </ContextualHelpLabel>

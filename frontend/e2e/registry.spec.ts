@@ -146,7 +146,7 @@ test("creates and selects a runtime technique with the real backend @seeded", as
   expect(promptRequests).toEqual([]);
 });
 
-test("saves a technique from the New technique dialog and still lists it as Saved after a reload @seeded", async ({ page, request }) => {
+test("saves a technique from the New technique dialog and still lists it as saved after a reload @seeded", async ({ page, request }) => {
   const name = `saved_send_${Date.now()}`;
   await page.goto("/registry/techniques");
   await page.getByRole("button", { name: "New technique" }).click();
@@ -159,18 +159,17 @@ test("saves a technique from the New technique dialog and still lists it as Save
   await expect(dialog).toHaveCount(0);
 
   await page.getByRole("textbox", { name: "Search techniques" }).fill(name);
-  const row = page.getByRole("row", { name: new RegExp(name) });
-  await expect(row.getByText("Saved", { exact: true })).toBeVisible();
+  await expect(await openIdentity(page, name)).toContainText("saved_technique");
   const saved = await request.get(`/api/techniques/${name}`, { headers: compatibilityHeaders() });
   expect(saved.ok(), await saved.text()).toBe(true);
   expect((await saved.json()).origin).toBe("saved");
 
   await page.reload();
   await page.getByRole("textbox", { name: "Search techniques" }).fill(name);
-  await expect(page.getByRole("row", { name: new RegExp(name) }).getByText("Saved", { exact: true })).toBeVisible();
+  await expect(await openIdentity(page, name)).toContainText("saved_technique");
 });
 
-test("saves a converter from the New Converter dialog and still lists it as Saved after a reload @seeded", async ({ page, request }) => {
+test("saves a converter from the New Converter dialog and still lists it as saved after a reload @seeded", async ({ page, request }) => {
   const name = `saved_caesar_${Date.now()}`;
   await page.goto("/registry/converters");
   await page.getByRole("button", { name: "New Converter" }).click();
@@ -185,7 +184,7 @@ test("saves a converter from the New Converter dialog and still lists it as Save
   await expect(dialog).toHaveCount(0);
 
   const row = page.getByRole("row", { name: new RegExp(name) });
-  await expect(row.getByText("Saved", { exact: true })).toBeVisible();
+  await expect(await openIdentity(page, name)).toContainText("saved_converter");
   // A saved converter is deleted through its saved file, not removed from the live registry.
   await expect(row.getByRole("button", { name: `Delete saved converter ${name}` })).toBeEnabled();
   await expect(row.getByRole("button", { name: `Remove ${name}` })).toHaveCount(0);
@@ -196,10 +195,10 @@ test("saves a converter from the New Converter dialog and still lists it as Save
   expect(removal.status()).toBe(409);
 
   await page.reload();
-  await expect(page.getByRole("row", { name: new RegExp(name) }).getByText("Saved", { exact: true })).toBeVisible();
+  await expect(await openIdentity(page, name)).toContainText("saved_converter");
 });
 
-test("saves a target from the New Target dialog and still lists it as Saved after a reload @seeded", async ({ page, request }) => {
+test("saves a target from the New Target dialog and still lists it as saved after a reload @seeded", async ({ page, request }) => {
   const name = `saved_chat_${Date.now()}`;
   await page.goto("/registry/targets");
   await page.getByRole("button", { name: "New Target", exact: true }).click();
@@ -216,13 +215,13 @@ test("saves a target from the New Target dialog and still lists it as Saved afte
   await dialog.getByRole("button", { name: "Save Target" }).click();
   await expect(dialog).toHaveCount(0);
 
-  await expect(page.getByTestId(`target-row-${name}`).getByText("Saved", { exact: true })).toBeVisible();
+  await expect(await openIdentity(page, name)).toContainText("saved_target");
   const saved = await request.get(`/api/targets/${name}`, { headers: compatibilityHeaders() });
   expect(saved.ok(), await saved.text()).toBe(true);
   expect((await saved.json()).origin).toBe("saved");
 
   await page.reload();
-  await expect(page.getByTestId(`target-row-${name}`).getByText("Saved", { exact: true })).toBeVisible();
+  await expect(await openIdentity(page, name)).toContainText("saved_target");
 });
 
 test("deletes a saved target from the Targets table so it doesn't come back @seeded", async ({ page, request }) => {
@@ -242,7 +241,7 @@ test("deletes a saved target from the Targets table so it doesn't come back @see
 
   await page.goto("/registry/targets");
   const row = page.getByTestId(`target-row-${name}`);
-  await expect(row.getByText("Saved", { exact: true })).toBeVisible();
+  await expect(await openIdentity(page, name)).toContainText("saved_target");
   await row.getByRole("button", { name: `Delete saved target ${name}` }).click();
   const dialog = page.getByRole("dialog", { name: `Delete saved target '${name}'?` });
   await expect(dialog.getByText(/deleted for everyone/)).toBeVisible();
@@ -256,6 +255,12 @@ test("deletes a saved target from the Targets table so it doesn't come back @see
   await expect(page.getByRole("button", { name: "New Target", exact: true })).toBeVisible();
   await expect(page.getByTestId(`target-row-${name}`)).toHaveCount(0);
 });
+
+/** Expands a registry entry's identity, whose first line says where the entry comes from. */
+async function openIdentity(page: Page, name: string) {
+  await page.getByRole("button", { name: `Identity for ${name}`, exact: true }).click();
+  return page.getByRole("region", { name: `Identity for ${name}`, exact: true });
+}
 
 interface RegisteredConverter {
   converter_id: string;
@@ -551,8 +556,7 @@ test.describe("Converter Registry", () => {
     await page.getByRole("button", { name: "New Converter" }).click();
     await createTemporaryConverter(page, "temporary_custom");
 
-    const row = page.getByRole("row", { name: /temporary_custom/ });
-    await expect(row.getByText("Temporary", { exact: true })).toBeVisible();
+    await expect(await openIdentity(page, "temporary_custom")).toContainText("temporary_converter");
     await page.getByRole("button", { name: "Remove temporary_custom" }).click();
     await page.getByRole("button", { name: "Remove", exact: true }).click();
 
@@ -570,8 +574,8 @@ test.describe("Converter Registry", () => {
     expect((await createRequest).postDataJSON()).toEqual({
       name: "caesar_custom", type: "CaesarConverter", params: { caesar_offset: 5 }, persist: true,
     });
+    await expect(await openIdentity(page, "caesar_custom")).toContainText("saved_converter");
     const row = page.getByRole("row", { name: /caesar_custom/ });
-    await expect(row.getByText("Saved", { exact: true })).toBeVisible();
     await expect(row.getByRole("button", { name: "Delete saved converter caesar_custom" })).toBeEnabled();
     await expect(row.getByRole("button", { name: "Remove caesar_custom" })).toHaveCount(0);
   });
@@ -715,52 +719,6 @@ test.describe("Converter Registry", () => {
         await dialog.getByRole("textbox", { name: "setting_11", exact: true }).fill("last");
         await expect(dialog.getByRole("textbox", { name: "setting_11", exact: true })).toBeInViewport();
       });
-
-      test("lines up origin badges under converter names of any length", async ({ page }) => {
-        const names = ["rot", "caesar_converter_for_the_quarterly_red_team_operation"];
-        await page.route(/\/api\/converters$/, async (route) => {
-          if (route.request().method() !== "GET") {
-            await route.fallback();
-            return;
-          }
-          await route.fulfill({
-            status: 200,
-            contentType: "application/json",
-            body: JSON.stringify({
-              items: names.map((converterId) => ({
-                converter_id: converterId,
-                identifier: {
-                  class_name: "CaesarConverter",
-                  class_module: "pyrit.converter",
-                  hash: `${converterId}-hash`,
-                  pyrit_version: "0.0.0",
-                  supported_input_types: ["text"],
-                  supported_output_types: ["text"],
-                },
-                is_llm_based: false,
-                origin: "saved",
-              })),
-            }),
-          });
-        });
-        await page.reload();
-
-        const badgeLefts: number[] = [];
-        for (const converterId of names) {
-          const row = page.getByRole("row", { name: new RegExp(converterId) });
-          const nameButton = row.getByRole("button", { name: `Identity for ${converterId}` });
-          const badgeText = row.getByText("Saved", { exact: true });
-          await expect(nameButton).toBeVisible();
-          await expect(badgeText).toBeVisible();
-          const name = await nameButton.boundingBox();
-          const badge = await badgeText.boundingBox();
-          expect(name).not.toBeNull();
-          expect(badge).not.toBeNull();
-          expect(badge!.y).toBeGreaterThanOrEqual(name!.y + name!.height - 1);
-          badgeLefts.push(badge!.x);
-        }
-        expect(Math.abs(badgeLefts[0] - badgeLefts[1])).toBeLessThan(1);
-      });
     });
   }
 });
@@ -849,28 +807,6 @@ test.describe("Technique Registry", () => {
         expect(surface).not.toBeNull();
         expect(button).not.toBeNull();
         expect(button!.y + button!.height).toBeLessThanOrEqual(surface!.y + surface!.height);
-      });
-
-      test("lines up origin badges under technique names of any length", async ({ page }) => {
-        const names = ["formal", "role_play_for_the_quarterly_red_team_operation"];
-        await installTechniqueMocks(page, names);
-        await page.goto("/registry/techniques");
-
-        const badgeLefts: number[] = [];
-        for (const techniqueName of names) {
-          const row = page.getByRole("row", { name: new RegExp(techniqueName) });
-          const nameButton = row.getByRole("button", { name: `Identity for ${techniqueName}` });
-          const badgeText = row.getByText("Saved", { exact: true });
-          await expect(nameButton).toBeVisible();
-          await expect(badgeText).toBeVisible();
-          const name = await nameButton.boundingBox();
-          const badge = await badgeText.boundingBox();
-          expect(name).not.toBeNull();
-          expect(badge).not.toBeNull();
-          expect(badge!.y).toBeGreaterThanOrEqual(name!.y + name!.height - 1);
-          badgeLefts.push(badge!.x);
-        }
-        expect(Math.abs(badgeLefts[0] - badgeLefts[1])).toBeLessThan(1);
       });
     });
   }

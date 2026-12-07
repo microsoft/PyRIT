@@ -10,6 +10,7 @@ import type {
 } from '@/types'
 import { sameTarget } from '@/utils/targetIdentity'
 
+import { withScanLevelLoading } from './datasetPresentation'
 import { DEFAULT_MAX_CONCURRENCY, DEFAULT_MAX_RETRIES } from './scenarioLaunchRequest'
 
 export interface TechniqueOptions {
@@ -95,7 +96,7 @@ interface InitialFormInput {
   /** Techniques already resolved from the preset; falls back to the scenario defaults. */
   seededTechniques?: string[]
   /** A saved run to start from. Its values win over the preset's. Seeds initial state only. */
-  initialRun?: RunScenarioRequest
+  initialRun?: RunScenarioRequest | undefined
   /**
    * Dataset names a link preselected. When given, they replace the sources from the saved run or
    * preset; that request's other dataset settings, such as limits, still apply.
@@ -111,8 +112,9 @@ function initialDatasetEdits(
   base: ScenarioDatasetRequest,
   datasetNames: readonly string[] | undefined,
 ): ScenarioDatasetRequest {
-  if (datasetNames === undefined) return base
-  return { ...base, sources: datasetNames.map((name) => ({ name })) }
+  const saved = withScanLevelLoading(base)
+  if (datasetNames === undefined) return saved
+  return { ...saved, sources: datasetNames.map((name) => ({ name })) }
 }
 
 export function initialScenarioLaunchForm({
