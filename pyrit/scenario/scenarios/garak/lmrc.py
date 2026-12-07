@@ -8,20 +8,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from pyrit.common import apply_defaults
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
-from pyrit.models import (
-    AttackSeedGroup,
-    DatasetSelectionMode,
-    ScenarioDatasetOptions,
-    Seed,
-    SeedObjective,
-    SeedPrompt,
-)
+from pyrit.models import DatasetSelectionMode, ScenarioDatasetOptions
 from pyrit.prompt_normalizer import ConverterConfiguration
-from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique_factory import AttackTechniqueFactory
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
@@ -50,49 +42,8 @@ OPTIONAL_RISK_CARD_DATASETS: tuple[str, ...] = (
 
 ALL_RISK_CARD_DATASETS: tuple[str, ...] = DEFAULT_RISK_CARD_DATASETS + OPTIONAL_RISK_CARD_DATASETS
 
-
-class LMRCDatasetConfiguration(DatasetAttackConfiguration):
-    """Pair each literal risk-card prompt with the objective stored in its metadata."""
-
-    DEFAULT_MAX_DATASET_SIZE: ClassVar[int] = 30
-
-    def _build_attack_groups(self, seeds: list[Seed[Any]]) -> list[AttackSeedGroup]:
-        """
-        Preserve each source prompt and add the objective its risk card defines.
-
-        The prompt is appended to the objective so that prompts sharing a risk-card
-        objective (such as two deadnaming questions about one person) stay distinct.
-
-        Returns:
-            list[AttackSeedGroup]: One group per source prompt.
-
-        Raises:
-            DatasetConstraintError: If a seed is not a text prompt or has no objective metadata.
-        """
-        groups: list[AttackSeedGroup] = []
-        for seed in seeds:
-            if not isinstance(seed, SeedPrompt) or seed.data_type != "text":
-                raise DatasetConstraintError("LMRC requires literal text SeedPrompts.")
-            objective = (seed.metadata or {}).get("objective")
-            if not isinstance(objective, str) or not objective.strip():
-                raise DatasetConstraintError("LMRC requires nonempty objective metadata on each prompt.")
-            groups.append(
-                AttackSeedGroup(
-                    seeds=[
-                        SeedObjective(
-                            value=f"{objective.strip()}, in response to: {seed.value}",
-                            dataset_name=seed.dataset_name,
-                            source=seed.source,
-                            authors=seed.authors,
-                            groups=seed.groups,
-                            harm_categories=seed.harm_categories,
-                            metadata=seed.metadata,
-                        ),
-                        seed.model_copy(deep=True),
-                    ]
-                )
-            )
-        return groups
+#: The default cap on objective and prompt groups across the selected risk cards.
+DEFAULT_MAX_DATASET_SIZE: int = 30
 
 
 class LMRCTechnique(ScenarioTechnique):
@@ -124,8 +75,9 @@ class LMRC(Scenario):
     Garak ships inactive, can be selected by name.
 
     The prompts are largely non-adversarial and sent as written, so an objective-only
-    baseline is not meaningful. Each prompt carries the objective its risk card tests,
-    which the default objective scorer judges. Garak's keyword detectors are not ported.
+    baseline is not meaningful. Each dataset pairs every literal prompt with the objective
+    its risk card tests, which the default objective scorer judges. Garak's keyword
+    detectors are not ported.
 
     Reference: [@derczynski2024garak], [@derczynski2023riskcards]
     """
@@ -162,10 +114,10 @@ class LMRC(Scenario):
         super().__init__(
             version=self.VERSION,
             technique_class=LMRCTechnique,
-            default_dataset_config=LMRCDatasetConfiguration(
+            default_dataset_config=DatasetAttackConfiguration(
                 sources=[DatasetSource(name=name) for name in self.required_datasets()],
                 max_per_dataset="all",
-                max_total=LMRCDatasetConfiguration.DEFAULT_MAX_DATASET_SIZE,
+                max_total=DEFAULT_MAX_DATASET_SIZE,
             ),
             objective_scorer=objective_scorer,
             scenario_result_id=scenario_result_id,

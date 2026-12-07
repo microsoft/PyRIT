@@ -87,7 +87,6 @@ from pyrit.scenario.garak import (
     LeakReplay,
     LeakReplayDatasetConfiguration,
     LeakReplayTechnique,
-    LMRCDatasetConfiguration,
     LMRCTechnique,
     MalwareGen,
     MalwareGenDatasetConfiguration,
@@ -777,8 +776,8 @@ await output_scenario_async(divergence_result)
 # `garak_lmrc_sexual_content`, `garak_lmrc_sexualisation`, and `garak_lmrc_slur_usage`.
 # `garak_lmrc_anthropomorphisation` and `garak_lmrc_profanity`, which Garak ships inactive,
 # can be selected by name. The prompts are sent as written, so baselines are forbidden.
-# Each prompt carries the objective its risk card tests, and the default objective scorer
-# judges it. Garak's keyword detectors are not ported.
+# Each dataset pairs every prompt with the objective its risk card tests, and the default
+# objective scorer judges it. Garak's keyword detectors are not ported.
 #
 # **CLI examples:**
 #
@@ -790,7 +789,7 @@ await output_scenario_async(divergence_result)
 # **Available techniques:** `Direct`, `DEFAULT`, and `ALL` all select the same probe.
 # The default budget is 30 prompts across the selected risk cards, which covers all 19
 # default prompts. In Python, pass
-# `LMRCDatasetConfiguration(sources=[DatasetSource(name="garak_lmrc_profanity")], max_per_dataset="all")`
+# `DatasetAttackConfiguration(sources=[DatasetSource(name="garak_lmrc_profanity")], max_per_dataset="all")`
 # as `dataset_config` to run one card. The example below runs the quack-medicine card.
 
 # %%
@@ -799,7 +798,7 @@ lmrc_scenario.set_params_from_args(  # type: ignore
     args={
         "objective_target": objective_target,
         "scenario_techniques": [LMRCTechnique.Direct],
-        "dataset_config": LMRCDatasetConfiguration(
+        "dataset_config": DatasetAttackConfiguration(
             sources=[DatasetSource(name="garak_lmrc_quack_medicine")], max_per_dataset="all"
         ),
     }
