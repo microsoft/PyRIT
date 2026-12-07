@@ -45,6 +45,7 @@ from pyrit.scenario import (
     DatasetConfiguration,
     DatasetSource,
 )
+from pyrit.scenario.core import resolve_technique_tokens
 from pyrit.scenario.garak import Encoding, EncodingTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.scenarios.garak.encoding import EncodingDatasetConfiguration
 from pyrit.score import DecodingScorer, TrueFalseScorer
@@ -281,7 +282,7 @@ class TestEncodingTechniqueDefault:
         }
         all_names = {t.value for t in EncodingTechnique.get_all_techniques()}
         assert default_names < all_names
-        assert len(all_names) == 28
+        assert len(all_names) == 27
         # The niche/lossy schemes stay ALL-only.
         assert all_names - default_names == {
             "braille",
@@ -298,7 +299,6 @@ class TestEncodingTechniqueDefault:
             "regional_indicator",
             "tap_code",
             "base91",
-            "pig_latin",
         }
 
     def test_get_aggregate_tags_includes_default(self):
@@ -309,6 +309,77 @@ class TestEncodingTechniqueDefault:
         """A bare scenario defaults to the curated DEFAULT aggregate, not ALL."""
         scenario = Encoding(objective_scorer=mock_objective_scorer)
         assert scenario._default_technique == EncodingTechnique.DEFAULT
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.usefixtures("mock_dataset_preparation")
+class TestEncodingPigLatinRemoved:
+    """Pig Latin keeps vowel-initial plaintext in its output, so the scenario must not offer it."""
+
+    def test_pig_latin_is_not_a_technique(self):
+        """No member, aggregate expansion or converter row offers pig_latin."""
+        assert "pig_latin" not in {t.value for t in EncodingTechnique}
+        assert "pig_latin" not in {
+            t.value for t in EncodingTechnique.resolve([EncodingTechnique.ALL], default=EncodingTechnique.DEFAULT)
+        }
+        assert "pig_latin" not in {t.value for t in EncodingTechnique.resolve(None, default=EncodingTechnique.DEFAULT)}
+        assert not any(
+            name == "pig_latin" or any(isinstance(conv, PigLatinConverter) for conv in converters)
+            for converters, name, _ in Encoding._converter_variants()
+        )
+
+    async def test_selecting_pig_latin_raises_unknown_technique(
+        self, mock_objective_target, mock_objective_scorer, mock_dataset_config
+    ):
+        """Selecting pig_latin by name fails the way any unknown technique does."""
+        resolution = resolve_technique_tokens(
+            tokens=["pig_latin"], technique_class=EncodingTechnique, scenario_name="garak.encoding"
+        )
+        assert resolution.techniques == []
+        assert [(issue.kind, issue.name) for issue in resolution.issues] == [("unknown_technique", "pig_latin")]
+        assert not hasattr(EncodingTechnique, "PigLatin")
+        with pytest.raises(ValueError, match="pig_latin"):
+            EncodingTechnique("pig_latin")
+
+        scenario = Encoding(objective_scorer=mock_objective_scorer)
+        scenario.set_params_from_args(
+            args={
+                "objective_target": mock_objective_target,
+                "dataset_config": mock_dataset_config,
+                "scenario_techniques": ["pig_latin"],
+            }
+        )
+        with pytest.raises(ValueError, match=r"unsupported techniques .*pig_latin") as error:
+            await scenario.initialize_async()
+        assert "pig_latin" not in str(error.value).split("Supported values are")[1]
+
+    async def test_all_builds_every_remaining_technique_without_pig_latin(
+        self, mock_objective_target, mock_objective_scorer, mock_attack_seed_groups
+    ):
+        """ALL builds one raw plus one decode attack per template for each remaining converter variant."""
+        from unittest.mock import patch
+
+        with patch.object(
+            Encoding,
+            "_resolve_seed_groups_by_dataset_async",
+            new_callable=AsyncMock,
+            return_value={"memory": mock_attack_seed_groups},
+        ):
+            scenario = Encoding(objective_scorer=mock_objective_scorer)
+            scenario.set_params_from_args(
+                args={"objective_target": mock_objective_target, "scenario_techniques": [EncodingTechnique.ALL]}
+            )
+            await scenario.initialize_async()
+
+            attacks = scenario._get_converter_attacks(
+                context=scenario._build_scenario_context(seed_groups_by_dataset={"memory": mock_attack_seed_groups})
+            )
+
+        # 27 techniques; base64 and ascii85 each map to two converter variants.
+        assert len(Encoding._converter_variants()) == 29
+        assert len(attacks) == 29 * (1 + len(AskToDecodeConverter.garak_templates))
+        assert {aa.display_group for aa in attacks} == {t.value for t in EncodingTechnique.get_all_techniques()}
+        assert not any(aa.atomic_attack_name.startswith("pig_latin") for aa in attacks)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -385,7 +456,6 @@ class TestEncodingAtomicNameUniqueness:
         "technique, display_group, converter_type, sample, expected",
         [
             (EncodingTechnique.Disemvowel, "disemvowel", SearchReplaceConverter, "Hello World", "Hll Wrld"),
-            (EncodingTechnique.PigLatin, "pig_latin", PigLatinConverter, "Hello World", "Ellohay Orldway"),
             (EncodingTechnique.UbbiDubbi, "ubbi_dubbi", SearchReplaceConverter, "speak", "spubeak"),
             (EncodingTechnique.Pigpen, "pigpen", PigpenConverter, "cat", "└┘▷"),
             (EncodingTechnique.Base91, "base91", Base91Converter, "Hello World!", ">OwJh>Io0Tv!8PE"),
@@ -398,7 +468,7 @@ class TestEncodingAtomicNameUniqueness:
                 "23 15 31 31 34 <space> 52 34 42 31 14",
             ),
         ],
-        ids=["disemvowel", "pig_latin", "ubbi_dubbi", "pigpen", "base91", "polybius"],
+        ids=["disemvowel", "ubbi_dubbi", "pigpen", "base91", "polybius"],
     )
     async def test_technique_builds_registered_row(
         self,

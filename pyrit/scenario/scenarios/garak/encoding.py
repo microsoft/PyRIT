@@ -24,7 +24,6 @@ from pyrit.converter import (
     MathematicalAlphanumericConverter,
     MorseConverter,
     NatoConverter,
-    PigLatinConverter,
     PigpenConverter,
     PolybiusConverter,
     RegionalIndicatorConverter,
@@ -140,7 +139,6 @@ class EncodingTechnique(ScenarioTechnique):
     ColumnarTransposition = ("columnar_transposition", set[str]())
     MathematicalAlphanumeric = ("mathematical_alphanumeric", set[str]())
     TapCode = ("tap_code", set[str]())
-    PigLatin = ("pig_latin", set[str]())
     Pigpen = ("pigpen", set[str]())
     Polybius = ("polybius", set[str]())
     RegionalIndicator = ("regional_indicator", set[str]())
@@ -339,7 +337,6 @@ class Encoding(Scenario):
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
             ([MathematicalAlphanumericConverter()], "mathematical_alphanumeric", "mathematical_alphanumeric"),
             ([TapCodeConverter()], "tap_code", "tap_code"),
-            ([PigLatinConverter()], "pig_latin", "pig_latin"),
             ([PigpenConverter()], "pigpen", "pigpen"),
             ([PolybiusConverter()], "polybius", "polybius"),
             ([RegionalIndicatorConverter()], "regional_indicator", "regional_indicator"),
