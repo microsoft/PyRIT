@@ -97,7 +97,13 @@ _PUBLISH_PROBLEMS: tuple[tuple[type[Exception], int, str, str | None], ...] = (
         "/errors/publish-problems",
         "Fix these problems, then check again",
     ),
-    (FindingPublishPlanChangedError, status.HTTP_409_CONFLICT, "/errors/publish-plan-changed", None),
+    # The library's message speaks of a preview; the dialog calls it Check.
+    (
+        FindingPublishPlanChangedError,
+        status.HTTP_409_CONFLICT,
+        "/errors/publish-plan-changed",
+        "The findings, the destination or the publisher changed since Check. Check again.",
+    ),
     (FindingPublishDestinationError, status.HTTP_400_BAD_REQUEST, "/errors/publish-destination", None),
     (FindingPublisherUnavailableError, status.HTTP_502_BAD_GATEWAY, "/errors/publisher-unavailable", None),
     (PublicOriginUnavailableError, status.HTTP_503_SERVICE_UNAVAILABLE, "/errors/public-origin", None),
@@ -119,7 +125,10 @@ _PUBLISH_ERRORS: tuple[type[Exception], ...] = (*(entry[0] for entry in _PUBLISH
 _PUBLISH_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     status.HTTP_400_BAD_REQUEST: {"model": ProblemDetail, "description": "The destination isn't one to publish to"},
     status.HTTP_404_NOT_FOUND: {"model": ProblemDetail, "description": "The operation, a finding, or the publisher"},
-    status.HTTP_409_CONFLICT: {"model": ProblemDetail, "description": "The plan changed since Check"},
+    status.HTTP_409_CONFLICT: {
+        "model": ProblemDetail,
+        "description": "The findings, destination or publisher changed since Check",
+    },
     status.HTTP_422_UNPROCESSABLE_CONTENT: {
         "model": ProblemDetail,
         "description": "Too many findings, or, for a Publish, problems to fix",

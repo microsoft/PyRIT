@@ -580,7 +580,10 @@ async def test_publish_refuses_a_plan_that_changed_since_check(
 
     assert response.status_code == 409
     assert response.json()["type"] == "/errors/publish-plan-changed"
-    assert response.json()["detail"] == "The findings changed since Check; check again."
+    # The route words the library's caller-neutral message in the dialog's terms.
+    assert response.json()["detail"] == (
+        "The findings, the destination or the publisher changed since Check. Check again."
+    )
     assert publisher.created == []
 
 

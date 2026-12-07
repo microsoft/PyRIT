@@ -313,7 +313,8 @@ describe('FindingPublishDialog', () => {
   })
 
   it.each([
-    [409, '/errors/publish-plan-changed', 'The findings changed since Check; check again.', undefined],
+    [409, '/errors/publish-plan-changed',
+      'The findings, the destination or the publisher changed since Check. Check again.', undefined],
     [422, '/errors/publish-problems', 'Fix these problems, then check again',
       [{ field: 'Decodes Base64', message: 'The title is too long.' }]],
     [422, '/errors/publish-too-many', 'Publish at most 100 findings at a time, counting sub-findings.', undefined],
