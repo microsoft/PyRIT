@@ -5,7 +5,6 @@ import asyncio
 import logging
 import os
 import struct
-import uuid
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -13,16 +12,12 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from sqlalchemy import (
-    Integer,
     String,
-    Unicode,
     and_,
-    bindparam,
     create_engine,
     event,
     exists,
     func,
-    literal,
     literal_column,
     text,
 )
@@ -42,16 +37,17 @@ from pyrit.memory.analytics_sql import JsonScalar, text_match, validate_text_sea
 from pyrit.memory.memory_interface import MemoryInterface
 from pyrit.memory.memory_models import (
     AttackResultEntry,
-    CustomUUID,
     PromptMemoryEntry,
     ScenarioResultEntry,
     UTCDateTime,
 )
 from pyrit.memory.memory_session import MemorySession
 from pyrit.memory.storage import AzureBlobStorageIO
-from pyrit.models import AttackResultRole, ConversationStats
+from pyrit.models import ConversationStats
 
 if TYPE_CHECKING:
+    import uuid
+
     from azure.core.credentials import AccessToken
     from sqlalchemy.sql import SQLColumnExpression
 
@@ -624,22 +620,30 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
 
         value_expression = f"LOWER(JSON_VALUE(value, :{sp_param}))" if array_element_path else "LOWER(value)"
 
-        conditions = []
         bindparams_dict: dict[str, str] = {pp_param: property_path}
         if array_element_path:
             bindparams_dict[sp_param] = array_element_path
-
+        mv_params = []
         for index, match_value in enumerate(array_to_match):
             mv_param = f"mv_{uid}_{index}"
-            conditions.append(
+            mv_params.append(mv_param)
+            bindparams_dict[mv_param] = match_value.lower()
+
+        if match_mode == "any":
+            # Shred the row's JSON array once and match every value with one IN list. One EXISTS per
+            # value re-parses the JSON for each value, which made long id lists (e.g. score anchors
+            # for a whole conversation) scan the table once per id.
+            in_list = ", ".join(f":{mv_param}" for mv_param in mv_params)
+            combined = f"""EXISTS(SELECT 1 FROM OPENJSON(JSON_QUERY("{table_name}".{column_name},
+                    :{pp_param}))
+                    WHERE {value_expression} IN ({in_list}))"""
+        else:
+            combined = " AND ".join(
                 f"""EXISTS(SELECT 1 FROM OPENJSON(JSON_QUERY("{table_name}".{column_name},
                     :{pp_param}))
                     WHERE {value_expression} = :{mv_param})"""
+                for mv_param in mv_params
             )
-            bindparams_dict[mv_param] = match_value.lower()
-
-        joiner = " OR " if match_mode == "any" else " AND "
-        combined = joiner.join(conditions)
         return text(f"""ISJSON("{table_name}".{column_name}) = 1 AND ({combined})""").bindparams(**bindparams_dict)
 
     def _get_attack_result_label_condition(self, *, labels: dict[str, str | Sequence[str]]) -> Any:
@@ -975,22 +979,6 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
         # Native SQL Server UUID ordering differs from the SDK's canonical string comparison.
         return func.lower(sql_cast(attempt_id, String(36))).collate("Latin1_General_100_BIN2")
 
-    def _get_scenario_role_match_condition(self, *, role_expression: Any, role: AttackResultRole) -> Any:
-        """
-        Return an exact case-sensitive and trailing-space-sensitive condition for AttackResultRole.
-
-        SQL Server pads strings for '=' comparisons and uses case-insensitive collation by default.
-        Binary collation ensures exact case matching, and DATALENGTH ensures trailing spaces or
-        malformed padding are not ignored.
-
-        Returns:
-            A SQL Server condition strictly matching the specified AttackResultRole.
-        """
-        return and_(
-            role_expression.collate("Latin1_General_100_BIN2") == role.value,
-            func.datalength(role_expression) == func.datalength(literal(role.value, type_=Unicode)),
-        )
-
     def _get_scenario_attempt_unit_expressions(self) -> tuple[Any, Any, Any, Any]:
         """Return SQL Server JSON expressions for persisted scenario attempt attribution."""
         atomic_name = func.coalesce(
@@ -1016,93 +1004,6 @@ class AzureSQLMemory(MemoryInterface, metaclass=Singleton):
             )"""
         )
         return atomic_name, technique_hash, attributed_seed_group_id, identifier_seed_key
-
-    def _get_scenario_plan_unit_subqueries(self, *, scenario_result_ids: Sequence[uuid.UUID]) -> tuple[Any, Any]:
-        """Return SQL Server run-plan expansions for planned units and planned seed groups."""
-        scenario_ids = bindparam(
-            "history_plan_scenario_ids",
-            value=list(scenario_result_ids),
-            expanding=True,
-            type_=CustomUUID(),
-        )
-        planned_units = (
-            text(
-                """
-                SELECT
-                    [plan_scenario].[id] AS [scenario_result_id],
-                    CAST([plan_group].[key] AS INT) AS [group_ordinal],
-                    JSON_VALUE([plan_group_json].[value], '$.id') AS [atomic_group_id],
-                    JSON_VALUE([plan_group_json].[value], '$.atomic_attack_name') AS [atomic_attack_name],
-                    JSON_VALUE([plan_group_json].[value], '$.technique_eval_hash') AS [technique_eval_hash],
-                    [plan_group_seed].[value] AS [seed_group_id]
-                FROM [ScenarioResultEntries] AS [plan_scenario]
-                CROSS APPLY OPENJSON(
-                    COALESCE(
-                        JSON_QUERY(
-                            [plan_scenario].[scenario_metadata],
-                            '$.run_plan.atomic_groups'
-                        ),
-                        N'[]'
-                    )
-                ) AS [plan_group]
-                CROSS APPLY (
-                    SELECT CASE
-                        WHEN ISJSON([plan_group].[value]) = 1 THEN [plan_group].[value]
-                        ELSE N'{}'
-                    END AS [value]
-                ) AS [plan_group_json]
-                CROSS APPLY OPENJSON([plan_group_json].[value], '$.seed_group_ids') AS [plan_group_seed]
-                WHERE ISJSON([plan_scenario].[scenario_metadata]) = 1
-                    AND [plan_scenario].[id] IN :history_plan_scenario_ids
-                """
-            )
-            .bindparams(scenario_ids)
-            .columns(
-                scenario_result_id=CustomUUID(),
-                group_ordinal=Integer(),
-                atomic_group_id=Unicode(),
-                atomic_attack_name=Unicode(),
-                technique_eval_hash=Unicode(),
-                seed_group_id=Unicode(),
-            )
-            .subquery("plan_units")
-        )
-        plan_seeds = (
-            text(
-                """
-                SELECT
-                    [plan_scenario].[id] AS [scenario_result_id],
-                    JSON_VALUE([plan_seed_json].[value], '$.id') AS [seed_group_id],
-                    JSON_VALUE([plan_seed_json].[value], '$.objective_sha256') AS [objective_sha256]
-                FROM [ScenarioResultEntries] AS [plan_scenario]
-                CROSS APPLY OPENJSON(
-                    COALESCE(
-                        JSON_QUERY(
-                            [plan_scenario].[scenario_metadata],
-                            '$.run_plan.seed_groups'
-                        ),
-                        N'[]'
-                    )
-                ) AS [plan_seed]
-                CROSS APPLY (
-                    SELECT CASE
-                        WHEN ISJSON([plan_seed].[value]) = 1 THEN [plan_seed].[value]
-                        ELSE N'{}'
-                    END AS [value]
-                ) AS [plan_seed_json]
-                WHERE ISJSON([plan_scenario].[scenario_metadata]) = 1
-                    AND [plan_scenario].[id] IN :history_plan_scenario_ids
-                """
-            )
-            .bindparams(scenario_ids)
-            .columns(
-                scenario_result_id=CustomUUID(),
-                seed_group_id=Unicode(),
-                objective_sha256=Unicode(),
-            )
-            .subquery("plan_seeds")
-        )
-        return planned_units, plan_seeds
 
     def _get_sync_session(self) -> Session:
         """

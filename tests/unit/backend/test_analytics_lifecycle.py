@@ -63,7 +63,7 @@ def analytics_runtime(*, tmp_path: Path, analytics_service: AttackResultAnalytic
 
 async def _apply_async(runtime: RuntimeLifecycle) -> None:
     _, version = await runtime.source.read_with_version_async()
-    assert runtime.begin_apply(version=version)["outcome"] == "accepted"
+    assert runtime.begin_apply(version=version).outcome == "accepted"
     assert runtime.apply_task is not None
     await wait_for_completion_async(future=runtime.apply_task)
 
