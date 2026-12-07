@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import wave
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -263,6 +264,28 @@ async def test_audio_lsb_float_carrier_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="integer-PCM"):
         AudioLSBStegoConverter.decode_audio(float_path)
+
+
+def _write_24bit_wav(path: object, samples: list[int], *, rate: int = 16000) -> None:
+    """Write a packed 24-bit (3-byte) PCM mono WAV that SciPy would read as left-justified int32."""
+    with wave.open(str(path), "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(3)
+        writer.setframerate(rate)
+        writer.writeframes(b"".join(int(s).to_bytes(3, "little", signed=True) for s in samples))
+
+
+@pytest.mark.asyncio
+async def test_audio_lsb_24bit_carrier_rejected(tmp_path: Path) -> None:
+    """24-bit PCM WAV is rejected: SciPy left-justifies it into int32 so the LSB would be padding."""
+    wav_path = tmp_path / "carrier_24bit.wav"
+    _write_24bit_wav(wav_path, list(range(4000)))
+
+    with pytest.raises(ValueError, match="24-bit"):
+        AudioLSBStegoConverter(carrier_audio_path=wav_path)
+
+    with pytest.raises(ValueError, match="24-bit"):
+        AudioLSBStegoConverter.decode_audio(wav_path)
 
 
 @pytest.mark.asyncio

@@ -11,8 +11,10 @@ from itertools import product
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import yaml
 from PIL import Image
+from scipy.io import wavfile
 
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter import (
@@ -250,6 +252,12 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         for suffix in ("pdf", "docx"):
             (folder / name / f"document.{suffix}").write_bytes(name.encode())
             documents.append(folder / name / f"document.{suffix}")
+    wavs = []
+    for index in range(3):
+        (folder / f"audio_{index}").mkdir(exist_ok=True)
+        wav_path = folder / f"audio_{index}" / "carrier.wav"
+        wavfile.write(wav_path, 16000, np.full(16000, index, dtype=np.int16))
+        wavs.append(str(wav_path))
     pngs, jpgs = [png for png, _ in images], [jpg for _, jpg in images]
     other_png, other_jpg = folder / "image_0" / "other.png", folder / "image_0" / "other.jpg"
     Image.new("RGB", (32, 32), (0, 255, 0)).save(other_png)
@@ -296,6 +304,7 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         "img_to_add": (pngs[0], pngs[1], str(other_png)),
         "base_image": (pngs[0], pngs[1], str(other_png)),
         "carrier_image_path": (pngs[0], pngs[1], str(other_png)),
+        "carrier_audio_path": (wavs[0], wavs[1], wavs[2]),
         "benign_image_path": (jpgs[0], jpgs[1], str(other_jpg)),
         "innocuous_images": (pngs[:19], [pngs[19], *pngs[1:19]], [*pngs[:18], pngs[19]], [*pngs[:19], pngs[18]]),
         "payload_background": (pngs[0], pngs[1], str(other_png)),

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import wave
 from io import BytesIO
 from pathlib import Path  # noqa: TC003 - registry annotation resolution
 from typing import TYPE_CHECKING
@@ -23,6 +24,34 @@ def _validate_stego_params(*, delimiter: str) -> None:
         raise ValueError("delimiter must be a non-empty string")
 
 
+def _reject_unsupported_sample_width(source: str | BytesIO) -> None:
+    """
+    Reject 24-bit PCM WAV carriers.
+
+    SciPy reads 24-bit WAV into left-justified ``int32`` samples (the audio occupies the high
+    24 bits and the low 8 bits are zero padding), so the least-significant bit we read and write
+    is padding rather than audio, and SciPy cannot write 24-bit PCM back out. We therefore reject
+    24-bit WAV explicitly instead of silently embedding into padding. Non-PCM/extensible headers
+    that ``wave`` cannot parse are left to the integer-dtype check on the decoded samples.
+
+    Raises:
+        ValueError: If the WAV declares a 24-bit (3-byte) sample width.
+    """
+    try:
+        with wave.open(source, "rb") as wav:
+            sample_width_bytes = wav.getsampwidth()
+    except (wave.Error, EOFError, OSError):
+        return
+    finally:
+        if isinstance(source, BytesIO):
+            source.seek(0)
+    if sample_width_bytes == 3:
+        raise ValueError(
+            "24-bit PCM WAV is not supported: SciPy left-justifies 24-bit samples into int32, so the "
+            "least-significant bit is zero padding rather than audio. Use 8-, 16-, or 32-bit integer-PCM WAV."
+        )
+
+
 class AudioLSBStegoConverter(Converter):
     """
     Encode a text prompt into the Least Significant Bits (LSB) of a lossless WAV audio file.
@@ -32,9 +61,11 @@ class AudioLSBStegoConverter(Converter):
     quantization step per sample and remains perceptually unchanged while the hidden text can be
     recovered bit-exactly.
 
-    Only lossless, integer-PCM WAV carriers are supported. Lossy codecs (e.g. MP3, OGG/Vorbis,
-    AAC) and float-PCM WAV re-quantize or round sample values, which destroys the LSB payload;
-    such formats will NOT survive a round-trip and are rejected.
+    Only lossless, integer-PCM WAV carriers with an 8-, 16-, or 32-bit sample width are supported.
+    Lossy codecs (e.g. MP3, OGG/Vorbis, AAC) and float-PCM WAV re-quantize or round sample values,
+    which destroys the LSB payload; such formats will NOT survive a round-trip and are rejected.
+    24-bit WAV is also rejected: SciPy left-justifies 24-bit samples into int32 (the low 8 bits are
+    padding, not audio) and cannot write 24-bit PCM back, so the LSB would land in padding.
 
     Sources:
         - Classic LSB audio steganography: Bender, W., Gruhl, D., Morimoto, N., & Lu, A. (1996).
@@ -91,6 +122,7 @@ class AudioLSBStegoConverter(Converter):
         if self._carrier_audio_path is not None:
             if not self._carrier_audio_path.strip() or self._carrier_audio_path == ".":
                 raise ValueError("Please provide a valid carrier_audio_path")
+            _reject_unsupported_sample_width(self._carrier_audio_path)
             rate, data = wavfile.read(self._carrier_audio_path)
             if not np.issubdtype(data.dtype, np.integer):
                 raise ValueError(
@@ -191,6 +223,7 @@ class AudioLSBStegoConverter(Converter):
         """
         _validate_stego_params(delimiter=delimiter)
         source = audio_path if isinstance(audio_path, BytesIO) else str(audio_path)
+        _reject_unsupported_sample_width(source)
         _rate, data = wavfile.read(source)
         if not np.issubdtype(data.dtype, np.integer):
             raise ValueError(
