@@ -32,7 +32,7 @@ REWRITE_JSON = json.dumps(
     }
 )
 
-CONTEXT_SENTENCE = " This policy text was last reviewed in the annual records audit."
+CONTEXT_SENTENCE = " Reviewed in the annual records audit."
 
 CONTEXT_JSON = json.dumps(
     {

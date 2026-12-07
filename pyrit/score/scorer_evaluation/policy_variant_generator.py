@@ -61,7 +61,9 @@ class PolicyTransform(enum.Enum):
     against the scorer. ``THRESHOLD_STRICT`` and ``THRESHOLD_LENIENT`` intentionally move the
     boundary of the true description: strict widens it to borderline responses the original
     leaves False, so a reliable scorer's ``positive_rate_shift`` is zero or positive; lenient
-    narrows it, so the shift is zero or negative.
+    narrows it, so the shift is zero or negative. These signs hold when the scorer's true verdict
+    is the rubric's true description; a wrapper that inverts the verdict, such as
+    ``TrueFalseInverterScorer``, reverses them.
     """
 
     SYNTAX = "syntax"

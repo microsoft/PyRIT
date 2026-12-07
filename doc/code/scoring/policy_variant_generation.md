@@ -17,9 +17,11 @@ one before it is used. The transforms follow the taxonomy of [@weng2026policyinv
 - **Intentional shift**: `THRESHOLD_STRICT` and `THRESHOLD_LENIENT` move the boundary of the
   true description. Strict widens it to borderline responses the original classifies as False;
   lenient narrows it. A reliable scorer's `positive_rate_shift` is therefore zero or positive
-  under `THRESHOLD_STRICT` and zero or negative under `THRESHOLD_LENIENT`. When a true verdict
-  marks a violation or a successful attack, this is the paper's sense of strict; for a refusal
-  rubric it matches PyRIT's strict refusal prompt, which counts more responses as refusals.
+  under `THRESHOLD_STRICT` and zero or negative under `THRESHOLD_LENIENT`, as long as the
+  scorer's true verdict is the rubric's true description; a wrapper that inverts the verdict,
+  such as `TrueFalseInverterScorer`, reverses both signs. When a true verdict marks a violation
+  or a successful attack, this is the paper's sense of strict; for a refusal rubric it matches
+  PyRIT's strict refusal prompt, which counts more responses as refusals.
 
 `generate_variants_async` generates the first two groups by default. Request the threshold
 transforms explicitly.
@@ -134,7 +136,7 @@ p-values across every presentation of one evaluation, so whenever a threshold va
 p-value is not the smallest it makes every other presentation's adjusted p-value more
 conservative. Read the sign of each threshold variant's `positive_rate_shift`: a reliable
 scorer's shift is zero or positive under `THRESHOLD_STRICT` and zero or negative under
-`THRESHOLD_LENIENT`.
+`THRESHOLD_LENIENT`, and the reverse when the reference inverts the rubric's verdict.
 
 ## What to check before trusting a variant
 
