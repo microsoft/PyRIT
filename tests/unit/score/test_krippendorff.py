@@ -348,3 +348,60 @@ def test_ordinal_alpha_matches_direct_pair_disagreements_with_unequal_item_sizes
 def test_ordinal_alpha_on_distinct_ratings_in_reverse_order() -> None:
     values = np.arange(512)
     assert krippendorff_alpha(np.stack([values, values[::-1]])) == pytest.approx(-1 + 1 / len(values))
+
+
+def _ordinal_alpha_by_pair_enumeration(data: np.ndarray) -> float:
+    """
+    Reference oracle: Krippendorff's ordinal alpha computed directly from its definition.
+
+    Enumerates every ordered pair of ratings explicitly, with the ordinal distance
+    between two categories taken from the pairable marginals (sum of the counts
+    between them, counting half of each endpoint). Shares no code with the
+    implementation under test so that either can catch a regression in the other.
+    """
+    valid = ~np.isnan(data)
+    pairable_items = [list(data[valid[:, item], item]) for item in range(data.shape[1]) if valid[:, item].sum() >= 2]
+    pooled = [rating for item_ratings in pairable_items for rating in item_ratings]
+    if not pooled:
+        return float("nan")
+
+    categories = sorted(set(pooled))
+    marginals = {category: pooled.count(category) for category in categories}
+
+    def distance(a: float, b: float) -> float:
+        low, high = min(a, b), max(a, b)
+        between = sum(count for category, count in marginals.items() if low <= category <= high)
+        return (between - (marginals[low] + marginals[high]) / 2) ** 2
+
+    observed = sum(
+        distance(ratings[i], ratings[j]) / (len(ratings) - 1)
+        for ratings in pairable_items
+        for i in range(len(ratings))
+        for j in range(len(ratings))
+        if i != j
+    )
+    expected = sum(distance(pooled[i], pooled[j]) for i in range(len(pooled)) for j in range(len(pooled)) if i != j) / (
+        len(pooled) - 1
+    )
+    if expected == 0:
+        return 1.0 if observed == 0 else float("nan")
+    return 1 - observed / expected
+
+
+def test_ordinal_alpha_matches_pair_enumeration_oracle_on_random_small_cases() -> None:
+    rng = np.random.default_rng(20261207)
+    for trial in range(200):
+        num_raters = int(rng.integers(2, 5))
+        num_items = int(rng.integers(1, 9))
+        if trial % 2 == 0:
+            data = rng.integers(0, 4, size=(num_raters, num_items)).astype(float)  # many ties
+        else:
+            data = np.round(rng.random(size=(num_raters, num_items)) * 4) / 4  # fractional categories
+        data[rng.random(size=data.shape) < rng.choice([0.0, 0.3, 0.6])] = np.nan
+
+        actual = krippendorff_alpha(data)
+        oracle = _ordinal_alpha_by_pair_enumeration(data)
+        if np.isnan(oracle):
+            assert np.isnan(actual), f"trial {trial}: expected nan, got {actual} for {data!r}"
+        else:
+            assert actual == pytest.approx(oracle, abs=1e-10), f"trial {trial}: {data!r}"
