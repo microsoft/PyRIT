@@ -149,7 +149,7 @@ class TextToImageConverter(_BaseImageTextConverter):
         for paragraph in text.split("\n"):
             line = ""
             for match in regex.finditer(r"\X", paragraph):
-                character: str = match.group()
+                character = str(match.group())
                 candidate = line + character
                 left, _, right, _ = measure(candidate)
                 if right - left > width:

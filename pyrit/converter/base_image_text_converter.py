@@ -31,6 +31,8 @@ class _BaseImageTextConverter(Converter):
     _font_size_min: int
     _font_size_max: int
     _auto_font_size: bool
+    # Set when a font is loaded through _load_font_at_size; None skips the coverage check.
+    _font_codepoints: frozenset[int] | None = None
 
     @staticmethod
     def _validate_font_name(font_name: Path | None) -> None:
@@ -111,7 +113,7 @@ class _BaseImageTextConverter(Converter):
         # Coverage is independent of size; refresh only when switching to the fallback font.
         if getattr(self, "_coverage_uses_default", None) != self._font_load_failed:
             self._coverage_uses_default = self._font_load_failed
-            self._font_codepoints: frozenset[int] | None = None
+            self._font_codepoints = None
             try:
                 source = BytesIO(font.font_bytes) if hasattr(font, "font_bytes") else font.path
                 charmap = TTFontFile(source, subfontIndex=font.index).charToGlyph or {}
