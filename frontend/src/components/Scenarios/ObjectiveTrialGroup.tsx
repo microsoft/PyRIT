@@ -87,7 +87,7 @@ export default function ObjectiveTrialGroup({
           </div>
           <div className={styles.displayGroupMetric}>
             <Text size={200}>Trial ASR</Text>
-            <Text weight="semibold" title={`${summary.outcomes.successes}/${summary.outcomes.total_decided} decided trials`}>
+            <Text weight="semibold" title={`${summary.outcomes.successes}/${summary.outcomes.total_decided} completed attacks`}>
               {summary.outcomes.success_rate_decided === null ? 'Undetermined'
                 : formatAnalyticsPercent(summary.outcomes.success_rate_decided)}
             </Text>

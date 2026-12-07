@@ -157,8 +157,7 @@ export default function AtomicAttackGroupsSection({
                                   : !group.objective_outcomes ? 'Unavailable'
                                     : formatCompletion(groupObjectives.filter((objective) => objective.pending === 0).length, groupObjectives.length)} />
                               <DisplayGroupRate label="Attack success"
-                                outcomes={showTrialMetrics ? group.outcomes : group.objective_outcomes}
-                                population={showTrialMetrics ? 'trials' : 'objectives'} />
+                                outcomes={showTrialMetrics ? group.outcomes : group.objective_outcomes} />
                             </>
                           ) : (
                             <>
@@ -166,7 +165,7 @@ export default function AtomicAttackGroupsSection({
                               <DisplayGroupMetric label="Attack success"
                                 value={formatSuccess(group.succeeded, group.completed, group.success_percentage)}
                                 valueTitle={group.success_percentage === null ? undefined
-                                  : `${group.succeeded}/${group.completed} completed trials`} />
+                                  : `${group.succeeded}/${group.completed} completed attacks`} />
                             </>
                           )}
                           <DisplayGroupMetric label="Errors" value={String(group.errors)} />
@@ -238,16 +237,15 @@ function DisplayGroupMetric({ label, value, valueTitle }: DisplayGroupMetricProp
 interface DisplayGroupRateProps {
   readonly label: string
   readonly outcomes: OutcomeStatistics | null | undefined
-  readonly population: string
 }
 
-function DisplayGroupRate({ label, outcomes, population }: DisplayGroupRateProps) {
+function DisplayGroupRate({ label, outcomes }: DisplayGroupRateProps) {
   return (
     <DisplayGroupMetric
       label={label}
       value={!outcomes ? 'Unavailable' : outcomes.success_rate_decided === null
         ? 'Undetermined' : formatAnalyticsPercent(outcomes.success_rate_decided)}
-      valueTitle={outcomes ? `${outcomes.successes}/${outcomes.total_decided} decided ${population}` : undefined}
+      valueTitle={outcomes ? `${outcomes.successes}/${outcomes.total_decided} completed attacks` : undefined}
     />
   )
 }

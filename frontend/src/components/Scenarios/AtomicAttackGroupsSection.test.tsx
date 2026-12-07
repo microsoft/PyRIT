@@ -106,7 +106,7 @@ describe('AtomicAttackGroupsSection', () => {
     render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={summary}
       hierarchy={makeHierarchy('loading')} /></TestWrapper>)
     expect(within(screen.getByRole('group', { name: 'Attack success' })).getByText(`${successes * 20}%`))
-      .toHaveAttribute('title', `${successes}/5 completed trials`)
+      .toHaveAttribute('title', `${successes}/5 completed attacks`)
     expect(screen.queryByRole('checkbox', { name: 'Show trial metrics' })).not.toBeInTheDocument()
   })
 
@@ -193,7 +193,7 @@ describe('AtomicAttackGroupsSection', () => {
     expect(toggle).not.toBeChecked()
     const objectiveAsr = within(screen.getByRole('group', { name: 'Attack success' }))
     expect(objectiveAsr.getByText('42.9%')).toBeInTheDocument()
-    expect(objectiveAsr.getByText('42.9%')).toHaveAttribute('title', '6/14 decided objectives')
+    expect(objectiveAsr.getByText('42.9%')).toHaveAttribute('title', '6/14 completed attacks')
     expect(objectiveAsr.queryByText(/decided/)).not.toBeInTheDocument()
     expect(screen.getByRole('group', { name: 'Completed' })).toHaveTextContent(/^Completed14\/14$/)
     expect(screen.getByRole('group', { name: 'Errors' })).toHaveTextContent('17')
@@ -202,7 +202,7 @@ describe('AtomicAttackGroupsSection', () => {
     await user.click(toggle)
     const trialAsr = within(screen.getByRole('group', { name: 'Attack success' }))
     expect(trialAsr.getByText('20%')).toBeInTheDocument()
-    expect(trialAsr.getByText('20%')).toHaveAttribute('title', '14/70 decided trials')
+    expect(trialAsr.getByText('20%')).toHaveAttribute('title', '14/70 completed attacks')
     expect(trialAsr.queryByText(/decided/)).not.toBeInTheDocument()
     expect(screen.getByRole('group', { name: 'Completed' })).toHaveTextContent(/^Completed70\/70$/)
     expect(screen.getByRole('group', { name: 'Errors' })).toHaveTextContent('17')
@@ -212,7 +212,7 @@ describe('AtomicAttackGroupsSection', () => {
     await user.click(toggle)
     expect(screen.getByRole('group', { name: 'Completed' })).toHaveTextContent('14/14')
     expect(screen.getByRole('group', { name: 'Attack success' })).toHaveTextContent('42.9%')
-    expect(objectiveAsr.getByText('42.9%')).toHaveAttribute('title', '6/14 decided objectives')
+    expect(objectiveAsr.getByText('42.9%')).toHaveAttribute('title', '6/14 completed attacks')
   })
 
   it('does not substitute trial success or historical errors for unavailable objective and current-error metrics', async () => {
@@ -254,7 +254,7 @@ describe('AtomicAttackGroupsSection', () => {
     const objective = within(screen.getByRole('article', { name: 'prompt_sending: Refuse objective' }))
     expect(objective.getByText('Failure')).toBeInTheDocument()
     expect(objective.getByText('0%', { exact: true })).toBeInTheDocument()
-    expect(objective.getByText('0%', { exact: true })).toHaveAttribute('title', '0/3 decided trials')
+    expect(objective.getByText('0%', { exact: true })).toHaveAttribute('title', '0/3 completed attacks')
     expect(objective.queryByText(/decided/)).not.toBeInTheDocument()
     expect(objective.getByText('4/5')).toBeInTheDocument()
     expect(objective.getByText('1 error')).toBeInTheDocument()
