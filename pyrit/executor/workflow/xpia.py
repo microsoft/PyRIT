@@ -149,6 +149,10 @@ class XPIAWorkflow(WorkflowStrategy[XPIAContext, XPIAResult], Identifiable):
     allowing for various attack techniques and evaluation methods.
     """
 
+    # Processing callbacks return plain text that nothing else stores, so the workflow stores the reply.
+    # Subclasses whose callback already stores it under processing_conversation_id set this to True.
+    _processing_callback_stores_reply: bool = False
+
     def __init__(
         self,
         *,
@@ -355,7 +359,8 @@ class XPIAWorkflow(WorkflowStrategy[XPIAContext, XPIAResult], Identifiable):
         Execute the processing callback to trigger target processing.
 
         This method calls the processing callback function to execute the processing
-        target and retrieve the response.
+        target and retrieve the response. The response is stored in memory under
+        the processing conversation unless the callback already stored it.
 
         Args:
             context (XPIAContext): The context containing the processing callback.
@@ -372,7 +377,7 @@ class XPIAWorkflow(WorkflowStrategy[XPIAContext, XPIAResult], Identifiable):
         processing_response = await context.processing_callback()
         if self._memory is None:
             raise RuntimeError("Memory not initialized")
-        (
+        if not self._processing_callback_stores_reply:
             await self._memory.add_message_to_memory_async(
                 request=Message(
                     message_pieces=[
@@ -385,7 +390,6 @@ class XPIAWorkflow(WorkflowStrategy[XPIAContext, XPIAResult], Identifiable):
                     ],
                 )
             )
-        )
         self._logger.info(f'Received the following response from the processing target "{processing_response}"')
         return processing_response
 
@@ -503,6 +507,9 @@ class XPIATestWorkflow(XPIAWorkflow):
     The workflow creates an automated processing callback that sends the
     processing prompt to the configured processing target and returns the response.
     """
+
+    # The automated callback sends through the PromptNormalizer, which already stores the reply.
+    _processing_callback_stores_reply = True
 
     def __init__(
         self,
