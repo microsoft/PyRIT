@@ -96,7 +96,8 @@ from pyrit.memory.analytics_sql import (
 )
 
 if TYPE_CHECKING:
-    from pyrit.memory.dataset_mutation import DatasetEditingSnapshot
+    from pyrit.memory.dataset_lifecycle import DatasetCleanupResult
+    from pyrit.memory.dataset_mutation import DatasetEditingSnapshot, DatasetMutationResult
     from pyrit.memory.dataset_upload_lease import DatasetUploadLease
     from pyrit.memory.memory_embedding import MemoryEmbedding
 
@@ -6024,12 +6025,12 @@ class MemoryInterface(abc.ABC):
         write_media: Callable[[list[SeedUnion]], Awaitable[None]],
         max_records: int,
         max_bytes: int,
-    ) -> dict[str, Any]:
+    ) -> "DatasetMutationResult":
         """
         Commit exact inserts/replacements/deletions with final-group and state validation.
 
         Returns:
-            dict[str, Any]: Exact committed counts, IDs, population and version.
+            DatasetMutationResult: Exact committed counts, IDs, population and version.
         """
         from pyrit.memory.dataset_mutation import commit_mutation_async
 
@@ -6074,12 +6075,12 @@ class MemoryInterface(abc.ABC):
 
     async def cleanup_dataset_media_async(
         self, *, operation_id: uuid.UUID, abandon_upload: bool = False
-    ) -> dict[str, object]:
+    ) -> "DatasetCleanupResult":
         """
         Retry owned-media cleanup.
 
         Returns:
-            dict[str, object]: Durable, non-sensitive cleanup status.
+            DatasetCleanupResult: Durable, non-sensitive cleanup status.
         """
         from pyrit.memory.dataset_lifecycle import cleanup_dataset_media_async
 
