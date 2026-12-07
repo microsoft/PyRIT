@@ -1355,6 +1355,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                       hint="The key stays on the server. A saved target reads it again each time the backend starts."
                     >
                       <Select
+                        className={styles.fullWidthSelect}
                         value={serverCredential.name}
                         disabled={submitting}
                         onChange={(_, data) => {
