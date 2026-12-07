@@ -20,6 +20,7 @@ from pyrit.models import (
     DatasetSourceInput,
     Parameter,
     PresetIssue,
+    PresetTechnique,
     ResolveScenarioPresetRequest,
     ScenarioDatasetRequest,
     ScenarioPreset,
@@ -30,13 +31,16 @@ from pyrit.models import (
 from pyrit.models.catalog import RegisteredScenario
 from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.registry import (
+    ScenarioMetadata,
     ScenarioPresetConflictError,
     ScenarioPresetNameRegisteredError,
     ScenarioPresetRegistry,
     ScenarioPresetStorage,
+    ScenarioRegistry,
     ScenarioSuiteRegistry,
     ScenarioSuiteStorage,
 )
+from unit.mocks import make_technique_class
 
 SCENARIO_NAME = "foundry.red_team_agent"
 
@@ -101,9 +105,35 @@ def suite_registry(tmp_path: Path) -> Iterator[ScenarioSuiteRegistry]:
 
 
 @pytest.fixture
-def service(preset_registry: ScenarioPresetRegistry, suite_registry: ScenarioSuiteRegistry) -> ScenarioPresetService:
-    """Create a service reading through the isolated preset and suite registries."""
+def scenario_registry() -> Iterator[MagicMock]:
+    """Patch scenario lookup; no scenario is registered unless a test says so."""
+    singleton = MagicMock(spec=ScenarioRegistry)
+    singleton.get_registered_class_metadata.return_value = None
+    with patch.object(ScenarioRegistry, "get_registry_singleton", return_value=singleton):
+        yield singleton
+
+
+@pytest.fixture
+def service(
+    preset_registry: ScenarioPresetRegistry, suite_registry: ScenarioSuiteRegistry, scenario_registry: MagicMock
+) -> ScenarioPresetService:
+    """Create a service reading through the isolated preset, suite, and scenario registries."""
     return ScenarioPresetService()
+
+
+def _metadata() -> ScenarioMetadata:
+    """Build registry metadata whose catalog has 'crescendo', 'flip', and the 'all' set."""
+    return ScenarioMetadata(
+        "RedTeamAgentScenario",
+        "pyrit.scenario.scenarios.foundry.red_team_agent",
+        "Test scenario",
+        SCENARIO_NAME,
+        default_technique="all",
+        all_techniques=("crescendo", "flip"),
+        technique_class=make_technique_class(techniques=("crescendo", "flip"), aggregates=("all",)),
+        aggregate_techniques=("all",),
+        default_datasets=("harmbench",),
+    )
 
 
 @pytest.fixture
@@ -381,6 +411,45 @@ class TestLaunchResolution:
             await service.resolve_run_request_async(
                 name="quick_scan", launch=ResolveScenarioPresetRequest(target_name="gpt4")
             )
+
+
+class TestResolvedTechniques:
+    """The service attaches the techniques the library resolves each preset to."""
+
+    async def test_a_listed_preset_carries_the_techniques_it_pins(
+        self, service: ScenarioPresetService, scenario_registry: MagicMock
+    ) -> None:
+        scenario_registry.get_registered_class_metadata.return_value = _metadata()
+        await service.save_preset_async(preset=_preset(techniques=["flip"]), expected_version=None)
+
+        response = await service.list_presets_async(include_estimates=False)
+
+        assert response.items[0].resolved_techniques == [PresetTechnique(name="flip")]
+
+    async def test_a_read_preset_that_pins_nothing_carries_the_scenario_defaults(
+        self, service: ScenarioPresetService, scenario_registry: MagicMock
+    ) -> None:
+        scenario_registry.get_registered_class_metadata.return_value = _metadata()
+        await service.save_preset_async(preset=_preset(), expected_version=None)
+
+        response = await service.get_preset_async(name="quick_scan")
+
+        assert response is not None
+        assert response.resolved_techniques == [PresetTechnique(name="crescendo"), PresetTechnique(name="flip")]
+
+    async def test_a_preset_whose_techniques_do_not_resolve_carries_none(
+        self, service: ScenarioPresetService, scenario_registry: MagicMock
+    ) -> None:
+        scenario_registry.get_registered_class_metadata.return_value = _metadata()
+
+        saved = await service.save_preset_async(preset=_preset(techniques=["missing"]), expected_version=None)
+
+        assert saved.resolved_techniques is None
+
+    async def test_a_preset_for_an_unregistered_scenario_carries_none(self, service: ScenarioPresetService) -> None:
+        saved = await service.save_preset_async(preset=_preset(), expected_version=None)
+
+        assert saved.resolved_techniques is None
 
 
 class TestRunSizeEstimates:

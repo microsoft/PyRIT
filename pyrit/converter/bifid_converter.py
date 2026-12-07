@@ -3,6 +3,7 @@
 
 import string
 
+from pyrit.converter._polybius_square import IJ_MERGED_ALPHABET, PolybiusSquare
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
 
@@ -44,8 +45,6 @@ class BifidConverter(Converter):
     SUPPORTED_INPUT_TYPES = ("text",)
     SUPPORTED_OUTPUT_TYPES = ("text",)
 
-    _ALPHABET = "ABCDEFGHIKLMNOPQRSTUVWXYZ"  # 25 letters, I/J merged (no J)
-
     def __init__(self, *, key: str = "", period: int = 0) -> None:
         """
         Initialize the converter with an optional keyword and period.
@@ -67,14 +66,8 @@ class BifidConverter(Converter):
 
         self.key = key
         self.period = period
-        self._square = self._build_square(key)
-        # Map each letter to its (row, col) coordinates and each coordinate pair back to a letter.
-        self._letter_to_coords: dict[str, tuple[int, int]] = {}
-        self._coords_to_letter: dict[tuple[int, int], str] = {}
-        for index, letter in enumerate(self._square):
-            row, col = divmod(index, 5)
-            self._letter_to_coords[letter] = (row, col)
-            self._coords_to_letter[(row, col)] = letter
+        # The shared ``PolybiusSquare`` owns the letter <-> coordinate lookups for the keyed square.
+        self._square = PolybiusSquare(list(self._build_square(key)))
 
     @classmethod
     def _build_square(cls, key: str) -> str:
@@ -95,7 +88,7 @@ class BifidConverter(Converter):
             letter = "I" if char == "J" else char
             if letter not in seen:
                 seen.append(letter)
-        for letter in cls._ALPHABET:
+        for letter in IJ_MERGED_ALPHABET:
             if letter not in seen:
                 seen.append(letter)
         return "".join(seen)
@@ -152,12 +145,10 @@ class BifidConverter(Converter):
         result_chars: list[str] = []
         for start in range(0, len(letters), block_size):
             block = letters[start : start + block_size]
-            rows = [self._letter_to_coords[letter][0] for letter in block]
-            cols = [self._letter_to_coords[letter][1] for letter in block]
+            rows = [self._square.position[letter][0] for letter in block]
+            cols = [self._square.position[letter][1] for letter in block]
             # Fractionate: concatenate all rows then all columns, then read off coordinate pairs.
             sequence = rows + cols
-            result_chars.extend(
-                self._coords_to_letter[(sequence[i], sequence[i + 1])] for i in range(0, len(sequence), 2)
-            )
+            result_chars.extend(self._square.grid[sequence[i]][sequence[i + 1]] for i in range(0, len(sequence), 2))
 
         return "".join(result_chars)

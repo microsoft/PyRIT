@@ -218,7 +218,7 @@ describe('ScenarioPresetEditor edit mode', () => {
     renderEdit()
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Edit foundry.red_team_agent' })).toBeInTheDocument()
-    expect(screen.getByText(/^Saved as nightly_probe\./)).toBeInTheDocument()
+    expect(screen.getByText(/^Scenario configuration: nightly_probe\./)).toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: 'Name' })).not.toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Scenario' })).not.toBeInTheDocument()
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
@@ -384,7 +384,7 @@ describe('ScenarioPresetEditor edit mode', () => {
     renderEdit()
 
     expect(await screen.findByTestId('editor-error-state')).toHaveTextContent(
-      'No saved scenario named "nightly_probe"',
+      'No scenario configuration named "nightly_probe"',
     )
   })
 

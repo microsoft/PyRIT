@@ -30,7 +30,7 @@ function ScanConversationLookup({ scenarioResultId, conversationId }: ScanConver
   const { state, retry } = useScenarioRunProgress(scenarioResultId)
   const attackId = attackIdForConversation(state, conversationId)
   if (attackId) {
-    return <Navigate replace state={location.state}
+    return <Navigate replace state={location.state as unknown}
       to={attackConversationRoutePath(attackId, conversationId, scenarioResultId)} />
   }
   const missing = state.run !== null && isTerminalRunState(state.run.status)

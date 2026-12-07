@@ -47,10 +47,13 @@ import type {
 } from '@/types'
 
 import { useLaunchSuiteDialogStyles } from './LaunchSuiteDialog.styles'
+import { memberLaunchEntry, type SuiteMember } from './suiteMembers'
 import { suiteExecutionRoutePath } from './suiteRoutes'
 
 interface LaunchSuiteDialogProps {
   suite: ScenarioSuiteResponse
+  /** The scenarios as the card showed them; their versions are what the launch runs. */
+  members: SuiteMember[]
   targets: TargetInstance[]
   defaultObjectiveTarget: TargetInstance | null
   defaultAdversarialTarget: TargetInstance | null
@@ -149,6 +152,7 @@ function initialTargetName(
 
 export default function LaunchSuiteDialog({
   suite,
+  members,
   targets,
   defaultObjectiveTarget,
   defaultAdversarialTarget,
@@ -185,18 +189,14 @@ export default function LaunchSuiteDialog({
   const [maxConcurrency, setMaxConcurrency] = useState(DEFAULT_MAX_CONCURRENCY)
   const [maxRetries, setMaxRetries] = useState(DEFAULT_MAX_RETRIES)
   const [scorerOverride, setScorerOverride] = useState<RegisteredComponentReference | null>(null)
+  // Readiness checks the scenario versions the card showed, which are also what the launch runs.
   const readinessRequest = useMemo<ScenarioSuiteReadinessRequest>(() => ({
     expected_version: suite.version,
-    entries: suite.entry_statuses.map((entry) => ({
-      entry_id: entry.entry_id,
-      preset_name: entry.preset_name,
-      origin: entry.origin,
-      preset_version: entry.preset_version,
-    })),
+    entries: members.map(memberLaunchEntry),
     ...(targetName === '' ? {} : { target_name: targetName }),
     ...(adversarialTargetName === '' ? {} : { adversarial_target_name: adversarialTargetName }),
     ...(scorerOverride ? { objective_scorer: scorerOverride } : {}),
-  }), [suite, targetName, adversarialTargetName, scorerOverride])
+  }), [suite.version, members, targetName, adversarialTargetName, scorerOverride])
   const readiness = useSuiteReadiness(suite.suite.name, readinessRequest, !staleSelection && runtime.ready)
   // A 409 means the reviewed suite or a preset changed; the catalog refreshes instead of reporting an error.
   const suiteChanged = readiness.state === 'error' && readiness.status === 409

@@ -19,6 +19,7 @@ import {
   memberScenarioName,
   suiteMembers,
   suiteNeedsAttention,
+  type SuiteMember,
 } from '@/components/ScenarioSuites/suiteMembers'
 import { useScenarioSuiteLibrary } from '@/hooks/useScenarioSuiteLibrary'
 import type { ScenarioSuiteResponse, ScorerInstance, TargetInstance } from '@/types'
@@ -26,7 +27,6 @@ import type { ScenarioSuiteResponse, ScorerInstance, TargetInstance } from '@/ty
 import { useScannerPresetsPageStyles } from './ScannerPresetsPage.styles'
 
 const DEFAULTS_LOADING_REASON = 'Launch is available once default labels and the Operation finish loading.'
-const NO_SCENARIOS_REASON = 'Add a scenario to this preset in the Registry before launching it.'
 
 interface ScannerPresetsPageProps {
   targets: TargetInstance[]
@@ -40,13 +40,19 @@ interface ScannerPresetsPageProps {
   scorers?: ScorerInstance[] | undefined
   scorersLoading?: boolean | undefined
   scorersError?: string | null | undefined
+  /** Why launches are blocked when it is not just loading, such as an Operation that is not registered. */
+  operationBlockedReason?: string | null | undefined
 }
 
-function launchBlockedReason(item: ScenarioSuiteResponse, defaultsReady: boolean): string | null {
-  if (item.suite.entries.length === 0) {
-    return NO_SCENARIOS_REASON
-  }
-  return defaultsReady ? null : DEFAULTS_LOADING_REASON
+interface Launching {
+  readonly item: ScenarioSuiteResponse
+  readonly members: SuiteMember[]
+}
+
+function hiddenMessage(count: number): string {
+  return count === 1
+    ? '1 preset needs attention and is hidden here.'
+    : `${count} presets need attention and are hidden here.`
 }
 
 /** The Scanner's Presets tab: saved sets of scenarios that launch together. */
@@ -60,12 +66,13 @@ export default function ScannerPresetsPage({
   scorers,
   scorersLoading,
   scorersError,
+  operationBlockedReason = null,
 }: ScannerPresetsPageProps) {
   const styles = useScannerPresetsPageStyles()
   const navigate = useNavigate()
   const library = useScenarioSuiteLibrary()
   const [query, setQuery] = useState('')
-  const [launching, setLaunching] = useState<ScenarioSuiteResponse | null>(null)
+  const [launching, setLaunching] = useState<Launching | null>(null)
   const [changedNotice, setChangedNotice] = useState<string | null>(null)
 
   // Presets that need attention cannot launch here; the Registry lists and fixes them.
@@ -89,7 +96,10 @@ export default function ScannerPresetsPage({
     setChangedNotice(`'${name}' or one of its scenarios changed while you were launching it. Review it and launch again.`)
   }
 
+  const launchBlockedReason = defaultsReady ? null : operationBlockedReason ?? DEFAULTS_LOADING_REASON
   const hasPresets = launchable.length > 0
+  const hiddenCount = library.suites.length - launchable.length
+  const showHidden = hasPresets && hiddenCount > 0
 
   return (
     <section className={styles.root} data-testid="scanner-presets" aria-labelledby="scanner-presets-title">
@@ -122,7 +132,7 @@ export default function ScannerPresetsPage({
         )}
       </div>
 
-      {(changedNotice || library.estimateError) && (
+      {(changedNotice || library.estimateError || showHidden) && (
         <div className={styles.messages}>
           {changedNotice && (
             <MessageBar intent="warning" data-testid="suite-changed-notice">
@@ -143,11 +153,21 @@ export default function ScannerPresetsPage({
               <MessageBarBody>{library.estimateError}</MessageBarBody>
             </MessageBar>
           )}
+          {showHidden && (
+            <MessageBar intent="info" layout="multiline" data-testid="presets-hidden-notice">
+              <MessageBarBody>{hiddenMessage(hiddenCount)}</MessageBarBody>
+              <MessageBarActions>
+                <Button className={styles.touchTarget} onClick={() => void navigate(PRESETS_ROUTE)}>
+                  Fix in Registry
+                </Button>
+              </MessageBarActions>
+            </MessageBar>
+          )}
         </div>
       )}
 
       {library.error && (
-        <MessageBar intent="error">
+        <MessageBar intent="error" data-testid="presets-load-error">
           <MessageBarBody>Couldn&apos;t load presets. {library.error}</MessageBarBody>
           <MessageBarActions>
             <Button className={styles.touchTarget} onClick={library.reload}>Retry</Button>
@@ -197,8 +217,8 @@ export default function ScannerPresetsPage({
               item={item}
               members={members}
               estimatesLoading={library.estimatesLoading}
-              launchBlockedReason={launchBlockedReason(item, defaultsReady)}
-              onLaunch={setLaunching}
+              launchBlockedReason={launchBlockedReason}
+              onLaunch={() => setLaunching({ item, members })}
             />
           ))}
         </div>
@@ -206,7 +226,8 @@ export default function ScannerPresetsPage({
 
       {launching && (
         <LaunchSuiteDialog
-          suite={launching}
+          suite={launching.item}
+          members={launching.members}
           targets={targets}
           defaultObjectiveTarget={defaultObjectiveTarget}
           defaultAdversarialTarget={defaultAdversarialTarget}
@@ -217,7 +238,7 @@ export default function ScannerPresetsPage({
           scorersLoading={scorersLoading}
           scorersError={scorersError}
           onDismiss={() => setLaunching(null)}
-          onSuiteChanged={() => handleSuiteChanged(launching.suite.name)}
+          onSuiteChanged={() => handleSuiteChanged(launching.item.suite.name)}
         />
       )}
     </section>
