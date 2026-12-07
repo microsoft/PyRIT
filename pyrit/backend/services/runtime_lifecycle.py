@@ -9,11 +9,12 @@ import os
 import uuid
 from contextvars import ContextVar
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from fastapi import FastAPI
 
 from pyrit.auth import caller_principal_context
+from pyrit.backend.models.configuration import RuntimeStatusResponse
 from pyrit.backend.models.initializers import ConfiguredInitializerSetting
 from pyrit.backend.services.analytics_service import get_analytics_service
 from pyrit.backend.services.configuration_file_service import ConfigurationFileService
@@ -81,19 +82,28 @@ class RuntimeLifecycle:
         """Externally visible state, including admission closure before cleanup finishes."""
         return "stopping" if self.is_stopping else self.state
 
-    def status(self) -> dict[str, Any]:
-        """Return status recoverable after a disconnected apply."""
-        return {
-            "state": self.reported_state,
-            "generation": self.generation,
-            "version": self.version,
-            "outcome": self.outcome,
-            "message": self.message,
-            "enabled": self.topology_supported,
-            "applying": self.apply_task is not None and not self.apply_task.done(),
-            "restore_failures": [failure.model_dump(mode="json") for failure in self.restore_failures],
-            "restore_ignored": [file.model_dump(mode="json") for file in self.restore_ignored],
-        }
+    def status(self, *, outcome: str | None = None, message: str | None = None) -> RuntimeStatusResponse:
+        """
+        Snapshot readiness and restoration details.
+
+        Args:
+            outcome: Admission outcome for the requesting caller, if different from the runtime outcome.
+            message: Caller-specific explanation for the admission outcome.
+
+        Returns:
+            RuntimeStatusResponse: Runtime state at the time of the request.
+        """
+        return RuntimeStatusResponse(
+            state=self.reported_state,
+            generation=self.generation,
+            version=self.version,
+            outcome=self.outcome if outcome is None else outcome,
+            message=self.message if message is None else message,
+            enabled=self.topology_supported,
+            applying=self.apply_task is not None and not self.apply_task.done(),
+            restore_failures=self.restore_failures,
+            restore_ignored=self.restore_ignored,
+        )
 
     async def _load_async(self) -> ConfigurationLoader:
         async with self.source.resolve_async() as file:
@@ -213,31 +223,29 @@ class RuntimeLifecycle:
             self.message = "PyRIT setup failed. Repair saved configuration, then restart the backend."
             logger.exception("PyRIT startup failed; configuration recovery remains available.")
 
-    def begin_apply(self, *, version: str) -> dict[str, Any]:
+    def begin_apply(self, *, version: str) -> RuntimeStatusResponse:
         """
         Start a retained operation independent of a client connection.
 
         Returns:
-            dict[str, Any]: Accepted operation or admission rejection.
+            RuntimeStatusResponse: Accepted operation or admission rejection.
         """
         if self.is_stopping:
-            return {**self.status(), "outcome": "stopping"}
+            return self.status(outcome="stopping")
         if not self.topology_supported:
-            return {
-                **self.status(),
-                "outcome": "unsupported",
-                "message": ("Reinitialization requires one backend worker and one replica."),
-            }
+            return self.status(
+                outcome="unsupported", message="Reinitialization requires one backend worker and one replica."
+            )
         if self.state == "restart-required":
-            return {**self.status(), "outcome": "restart-required"}
+            return self.status(outcome="restart-required")
         if (self.apply_task and not self.apply_task.done()) or self.edit_lock.locked() or self.management_operations:
-            return {**self.status(), "outcome": "busy"}
+            return self.status(outcome="busy")
         # Setup code runs as the server, like startup: it sees only shared entries and owns none.
         self.apply_task = asyncio.create_task(
             self._apply_async(version=version), context=caller_principal_context(None)
         )
         self.outcome, self.message = "validating", "Validating saved sources."
-        return {**self.status(), "outcome": "accepted"}
+        return self.status(outcome="accepted")
 
     async def _apply_async(self, *, version: str) -> None:
         async with self.edit_lock:

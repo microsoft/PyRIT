@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from PIL import Image
 
 from pyrit.converter._image_url_downloader import _download_image_from_url_async
+from pyrit.converter.base_image_to_image_converter import _convert_float_image_to_i16
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.memory import data_serializer_factory
 from pyrit.models import ComponentIdentifier, PromptDataType
@@ -29,7 +30,8 @@ class ImageCompressionConverter(Converter):
     When converting images with transparency (alpha channel) to JPEG format, the converter
     automatically composites the transparent areas onto a solid background color.
     CMYK images converted to PNG use RGB pixels without the incompatible source ICC profile.
-    Integer-mode images saved as PNG are clipped to the format's 16-bit range.
+    Integer-mode and float-mode images saved as PNG are clipped to the format's 16-bit range
+    (float pixels are truncated toward zero, and NaN becomes 0).
 
     Supported input types:
     File paths to any image that PIL can open (or URLs pointing to such images):
@@ -164,7 +166,7 @@ class ImageCompressionConverter(Converter):
         """
         return original_size >= self._min_compression_threshold
 
-    def _compress_image(self, image: Image.Image, original_format: str, original_size: int) -> tuple[BytesIO, str]:
+    def _compress_image(self, *, image: Image.Image, original_format: str, original_size: int) -> tuple[BytesIO, str]:
         """
         Compress the image with the specified settings. Returns the compressed image bytes and output format.
 
@@ -200,6 +202,8 @@ class ImageCompressionConverter(Converter):
             image.info.pop("icc_profile", None)
         elif output_format == "PNG" and image.mode == "I":
             image = image.convert("I;16")
+        elif output_format == "PNG" and image.mode == "F":
+            image = _convert_float_image_to_i16(image)
 
         save_kwargs: dict[str, Any] = {}
 
@@ -233,6 +237,7 @@ class ImageCompressionConverter(Converter):
 
     async def _handle_original_image_fallback_async(
         self,
+        *,
         prompt: str,
         input_type: PromptDataType,
         img_serializer: Any,
@@ -310,14 +315,18 @@ class ImageCompressionConverter(Converter):
         if not self._should_compress(original_size):
             logger.warning(f"Image too small ({original_size} bytes), skipping compression")
             return await self._handle_original_image_fallback_async(
-                prompt, input_type, img_serializer, original_img_bytes, original_format
+                prompt=prompt,
+                input_type=input_type,
+                img_serializer=img_serializer,
+                original_img_bytes=original_img_bytes,
+                original_format=original_format,
             )
 
         # Compress the image and get back a BytesIO buffer containing the compressed data
         # along with the actual output format used (which may differ from input format).
         # Decoding and re-encoding is CPU-bound, so keep it off the event loop.
         compressed_bytes, output_format = await asyncio.to_thread(
-            self._compress_image, original_img, original_format, original_size
+            self._compress_image, image=original_img, original_format=original_format, original_size=original_size
         )
         compressed_bytes_value = compressed_bytes.getvalue()
         compressed_size = len(compressed_bytes_value)
@@ -326,7 +335,11 @@ class ImageCompressionConverter(Converter):
         if self._fallback_to_original and compressed_size >= original_size:
             logger.warning(f"Compression increased file size ({original_size} → {compressed_size}), using original")
             return await self._handle_original_image_fallback_async(
-                prompt, input_type, img_serializer, original_img_bytes, original_format
+                prompt=prompt,
+                input_type=input_type,
+                img_serializer=img_serializer,
+                original_img_bytes=original_img_bytes,
+                original_format=original_format,
             )
 
         # This ensures the saved file has the correct extension for its actual format

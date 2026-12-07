@@ -36,21 +36,22 @@ import { scoreSummaryFromBackendScore, scoreSummaryValue } from '@/utils/scoreSu
 import { useMessageListStyles } from './MessageList.styles'
 import { formatStructuredMessage, getRenderMessagePieces } from './messageViewModel'
 import ScoreDetails from './ScoreDetails'
+import { fluentRef } from '@/utils/fluentRef'
 
 interface MessageListProps {
-  onEditConversation?: () => void
+  onEditConversation?: (() => void) | undefined
   /** Stable identity for the conversation; isolates transient download errors across switches. */
   conversationId?: string | null
   messages: Message[]
   /** Copy this message to the input box of the current conversation */
   onCopyToInput?: (messageIndex: number) => void
-  copyToInputDisabledReason?: string
+  copyToInputDisabledReason?: string | undefined
   onCopyToNewConversation?: (messageIndex: number) => void
-  onCopyToNewAttack?: (messageIndex: number) => void
-  onUseInTechnique?: (messageIndex: number) => void
+  onCopyToNewAttack?: ((messageIndex: number) => void) | undefined
+  onUseInTechnique?: ((messageIndex: number) => void) | undefined
   copyConversationDisabled?: boolean
-  copyConversationDisabledReason?: string
-  newConversationDisabledReason?: string
+  copyConversationDisabledReason?: string | undefined
+  newConversationDisabledReason?: string | undefined
   getBranchConversationDisabledReason?: (messageIndex: number) => string | undefined
   getBranchConversationDescription?: (messageIndex: number) => string | undefined
   /** True while loading a historical attack's messages */
@@ -245,7 +246,13 @@ function getDisplayedScore(scores: DisplayScore[]): DisplayScore {
 function MessageScores({ scores, groupId }: { scores: DisplayScore[]; groupId: string | number }) {
   const styles = useMessageListStyles()
   const displayedScore = getDisplayedScore(scores)
-  const [selectedScoreId, setSelectedScoreId] = useState(displayedScore.id)
+  const [pickedScore, setPickedScore] = useState<{ displayedId: string; scoreId: string } | null>(null)
+  // A tab pick lasts only while the same score is displayed; drop it when another takes over (a human score, say).
+  if (pickedScore && pickedScore.displayedId !== displayedScore.id) {
+    setPickedScore(null)
+  }
+  const selectedScoreId = pickedScore?.scoreId ?? displayedScore.id
+  const setSelectedScoreId = (scoreId: string) => setPickedScore({ displayedId: displayedScore.id, scoreId })
   const [visibleCount, setVisibleCount] = useState(Infinity)
   const [isScorePopoverOpen, setIsScorePopoverOpen] = useState(false)
   const tabBarRef = useRef<HTMLDivElement>(null)
@@ -368,7 +375,7 @@ function MessageScores({ scores, groupId }: { scores: DisplayScore[]; groupId: s
                     withArrow
                   >
                     <Tab
-                      ref={score.id === selectedScore.id ? selectedTabRef : undefined}
+                      ref={fluentRef(score.id === selectedScore.id ? selectedTabRef : undefined)}
                       value={score.id}
                       id={`message-score-tab-${groupId}-${scoreIndex}`}
                       aria-label={scoreContext}
@@ -431,11 +438,9 @@ export default function MessageList({
     if (activeDownloads.current.has(downloadKey)) return
     activeDownloads.current.add(downloadKey)
     setPendingDownloads(new Set(activeDownloads.current))
-    setDownloadErrors((current) => {
-      const next = { ...current }
-      delete next[downloadKey]
-      return next
-    })
+    setDownloadErrors((current) =>
+      Object.fromEntries(Object.entries(current).filter(([key]) => key !== downloadKey)),
+    )
 
     try {
       // Convert the URL (data URI or same-origin) to a Blob, then create
@@ -739,7 +744,7 @@ export default function MessageList({
                             icon={<ArrowDownloadRegular />}
                             disabled={pendingDownloads.has(downloadKey)}
                             aria-busy={pendingDownloads.has(downloadKey)}
-                            onClick={() => handleDownload(att, downloadKey)}
+                            onClick={() => { void handleDownload(att, downloadKey) }}
                             data-testid={`download-btn-${index}-${ai}`}
                             className={styles.messageActionButton}
                           >

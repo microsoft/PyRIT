@@ -63,7 +63,8 @@ describe('ScorerRegistry', () => {
     expect(readUserPreferences('alice').chatScorer).toBeUndefined()
   })
 
-  it('labels each scorer with where it comes from', async () => {
+  it('says in each identity where the scorer comes from', async () => {
+    const user = userEvent.setup()
     const labeled: ScorerInstance[] = [
       { ...scorers[0], scorer_registry_name: 'saved_judge', origin: 'saved' },
       { ...scorers[0], scorer_registry_name: 'startup_judge', origin: 'configuration' },
@@ -73,10 +74,14 @@ describe('ScorerRegistry', () => {
       <ScorerRegistry scorers={labeled} loading={false} error={null} onRefresh={jest.fn()} />
     </UserPreferencesProvider></FluentProvider>)
 
-    const row = (name: string) => screen.getByRole('row', { name: new RegExp(name) })
-    expect(within(row('saved_judge')).getByText('Saved')).toBeInTheDocument()
-    expect(within(row('startup_judge')).getByText('From configuration')).toBeInTheDocument()
-    expect(within(row('launch_judge')).getByText('Temporary')).toBeInTheDocument()
+    expect(screen.queryByText(/^(Saved|From configuration|Temporary)$/)).not.toBeInTheDocument()
+    const identityOf = async (name: string): Promise<string> => {
+      await user.click(screen.getByRole('button', { name: `Identity for ${name}` }))
+      return screen.getByRole('region', { name: `Identity for ${name}` }).textContent ?? ''
+    }
+    expect(await identityOf('saved_judge')).toMatch(/^saved_scorer\n\{/)
+    expect(await identityOf('startup_judge')).toMatch(/^from_configuration\n\{/)
+    expect(await identityOf('launch_judge')).toMatch(/^temporary_scorer\n\{/)
     // Only a saved scorer has a file to delete.
     expect(screen.getAllByRole('button', { name: /^Delete saved scorer/ }).map((button) => button.getAttribute('aria-label')))
       .toEqual(['Delete saved scorer saved_judge'])
@@ -142,7 +147,7 @@ describe('ScorerRegistry', () => {
     await user.hover(within(cells[3]).getByText('95.7%'))
     expect(await screen.findByRole('tooltip')).toHaveTextContent('Recorded value: 0.95678')
     expect(screen.queryByText('More metrics')).not.toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: 'Num responses' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Responses scored' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Identity for wrapped-judge' }))
     const details = screen.getByRole('region', { name: 'Identity for wrapped-judge' })
     expect(JSON.parse(details.textContent ?? '')).toEqual(evaluated.identifier)

@@ -384,7 +384,8 @@ describe('TechniqueRegistry', () => {
     expect(screen.queryByText('previous_runtime description')).not.toBeInTheDocument()
   })
 
-  it('labels each technique by where it comes from', async () => {
+  it('shows where each technique comes from in its identity', async () => {
+    const user = userEvent.setup()
     techniques.listTechniques.mockResolvedValue(techniquePage([
       { ...technique('saved_one'), origin: 'saved' },
       { ...technique('startup_one'), origin: 'configuration' },
@@ -392,11 +393,15 @@ describe('TechniqueRegistry', () => {
     ]))
     render(tree())
     const table = await screen.findByRole('table', { name: 'Registered techniques' })
-    const row = (name: string) => within(table).getByText(name).closest('tr') as HTMLElement
+    expect(within(table).queryByText(/^(Saved|From configuration|Temporary)$/)).not.toBeInTheDocument()
+    const identityOf = async (name: string): Promise<string> => {
+      await user.click(within(table).getByRole('button', { name: `Identity for ${name}` }))
+      return within(table).getByRole('region', { name: `Identity for ${name}` }).textContent ?? ''
+    }
 
-    expect(within(row('saved_one')).getByText('Saved')).toBeInTheDocument()
-    expect(within(row('startup_one')).getByText('From configuration')).toBeInTheDocument()
-    expect(within(row('temporary_one')).getByText('Temporary')).toBeInTheDocument()
+    expect(await identityOf('saved_one')).toMatch(/^saved_technique\n\{/)
+    expect(await identityOf('startup_one')).toMatch(/^from_configuration\n\{/)
+    expect(await identityOf('temporary_one')).toMatch(/^temporary_technique\n\{/)
     // Only a saved technique has a file to delete.
     expect(within(table).getAllByRole('button', { name: /^Delete saved technique/ }).map((button) => button.getAttribute('aria-label')))
       .toEqual(['Delete saved technique saved_one'])
