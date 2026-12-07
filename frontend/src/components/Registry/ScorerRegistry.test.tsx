@@ -62,6 +62,27 @@ describe('ScorerRegistry', () => {
     expect(readUserPreferences('alice').chatScorer).toBeUndefined()
   })
 
+  it('says in each identity where the scorer comes from', async () => {
+    const user = userEvent.setup()
+    const labeled: ScorerInstance[] = [
+      { ...scorers[0], scorer_registry_name: 'saved_judge', origin: 'saved' },
+      { ...scorers[0], scorer_registry_name: 'startup_judge', origin: 'configuration' },
+      { ...scorers[0], scorer_registry_name: 'launch_judge', origin: 'temporary' },
+    ]
+    render(<FluentProvider theme={webLightTheme}><UserPreferencesProvider accountKey="alice">
+      <ScorerRegistry scorers={labeled} loading={false} error={null} onRefresh={jest.fn()} />
+    </UserPreferencesProvider></FluentProvider>)
+
+    expect(screen.queryByText(/^(Saved|From configuration|Temporary)$/)).not.toBeInTheDocument()
+    const identityOf = async (name: string): Promise<string> => {
+      await user.click(screen.getByRole('button', { name: `Identity for ${name}` }))
+      return screen.getByRole('region', { name: `Identity for ${name}` }).textContent ?? ''
+    }
+    expect(await identityOf('saved_judge')).toMatch(/^saved_scorer\n\{/)
+    expect(await identityOf('startup_judge')).toMatch(/^from_configuration\n\{/)
+    expect(await identityOf('launch_judge')).toMatch(/^temporary_scorer\n\{/)
+  })
+
   it('shows nested types, canonical identity JSON, primary metrics, and average time', async () => {
     const user = userEvent.setup()
     const evaluated: ScorerInstance = {
@@ -91,12 +112,12 @@ describe('ScorerRegistry', () => {
     expect(screen.queryByText('Message * true_false')).not.toBeInTheDocument()
     const cells = within(screen.getAllByRole('row')[1]).getAllByRole('cell')
     expect(cells.slice(2).map((cell: HTMLElement) => cell.textContent)).toEqual([
-      'Message', '95.7%', '0.0%', '94.0%', '91.0%', '0.25s',
+      'Message', '95.7%', '0.0%', '94.0%', '0.9100', '0.25s',
     ])
     await user.hover(within(cells[3]).getByText('95.7%'))
     expect(await screen.findByRole('tooltip')).toHaveTextContent('Recorded value: 0.95678')
     expect(screen.queryByText('More metrics')).not.toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: 'Num responses' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Responses scored' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Identity for wrapped-judge' }))
     const details = screen.getByRole('region', { name: 'Identity for wrapped-judge' })
     expect(JSON.parse(details.textContent ?? '')).toEqual(evaluated.identifier)
@@ -122,7 +143,7 @@ describe('ScorerRegistry', () => {
     </UserPreferencesProvider></FluentProvider>)
     const scale = screen.getByRole('table', { name: 'Float-scale scorers' })
     expect(within(scale).getAllByRole('columnheader').map((cell: HTMLElement) => cell.textContent)).toEqual([
-      'Name', 'Type', 'Scorable', 'MAE', 'Agreement', 'Avg time',
+      'Name', 'Type', 'Scorable', 'MAE', 'Combined alpha', 'Avg time',
     ])
     const scaleCells = within(within(scale).getAllByRole('row')[1]).getAllByRole('cell')
     expect(scaleCells.slice(2).map((cell: HTMLElement) => cell.textContent)).toEqual(['Message', '0.1200', '0.8000', 'n/a'])
@@ -180,9 +201,9 @@ describe('ScorerRegistry', () => {
     expect(names(binary)).toEqual(['d_tied', 'c_slow', 'b_fast', 'a_missing'])
     await user.click(within(scale).getByRole('button', { name: 'MAE', exact: true }))
     expect(names(scale)).toEqual(['z_low_mae', 'a_high_mae'])
-    await user.click(within(scale).getByRole('button', { name: 'Agreement', exact: true }))
+    await user.click(within(scale).getByRole('button', { name: 'Combined alpha', exact: true }))
     expect(names(scale)).toEqual(['z_low_mae', 'a_high_mae'])
-    await user.click(within(scale).getByRole('button', { name: 'Agreement', exact: true }))
+    await user.click(within(scale).getByRole('button', { name: 'Combined alpha', exact: true }))
     expect(names(scale)).toEqual(['a_high_mae', 'z_low_mae'])
     expect(names(binary)).toEqual(['d_tied', 'c_slow', 'b_fast', 'a_missing'])
     expect(entries.map((entry: ScorerInstance) => entry.scorer_registry_name)).toEqual(originalOrder)

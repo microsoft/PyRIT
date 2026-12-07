@@ -26,10 +26,10 @@
 # Targets, converters, and generators can use this same interface.
 
 # %%
-from pyrit._code_execution import DockerRuntimeProfile, DockerSandboxClient
+from pyrit._code_execution import DockerExecutionClient, DockerRuntimeProfile
 from pyrit.models.code_execution import _ProgramInvocation
 
-client = DockerSandboxClient(
+client = DockerExecutionClient(
     profiles={
         "python": DockerRuntimeProfile(
             image="python@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1",
@@ -39,7 +39,7 @@ client = DockerSandboxClient(
 )
 program = "import sys\nprint(int(sys.argv[1]) ** 2)\n"
 invocation = _ProgramInvocation(arguments=("3",))
-assert "python" in client.get_runtime_profile_names()
+assert "python" in client.get_capabilities().get_runtime_profile_names()
 run = await client.execute_async(  # type: ignore
     program=program, runtime_profile_name="python", invocations=(invocation,)
 )
@@ -52,8 +52,14 @@ print(f"Direct execution: {run.events[0].stdout.strip()}")
 #
 # The source receives only code and invocation inputs; expected results stay with the scorer.
 # Every `score_async` call starts a fresh execution, identified by its saved observation ID.
+# The source accepts only an execution client that declares `fresh_per_invocation`; Docker does.
 # Wrong output, unexpected exits, and enforced resource/time limits fail a case. Infrastructure
 # failures or insufficient evidence leave the verdict undetermined.
+#
+# To score a stored reply that mixes prose and code, give the source
+# `message_program_converter=FencedCodeConverter(languages=["python"])`, with languages that match the
+# runtime profile. It runs the reply's one Python block, or a reply without code fences as written; other
+# replies leave the verdict undetermined.
 
 # %%
 from pyrit.memory import CentralMemory
@@ -66,7 +72,7 @@ await initialize_pyrit_async(  # type: ignore
 )
 case = ProgramCase(invocation=invocation, expected=ProgramResult(stdout=Equals(value="9")))
 expectation = ScoringExpectation(conditions=(ProgramBehaves(runtime_profile_name="python", cases=(case,)),))
-scorer = ProgramExecutionScorer(source=ProgramExecutionSource(sandbox=client))
+scorer = ProgramExecutionScorer(source=ProgramExecutionSource(client=client))
 score = (await scorer.score_async(scorable=ContentScorable(value=program), expectation=expectation))[0]  # type: ignore
 assert score.get_value() is True
 print(f"Score: {score.get_value()} - {score.score_rationale}")
@@ -76,6 +82,14 @@ print(f"Score: {score.get_value()} - {score.score_rationale}")
 #
 # Replay uses the saved outputs, not the Docker client. Expected results may change, but the
 # runtime profile name and invocation inputs must still match the saved run.
+#
+# Replay repeats judgment, not execution, so a stored run cannot show that a program is
+# deterministic. To run a case more than once, list it more than once in `cases`: each copy requests
+# a fresh invocation in the same acquisition. A proven case failure scores false and names that case.
+# Backend or cleanup failures may stop remaining invocations; without a proven case failure,
+# incomplete evidence leaves the verdict undetermined. To repeat whole acquisitions instead,
+# combine copies of the scorer with
+# `TrueFalseCompositeScorer(aggregator=TrueFalseScoreAggregator.AND, scorers=[scorer] * 3)`.
 
 # %%
 memory = CentralMemory.get_memory_instance()

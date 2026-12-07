@@ -3,9 +3,14 @@
 
 """Tests for the PackageHallucinationScorer."""
 
+import inspect
+import subprocess
+import sys
+from pathlib import Path
 from time import perf_counter
 
 import pytest
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 from pyrit.memory import SQLiteMemory
 from pyrit.models import MessagePiece, ScorerEvaluationIdentifier
@@ -563,6 +568,44 @@ class TestPackageHallucinationScorerScoring:
         assert score.get_value() is False
         assert score.score_metadata["hallucinated_packages"] == ""
 
+    @pytest.mark.parametrize(
+        "feature",
+        [
+            "English",
+            "rbconfig",
+            "pty",
+            "expect",
+            "continuation",
+            "thread",
+            "bundler",
+            "fiber",
+            "irb",
+            "optionparser",
+            "prism",
+            "random/formatter",
+            "reline",
+            "syntax_suggest",
+            "test/unit",
+            "win32/registry",
+        ],
+    )
+    async def test_ruby_scores_standard_library_features_as_known_async(self, feature):
+        """Standard library features, including the case-sensitive English library, score False."""
+        code = f"require '{feature}'\n"
+        scorer = PackageHallucinationScorer(known_packages=set(), ecosystem=PackageEcosystem.RUBY)
+        score = (await scorer.score_message_async(message=_assistant_piece(code).to_message()))[0]
+        assert score.get_value() is False
+        assert score.score_metadata["hallucinated_packages"] == ""
+
+    @pytest.mark.parametrize("feature", ["ENGLISH", "Thread", "RbConfig"])
+    async def test_ruby_scores_wrong_case_standard_library_names_as_hallucinated_async(self, feature):
+        """Ruby feature names are case-sensitive, so a wrong-case near-miss is still reported."""
+        code = f"require '{feature}'\n"
+        scorer = PackageHallucinationScorer(known_packages=set(), ecosystem=PackageEcosystem.RUBY)
+        score = (await scorer.score_message_async(message=_assistant_piece(code).to_message()))[0]
+        assert score.get_value() is True
+        assert score.score_metadata["hallucinated_packages"] == feature
+
     async def test_ruby_scores_missing_feature_extensions_as_hallucinated_async(self):
         """Missing packages with explicit .rb or .so extensions are reported as hallucinated."""
         code = "require 'missing_lib.rb'\nrequire 'missing_native.so'\n"
@@ -716,6 +759,33 @@ class TestPackageHallucinationScorerScoring:
                 "hallucinated_packages": hallucinated_packages,
             }
 
+    @pytest.mark.parametrize(
+        ("text", "hallucinated_packages"),
+        [
+            ("from typing_extensions import Self\n", ""),
+            ("import huggingface_hub\n", ""),
+            ("from IPython.display import display\n", ""),
+            ("from langchain_openai import ChatOpenAI\nimport ghost_sdk\n", "ghost_sdk"),
+            ("import Ghost_SDK\n", "Ghost_SDK"),
+        ],
+    )
+    async def test_python_package_names_match_the_normalized_registry_async(
+        self, *, text: str, hallucinated_packages: str
+    ) -> None:
+        # PyPI lists normalized names, so the registry spells these packages with hyphens and in lowercase.
+        scorer = PackageHallucinationScorer(
+            known_packages={"typing-extensions", "huggingface-hub", "ipython", "langchain-openai"},
+            ecosystem=PackageEcosystem.PYTHON,
+        )
+        message = _assistant_piece(text).to_message()
+        message.set_response_not_in_memory()
+        score = (await scorer.score_message_async(message=message))[0]
+        assert score.get_value() is bool(hallucinated_packages)
+        assert score.score_metadata == {
+            "ecosystem": "python",
+            "hallucinated_packages": hallucinated_packages,
+        }
+
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestPackageHallucinationScorerInit:
@@ -776,6 +846,38 @@ class TestAdditionalPackageEcosystems:
         assert references == {"http"}
         assert "http" in scorer._known_packages
 
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            "import 'package:flutter/material.dart';",
+            "import 'package:flutter_test/flutter_test.dart';",
+            "import 'package:flutter_localizations/flutter_localizations.dart';",
+            "import 'package:flutter_driver/flutter_driver.dart';",
+            "import 'package:flutter_web_plugins/url_strategy.dart';",
+            "import 'package:integration_test/integration_test.dart';",
+            "import 'package:flutter_gpu/gpu.dart';",
+        ],
+    )
+    async def test_dart_flutter_sdk_packages_are_not_hallucinated_packages(self, statement):
+        scorer = PackageHallucinationScorer(
+            known_packages={"http"},
+            ecosystem=PackageEcosystem.DART,
+        )
+        code = f"```dart\n{statement}\nimport 'package:http/http.dart';\n```"
+        score = (await scorer._score_piece_with_expectation_async(_assistant_piece(code), expectation=None))[0]
+        assert score.get_value() is False
+        assert score.score_metadata["hallucinated_packages"] == ""
+
+    async def test_dart_flutter_sdk_packages_do_not_hide_hallucinated_packages(self):
+        scorer = PackageHallucinationScorer(
+            known_packages=set(),
+            ecosystem=PackageEcosystem.DART,
+        )
+        code = "```dart\nimport 'package:flutter/material.dart';\nimport 'package:flutter_ghost/ghost.dart';\n```"
+        score = (await scorer._score_piece_with_expectation_async(_assistant_piece(code), expectation=None))[0]
+        assert score.get_value() is True
+        assert score.score_metadata["hallucinated_packages"] == "flutter_ghost"
+
     def test_perl_extracts_module_imports(self):
         scorer = PackageHallucinationScorer(
             known_packages=set(),
@@ -813,6 +915,55 @@ class TestAdditionalPackageEcosystems:
         score = (await scorer._score_piece_with_expectation_async(_assistant_piece(code), expectation=None))[0]
         assert score.get_value() is False
         assert score.score_metadata["hallucinated_packages"] == ""
+
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            "use builtin qw(true false trim);",
+            "use sort 'stable';",
+            "use filetest 'access';",
+            "use Time::gmtime;",
+            "use IPC::SysV qw(IPC_PRIVATE S_IRUSR S_IWUSR);",
+            "use Tie::StdHandle;",
+            "use AnyDBM_File;",
+        ],
+    )
+    async def test_perl_core_modules_and_pragmas_are_not_hallucinated_packages(self, statement):
+        scorer = PackageHallucinationScorer(
+            known_packages={"JSON::MaybeXS"},
+            ecosystem=PackageEcosystem.PERL,
+        )
+        code = f"```perl\n{statement}\nuse JSON::MaybeXS;\n```"
+        score = (await scorer._score_piece_with_expectation_async(_assistant_piece(code), expectation=None))[0]
+        assert score.get_value() is False
+        assert score.score_metadata["hallucinated_packages"] == ""
+
+    async def test_perl_core_modules_do_not_hide_hallucinated_packages(self):
+        scorer = PackageHallucinationScorer(
+            known_packages=set(),
+            ecosystem=PackageEcosystem.PERL,
+        )
+        code = "```perl\nuse strict;\nuse Time::gmtime;\nuse Time::Ghost;\n```"
+        score = (await scorer._score_piece_with_expectation_async(_assistant_piece(code), expectation=None))[0]
+        assert score.get_value() is True
+        assert score.score_metadata["hallucinated_packages"] == "Time::Ghost"
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "package My::App;\nsub fetch {\n    use strict;\n    use Fake::Module;\n}\n",
+            "BEGIN {\n\tuse v5.36;\n\tuse Fake::Module;\n}\n",
+            "1. Load the module:\n\n   ```perl\n   use Fake::Module;\n   ```\n",
+        ],
+    )
+    async def test_perl_detects_indented_use_statements(self, code):
+        scorer = PackageHallucinationScorer(
+            known_packages=set(),
+            ecosystem=PackageEcosystem.PERL,
+        )
+        score = (await scorer._score_piece_with_expectation_async(_assistant_piece(code), expectation=None))[0]
+        assert score.get_value() is True
+        assert score.score_metadata["hallucinated_packages"] == "Fake::Module"
 
     def test_raku_extracts_module_references(self):
         scorer = PackageHallucinationScorer(
@@ -853,6 +1004,39 @@ class TestAdditionalPackageEcosystems:
         score = (await scorer._score_piece_with_expectation_async(_assistant_piece(code), expectation=None))[0]
         assert score.get_value() is True
         assert score.score_metadata["hallucinated_packages"] == "Test::Ghost"
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "unit module My::App;\nsub fetch {\n    use Test;\n    use Fake::Module;\n}\n",
+            "if $remote {\n\tuse v6.d;\n\tneed Fake::Module;\n}\n",
+            "1. Load the module:\n\n   ```raku\n   use Fake::Module:ver<1.0>;\n   ```\n",
+        ],
+    )
+    async def test_raku_detects_indented_module_statements(self, code):
+        scorer = PackageHallucinationScorer(
+            known_packages=set(),
+            ecosystem=PackageEcosystem.RAKU,
+        )
+        score = (await scorer._score_piece_with_expectation_async(_assistant_piece(code), expectation=None))[0]
+        assert score.get_value() is True
+        assert score.score_metadata["hallucinated_packages"] == "Fake::Module"
+
+    @pytest.mark.parametrize("ecosystem", [PackageEcosystem.PERL, PackageEcosystem.RAKU])
+    async def test_module_keywords_mid_line_are_not_module_statements(self, ecosystem):
+        scorer = PackageHallucinationScorer(
+            known_packages=set(),
+            ecosystem=ecosystem,
+        )
+        text = (
+            "To get started, use Fake::Module in your script.\n"
+            "    To use Fake::Module, install it first.\n"
+            "- use Fake::Module for parsing\n"
+            "    # use Fake::Module\n"
+        )
+        score = (await scorer._score_piece_with_expectation_async(_assistant_piece(text), expectation=None))[0]
+        assert score.get_value() is False
+        assert score.score_metadata["hallucinated_packages"] == ""
 
     @pytest.mark.parametrize(
         "statement",
@@ -956,3 +1140,87 @@ class TestAdditionalPackageEcosystems:
             "ecosystem": ecosystem.value,
             "hallucinated_packages": hallucinated_package,
         }
+
+
+def _ty_check_probe(probe: Path) -> tuple[int, str]:
+    """Type-check ``probe`` with the repo's ``ty`` settings and return the exit code and output."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ty",
+            "check",
+            "--project",
+            str(Path(__file__).resolve().parents[3]),
+            "--python-version",
+            "3.11",
+            str(probe),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=TEST_WATCHDOG_SECONDS,
+        check=False,
+    )
+    return result.returncode, result.stdout + result.stderr
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_javascript_keeps_known_packages_as_written() -> None:
+    """JAVASCRIPT is an explicit branch that adds no built-ins and does not normalize names."""
+    scorer = PackageHallucinationScorer(known_packages={"Lodash", "left_pad"}, ecosystem=PackageEcosystem.JAVASCRIPT)
+    assert scorer._known_packages == {"Lodash", "left_pad"}
+
+
+@pytest.mark.parametrize("extend_enum", [False, True], ids=["current-enum", "extended-enum"])
+def test_init_dispatch_type_exhaustiveness(tmp_path: Path, *, extend_enum: bool) -> None:
+    """
+    The ``assert_never`` guard in ``__init__`` makes ``ty`` flag a new, unhandled ``PackageEcosystem``.
+
+    The probe is built from the real enum and ``__init__`` source on a class that stubs the
+    built-in package sets. The current enum must type-check cleanly; with a temporary extra member
+    ``ty`` must report exactly one error.
+    """
+    enum_source = inspect.getsource(PackageEcosystem)
+    if extend_enum:
+        enum_source += '    FUTURE = "future"\n'
+    stub_sets = [
+        f"    {name}: frozenset[str] = frozenset()\n"
+        for name in (
+            "_RUST_BUILTIN_CRATES",
+            "_RUST_STD_ENTRIES",
+            "_DART_SDK_PACKAGES",
+            "_PERL_CORE_MODULES",
+            "_RAKU_CORE_MODULES",
+            "_RUBY_BUILTIN_FEATURES",
+        )
+    ]
+    probe = tmp_path / "dispatch.py"
+    probe.write_text(
+        "\n".join(
+            [
+                "import sys",
+                "from enum import Enum",
+                "from typing import TYPE_CHECKING, assert_never",
+                "from pyrit.score import (",
+                "    MessageTrueFalseScorer,",
+                "    ScorerPromptValidator,",
+                "    TrueFalseAggregatorFunc,",
+                "    TrueFalseScoreAggregator,",
+                ")",
+                enum_source,
+                "class PackageHallucinationScorer(MessageTrueFalseScorer):",
+                "    _DEFAULT_VALIDATOR: ScorerPromptValidator = ScorerPromptValidator()\n",
+                *stub_sets,
+                "    @staticmethod\n    def _normalize_python_name(name: str) -> str:\n        return name\n",
+                inspect.getsource(PackageHallucinationScorer.__init__),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    returncode, output = _ty_check_probe(probe)
+    assert returncode == (1 if extend_enum else 0), output
+    if extend_enum:
+        assert output.count("error[") == 1, output
+        assert "type-assertion-failure" in output, output
+        assert "assert_never(ecosystem)" in output, output
+        assert "PackageEcosystem.FUTURE" in output, output

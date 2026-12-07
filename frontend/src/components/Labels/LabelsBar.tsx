@@ -22,6 +22,7 @@ import { getOperationWarning } from '@/utils/operationWarnings'
 import OperationPicker from './OperationPicker'
 import { useLabelsBarStyles } from './LabelsBar.styles'
 import { DEFAULT_GLOBAL_LABELS } from './labelDefaults'
+import { fluentRef } from '@/utils/fluentRef'
 
 
 const validateValue = (value: string): string | null => {
@@ -35,15 +36,15 @@ const validateValue = (value: string): string | null => {
 const METADATA_KEYS = new Set(['operator', 'operation'])
 
 export interface OperationControlProps {
-  operation?: OperationSelectionState
-  onOperationChange?: (operation: Operation | null) => void
-  onRetryOperation?: () => void
+  operation?: OperationSelectionState | undefined
+  onOperationChange?: ((operation: Operation | null) => void) | undefined
+  onRetryOperation?: (() => void) | undefined
 }
 
 interface LabelsBarProps extends OperationControlProps {
   labels: Record<string, string>
   onLabelsChange: (labels: Record<string, string>) => void
-  operatorReadOnly?: boolean
+  operatorReadOnly?: boolean | undefined
 }
 
 const NO_OPERATION: OperationSelectionState = { status: 'empty' }
@@ -68,16 +69,27 @@ export default function LabelsBar({
   const editSession = useRef(0)
   // A save waits out the blur so focus can land first. If the edit it belongs
   // to finishes another way in the meantime — a suggestion picked, the label
-  // removed — that save has to be called off, or it lands afterwards with the
-  // value it was typed with. Starting a different edit is not the same thing:
-  // that save is still the user's and still has to land.
-  const pendingSaves = useRef(new Map<number, ReturnType<typeof setTimeout>>())
+  // removed, the editor focused right back — that save has to be called off,
+  // or it lands afterwards with the value it was typed with. Starting a
+  // different edit is not the same thing: that save is still the user's and
+  // still has to land. The save carries the value as it was at the blur, and
+  // the label it belongs to, so it can be called off by name as well: a save
+  // left behind by an earlier session must never speak for a later edit.
+  const pendingSaves = useRef(new Map<number, { key: string; timer: ReturnType<typeof setTimeout> }>())
 
   const cancelPendingSave = (session: number) => {
-    const timer = pendingSaves.current.get(session)
-    if (timer === undefined) return
-    clearTimeout(timer)
+    const pending = pendingSaves.current.get(session)
+    if (pending === undefined) return
+    clearTimeout(pending.timer)
     pendingSaves.current.delete(session)
+  }
+
+  const cancelPendingSavesForLabel = (key: string) => {
+    for (const [session, pending] of pendingSaves.current) {
+      if (pending.key !== key) continue
+      clearTimeout(pending.timer)
+      pendingSaves.current.delete(session)
+    }
   }
   // That late save also has to write onto the labels as they are by then, not
   // the ones it was looking at when the blur happened.
@@ -143,20 +155,28 @@ export default function LabelsBar({
 
   const handleRemoveLabel = (key: string) => {
     if (key === 'operator') return
-    // The label may be open for editing in the popover while its chip is still
-    // on the bar, and that edit has a save on the way. Taking the label away
-    // has to take the save with it, or it comes back a moment later.
+    // The label may be open for editing while its chip is still on the bar,
+    // and that edit may have a save on the way under a session that has
+    // already been left. Taking the label away has to take every one of its
+    // own saves with it, or it comes back a moment later.
+    cancelPendingSavesForLabel(key)
     if (editingLabel === key) {
-      cancelPendingSave(editSession.current)
       endEdit(editSession.current)
     }
-    const next = { ...labelsRef.current }
-    delete next[key]
+    const next = Object.fromEntries(
+      Object.entries(labelsRef.current).filter(([entryKey]) => entryKey !== key),
+    )
     commitLabels(next)
   }
 
   const handleStartEdit = (key: string) => {
     if (key === 'operator' && operatorReadOnly) return
+    // Focusing the editor that is already open is not a new edit: the save
+    // waiting on the blur is called off and the value on screen stays.
+    if (editingLabel === key) {
+      cancelPendingSavesForLabel(key)
+      return
+    }
     editSession.current += 1
     setEditingLabel(key)
     setEditValue(labels[key] ?? '')
@@ -181,21 +201,25 @@ export default function LabelsBar({
     setError('')
   }
 
-  const saveEdit = (key: string, session: number) => {
-    const valueError = validateValue(editValue)
+  const saveEdit = (key: string, session: number, value: string) => {
+    const valueError = validateValue(value)
     // Only the edit still on screen may speak for itself; a value left behind
     // is simply not saved rather than complaining next to somebody else.
     if (valueError) {
       if (editSession.current === session) setError(valueError)
       return
     }
-    commitLabels({ ...labelsRef.current, [key]: editValue })
+    cancelPendingSave(session)
+    commitLabels({ ...labelsRef.current, [key]: value })
     endEdit(session)
   }
 
   const handleEditKeyDown = (e: React.KeyboardEvent, key: string, session: number) => {
-    if (e.key === 'Enter') saveEdit(key, session)
-    if (e.key === 'Escape') endEdit(session)
+    if (e.key === 'Enter') saveEdit(key, session, editValue)
+    if (e.key === 'Escape') {
+      cancelPendingSavesForLabel(key)
+      endEdit(session)
+    }
   }
 
   const handleAddKeyDown = (e: React.KeyboardEvent) => {
@@ -231,7 +255,7 @@ export default function LabelsBar({
       // jsdom and pre-layout: keep all chips so unit tests remain stable.
       if (rootW === 0) { setVisibleCount(Infinity); return }
 
-      const chips = Array.from(measure.querySelectorAll('[data-label-idx]')) as HTMLElement[]
+      const chips = Array.from(measure.querySelectorAll<HTMLElement>('[data-label-idx]'))
       if (chips.length === 0) { setVisibleCount(Infinity); return }
 
       // Sum chip widths in order until we exceed available space. We
@@ -287,17 +311,19 @@ export default function LabelsBar({
       <>
         <Text size={200} weight="semibold">{key}:</Text>
         <Input
-          ref={editInputRef}
+          ref={fluentRef(editInputRef)}
           size="small"
           value={editValue}
           onChange={(_, d) => { setEditValue(d.value.toLowerCase()); setError('') }}
           onKeyDown={e => handleEditKeyDown(e, key, session)}
+          onFocus={() => { if (editingLabel === key) cancelPendingSavesForLabel(key) }}
           onBlur={() => {
+            const value = editValue
             cancelPendingSave(session)
-            pendingSaves.current.set(session, setTimeout(() => {
+            pendingSaves.current.set(session, { key, timer: setTimeout(() => {
               pendingSaves.current.delete(session)
-              saveEdit(key, session)
-            }, 150))
+              saveEdit(key, session, value)
+            }, 150) })
           }}
           style={{ width: '120px' }}
           aria-label={`Value for ${key} label`}
@@ -314,7 +340,7 @@ export default function LabelsBar({
                 className={styles.suggestionChip}
                 onMouseDown={e => e.preventDefault()}
                 onClick={() => {
-                  cancelPendingSave(session)
+                  cancelPendingSavesForLabel(key)
                   commitLabels({ ...labelsRef.current, [key]: v })
                   setEditingLabel(null)
                   setEditValue('')
@@ -343,6 +369,7 @@ export default function LabelsBar({
     }
 
     return (
+      // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- pointer shortcut for the pill padding; the inner edit control handles the keyboard
       <div
         key={key}
         data-label-idx={idx}
@@ -391,6 +418,7 @@ export default function LabelsBar({
       )
     }
     return (
+      // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- pointer shortcut for the pill padding; the inner edit control handles the keyboard
       <div
         key={key}
         className={`${styles.labelBadge} ${styles.labelNormal}`}
@@ -608,11 +636,12 @@ export default function LabelsBar({
                   onBlur={() => {
                     if (operatorReadOnly || editingLabel !== 'operator') return
                     const session = editSession.current
+                    const value = editValue
                     cancelPendingSave(session)
-                    pendingSaves.current.set(session, setTimeout(() => {
+                    pendingSaves.current.set(session, { key: 'operator', timer: setTimeout(() => {
                       pendingSaves.current.delete(session)
-                      saveEdit('operator', session)
-                    }, 150))
+                      saveEdit('operator', session, value)
+                    }, 150) })
                   }}
                 />
               </Tooltip>
@@ -625,7 +654,7 @@ export default function LabelsBar({
                       <Badge key={value} className={styles.suggestionChip} appearance="outline" size="small"
                         onMouseDown={event => event.preventDefault()}
                         onClick={() => {
-                          cancelPendingSave(editSession.current)
+                          cancelPendingSavesForLabel('operator')
                           commitLabels({ ...labelsRef.current, operator: value })
                           endEdit(editSession.current)
                         }}>{value}</Badge>

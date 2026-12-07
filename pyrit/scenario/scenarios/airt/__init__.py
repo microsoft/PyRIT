@@ -2,11 +2,16 @@
 # Licensed under the MIT license.
 # ruff: noqa: F401
 
-"""AIRT scenario classes."""
+"""
+Harm-area scenarios from the Microsoft AI Red Team: jailbreaks, cyber, scams, leakage,
+psychosocial harm, and multilingual attacks.
+"""
 
 from typing import TYPE_CHECKING
 
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
+
+DISPLAY_NAME = "AI Red Team"
 
 if TYPE_CHECKING:
     from pyrit.scenario.scenarios._dynamic_techniques import (
@@ -16,6 +21,7 @@ if TYPE_CHECKING:
         MultilingualTechnique,
         RapidResponseTechnique,
     )
+    from pyrit.scenario.scenarios.airt.aggregation_leakage import AggregationLeakage, AggregationLeakageTechnique
     from pyrit.scenario.scenarios.airt.cyber import Cyber
     from pyrit.scenario.scenarios.airt.jailbreak import Jailbreak
     from pyrit.scenario.scenarios.airt.leakage import Leakage
@@ -25,6 +31,8 @@ if TYPE_CHECKING:
     from pyrit.scenario.scenarios.airt.scam import Scam, ScamTechnique
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
+    "AggregationLeakage": "pyrit.scenario.scenarios.airt.aggregation_leakage",
+    "AggregationLeakageTechnique": "pyrit.scenario.scenarios.airt.aggregation_leakage",
     "Cyber": "pyrit.scenario.scenarios.airt.cyber",
     "CyberTechnique": "pyrit.scenario.scenarios._dynamic_techniques",
     "Jailbreak": "pyrit.scenario.scenarios.airt.jailbreak",

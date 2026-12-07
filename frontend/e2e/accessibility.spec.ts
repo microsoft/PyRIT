@@ -294,9 +294,13 @@ test.describe("Accessibility", () => {
             }),
             makeTarget({
               target_registry_name: "a11y-second-target",
-              target_type: "TextTarget",
+              target_type: "OpenAIResponseTarget",
               endpoint: "https://test.com/text",
               model_name: "text-model",
+            }),
+            makeTarget({
+              target_registry_name: "a11y-sdk-target",
+              target_type: "TextTarget",
             }),
           ],
           pagination: { limit: 200, has_more: false, next_cursor: null, prev_cursor: null },
@@ -312,6 +316,8 @@ test.describe("Accessibility", () => {
     const table = page.getByRole("table");
     await expect(table).toBeVisible();
     await expect(page.getByRole("combobox", { name: "Filter by type:", exact: true })).toBeVisible();
+    await expect(page.getByText("a11y-sdk-target", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("TextTarget", { exact: true })).toHaveCount(0);
   });
 
   test("major views expose page headings and one primary navigation landmark", async ({ page }) => {
@@ -342,6 +348,22 @@ test.describe("Accessibility", () => {
         "aria-current",
         "page"
       );
+    }
+  });
+
+  test("preset pages keep one page heading under their section heading", async ({ page }) => {
+    for (const [path, pageHeading, sectionHeading] of [
+      ["/scanner/presets", "Scanner", "Presets"],
+      ["/registry/scenario-presets", null, "Scenario presets"],
+    ] as const) {
+      await page.goto(path);
+      await expect(page.locator("main h1")).toHaveCount(1);
+      if (pageHeading) {
+        await expect(page.getByRole("heading", { level: 1, name: pageHeading, exact: true })).toBeVisible();
+        await expect(page.getByRole("heading", { level: 2, name: sectionHeading, exact: true })).toBeVisible();
+      } else {
+        await expect(page.getByRole("heading", { level: 1, name: sectionHeading, exact: true })).toBeVisible();
+      }
     }
   });
 

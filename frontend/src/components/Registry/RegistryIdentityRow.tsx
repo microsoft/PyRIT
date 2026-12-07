@@ -1,13 +1,15 @@
 import { useId, type ReactNode } from 'react'
 
-import { Button, TableCell, TableRow, mergeClasses } from '@fluentui/react-components'
-import { ChevronDownRegular, ChevronRightRegular } from '@fluentui/react-icons'
+import { TableCell, TableRow, Text, mergeClasses, type TableRowProps } from '@fluentui/react-components'
 
+import { IdentityDisclosureButton, IdentityJson } from './IdentityDisclosure'
 import { useRegistryIdentityRowStyles } from './RegistryIdentityRow.styles'
 
 interface RegistryIdentityRowProps {
   readonly name: string
-  readonly identity: object
+  readonly identity: object | null
+  /** A line shown above the identity JSON, such as where the entry comes from. */
+  readonly identityHeading?: string | undefined
   readonly columns: number
   readonly expanded: boolean
   readonly onToggle: () => void
@@ -18,35 +20,30 @@ interface RegistryIdentityRowProps {
   readonly nameCellClassName?: string
   readonly rowClassName?: string
   readonly rowTestId?: string
+  readonly rowProps?: TableRowProps
 }
 
 export default function RegistryIdentityRow({
-  name, identity, columns, expanded, onToggle, children, additionalRows, leadingCell,
-  nameContent, nameCellClassName, rowClassName, rowTestId,
+  name, identity, identityHeading, columns, expanded, onToggle, children, additionalRows, leadingCell,
+  nameContent, nameCellClassName, rowClassName, rowTestId, rowProps,
 }: RegistryIdentityRowProps) {
   const styles = useRegistryIdentityRowStyles()
   const detailsId = useId()
 
   return (
     <>
-      <TableRow className={mergeClasses(styles.row, rowClassName)} data-testid={rowTestId}>
+      <TableRow {...rowProps} className={mergeClasses(styles.row, rowClassName)} data-testid={rowTestId}>
         {leadingCell}
-        <TableCell className={nameCellClassName}>
-          <Button appearance="transparent" className={styles.name}
-            icon={expanded ? <ChevronDownRegular /> : <ChevronRightRegular />}
-            aria-expanded={expanded} aria-controls={detailsId}
-            aria-label={`Identity for ${name}`} onClick={onToggle}>
-            {name}
-          </Button>
-          {nameContent}
+        <TableCell className={mergeClasses(styles.nameCell, nameCellClassName)}>
+          {identity ? <IdentityDisclosureButton name={name} expanded={expanded} controlsId={detailsId}
+            className={styles.name} onToggle={onToggle} /> : <Text size={200}>{name}</Text>}
+          {nameContent ? <div className={styles.nameIndicators}>{nameContent}</div> : null}
         </TableCell>
         {children}
       </TableRow>
-      {expanded && <TableRow className={styles.row}>
+      {expanded && identity && <TableRow className={styles.row}>
         <TableCell colSpan={columns}>
-          <div id={detailsId} role="region" aria-label={`Identity for ${name}`} className={styles.details}>
-            <pre className={styles.json}>{JSON.stringify(identity, null, 2)}</pre>
-          </div>
+          <IdentityJson id={detailsId} name={name} identity={identity} heading={identityHeading} />
         </TableCell>
       </TableRow>}
       {additionalRows}

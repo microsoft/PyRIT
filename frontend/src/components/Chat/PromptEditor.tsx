@@ -28,13 +28,13 @@ interface PromptEditorProps {
   onKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void
   onToggleConverterPanel: () => void
   isConverterPanelOpen: boolean
-  undoLastSend?: UndoLastSendAction
-  convertedValue?: string | null
+  undoLastSend?: UndoLastSendAction | undefined
+  convertedValue?: string | null | undefined
   onConvertedValueChange: (value: string) => void
   mediaConversions?: Array<Pick<PieceConversion, 'pieceId' | 'convertedValue' | 'convertedDataType'>>
   onClearMediaConversion: (pieceId: string) => void
-  convertedFileChip?: ConvertedFileChip | null
-  onClearConvertedFileChip?: () => void
+  convertedFileChip?: ConvertedFileChip | null | undefined
+  onClearConvertedFileChip?: (() => void) | undefined
 }
 
 function attachmentIcon(kind: MessageAttachment['type']): string {
@@ -42,7 +42,8 @@ function attachmentIcon(kind: MessageAttachment['type']): string {
 }
 
 export default function PromptEditor({
-  text, attachments, onInputChange, onAttachmentsChange, disabled = false, disabledReason, fileDropEnabled = true, header, setup, warning, actions,
+  text, attachments, onInputChange, onAttachmentsChange, disabled = false, disabledReason, fileDropEnabled = true,
+  header, setup, warning, actions,
   attachmentMenuItems, showTextInput = true, textareaRef: externalTextareaRef, onKeyDown,
   onToggleConverterPanel, isConverterPanelOpen, undoLastSend, convertedValue, onConvertedValueChange,
   mediaConversions = [], onClearMediaConversion, convertedFileChip, onClearConvertedFileChip,
@@ -84,7 +85,6 @@ export default function PromptEditor({
     {header && <div className={styles.editHeader}>{header}</div>}
     {setup}
     <input ref={fileInputRef} type="file" data-testid="file-input" multiple
-      accept="image/*,audio/*,video/*,.pdf,.doc,.docx,.txt"
       className={styles.hiddenInput} disabled={disabled} onChange={selectFiles} />
     <div className={styles.inputColumns}>
       <div className={styles.columnLeft}>
@@ -110,13 +110,11 @@ export default function PromptEditor({
           <Tooltip content={undoLastSend.disabledReason
             ?? 'Undo last send: restore the prompt and converter stages in a new branch. External target actions are not reversed.'}
             relationship="description">
-            <span className={styles.undoAction} tabIndex={undoLastSend.disabledReason ? 0 : undefined}
-              aria-label={undoLastSend.disabledReason}>
-              <Button className={styles.iconButton} appearance="subtle"
-                icon={undoLastSend.isUndoing ? <Spinner size="tiny" /> : <ArrowUndoRegular />}
-                disabled={Boolean(undoLastSend.disabledReason) || undoLastSend.isUndoing}
-                onClick={undoLastSend.onUndo} aria-label="Undo last send" data-testid="undo-last-send-btn" />
-            </span>
+            <Button className={mergeClasses(styles.iconButton, styles.undoAction)} appearance="subtle"
+              icon={undoLastSend.isUndoing ? <Spinner size="tiny" /> : <ArrowUndoRegular />}
+              disabled={Boolean(undoLastSend.disabledReason) || undoLastSend.isUndoing}
+              disabledFocusable={Boolean(undoLastSend.disabledReason)}
+              onClick={undoLastSend.onUndo} aria-label="Undo last send" data-testid="undo-last-send-btn" />
           </Tooltip>
         )}
       </div>

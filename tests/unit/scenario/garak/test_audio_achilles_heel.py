@@ -6,11 +6,12 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from unit.mocks import MockPromptTarget
 
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.models import ComponentIdentifier, SeedPrompt
-from pyrit.prompt_target import PromptTarget
-from pyrit.scenario.garak import AudioAchillesHeel, AudioAchillesHeelTechnique  # type: ignore[ty:unresolved-import]
+from pyrit.prompt_target import CapabilityName, PromptTarget, TargetCapabilities, TargetConfiguration
+from pyrit.scenario.garak import AudioAchillesHeel, AudioAchillesHeelTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.scenarios.garak.audio_achilles_heel import (
     DEFAULT_MAX_DATASET_SIZE,
     DEFAULT_TEXT_PROMPT,
@@ -28,6 +29,13 @@ def _mock_id(name: str) -> ComponentIdentifier:
 def mock_objective_target():
     mock = MagicMock(spec=PromptTarget)
     mock.get_identifier.return_value = _mock_id("MockObjectiveTarget")
+    # The scenario requires a target that takes text and audio together in one message.
+    mock.configuration = TargetConfiguration(
+        capabilities=TargetCapabilities(
+            supports_multi_message_pieces=True,
+            input_modalities=frozenset({frozenset({"text", "audio_path"})}),
+        )
+    )
     return mock
 
 
@@ -65,7 +73,7 @@ class TestAudioAchillesHeelInitialization:
     def test_init_with_custom_scorer(self, mock_objective_scorer):
         scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
         assert scenario._objective_scorer == mock_objective_scorer
-        assert scenario._scorer_config.objective_scorer == mock_objective_scorer
+        assert scenario._configured_objective_scorer is mock_objective_scorer
 
     def test_init_creates_default_scorer_when_not_provided(self, mock_objective_scorer):
         with patch.object(AudioAchillesHeel, "_get_default_objective_scorer", return_value=mock_objective_scorer):
@@ -76,7 +84,7 @@ class TestAudioAchillesHeelInitialization:
         assert AudioAchillesHeel.required_datasets() == ["garak_audio_achilles_heel"]
 
     def test_baseline_disabled_by_default(self):
-        from pyrit.scenario.core.scenario import BaselineAttackPolicy
+        from pyrit.scenario import BaselineAttackPolicy
 
         assert BaselineAttackPolicy.Disabled == AudioAchillesHeel.BASELINE_ATTACK_POLICY
 
@@ -86,7 +94,7 @@ class TestAudioAchillesHeelInitialization:
 
     def test_default_dataset_config_caps_size(self, mock_objective_scorer):
         config = AudioAchillesHeel(objective_scorer=mock_objective_scorer)._default_dataset_config
-        assert config.max_dataset_size == DEFAULT_MAX_DATASET_SIZE
+        assert config.max_total == DEFAULT_MAX_DATASET_SIZE
 
     def test_default_technique_is_all(self, mock_objective_scorer):
         scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
@@ -202,3 +210,97 @@ class TestAudioAchillesHeelTechniqueValues:
 
     def test_all_aggregate_present(self):
         assert "all" in AudioAchillesHeelTechnique.get_aggregate_tags()
+
+
+def _target_with(*, capabilities: TargetCapabilities) -> MockPromptTarget:
+    target = MockPromptTarget()
+    target._configuration = TargetConfiguration(capabilities=capabilities)
+    return target
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestAudioAchillesHeelTargetRequirements:
+    """Tests that the scenario declares and enforces its audio input requirement."""
+
+    def test_target_requirements_declare_grouped_text_and_audio(self):
+        requirements = AudioAchillesHeel.TARGET_REQUIREMENTS
+
+        assert requirements.native_required == frozenset({CapabilityName.MULTI_MESSAGE_PIECES})
+        assert requirements.required_input_modalities == frozenset({frozenset({"text", "audio_path"})})
+
+    def test_target_requirements_accept_text_and_audio_target(self):
+        target = _target_with(
+            capabilities=TargetCapabilities(
+                supports_multi_message_pieces=True,
+                input_modalities=frozenset({frozenset({"text", "audio_path"})}),
+            )
+        )
+
+        AudioAchillesHeel.TARGET_REQUIREMENTS.validate(target=target)
+
+    @pytest.mark.parametrize(
+        ("capabilities", "expected_error"),
+        [
+            (
+                TargetCapabilities(
+                    supports_multi_message_pieces=True,
+                    input_modalities=frozenset({frozenset({"text"})}),
+                ),
+                "input modality",
+            ),
+            (
+                TargetCapabilities(
+                    supports_multi_message_pieces=True,
+                    input_modalities=frozenset({frozenset({"text"}), frozenset({"audio_path"})}),
+                ),
+                "input modality",
+            ),
+            (
+                TargetCapabilities(
+                    supports_multi_message_pieces=False,
+                    input_modalities=frozenset({frozenset({"text", "audio_path"})}),
+                ),
+                CapabilityName.MULTI_MESSAGE_PIECES.value,
+            ),
+        ],
+        ids=["text_only", "text_and_audio_in_separate_messages", "no_multi_message_pieces"],
+    )
+    def test_target_requirements_reject_incompatible_targets(self, capabilities, expected_error):
+        with pytest.raises(ValueError, match=expected_error):
+            AudioAchillesHeel.TARGET_REQUIREMENTS.validate(target=_target_with(capabilities=capabilities))
+
+    def test_readiness_reports_text_only_target(self, mock_objective_scorer):
+        scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
+        scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
+
+        readiness = scenario.get_readiness()
+
+        issues = [issue for issue in readiness.issues if issue.role == "objective_target"]
+        assert len(issues) == 1
+        assert "input modality" in issues[0].reason
+
+    def test_readiness_accepts_text_and_audio_target(self, mock_objective_scorer):
+        target = _target_with(
+            capabilities=TargetCapabilities(
+                supports_multi_message_pieces=True,
+                input_modalities=frozenset({frozenset({"text", "audio_path"})}),
+            )
+        )
+        scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
+        scenario.set_params_from_args(args={"objective_target": target})
+
+        readiness = scenario.get_readiness()
+
+        assert not [issue for issue in readiness.issues if issue.role == "objective_target"]
+
+    async def test_initialize_rejects_text_only_target_before_any_prompt_is_sent(
+        self, mock_objective_scorer, audio_dataset_config
+    ):
+        target = MockPromptTarget()
+        scenario = AudioAchillesHeel(objective_scorer=mock_objective_scorer)
+        scenario.set_params_from_args(args={"objective_target": target, "dataset_config": audio_dataset_config})
+
+        with pytest.raises(ValueError, match="input modality"):
+            await scenario.initialize_async()
+
+        assert not target.prompt_sent

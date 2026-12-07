@@ -27,15 +27,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from pyrit.models.identifiers import ScorerIdentifier
-from pyrit.models.parameter import ComponentType
+from pyrit.models import ComponentType, ScorerIdentifier
 from pyrit.registry.registry import InstanceHoldingRegistry
 from pyrit.registry.registry_metadata import RegistryMetadata
 
 if TYPE_CHECKING:
     from types import ModuleType
 
-    from pyrit.score.scorer import Scorer
+    from pyrit.score import Scorer
 
 
 @dataclass(frozen=True)
@@ -81,11 +80,11 @@ class ScorerRegistry(InstanceHoldingRegistry["Scorer", ScorerMetadata]):
             lazy_discovery (bool): If True, class discovery is deferred until first
                 access. If False, discovery runs immediately.
         """
-        super().__init__(lazy_discovery=lazy_discovery)
+        super().__init__(lazy_discovery=lazy_discovery, reserved_instance_names={"types"})
 
     def _base_type(self) -> type[Scorer]:
         """Return the ``Scorer`` base class, imported lazily."""
-        from pyrit.score.scorer import Scorer
+        from pyrit.score import Scorer
 
         return Scorer
 

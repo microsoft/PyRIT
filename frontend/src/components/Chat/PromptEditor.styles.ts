@@ -29,6 +29,42 @@ export const usePromptEditorStyles = makeStyles({
   composerTrigger: {
     position: 'relative',
   },
+  seedInspiration: {
+    flexShrink: 1,
+    minWidth: 0,
+    maxWidth: '100%',
+    columnGap: tokens.spacingHorizontalS,
+    whiteSpace: 'normal',
+    textAlign: 'left',
+    fontWeight: tokens.fontWeightRegular,
+    color: tokens.colorNeutralForeground2,
+    ...mobileTouchTarget,
+  },
+  seedPromptLink: {
+    color: tokens.colorBrandForegroundLink,
+    textDecorationLine: 'underline',
+    textUnderlineOffset: '0.15em',
+    ':hover': {
+      color: tokens.colorBrandForegroundLinkHover,
+    },
+    ':active': {
+      color: tokens.colorBrandForegroundLinkPressed,
+    },
+  },
+  seedPromptActions: {
+    display: 'flex',
+    justifyContent: 'center',
+  },
+  clippy: {
+    display: 'block',
+    flexShrink: 0,
+    color: tokens.colorBrandForegroundLink,
+  },
+  clippyEye: {
+    fill: tokens.colorNeutralBackground1,
+    stroke: 'currentColor',
+    strokeWidth: '1.5',
+  },
   disabledComposerOverlay: {
     position: 'absolute',
     inset: 0,
@@ -332,7 +368,7 @@ export const usePromptEditorStyles = makeStyles({
     backgroundColor: tokens.colorBrandBackground,
     color: tokens.colorNeutralForegroundOnBrand,
     fontSize: tokens.fontSizeBase200,
-    fontWeight: tokens.fontWeightSemibold as unknown as string,
+    fontWeight: tokens.fontWeightSemibold,
     textDecoration: 'none',
     flexShrink: 0,
     height: '20px',
@@ -360,7 +396,7 @@ export const usePromptEditorStyles = makeStyles({
     backgroundColor: tokens.colorPaletteBlueBackground2,
     color: tokens.colorPaletteBlueForeground2,
     fontSize: tokens.fontSizeBase100,
-    fontWeight: tokens.fontWeightSemibold as unknown as string,
+    fontWeight: tokens.fontWeightSemibold,
     flexShrink: 0,
   },
   convertedBadge: {
@@ -371,7 +407,7 @@ export const usePromptEditorStyles = makeStyles({
     backgroundColor: tokens.colorPaletteGreenBackground2,
     color: tokens.colorPaletteGreenForeground2,
     fontSize: tokens.fontSizeBase100,
-    fontWeight: tokens.fontWeightSemibold as unknown as string,
+    fontWeight: tokens.fontWeightSemibold,
     flexShrink: 0,
   },
 })

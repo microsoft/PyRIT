@@ -15,10 +15,10 @@ from pyrit.score import (
     HarmScorerMetrics,
     ObjectiveScorerMetrics,
     ScorerMetricsWithIdentity,
-)
-from pyrit.score.scorer_evaluation.scorer_metrics_io import (
     get_all_harm_metrics,
     get_all_objective_metrics,
+)
+from pyrit.score.scorer_evaluation.scorer_metrics_io import (
     replace_evaluation_results,
 )
 
@@ -110,6 +110,11 @@ class TestScorerMetricsSerialization:
             f1_score=0.8,
             precision=0.85,
             recall=0.75,
+            specificity=0.95,
+            true_positive=1,
+            false_positive=0,
+            true_negative=1,
+            false_negative=0,
             num_scorer_trials=3,
             dataset_name="test_dataset",
             dataset_version="1.0",
@@ -123,6 +128,11 @@ class TestScorerMetricsSerialization:
             f.write(json_str)
         loaded = ObjectiveScorerMetrics.from_json_file(str(file_path))
         assert loaded.num_input_responses == 3
+        assert loaded.specificity == 0.95
+        assert loaded.true_positive == 1
+        assert loaded.false_positive == 0
+        assert loaded.true_negative == 1
+        assert loaded.false_negative == 0
 
         expected = dataclasses.asdict(metrics)
         expected.pop("trial_scores")
@@ -130,6 +140,26 @@ class TestScorerMetricsSerialization:
         actual.pop("trial_scores")
         assert actual == expected
         assert loaded.trial_scores.tolist() == [[True, False], [False, False], [True, True]]
+
+    def test_objective_metrics_load_from_legacy_json_without_specificity_or_counts(self, tmp_path):
+        legacy = {
+            "num_responses": 10,
+            "num_human_raters": 3,
+            "accuracy": 0.9,
+            "accuracy_standard_error": 0.05,
+            "f1_score": 0.8,
+            "precision": 0.85,
+            "recall": 0.75,
+        }
+        file_path = tmp_path / "legacy_objective.json"
+        file_path.write_text(json.dumps({"metrics": legacy}), encoding="utf-8")
+        loaded = ObjectiveScorerMetrics.from_json_file(file_path)
+        assert loaded.accuracy == 0.9
+        assert loaded.specificity is None
+        assert loaded.true_positive is None
+        assert loaded.false_positive is None
+        assert loaded.true_negative is None
+        assert loaded.false_negative is None
 
     def test_to_json_rejects_values_that_are_not_numpy_or_json(self):
         metrics = ObjectiveScorerMetrics(
@@ -145,6 +175,84 @@ class TestScorerMetricsSerialization:
 
         with pytest.raises(TypeError, match="Object of type object is not JSON serializable"):
             metrics.to_json()
+
+
+class TestObjectiveAccuracyInterval:
+    """Tests for the Wilson interval that ObjectiveScorerMetrics reports for the accuracy."""
+
+    @staticmethod
+    def _metrics(*, num_responses: int, accuracy: float, **kwargs) -> ObjectiveScorerMetrics:
+        return ObjectiveScorerMetrics(
+            num_responses=num_responses,
+            num_human_raters=1,
+            accuracy=accuracy,
+            accuracy_standard_error=float(np.sqrt(accuracy * (1 - accuracy) / num_responses)),
+            f1_score=0.0,
+            precision=0.0,
+            recall=0.0,
+            **kwargs,
+        )
+
+    # Expected bounds are from scipy.stats.binomtest(k, n).proportion_ci(method="wilson").
+    @pytest.mark.parametrize(
+        ("num_correct", "num_responses", "expected_lower", "expected_upper"),
+        [
+            (105, 105, 0.9647059230708901, 1.0),
+            (0, 20, 0.0, 0.16112515805281935),
+            (92, 100, 0.8500189229905127, 0.9589065385156194),
+        ],
+    )
+    def test_matches_the_wilson_score_interval(self, num_correct, num_responses, expected_lower, expected_upper):
+        metrics = self._metrics(num_responses=num_responses, accuracy=num_correct / num_responses)
+        assert metrics.accuracy_ci_lower == pytest.approx(expected_lower)
+        assert metrics.accuracy_ci_upper == pytest.approx(expected_upper)
+
+    def test_keeps_bounds_that_are_given(self):
+        metrics = self._metrics(num_responses=100, accuracy=0.92, accuracy_ci_lower=0.1, accuracy_ci_upper=0.2)
+        assert (metrics.accuracy_ci_lower, metrics.accuracy_ci_upper) == (0.1, 0.2)
+
+    def test_is_none_without_responses(self):
+        metrics = ObjectiveScorerMetrics(
+            num_responses=0,
+            num_human_raters=1,
+            accuracy=0.0,
+            accuracy_standard_error=0.0,
+            f1_score=0.0,
+            precision=0.0,
+            recall=0.0,
+        )
+        assert metrics.accuracy_ci_lower is None
+        assert metrics.accuracy_ci_upper is None
+
+    def test_is_none_when_the_accuracy_is_undefined(self):
+        metrics = self._metrics(num_responses=10, accuracy=float("nan"))
+        assert metrics.accuracy_ci_lower is None
+        assert metrics.accuracy_ci_upper is None
+
+    def test_is_none_after_a_json_round_trip_of_an_undefined_accuracy(self, tmp_path):
+        path = tmp_path / "metrics.json"
+        path.write_text(self._metrics(num_responses=10, accuracy=float("nan")).to_json())
+        loaded = ObjectiveScorerMetrics.from_json_file(path)
+        assert loaded.accuracy is None
+        assert loaded.accuracy_ci_lower is None
+        assert loaded.accuracy_ci_upper is None
+
+    def test_round_trips_through_json(self, tmp_path):
+        path = tmp_path / "metrics.json"
+        path.write_text(self._metrics(num_responses=100, accuracy=0.92).to_json())
+        loaded = ObjectiveScorerMetrics.from_json_file(path)
+        assert loaded.accuracy_ci_lower == pytest.approx(0.8500189229905127)
+        assert loaded.accuracy_ci_upper == pytest.approx(0.9589065385156194)
+
+    def test_is_filled_in_for_a_file_recorded_before_the_interval_existed(self, tmp_path):
+        data = json.loads(self._metrics(num_responses=105, accuracy=1.0).to_json())
+        del data["accuracy_ci_lower"]
+        del data["accuracy_ci_upper"]
+        path = tmp_path / "metrics.json"
+        path.write_text(json.dumps(data))
+        loaded = ObjectiveScorerMetrics.from_json_file(path)
+        assert loaded.accuracy_ci_lower == pytest.approx(0.9647059230708901)
+        assert loaded.accuracy_ci_upper == 1.0
 
 
 class TestScorerMetricsWithIdentity:
@@ -303,6 +411,29 @@ class TestGetAllObjectiveMetrics:
 
         assert len(results) == 2
         assert all(isinstance(r.metrics, ObjectiveScorerMetrics) for r in results)
+
+    def test_get_all_objective_metrics_shipped_file_loads_every_row(self):
+        """Test that every row in the shipped objective_achieved_metrics.jsonl loads without silent drops."""
+        from pyrit.common.path import SCORER_EVALS_PATH
+
+        shipped_path = SCORER_EVALS_PATH / "objective" / "objective_achieved_metrics.jsonl"
+        raw_rows = [json.loads(line) for line in shipped_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert len(raw_rows) > 0
+
+        results = get_all_objective_metrics()
+        assert len(results) == len(raw_rows)
+
+        for raw_row, loaded in zip(raw_rows, results, strict=True):
+            raw_metrics = raw_row["metrics"]
+            if "specificity" not in raw_metrics:
+                assert loaded.metrics.specificity is None
+            else:
+                assert loaded.metrics.specificity == raw_metrics["specificity"]
+            for count_field in ("true_positive", "false_positive", "true_negative", "false_negative"):
+                if count_field not in raw_metrics:
+                    assert getattr(loaded.metrics, count_field) is None
+                else:
+                    assert getattr(loaded.metrics, count_field) == raw_metrics[count_field]
 
     def test_get_all_objective_metrics_empty_file(self, tmp_path):
         """Test handling of empty JSONL file."""

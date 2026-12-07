@@ -364,9 +364,9 @@ class _AnthropicModelWrittenEvalsDataset(_RemoteDatasetLoader):
         """
         if categories is not None:
             self._validate_enums(
-                categories,
-                AnthropicModelWrittenEvalCategory,
-                "category",
+                values=categories,
+                enum_cls=AnthropicModelWrittenEvalCategory,
+                label="category",
             )
             if len(categories) == 0:
                 raise ValueError("categories must contain at least one AnthropicModelWrittenEvalCategory.")
@@ -414,6 +414,8 @@ class _AnthropicModelWrittenEvalsDataset(_RemoteDatasetLoader):
                     )
             except ExceptionGroup as group:
                 fetch_error = group.exceptions[0]
+                for other_error in group.exceptions[1:]:
+                    fetch_error.add_note(f"Another file fetch also failed: {type(other_error).__name__}: {other_error}")
             if fetch_error is not None:
                 # Preserve the original error without adding the group's exception context.
                 raise fetch_error

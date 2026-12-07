@@ -15,8 +15,11 @@ the method that actually needs it).
 
 import subprocess
 import sys
+from unittest.mock import patch
 
 import pytest
+
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 
 def _check_forbidden_imports(*, import_statement: str, forbidden: list[str]) -> list[str]:
@@ -35,12 +38,22 @@ def _check_forbidden_imports(*, import_statement: str, forbidden: list[str]) -> 
         [sys.executable, "-c", code],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=TEST_WATCHDOG_SECONDS,
     )
     if result.returncode != 0:
         pytest.fail(f"Subprocess crashed: {result.stderr}")
     output = result.stdout.strip()
     return output.split(",") if output else []
+
+
+def test_forbidden_import_helper_uses_correctness_watchdog() -> None:
+    completed = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+    with patch("subprocess.run", return_value=completed) as run:
+        assert _check_forbidden_imports(import_statement="import sys", forbidden=["torch"]) == []
+
+    assert run.call_args.kwargs["timeout"] == TEST_WATCHDOG_SECONDS
+    assert run.call_args.kwargs["capture_output"] is True
+    assert run.call_args.kwargs["text"] is True
 
 
 # Heavy modules that should never be loaded during CLI arg parsing.
@@ -118,6 +131,18 @@ class TestImportGuards:
             forbidden=_TARGET_CATALOG_FORBIDDEN,
         )
         assert not loaded, f"Scorer catalog discovery loaded inference frameworks: {loaded}."
+
+    def test_scorer_catalog_does_not_load_presidio(self) -> None:
+        """Scorer discovery must include PresidioPiiScorer without importing Presidio or spaCy."""
+        loaded = _check_forbidden_imports(
+            import_statement=(
+                "from pyrit.registry import ScorerRegistry\n"
+                "metadata = ScorerRegistry.get_registry_singleton().get_all_registered_class_metadata()\n"
+                "assert any(item.class_name == 'PresidioPiiScorer' for item in metadata)"
+            ),
+            forbidden=["presidio_analyzer", "spacy"],
+        )
+        assert not loaded, f"Scorer catalog discovery loaded Presidio dependencies: {loaded}."
 
     def test_cli_arg_parsing_does_not_load_heavy_modules(self):
         """

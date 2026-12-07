@@ -21,13 +21,19 @@ what pushed the second caller into writing its own weaker check.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Generic, Literal, NamedTuple, TypeVar
+
+from pyrit.models import PresetTechnique
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from pyrit.converter import Converter
-    from pyrit.scenario.core.scenario_technique import ScenarioTechnique
+    from pyrit.registry import InstanceRegistry
+    from pyrit.scenario import ScenarioTechnique
+
+
+TechniqueT = TypeVar("TechniqueT", bound="ScenarioTechnique")
 
 CONVERTER_MODIFIER_PREFIX = "converter."
 
@@ -81,20 +87,22 @@ class TechniqueTokenIssue:
 
 
 @dataclass(frozen=True)
-class TechniqueTokenResolution:
+class TechniqueTokenResolution(Generic[TechniqueT]):
     """Everything a set of technique tokens resolved to, plus what did not resolve."""
 
-    techniques: list[Any] = field(default_factory=list)
+    techniques: list[TechniqueT] = field(default_factory=list)
     technique_converters: dict[str, list[Converter]] = field(default_factory=dict)
+    # The registered names of ``technique_converters``, so a caller can say what runs without instances.
+    technique_converter_names: dict[str, list[str]] = field(default_factory=dict)
     issues: list[TechniqueTokenIssue] = field(default_factory=list)
 
 
 def resolve_technique_tokens(
     *,
     tokens: Sequence[str],
-    technique_class: type[ScenarioTechnique],
+    technique_class: type[TechniqueT],
     scenario_name: str,
-) -> TechniqueTokenResolution:
+) -> TechniqueTokenResolution[TechniqueT]:
     """
     Resolve technique tokens into technique members and their additive converters.
 
@@ -111,8 +119,8 @@ def resolve_technique_tokens(
         TechniqueTokenResolution: Resolved technique members, converters keyed by
         concrete technique name, and the references that did not resolve.
     """
-    resolution = TechniqueTokenResolution()
-    converter_instances: Any = None
+    resolution: TechniqueTokenResolution[TechniqueT] = TechniqueTokenResolution()
+    converter_instances: InstanceRegistry[Converter] | None = None
 
     for token in tokens:
         base_name, modifiers = parse_technique_token(token)
@@ -133,6 +141,7 @@ def resolve_technique_tokens(
             )
 
         converters: list[Converter] = []
+        converter_names: list[str] = []
         for modifier in modifiers:
             # The registry is reached only once a token actually carries a modifier, so
             # resolving plain techniques never constructs the converter registry.
@@ -173,6 +182,7 @@ def resolve_technique_tokens(
                 continue
 
             converters.append(converter)
+            converter_names.append(converter_name)
 
         if technique is None:
             continue
@@ -180,5 +190,43 @@ def resolve_technique_tokens(
         resolution.techniques.append(technique)
         for concrete in technique_class.expand({technique}) if converters else ():
             resolution.technique_converters.setdefault(concrete.value, []).extend(converters)
+            resolution.technique_converter_names.setdefault(concrete.value, []).extend(converter_names)
 
     return resolution
+
+
+def resolve_preset_techniques(
+    *,
+    tokens: Sequence[str] | None,
+    technique_class: type[ScenarioTechnique],
+    scenario_name: str,
+) -> list[PresetTechnique] | None:
+    """
+    Resolve the techniques a run of these tokens executes, each with the converters applied to it.
+
+    Each concrete technique appears once, in run order, with one converter name per
+    application: a converter two selections both apply to a technique is listed twice,
+    because the run applies it twice. With no tokens, the catalog's default techniques run.
+
+    Args:
+        tokens (Sequence[str] | None): Tokens as written in a stored preset, or None for the default.
+        technique_class (type[ScenarioTechnique]): The scenario's technique catalog.
+        scenario_name (str): The scenario name, used only in messages.
+
+    Returns:
+        list[PresetTechnique] | None: The techniques that run, or None when a token does not
+        resolve here; ``resolve_technique_tokens`` reports why.
+    """
+    resolution = resolve_technique_tokens(
+        tokens=tokens or (),
+        technique_class=technique_class,
+        scenario_name=scenario_name,
+    )
+    if resolution.issues:
+        return None
+
+    techniques = technique_class.resolve(resolution.techniques, default=technique_class.default())
+    return [
+        PresetTechnique(name=technique.value, converters=resolution.technique_converter_names.get(technique.value, []))
+        for technique in techniques
+    ]

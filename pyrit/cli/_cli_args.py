@@ -20,22 +20,22 @@ import json
 import logging
 import shlex
 import sys
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, get_args, get_origin
+from typing import TYPE_CHECKING, Any, Literal, get_args
 from uuid import UUID
 
+from pyrit.common import print_deprecation_message
 from pyrit.common.cli_helpers import (
     CONFIG_FILE_HELP,
     validate_log_level,
     validate_log_level_argparse,
 )
-from pyrit.common.deprecation import print_deprecation_message
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from pyrit.models.parameter import Parameter
+    from pyrit.models import Parameter
 
 # ---------------------------------------------------------------------------
 # Database type constants
@@ -50,14 +50,14 @@ AZURE_SQL = "AzureSQL"
 # ---------------------------------------------------------------------------
 
 
-class ScenarioResultView(str, Enum):
+class ScenarioResultView(StrEnum):
     """
     Granularity of a ``scenario-results`` render.
 
     Defined here (a lightweight, parse-time-safe module) rather than alongside
     the Pydantic payload models in ``pyrit.cli._results`` so the argument parsers
     can reference it without importing ``pydantic`` on the ``--help`` path.
-    Inherits from ``str`` so the value round-trips cleanly through argparse.
+    A ``StrEnum``, so the value round-trips cleanly through argparse.
     """
 
     #: Scenario-level aggregate (totals + per-group success rates).
@@ -186,7 +186,7 @@ def parse_dataset_source(value: str) -> Any:
     Raises:
         ValueError: If the token is malformed.
     """
-    from pyrit.models.scenario_dataset import DatasetSourceInput
+    from pyrit.models import DatasetSourceInput
 
     parts = value.split(":")
     if len(parts) > 2 or not parts[0].strip():
@@ -196,7 +196,7 @@ def parse_dataset_source(value: str) -> Any:
 
 def parse_dataset_fetch(value: str) -> str:
     """
-    Validate the global preparation policy without importing dataset providers.
+    Validate the global preparation policy without importing dataset providers. ``never`` is deprecated.
 
     Returns:
         str: Validated preparation policy.
@@ -204,7 +204,7 @@ def parse_dataset_fetch(value: str) -> str:
     Raises:
         ValueError: If the policy is unsupported.
     """
-    from pyrit.models.scenario_dataset import DatasetFetchPolicy
+    from pyrit.models import DatasetFetchPolicy
 
     if value not in {policy.value for policy in DatasetFetchPolicy}:
         choices = ", ".join(f"'{policy.value}'" for policy in DatasetFetchPolicy)
@@ -222,7 +222,7 @@ def build_dataset_request_fields(args: dict[str, Any]) -> dict[str, Any]:
     Raises:
         ValueError: If new and deprecated flags are mixed.
     """
-    from pyrit.models.scenario_dataset import ScenarioDatasetRequest
+    from pyrit.models import ScenarioDatasetRequest
 
     new_keys = ("datasets", "max_per_dataset", "max_total", "dataset_fetch")
     new_form = any(args.get(key) is not None for key in new_keys)
@@ -232,6 +232,13 @@ def build_dataset_request_fields(args: dict[str, Any]) -> dict[str, Any]:
         )
     filters = collapse_dataset_filters(args["dataset_filters"]) if args.get("dataset_filters") else None
     if new_form:
+        # TODO(PyRIT 1.4): Remove the 'never' choice.
+        if args.get("dataset_fetch") == "never":
+            print_deprecation_message(
+                old_item="--dataset-fetch never", new_item="--dataset-fetch if_missing", removed_in="1.4.0"
+            )
+            # DeprecationWarning is suppressed by default in a CLI, so also print a visible note.
+            print("Note: '--dataset-fetch never' is deprecated; use '--dataset-fetch if_missing'.", file=sys.stderr)
         return {
             "datasets": ScenarioDatasetRequest(
                 sources=args.get("datasets"),
@@ -244,8 +251,6 @@ def build_dataset_request_fields(args: dict[str, Any]) -> dict[str, Any]:
     fields: dict[str, Any] = {}
     for key in ("dataset_names", "max_dataset_size"):
         if args.get(key) is not None:
-            from pyrit.common.deprecation import print_deprecation_message
-
             print_deprecation_message(
                 old_item="--" + key.replace("_", "-"),
                 new_item="--datasets" if key == "dataset_names" else "--max-total",
@@ -299,7 +304,7 @@ def _argparse_validator(validator_func: Callable[..., Any]) -> Callable[[Any], A
     sig = inspect.signature(validator_func)
     params = list(sig.parameters.keys())
     if not params:
-        raise ValueError(f"Validator function {validator_func.__name__} must have at least one parameter")  # type: ignore[ty:unresolved-attribute]
+        raise ValueError(f"Validator function {validator_func.__name__} must have at least one parameter")  # type: ignore[ty:missing-attribute]
     first_param = params[0]
 
     def wrapper(value: Any) -> Any:
@@ -751,6 +756,8 @@ _TARGET_ARG = _ArgSpec(
 )
 
 _RUN_ARG_SPECS: list[_ArgSpec] = [
+    _ArgSpec(flags=["--scoring-target"], result_key="scoring_target"),
+    _ArgSpec(flags=["--adversarial-target"], result_key="adversarial_target"),
     _INITIALIZERS_ARG,
     _TECHNIQUES_ARG,
     _MAX_CONCURRENCY_ARG,
@@ -914,13 +921,15 @@ def _arg_spec_from_parameter(*, param: Parameter) -> _ArgSpec:
         _ArgSpec: Spec with ``scenario__<name>`` result key and a parser
             that routes through ``pyrit.models.parameter.coerce_value``.
     """
-    from pyrit.models.parameter import Parameter
+    from pyrit.models import Parameter
+    from pyrit.models.parameter import _unwrap_optional
 
-    multi = get_origin(param.param_type) is list
+    param_type = _unwrap_optional(param.param_type)
+    multi = param.is_list
     parser: Callable[[str], Any] | None
     if multi:
         # Per-element coercion via a temporary scalar-typed Parameter.
-        type_args = get_args(param.param_type)
+        type_args = get_args(param_type)
         element_type = type_args[0] if type_args else str
         element_param = Parameter(
             name=param.name,

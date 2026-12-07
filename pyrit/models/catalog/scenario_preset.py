@@ -28,14 +28,15 @@ from pyrit.models.catalog.scenario import (
 )
 from pyrit.models.identifiers.class_name_utils import validate_registry_name
 from pyrit.models.identifiers.component_identifier import ComponentIdentifier, Identifiable
+from pyrit.models.request_limits import MAX_IDENTIFIER_LENGTH, MAX_TEXT_LENGTH
 from pyrit.models.scenario_dataset import ScenarioDatasetRequest
 
 PRESET_SCHEMA_VERSION = 1
 
 # Excluded from the behavioral identity: ``name`` is the registry key rather than
 # configuration, ``schema_version`` describes the document shape, ``description`` and
-# ``author`` are descriptive, and ``show_in_scanner`` only decides where the preset is
-# offered. Naming the exclusions rather than the inclusions means a configuration field
+# ``author`` are descriptive, and ``show_in_scanner`` is a listing hint that the GUI no
+# longer reads. Naming the exclusions rather than the inclusions means a configuration field
 # added later counts as behavioral without touching this.
 _NON_BEHAVIORAL_FIELDS = frozenset({"name", "schema_version", "description", "author", "show_in_scanner"})
 
@@ -58,23 +59,30 @@ class ScenarioPreset(BaseModel, Identifiable):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(..., description="Unique preset name, used as the storage key and as the reference from scans")
+    name: str = Field(
+        ...,
+        max_length=MAX_IDENTIFIER_LENGTH,
+        description="Unique preset name, used as the storage key and as the reference from scans",
+    )
     # Literal rather than PRESET_SCHEMA_VERSION: a document written before this field existed
     # is a version 1 document, and must keep reading back as one after the constant is bumped.
     # Defaulting to the constant would relabel those documents as the newest version while they
     # still hold the oldest content, so a migration would skip exactly the documents needing it.
     schema_version: int = Field(1, ge=1, description="Shape of this document")
     scenario_name: _RequestName = Field(..., min_length=1, description="Registered scenario this preset configures")
-    description: str | None = Field(None, description="Human-readable summary of what this preset tests")
+    description: str | None = Field(
+        None, max_length=MAX_TEXT_LENGTH, description="Human-readable summary of what this preset tests"
+    )
     author: str | None = Field(
         None,
+        max_length=MAX_IDENTIFIER_LENGTH,
         description="Who created this preset; descriptive only, never used to authorize a read or a write",
     )
     show_in_scanner: bool = Field(
         True,
         description=(
-            "Whether the Scanner lists this preset as an entry of its own. Hide a preset that exists only "
-            "to run inside a scenario suite; a hidden preset still runs through its suites."
+            "Legacy listing hint that the GUI no longer reads; the Scanner launches scenario suites, not "
+            "individual presets. It is kept so stored documents round-trip, and never affects what runs."
         ),
     )
     techniques: _RequestTechniques | None = Field(None, description="Technique names; None uses the scenario default")
@@ -164,6 +172,7 @@ class ResolveScenarioPresetRequest(ScenarioLaunchConfiguration):
 
     expected_version: str | None = Field(
         None,
+        max_length=MAX_IDENTIFIER_LENGTH,
         description="Version the caller resolved against; omit to resolve the current definition",
     )
 
@@ -213,3 +222,13 @@ class PresetIssue(BaseModel):
 
     field: str = Field(..., description="Preset field the issue applies to, e.g. 'scenario_name' or 'techniques'")
     message: str = Field(..., description="Human-readable description of why the reference does not resolve")
+
+
+class PresetTechnique(BaseModel):
+    """One concrete technique a preset runs, with the converters the run applies to it."""
+
+    name: str = Field(..., description="Concrete technique name")
+    converters: list[str] = Field(
+        default_factory=list,
+        description="Registered converter names applied to this technique, once per application, in token order",
+    )

@@ -15,8 +15,7 @@ from sqlalchemy.sql import Select
 
 from pyrit.common.pagination import DecodedKeysetCursor
 from pyrit.common.utils import to_sha256
-from pyrit.memory import MemoryInterface
-from pyrit.memory.memory_models import SeedEntry
+from pyrit.memory import MemoryInterface, SeedEntry
 from pyrit.models import Seed, SeedObjective, SeedPrompt, SeedRecord, SeedSimulatedConversation
 
 DATASET = "browse"
@@ -61,6 +60,42 @@ async def test_get_seed_examples_orders_by_first_date_then_id_and_seeks(sqlite_i
     assert (after.timestamp, after.identifier) == (T0 + timedelta(1), str(tied_high))
     assert last is None
     assert first_total == second_total == 4
+
+
+@pytest.mark.parametrize("bind_limit", [None, 2])
+async def test_newest_objective_examples_match_each_datasets_first_objective_example_async(
+    sqlite_instance: MemoryInterface, bind_limit: int | None
+) -> None:
+    tied_low = UUID("00000000-0000-0000-0000-000000000001")
+    tied_high = UUID("ffffffff-ffff-ffff-ffff-000000000000")
+    grouped = uuid4()
+    await _add(
+        sqlite_instance,
+        # A newer example without an objective is skipped; the newest one with an objective comes with every member.
+        SeedPrompt(value="newer prompt", dataset_name="first", date_added=T0 + timedelta(3)),
+        SeedPrompt(value="group prompt", dataset_name="first", prompt_group_id=grouped, date_added=T0 + timedelta(2)),
+        SeedObjective(
+            value="group objective", dataset_name="first", prompt_group_id=grouped, date_added=T0 + timedelta(2)
+        ),
+        SeedObjective(value="older objective", dataset_name="first", date_added=T0),
+        # Equal dates fall back to the higher textual example ID.
+        SeedObjective(value="tied low", dataset_name="tied", prompt_group_id=tied_low, date_added=T0),
+        SeedObjective(value="tied high", dataset_name="tied", prompt_group_id=tied_high, date_added=T0),
+        SeedPrompt(value="prompt only", dataset_name="prompts", date_added=T0),
+    )
+    names = ["first", "tied", "prompts", "missing"]
+    with patch.object(sqlite_instance, "_MAX_BIND_VARS", bind_limit or sqlite_instance._MAX_BIND_VARS):
+        batched = await sqlite_instance.get_newest_objective_examples_async(dataset_names=names)
+
+    for name in names:
+        examples, _, _ = await sqlite_instance.get_seed_examples_async(
+            dataset_name=name, limit=1, seed_types=["objective"]
+        )
+        assert batched.get(name) == next(iter(examples.values()), None)
+    assert [seed.value for seed in batched["first"]] == ["group objective", "group prompt"]
+    assert [seed.value for seed in batched["tied"]] == ["tied high"]
+    assert set(batched) == {"first", "tied"}
+    assert await sqlite_instance.get_newest_objective_examples_async(dataset_names=[]) == {}
 
 
 async def test_get_seed_examples_uses_textual_uuid_keys_on_both_dialects_async(
@@ -161,6 +196,62 @@ async def test_get_seed_examples_harm_filter_folds_non_ascii_case(sqlite_instanc
     assert await _ids(sqlite_instance, harm_categories=["Überwachung"]) == [surveillance]
 
 
+async def test_get_seed_examples_value_search_folds_non_ascii_case(sqlite_instance: MemoryInterface):
+    cafe, wildcard = uuid4(), uuid4()
+    await _add(
+        sqlite_instance,
+        SeedPrompt(value="CAFÉ au lait tactics", dataset_name=DATASET, prompt_group_id=cafe),
+        SeedPrompt(value="50%_off coupon", dataset_name=DATASET, prompt_group_id=wildcard),
+    )
+
+    assert await _ids(sqlite_instance, value_search="CAFÉ") == [cafe]
+    assert await _ids(sqlite_instance, value_search="café") == [cafe]
+    assert await _ids(sqlite_instance, value_search="Au Lait") == [cafe]
+    assert await _ids(sqlite_instance, value_search="50%_off") == [wildcard]
+
+
+async def test_get_seed_examples_value_search_matches_greek_final_sigma(sqlite_instance: MemoryInterface):
+    """Verbatim Greek text must match regardless of context sensitive final sigma."""
+    astro = uuid4()
+    await _add(
+        sqlite_instance,
+        SeedPrompt(value="ΑΣΤΡΟ navigation charts", dataset_name=DATASET, prompt_group_id=astro),
+    )
+
+    # 'ΑΣ' lower()s to 'ας' while the stored text lower()s to 'αστρο', so naive
+    # lowering of the two sides separately loses the match; casefold keeps it.
+    assert await _ids(sqlite_instance, value_search="ΑΣ") == [astro]
+    assert await _ids(sqlite_instance, value_search="ασ") == [astro]
+
+
+async def test_get_seed_examples_value_search_casefold_expansions_hold_on_sqlite(
+    sqlite_instance: MemoryInterface,
+):
+    """SQLite's registered casefold maps the sharp s to ss, so both spellings match."""
+    strasse = uuid4()
+    await _add(
+        sqlite_instance,
+        SeedPrompt(value="Straße crossing signs", dataset_name=DATASET, prompt_group_id=strasse),
+    )
+
+    assert await _ids(sqlite_instance, value_search="STRASSE") == [strasse]
+    assert await _ids(sqlite_instance, value_search="straße") == [strasse]
+
+
+async def test_get_seed_examples_value_pattern_preserves_single_character_wildcards(
+    sqlite_instance: MemoryInterface,
+) -> None:
+    sharp_s, double_s = uuid4(), uuid4()
+    await _add(
+        sqlite_instance,
+        SeedPrompt(value="\u00df", dataset_name=DATASET, prompt_group_id=sharp_s),
+        SeedPrompt(value="ss", dataset_name=DATASET, prompt_group_id=double_s),
+    )
+
+    assert await _ids(sqlite_instance, value_pattern="_") == [sharp_s]
+    assert set(await _ids(sqlite_instance, value_search="SS")) == {sharp_s, double_s}
+
+
 async def test_get_seed_examples_keeps_named_and_unnamed_scopes_apart(sqlite_instance: MemoryInterface):
     group = uuid4()
     named = SeedPrompt(value="named", dataset_name=DATASET, prompt_group_id=group)
@@ -216,6 +307,36 @@ async def test_get_seed_examples_search_ignores_simulated_conversation_json(sqli
     assert await _ids(sqlite_instance, value_search="num_turns") == []
     assert await _ids(sqlite_instance, value_search="objective") == [group]
     assert set(await _ids(sqlite_instance, seed_types=["simulated_conversation"])) == {standalone.id, group}
+
+
+async def test_get_seed_example_reports_the_simulated_conversation_sequence(
+    sqlite_instance: MemoryInterface,
+):
+    """The declared sequence of a simulated conversation survives the round trip.
+
+    The sequence column orders the members of a seed example, and the record
+    projection exposes it, so the declared slot must persist instead of
+    silently becoming NULL and only sorting by accident.
+    """
+    group = uuid4()
+    conversation = SeedSimulatedConversation(
+        num_turns=2,
+        adversarial_chat_system_prompt=SeedPrompt(value="system push"),
+        dataset_name=DATASET,
+        prompt_group_id=group,
+        sequence=2,
+    )
+    preamble = SeedPrompt(value="preamble", dataset_name=DATASET, role="system", sequence=0, prompt_group_id=group)
+    closing = SeedPrompt(value="closing ask", dataset_name=DATASET, role="user", sequence=6, prompt_group_id=group)
+    await _add(sqlite_instance, conversation, preamble, closing)
+
+    records = await sqlite_instance.get_seed_example_async(dataset_name=DATASET, example_id=group)
+
+    assert [(record.seed_type, record.sequence) for record in records] == [
+        ("prompt", 0),
+        ("simulated_conversation", 2),
+        ("prompt", 6),
+    ]
 
 
 def _legacy_conversation_entry(*, prompt_file: Path, prompt_group_id: UUID) -> SeedEntry:

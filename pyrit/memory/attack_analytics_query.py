@@ -11,7 +11,7 @@ cells. Expanding arrays earlier would multiply counts for repeated converters or
 harm categories. ``_group_compiler`` describes the indexed/legacy fact split.
 
 SQL returns bounded chart/page projections, but the database still considers the
-entire filtered cohort. The optional SQLite profile query instead transfers a
+entire filtered cohort. The optional compact profile query instead transfers a
 strictly capped set of pre-counted profiles to the SDK; it never samples results.
 No statement joins scores, messages, or conversation histories.
 """
@@ -22,7 +22,7 @@ import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, assert_never
 
 from sqlalchemy import (
     JSON,
@@ -50,6 +50,7 @@ from pyrit.memory.analytics_sql import (
     JsonArrayEmpty,
     JsonArrayItems,
     JsonArrayJoin,
+    JsonArrayLower,
     JsonClassNamePresent,
     JsonContainer,
     JsonIsArray,
@@ -57,6 +58,7 @@ from pyrit.memory.analytics_sql import (
     JsonScalar,
     UnicodeLower,
     UnicodeStrip,
+    text_match,
 )
 from pyrit.memory.memory_models import (
     AtomicAttackIdentifierEntry,
@@ -211,10 +213,17 @@ class AttackAnalyticsQueryCompiler:
         self, *, query: AttackAnalyticsQuery, limit: int, max_value_length: int
     ) -> Select[*tuple[Any, ...]] | None:
         """
-        Offer the SQLite fast path before expanding categorical arrays.
+        Offer the fast path that leaves categorical array expansion to the SDK.
 
-        Only harm category, attack type, and converter type use this path. The
-        reader asks for one extra profile to detect overflow, checks per-value
+        Only harm category, attack type, and converter type use this path. SQLite
+        canonicalizes arrays first, including converter identifier objects. SQL
+        Server returns raw harm arrays and excludes converters, whose legacy
+        objects only SQLite canonicalizes; this also avoids compiling the full
+        matrix statement, which can exceed the report budget on SQL Server. SQL
+        Server also returns ``key{index}``: its own ``LOWER`` of each attack type
+        or of each decoded harm-category member, so chart keys match SQL grouping
+        and drilldown rather than Python lowercasing.
+        The reader asks for one extra profile to detect overflow, checks per-value
         and combined text limits, and falls back to SQL grouping if any limit is
         exceeded. Oversized strings are replaced with NULL only in this rejected
         probe; they must never be interpreted as missing metadata.
@@ -229,11 +238,24 @@ class AttackAnalyticsQueryCompiler:
                 ``oversized`` flag, or None when the general SQL path is required.
         """
         dimensions = [query.group_by] + ([query.compare_by] if query.compare_by is not None else [])
-        if self.dialect != "sqlite" or not all(
-            dimension.name in self._COMPACT_MATRIX_DIMENSIONS for dimension in dimensions
-        ):
+        if not all(dimension.name in self._COMPACT_MATRIX_DIMENSIONS for dimension in dimensions):
             return None
         compiler = self._group_compiler(dimensions)
+        if self.dialect == "mssql":
+            if any(dimension.name is AttackAnalyticsDimensionName.CONVERTER_TYPE for dimension in dimensions):
+                return None
+            profiles = compiler._compact_profile_inputs(dimensions)
+            keys: list[ColumnElement[Any]] = []
+            for index, dimension in enumerate(dimensions):
+                source = profiles.c[f"source{index}"]
+                key = (
+                    JsonArrayLower(case((JsonIsArray(source) == true(), source)))
+                    if dimension.name is AttackAnalyticsDimensionName.TARGETED_HARM_CATEGORY
+                    else UnicodeLower(source)
+                )
+                keys.append(key.label(f"key{index}"))
+            keyed = select(*profiles.c, *keys).cte("keyed_analytics_profiles")
+            return self._bounded_profiles(profiles=keyed, limit=limit, max_value_length=max_value_length)
         profiles = self._materialize_sqlite(compiler._compact_profile_inputs(dimensions))
         origin: FromClause = profiles
         arrays: dict[str, ColumnElement[Any]] = {}
@@ -269,25 +291,34 @@ class AttackAnalyticsQueryCompiler:
             .group_by(*keys)
             .cte("distinct_analytics_profiles")
         )
+        return self._bounded_profiles(profiles=canonical, limit=limit, max_value_length=max_value_length)
+
+    @staticmethod
+    def _bounded_profiles(*, profiles: CTE, limit: int, max_value_length: int) -> Select[*tuple[Any, ...]]:
+        """
+        Flag and blank oversized text so the reader can reject the probe before decoding it.
+
+        Returns:
+            Select[Any]: At most ``limit`` profiles with an ``oversized`` flag covering
+                every source and key column.
+        """
         oversized = or_(
             *[
-                and_(
-                    canonical.c[f"source{index}"].isnot(None),
-                    func.length(canonical.c[f"source{index}"]) > max_value_length,
-                )
-                for index in range(len(dimensions))
+                and_(value.isnot(None), func.length(value) > max_value_length)
+                for key, value in profiles.c.items()
+                if key.startswith(("source", "key"))
             ]
         )
         return select(
             *[
                 (
                     case((func.length(value) > max_value_length, None), else_=value).label(key)
-                    if key.startswith(("source", "display"))
+                    if key.startswith(("source", "display", "key"))
                     else value
                 )
-                for key, value in canonical.c.items()
+                for key, value in profiles.c.items()
             ],
-            oversized.label("oversized"),
+            case((oversized, True), else_=False).label("oversized"),
         ).limit(limit)
 
     def _compact_profile_inputs(self, dimensions: list[AttackAnalyticsDimension]) -> CTE:
@@ -335,7 +366,7 @@ class AttackAnalyticsQueryCompiler:
             )
             for index, (dimension, source) in enumerate(zip(dimensions, sources, strict=True))
         ]
-        return self._profiles(projected)
+        return self._profiles(projected, force_projection=True)
 
     def _profile_array(
         self, *, profile: CTE, raw: ColumnElement[Any], name: str, converters: bool
@@ -598,8 +629,10 @@ class AttackAnalyticsQueryCompiler:
             members.c.value0,
             func.min(members.c.label0).label("label0"),
         )
-        if query.search:
-            statement = statement.where(self._search_condition(label=members.c.label0, search=query.search))
+        if query.search or query.search_pattern is not None:
+            statement = statement.where(
+                self._search_condition(label=members.c.label0, search=query.search, pattern=query.search_pattern)
+            )
         return (
             statement.group_by(members.c.kind0, members.c.value0)
             .order_by(members.c.kind0, members.c.value0)
@@ -622,8 +655,10 @@ class AttackAnalyticsQueryCompiler:
                 select(value.label("raw")).select_from(self._from).where(*conditions).cte("scalar_facet_values")
             )
             page = select(projected.c.raw).distinct()
-            if query.search:
-                page = page.where(self._search_condition(label=projected.c.raw, search=query.search))
+            if query.search or query.search_pattern is not None:
+                page = page.where(
+                    self._search_condition(label=projected.c.raw, search=query.search, pattern=query.search_pattern)
+                )
             visible = (
                 page.order_by(projected.c.raw).offset(query.offset).limit(query.limit + 1).cte("visible_facet_values")
             )
@@ -641,8 +676,19 @@ class AttackAnalyticsQueryCompiler:
                 force=True,
             )
             kind, value, label = projected
-        if query.search:
-            conditions.append(self._search_condition(label=label, search=query.search))
+        else:
+            # SQLite's GROUP BY sorter copies every column a key references, including identifier JSON
+            # read only by untaken fallbacks, so group the small per-result keys projected first.
+            projected_values = self._materialize_sqlite(
+                select(kind.label("kind0"), value.label("value0"), label.label("label0"))
+                .select_from(origin)
+                .where(*conditions)
+                .cte("facet_values")
+            )
+            origin, conditions = projected_values, []
+            kind, value, label = projected_values.c.kind0, projected_values.c.value0, projected_values.c.label0
+        if query.search or query.search_pattern is not None:
+            conditions.append(self._search_condition(label=label, search=query.search, pattern=query.search_pattern))
         minimum = func.min(self._collate(label))
         return (
             select(kind.label("kind0"), value.label("value0"), minimum.label("label0"))
@@ -678,9 +724,11 @@ class AttackAnalyticsQueryCompiler:
         return func.likely(condition, type_=Boolean) if self.dialect == "sqlite" else condition
 
     @staticmethod
-    def _search_condition(*, label: ColumnElement[Any], search: str) -> ColumnElement[bool]:
+    def _search_condition(
+        *, label: ColumnElement[Any], search: str | None, pattern: str | None = None
+    ) -> ColumnElement[bool]:
         """
-        Match literal display-text substrings with Unicode-aware lowercase semantics.
+        Match display text with Unicode-aware literal-search case folding.
 
         Escape LIKE wildcards and its escape character, including SQL Server's
         bracket character classes. The bound pattern remains data, never SQL text.
@@ -688,8 +736,7 @@ class AttackAnalyticsQueryCompiler:
         Returns:
             ColumnElement[bool]: A case-insensitive substring predicate.
         """
-        escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_").replace("[", "\\[")
-        return UnicodeLower(label).like(UnicodeLower(literal(f"%{escaped}%", UnicodeText())), escape="\\")
+        return text_match(column=label, value=search, pattern=pattern, casefold=pattern is None)
 
     def results(self, *, limit: int, after: DecodedKeysetCursor | None = None) -> Select[*tuple[Any, ...]]:
         """
@@ -822,6 +869,13 @@ class AttackAnalyticsQueryCompiler:
                 value,
             )
             return _Source(value=value, label=label)
+        match name:
+            case AttackAnalyticsDimensionName.MODEL:
+                pass
+            case _:
+                if TYPE_CHECKING:
+                    assert_never(name)
+                # Preserve the historical runtime fallback for values outside the declared enum: use the model source.
         value = func.coalesce(
             self.target.c.model_name,
             self.target.c.underlying_model_name,
@@ -1131,8 +1185,7 @@ class AttackAnalyticsQueryCompiler:
                 )
                 self._filter_projections[index] = projected[0]
                 raw = projected[0]
-        items = JsonArrayItems(raw).table_valued(column("key"), column("value"), column("type"))
-        items = items.alias(f"filter_items_{index}")
+        items = self._array_items(raw=raw, name=f"filter_items_{index}")
         kind, value, _ = self._array_key(source=source, raw=raw, items=items)
         matches: list[ColumnElement[bool]] = []
         if values:
@@ -1174,13 +1227,13 @@ class AttackAnalyticsQueryCompiler:
         self, *, ids: list[str], names: list[str], missing: bool, index: int
     ) -> ColumnElement[bool]:
         """
-        Match saved Operation IDs, legacy names, and unassigned activity through their indexes.
+        Match saved Operation IDs, legacy names, and unassigned activity through independent indexed branches.
 
         A legacy name matches only results without an Operation ID, so an ID and a legacy
         name never select each other's results, even when the name is UUID-shaped.
 
         Returns:
-            ColumnElement[bool]: The requested ID, legacy-name, and unassigned lookups combined with OR.
+            ColumnElement[bool]: The requested ID, legacy-name, and unassigned lookups.
         """
         root = self.root.c
         matches: list[ColumnElement[bool]] = []
@@ -1195,7 +1248,12 @@ class AttackAnalyticsQueryCompiler:
             )
         if missing:
             matches.append(and_(root.operation_id.is_(None), root.operation.is_(None)))
-        return or_(*matches)
+        if len(matches) < 2:
+            return or_(*matches)
+        candidates = union_all(
+            *(select(root.id).select_from(self.root).where(match).correlate(None) for match in matches)
+        )
+        return root.id.in_(candidates)
 
     @staticmethod
     def _filter_values(*, values: list[str], index: int) -> FromClause:
@@ -1418,12 +1476,13 @@ class AttackAnalyticsQueryCompiler:
                 for name, value in values.items()
             }
         identifier_dimensions = [dimension for dimension in dimensions if dimension.name in self._IDENTIFIER_DIMENSIONS]
-        if self.dialect == "sqlite" and all(
+        if all(
             dimension.name in {AttackAnalyticsDimensionName.ATTACK_TYPE, AttackAnalyticsDimensionName.CONVERTER_TYPE}
             for dimension in identifier_dimensions
         ):
             # These normalized values always win over embedded JSON. Resolve
-            # completeness once per identifier, not again for every saved result.
+            # completeness once per identifier, not again for every saved result;
+            # other rows keep their embedded JSON in the legacy branches.
             for dimension in identifier_dimensions:
                 valid_atomic = valid_atomic.where(
                     AttackIdentifierEntry.class_name.isnot(None)
@@ -1477,7 +1536,7 @@ class AttackAnalyticsQueryCompiler:
             dialect=self.dialect, filters=AttackAnalyticsFilters(), root=facts, label_columns=label_columns
         )
 
-    def _profiles(self, sources: list[_Source], *, counts: bool = True) -> CTE:
+    def _profiles(self, sources: list[_Source], *, counts: bool = True, force_projection: bool = False) -> CTE:
         """
         Coalesce equal raw source tuples before expanding any array memberships.
 
@@ -1485,6 +1544,8 @@ class AttackAnalyticsQueryCompiler:
             sources (list[_Source]): Axis expressions, including scalar display labels and kinds.
             counts (bool): Include outcome and weight for charts. False selects only
                 distinct raw metadata for facets, with no outcome aggregation.
+            force_projection (bool): Project every grouping key on SQL Server, for sources
+                read from a CTE that SQL Server inlines with its JSON subqueries.
 
         Returns:
             CTE: One row per raw source/display tuple and outcome, with ``weight``
@@ -1500,7 +1561,9 @@ class AttackAnalyticsQueryCompiler:
                 values.append(self._grouping_text(source.label).label(f"display{index}"))
                 if source.kind is not None:
                     values.append(self._grouping_text(source.kind).label(f"source_kind{index}"))
-        origin, values = self._grouping_projection(origin=self._from, values=values, name="profile_values")
+        origin, values = self._grouping_projection(
+            origin=self._from, values=values, name="profile_values", force=force_projection
+        )
         if not counts:
             return select(*values).select_from(origin).where(*conditions).distinct().cte("analytics_profiles")
         weight = func.sum(self.root.c.analytics_weight) if "analytics_weight" in self.root.c else func.count()
@@ -1556,8 +1619,7 @@ class AttackAnalyticsQueryCompiler:
             source = sources[index]
             raw = profiles.c[f"source{index}"]
             if source.array:
-                items = JsonArrayItems(raw).table_valued(column("key"), column("value"), column("type"))
-                items = items.alias(f"{name}_items{index}")
+                items = self._array_items(raw=raw, name=f"{name}_items{index}")
                 origin = JsonArrayJoin(origin, items, true(), isouter=True)
                 kind, value, label = self._array_key(source=source, raw=raw, items=items)
             else:
@@ -1609,6 +1671,20 @@ class AttackAnalyticsQueryCompiler:
         if kind is None:
             kind = case((value.is_(None), "missing"), else_="value")
         return kind, self._collate(func.coalesce(key, "")), label
+
+    def _array_items(self, *, raw: ColumnElement[Any], name: str) -> FromClause:
+        """
+        Expand a saved array's members, yielding no rows for SQL NULL or a non-array value.
+
+        SQL Server's OPENJSON raises on scalar JSON such as a stored ``null``, even
+        when the row is already classified as missing, so it only receives arrays.
+        ``_array_key`` still classifies non-arrays from the raw value.
+
+        Returns:
+            FromClause: A correlated expansion exposing key, value, and type.
+        """
+        document = case((JsonIsArray(raw) == true(), raw)) if self.dialect == "mssql" else raw
+        return JsonArrayItems(document).table_valued(column("key"), column("value"), column("type")).alias(name)
 
     def _array_key(
         self, *, source: _Source, raw: ColumnElement[Any], items: FromClause

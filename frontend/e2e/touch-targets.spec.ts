@@ -452,6 +452,10 @@ async function installTouchTargetMocks(page: Page): Promise<void> {
       );
       return;
     }
+    if (apiPath === "/scenarios/modules") {
+      await route.fulfill(jsonResponse({ items: [] }));
+      return;
+    }
     if (apiPath === "/scenarios/runs/queue") {
       await route.fulfill(
         jsonResponse({
@@ -503,6 +507,84 @@ async function expectNoDocumentOverflow(page: Page): Promise<void> {
     dimensions.viewportWidth
   );
   expect(dimensions.bodyWidth).toBeLessThanOrEqual(dimensions.viewportWidth);
+}
+
+// Enough presets that the page scrolls, one of which needs attention.
+async function installOverflowingPresetMocks(page: Page): Promise<void> {
+  const healthy = Array.from({ length: 9 }, (_, index) => {
+    const entry = { entry_id: `22222222-2222-4222-8222-00000000000${index}`, preset_name: "overflow_scenario" };
+    return {
+      suite: { name: `overflow_preset_${index + 1}`, schema_version: 1, description: "Fills the page so it scrolls.", entries: [entry] },
+      origin: "stored",
+      version: "v1",
+      entry_statuses: [{ ...entry, origin: "stored", preset_version: "v1", issues: [] }],
+    };
+  });
+  const missing = { entry_id: "22222222-2222-4222-8222-000000000099", preset_name: "deleted_scenario" };
+  const broken = {
+    suite: { name: "overflow_broken", schema_version: 1, description: "References a scenario that was deleted.", entries: [missing] },
+    origin: "stored",
+    version: "v1",
+    entry_statuses: [{
+      ...missing,
+      origin: null,
+      preset_version: null,
+      issues: [{ field: "preset_name", message: "Scenario preset 'deleted_scenario' was not found." }],
+    }],
+  };
+  await page.route(/\/api\/scenario-suites(?:\?.*)?$/, async (route) => {
+    await route.fulfill(jsonResponse({ source: "touch-target-test", items: [...healthy, broken] }));
+  });
+  await page.route(/\/api\/scenario-presets(?:\?.*)?$/, async (route) => {
+    await route.fulfill(jsonResponse({
+      source: "touch-target-test",
+      items: [{
+        preset: {
+          name: "overflow_scenario",
+          scenario_name: "airt.jailbreak",
+          techniques: Array.from({ length: 12 }, (_, index) => `overflow_technique_${index + 1}`),
+        },
+        origin: "stored",
+        version: "v1",
+        issues: [],
+      }],
+    }));
+  });
+  await page.route(/\/api\/scenarios\/catalog\/[^/]+\/estimate$/, async (route) => {
+    await route.fulfill(jsonResponse({
+      status: "exact",
+      dataset_size: { kind: "bounded", value: 3 },
+      dataset_limit: { state: "scenario_default" },
+      estimated_attack_count: 3,
+      components: [],
+      datasets: [],
+      note: null,
+    }));
+  });
+}
+
+// A flex column that scrolls may shrink a banner below its content, leaving
+// its action under the next element.
+async function expectBannerUnclipped(banner: Locator, action: Locator): Promise<void> {
+  const fit = await banner.evaluate((element) => {
+    let scroller = element.parentElement;
+    while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) {
+      scroller = scroller.parentElement;
+    }
+    return {
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+      pageScrolls: scroller !== null && scroller.scrollHeight > scroller.clientHeight,
+    };
+  });
+  expect(fit.pageScrolls, "the page must scroll for this check to mean anything").toBe(true);
+  expect(fit.clientHeight, `banner keeps its content height ${JSON.stringify(fit)}`).toBeGreaterThanOrEqual(fit.scrollHeight);
+  const hitsAction = await action.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return hit !== null && (hit === element || element.contains(hit));
+  });
+  expect(hitsAction, "a tap on the banner action reaches it").toBe(true);
 }
 
 test.beforeEach(async ({ page }) => {
@@ -591,16 +673,14 @@ test.describe("Mobile touch targets", () => {
 
     await page.goto("/attack/history");
     await expect(
-      page.getByTestId("open-attack-home-attack-001")
+      page.getByTestId("attack-row-home-attack-001")
     ).toBeVisible();
 
     await expect(page.getByTestId("refresh-btn")).toHaveCount(0);
     await expectMinimumTouchTargets(
       page.locator(
         [
-          '[data-testid="attack-type-filter"]',
           '[data-testid="outcome-filter"]',
-          '[data-testid="converter-filter"]',
           '[data-testid="operator-filter"]',
           '[data-testid="operation-filter"]',
           '[data-testid="label-filter"]',
@@ -611,9 +691,13 @@ test.describe("Mobile touch targets", () => {
       page.getByRole("button", { name: "Open", exact: true })
     );
 
-    const openAttack = page.getByTestId("open-attack-home-attack-001");
+    const historyRow = page.getByTestId("attack-row-home-attack-001");
+    const openAttack = historyRow.getByRole("button", { name: /^Open attack:/ });
     await openAttack.scrollIntoViewIfNeeded();
     await expectMinimumTouchTarget(openAttack);
+    const targetDetails = historyRow.getByRole("button", { name: /^Identity for / });
+    await targetDetails.scrollIntoViewIfNeeded();
+    await expectMinimumTouchTarget(targetDetails);
     await expectMinimumTouchTarget(page.getByTestId("prev-page-btn"));
     await expectMinimumTouchTarget(page.getByTestId("next-page-btn"));
     await expectNoDocumentOverflow(page);
@@ -830,6 +914,107 @@ test.describe("Mobile touch targets", () => {
     await expectNoDocumentOverflow(page);
   });
 
+  test("keeps Scanner and Registry preset controls at least 44px", async ({ page }) => {
+    const entry = { entry_id: "11111111-1111-4111-8111-000000000001", preset_name: "mobile_smoke" };
+    await page.route(/\/api\/scenario-suites(?:\?.*)?$/, async (route) => {
+      await route.fulfill(jsonResponse({
+        source: "touch-target-test",
+        items: [{
+          suite: { name: "mobile_release_gate", schema_version: 1, description: "Runs before a release.", entries: [entry] },
+          origin: "stored",
+          version: "v1",
+          entry_statuses: [{ ...entry, origin: "stored", preset_version: "v1", issues: [] }],
+        }],
+      }));
+    });
+    await page.route(/\/api\/scenario-presets(?:\?.*)?$/, async (route) => {
+      await route.fulfill(jsonResponse({
+        source: "touch-target-test",
+        items: [{
+          preset: {
+            name: "mobile_smoke",
+            scenario_name: "airt.jailbreak",
+            // Enough techniques that the row clips them and offers its details toggle.
+            techniques: Array.from({ length: 12 }, (_, index) => `mobile_touch_target_technique_${index + 1}`),
+          },
+          origin: "stored",
+          version: "v1",
+          issues: [],
+        }],
+      }));
+    });
+    await page.route(/\/api\/scenarios\/catalog\/[^/]+\/estimate$/, async (route) => {
+      await route.fulfill(jsonResponse({
+        status: "exact",
+        dataset_size: { kind: "bounded", value: 3 },
+        dataset_limit: { state: "scenario_default" },
+        estimated_attack_count: 3,
+        components: [],
+        datasets: [],
+        note: null,
+      }));
+    });
+
+    await page.goto("/scanner/presets");
+    await expectMinimumTouchTarget(page.getByRole("tab", { name: "Presets", exact: true }));
+    await expectMinimumTouchTarget(page.getByRole("button", { name: "Launch mobile_release_gate", exact: true }));
+    await expectMinimumTouchTarget(page.getByRole("button", { name: "Manage in Registry", exact: true }));
+    // Fluent sizes the Input wrapper, which is the area a finger hits.
+    await expectMinimumTouchTarget(page.getByRole("textbox", { name: "Search presets" }).locator(".."));
+    await page.getByRole("button", { name: /^mobile_release_gate 1 scenario/ }).click();
+    await expectMinimumTouchTarget(page.getByRole("button", { name: "Expand row details for airt.jailbreak" }));
+    await expectNoDocumentOverflow(page);
+
+    await page.goto("/registry/scenario-presets");
+    await expectMinimumTouchTarget(page.getByRole("button", { name: "New preset", exact: true }));
+    await expectMinimumTouchTarget(page.getByRole("button", { name: "Add scenario to mobile_release_gate", exact: true }));
+    await expectMinimumTouchTarget(page.getByRole("button", { name: "Edit mobile_release_gate", exact: true }));
+    await expectMinimumTouchTarget(page.getByRole("button", { name: "Delete mobile_release_gate", exact: true }));
+    const toggle = page.getByRole("button", { name: /^mobile_release_gate 1 scenario/ });
+    await expectMinimumTouchTarget(toggle);
+    await toggle.click();
+    await expectMinimumTouchTarget(page.getByRole("button", { name: "Edit mobile_smoke", exact: true }));
+    await expectMinimumTouchTarget(page.getByRole("button", { name: "Remove mobile_smoke from mobile_release_gate", exact: true }));
+    await expectMinimumTouchTarget(page.getByRole("button", { name: "Expand row details for airt.jailbreak" }));
+    await expectNoDocumentOverflow(page);
+  });
+
+  test("keeps preset attention banners whole when the preset list scrolls", async ({ page }) => {
+    await page.clock.install();
+    await installOverflowingPresetMocks(page);
+    let failSuiteReads = false;
+    await page.route(/\/api\/scenario-suites(?:\?.*)?$/, async (route) => {
+      if (!failSuiteReads) {
+        return route.fallback();
+      }
+      return route.fulfill({
+        ...jsonResponse({ detail: "Scenario suite store is unavailable: reading the preset database timed out after 30 seconds." }),
+        status: 503,
+      });
+    });
+
+    await page.goto("/registry/scenario-presets");
+    const banner = page.getByTestId("attention-banner");
+    await expect(banner).toBeVisible();
+    await expect(page.getByText("overflow_preset_9", { exact: true })).toBeVisible();
+    await expectBannerUnclipped(banner, banner.getByRole("button", { name: "Show", exact: true }));
+    await expectMinimumTouchTarget(banner.getByRole("button", { name: "Show", exact: true }));
+
+    await page.goto("/scanner/presets");
+    const notice = page.getByTestId("presets-hidden-notice");
+    await expect(notice).toBeVisible();
+    await expectBannerUnclipped(notice, notice.getByRole("button", { name: "Fix in Registry" }));
+
+    // A failed auto-refresh keeps the loaded presets, so the error sits above a scrolling list.
+    failSuiteReads = true;
+    await page.clock.runFor(61_000);
+    const reloadError = page.getByTestId("presets-load-error");
+    await expect(reloadError).toBeVisible();
+    await expect(reloadError).toContainText("Couldn't load presets");
+    await expect(page.getByText("overflow_preset_9", { exact: true })).toBeVisible();
+    await expectBannerUnclipped(reloadError, reloadError.getByRole("button", { name: "Retry" }));
+  });
+
   test("keeps closed dataset filters at least 44px", async ({ page }) => {
     await page.goto("/datasets");
     await expect(page.getByRole("heading", { name: "Datasets" })).toBeVisible();
@@ -887,5 +1072,19 @@ test.describe("Mobile touch targets", () => {
     await expectMinimumTouchTarget(
       tooltip.getByRole("button", { name: "Anchors Away!", exact: true })
     );
+  });
+});
+
+test.describe("Preset banners at desktop width", () => {
+  test.use({ viewport: { width: 1440, height: 1050 } });
+
+  test("keeps the attention banner whole once an open preset makes the page scroll", async ({ page }) => {
+    await installOverflowingPresetMocks(page);
+    await page.goto("/registry/scenario-presets");
+    const banner = page.getByTestId("attention-banner");
+    await expect(banner).toBeVisible();
+    await page.getByRole("button", { name: /^overflow_preset_1 1 scenario/ }).click();
+    await expect(page.getByRole("button", { name: "Edit overflow_scenario", exact: true })).toBeVisible();
+    await expectBannerUnclipped(banner, banner.getByRole("button", { name: "Show", exact: true }));
   });
 });

@@ -6,19 +6,21 @@
 import logging
 import os
 from hashlib import sha256
-from typing import Any
+from typing import TYPE_CHECKING, cast
 
 import yaml
 from azure.core.exceptions import AzureError
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from pyrit.backend.middleware.auth import AuthenticatedUser, require_admin
-from pyrit.backend.models.common import IdentifierStr, ProblemDetail
+from pyrit.backend.models import ProblemDetail
+from pyrit.backend.models.common import IdentifierStr
 from pyrit.backend.models.configuration import (
     ConfigurationFileContent,
     EnvironmentFileContent,
     EnvironmentFileListResponse,
     ReinitializeRequest,
+    RuntimeStatusResponse,
     UpdateConfigurationFileRequest,
     UpdateEnvironmentFileRequest,
 )
@@ -29,34 +31,37 @@ from pyrit.backend.services.configuration_file_service import (
 from pyrit.backend.services.environment_file_service import EnvironmentFileConflictError, EnvironmentFileService
 from pyrit.common.yaml_helper import safe_load_yaml
 from pyrit.exceptions import KeyVaultInitializationException
-from pyrit.setup.configuration_loader import ConfigurationLoader
+from pyrit.setup import ConfigurationLoader
+
+if TYPE_CHECKING:
+    from pyrit.backend.services.runtime_lifecycle import RuntimeLifecycle
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/config", tags=["config"], dependencies=[Depends(require_admin)])
 
 
 @router.get("/runtime")
-async def runtime_status_async(request: Request) -> dict[str, Any]:
+async def runtime_status_async(request: Request) -> RuntimeStatusResponse:
     """Return administrator-visible runtime status and outstanding work."""
-    return request.app.state.runtime_lifecycle.status()
+    runtime = cast("RuntimeLifecycle", request.app.state.runtime_lifecycle)
+    return runtime.status()
 
 
 @router.post("/runtime/apply", status_code=202)
-async def reinitialize_async(body: ReinitializeRequest, request: Request) -> dict[str, Any]:
+async def reinitialize_async(body: ReinitializeRequest, request: Request) -> RuntimeStatusResponse:
     """
     Apply saved configuration in the current backend process.
 
     Returns:
-        dict[str, Any]: Accepted operation or rejection status.
+        RuntimeStatusResponse: Accepted operation or rejection status.
     """
-    result = request.app.state.runtime_lifecycle.begin_apply(
-        version=body.version,
-    )
+    runtime = cast("RuntimeLifecycle", request.app.state.runtime_lifecycle)
+    result = runtime.begin_apply(version=body.version)
     _audit_configuration_access(
         request=request,
         action="apply",
         source="runtime",
-        outcome=result["outcome"],
+        outcome=result.outcome,
         version=body.version,
     )
     return result

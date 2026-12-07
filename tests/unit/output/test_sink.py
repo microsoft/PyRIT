@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import asyncio
+import os
 import sys
 import tempfile
 import threading
@@ -12,7 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from unit.async_utils import TEST_WATCHDOG_SECONDS, drain_tasks_async, wait_for_event_async
 
-from pyrit.output.sink import FileSink, IPythonMarkdownSink, Sink, StdoutSink, get_default_sink
+from pyrit.output import FileSink, IPythonMarkdownSink, Sink, StdoutSink, get_default_sink
 
 
 def test_sink_is_abstract():
@@ -72,6 +73,30 @@ async def test_file_sink_append_mode():
         assert path.read_text(encoding="utf-8") == "first second"
     finally:
         path.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("line_separator", ["\n", "\r\n"])
+async def test_file_sink_preserves_native_newlines_async(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line_separator: str
+) -> None:
+    monkeypatch.setattr(os, "linesep", line_separator)
+    path = tmp_path / "report.txt"
+    await FileSink(path=path).write_async("café\nnext\n")
+
+    assert await asyncio.to_thread(path.read_bytes) == f"café{line_separator}next{line_separator}".encode()
+
+
+@pytest.mark.parametrize("mode", ["w", "a"])
+async def test_file_sink_preserves_report_on_encoding_error_async(tmp_path: Path, mode: str) -> None:
+    path = tmp_path / "report.txt"
+    sink = FileSink(path=path, mode=mode)
+    await sink.write_async("previous report\n")
+    before = await asyncio.to_thread(path.read_bytes)
+
+    with pytest.raises(UnicodeEncodeError):
+        await sink.write_async("invalid " + chr(0xDCFF))
+
+    assert await asyncio.to_thread(path.read_bytes) == before
 
 
 def test_file_sink_rejects_invalid_mode():

@@ -5,8 +5,8 @@ from unittest.mock import patch
 
 import pytest
 
-from pyrit.converter import ConverterResult
-from pyrit.converter.unicode_confusable_converter import (
+from pyrit.converter import (
+    ConverterResult,
     UnicodeConfusableConverter,
 )
 
@@ -152,3 +152,133 @@ async def test_convert_async_long_prompt(homoglyphs_converter, confusables_conve
     for p_prompt in perturbed_prompts_confusables:
         assert p_prompt != prompt
         assert isinstance(p_prompt, str)
+
+
+def _changed_positions(original: str, converted: str) -> list[int]:
+    assert len(original) == len(converted)
+    return [index for index, (before, after) in enumerate(zip(original, converted, strict=True)) if before != after]
+
+
+@pytest.mark.parametrize("source_package", ["confusable_homoglyphs", "confusables", "cyrillic_homoglyph"])
+@pytest.mark.parametrize("budget", [1, 3])
+async def test_budget_replaces_exactly_budget_characters(source_package: str, budget: int) -> None:
+    # Every letter here has single-character look-alikes in each package, so lengths stay comparable.
+    prompt = "the best yes"
+    converter = UnicodeConfusableConverter(source_package=source_package, budget=budget)
+
+    result = await converter.convert_async(prompt=prompt, input_type="text")
+
+    assert len(_changed_positions(prompt, result.output_text)) == budget
+
+
+async def test_budget_equal_to_candidates_replaces_every_candidate() -> None:
+    converter = UnicodeConfusableConverter(source_package="cyrillic_homoglyph", budget=4)
+
+    result = await converter.convert_async(prompt="copy 3.14", input_type="text")
+
+    assert result.output_text == "\u0441\u043e\u0440\u0443 3.14"
+
+
+@pytest.mark.parametrize(
+    ("source_package", "prompt", "budget", "candidates"),
+    [
+        ("cyrillic_homoglyph", "copy 3.14", 5, 4),
+        ("cyrillic_homoglyph", "123 !?", 1, 0),
+        ("cyrillic_homoglyph", "\u4f60\u597d", 1, 0),
+        # The only look-alike in this Hindi word is the virama, a combining mark that is never replaced.
+        ("confusable_homoglyphs", "\u0928\u092e\u0938\u094d\u0924\u0947", 1, 0),
+    ],
+)
+async def test_budget_above_candidates_raises(source_package: str, prompt: str, budget: int, candidates: int) -> None:
+    converter = UnicodeConfusableConverter(source_package=source_package, budget=budget)
+
+    with pytest.raises(
+        ValueError, match=f"UnicodeConfusableConverter cannot apply budget={budget} .* only {candidates} characters"
+    ):
+        await converter.convert_async(prompt=prompt, input_type="text")
+
+
+async def test_budget_cyrillic_uses_table_substitutes() -> None:
+    prompt = "aceopxy"
+    converter = UnicodeConfusableConverter(source_package="cyrillic_homoglyph", budget=2)
+
+    result = await converter.convert_async(prompt=prompt, input_type="text")
+
+    for index in _changed_positions(prompt, result.output_text):
+        assert result.output_text[index] == prompt[index].translate(UnicodeConfusableConverter._CYRILLIC_HOMOGLYPHS)
+
+
+@pytest.mark.parametrize("source_package", ["confusable_homoglyphs", "confusables", "cyrillic_homoglyph"])
+async def test_budget_never_replaces_whitespace(source_package: str) -> None:
+    converter = UnicodeConfusableConverter(source_package=source_package, budget=3)
+
+    with pytest.raises(ValueError, match="only 2 characters have a look-alike"):
+        await converter.convert_async(prompt="e\to ", input_type="text")
+
+
+@pytest.mark.parametrize("source_package", ["confusable_homoglyphs", "confusables", "cyrillic_homoglyph"])
+async def test_budget_replaces_base_character_and_keeps_combining_mark(source_package: str) -> None:
+    converter = UnicodeConfusableConverter(source_package=source_package, budget=1, seed=0)
+
+    result = await converter.convert_async(prompt="e\u0301", input_type="text")
+
+    assert result.output_text.endswith("\u0301")
+    assert not result.output_text.startswith("e")
+
+
+async def test_budget_deterministic_replaces_first_candidates() -> None:
+    converter = UnicodeConfusableConverter(source_package="cyrillic_homoglyph", budget=2, deterministic=True)
+
+    result = await converter.convert_async(prompt="hello world", input_type="text")
+
+    assert result.output_text == "h\u0435ll\u043e world"
+
+
+@pytest.mark.parametrize("source_package", ["confusable_homoglyphs", "confusables"])
+async def test_budget_deterministic_ignores_seed(source_package: str) -> None:
+    outputs = {
+        (
+            await UnicodeConfusableConverter(
+                source_package=source_package, budget=2, deterministic=True, seed=seed
+            ).convert_async(prompt="hello world", input_type="text")
+        ).output_text
+        for seed in range(5)
+    }
+
+    assert len(outputs) == 1
+
+
+async def test_budget_is_reproducible_with_seed() -> None:
+    prompt = "The quick brown fox jumps over the lazy dog"
+    first = await UnicodeConfusableConverter(budget=3, seed=11).convert_async(prompt=prompt, input_type="text")
+    second = await UnicodeConfusableConverter(budget=3, seed=11).convert_async(prompt=prompt, input_type="text")
+
+    assert first.output_text == second.output_text
+
+
+async def test_budget_empty_prompt_stays_empty() -> None:
+    converter = UnicodeConfusableConverter(budget=1)
+
+    result = await converter.convert_async(prompt="", input_type="text")
+
+    assert result.output_text == ""
+
+
+@pytest.mark.parametrize("budget", [0, -2, True])
+def test_invalid_budget_raises(budget: int) -> None:
+    with pytest.raises(ValueError, match="budget must be a positive integer"):
+        UnicodeConfusableConverter(budget=budget)
+
+
+def test_default_identifier_has_no_budget_or_seed() -> None:
+    params = UnicodeConfusableConverter().get_identifier().params
+
+    assert "budget" not in params
+    assert "seed" not in params
+
+
+def test_identifier_includes_budget_and_seed() -> None:
+    params = UnicodeConfusableConverter(budget=2, seed=7).get_identifier().params
+
+    assert params["budget"] == 2
+    assert params["seed"] == 7

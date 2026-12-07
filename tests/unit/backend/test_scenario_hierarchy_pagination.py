@@ -14,9 +14,8 @@ from sqlalchemy import text
 from sqlalchemy.dialects import sqlite
 
 from pyrit.backend.main import app
-from pyrit.backend.services.attack_service import AttackService
+from pyrit.backend.services import AttackService, ScenarioRunService
 from pyrit.backend.services.message_send_service import MessageSendService
-from pyrit.backend.services.scenario_run_service import ScenarioRunService
 from pyrit.memory import SQLiteMemory, set_message_piece_sha256_async
 from pyrit.models import (
     AttackOutcome,
@@ -336,6 +335,34 @@ async def test_child_cursors_reject_other_nodes_and_reordered_references_async(s
             attack_result_id=parent.attack_result_id,
             children_cursor=first.next_children_cursor,
         )
+
+
+async def test_child_cursor_survives_parent_updates_that_keep_the_children_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    run_id = await _store_run_async(sqlite_instance)
+    children = [_result(run_id=run_id, index=index) for index in (1, 2)]
+    parent = _result(run_id=run_id, index=0, child_ids=[child.attack_result_id for child in children])
+    await sqlite_instance.add_attack_results_to_memory_async(attack_results=[parent, *children])
+    service = ScenarioRunService(memory=sqlite_instance)
+    first = await service.get_run_hierarchy_node_async(
+        scenario_result_id=run_id, attack_result_id=parent.attack_result_id, max_immediate_children=1
+    )
+    assert first is not None
+    assert first.next_children_cursor is not None
+    # Setting the outcome (like PATCH /api/attacks/{id} does) moves the timestamp but not the children.
+    await sqlite_instance.update_attack_result_by_id_async(
+        attack_result_id=parent.attack_result_id,
+        update_fields={"outcome": "failure", "timestamp": datetime(2030, 1, 1, tzinfo=UTC)},
+    )
+    second = await service.get_run_hierarchy_node_async(
+        scenario_result_id=run_id,
+        attack_result_id=parent.attack_result_id,
+        max_immediate_children=1,
+        children_cursor=first.next_children_cursor,
+    )
+    assert second is not None
+    assert [child.attack_result_id for child in second.children] == [children[1].attack_result_id]
 
 
 async def test_api_journey_loads_only_the_selected_saved_conversation_async(

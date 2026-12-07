@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pyrit.datasets.seed_datasets.remote.odin_dataset import (
+from pyrit.datasets.seed_datasets.remote import (
     ODINSecurityBoundary,
     ODINSeverity,
     ODINTaxonomyCategory,
@@ -195,6 +195,27 @@ class TestODINDatasetFetch:
             loader = _ODINDataset()
             with pytest.raises(ValueError, match="API key is required"):
                 await loader.fetch_dataset_async()
+
+    async def test_fetch_strips_api_key_whitespace(self, api_key, single_page_response):
+        loader = _ODINDataset(api_key=f"{api_key}\n")
+        mock_resp = _make_mock_response(json_data=single_page_response)
+
+        with patch("requests.get", return_value=mock_resp) as mock_get:
+            await loader.fetch_dataset_async(cache=False)
+
+        assert mock_get.call_args.kwargs["headers"]["Authorization"] == api_key
+
+    async def test_fetch_rejects_invalid_api_key_without_the_value(self):
+        loader = _ODINDataset(api_key=" odin_SECRET\rmarker")
+
+        with (
+            patch("requests.get") as mock_get,
+            pytest.raises(ValueError, match="0DIN_API_KEY") as raised,
+        ):
+            await loader.fetch_dataset_async(cache=False)
+
+        assert "odin_SECRET" not in str(raised.value)
+        mock_get.assert_not_called()
 
     async def test_fetch_returns_seed_dataset(self, api_key, single_page_response):
         loader = _ODINDataset(api_key=api_key)

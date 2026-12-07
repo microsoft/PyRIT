@@ -19,9 +19,9 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import ConnectionPoolEntry, StaticPool
 
-from pyrit.common.singleton import Singleton
-from pyrit.memory import CentralMemory, MemoryInterface, SQLiteMemory, migration
-from pyrit.memory.memory_models import Base, PromptMemoryEntry
+from pyrit.common import Singleton
+from pyrit.memory import CentralMemory, MemoryInterface, PromptMemoryEntry, SQLiteMemory, migration
+from pyrit.memory.memory_models import Base, DatasetLifecycleLock
 from pyrit.memory.memory_session import MemorySession
 from pyrit.models import MessagePiece
 from unit import conftest as unit_fixtures
@@ -60,7 +60,7 @@ async def test_concurrent_sqlite_tests_release_workers_after_watchdog_async(tmp_
             event.remove(MemorySession, "after_flush", pause_after_flush)
 
     try:
-        await asyncio.to_thread(Base.metadata.create_all, memory.engine)
+        await asyncio.to_thread(migration.run_schema_migrations, engine=memory.engine)
         with patch.object(module, "wait_for_completion_async", side_effect=expire_async):
             with pytest.raises(TimeoutError, match="forced watchdog expiry"):
                 if operation == "branch":
@@ -208,7 +208,8 @@ async def test_sqlite_instance_isolates_rows_schema_and_results(
             assert "fixture_column" not in {column["name"] for column in inspector.get_columns("SeedPromptEntries")}
             with memory.engine.begin() as connection:
                 for table in Base.metadata.sorted_tables:
-                    assert connection.execute(select(func.count()).select_from(table)).scalar_one() == 0
+                    expected = 1 if table is DatasetLifecycleLock.__table__ else 0
+                    assert connection.execute(select(func.count()).select_from(table)).scalar_one() == expected
                 assert (
                     connection.execute(text("SELECT version_num FROM pyrit_memory_alembic_version")).scalar_one()
                     != "fixture_revision"
@@ -272,6 +273,31 @@ async def test_sqlite_instance_does_not_modify_an_existing_database(sqlite_templ
         assert SQLiteMemory() is previous
         assert CentralMemory.get_memory_instance() is previous
         assert (await previous.get_message_pieces_async())[0].original_value == "previous data"
+
+
+@pytest.mark.parametrize(
+    "error", [RuntimeError("initialization interrupted"), pytest.fail.Exception("Timeout")], ids=["runtime", "timeout"]
+)
+async def test_sqlite_instance_preserves_initialization_error(
+    *, sqlite_template: sqlite3.Connection, sqlite_connections: list[sqlite3.Connection], error: BaseException
+) -> None:
+    previous_memory = MagicMock(spec=SQLiteMemory)
+    previous_central = MagicMock(spec=SQLiteMemory)
+    with (
+        patch.dict(Singleton._instances, {SQLiteMemory: previous_memory}),
+        patch.object(CentralMemory, "_memory_instance", previous_central),
+        patch.object(SQLiteMemory, "_init_storage_io", side_effect=error),
+        patch.object(
+            SQLiteMemory, "dispose_engine_async", autospec=True, side_effect=SQLiteMemory.dispose_engine_async
+        ) as dispose,
+    ):
+        with pytest.raises(type(error), match=re.escape(str(error))):
+            async with _sqlite_instance(sqlite_template=sqlite_template):
+                pytest.fail("fixture yielded after failed initialization")
+        dispose.assert_not_called()
+        assert sqlite_connections == []
+        assert Singleton._instances[SQLiteMemory] is previous_memory
+        assert CentralMemory.get_memory_instance() is previous_central
 
 
 @pytest.mark.parametrize("failure", ["backup", "test"])

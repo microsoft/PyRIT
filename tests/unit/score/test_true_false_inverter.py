@@ -2,13 +2,13 @@
 # Licensed under the MIT license.
 
 import os
+from typing import assert_type
 from unittest.mock import MagicMock, patch
 
 import pytest
 from unit.mocks import get_image_message_piece, store_message_async
 
-from pyrit.memory.central_memory import CentralMemory
-from pyrit.memory.memory_interface import MemoryInterface
+from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import MessagePiece
 from pyrit.score import (
     MessageScorable,
@@ -48,8 +48,7 @@ async def test_substring_scorer_score(patch_central_database, sub_string: str):
 
     assert len(score) == 1
 
-    # score_value should be the opposite of substring scorer since results are inverted
-    assert score[0].score_value != str(sub_string in full_text)
+    assert score[0].get_value() is (sub_string not in full_text)
     assert score[0].score_type == "true_false"
     assert score[0].score_category == ["new_category"]
     assert score[0].message_piece_id is None
@@ -94,5 +93,24 @@ def test_with_scorer_block_policy_returns_self_when_already_compliant(patch_cent
     sub_scorer = SubStringScorer(substring="test")
     sub_scorer.raise_if_scorer_blocks = True
     scorer = TrueFalseInverterScorer(scorer=sub_scorer)
+
+    assert scorer.with_scorer_block_policy(raise_if_scorer_blocks=True) is scorer
+
+
+def test_with_scorer_block_policy_returns_subclass(patch_central_database):
+    """Self-typed with_scorer_block_policy preserves the subclass (PyRIT #4504)."""
+
+    class _SubScorer(TrueFalseInverterScorer):
+        pass
+
+    sub_scorer = SubStringScorer(substring="test")
+    sub_scorer.raise_if_scorer_blocks = True
+    scorer = _SubScorer(scorer=sub_scorer)
+
+    scoped = scorer.with_scorer_block_policy(raise_if_scorer_blocks=False)
+    assert_type(scoped, _SubScorer)
+    assert isinstance(scoped, _SubScorer)
+    assert scoped is not scorer
+    assert scoped._scorer.raise_if_scorer_blocks is False
 
     assert scorer.with_scorer_block_policy(raise_if_scorer_blocks=True) is scorer

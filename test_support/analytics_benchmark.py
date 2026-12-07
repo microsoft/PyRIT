@@ -65,6 +65,7 @@ def benchmark_directory(tmp_path: Path) -> Iterator[Path]:
                     "initializers": ["technique"],
                     "initialization_scripts": [],
                     "custom_initializers_source": str(directory / "initializers"),
+                    "registry_recipes_source": str(directory / "registry_recipes"),
                     "silent": True,
                 }
             ),
@@ -146,12 +147,15 @@ def percentile95(values: Sequence[float]) -> float:
 class AnalyticsBenchmark:
     """Run independent HTTP callers, native async queries, and concurrent native writes."""
 
+    # Five concurrent full-table reports contend for CPU and memory bandwidth even across
+    # processes. Reports stay below their 5 s execution timeout; quick-lane requests are
+    # bounded by their 1 s execution timeout, which excludes up to 1 s of admission wait.
     LIMITS: ClassVar[dict[str, float]] = {
-        "report_attack": 2.0,
-        "report_converter": 2.0,
-        "facet": 0.5,
-        "page": 0.5,
-        "continuation": 0.5,
+        "report_attack": 4.0,
+        "report_converter": 4.0,
+        "facet": 1.0,
+        "page": 1.0,
+        "continuation": 1.0,
     }
     PAGE_SIZE: ClassVar[int] = 25
     RANDOM_SEED: ClassVar[int] = 20260914
@@ -231,8 +235,8 @@ class AnalyticsBenchmark:
     async def _seed_async(self) -> None:
         from sqlalchemy import insert
 
+        from pyrit.memory import AttackResultEntry
         from pyrit.memory.analytics_identity_v1 import ObjectiveTargetAnalyticsIdentityV1
-        from pyrit.memory.memory_models import AttackResultEntry
         from pyrit.models import AttackResultMetadata, AttackResultRole, Operation
 
         memory = self.memory
@@ -485,7 +489,7 @@ class AnalyticsBenchmark:
     async def _write_async(self) -> None:
         from sqlalchemy import insert, update
 
-        from pyrit.memory.memory_models import AttackResultEntry
+        from pyrit.memory import AttackResultEntry
 
         transaction = 0
         try:
@@ -539,7 +543,7 @@ class AnalyticsBenchmark:
     async def _verify_final_async(self) -> None:
         from sqlalchemy import func, select
 
-        from pyrit.memory.memory_models import AttackResultEntry
+        from pyrit.memory import AttackResultEntry
 
         async with await self.memory.get_session_async() as session:
             rows = await session.execute(

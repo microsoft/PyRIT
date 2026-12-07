@@ -5,7 +5,7 @@ import json
 import logging
 import pathlib
 
-from pyrit.common.apply_defaults import REQUIRED_VALUE, apply_defaults
+from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter.llm_generic_text_converter import LLMGenericTextConverter
 from pyrit.exceptions import (
@@ -99,6 +99,9 @@ class VariationConverter(LLMGenericTextConverter):
         cleaned = remove_markdown_json(response_text)
         try:
             parsed = json.loads(cleaned)
-            return str(parsed[0])
-        except (json.JSONDecodeError, IndexError, KeyError, TypeError):
-            raise InvalidJsonException(message=f"Invalid JSON response: {cleaned}") from None
+        except json.JSONDecodeError:
+            parsed = None
+        # A JSON string can be indexed too, so check the shape before taking the first item.
+        if not isinstance(parsed, list) or not parsed or not isinstance(parsed[0], str):
+            raise InvalidJsonException(message=f"Invalid JSON response: {cleaned}")
+        return parsed[0]

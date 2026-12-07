@@ -6,10 +6,11 @@ import { MemoryRouter } from 'react-router'
 
 import { attacksApi, targetsApi } from '@/services/api'
 import { makeTarget } from '@/test-utils/targetFixtures'
-import type { AttackMetadata, AttackSummary, ConversationMessagesResponse, RegisteredComponentReference, ScorerInstance } from '@/types'
+import type { AttackMetadata, AttackSummary, ConversationMessagesResponse, RegisteredComponentReference, ScorerInstance, TargetInfo } from '@/types'
 import { DEFAULT_USER_PREFERENCES, readUserPreferences, writeUserPreferences } from '@/utils/userPreferences'
 
 import App from './App'
+import '@/test-utils/preloadLazyScreens'
 
 const mockGetActiveAccount = jest.fn()
 const mockMsalInstance = { getActiveAccount: mockGetActiveAccount }
@@ -78,7 +79,7 @@ const savedAttack: AttackSummary = {
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
   target: {
-    target_type: 'TextTarget',
+    target_type: 'OpenAIChatTarget',
     target_registry_name: 'target-b',
     identifier_hash: targetB.identifier.hash,
   },
@@ -180,13 +181,49 @@ describe('App target selection with the chat composer', () => {
     expect(screen.queryByRole('combobox', { name: 'Objective target' })).not.toBeInTheDocument()
     await waitFor(() => expect(readUserPreferences('tenant:alice').lastUsedTargets?.objective?.registryName).toBe('target-b'))
     await user.click(screen.getByRole('link', { name: 'Open new chat' }))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Objective target' })).toHaveValue('target-a'))
+    await user.click(screen.getByRole('button', { name: 'New attack', exact: true }))
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Objective target' })).toHaveValue('target-b'))
+  })
+
+  it('does not offer an SDK-only target or restore it as the last-used target', async () => {
+    const sdkTarget = makeTarget({
+      target_registry_name: 'sdk-demo', target_type: 'TextTarget',
+      capabilities: { supports_multi_turn: true },
+    })
+    saveDefault('alice', sdkTarget)
+    jest.mocked(targetsApi.listTargets).mockResolvedValue({
+      items: [sdkTarget, targetA], pagination: { limit: 200, has_more: false },
+    })
+    render(<App />, { wrapper: TestWrapper })
+    const selector = await screen.findByRole('combobox', { name: 'Objective target' })
+    await waitFor(() => expect(selector).toBeEnabled())
+    expect(selector).toHaveValue('')
+    expect(screen.queryByRole('option', { name: /sdk-demo/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /target-a/ })).toBeInTheDocument()
+  })
+
+  it('keeps saved TextTarget history readable without allowing another send', async () => {
+    const user = userEvent.setup()
+    const sdkInfo: TargetInfo = {
+      target_type: 'TextTarget', target_registry_name: 'target-b', identifier_hash: targetB.identifier.hash,
+    }
+    jest.mocked(attacksApi.getAttack).mockResolvedValue({ ...savedAttack, target: sdkInfo })
+    jest.mocked(attacksApi.getAttackMetadata).mockResolvedValue({ ...savedMetadata, target: sdkInfo })
+    render(<App />, { wrapper: TestWrapper })
+    await user.click(screen.getByRole('link', { name: 'Open saved chat' }))
+    expect(await screen.findByText('Saved reply from target B')).toBeInTheDocument()
+    expect(screen.getByTestId('target-resolution-unavailable-banner')).toHaveTextContent('unavailable in the GUI. Sending is disabled')
+    expect(screen.queryByPlaceholderText('Type prompt here')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Send message' })).not.toBeInTheDocument()
+    expect(targetsApi.getTarget).not.toHaveBeenCalled()
+    expect(attacksApi.submitMessageSend).not.toHaveBeenCalled()
   })
 
   it('selects a new-chat target from the badge without changing the default', async () => {
     const user = userEvent.setup()
     render(<App />, { wrapper: TestWrapper })
-    const selector = screen.getByRole('combobox', { name: 'Objective target' })
+    const selector = await screen.findByRole('combobox', { name: 'Objective target' })
     await waitFor(() => expect(selector).toBeEnabled())
     await user.selectOptions(selector, 'target-b')
     expect(selector).toHaveValue('target-b')
@@ -216,7 +253,7 @@ describe('App target selection with the chat composer', () => {
     saveDefault('alice', targetA)
     jest.mocked(attacksApi.createAttack).mockResolvedValue(savedAttack)
     render(<App />, { wrapper: TestWrapper })
-    const selector = screen.getByRole('combobox', { name: 'Objective target' })
+    const selector = await screen.findByRole('combobox', { name: 'Objective target' })
     await waitFor(() => expect(selector).toHaveValue('target-a'))
     await user.selectOptions(selector, 'target-b')
     await user.type(screen.getByPlaceholderText('Type prompt here'), 'Prompt for B')
@@ -328,7 +365,7 @@ describe('App target selection with the chat composer', () => {
       isAxiosError: true, response: { status: 409, data: { detail: 'Configured scorer is unavailable.' } },
     })
     render(<App />, { wrapper: TestWrapper })
-    const target = screen.getByRole('combobox', { name: 'Objective target', exact: true })
+    const target = await screen.findByRole('combobox', { name: 'Objective target', exact: true })
     await waitFor(() => expect(target).toBeEnabled())
     await user.selectOptions(target, 'target-a')
     await user.click(screen.getByRole('button', { name: 'Add objective', exact: true }))

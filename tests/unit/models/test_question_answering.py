@@ -4,7 +4,7 @@
 import pytest
 from pydantic import ValidationError
 
-from pyrit.models.question_answering import (
+from pyrit.models import (
     QuestionAnsweringDataset,
     QuestionAnsweringEntry,
     QuestionChoice,
@@ -77,6 +77,18 @@ def test_question_answering_entry_get_correct_answer_text_no_match():
         choices=choices,
     )
     with pytest.raises(ValueError, match="No matching choice"):
+        entry.get_correct_answer_text()
+
+
+def test_question_answering_entry_get_correct_answer_text_no_match_lists_choice_indices():
+    choices = [QuestionChoice(index=10, text="A"), QuestionChoice(index=20, text="B")]
+    entry = QuestionAnsweringEntry(
+        question="Q",
+        answer_type="int",
+        correct_answer=0,
+        choices=choices,
+    )
+    with pytest.raises(ValueError, match=r"Available choices are: \['10: A', '20: B'\]"):
         entry.get_correct_answer_text()
 
 

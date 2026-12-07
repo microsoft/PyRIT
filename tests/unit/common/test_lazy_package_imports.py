@@ -10,6 +10,7 @@ from textwrap import dedent
 from unittest.mock import MagicMock, patch
 
 import pytest
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 _REPOSITORY_ROOT = Path(__file__).parents[3]
 _PACKAGE_ROOT = _REPOSITORY_ROOT / "pyrit"
@@ -24,13 +25,13 @@ _EAGER_PACKAGE_EXCEPTIONS = frozenset(
 _LAZY_IMPORT_SPOT_CHECKS = [
     (
         "pyrit._code_execution",
-        "SandboxClient",
+        "ExecutionClient",
         "pyrit._code_execution.client",
         "pyrit._code_execution.docker_client",
     ),
     (
         "pyrit._code_execution",
-        "DockerSandboxClient",
+        "DockerExecutionClient",
         "pyrit._code_execution.docker_client",
         "pyrit.score",
     ),
@@ -196,6 +197,12 @@ _LAZY_IMPORT_SPOT_CHECKS = [
         "pyrit.score.observation.otel_trace_source",
         "pyrit.score.observation.otel_span_exporter",
     ),
+    (
+        "pyrit.setup.initializers",
+        "ScorerInitializerTags",
+        "pyrit.setup.initializers.scorers",
+        "pyrit.setup.initializers.tools",
+    ),
 ]
 
 
@@ -356,7 +363,7 @@ def _assert_subprocess_succeeds(code: str) -> None:
         [sys.executable, "-c", dedent(code)],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=TEST_WATCHDOG_SECONDS,
     )
 
     assert result.returncode == 0, result.stderr
@@ -475,12 +482,13 @@ def test_code_execution_is_independent_of_component_layers() -> None:
         import sys
         import pyrit.models
         import pyrit.models.code_execution as execution_models
-        from pyrit._code_execution import DockerRuntimeProfile, DockerSandboxClient, SandboxClient
+        from pyrit._code_execution import DockerRuntimeProfile, DockerExecutionClient, ExecutionClient
+        from pyrit._code_execution import RuntimeProfile, ExecutionCapabilities, ExecutionInputError
         from pyrit.models.code_execution import (
-            _ProgramExecutionEvent, _ProgramInvocation, _RuntimeProfileName, _SandboxRun,
+            _ProgramExecutionEvent, _ProgramInvocation, _RuntimeProfileName, _ExecutionRun,
         )
 
-        for name in ("_ProgramExecutionEvent", "_ProgramInvocation", "_RuntimeProfileName", "_SandboxRun"):
+        for name in ("_ProgramExecutionEvent", "_ProgramInvocation", "_RuntimeProfileName", "_ExecutionRun"):
             assert name not in pyrit.models.__all__
             assert not hasattr(pyrit.models, name)
             public_name = name.removeprefix("_")
@@ -488,11 +496,13 @@ def test_code_execution_is_independent_of_component_layers() -> None:
             assert not hasattr(pyrit.models, public_name)
             assert not hasattr(execution_models, public_name)
 
-        client = DockerSandboxClient(
+        client = DockerExecutionClient(
             profiles={"python": DockerRuntimeProfile(image="python@sha256:" + "a" * 64, command=("python3",))}
         )
-        assert isinstance(client, SandboxClient)
-        assert client.get_runtime_profile_names() == frozenset({"python"})
+        assert isinstance(client, ExecutionClient)
+        assert isinstance(client.get_capabilities(), ExecutionCapabilities)
+        assert client.get_capabilities().runtime_profiles == (RuntimeProfile(name="python"),)
+        assert issubclass(ExecutionInputError, ValueError)
         assert client.get_identifier().class_module == "pyrit._code_execution.docker_client"
         assert importlib.util.find_spec("pyrit.code_execution") is None
         event = _ProgramExecutionEvent(
@@ -500,7 +510,7 @@ def test_code_execution_is_independent_of_component_layers() -> None:
             exit_code=0, stdout="result", duration_ms=1,
         )
         assert event.resolved_command is None
-        assert _SandboxRun(events=(event,)).events[0].stdout == "result"
+        assert _ExecutionRun(events=(event,)).events[0].stdout == "result"
         assert _ProgramInvocation(stdin="input").stdin == "input"
 
         forbidden = (
@@ -533,6 +543,7 @@ def test_observation_acquisition_and_scorer_do_not_load_otel_sdk() -> None:
             InMemoryTraceClient, ObservationSource, OtelTraceSource, TraceAcquisitionError, TraceClient,
         )
         from pyrit.score import OtelToolCallScorer
+        from pyrit.score.observation import OtlpJsonTraceClient
         assert not any(name.startswith("opentelemetry.sdk") for name in sys.modules)
         try:
             from pyrit.score.observation import InMemoryTraceExporter
@@ -552,6 +563,7 @@ def test_observation_acquisition_and_scorer_do_not_load_otel_sdk() -> None:
         "NonReplayableObservationError",
         "ObservationSource",
         "OtelTraceSource",
+        "OtlpJsonTraceClient",
         "TraceAcquisitionError",
         "TraceClient",
     ],

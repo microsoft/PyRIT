@@ -8,14 +8,18 @@ from unittest.mock import MagicMock, patch
 import pytest
 from azure.core.credentials import AccessToken
 
-from pyrit.auth.azure_auth import (
+from pyrit.auth import (
     AzureAuth,
     ensure_async_token_provider,
     get_azure_token_provider,
-    get_speech_config,
-    get_speech_config_from_default_azure_credential,
+    get_default_azure_scope,
     is_azure_ml_endpoint,
     is_azure_openai_endpoint,
+)
+from pyrit.auth.azure_auth import (
+    get_speech_config,
+    get_speech_config_from_default_azure_credential,
+    validate_speech_region_shape,
 )
 
 curr_epoch_time = int(time.time())
@@ -38,7 +42,7 @@ async def test_ensure_async_token_provider_preserves_string_and_awaitable_result
 
 def is_speechsdk_installed():
     try:
-        import azure.cognitiveservices.speech  # type: ignore[ty:unresolved-import]  # noqa: F401
+        import azure.cognitiveservices.speech  # type: ignore[ty:import-not-found]  # noqa: F401
 
         return True
     except ModuleNotFoundError:
@@ -185,6 +189,23 @@ def test_get_speech_config_insufficient_info_raises_error() -> None:
         get_speech_config(resource_id=None, key=None, region="test_region")
 
 
+@pytest.mark.parametrize(
+    ("region", "expected"),
+    [("eastus", "eastus"), ("EastUS", "EastUS"), ("usgovvirginia", "usgovvirginia"), (" westus2\n", "westus2")],
+)
+def test_validate_speech_region_shape_accepts_region_names(region: str, expected: str) -> None:
+    assert validate_speech_region_shape(region) == expected
+
+
+@pytest.mark.parametrize(
+    "region",
+    ["example.com#", "example.com/x?", "user@example.com", "eastus.example.com", "east us", "east-us", "east_us", ""],
+)
+def test_validate_speech_region_shape_rejects_anything_else(region: str) -> None:
+    with pytest.raises(ValueError, match="azure_speech_region must be an Azure region name"):
+        validate_speech_region_shape(region)
+
+
 def test_get_access_token_from_interactive_login_returns_token():
     from pyrit.auth.azure_auth import get_access_token_from_interactive_login
 
@@ -248,6 +269,18 @@ class TestIsAzureOpenAIEndpoint:
 
     def test_does_not_match_azure_ml_endpoint(self) -> None:
         assert is_azure_openai_endpoint("https://my-endpoint.inference.ml.azure.com") is False
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://my-resource.services.ai.azure.com/api/projects/my-project/openai/v1",
+        "https://my-resource.openai.azure.com/openai/v1",
+        "https://my-resource.cognitiveservices.azure.com",
+    ],
+)
+def test_get_default_azure_scope_uses_azure_ai_audience(endpoint: str) -> None:
+    assert get_default_azure_scope(endpoint) == "https://ai.azure.com/.default"
 
 
 class TestIsAzureMLEndpoint:

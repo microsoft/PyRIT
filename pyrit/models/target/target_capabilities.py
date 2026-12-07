@@ -19,10 +19,10 @@ they are not modeled on the typed identifier projections in
 
 from __future__ import annotations
 
-from enum import Enum
+from enum import StrEnum
 from typing import cast
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer, field_validator
 
 from pyrit.models.literals import PromptDataType  # noqa: TC001  (runtime-required by Pydantic field annotations)
 
@@ -33,8 +33,30 @@ _DEFAULT_TEXT_MODALITIES: frozenset[frozenset[PromptDataType]] = cast(
     "frozenset[frozenset[PromptDataType]]", frozenset({frozenset({"text"})})
 )
 
+#: The ``input_file_types`` entry that accepts every file, including types PyRIT cannot name.
+ANY_FILE_TYPE = "*/*"
 
-class CapabilityName(str, Enum):
+
+def _file_type_covers(*, accepted: str, file_type: str) -> bool:
+    """
+    Return whether an accepted file type covers ``file_type``.
+
+    Both are lowercase MIME types. ``*/*`` covers everything and ``text/*`` covers ``text/plain``
+    and ``text/*``; a specific type covers only itself.
+
+    Args:
+        accepted (str): An accepted MIME type or family.
+        file_type (str): The MIME type or family to check.
+
+    Returns:
+        bool: Whether ``accepted`` covers ``file_type``.
+    """
+    if accepted in (ANY_FILE_TYPE, file_type):
+        return True
+    return accepted.endswith("/*") and file_type.startswith(accepted[:-1])
+
+
+class CapabilityName(StrEnum):
     """
     Canonical identifiers for target capabilities.
 
@@ -49,7 +71,11 @@ class CapabilityName(str, Enum):
     EDITABLE_HISTORY = "supports_editable_history"
     SYSTEM_PROMPT = "supports_system_prompt"
     STREAMING_AUDIO = "supports_streaming_audio"
+    PREFILL = "supports_prefill"
+    TEMPERATURE = "supports_temperature"
     WEB_SEARCH = "supports_web_search"
+    FUNCTION_TOOLS = "supports_function_tools"
+    RESPONSES = "supports_responses"
 
 
 class TargetCapabilities(BaseModel):
@@ -100,6 +126,12 @@ class TargetCapabilities(BaseModel):
     #: Whether the target natively supports system prompts.
     supports_system_prompt: bool = False
 
+    #: Whether the adapter can send the full conversation, including the objective and a
+    #: caller-supplied trailing assistant prefix. This describes request support, not a
+    #: guarantee that the model continues the prefix as intended or that an attack succeeds.
+    #: Deployments that reject this request shape can disable it through custom configuration.
+    supports_prefill: bool = False
+
     #: Whether the target supports the streaming audio API: opening a long-lived
     #: streaming session via ``open_streaming_session`` that pushes user audio chunks,
     #: delivers VAD-committed audio to the attack for converter work, swaps committed
@@ -107,8 +139,20 @@ class TargetCapabilities(BaseModel):
     #: ``BargeInAttack``.
     supports_streaming_audio: bool = False
 
+    #: Whether this adapter and model mode support request-local temperature overrides.
+    supports_temperature: bool = False
+
     #: Whether web search is configured and available to this target.
     supports_web_search: bool = False
+
+    #: Whether function tools are configured and advertised to this target's model. Targets that
+    #: run tools set this from their configured tools, tool providers, and declared function tools.
+    supports_function_tools: bool = False
+
+    #: Whether the target replies to the requests it receives. Write-only targets
+    #: (e.g., ``TextTarget``) deliver each request without replying, so a send that
+    #: returns no response is a successful delivery rather than a missing response.
+    supports_responses: bool = True
 
     #: The input modalities supported by the target, as combinations of data types
     #: (e.g., ``{{"text"}, {"image_path", "text"}}``). Serialized as a sorted list of
@@ -118,6 +162,65 @@ class TargetCapabilities(BaseModel):
     #: The output modalities supported by the target, as combinations of data types.
     #: Serialized as a sorted list of sorted lists — see ``_sorted_modality_combinations``.
     output_modalities: frozenset[frozenset[PromptDataType]] = Field(default=_DEFAULT_TEXT_MODALITIES)
+
+    #: The file types the target accepts as ``binary_path`` input, as MIME types such as
+    #: ``application/pdf``. A family such as ``text/*`` accepts every type in it, and ``*/*``
+    #: accepts every file, including types PyRIT cannot name (sent as ``application/octet-stream``).
+    #: Applies only when ``input_modalities`` include ``binary_path``. Providers decide by MIME type,
+    #: and PyRIT derives it from the file extension. Entries are stored lowercase, and an entry
+    #: another entry already covers is dropped. Serialized as a sorted list.
+    input_file_types: frozenset[str] = Field(default=frozenset({ANY_FILE_TYPE}))
+
+    @field_validator("input_file_types")
+    @classmethod
+    def _normalize_input_file_types(cls, file_types: frozenset[str]) -> frozenset[str]:
+        """
+        Validate MIME types, lowercase them, and drop entries another entry covers.
+
+        Args:
+            file_types: The declared file types.
+
+        Returns:
+            frozenset[str]: The normalized file types.
+
+        Raises:
+            ValueError: If an entry is not a MIME type, a ``type/*`` family, or ``*/*``.
+        """
+        normalized = frozenset(file_type.strip().lower() for file_type in file_types)
+        for file_type in normalized:
+            kind, separator, subtype = file_type.partition("/")
+            if (
+                not separator
+                or not kind
+                or not subtype
+                or "/" in subtype
+                or ("*" in kind and file_type != ANY_FILE_TYPE)
+                or ("*" in subtype and subtype != "*")
+            ):
+                raise ValueError(
+                    f"Invalid file type '{file_type}'. Use a MIME type such as 'application/pdf', "
+                    f"a family such as 'text/*', or '{ANY_FILE_TYPE}' for any file."
+                )
+        return frozenset(
+            file_type
+            for file_type in normalized
+            if not any(
+                other != file_type and _file_type_covers(accepted=other, file_type=file_type) for other in normalized
+            )
+        )
+
+    @field_serializer("input_file_types")
+    def _sorted_file_types(self, file_types: frozenset[str]) -> list[str]:
+        """
+        Serialize the file types in a deterministic order.
+
+        Args:
+            file_types: The file types to serialize.
+
+        Returns:
+            list[str]: The sorted file types.
+        """
+        return sorted(file_types)
 
     @field_serializer("input_modalities", "output_modalities")
     def _sorted_modality_combinations(self, combinations: frozenset[frozenset[PromptDataType]]) -> list[list[str]]:
@@ -172,6 +275,21 @@ class TargetCapabilities(BaseModel):
             list[str]: Sorted unique output modality data types.
         """
         return sorted({str(data_type) for combo in self.output_modalities for data_type in combo})
+
+    def accepts_input_file_type(self, *, file_type: str) -> bool:
+        """
+        Return whether ``input_file_types`` covers a file type.
+
+        This does not check that ``binary_path`` input is supported.
+
+        Args:
+            file_type: A MIME type such as ``application/pdf``, or a family such as ``text/*``.
+
+        Returns:
+            bool: True if an accepted file type covers ``file_type``.
+        """
+        file_type = file_type.strip().lower()
+        return any(_file_type_covers(accepted=accepted, file_type=file_type) for accepted in self.input_file_types)
 
     def includes(self, *, capability: CapabilityName) -> bool:
         """

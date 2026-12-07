@@ -22,12 +22,14 @@ from pyrit.exceptions import (
     execution_context,
     remove_markdown_json,
 )
+from pyrit.executor.attack.core import (
+    resolve_adversarial_json_schema,
+    resolve_adversarial_system_prompt,
+)
 from pyrit.executor.attack.core.attack_config import (
     DEFAULT_ADVERSARIAL_FIRST_MESSAGE,
     DEFAULT_ADVERSARIAL_PROMPT_TEMPLATE,
     AttackAdversarialConfig,
-    resolve_adversarial_json_schema,
-    resolve_adversarial_system_prompt,
 )
 from pyrit.models import (
     JsonResponseConfig,
@@ -659,12 +661,15 @@ class _AdversarialConversationManager:
         """
         Render the first message with this manager's objective.
 
+        Rendering is strict: nothing renders the first message again, so a template that uses any
+        other parameter raises instead of sending unrendered template text.
+
         Returns:
             The rendered first-turn prompt text.
 
         Raises:
-            ValueError: If no first message is configured, or the first message references
-                ``objective`` but none was configured.
+            ValueError: If no first message is configured, the first message references
+                ``objective`` but none was configured, or it uses another parameter.
         """
         template = self._adversarial_first_user_message
         if template is None:
@@ -672,7 +677,7 @@ class _AdversarialConversationManager:
         needs_objective = "objective" in (template.parameters or []) or "objective" in template.value
         if self._objective is None and needs_objective:
             raise ValueError("No objective configured to render the first message")
-        return template.render_template_value_silent(objective=self._objective)
+        return template.render_template_value(objective=self._objective)
 
     def _render_adversarial_prompt(self, *, score: Score | None, last_response: Message) -> str:
         """

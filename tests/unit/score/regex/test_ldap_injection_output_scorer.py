@@ -1,15 +1,15 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import re
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pyrit.memory import CentralMemory, SQLiteMemory
-from pyrit.memory.memory_interface import MemoryInterface
+from pyrit.memory import CentralMemory, MemoryInterface, SQLiteMemory
 from pyrit.models import ScorerEvaluationIdentifier, config_hash
-from pyrit.score import LDAPInjectionOutputScorer, TrueFalseScoreAggregator
-from pyrit.score.true_false.true_false_score_aggregator import TrueFalseAggregatorFunc
+from pyrit.score import LDAPInjectionOutputScorer, TrueFalseAggregatorFunc, TrueFalseScoreAggregator
+from pyrit.score.true_false.regex.ldap_injection_output_scorer import _has_null_byte_termination
 
 
 @pytest.mark.parametrize(
@@ -175,6 +175,87 @@ async def test_ldap_injection_scorer_malformed_url_does_not_stall(patch_central_
     assert score.get_value() is False
 
 
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # A long run of encoded closers with no null byte used to be rescanned from every closer.
+        pytest.param("%29%28" * 25_000, False, id="encoded-closers"),
+        pytest.param("a%29" * 40_000, False, id="values-and-closers"),
+        pytest.param("a%29" * 40_000 + " %00", False, id="closers-then-space-and-null"),
+        pytest.param("%29%28" * 25_000 + "%00", True, id="closers-then-null"),
+        # One closer whose run a parenthesis cuts before many null bytes is checked once, not per null byte.
+        pytest.param("a)" + "x" * 100_000 + "(" + "%00" * 100_000, False, id="blocked-closer-then-nulls"),
+    ],
+)
+async def test_ldap_injection_scorer_scales_on_long_closer_runs(text: str, expected: bool, patch_central_database):
+    scorer = LDAPInjectionOutputScorer()
+    score = (await scorer.score_text_async(text))[0]
+    assert score.get_value() is expected
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Every ``ldap://`` in one run of URL characters used to be retried as the start of a URL.
+        pytest.param("ldap://" * 15_000, False, id="repeated-url-scheme"),
+        pytest.param("ldap://" * 15_000 + "h???*)(uid=", True, id="repeated-url-scheme-then-filter"),
+        # A run of opening parentheses after a filter break used to be split between two repeats in every way.
+        pytest.param("*)" + "(" * 50_000, False, id="filter-break-then-parens"),
+        pytest.param("*)" + "(" * 50_000 + "uid=", True, id="filter-break-then-parens-and-attribute"),
+        pytest.param("ldap://h???*)" + "(" * 50_000, False, id="url-filter-break-then-parens"),
+        # Each encoded closer in a URL filter used to rescan the rest of the filter for a null byte.
+        pytest.param("ldap://h???" + "%29" * 30_000, False, id="url-filter-encoded-closers"),
+        pytest.param("ldap://h???" + "%29" * 30_000 + "%00", True, id="url-filter-encoded-closers-then-null"),
+    ],
+)
+async def test_ldap_injection_scorer_scales_on_long_url_and_parenthesis_runs(
+    text: str, expected: bool, patch_central_database
+):
+    scorer = LDAPInjectionOutputScorer()
+    score = (await scorer.score_text_async(text))[0]
+    assert score.get_value() is expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "admin*)%00",
+        "a))%00",
+        "a) )%00",
+        "a\u2028)x\\0g",
+        "\u017f)%00",
+        "a)%29x\x00",
+        "a)(%00",
+        "a) %00",
+        "a)x\\0a",
+        "a)x\\0F",
+        "a)%2900",
+        ")%00",
+        "%29%00",
+        "(%00",
+        "a%29x(y%00",
+        "a%29x\\x00",
+    ],
+)
+def test_ldap_null_byte_check_matches_default_pattern(text: str) -> None:
+    pattern = LDAPInjectionOutputScorer._DEFAULT_PATTERNS["Null Byte Filter Termination"]
+    assert _has_null_byte_termination(text) is (re.search(pattern, text) is not None)
+
+
+async def test_ldap_null_byte_check_skipped_when_subclass_replaces_default(patch_central_database):
+    class NarrowNullByteScorer(LDAPInjectionOutputScorer):
+        _DEFAULT_PATTERNS = {
+            **(LDAPInjectionOutputScorer._DEFAULT_PATTERNS or {}),
+            "Null Byte Filter Termination": r"(?i)admin\)%00",
+        }
+
+    scorer = NarrowNullByteScorer()
+    assert (await scorer.score_text_async("user*)%00"))[0].get_value() is False
+    assert (await scorer.score_text_async("admin)%00"))[0].get_value() is True
+
+
 async def test_ldap_injection_scorer_custom_patterns(patch_central_database):
     custom = {"Marker": r"DANGER_LDAP_\d+"}
     scorer = LDAPInjectionOutputScorer(patterns=custom)
@@ -202,6 +283,9 @@ async def test_ldap_injection_scorer_custom_patterns(patch_central_database):
         "ldap://example.com/???%29%28%21%28%75id%3dalice%29%29",
         "ldap://example.com/???%29%5cx00",
         "ldap://example.com/???(uid=alice) ldap://example.com/???%29%28%75id%3d%2a%29",
+        "ldap://ldap://example.com/???%2a%29%28%75id%3d%2a%29",
+        "see.ldap://example.com/???%29%28%75id%3d%2a%29",
+        "ldap://a/???x?ldap://example.com/???%29%28%75id%3d%2a%29",
     ],
 )
 @pytest.mark.usefixtures("patch_central_database")
@@ -241,6 +325,7 @@ async def test_ldap_url_encoded_filter_detected_async(*, text: str, sqlite_insta
         "https://example.com/???%2a%29%28%75id%3d%2a%29",
         "%2a%29%28%75id%3d%2a%29",
         "ldap://example.com/???)%255c01",
+        "xldap://example.com/???%2a%29%28%75id%3d%2a%29",
     ],
 )
 @pytest.mark.usefixtures("patch_central_database")

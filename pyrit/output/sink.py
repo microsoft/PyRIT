@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import asyncio
+import os
 import sys
 import threading
 from abc import ABC, abstractmethod
@@ -100,8 +101,12 @@ class FileSink(Sink):
         Args:
             data (str): The text to write.
         """
-        with open(self._path, self._mode, encoding="utf-8") as f:
-            f.write(data)
+        # Complete text-mode newline translation and encoding before opening in overwrite mode.
+        if os.linesep != "\n":
+            data = data.replace("\n", os.linesep)
+        payload = data.encode("utf-8")
+        with open(self._path, self._mode + "b") as f:
+            f.write(payload)
 
 
 class IPythonMarkdownSink(Sink):
@@ -143,7 +148,7 @@ def get_default_sink(default: type[Sink] | None = None) -> Sink:
     """
     if default is not None:
         return default()
-    from pyrit.common.notebook_utils import is_in_ipython_session
+    from pyrit.common import is_in_ipython_session
 
     if is_in_ipython_session():
         return IPythonMarkdownSink()

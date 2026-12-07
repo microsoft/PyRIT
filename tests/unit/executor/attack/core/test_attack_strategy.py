@@ -8,21 +8,27 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pyrit.exceptions.retry_collector import RetryCollector, get_retry_collector
-from pyrit.executor.attack.core.attack_config import AttackAdversarialConfig, AttackScoringConfig
-from pyrit.executor.attack.core.attack_parameters import AttackParameters
-from pyrit.executor.attack.core.attack_strategy import (
+from pyrit.exceptions import RetryCollector, get_retry_collector
+from pyrit.executor.attack import (
+    AttackAdversarialConfig,
     AttackContext,
+    AttackParameters,
+    AttackScoringConfig,
     AttackStrategy,
-    _DefaultAttackStrategyEventHandler,
-    _ObjectiveTargetConversationLifecycle,
+    ConversationSession,
+    MultiTurnAttackContext,
+    TAPAttackContext,
     attack_outcome_from_score,
 )
-from pyrit.executor.attack.multi_turn.multi_turn_attack_strategy import ConversationSession, MultiTurnAttackContext
-from pyrit.executor.attack.multi_turn.tree_of_attacks import TAPAttackContext
+from pyrit.executor.attack.core.attack_strategy import (
+    _DefaultAttackStrategyEventHandler,
+    _ObjectiveTargetConversationLifecycle,
+)
 from pyrit.executor.core import StrategyEvent, StrategyEventData
-from pyrit.memory.central_memory import CentralMemory
+from pyrit.memory import CentralMemory
 from pyrit.models import (
+    AtomicAttackEvaluationIdentifier,
+    AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
     AttackResultRole,
@@ -30,15 +36,11 @@ from pyrit.models import (
     ConversationReference,
     ConversationType,
     Message,
+    RetryEvent,
     Score,
     ScoreStatus,
     SeedPrompt,
 )
-from pyrit.models.identifiers import (
-    AtomicAttackEvaluationIdentifier,
-    AtomicAttackIdentifier,
-)
-from pyrit.models.retry_event import RetryEvent
 from pyrit.prompt_target import PromptTarget
 
 
@@ -1608,3 +1610,53 @@ class TestCreateIdentifierScoreFeedback:
         id1, id2 = with_feedback.get_identifier(), without_feedback.get_identifier()
         assert id1.hash != id2.hash
         assert _eval_hash(id1) != _eval_hash(id2)
+
+
+class _BudgetTestStrategy(_IdentityTestStrategy):
+    def __init__(self, *, objective_target, max_turns: int = 5, verbose: bool = False):
+        super().__init__(objective_target=objective_target)
+        self._max_turns = max_turns
+        self._verbose = verbose
+
+
+class _RebudgetedTestStrategy(_BudgetTestStrategy):
+    def __init__(self, *, objective_target, max_turns: int = 8):
+        super().__init__(objective_target=objective_target, max_turns=max_turns)
+
+
+class _NarrowTestStrategy(_BudgetTestStrategy):
+    def __init__(self, *, objective_target):
+        super().__init__(objective_target=objective_target)
+
+
+class _PassThroughTestStrategy(_BudgetTestStrategy):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestNonDefaultParams:
+    """Tests for selecting the constructor arguments that differ from their defaults."""
+
+    def test_returns_none_when_every_value_is_default(self, mock_objective_target):
+        strategy = _BudgetTestStrategy(objective_target=mock_objective_target)
+        assert strategy._non_default_params(max_turns=5, verbose=False) is None
+
+    def test_returns_only_changed_values(self, mock_objective_target):
+        strategy = _BudgetTestStrategy(objective_target=mock_objective_target)
+        assert strategy._non_default_params(max_turns=2, verbose=False) == {"max_turns": 2}
+
+    def test_compares_against_the_subclass_default(self, mock_objective_target):
+        strategy = _RebudgetedTestStrategy(objective_target=mock_objective_target)
+        assert strategy._non_default_params(max_turns=8, verbose=False) is None
+        assert strategy._non_default_params(max_turns=5) == {"max_turns": 5}
+
+    @pytest.mark.parametrize("strategy_class", [_NarrowTestStrategy, _PassThroughTestStrategy])
+    def test_falls_back_to_the_nearest_declaring_class(self, mock_objective_target, strategy_class):
+        strategy = strategy_class(objective_target=mock_objective_target)
+        assert strategy._non_default_params(max_turns=5, verbose=False) is None
+        assert strategy._non_default_params(max_turns=3) == {"max_turns": 3}
+
+    def test_keeps_values_no_class_declares(self, mock_objective_target):
+        strategy = _BudgetTestStrategy(objective_target=mock_objective_target)
+        assert strategy._non_default_params(batch_size=4) == {"batch_size": 4}

@@ -19,13 +19,14 @@ The legacy success percentage remains succeeded units over all completed units.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Protocol, Self, TypeVar
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from pyrit.analytics.outcome_statistics import (
     combine_outcome_statistics,
@@ -43,11 +44,15 @@ from pyrit.models import (
     ComponentIdentifier,
     ScenarioExecutionStatistics,
     ScenarioExecutionUnit,
+    ScenarioObjectiveScorerAttribution,
+    ScenarioObjectiveScorerScope,
+    ScenarioObjectiveScorerStatistics,
     ScenarioProducerCategoryCounts,
     ScenarioProducerCounts,
     ScenarioProgressCounts,
     ScenarioRunPlan,
     ScenarioRunPlanAtomicGroup,
+    ScenarioRunPlanScorerBinding,
     config_hash,
 )
 
@@ -57,6 +62,9 @@ if TYPE_CHECKING:
     from pyrit.models import ScenarioResult
 
 logger = logging.getLogger(__name__)
+
+_ATOMIC_GROUPS_ADAPTER = TypeAdapter(list[ScenarioRunPlanAtomicGroup])
+_SEED_ID_MAP_ADAPTER = TypeAdapter(list[dict[str, str]])
 
 
 class _CountableAttempt(Protocol):
@@ -93,7 +101,7 @@ class ScenarioPlanLookup:
     seed_ids_by_group_and_objective: dict[tuple[str, str], tuple[str, ...]]
 
     @classmethod
-    def from_plan(cls, *, plan: ScenarioRunPlan | None) -> ScenarioPlanLookup:
+    def from_plan(cls, *, plan: ScenarioRunPlan | None) -> Self:
         """
         Build constant-time lookup tables for one run plan.
 
@@ -101,23 +109,38 @@ class ScenarioPlanLookup:
             ScenarioPlanLookup: Indexed plan data.
         """
         if plan is None:
-            return cls(
-                groups_by_identity={},
-                groups_by_name={},
-                seed_ids_by_group_and_objective={},
-            )
+            return cls.from_atomic_groups(atomic_groups=(), objective_sha256_by_seed_id={})
+        return cls.from_atomic_groups(
+            atomic_groups=plan.atomic_groups,
+            objective_sha256_by_seed_id={seed.id: seed.objective_sha256 for seed in plan.seed_groups},
+        )
 
+    @classmethod
+    def from_atomic_groups(
+        cls,
+        *,
+        atomic_groups: Sequence[ScenarioRunPlanAtomicGroup],
+        objective_sha256_by_seed_id: Mapping[str, str],
+    ) -> Self:
+        """
+        Build lookup tables from the plan fields that identify execution units.
+
+        Args:
+            atomic_groups (Sequence[ScenarioRunPlanAtomicGroup]): The planned atomic groups.
+            objective_sha256_by_seed_id (Mapping[str, str]): Each planned seed group's objective hash.
+
+        Returns:
+            ScenarioPlanLookup: Indexed plan data.
+        """
         groups_by_identity: dict[tuple[str, str], ScenarioRunPlanAtomicGroup] = {}
         grouped_by_name: dict[str, list[ScenarioRunPlanAtomicGroup]] = {}
-        seeds_by_id = {seed.id: seed for seed in plan.seed_groups}
         seed_ids_by_group_and_objective: dict[tuple[str, str], tuple[str, ...]] = {}
-        for group in plan.atomic_groups:
+        for group in atomic_groups:
             groups_by_identity[(group.atomic_attack_name, group.technique_eval_hash)] = group
             grouped_by_name.setdefault(group.atomic_attack_name, []).append(group)
             seed_ids_by_objective: dict[str, list[str]] = {}
             for seed_id in group.seed_group_ids:
-                seed = seeds_by_id[seed_id]
-                seed_ids_by_objective.setdefault(seed.objective_sha256, []).append(seed_id)
+                seed_ids_by_objective.setdefault(objective_sha256_by_seed_id[seed_id], []).append(seed_id)
             seed_ids_by_group_and_objective.update(
                 {
                     (group.id, objective_sha256): tuple(seed_ids)
@@ -162,11 +185,24 @@ class ScenarioAttempt:
     result_role: AttackResultRole | None
     attempt_index: int | None = None
     child_attack_result_ids: tuple[str, ...] = ()
+    objective_scorer: ComponentIdentifier | None = None
 
     @property
     def attack_result_id(self) -> str:
         """The persisted result ID."""
         return self.attempt_id
+
+
+def recorded_objective_scorer_identifier(attack_result: AttackResult) -> ComponentIdentifier | None:
+    """
+    Return the objective scorer an attack result recorded on its attack strategy identifier.
+
+    Returns:
+        ComponentIdentifier | None: The recorded scorer, or None when the result does not record one.
+    """
+    strategy = attack_result.get_attack_strategy_identifier()
+    scorer = strategy.get_child("objective_scorer") if strategy is not None else None
+    return scorer if isinstance(scorer, ComponentIdentifier) else None
 
 
 def load_scenario_run_plan(scenario_result: ScenarioResult) -> ScenarioRunPlan | None:
@@ -188,6 +224,51 @@ def load_scenario_run_plan(scenario_result: ScenarioResult) -> ScenarioRunPlan |
         return None
 
 
+def parse_plan_identity(
+    *, raw_atomic_groups: Any, raw_seed_map: Any
+) -> tuple[list[ScenarioRunPlanAtomicGroup], dict[str, str]]:
+    """
+    Validate the plan fields that identify execution units: atomic groups and seed objective hashes.
+
+    Scenario history reads only these fields, not the full plan, so the history list and its
+    counters accept the same plans.
+
+    Args:
+        raw_atomic_groups (Any): The saved ``atomic_groups`` list, or its JSON text.
+        raw_seed_map (Any): A list of ``{"id", "objective_sha256"}`` seed entries, or its JSON text.
+
+    Returns:
+        tuple[list[ScenarioRunPlanAtomicGroup], dict[str, str]]: The atomic groups and each seed
+            group's objective hash.
+
+    Raises:
+        ValueError: If the fields cannot identify units unambiguously.
+    """
+    if isinstance(raw_atomic_groups, str):
+        raw_atomic_groups = json.loads(raw_atomic_groups)
+    if isinstance(raw_seed_map, str):
+        raw_seed_map = json.loads(raw_seed_map)
+    atomic_groups = _ATOMIC_GROUPS_ADAPTER.validate_python(raw_atomic_groups)
+    group_ids = [group.id for group in atomic_groups]
+    if len(group_ids) != len(set(group_ids)):
+        raise ValueError("duplicate atomic group IDs")
+    objective_sha256_by_seed_id: dict[str, str] = {}
+    for seed in _SEED_ID_MAP_ADAPTER.validate_python(raw_seed_map or []):
+        seed_id = seed.get("id")
+        objective_sha256 = seed.get("objective_sha256")
+        if not seed_id or not objective_sha256:
+            raise ValueError("seed projection is missing required identity fields")
+        if objective_sha256_by_seed_id.get(seed_id, objective_sha256) != objective_sha256:
+            raise ValueError("conflicting objective hashes for seed group")
+        objective_sha256_by_seed_id[seed_id] = objective_sha256
+    for group in atomic_groups:
+        if len(group.seed_group_ids) != len(set(group.seed_group_ids)):
+            raise ValueError("duplicate seed group IDs within atomic group")
+        if set(group.seed_group_ids) - objective_sha256_by_seed_id.keys():
+            raise ValueError("atomic group references unknown seed groups")
+    return atomic_groups, objective_sha256_by_seed_id
+
+
 def resolve_execution_unit(
     *,
     atomic_attack_name: str,
@@ -204,7 +285,7 @@ def resolve_execution_unit(
     The atomic group is the planned group matching the atomic attack name and technique configuration,
     or a hash of both for attempts the plan does not describe. The seed group comes from, in order: the
     persisted attribution, an objective match in the planned group, the atomic identifier's seeds, and
-    finally a hash of the objective (legacy rows). The SQL history query follows the same order.
+    finally a hash of the objective (legacy rows).
 
     Returns:
         ScenarioExecutionUnit: The resolved execution unit.
@@ -276,6 +357,7 @@ def resolve_attack_result_attempt(
         result_role=AttackResultMetadata.from_metadata(metadata=attribution_data).result_role,
         attempt_index=AttackResultMetadata.from_metadata(metadata=attribution_data).attempt_index,
         child_attack_result_ids=tuple(attack_result.metadata.get("child_attack_result_ids", ())),
+        objective_scorer=recorded_objective_scorer_identifier(attack_result),
     )
 
 
@@ -361,6 +443,53 @@ def select_execution_attack_result_ids(
         for unit_attempts in attempts_by_unit.values()
         for attempt in select_execution_attempts(unit_attempts)
     }
+
+
+def select_effective_attack_results(
+    scenario_result: ScenarioResult,
+    *,
+    plan: ScenarioRunPlan | None,
+) -> dict[ScenarioExecutionUnit, tuple[ScenarioAttempt, AttackResult]]:
+    """
+    Select the latest top-level attempt for each counted execution unit.
+
+    Counted units are the planned units of ``plan``, or every resolved unit when ``plan`` is None,
+    matching ``compute_scenario_statistics``. Attempts are ordered by timestamp, then attempt ID.
+    A unit without a top-level completion has no entry.
+
+    Args:
+        scenario_result (ScenarioResult): The scenario result with its hydrated attack results.
+        plan (ScenarioRunPlan | None): The run plan to resolve units against, or None for a legacy run.
+
+    Returns:
+        dict[ScenarioExecutionUnit, tuple[ScenarioAttempt, AttackResult]]: The selected attempt and
+        its attack result for each unit that has one.
+    """
+    lookup = ScenarioPlanLookup.from_plan(plan=plan)
+    planned = (
+        {
+            ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id=seed)
+            for group in plan.atomic_groups
+            for seed in group.seed_group_ids
+        }
+        if plan is not None
+        else None
+    )
+    attempts: dict[ScenarioExecutionUnit, list[tuple[ScenarioAttempt, AttackResult]]] = {}
+    for name, results in scenario_result.attack_results.items():
+        for result in results:
+            attempt = resolve_attack_result_attempt(atomic_attack_name=name, attack_result=result, plan_lookup=lookup)
+            if planned is None or attempt.unit in planned:
+                attempts.setdefault(attempt.unit, []).append((attempt, result))
+    effective: dict[ScenarioExecutionUnit, tuple[ScenarioAttempt, AttackResult]] = {}
+    for unit, entries in attempts.items():
+        completions = sorted(
+            (entry for entry in entries if entry[0].attempt_index is None),
+            key=lambda entry: (entry[0].timestamp, entry[0].attempt_id),
+        )
+        if completions:
+            effective[unit] = completions[-1]
+    return effective
 
 
 def retry_pressure(*, attempts_per_unit: Iterable[int], persisted_retries: Iterable[int]) -> int:
@@ -539,6 +668,81 @@ def combine_execution_counts(counts: Iterable[ScenarioProgressCounts]) -> Scenar
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ScenarioRunCounts:
+    """Execution-unit counts for one scenario run, overall and by atomic group ID."""
+
+    overall: ScenarioProgressCounts
+    atomic_groups: dict[str, ScenarioProgressCounts]
+    #: Counted units with at least one attempt.
+    attempted_units: int
+
+
+def count_scenario_run(
+    *,
+    attempts: Iterable[ScenarioAttempt],
+    atomic_groups: Sequence[ScenarioRunPlanAtomicGroup] | None,
+) -> ScenarioRunCounts:
+    """
+    Count one run's resolved attempts by execution unit, overall and per atomic group.
+
+    With planned atomic groups, counts cover the planned units and attempts outside them only add
+    producer counts. Without them (legacy runs), every resolved unit counts. Each atomic group that
+    has attempts outside the plan is counted as an unplanned group.
+
+    Args:
+        attempts (Iterable[ScenarioAttempt]): The run's attempts, already resolved to units.
+        atomic_groups (Sequence[ScenarioRunPlanAtomicGroup] | None): The planned groups, or None
+            for runs counted without a plan.
+
+    Returns:
+        ScenarioRunCounts: The run's counts.
+    """
+    ordered = sorted(attempts, key=lambda attempt: (attempt.timestamp, attempt.attempt_id))
+    attempts_by_unit: dict[ScenarioExecutionUnit, list[ScenarioAttempt]] = {}
+    attempts_by_group: dict[str, list[ScenarioAttempt]] = {}
+    for attempt in ordered:
+        attempts_by_unit.setdefault(attempt.unit, []).append(attempt)
+        attempts_by_group.setdefault(attempt.unit.atomic_group_id, []).append(attempt)
+
+    planned_units_by_group = {
+        group.id: [ScenarioExecutionUnit(atomic_group_id=group.id, seed_group_id=seed) for seed in group.seed_group_ids]
+        for group in atomic_groups or ()
+    }
+    counted_units = (
+        list(dict.fromkeys(unit for units in planned_units_by_group.values() for unit in units))
+        if atomic_groups is not None
+        else list(attempts_by_unit)
+    )
+    group_counts = {
+        group_id: count_execution_units(
+            units=units,
+            attempts_by_unit=attempts_by_unit,
+            planned=len(units),
+            producer_attempts=attempts_by_group.get(group_id, ()),
+        )
+        for group_id, units in planned_units_by_group.items()
+    }
+    for group_id, group_attempts in attempts_by_group.items():
+        if group_id not in group_counts:
+            group_counts[group_id] = count_execution_units(
+                units=list(dict.fromkeys(attempt.unit for attempt in group_attempts)),
+                attempts_by_unit=attempts_by_unit,
+                planned=None,
+                producer_attempts=group_attempts,
+            )
+    return ScenarioRunCounts(
+        overall=count_execution_units(
+            units=counted_units,
+            attempts_by_unit=attempts_by_unit,
+            planned=len(counted_units) if atomic_groups is not None else None,
+            producer_attempts=ordered,
+        ),
+        atomic_groups=group_counts,
+        attempted_units=sum(1 for unit in counted_units if unit in attempts_by_unit),
+    )
+
+
 def compute_scenario_statistics(
     scenario_result: ScenarioResult,
     *,
@@ -583,6 +787,7 @@ def compute_scenario_statistics(
 
     units_by_name: dict[str, list[ScenarioExecutionUnit]] = {}
     units_by_display_group: dict[str, list[ScenarioExecutionUnit]] = {}
+    unit_names: dict[ScenarioExecutionUnit, str] = {}
     if plan is not None:
         for group in plan.atomic_groups:
             group_units = [
@@ -591,6 +796,7 @@ def compute_scenario_statistics(
             ]
             units_by_name.setdefault(group.atomic_attack_name, []).extend(group_units)
             units_by_display_group.setdefault(group.display_group, []).extend(group_units)
+            unit_names.update(dict.fromkeys(group_units, group.atomic_attack_name))
         counted_units = list(dict.fromkeys(unit for units in units_by_name.values() for unit in units))
         planned: int | None = len(counted_units)
     else:
@@ -599,6 +805,7 @@ def compute_scenario_statistics(
             units_by_name.setdefault(name, []).append(unit)
             display_group = scenario_result.display_group_map.get(name, name)
             units_by_display_group.setdefault(display_group, []).append(unit)
+            unit_names[unit] = name
         counted_units = list(attempts_by_unit)
         planned = None
 
@@ -647,6 +854,18 @@ def compute_scenario_statistics(
             grouped.setdefault(attempt.unit, []).append(attempt)
         atomic_attack_attempts[name] = sum(len(select_execution_attempts(group)) for group in grouped.values())
 
+    run_scorer_identifier = scenario_result.objective_scorer_identifier
+    objective_scorers = _compute_objective_scorer_statistics(
+        units=counted_units,
+        unit_names=unit_names,
+        attempts_by_unit=attempts_by_unit,
+        planned_groups_by_id=planned_groups_by_id,
+        run_scorer_identifier=(
+            run_scorer_identifier if isinstance(run_scorer_identifier, ComponentIdentifier) else None
+        ),
+        is_planned=planned is not None,
+    )
+
     return ScenarioExecutionStatistics(
         overall=_count(counted_units, producer_attempts=attempts),
         atomic_attacks={
@@ -666,7 +885,189 @@ def compute_scenario_statistics(
         attempts=sum(len(select_execution_attempts(unit_attempts)) for unit_attempts in attempts_by_unit.values()),
         atomic_attack_attempts=atomic_attack_attempts,
         unattributed_attempts=unattributed_attempts,
+        objective_scorers=objective_scorers,
+        objective_scorer_scope=objective_scorer_scope(objective_scorers),
     )
+
+
+# Weakest evidence first: attribution reports the least direct source any of the scorer's units used.
+_ATTRIBUTION_STRENGTH = {
+    ScenarioObjectiveScorerAttribution.RUN: 0,
+    ScenarioObjectiveScorerAttribution.PLANNED: 1,
+    ScenarioObjectiveScorerAttribution.RECORDED: 2,
+}
+
+
+@dataclass(slots=True)
+class _ObjectiveScorerBucket:
+    """Execution units attributed to one objective scorer while their statistics are collected."""
+
+    scorer_hash: str | None
+    units: list[ScenarioExecutionUnit] = field(default_factory=list)
+    attributions: set[ScenarioObjectiveScorerAttribution] = field(default_factory=set)
+    attempted_attributions: set[ScenarioObjectiveScorerAttribution] = field(default_factory=set)
+    scorer_identifier: ComponentIdentifier | None = None
+    binding: ScenarioRunPlanScorerBinding | None = None
+
+    @property
+    def attribution(self) -> ScenarioObjectiveScorerAttribution:
+        """The weakest evidence among attempted units, or among all units before any attempt."""
+        candidates = self.attempted_attributions or self.attributions
+        return min(candidates, key=lambda value: _ATTRIBUTION_STRENGTH.get(value, -1))
+
+
+def _attribute_unit(
+    *,
+    attempts: Sequence[ScenarioAttempt],
+    binding: ScenarioRunPlanScorerBinding | None,
+    run_scorer_identifier: ComponentIdentifier | None,
+    plan_binds_scorers: bool,
+) -> tuple[ScenarioObjectiveScorerAttribution, str | None, ComponentIdentifier | None]:
+    """
+    Attribute one execution unit to the objective scorer that judged it.
+
+    The scorer recorded on the unit's effective result (its latest completion) is preferred, then
+    one recorded by every linked child result of that completion. Mixed child scorers, or a linked
+    child whose scorer is unidentified (a nested compound or an unloaded result), never credit one
+    child or fall back to the plan or run: they are conflicting when a recorded child scorer differs
+    from the binding, else unknown. A planned pool binding applies when the effective result links
+    no children and records no scorer, and a single-scorer run's identifier applies only when the
+    plan binds no scorers. Earlier executions of a resumed unit never decide its objective scorer.
+
+    Returns:
+        tuple[ScenarioObjectiveScorerAttribution, str | None, ComponentIdentifier | None]: The attribution,
+            scorer hash, and scorer identifier when known.
+    """
+    completions = [attempt for attempt in attempts if attempt.attempt_index is None]
+    effective = completions[-1] if completions else (attempts[-1] if attempts else None)
+    recorded = effective.objective_scorer if effective is not None else None
+    if recorded is None and effective is not None and effective.child_attack_result_ids:
+        child_ids = set(effective.child_attack_result_ids)
+        children = [attempt for attempt in attempts if attempt.attempt_id in child_ids]
+        child_scorers = {
+            child.objective_scorer.hash: child.objective_scorer
+            for child in children
+            if child.objective_scorer is not None
+        }
+        # A nested compound or an unloaded result leaves a linked child's scorer unidentified.
+        complete = {child.attempt_id for child in children} == child_ids and all(
+            child.objective_scorer is not None for child in children
+        )
+        if len(child_scorers) > 1 or not complete:
+            contradicts_binding = binding is not None and any(
+                scorer_hash != binding.scorer_hash for scorer_hash in child_scorers
+            )
+            attribution = (
+                ScenarioObjectiveScorerAttribution.CONFLICT
+                if contradicts_binding
+                else ScenarioObjectiveScorerAttribution.UNKNOWN
+            )
+            return attribution, None, None
+        recorded = next(iter(child_scorers.values()))
+
+    if recorded is not None:
+        if binding is not None and recorded.hash != binding.scorer_hash:
+            return ScenarioObjectiveScorerAttribution.CONFLICT, None, None
+        return ScenarioObjectiveScorerAttribution.RECORDED, recorded.hash, recorded
+    if binding is not None:
+        return ScenarioObjectiveScorerAttribution.PLANNED, binding.scorer_hash, None
+    if run_scorer_identifier is not None and not plan_binds_scorers:
+        return ScenarioObjectiveScorerAttribution.RUN, run_scorer_identifier.hash, run_scorer_identifier
+    return ScenarioObjectiveScorerAttribution.UNKNOWN, None, None
+
+
+def _compute_objective_scorer_statistics(
+    *,
+    units: Sequence[ScenarioExecutionUnit],
+    unit_names: Mapping[ScenarioExecutionUnit, str],
+    attempts_by_unit: Mapping[ScenarioExecutionUnit, Sequence[ScenarioAttempt]],
+    planned_groups_by_id: Mapping[str, ScenarioRunPlanAtomicGroup],
+    run_scorer_identifier: ComponentIdentifier | None,
+    is_planned: bool,
+) -> list[ScenarioObjectiveScorerStatistics]:
+    """
+    Split the counted execution units by the objective scorer that judged them.
+
+    Units are grouped by scorer hash; conflicting and unknown attributions get one group each.
+    Each group is counted with the same latest-attempt policy as the overall statistics.
+
+    Returns:
+        list[ScenarioObjectiveScorerStatistics]: One entry per objective scorer, in unit order.
+    """
+    plan_binds_scorers = any(group.objective_scorer_binding is not None for group in planned_groups_by_id.values())
+    buckets: dict[tuple[ScenarioObjectiveScorerAttribution | None, str | None], _ObjectiveScorerBucket] = {}
+    for unit in units:
+        attempts = attempts_by_unit.get(unit, ())
+        planned_group = planned_groups_by_id.get(unit.atomic_group_id)
+        binding = planned_group.objective_scorer_binding if planned_group is not None else None
+        attribution, scorer_hash, identifier = _attribute_unit(
+            attempts=attempts,
+            binding=binding,
+            run_scorer_identifier=run_scorer_identifier,
+            plan_binds_scorers=plan_binds_scorers,
+        )
+        # Known scorers share one bucket whatever the evidence; conflicts and unknowns get their own.
+        key = (None, scorer_hash) if scorer_hash is not None else (attribution, None)
+        bucket = buckets.setdefault(key, _ObjectiveScorerBucket(scorer_hash=scorer_hash))
+        bucket.units.append(unit)
+        bucket.attributions.add(attribution)
+        if attempts:
+            bucket.attempted_attributions.add(attribution)
+        if bucket.scorer_identifier is None and identifier is not None:
+            bucket.scorer_identifier = identifier
+        if bucket.binding is None and binding is not None and binding.scorer_hash == scorer_hash:
+            bucket.binding = binding
+
+    objective_scorers: list[ScenarioObjectiveScorerStatistics] = []
+    for bucket in buckets.values():
+        units_by_name: dict[str, list[ScenarioExecutionUnit]] = {}
+        for unit in bucket.units:
+            units_by_name.setdefault(unit_names.get(unit, ""), []).append(unit)
+        objective_scorers.append(
+            ScenarioObjectiveScorerStatistics(
+                attribution=bucket.attribution,
+                scorer_hash=bucket.scorer_hash,
+                scorer_identifier=bucket.scorer_identifier,
+                candidate_index=bucket.binding.candidate_index if bucket.binding is not None else None,
+                evaluation=bucket.binding.evaluation if bucket.binding is not None else None,
+                overall=count_execution_units(
+                    units=bucket.units,
+                    attempts_by_unit=attempts_by_unit,
+                    planned=len(bucket.units) if is_planned else None,
+                ),
+                atomic_attacks={
+                    name: count_execution_units(
+                        units=name_units,
+                        attempts_by_unit=attempts_by_unit,
+                        planned=len(name_units) if is_planned else None,
+                    )
+                    for name, name_units in units_by_name.items()
+                },
+            )
+        )
+    return objective_scorers
+
+
+def objective_scorer_scope(
+    objective_scorers: Sequence[ScenarioObjectiveScorerStatistics],
+) -> ScenarioObjectiveScorerScope:
+    """
+    Classify whether one identified objective scorer judged every completed unit.
+
+    Only scorers with completed units count: a planned scorer that has not judged anything yet
+    does not make the completed results mixed.
+
+    Returns:
+        ScenarioObjectiveScorerScope: The scope of the completed results.
+    """
+    active = [objective_scorer for objective_scorer in objective_scorers if objective_scorer.overall.completed]
+    if not active:
+        return ScenarioObjectiveScorerScope.NO_RESULTS
+    if len(active) > 1:
+        return ScenarioObjectiveScorerScope.MIXED_SCORERS
+    if active[0].scorer_hash is None:
+        return ScenarioObjectiveScorerScope.UNKNOWN_SCORER
+    return ScenarioObjectiveScorerScope.SINGLE_SCORER
 
 
 def _timestamp_order_key(timestamp: object) -> datetime:

@@ -4,17 +4,16 @@
 """Shared ScenarioSuite launch, execution, and child-attribution contracts."""
 
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
 from typing import Any, Literal, Self, TypeAlias
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from pyrit.models.catalog.scenario import (
-    ScenarioLaunchConfiguration,
-    ScenarioRunSummary,
-)
-from pyrit.models.request_limits import MAX_ITEMS
+from pyrit.models.catalog import ScenarioRunSummary
+from pyrit.models.catalog.scenario import _RequestName, _ScenarioLaunchOptions
+from pyrit.models.component_spec import RegisteredComponentReference
+from pyrit.models.request_limits import MAX_IDENTIFIER_LENGTH, MAX_ITEMS
 from pyrit.models.results.scenario_result import ScenarioRunState
 
 SCENARIO_SUITE_EXECUTION_METADATA_KEY = "scenario_suite_execution"
@@ -27,24 +26,27 @@ class ScenarioSuiteLaunchEntrySnapshot(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     entry_id: UUID = Field(..., description="Stable suite-entry identity")
-    preset_name: str = Field(..., description="Preset name shown for this entry")
+    preset_name: str = Field(..., max_length=MAX_IDENTIFIER_LENGTH, description="Preset name shown for this entry")
     origin: Literal["stored", "registered"] | None = Field(
         ...,
         description="Reviewed preset origin, or None when the entry was unresolved",
     )
     preset_version: str | None = Field(
         ...,
+        max_length=MAX_IDENTIFIER_LENGTH,
         description="Reviewed stored preset version, or None for registered or unresolved presets",
     )
 
 
-class LaunchScenarioSuiteRequest(ScenarioLaunchConfiguration):
-    """Launch configuration and optimistic preconditions for one suite execution."""
+class _ScenarioSuiteConfiguration(_ScenarioLaunchOptions):
+    """Shared role configuration and optimistic suite preconditions."""
 
     model_config = ConfigDict(extra="forbid")
 
+    objective_scorer: RegisteredComponentReference | None = None
     expected_version: str | None = Field(
         None,
+        max_length=MAX_IDENTIFIER_LENGTH,
         description="Reviewed stored suite version; None only for a suite registered in code",
     )
     entries: list[ScenarioSuiteLaunchEntrySnapshot] = Field(
@@ -55,7 +57,19 @@ class LaunchScenarioSuiteRequest(ScenarioLaunchConfiguration):
     )
 
 
-class ScenarioSuiteExecutionStatus(str, Enum):
+class LaunchScenarioSuiteRequest(_ScenarioSuiteConfiguration):
+    """Launch configuration requiring an explicitly selected objective target."""
+
+    target_name: _RequestName = Field(..., min_length=1, description="Registered objective target name")
+
+
+class ScenarioSuiteReadinessRequest(_ScenarioSuiteConfiguration):
+    """Dependency-free preview of a suite whose roles may not yet be selected."""
+
+    target_name: _RequestName | None = Field(None, min_length=1, description="Optional objective target selection")
+
+
+class ScenarioSuiteExecutionStatus(StrEnum):
     """Process-local lifecycle of one accepted suite execution."""
 
     QUEUING = "QUEUING"
@@ -65,7 +79,7 @@ class ScenarioSuiteExecutionStatus(str, Enum):
     CANCELLED = "CANCELLED"
 
 
-class ScenarioSuiteSubmissionState(str, Enum):
+class ScenarioSuiteSubmissionState(StrEnum):
     """Suite-owned state before a child becomes an ordinary scenario run."""
 
     PENDING = "PENDING"

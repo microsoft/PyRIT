@@ -152,6 +152,20 @@ export default defineConfig({
             ) {
               return 'react-vendor'
             }
+            if (id.includes('@azure/')) {
+              return 'azure-vendor'
+            }
+            if (
+              id.includes('react-markdown') ||
+              id.includes('remark-gfm') ||
+              id.includes('micromark') ||
+              id.includes('unified')
+            ) {
+              return 'markdown-vendor'
+            }
+            if (id.includes('react-joyride')) {
+              return 'joyride-vendor'
+            }
           }
         },
       },

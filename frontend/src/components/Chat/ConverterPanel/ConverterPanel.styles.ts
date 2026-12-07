@@ -7,7 +7,7 @@ export const useConverterPanelStyles = makeStyles({
     flexDirection: 'row',
     height: '100%',
     flexShrink: 0,
-    maxWidth: 'calc(100vw - 56px)',
+    maxWidth: '100%',
   },
   root: {
     display: 'flex',
@@ -240,7 +240,7 @@ export const useConverterPanelStyles = makeStyles({
     backgroundColor: tokens.colorBrandBackground,
     color: tokens.colorNeutralForegroundOnBrand,
     fontSize: tokens.fontSizeBase200,
-    fontWeight: tokens.fontWeightSemibold as unknown as string,
+    fontWeight: tokens.fontWeightSemibold,
     textDecoration: 'none',
     flexShrink: 0,
     ':hover': {

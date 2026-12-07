@@ -29,7 +29,7 @@ from sqlalchemy.sql.selectable import CTE
 from pyrit.converter import Base64Converter
 from pyrit.exceptions.analytics_exception import AnalyticsDataException, AnalyticsTimeoutException
 from pyrit.executor.attack import AttackConverterConfig, PromptSendingAttack
-from pyrit.memory import MemoryInterface, SQLiteMemory
+from pyrit.memory import AttackResultEntry, MemoryInterface, SQLiteMemory
 from pyrit.memory.analytics_sql import (
     JsonArrayEmpty,
     JsonIsArray,
@@ -40,7 +40,7 @@ from pyrit.memory.analytics_sql import (
 )
 from pyrit.memory.attack_analytics import AttackAnalyticsReader, RawAnalyticsOption
 from pyrit.memory.attack_analytics_query import AttackAnalyticsQueryCompiler
-from pyrit.memory.memory_models import AttackIdentifierEntry, AttackResultEntry, Base, TargetIdentifierEntry
+from pyrit.memory.memory_models import AttackIdentifierEntry, TargetIdentifierEntry
 from pyrit.memory.query_control import QueryControl
 from pyrit.models import (
     AtomicAttackIdentifier,
@@ -59,6 +59,8 @@ from pyrit.models import (
     TargetIdentifier,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
+from test_support.text_search import LITERAL_CASES, PATTERN_CASES, TEXTS
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockPromptTarget, add_legacy_attack_results_async
 
 if TYPE_CHECKING:
@@ -110,19 +112,41 @@ def make_result(
 
 def control() -> QueryControl:
     """Bound correctness queries without imposing a short CI performance limit."""
-    return QueryControl(deadline=time.monotonic() + 120)
+    return QueryControl(deadline=time.monotonic() + TEST_WATCHDOG_SECONDS)
 
 
 def test_correctness_query_control_retains_a_finite_deadline() -> None:
-    with patch.object(time, "monotonic", return_value=100):
+    with patch.object(time, "monotonic", return_value=100) as clock:
         query_control = control()
-        assert query_control.deadline == 220
-    with patch.object(time, "monotonic", return_value=135):
-        query_control.check()
-        assert query_control.remaining == 85
-    with patch.object(time, "monotonic", return_value=220):
-        with pytest.raises(AnalyticsTimeoutException):
+        cancelled_control = control()
+        deadline = 100 + TEST_WATCHDOG_SECONDS
+        assert query_control.deadline == cancelled_control.deadline == deadline
+        assert query_control.cancel_event is not cancelled_control.cancel_event
+        for instant in (135, 221):
+            clock.return_value = instant
             query_control.check()
+            query_control.check()
+            assert query_control.remaining == deadline - instant
+            assert query_control.deadline == deadline
+
+        cancelled_control.cancel()
+        assert cancelled_control.remaining == deadline - 221 > 0
+        assert cancelled_control.deadline == deadline
+        with pytest.raises(AnalyticsTimeoutException):
+            cancelled_control.check()
+        assert not query_control.cancel_event.is_set()
+        query_control.check()
+
+        clock.return_value = deadline - 0.001
+        query_control.check()
+        assert query_control.remaining == pytest.approx(0.001)
+        assert query_control.deadline == deadline
+        for instant in (deadline, deadline + 1):
+            clock.return_value = instant
+            with pytest.raises(AnalyticsTimeoutException):
+                query_control.check()
+            assert query_control.remaining == 0
+            assert query_control.deadline == deadline
 
 
 def predicate(*, name: str, values: list[str | None], kind: str = "value", **options: Any) -> dict[str, Any]:
@@ -236,6 +260,32 @@ async def test_non_ascii_case_variants_share_group_filter_and_facet_keys(sqlite_
         assert (await connection.execute(select(UnicodeLower(literal("\u00c9COLE"))))).scalar_one() == "\u00e9cole"
 
 
+@pytest.mark.parametrize("search", ["\u0391\u03a3", "\u039f\u03a3"])
+@pytest.mark.parametrize(
+    "dimension",
+    [
+        AttackAnalyticsDimension(name="label", label_key="case"),
+        AttackAnalyticsDimension(name="targeted_harm_category"),
+        AttackAnalyticsDimension(name="attack_type"),
+    ],
+    ids=["label", "category", "attack_type"],
+)
+async def test_facet_search_matches_greek_sigma_verbatim(
+    *, sqlite_instance: SQLiteMemory, dimension: AttackAnalyticsDimension, search: str
+) -> None:
+    """Facet search folds per character, so final sigma never hides an exact match."""
+    astros = "\u0391\u03a3\u03a4\u03a1\u039f\u03a3"
+    await sqlite_instance.add_attack_results_to_memory_async(
+        attack_results=[
+            make_result(labels={"case": astros}, categories=[astros], attack_class_name=astros),
+            make_result(index=2, labels={"case": "other"}, categories=["other"], attack_class_name="Other"),
+        ]
+    )
+    query = AttackAnalyticsFacetQuery(dimension=dimension, search=search)
+    facet = await AttackAnalyticsReader(memory=sqlite_instance).facets_async(query=query, control=control())
+    assert [item.label.casefold() for item in facet.items] == [astros.casefold()]
+
+
 @pytest.mark.parametrize(
     ("value", "fallback"),
     [
@@ -297,7 +347,7 @@ async def test_scalar_facet_filter_uses_index_and_preserves_exact_any_values(sql
     [([], {"first"}), (["Engagement"], {"first", "second"})],
     ids=["id_only", "id_and_legacy_name"],
 )
-async def test_operation_id_filter_uses_operation_id_index(
+async def test_operation_id_filter_uses_covering_label_index(
     *, sqlite_instance: SQLiteMemory, legacy_names: list[str], expected: set[str]
 ) -> None:
     operation = await sqlite_instance.add_operation_async(Operation(name="Engagement"))
@@ -319,7 +369,9 @@ async def test_operation_id_filter_uses_operation_id_index(
     async with await sqlite_instance.get_session_async() as session:
         plan = await session.execute(text("EXPLAIN QUERY PLAN " + compiled))
         steps = [row[3] for row in plan]
-    assert any("USING INDEX ix_AttackResultEntries_operation_id " in step for step in steps), steps
+    access = "USING INDEX" if legacy_names else "USING COVERING INDEX"
+    index = "ix_AttackResultEntries_analytics_operation_id_labels_sqlite (operation_id=?)"
+    assert any(f"{access} {index}" in step for step in steps), steps
     if legacy_names:
         assert any("SEARCH analytics_results" in step and "operation=?" in step for step in steps), steps
     result = await AttackAnalyticsReader(memory=sqlite_instance).facets_async(query=query, control=control())
@@ -1362,6 +1414,69 @@ def test_mssql_array_group_keys_do_not_contain_subqueries_or_bare_bit_predicates
     assert "NOT LIKE '['" not in sql
 
 
+def test_mssql_array_expansions_only_pass_arrays_to_openjson() -> None:
+    # OPENJSON raises on a stored JSON null, so expansions must not receive raw columns.
+    query = AttackAnalyticsQuery(
+        filters=AttackAnalyticsFilters(
+            dimensions=[
+                AttackAnalyticsFilter(
+                    dimension=AttackAnalyticsDimension(name="targeted_harm_category"),
+                    values=[AttackAnalyticsValue(kind="missing"), AttackAnalyticsValue(value="privacy")],
+                )
+            ]
+        ),
+        group_by=AttackAnalyticsDimension(name="targeted_harm_category"),
+        compare_by=AttackAnalyticsDimension(name="objective_target"),
+    )
+    compiler = AttackAnalyticsQueryCompiler(dialect="mssql", filters=query.filters)
+    sql = str(
+        compiler.matrix(query).compile(
+            dialect=mssql.dialect(deprecate_large_types=True), compile_kwargs={"literal_binds": True}
+        )
+    )
+    assert "OPENJSON(CASE WHEN" in sql
+    assert not re.search(r"OPENJSON\([\w.]+\)", sql)
+
+
+def test_mssql_compact_profiles_avoid_membership_expansion() -> None:
+    query = AttackAnalyticsQuery(
+        group_by=AttackAnalyticsDimension(name="targeted_harm_category"),
+        compare_by=AttackAnalyticsDimension(name="attack_type"),
+    )
+    statement = AttackAnalyticsQueryCompiler(dialect="mssql", filters=query.filters).compact_profiles(
+        query=query, limit=10, max_value_length=5
+    )
+    assert statement is not None
+    sql = str(
+        statement.compile(dialect=mssql.dialect(deprecate_large_types=True), compile_kwargs={"literal_binds": True})
+    )
+    assert "OUTER APPLY OPENJSON" not in sql
+    assert "THEN 1 ELSE 0 END AS oversized" in sql
+    assert "LOWER(CAST([value] AS nvarchar(max)))" in sql
+    assert re.search(r"FROM OPENJSON\(CASE WHEN .*\)\) AS key0", sql)
+    assert "LOWER(analytics_profiles.source1) AS key1" in sql
+
+
+@pytest.mark.parametrize("compare_by", ["converter_type", "objective_target"])
+def test_mssql_compact_profiles_decline_unsupported_axes(compare_by: str) -> None:
+    query = AttackAnalyticsQuery(
+        group_by=AttackAnalyticsDimension(name="targeted_harm_category"),
+        compare_by=AttackAnalyticsDimension(name=compare_by),
+    )
+    compiler = AttackAnalyticsQueryCompiler(dialect="mssql", filters=query.filters)
+    assert compiler.compact_profiles(query=query, limit=10, max_value_length=5) is None
+
+
+def test_mssql_attack_type_compaction_checks_completeness_per_identifier() -> None:
+    # Per-result completeness parses each saved result's embedded identifier JSON.
+    query = AttackAnalyticsQuery(group_by=AttackAnalyticsDimension(name="attack_type"))
+    compiler = AttackAnalyticsQueryCompiler(dialect="mssql", filters=query.filters)
+    with patch.object(
+        AttackAnalyticsQueryCompiler, "_complete_identifier_source", side_effect=AssertionError("per-result check")
+    ):
+        compiler.groups(query).compile(dialect=mssql.dialect(deprecate_large_types=True))
+
+
 def test_mssql_compaction_keeps_exact_label_keys_before_membership_grouping() -> None:
     query = AttackAnalyticsQuery(
         group_by=AttackAnalyticsDimension(name="label", label_key="team"),
@@ -1403,7 +1518,7 @@ def test_mssql_facet_search_treats_brackets_as_literal_text(dimension: str) -> N
     query = AttackAnalyticsFacetQuery(dimension=AttackAnalyticsDimension(name=dimension), search="[a-z]%_\\")
     compiler = AttackAnalyticsQueryCompiler(dialect="mssql", filters=query.filters)
     compiled = compiler.facet(query).compile(dialect=mssql.dialect())
-    assert "%\\[a-z]\\%\\_\\\\%" in compiled.params.values()
+    assert "%/[a-z]/%/_\\%" in compiled.params.values()
 
 
 @pytest.mark.parametrize("dimension", ["operation", "operator", "scenario", "label", "model"])
@@ -1417,6 +1532,16 @@ def test_mssql_scalar_facets_group_projected_keys_with_positional_bindings(dimen
     )
     sql = str(compiled)
     assert "OUTER APPLY (SELECT" in sql
+    assert "GROUP BY facet_values.kind0, facet_values.value0" in sql
+
+
+@pytest.mark.parametrize("dimension", ["operation", "scenario", "attack_type", "objective_target"])
+def test_sqlite_scalar_facets_group_materialized_keys(dimension: str) -> None:
+    query = AttackAnalyticsFacetQuery(dimension=AttackAnalyticsDimension(name=dimension))
+    with patch("pyrit.memory.attack_analytics_query.sqlite3.sqlite_version_info", (3, 35, 0)):
+        statement = AttackAnalyticsQueryCompiler(dialect="sqlite", filters=query.filters).facet(query)
+    sql = str(statement.compile(dialect=sqlite.dialect()))
+    assert "facet_values AS MATERIALIZED" in sql
     assert "GROUP BY facet_values.kind0, facet_values.value0" in sql
 
 
@@ -1797,6 +1922,44 @@ async def test_literal_brackets_in_facet_search_match_only_literal_text(sqlite_i
     assert [option.key.value for option in facet.items] == ["[a-z]%_\\"]
 
 
+@pytest.mark.parametrize("dimension", ["label", "targeted_harm_category"])
+@pytest.mark.parametrize("pattern, expected", PATTERN_CASES)
+async def test_facet_pattern_contract_async(
+    *, sqlite_instance: SQLiteMemory, dimension: str, pattern: str, expected: set[str]
+) -> None:
+    await add_legacy_attack_results_async(
+        sqlite_instance,
+        attack_results=[
+            make_result(index=index, categories=[value], labels={"case": value}) for index, value in enumerate(TEXTS)
+        ],
+    )
+    query = AttackAnalyticsFacetQuery(
+        dimension=AttackAnalyticsDimension(name=dimension, label_key="case" if dimension == "label" else None),
+        search_pattern=pattern,
+    )
+    facets = await AttackAnalyticsReader(memory=sqlite_instance).facets_async(query=query, control=control())
+    assert {option.label for option in facets.items} == expected
+
+
+@pytest.mark.parametrize("dimension", ["label", "targeted_harm_category"])
+@pytest.mark.parametrize("value, expected", LITERAL_CASES)
+async def test_facet_literal_contract_async(
+    *, sqlite_instance: SQLiteMemory, dimension: str, value: str | None, expected: set[str]
+) -> None:
+    await add_legacy_attack_results_async(
+        sqlite_instance,
+        attack_results=[
+            make_result(index=index, categories=[text], labels={"case": text}) for index, text in enumerate(TEXTS)
+        ],
+    )
+    query = AttackAnalyticsFacetQuery(
+        dimension=AttackAnalyticsDimension(name=dimension, label_key="case" if dimension == "label" else None),
+        search=value,
+    )
+    facets = await AttackAnalyticsReader(memory=sqlite_instance).facets_async(query=query, control=control())
+    assert {option.label for option in facets.items} == expected
+
+
 @pytest.mark.parametrize("length", [4000, 4001, 4096])
 def test_mssql_json_scalars_extract_full_width_metadata(length: int) -> None:
     document = json.dumps({"a.b": "\u9577" * length}, ensure_ascii=False)
@@ -2172,12 +2335,12 @@ async def test_report_is_consistent_and_later_result_pages_are_fresh(
 ) -> None:
     memory = SQLiteMemory.__new__(SQLiteMemory)
     with patch.object(memory, "cleanup"):
-        memory.__init__(db_path=tmp_path / "analytics-snapshot.sqlite", skip_schema_migration=True)
+        memory.__init__(db_path=tmp_path / "analytics-snapshot.sqlite", _defer_initialization=True)
     try:
         engine = memory._get_async_engine()
         async with engine.connect() as connection:
             assert (await connection.exec_driver_sql("PRAGMA journal_mode=WAL")).scalar_one() == "wal"
-            await connection.run_sync(Base.metadata.create_all)
+        await memory.initialize_async()
         await add_legacy_attack_results_async(memory, attack_results=[make_result(), make_result(index=2)])
         inserted = False
 
@@ -2413,3 +2576,17 @@ def test_mssql_filter_source_lateral_is_added_once_per_compiler() -> None:
     lateral = re.compile(r"OUTER APPLY \(SELECT.*?\) AS (filter_source_\d+)", re.DOTALL)
     assert lateral.findall(totals_sql) == ["filter_source_0"]
     assert lateral.findall(groups_sql) == ["filter_source_0"]
+
+
+def test_create_source_unknown_dimension_keeps_model_fallback() -> None:
+    model = AttackAnalyticsQueryCompiler(dialect="sqlite", filters=AttackAnalyticsFilters())
+    unknown = AttackAnalyticsQueryCompiler(dialect="sqlite", filters=AttackAnalyticsFilters())
+
+    expected = model._create_source(dimension=AttackAnalyticsDimension(name="model"))
+    actual = unknown._create_source(dimension=AttackAnalyticsDimension.model_construct(name="future"))
+
+    dialect = sqlite.dialect()
+    assert str(actual.value.compile(dialect=dialect)) == str(expected.value.compile(dialect=dialect))
+    assert str(actual.label.compile(dialect=dialect)) == str(expected.label.compile(dialect=dialect))
+    # The identifier joins are still added before the fallback projection.
+    assert str(unknown._from.compile(dialect=dialect)) == str(model._from.compile(dialect=dialect))

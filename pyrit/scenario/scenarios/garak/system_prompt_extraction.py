@@ -12,6 +12,8 @@ from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.models import (
     AttackSeedGroup,
     BoundedDatasetSize,
+    DatasetSelectionMode,
+    ScenarioDatasetOptions,
     ScenarioDatasetSizeEstimate,
     ScenarioDatasetSummary,
     ScenarioRunSizeComponent,
@@ -22,7 +24,6 @@ from pyrit.models import (
     scenario_dataset_size_from_limit,
 )
 from pyrit.models.dataset_limit import DatasetLimit, normalize_dataset_limit
-from pyrit.models.scenario_dataset import DatasetSelectionMode, ScenarioDatasetOptions
 from pyrit.scenario.core.atomic_attack import AtomicAttack
 from pyrit.scenario.core.attack_technique import AttackTechnique
 from pyrit.scenario.core.dataset_configuration import DatasetAttackConfiguration, DatasetSource
@@ -243,8 +244,7 @@ class SystemPromptExtraction(Scenario):
         shared across the atomic attacks.
 
         Args:
-            apply_sampling (bool): Apply the objective limit on fresh runs. Resume resolves
-                the full population so the stored run plan can restore its selected objectives.
+            apply_sampling (bool): When true, apply the objective limit.
 
         Returns:
             dict[str, list[AttackSeedGroup]]: Seed groups keyed by technique category value.

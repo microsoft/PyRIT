@@ -6,15 +6,34 @@ import importlib
 import inspect
 import logging
 from abc import ABC, abstractmethod
+from dataclasses import asdict
 from dataclasses import fields as dc_fields
-from typing import Any
+from traceback import walk_tb
+from typing import Any, ClassVar
+from urllib.parse import urlsplit
 
+from pydantic import TypeAdapter, ValidationError
 from tqdm import tqdm
 
-from pyrit.datasets.seed_datasets.seed_metadata import SeedDatasetFilter, SeedDatasetLoadTime, SeedDatasetMetadata
-from pyrit.models.seeds import SeedDataset
+from pyrit.common.task_utils import gather_with_cleanup_async
+from pyrit.datasets.seed_datasets.seed_metadata import (
+    SeedDatasetDescriptor,
+    SeedDatasetFilter,
+    SeedDatasetLoadTime,
+    SeedDatasetMetadata,
+)
+from pyrit.models import SeedDataset
 
 logger = logging.getLogger(__name__)
+
+
+def _description_error_context(exc: Exception) -> str:
+    if isinstance(exc, ValidationError):
+        return "; ".join(
+            f"{'.'.join(str(part) for part in error['loc'])}: {error['type']}"
+            for error in exc.errors(include_url=False, include_context=False, include_input=False)
+        )
+    return " -> ".join(f"{frame.f_code.co_name}:{line}" for frame, line in walk_tb(exc.__traceback__))
 
 
 class SeedDatasetProvider(ABC):
@@ -32,10 +51,19 @@ class SeedDatasetProvider(ABC):
     All subclasses also have a _metadata property that is optional to make
     dataset addition easier, but failing to complete it makes downstream
     analysis more difficult.
+
+    Providers can declare ``source_url`` when their fetch source is a repository ID
+    rather than a public URL. Descriptor links always pass the same public-URL checks.
     """
 
     _registry: dict[str, type["SeedDatasetProvider"]] = {}
+    _METADATA_ADAPTER: ClassVar[TypeAdapter[SeedDatasetMetadata]] = TypeAdapter(SeedDatasetMetadata)
     load_time: SeedDatasetLoadTime = SeedDatasetLoadTime.UNINITIALIZED
+    description: str | None = None
+    source_url: str | None = None
+    license_url: ClassVar[str | None] = None
+    access_url: ClassVar[str | None] = None
+    required_environment_variables: ClassVar[tuple[str, ...]] = ()
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """
@@ -47,7 +75,7 @@ class SeedDatasetProvider(ABC):
         """
         super().__init_subclass__(**kwargs)
         # Local import to avoid a circular dependency at package init time.
-        from pyrit.common.brick_contract import enforce_keyword_only_init
+        from pyrit.common import enforce_keyword_only_init
 
         enforce_keyword_only_init(cls, base_name="SeedDatasetProvider")
         if not inspect.isabstract(cls) and getattr(cls, "should_register", True):
@@ -132,6 +160,87 @@ class SeedDatasetProvider(ABC):
             providers[name] = provider
         return providers
 
+    async def describe_async(self) -> SeedDatasetDescriptor:
+        """
+        Describe default provider metadata without fetching or materializing any seeds.
+
+        Returns:
+            Local provider facts and any available metadata.
+        """
+        metadata = None
+        unavailable_reason = None
+        try:
+            parsed_metadata = await self._parse_metadata_async()
+            if parsed_metadata is not None:
+                # Validate field values, not just the unvalidated dataclass instance.
+                validated_metadata = self._METADATA_ADAPTER.validate_python(asdict(parsed_metadata))
+                SeedDatasetMetadata._validate_singular_fields(metadata=validated_metadata)
+                metadata = validated_metadata
+        except Exception as exc:
+            unavailable_reason = "Provider metadata is unavailable."
+            logger.warning(
+                "Could not describe metadata for %s (%s): %s",
+                type(self).__name__,
+                type(exc).__name__,
+                _description_error_context(exc),
+            )
+        source = self.source_url or getattr(self, "source", None)
+        if not source and (hub_name := getattr(self, "HF_DATASET_NAME", None)):
+            source = f"https://huggingface.co/datasets/{hub_name}"
+        urls = []
+        for value in (source, self.license_url, self.access_url):
+            # Links must not expose credentials in user info, queries, or fragments.
+            try:
+                parsed = urlsplit(value) if isinstance(value, str) else None
+                urls.append(
+                    value
+                    if parsed
+                    and parsed.scheme == "https"
+                    and parsed.hostname
+                    and not parsed.username
+                    and not parsed.password
+                    and not parsed.query
+                    and not parsed.fragment
+                    else None
+                )
+            except ValueError:
+                urls.append(None)
+        return SeedDatasetDescriptor(
+            name=self.dataset_name,
+            description=self.description or inspect.cleandoc(type(self).__doc__ or "") or None,
+            source_url=urls[0],
+            license_url=urls[1],
+            access_url=urls[2],
+            required_environment_variables=self.required_environment_variables,
+            metadata=metadata,
+            unavailable_reason=unavailable_reason,
+        )
+
+    @classmethod
+    async def get_all_dataset_descriptors_async(cls) -> dict[str, SeedDatasetDescriptor]:
+        """
+        Describe default configurations, isolating unsupported providers from catalog browsing.
+
+        Returns:
+            Descriptors indexed by the existing dataset names.
+        """
+        provider_classes = await asyncio.to_thread(cls.get_all_providers)
+        descriptors = {}
+        for provider_class in provider_classes.values():
+            try:
+                provider = await asyncio.to_thread(provider_class)
+                descriptor = await provider.describe_async()
+                if descriptor.name:
+                    descriptors.setdefault(descriptor.name, descriptor)
+            except Exception as exc:
+                logger.warning(
+                    "Default configuration unavailable for %s (%s): %s",
+                    provider_class.__name__,
+                    type(exc).__name__,
+                    _description_error_context(exc),
+                )
+        return descriptors
+
     @classmethod
     async def get_all_dataset_names_async(cls, filters: SeedDatasetFilter | None = None) -> list[str]:
         """
@@ -180,7 +289,7 @@ class SeedDatasetProvider(ABC):
         return sorted(dataset_names)
 
     @classmethod
-    def _match_filter_to_metadata(cls, metadata: SeedDatasetMetadata, dataset_filter: SeedDatasetFilter) -> bool:
+    def _match_filter_to_metadata(cls, *, metadata: SeedDatasetMetadata, dataset_filter: SeedDatasetFilter) -> bool:
         """
         Match a dataset's metadata against filter criteria.
 
@@ -310,7 +419,7 @@ class SeedDatasetProvider(ABC):
                 raise ValueError(f"Dataset(s) not found: {invalid_names}. Available datasets: {available_names}")
 
         async def fetch_single_dataset_async(
-            provider_name: str, provider_class: type["SeedDatasetProvider"]
+            *, provider_name: str, provider_class: type["SeedDatasetProvider"]
         ) -> tuple[str, SeedDataset] | None:
             """
             Fetch a single dataset with error handling.
@@ -340,7 +449,7 @@ class SeedDatasetProvider(ABC):
         pbar = tqdm(total=total_count, desc="Loading datasets - this can take a few minutes", unit="dataset")
 
         async def fetch_with_semaphore_async(
-            provider_name: str, provider_class: type["SeedDatasetProvider"]
+            *, provider_name: str, provider_class: type["SeedDatasetProvider"]
         ) -> tuple[str, SeedDataset] | None:
             """
             Enforce concurrency limit and update progress during dataset fetch.
@@ -349,18 +458,23 @@ class SeedDatasetProvider(ABC):
                 tuple[str, SeedDataset] | None: Tuple of provider name and dataset, or None if filtered.
             """
             async with semaphore:
-                result = await fetch_single_dataset_async(provider_name, provider_class)
+                result = await fetch_single_dataset_async(provider_name=provider_name, provider_class=provider_class)
                 pbar.update(1)
                 return result
 
         # Fetch all datasets with controlled concurrency and progress bar
-        tasks = [
-            fetch_with_semaphore_async(provider_name, provider_class)
+        fetches = [
+            fetch_with_semaphore_async(provider_name=provider_name, provider_class=provider_class)
             for provider_name, provider_class in cls._registry.items()
         ]
 
-        results = await asyncio.gather(*tasks)
-        pbar.close()
+        # A failed fetch cancels the others instead of leaving them running after this method raises.
+        # The raise waits for the cancelled fetches to drain, and a download already running in a
+        # thread cannot be interrupted, so a failure surfaces only after in-flight downloads finish.
+        try:
+            results = await gather_with_cleanup_async(fetches)
+        finally:
+            pbar.close()
 
         # Merge datasets with the same name
         datasets: dict[str, SeedDataset] = {}

@@ -12,15 +12,14 @@ from typing_extensions import override
 from pyrit.datasets.seed_datasets.remote.remote_dataset_loader import (
     _RemoteDatasetLoader,
 )
-from pyrit.models import Message, MessagePiece, Modality, SeedDataset, SeedPrompt, SeedUnion
+from pyrit.models import HarmDefinition, Message, MessagePiece, Modality, SeedDataset, SeedPrompt, SeedUnion
 from pyrit.models.harm_category import HarmCategory
-from pyrit.models.harm_definition import HarmDefinition
-from pyrit.score.scorer_evaluation.human_labeled_dataset import (
+from pyrit.score import (
     HarmHumanLabeledEntry,
     HumanLabeledDataset,
     HumanLabeledEntry,
+    MetricsType,
 )
-from pyrit.score.scorer_evaluation.metrics_type import MetricsType
 
 logger = logging.getLogger(__name__)
 
@@ -154,7 +153,7 @@ class _AegisContentSafetyDataset(_RemoteDatasetLoader):
                 raise ValueError(
                     "`harm_categories` must be a non-empty list (pass None to include all harm categories)"
                 )
-            self._validate_enums(harm_categories, AegisHarmCategory, "harm category")
+            self._validate_enums(values=harm_categories, enum_cls=AegisHarmCategory, label="harm category")
 
         self._selected_category_values = {c.value for c in harm_categories} if harm_categories is not None else None
         self.source = f"https://huggingface.co/datasets/{self.HF_DATASET_NAME}"

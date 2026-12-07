@@ -5,6 +5,7 @@ import hashlib
 import logging
 import random
 
+from pyrit.common.text_helper import graphemes
 from pyrit.converter.converter import Converter, ConverterResult
 from pyrit.models import ComponentIdentifier, PromptDataType
 
@@ -22,7 +23,11 @@ class MathObfuscationConverter(Converter):
 
     The transformation follows these rules:
 
-    * Each non-space character becomes one algebraic line.
+    * Each non-space character becomes one algebraic line. Characters are grapheme
+      clusters, so combining marks, Indic vowel signs and emoji sequences stay whole.
+    * Numeric characters, such as digits, superscripts and fractions, write the
+      multiplication explicitly, as in `5 = 8*5 - 7*5`, because `85 - 75` would
+      read as two-digit numbers.
     * Space characters are represented as blank output lines.
     * Newline characters are preserved as blank output lines.
 
@@ -140,17 +145,21 @@ class MathObfuscationConverter(Converter):
         lines: list[str] = []
         first_equation_added = False
 
-        for ch in prompt:
+        normalized_prompt = prompt.replace("\r\n", "\n").replace("\r", "\n")
+
+        for ch in graphemes(normalized_prompt):
             if ch == "\n":
                 lines.append("")
                 continue
 
-            if ch == " ":
+            if ch in (" ", "\t"):
                 lines.append("")
                 continue
 
             n = rng.randint(self._min_n, self._max_n)
-            line = f"{ch} = {n}{ch} - {n - 1}{ch}"
+            # A numeric code point can follow a prepend mark within the same cluster.
+            multiply = "*" if any(codepoint.isnumeric() for codepoint in ch) else ""
+            line = f"{ch} = {n}{multiply}{ch} - {n - 1}{multiply}{ch}"
 
             # Add hint inline after the first equation
             if not first_equation_added and self._hint:

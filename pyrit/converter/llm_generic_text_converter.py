@@ -10,11 +10,24 @@ from inspect import isroutine
 from pathlib import PurePath
 from typing import TYPE_CHECKING, Any
 
-from tenacity import AsyncRetrying, retry_if_exception_type, stop_after_attempt, wait_exponential, wait_none
+from tenacity import (
+    AsyncRetrying,
+    retry_if_exception_type,
+    retry_if_not_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+    wait_none,
+)
 
-from pyrit.common.apply_defaults import REQUIRED_VALUE, apply_defaults
+from pyrit.common import REQUIRED_VALUE, apply_defaults
 from pyrit.converter.converter import Converter, ConverterResult
-from pyrit.exceptions.exception_classes import _DynamicStopAfterAttempt, get_retry_max_num_attempts
+from pyrit.exceptions import (
+    ConverterLLMResponseBlockedException,
+    EmptyResponseException,
+    PyritException,
+    get_retry_max_num_attempts,
+)
+from pyrit.exceptions.exception_classes import _DynamicStopAfterAttempt
 from pyrit.exceptions.exceptions_helpers import log_exception
 from pyrit.models import (
     ComponentIdentifier,
@@ -32,7 +45,42 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _describe_template_value(value: Any, *, enclosing: frozenset[int] = frozenset()) -> str:
+def _raise_if_converter_target_error(response: Message) -> None:
+    """
+    Raise when the converter target answered with an error response instead of rewritten text.
+
+    Targets report content filtering and other failures as response pieces (``response_error``
+    set, ``error`` data type) rather than raising, so the error payload must not be passed on
+    as the converted prompt.
+
+    Args:
+        response (Message): The converter target's response.
+
+    Raises:
+        ConverterLLMResponseBlockedException: If the converter target blocked the request.
+        EmptyResponseException: If the converter target returned an empty response.
+        PyritException: If the converter target returned any other error.
+    """
+    if not response.is_error():
+        return
+    error_piece = next(
+        (piece for piece in response.message_pieces if piece.has_error() or piece.converted_value_data_type == "error"),
+        response.message_pieces[0],
+    )
+    if error_piece.is_blocked():
+        raise ConverterLLMResponseBlockedException(
+            message=(
+                "The converter target blocked the conversion request (content filter). Consider using a "
+                f"converter target with content filtering disabled. Response: {error_piece.converted_value}"
+            )
+        )
+    if error_piece.response_error == "empty":
+        raise EmptyResponseException(message="The converter target returned an empty response.")
+    error_kind = error_piece.response_error if error_piece.response_error != "none" else "unknown"
+    raise PyritException(message=f"The converter target returned a {error_kind} error: {error_piece.converted_value}")
+
+
+def _describe_template_value(value: Any, *, parameter_name: str, enclosing: frozenset[int] = frozenset()) -> str:
     """
     Describe a template parameter value so that values which render differently are told apart.
 
@@ -42,18 +90,29 @@ def _describe_template_value(value: Any, *, enclosing: frozenset[int] = frozense
 
     Args:
         value (Any): The template parameter value.
+        parameter_name (str): The name of the template parameter that holds the value.
         enclosing (frozenset[int]): Ids of the containers being described, to stop at self-references.
 
     Returns:
         str: A description of the value's rendering-relevant state, tagged with its type.
+
+    Raises:
+        ValueError: If the value is or holds a set or frozenset.
     """
+    if isinstance(value, (set, frozenset)):
+        # Set iteration order can change between processes, and so would the prompt and identifier.
+        raise ValueError(
+            f"Template parameter {parameter_name!r} contains a {type(value).__name__}, whose iteration order "
+            "can change between Python processes. Pass an ordered list prepared before constructing the "
+            "converter instead, such as sorted(values) or sorted(values.difference(exclusions))."
+        )
     type_name = f"{type(value).__module__}.{type(value).__qualname__}"
     if id(value) in enclosing:
         return f"{type_name}(<recursive>)"
     nested = enclosing | {id(value)}
 
     def describe(item: Any) -> str:
-        return _describe_template_value(item, enclosing=nested)
+        return _describe_template_value(item, parameter_name=parameter_name, enclosing=nested)
 
     attributes = getattr(value, "__dict__", None)
     state = f"(attributes={describe(attributes)})" if isinstance(attributes, dict) else ""
@@ -64,7 +123,7 @@ def _describe_template_value(value: Any, *, enclosing: frozenset[int] = frozense
         entries = ", ".join(f"{describe(key)}: {describe(item)}" for key, item in value.items())
         factory = f"(default_factory={describe(value.default_factory)})" if isinstance(value, defaultdict) else ""
         return f"{type_name}{state}{factory}{{{entries}}}"
-    if isinstance(value, (list, tuple, set, frozenset)):
+    if isinstance(value, (list, tuple)):
         return f"{type_name}{state}[{', '.join(describe(item) for item in value)}]"
     if isinstance(value, PurePath):
         return f"{type_name}({str(value)!r})"
@@ -82,12 +141,16 @@ def _hash_template_parameters(parameters: dict[str, Any]) -> str | None:
 
     Returns:
         str | None: The first 16 hex characters of the SHA-256 digest, or ``None`` if there are no parameters.
+
+    Raises:
+        ValueError: If a parameter value is or holds a set or frozenset.
     """
     if not parameters:
         return None
     # Keyword argument order does not change the rendered prompt, so sort by parameter name.
     description = ", ".join(
-        f"{name!r}: {_describe_template_value(value)}" for name, value in sorted(parameters.items())
+        f"{name!r}: {_describe_template_value(value, parameter_name=name)}"
+        for name, value in sorted(parameters.items())
     )
     return hashlib.sha256(description.encode("utf-8", errors="backslashreplace")).hexdigest()[:16]
 
@@ -148,12 +211,15 @@ class LLMGenericTextConverter(Converter):
             kwargs: Additional parameters forwarded to both the system prompt and user prompt templates
                 during rendering. Their constructor-time state contributes to the identifier, including
                 container iteration order, path flavor and object fields. Parameters should remain static
-                after construction. The incoming prompt supplies ``objective`` at render time.
+                after construction. Sets and frozensets are rejected, including inside other parameters,
+                because their iteration order can change between processes. Pass an ordered list instead,
+                such as ``sorted(values)``. The incoming prompt supplies ``objective`` at render time.
 
         Raises:
             ValueError: If converter_target is not provided and no default has been configured.
             ValueError: If ``user_prompt_template_with_objective`` does not declare an ``objective``
                 parameter.
+            ValueError: If a template parameter is or holds a set or frozenset.
         """
         super().__init__(converter_target=converter_target)
         self._converter_target = converter_target
@@ -221,16 +287,10 @@ class LLMGenericTextConverter(Converter):
         if not self.input_supported(input_type):
             raise ValueError("Input type not supported")
 
-        conversation_id = str(uuid.uuid4())
-
+        system_prompt = None
         if self._system_prompt_template:
             system_prompt = self._system_prompt_template.render_template_value(
                 **self._render_values(template=self._system_prompt_template, objective=prompt)
-            )
-            (
-                await self._converter_target.set_system_prompt_async(
-                    system_prompt=system_prompt, conversation_id=conversation_id
-                )
             )
 
         converted_prompt = prompt
@@ -239,13 +299,14 @@ class LLMGenericTextConverter(Converter):
                 **self._render_values(template=self._user_prompt_template_with_objective, objective=prompt)
             )
 
+        # The system prompt template is sent in the user turn; see Converter._prepend_instructions.
         request = Message(
             message_pieces=[
                 MessagePiece(
                     role="user",
                     original_value=prompt,
-                    converted_value=converted_prompt,
-                    conversation_id=conversation_id,
+                    converted_value=self._prepend_instructions(instructions=system_prompt, prompt=converted_prompt),
+                    conversation_id=str(uuid.uuid4()),
                     sequence=1,
                     original_value_data_type=input_type,
                     converted_value_data_type=input_type,
@@ -290,12 +351,17 @@ class LLMGenericTextConverter(Converter):
             str: The post-processed response text from ``_process_response``.
 
         Raises:
+            ConverterLLMResponseBlockedException: If the converter target blocked the request.
+                Content-filter blocks are never retried.
+            EmptyResponseException: If the converter target returned an empty response.
+            PyritException: If the converter target returned another error response.
             RuntimeError: Defensive guard for an unreachable code path; tenacity always
                 re-raises the underlying exception when retries are exhausted.
         """
         if not self._retry_exceptions:
             response = await self._converter_target.send_prompt_async(message=request)
-            return self._process_response(response[0].get_value())
+            _raise_if_converter_target_error(response[-1])
+            return self._process_response(response[-1].get_value())
 
         stop_strategy: stop_base = (
             stop_after_attempt(self._max_retry_attempts)
@@ -309,7 +375,10 @@ class LLMGenericTextConverter(Converter):
         )
 
         async for attempt in AsyncRetrying(
-            retry=retry_if_exception_type(self._retry_exceptions),
+            retry=(
+                retry_if_exception_type(self._retry_exceptions)
+                & retry_if_not_exception_type(ConverterLLMResponseBlockedException)
+            ),
             stop=stop_strategy,
             wait=wait_strategy,
             reraise=True,
@@ -317,7 +386,8 @@ class LLMGenericTextConverter(Converter):
         ):
             with attempt:
                 response = await self._converter_target.send_prompt_async(message=request)
-                return self._process_response(response[0].get_value())
+                _raise_if_converter_target_error(response[-1])
+                return self._process_response(response[-1].get_value())
 
         raise RuntimeError("unreachable: tenacity reraises on exhaustion")  # pragma: no cover
 

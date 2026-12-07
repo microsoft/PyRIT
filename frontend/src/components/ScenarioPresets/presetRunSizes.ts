@@ -35,23 +35,25 @@ export async function estimatePresetRunSizes(
     item.issues.length > 0 ? Promise.resolve(null) : scenariosApi.estimateRun(
       item.preset.scenario_name,
       {
-        techniques: item.preset.techniques,
-        datasets: item.preset.datasets ?? undefined,
-        include_baseline: item.preset.include_baseline,
-        scenario_params: item.preset.scenario_params,
+        ...(item.preset.techniques !== undefined ? { techniques: item.preset.techniques } : {}),
+        ...(item.preset.datasets != null ? { datasets: item.preset.datasets } : {}),
+        ...(item.preset.include_baseline !== undefined ? { include_baseline: item.preset.include_baseline } : {}),
+        ...(item.preset.scenario_params !== undefined ? { scenario_params: item.preset.scenario_params } : {}),
       },
       signal,
     )
   )))
   const outcomes = items.map((item, index) => {
     const estimate = estimates[index]
-    return estimate.status === 'fulfilled'
-      ? { name: item.preset.name, runSize: estimate.value, failure: null }
-      : {
-        name: item.preset.name,
-        runSize: null,
-        failure: `${item.preset.name}: ${toApiError(estimate.reason).detail}`,
-      }
+    if (estimate && estimate.status === 'fulfilled') {
+      return { name: item.preset.name, runSize: estimate.value, failure: null }
+    }
+    const reason: unknown = estimate && estimate.status === 'rejected' ? estimate.reason : new Error('Missing estimate')
+    return {
+      name: item.preset.name,
+      runSize: null,
+      failure: `${item.preset.name}: ${toApiError(reason).detail}`,
+    }
   })
   return {
     runSizes: new Map<string, ScenarioRunSizeEstimateResponse | null>(

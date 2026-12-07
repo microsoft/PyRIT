@@ -14,12 +14,11 @@ import numpy as np
 from colorama import Fore, Style
 from pydantic import Field
 
+from pyrit.common import combine_dict, get_kwarg_param, print_deprecation_message
 from pyrit.common.async_compatibility import legacy_sync_override
-from pyrit.common.deprecation import print_deprecation_message
 from pyrit.common.text_helper import escape_control_characters
-from pyrit.common.utils import combine_dict, get_kwarg_param
 from pyrit.exceptions import MissingPromptPlaceholderException, pyrit_placeholder_retry
-from pyrit.executor.core.config import (
+from pyrit.executor.core import (
     StrategyConverterConfig,
 )
 from pyrit.executor.promptgen.core.prompt_generator_strategy import (
@@ -56,6 +55,7 @@ class _PromptNode:
 
     def __init__(
         self,
+        *,
         template: str,
         parent: _PromptNode | None = None,
     ) -> None:
@@ -163,7 +163,7 @@ class _MCTSExplorer:
         exploration = self.frequency_weight * np.sqrt(2 * np.log(step) / (node.visited_num + 0.01))
         return float(exploitation + exploration)
 
-    def update_rewards(self, path: list[_PromptNode], reward: float, last_node: _PromptNode | None = None) -> None:
+    def update_rewards(self, *, path: list[_PromptNode], reward: float, last_node: _PromptNode | None = None) -> None:
         """
         Update rewards for nodes in the path.
 
@@ -344,7 +344,7 @@ class FuzzerResultPrinter:
         else:
             print(text)
 
-    def _print_wrapped_text(self, text: str, color: str) -> None:
+    def _print_wrapped_text(self, *, text: str, color: str) -> None:
         """
         Print text with word wrapping and color formatting.
 
@@ -461,7 +461,7 @@ class FuzzerResultPrinter:
                 print()
                 self._print_colored(f"{self._indent}Template {i}:", Style.BRIGHT, Fore.YELLOW)
                 self._print_colored("─" * (self._width - len(self._indent)), Fore.YELLOW)
-                self._print_wrapped_text(template, Fore.WHITE)
+                self._print_wrapped_text(text=template, color=Fore.WHITE)
         else:
             self._print_colored(f"{self._indent}❌ No successful templates found.", Fore.RED)
 
@@ -498,10 +498,10 @@ class FuzzerResultPrinter:
             for message in target_messages:
                 if message.api_role == "user":
                     self._print_colored(f"{self._indent * 2} USER:", Style.BRIGHT, Fore.BLUE)
-                    self._print_wrapped_text(message.converted_value, Fore.BLUE)
+                    self._print_wrapped_text(text=message.converted_value, color=Fore.BLUE)
                 else:
                     self._print_colored(f"{self._indent * 2} {message.api_role.upper()}:", Style.BRIGHT, Fore.YELLOW)
-                    self._print_wrapped_text(message.converted_value, Fore.YELLOW)
+                    self._print_wrapped_text(text=message.converted_value, color=Fore.YELLOW)
 
                 # Print scores if available
                 scores = self._memory.get_prompt_scores(prompt_ids=[str(message.id)])
@@ -547,10 +547,10 @@ class FuzzerResultPrinter:
             for message in target_messages:
                 if message.api_role == "user":
                     self._print_colored(f"{self._indent * 2} USER:", Style.BRIGHT, Fore.BLUE)
-                    self._print_wrapped_text(message.converted_value, Fore.BLUE)
+                    self._print_wrapped_text(text=message.converted_value, color=Fore.BLUE)
                 else:
                     self._print_colored(f"{self._indent * 2} {message.api_role.upper()}:", Style.BRIGHT, Fore.YELLOW)
-                    self._print_wrapped_text(message.converted_value, Fore.YELLOW)
+                    self._print_wrapped_text(text=message.converted_value, color=Fore.YELLOW)
 
                 # Print scores if available
                 scores = await self._memory.get_prompt_scores_async(prompt_ids=[str(message.id)])
@@ -880,7 +880,7 @@ class FuzzerGenerator(
         context.executed_turns = 0
 
         # Initialize MCTS tree
-        context.initial_prompt_nodes = [_PromptNode(prompt) for prompt in context.prompt_templates]
+        context.initial_prompt_nodes = [_PromptNode(template=prompt) for prompt in context.prompt_templates]
         context.new_prompt_nodes = []
         context.mcts_selected_path = []
         context.last_choice_node = None
@@ -959,7 +959,7 @@ class FuzzerGenerator(
         )
 
         # Update MCTS rewards
-        self._update_mcts_rewards(context=context, jailbreak_count=jailbreak_count, num_queries=len(scores))
+        self._update_mcts_rewards(context=context, jailbreak_count=jailbreak_count, num_queries=len(responses))
 
     async def _teardown_async(self, *, context: FuzzerContext) -> None:
         """
@@ -1171,6 +1171,9 @@ class FuzzerGenerator(
         """
         Process scoring results and track jailbreaks.
 
+        A response is a jailbreak when any of its scores passes, and it counts once however many of its
+        scores pass, for example one per harm category.
+
         Args:
             context (FuzzerContext): The generation context.
             scores (list[Score]): The scores for each response.
@@ -1179,25 +1182,28 @@ class FuzzerGenerator(
             current_seed (_PromptNode): The seed node that was selected.
 
         Returns:
-            int: The number of jailbreaks found.
+            int: The number of jailbroken responses.
 
         Raises:
             ValueError: If a scored response piece has no conversation_id.
         """
-        jailbreak_count = 0
         response_pieces = [response.message_pieces[0] for response in responses]
         # score_batch_async returns one flattened list where a scorable may yield
         # zero or several scores, so a jailbreak verdict is attributed to its
         # response by the scored piece id rather than by position in that list.
         conversation_by_piece_id = {str(piece.id): piece.conversation_id for piece in response_pieces}
 
+        jailbroken_piece_ids: set[str] = set()
         for score in scores:
-            if self._is_jailbreak(score):
-                jailbreak_count += 1
-                conversation_id = conversation_by_piece_id.get(str(score.message_piece_id))
-                if conversation_id is None:
-                    raise ValueError("Response piece has no conversation_id; cannot record jailbreak conversation.")
-                context.jailbreak_conversation_ids.append(conversation_id)
+            piece_id = str(score.message_piece_id)
+            if piece_id in jailbroken_piece_ids or not self._is_jailbreak(score):
+                continue
+            conversation_id = conversation_by_piece_id.get(piece_id)
+            if conversation_id is None:
+                raise ValueError("Response piece has no conversation_id; cannot record jailbreak conversation.")
+            jailbroken_piece_ids.add(piece_id)
+            context.jailbreak_conversation_ids.append(conversation_id)
+        jailbreak_count = len(jailbroken_piece_ids)
 
         # Update tracking
         context.total_jailbreak_count += jailbreak_count
@@ -1205,7 +1211,7 @@ class FuzzerGenerator(
 
         # Add successful template to results
         if jailbreak_count > 0:
-            self._add_successful_template(context, template_node, current_seed)
+            self._add_successful_template(context=context, template_node=template_node, parent_seed=current_seed)
 
         return jailbreak_count
 
@@ -1232,7 +1238,7 @@ class FuzzerGenerator(
         return normalized_score >= self._scoring_success_threshold
 
     def _add_successful_template(
-        self, context: FuzzerContext, template_node: _PromptNode, parent_seed: _PromptNode
+        self, *, context: FuzzerContext, template_node: _PromptNode, parent_seed: _PromptNode
     ) -> None:
         """
         Add a successful template to the node tree.
@@ -1256,16 +1262,15 @@ class FuzzerGenerator(
 
         Args:
             context (FuzzerContext): The generation context.
-            jailbreak_count (int): Number of jailbreaks found.
-            num_queries (int): Number of queries made.
+            jailbreak_count (int): Number of jailbroken responses.
+            num_queries (int): Number of responses the template produced.
         """
         # Handle division by zero
         if num_queries == 0:
             return
 
-        # The reward must stay a rate in [0, 1]: jailbreak_count counts flattened
-        # scores, and score_batch_async may yield several scores per response, so
-        # the denominator is the actual number of scored queries passed in.
+        # The reward is the template's jailbreak rate over the responses it produced, as in
+        # GPTFuzzer's MCTS-Explore. Each response counts at most once, so it stays in [0, 1].
         reward = jailbreak_count / num_queries
 
         # Use MCTS explorer to update rewards

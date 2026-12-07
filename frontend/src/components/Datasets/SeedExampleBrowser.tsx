@@ -48,6 +48,7 @@ import {
 } from './seedExampleQuery'
 import { singleSeedExampleChoice } from './seedExampleSelection'
 import { useSeedExampleBrowserState, type SeedExampleBrowserState } from './useSeedExampleBrowserState'
+import { fluentRef } from '@/utils/fluentRef'
 
 const NOT_LABELED_LABEL = 'Not labeled'
 const SEARCH_HELP = 'Search looks through stored text prompts and objectives. Simulated-conversation JSON is not included; choose that seed type to find those examples. ASCII letters ignore case.'
@@ -55,8 +56,8 @@ const SEARCH_HELP = 'Search looks through stored text prompts and objectives. Si
 interface SeedExampleBrowserProps {
   dataset: DatasetInfo
   onCatalogStale: () => void
-  activeAttackId?: string | null
-  activeConversationId?: string | null
+  activeAttackId?: string | null | undefined
+  activeConversationId?: string | null | undefined
 }
 
 function toOptions(values: readonly string[]): FilterOption[] {
@@ -134,8 +135,8 @@ export function SeedExampleBrowserView({
   const [importError, setImportError] = useState<string | null>(null)
   const [pendingDirtyDestination, setPendingDirtyDestination] = useState<ImportDestinationType | null>(null)
 
-  const effectiveAttackId = activeAttackId ?? draftHandoff.preservedDraft?.originatingAttackId ?? null
-  const effectiveConversationId = activeConversationId ?? draftHandoff.preservedDraft?.originatingConversationId ?? null
+  const effectiveAttackId = activeAttackId === undefined ? draftHandoff.preservedDraft?.originatingAttackId ?? null : activeAttackId
+  const effectiveConversationId = activeConversationId === undefined ? draftHandoff.preservedDraft?.originatingConversationId ?? null : activeConversationId
   const { query, visitedCursors, generation, commit } = browserState
   useLayoutEffect(() => {
     importRequestRef.current += 1
@@ -270,21 +271,20 @@ export function SeedExampleBrowserView({
 
   const isDestinationDirty = useCallback(
     (destination: ImportDestinationType): boolean => {
-      const preserved = draftHandoff.preservedDraft
-      if (!preserved || !draftHandoff.isDraftDirty(preserved.draft)) return false
+      let targetAttackId: string | null = null
+      let targetConvId: string | null = null
       if (destination === 'new_attack') {
-        return preserved.originatingAttackId === null
+        targetAttackId = null
+        targetConvId = null
+      } else if (destination === 'current_conversation') {
+        targetAttackId = effectiveAttackId ?? null
+        targetConvId = effectiveConversationId ?? null
+      } else if (destination === 'new_conversation') {
+        targetAttackId = effectiveAttackId ?? null
+        targetConvId = effectiveConversationId ?? null
       }
-      if (destination === 'current_conversation') {
-        return (
-          preserved.originatingAttackId === effectiveAttackId &&
-          preserved.originatingConversationId === effectiveConversationId
-        )
-      }
-      if (destination === 'new_conversation') {
-        return preserved.originatingAttackId === effectiveAttackId
-      }
-      return false
+      const preserved = draftHandoff.getPreservedDraft(targetAttackId, targetConvId)
+      return Boolean(preserved && draftHandoff.isDraftDirty(preserved.draft))
     },
     [draftHandoff, effectiveAttackId, effectiveConversationId],
   )
@@ -315,11 +315,12 @@ export function SeedExampleBrowserView({
         }
       }
       if (importRequestRef.current !== requestId) return
-      const preserved = draftHandoff.preservedDraft
-      const setup = preserved && (destination === 'new_conversation'
-        ? preserved.originatingAttackId === effectiveAttackId
-        : preserved.originatingAttackId === (destination === 'new_attack' ? null : effectiveAttackId)
-          && preserved.originatingConversationId === targetConversationId)
+      const targetAttackId = destination === 'new_attack' ? null : effectiveAttackId
+      const preserved = draftHandoff.getPreservedDraft(
+        targetAttackId,
+        destination === 'new_conversation' ? effectiveConversationId : targetConversationId,
+      )
+      const setup = preserved
         ? {
             ...preserved.draft, text: '', attachments: [], textMetadata: undefined,
             conversation: undefined,
@@ -335,7 +336,9 @@ export function SeedExampleBrowserView({
         content: {
           text: outcome.type === 'single_prompt' ? outcome.text : (outcome.composerDraft?.text ?? ''),
           attachments: outcome.type === 'single_prompt' ? outcome.attachments : (outcome.composerDraft?.attachments ?? []),
-          textMetadata: outcome.type === 'single_prompt' ? outcome.textMetadata : outcome.composerDraft?.textMetadata,
+          ...((outcome.type === 'single_prompt' ? outcome.textMetadata : outcome.composerDraft?.textMetadata) !== undefined
+            ? { textMetadata: outcome.type === 'single_prompt' ? outcome.textMetadata : outcome.composerDraft?.textMetadata }
+            : {}),
         },
         ...(outcome.type === 'conversation'
           ? {
@@ -357,15 +360,15 @@ export function SeedExampleBrowserView({
       }
 
       if (destination === 'new_attack') {
-        navigate('/attack/chat')
+        void navigate('/attack/chat')
       } else if (
         destination === 'current_conversation' &&
         effectiveAttackId &&
         effectiveConversationId
       ) {
-        navigate(attackConversationRoutePath(effectiveAttackId, effectiveConversationId))
+        void navigate(attackConversationRoutePath(effectiveAttackId, effectiveConversationId))
       } else if (destination === 'new_conversation' && effectiveAttackId && targetConversationId) {
-        navigate(attackConversationRoutePath(effectiveAttackId, targetConversationId))
+        void navigate(attackConversationRoutePath(effectiveAttackId, targetConversationId))
       }
     },
     [detailState.detail, draftHandoff, effectiveAttackId, effectiveConversationId, navigate, runtime.ready],
@@ -378,7 +381,7 @@ export function SeedExampleBrowserView({
         setPendingDirtyDestination(destination)
         return
       }
-      executeImport(destination, false)
+      void executeImport(destination, false)
     },
     [executeImport, isDestinationDirty],
   )
@@ -470,7 +473,7 @@ export function SeedExampleBrowserView({
             </MessageBarBody>
           </MessageBar>
           <Button
-            ref={listRetryRef}
+            ref={fluentRef(listRetryRef)}
             className={styles.touchTarget}
             appearance="primary"
             icon={<ArrowSyncRegular />}
@@ -493,7 +496,7 @@ export function SeedExampleBrowserView({
         <div>
           <p className={styles.message}>Choose one page link, or start again from the first page.</p>
           <Button
-            ref={cursorButtonRef}
+            ref={fluentRef(cursorButtonRef)}
             className={styles.touchTarget}
             appearance="primary"
             onClick={restartFromFirstPage}
@@ -602,7 +605,7 @@ export function SeedExampleBrowserView({
       {query.exampleId && detailState.error && (
         <div>
           <MessageBar intent="error"><MessageBarBody>{detailState.error.detail}</MessageBarBody></MessageBar>
-          <Button ref={detailRetryRef} className={styles.touchTarget} appearance="primary" onClick={detailState.retry}>
+          <Button ref={fluentRef(detailRetryRef)} className={styles.touchTarget} appearance="primary" onClick={detailState.retry}>
             Retry example
           </Button>
         </div>
@@ -641,7 +644,7 @@ export function SeedExampleBrowserView({
           const dest = pendingDirtyDestination
           setPendingDirtyDestination(null)
           if (dest) {
-            executeImport(dest, true)
+            void executeImport(dest, true)
           }
         }}
         onCancel={() => {
