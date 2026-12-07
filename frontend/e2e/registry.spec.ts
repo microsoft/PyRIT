@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "./_fixtures";
+import { expect, test, type Locator, type Page } from "./_fixtures";
 import { compatibilityHeaders, mockVersion } from "./_compatibility";
 import { READY_RUNTIME } from "./_runtime";
 
@@ -57,7 +57,7 @@ test("creates and selects a runtime technique with the real backend @seeded", as
     await toggle.click();
     const identity = page.getByRole("region", { name: `Identity for ${builtinName}`, exact: true });
     await expect(identity).toBeVisible();
-    expect(JSON.parse(await identity.innerText())).toEqual(builtin.identifier);
+    expect(await readIdentity(identity)).toEqual({ heading: "from_configuration", identifier: builtin.identifier });
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await toggle.press("Enter");
     await expect(identity).toHaveCount(0);
@@ -96,7 +96,7 @@ test("creates and selects a runtime technique with the real backend @seeded", as
   await identityToggle.click();
   const identity = page.getByRole("region", { name: `Identity for ${name}`, exact: true });
   await expect(identity).toBeVisible();
-  expect(JSON.parse(await identity.innerText())).toEqual(createdTechnique.identifier);
+  expect(await readIdentity(identity)).toEqual({ heading: "temporary_technique", identifier: createdTechnique.identifier });
   expect(createdTechnique.identifier.kwargs).toMatchObject({ max_attempts_on_failure: 0 });
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await identityToggle.press("Space");
@@ -145,6 +145,12 @@ test("creates and selects a runtime technique with the real backend @seeded", as
   await expect(checkbox).toBeChecked();
   expect(promptRequests).toEqual([]);
 });
+
+/** Reads an identity region, whose first line says where the entry comes from and whose rest is its identifier. */
+async function readIdentity(identity: Locator): Promise<{ heading: string; identifier: unknown }> {
+  const [heading = "", ...identifier] = (await identity.innerText()).split("\n");
+  return { heading, identifier: JSON.parse(identifier.join("\n")) };
+}
 
 test("saves a technique from the New technique dialog and still lists it as saved after a reload @seeded", async ({ page, request }) => {
   const name = `saved_send_${Date.now()}`;
