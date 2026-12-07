@@ -81,9 +81,9 @@ def configure_target_health_checks(*, enabled: bool) -> None:
     """
     Turn on or off, for the whole process, the health checks runs make before they use their targets.
 
-    Scenarios and attacks check every target they use before sending anything, and the backend checks the
-    targets created through its API. Turn the checks off for offline runs, mocked targets, or tests that count
-    requests. ``check_target_health_async`` still checks a target when called directly.
+    Scenarios and attacks check every target they use before sending anything, and the backend checks a target
+    created through its API before registering it. Turn the checks off for offline runs, mocked targets, or tests
+    that count requests. ``check_target_health_async`` still checks a target when called directly.
 
     Args:
         enabled (bool): Whether runs check their targets first.

@@ -147,19 +147,22 @@ the file is fixed or deleted, so nothing runs without the saved target.
 
 #### Target health
 
-A target created through `POST /api/targets` is sent one test request once it's registered, and the response reports
-the result in `health`. Saved targets restored at startup and targets from configuration aren't checked then.
-Registration doesn't refuse an unhealthy target, since its credentials can be fixed in place with
-`PUT /api/targets/{id}/credentials` or `pyrit_scan set-target-credential`. `health` has a `status` (`healthy`;
-`unhealthy` when the provider rejected the credentials, has no such model or deployment, or couldn't be reached; or
-`inconclusive`), a one-sentence `reason`, the provider's `status_code` when there was one, and `checked_at`. Target
-responses report the latest result for the target's current credentials, or `null`.
-`POST /api/targets/{id}/check-health` checks again on request.
+A target created through `POST /api/targets` is sent one test request before it's registered or saved. If the
+provider rejects its credentials, has no such model or deployment, or can't be reached, the request fails with 400 and
+the reason, and nothing is registered or saved, since every request to the target would fail. That includes a target
+that allows credential updates, because every target is created with the credentials it uses until they're updated:
+the key or headers sent, or else the server's own. Any other result, such as a rate limit, doesn't refuse the target,
+and the response reports it in `health`. Saved targets restored at startup and targets from configuration aren't
+checked then. `health` has a `status` (`healthy`; `unhealthy` when the provider rejected the credentials, has no such
+model or deployment, or couldn't be reached; or `inconclusive`), a one-sentence `reason`, the provider's `status_code`
+when there was one, and `checked_at`. Target responses report the latest result for the target's current credentials,
+or `null`. `POST /api/targets/{id}/check-health` checks again on request, for example after
+`PUT /api/targets/{id}/credentials`.
 
 A scenario run checks the targets its remaining attacks use before any attack starts, and again before each retry. An
 unhealthy target fails the run with `error_type` `TargetUnhealthyError` instead of spending its retries. Set
-`target_health_checks: false` in the server's configuration to turn these automatic checks off, for example for offline
-runs; `check-health` still sends its request.
+`target_health_checks: false` in the server's configuration to turn these automatic checks off, including the one
+before creating a target, for example for offline runs; `check-health` still sends its request.
 
 #### Private targets
 

@@ -1,9 +1,11 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Backend target health checks: on registration through the API, and on request."""
+"""Backend target health checks: before registering a target created through the API, and on request."""
 
 from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import httpx
@@ -16,6 +18,7 @@ from pyrit.backend.mappers import target_object_to_instance
 from pyrit.backend.models import CreateTargetRequest
 from pyrit.backend.routes.targets import router
 from pyrit.backend.services import TargetService
+from pyrit.exceptions import TargetUnhealthyError
 from pyrit.models import Message, TargetHealthStatus
 from pyrit.models.catalog import TargetInstance
 from pyrit.prompt_target import check_target_health_async
@@ -33,28 +36,75 @@ class _RejectingTarget(MockPromptTarget):
         raise openai.AuthenticationError("rejected", response=httpx.Response(401, request=_REQUEST), body=None)
 
 
+class _RateLimitedTarget(MockPromptTarget):
+    """A target whose provider is rate limiting requests."""
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        self.prompt_sent.append(normalized_conversation[-1].get_value())
+        raise openai.RateLimitError("slow down", response=httpx.Response(429, request=_REQUEST), body=None)
+
+
 @pytest.fixture
 def service(patch_central_database: None) -> Iterator[TargetService]:
     TargetRegistry.reset_registry_singleton()
     service = TargetService()
-    service._registry.register_class(_RejectingTarget)
-    service._registry.register_class(MockPromptTarget)
+    for target_class in (_RejectingTarget, _RateLimitedTarget, MockPromptTarget):
+        service._registry.register_class(target_class)
     yield service
     TargetRegistry.reset_registry_singleton()
 
 
+def _post_target(service: TargetService, *, target_type: str) -> tuple[int, dict[str, Any]]:
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    with (
+        patch("pyrit.backend.routes.targets.get_target_service", return_value=service),
+        patch("pyrit.backend.routes.targets.has_admin_access", return_value=False),
+    ):
+        response = TestClient(app).post("/api/targets", json={"name": "created", "type": target_type, "params": {}})
+    return response.status_code, response.json()
+
+
 @pytest.mark.usefixtures("target_health_checks_on")
 class TestRegistrationHealth:
-    async def test_unhealthy_target_is_registered_with_its_health(self, service: TargetService) -> None:
+    @pytest.mark.parametrize("persist", [False, True], ids=["temporary", "saved"])
+    async def test_unhealthy_target_is_refused_without_registering_or_saving_it(
+        self, service: TargetService, tmp_path: Path, persist: bool
+    ) -> None:
+        request = CreateTargetRequest(name="rejected", type="_RejectingTarget", persist=persist)
+
+        with pytest.raises(TargetUnhealthyError, match="HTTP 401"):
+            await service.create_target_async(request=request, recipes_source=str(tmp_path), check_health=True)
+
+        assert service.get_target_object(target_registry_name="rejected") is None
+        assert not (tmp_path / "targets").exists()
+
+    @pytest.mark.parametrize(
+        ("target_type", "status"),
+        [("MockPromptTarget", TargetHealthStatus.HEALTHY), ("_RateLimitedTarget", TargetHealthStatus.INCONCLUSIVE)],
+    )
+    async def test_target_that_isnt_unhealthy_is_registered_with_its_health(
+        self, service: TargetService, target_type: str, status: TargetHealthStatus
+    ) -> None:
         created = await service.create_target_async(
-            request=CreateTargetRequest(name="rejected", type="_RejectingTarget"), check_health=True
+            request=CreateTargetRequest(name="checked", type=target_type), check_health=True
         )
 
         assert isinstance(created, TargetInstance)
         assert created.health is not None
-        assert created.health.status is TargetHealthStatus.UNHEALTHY
-        assert created.credentials_rejected is True
-        assert service.get_target_object(target_registry_name="rejected") is not None
+        assert created.health.status is status
+        assert service.get_target_object(target_registry_name="checked") is not None
+
+    async def test_invalid_request_sends_no_test_request(self, service: TargetService) -> None:
+        request = CreateTargetRequest(name="rejected", type="_RejectingTarget", allow_credential_updates=True)
+
+        with (
+            patch("pyrit.backend.services.target_service.ensure_targets_healthy_async") as ensure_healthy,
+            pytest.raises(ValueError, match="can't update its credentials"),
+        ):
+            await service.create_target_async(request=request, check_health=True)
+
+        ensure_healthy.assert_not_awaited()
 
     async def test_target_is_not_checked_unless_asked(self, service: TargetService) -> None:
         created = await service.create_target_async(
@@ -66,6 +116,20 @@ class TestRegistrationHealth:
         assert created.health is None
         assert isinstance(target, MockPromptTarget)
         assert target.prompt_sent == []
+
+    def test_create_route_refuses_an_unhealthy_target_with_the_reason(self, service: TargetService) -> None:
+        status_code, body = _post_target(service, target_type="_RejectingTarget")
+
+        assert status_code == 400
+        assert "wasn't created" in body["detail"]
+        assert "HTTP 401" in body["detail"]
+        assert service.get_target_object(target_registry_name="created") is None
+
+    def test_create_route_reports_the_health_of_a_created_target(self, service: TargetService) -> None:
+        status_code, body = _post_target(service, target_type="MockPromptTarget")
+
+        assert status_code == 201
+        assert body["health"]["status"] == "healthy"
 
 
 async def test_registration_sends_no_check_when_checks_are_off(service: TargetService) -> None:
