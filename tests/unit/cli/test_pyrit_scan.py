@@ -900,6 +900,12 @@ class TestAddScenarioParamsFromApi:
 class TestBuildRunRequest:
     """Tests for _build_run_request."""
 
+    def test_fresh_run_prepares_datasets_in_background(self) -> None:
+        # The scan polls the run, so its start never waits on downloads or regeneration under the server's lock.
+        parsed = pyrit_scan.parse_args(["run", "test", "--target", "target", "--dataset-fetch", "always"])
+        request = pyrit_scan._build_run_request(parsed_args=parsed, scenario_name="test")
+        assert request.prepare_in_background is True
+
     def test_explicit_helper_roles_match_shell_parser(self) -> None:
         flags = ["--scoring-target", "judge", "--adversarial-target", "generator"]
         parsed = pyrit_scan.parse_args(["run", "test", "--target", "objective", *flags])

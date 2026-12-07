@@ -441,7 +441,41 @@ describe('ScenarioDatasetTable', () => {
     await user.click(screen.getByRole('radio', { name: 'Regenerate' }))
     expect(within(storedRow).getByText('Uses stored copy')).toBeInTheDocument()
     expect(within(remoteRow).queryByText('Uses stored copy')).not.toBeInTheDocument()
-    expect(screen.getByText('Downloads a fresh copy when the scan starts.')).toBeInTheDocument()
+    expect(screen.getByText('Gets a fresh copy when the scan starts.')).toBeInTheDocument()
+  })
+
+  it('offers Regenerate for generated datasets alone and says they regenerate with saved settings', async () => {
+    const user = userEvent.setup()
+    const generated: DatasetInfo = {
+      ...STORED, name: 'generated', selection_key: 'dataset:named:generated', origins: ['generated'],
+      regeneration_available: true,
+    }
+    render(<Harness datasets={[STORED, generated]} initialRequest={{ sources: [{ name: 'generated' }] }} />)
+    const generatedRow = screen.getByRole('row', { name: /generated \(Generated\)/ })
+    await user.click(screen.getByRole('radio', { name: 'Regenerate' }))
+    expect(within(generatedRow).getByText('Regenerates with saved settings')).toBeInTheDocument()
+    expect(within(generatedRow).queryByText('Uses stored copy')).not.toBeInTheDocument()
+    // The row label says the dataset is generated again, so the scan-level hint doesn't repeat it.
+    expect(screen.getByText('Gets a fresh copy when the scan starts.')).toBeInTheDocument()
+  })
+
+  it('offers Regenerate among compatible-only choices when a selected dataset can be generated again', async () => {
+    const user = userEvent.setup()
+    const onReload = jest.fn()
+    const generated: DatasetInfo = {
+      ...STORED, name: 'generated', selection_key: 'dataset:named:generated', origins: ['generated'],
+      regeneration_available: true,
+    }
+    render(<Harness compatibleOnly onReload={onReload} defaults={{ ...DEFAULTS, sources: [] }}
+      datasets={[STORED, generated]} initialRequest={{ sources: [{ name: 'generated' }, { name: 'stored' }] }} />)
+    await user.click(screen.getByRole('radio', { name: 'Regenerate' }))
+    expect(within(screen.getByRole('row', { name: /generated \(Generated\)/ }))
+      .getByText('Regenerates with saved settings')).toBeInTheDocument()
+    expect(within(screen.getByRole('row', { name: /stored \(Local files\)/ }))
+      .getByText('Uses stored copy')).toBeInTheDocument()
+    // Compatible choices still never load on their own.
+    await user.click(screen.getByRole('combobox', { name: 'Add dataset' }))
+    expect(onReload).not.toHaveBeenCalled()
   })
 
   it('does not assume stored counts are exact selected sizes after filters and a total cap', () => {
@@ -576,7 +610,7 @@ describe('ScenarioDatasetTable', () => {
     await user.click(within(group).getByRole('radio', { name: 'Cached' }))
     await user.keyboard('{ArrowRight}')
     expect(within(group).getByRole('radio', { name: 'Regenerate' })).toBeChecked()
-    expect(group).toHaveAccessibleDescription('Downloads a fresh copy when the scan starts.')
+    expect(group).toHaveAccessibleDescription('Gets a fresh copy when the scan starts.')
     await user.keyboard('{ArrowLeft}')
     expect(within(group).getByRole('radio', { name: 'Cached' })).toBeChecked()
   })

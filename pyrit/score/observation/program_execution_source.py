@@ -9,7 +9,8 @@ import hashlib
 import logging
 from typing import TYPE_CHECKING
 
-from pyrit._code_execution import ExecutionInfrastructureError
+from pyrit._code_execution import ExecutionInfrastructureError, ExecutionInputError
+from pyrit.converter import ProgramSelectionError
 from pyrit.memory import CentralMemory
 from pyrit.models import (
     Acquisition,
@@ -23,6 +24,7 @@ from pyrit.score.message_scorable_resolver import MessageScorableResolver
 
 if TYPE_CHECKING:
     from pyrit._code_execution import ExecutionClient
+    from pyrit.converter import Converter
     from pyrit.models import ProgramExecutionScorable
     from pyrit.models.code_execution import _ProgramExecutionEvent
 
@@ -35,37 +37,68 @@ class _NoProgramError(Exception):
 
 class ProgramExecutionSource:
     """
-    Submit verbatim program text and invocation inputs to an injected ``ExecutionClient``.
+    Submit program text and invocation inputs to an injected ``ExecutionClient``.
 
     Expected results never reach the source. Memory is needed only to resolve stored program
     references. A message must contain exactly one text piece; blocked or failed responses
-    leave evidence unavailable. Code is not extracted from prose.
+    leave evidence unavailable. Message text runs as written unless a ``message_program_converter``
+    selects the program from it; the stored message is unchanged, and a ``ProgramSelectionError``
+    leaves evidence unavailable. Loose or stored content always runs as written: its caller supplies or
+    stores it as the program and can convert it first, while a message stays unchanged as the score's
+    anchor, so only the source can select a program from it.
 
-    Each acquisition runs afresh and returns a new observation. Program failures are execution
-    evidence; infrastructure failures are acquisition errors. A run that stops after some
-    invocations leaves partial evidence. Streams retain at most ``max_output_chars`` characters
-    with truncation flags, and cleanup warnings remain in ``sandbox_warnings`` metadata.
+    Each acquisition runs afresh and returns a new observation. The client must declare
+    ``fresh_per_invocation``, so nothing an earlier run left behind can change a verdict.
+
+    Program failures are execution evidence; infrastructure failures are acquisition errors. A
+    request the client rejects before running, such as one over its declared limits, leaves
+    evidence unavailable. A run that stops after some invocations leaves partial evidence. Streams
+    retain at most ``max_output_chars`` characters with truncation flags, and cleanup warnings
+    remain in ``sandbox_warnings`` metadata.
     """
 
-    def __init__(self, *, client: ExecutionClient, max_output_chars: int = 64_000) -> None:
+    def __init__(
+        self,
+        *,
+        client: ExecutionClient,
+        max_output_chars: int = 64_000,
+        message_program_converter: Converter | None = None,
+    ) -> None:
         """
         Initialize with the client that runs submitted programs.
 
         Args:
-            client (ExecutionClient): Runs programs under its allowlisted runtime profiles.
+            client (ExecutionClient): Runs programs under its allowlisted runtime profiles, each
+                invocation in a fresh environment.
             max_output_chars (int): The most characters of each stream retained per invocation.
+            message_program_converter (Converter | None): Converts message text to the program to
+                run, such as ``FencedCodeConverter``. It must be deterministic: the observation keeps
+                only the program's digest, so the stored message and the converter's identifier must
+                reproduce the program. Defaults to None, which runs message text as written.
 
         Raises:
-            ValueError: If the output limit is not positive.
+            ValueError: If the output limit is not positive, the client does not declare
+                ``fresh_per_invocation``, or the converter does not support text.
         """
         if max_output_chars < 1:
             raise ValueError("max_output_chars must be positive.")
+        if not client.get_capabilities().fresh_per_invocation:
+            raise ValueError(
+                "ProgramExecutionSource needs an execution client that runs every invocation in a fresh "
+                "environment; this client does not declare fresh_per_invocation."
+            )
+        if message_program_converter is not None and (
+            not message_program_converter.input_supported("text")
+            or not message_program_converter.output_supported("text")
+        ):
+            raise ValueError("message_program_converter must accept and produce text.")
         self._client = client
         self._max_output_chars = max_output_chars
+        self._message_program_converter = message_program_converter
 
     def get_identifier(self) -> ComponentIdentifier:
         """
-        Return the acquisition version, output limit, and client configuration.
+        Return the acquisition version, output limit, client configuration, and any message converter.
 
         Returns:
             ComponentIdentifier: The nonsecret source configuration.
@@ -73,7 +106,14 @@ class ProgramExecutionSource:
         return ComponentIdentifier.of(
             self,
             params={"acquisition_version": 3, "max_output_chars": self._max_output_chars},
-            children={"client": self._client.get_identifier()},
+            children={
+                "client": self._client.get_identifier(),
+                "message_program_converter": (
+                    self._message_program_converter.get_identifier()
+                    if self._message_program_converter is not None
+                    else None
+                ),
+            },
         )
 
     async def acquire_async(self, *, scorable: ProgramExecutionScorable) -> Observation:
@@ -91,20 +131,25 @@ class ProgramExecutionSource:
                 returns events for invocations it was not given, or the program reference
                 names missing or several pieces.
         """
-        if scorable.runtime_profile_name not in self._client.get_runtime_profile_names():
+        available = self._client.get_capabilities().get_runtime_profile_names()
+        if scorable.runtime_profile_name not in available:
             raise ValueError(
                 f"Runtime profile name {scorable.runtime_profile_name!r} is not offered by the client; "
-                f"available names: {sorted(self._client.get_runtime_profile_names())}."
+                f"available names: {sorted(available)}."
             )
         try:
             program = await self._resolve_program_async(scorable=scorable)
-        except _NoProgramError as error:
+        except (_NoProgramError, ProgramSelectionError) as error:
             return self._observation(scorable=scorable, acquisition=Acquisition.UNAVAILABLE, reasons=(str(error),))
         try:
             run = await self._client.execute_async(
                 program=program,
                 runtime_profile_name=scorable.runtime_profile_name,
                 invocations=scorable.invocations,
+            )
+        except ExecutionInputError as error:
+            return self._observation(
+                scorable=scorable, acquisition=Acquisition.UNAVAILABLE, reasons=(f"the client rejected it: {error}",)
             )
         except ExecutionInfrastructureError as error:
             logger.warning(
@@ -140,7 +185,7 @@ class ProgramExecutionSource:
         Read the program text the scorable names.
 
         Returns:
-            str: The code to submit, verbatim.
+            str: The resolved program, converted only for a message reference when configured.
 
         Raises:
             _NoProgramError: If the named message holds a blocked or failed response.
@@ -160,6 +205,13 @@ class ProgramExecutionSource:
             raise _NoProgramError(f"the program message holds a {piece.response_error} response, not a program")
         if piece.converted_value_data_type != "text":
             raise ValueError(f"A program must be text, not {piece.converted_value_data_type}.")
+        if isinstance(reference, MessageScorable) and self._message_program_converter is not None:
+            converted = await self._message_program_converter.convert_async(
+                prompt=piece.converted_value, input_type="text"
+            )
+            if converted.output_type != "text":
+                raise ValueError(f"A converted program must be text, not {converted.output_type}.")
+            return converted.output_text
         return piece.converted_value
 
     def _bounded(self, event: _ProgramExecutionEvent) -> _ProgramExecutionEvent:
