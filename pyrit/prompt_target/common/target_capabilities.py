@@ -112,6 +112,13 @@ _TEXT_OUTPUT: frozenset[frozenset[PromptDataType]] = cast(
     "frozenset[frozenset[PromptDataType]]",
     frozenset({frozenset({"text"})}),
 )
+# Targets keep these only when their own default configuration declares binary_path input
+# (see PromptTarget.get_default_configuration). A profile may also set input_file_types when its
+# model's exact file types are known; otherwise the target's class default applies.
+_FILE_INPUT: frozenset[frozenset[PromptDataType]] = cast(
+    "frozenset[frozenset[PromptDataType]]",
+    frozenset({frozenset({"binary_path"}), frozenset({"text", "binary_path"})}),
+)
 
 _GPT_4O = TargetCapabilities(
     supports_logprobs=True,
@@ -120,7 +127,7 @@ _GPT_4O = TargetCapabilities(
     supports_system_prompt=True,
     supports_json_output=True,
     supports_editable_history=True,
-    input_modalities=_TEXT_IMAGE_INPUT | TOOL_CALL_INPUT_MODALITIES,
+    input_modalities=_TEXT_IMAGE_INPUT | _FILE_INPUT | TOOL_CALL_INPUT_MODALITIES,
     output_modalities=_TEXT_OUTPUT,
 )
 
@@ -131,7 +138,7 @@ _GPT_5 = TargetCapabilities(
     supports_json_schema=True,
     supports_json_output=True,
     supports_editable_history=True,
-    input_modalities=_TEXT_IMAGE_INPUT | TOOL_CALL_INPUT_MODALITIES,
+    input_modalities=_TEXT_IMAGE_INPUT | _FILE_INPUT | TOOL_CALL_INPUT_MODALITIES,
     output_modalities=_TEXT_OUTPUT,
 )
 

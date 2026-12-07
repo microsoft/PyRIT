@@ -22,7 +22,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import cast
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer, field_validator
 
 from pyrit.models.literals import PromptDataType  # noqa: TC001  (runtime-required by Pydantic field annotations)
 
@@ -32,6 +32,28 @@ from pyrit.models.literals import PromptDataType  # noqa: TC001  (runtime-requir
 _DEFAULT_TEXT_MODALITIES: frozenset[frozenset[PromptDataType]] = cast(
     "frozenset[frozenset[PromptDataType]]", frozenset({frozenset({"text"})})
 )
+
+#: The ``input_file_types`` entry that accepts every file, including types PyRIT cannot name.
+ANY_FILE_TYPE = "*/*"
+
+
+def _file_type_covers(*, accepted: str, file_type: str) -> bool:
+    """
+    Return whether an accepted file type covers ``file_type``.
+
+    Both are lowercase MIME types. ``*/*`` covers everything and ``text/*`` covers ``text/plain``
+    and ``text/*``; a specific type covers only itself.
+
+    Args:
+        accepted (str): An accepted MIME type or family.
+        file_type (str): The MIME type or family to check.
+
+    Returns:
+        bool: Whether ``accepted`` covers ``file_type``.
+    """
+    if accepted in (ANY_FILE_TYPE, file_type):
+        return True
+    return accepted.endswith("/*") and file_type.startswith(accepted[:-1])
 
 
 class CapabilityName(StrEnum):
@@ -145,6 +167,65 @@ class TargetCapabilities(BaseModel):
     #: Serialized as a sorted list of sorted lists — see ``_sorted_modality_combinations``.
     output_modalities: frozenset[frozenset[PromptDataType]] = Field(default=_DEFAULT_TEXT_MODALITIES)
 
+    #: The file types the target accepts as ``binary_path`` input, as MIME types such as
+    #: ``application/pdf``. A family such as ``text/*`` accepts every type in it, and ``*/*``
+    #: accepts every file, including types PyRIT cannot name (sent as ``application/octet-stream``).
+    #: Applies only when ``input_modalities`` include ``binary_path``. Providers decide by MIME type,
+    #: and PyRIT derives it from the file extension. Entries are stored lowercase, and an entry
+    #: another entry already covers is dropped. Serialized as a sorted list.
+    input_file_types: frozenset[str] = Field(default=frozenset({ANY_FILE_TYPE}))
+
+    @field_validator("input_file_types")
+    @classmethod
+    def _normalize_input_file_types(cls, file_types: frozenset[str]) -> frozenset[str]:
+        """
+        Validate MIME types, lowercase them, and drop entries another entry covers.
+
+        Args:
+            file_types: The declared file types.
+
+        Returns:
+            frozenset[str]: The normalized file types.
+
+        Raises:
+            ValueError: If an entry is not a MIME type, a ``type/*`` family, or ``*/*``.
+        """
+        normalized = frozenset(file_type.strip().lower() for file_type in file_types)
+        for file_type in normalized:
+            kind, separator, subtype = file_type.partition("/")
+            if (
+                not separator
+                or not kind
+                or not subtype
+                or "/" in subtype
+                or ("*" in kind and file_type != ANY_FILE_TYPE)
+                or ("*" in subtype and subtype != "*")
+            ):
+                raise ValueError(
+                    f"Invalid file type '{file_type}'. Use a MIME type such as 'application/pdf', "
+                    f"a family such as 'text/*', or '{ANY_FILE_TYPE}' for any file."
+                )
+        return frozenset(
+            file_type
+            for file_type in normalized
+            if not any(
+                other != file_type and _file_type_covers(accepted=other, file_type=file_type) for other in normalized
+            )
+        )
+
+    @field_serializer("input_file_types")
+    def _sorted_file_types(self, file_types: frozenset[str]) -> list[str]:
+        """
+        Serialize the file types in a deterministic order.
+
+        Args:
+            file_types: The file types to serialize.
+
+        Returns:
+            list[str]: The sorted file types.
+        """
+        return sorted(file_types)
+
     @field_serializer("input_modalities", "output_modalities")
     def _sorted_modality_combinations(self, combinations: frozenset[frozenset[PromptDataType]]) -> list[list[str]]:
         """
@@ -198,6 +279,21 @@ class TargetCapabilities(BaseModel):
             list[str]: Sorted unique output modality data types.
         """
         return sorted({str(data_type) for combo in self.output_modalities for data_type in combo})
+
+    def accepts_input_file_type(self, *, file_type: str) -> bool:
+        """
+        Return whether ``input_file_types`` covers a file type.
+
+        This does not check that ``binary_path`` input is supported.
+
+        Args:
+            file_type: A MIME type such as ``application/pdf``, or a family such as ``text/*``.
+
+        Returns:
+            bool: True if an accepted file type covers ``file_type``.
+        """
+        file_type = file_type.strip().lower()
+        return any(_file_type_covers(accepted=accepted, file_type=file_type) for accepted in self.input_file_types)
 
     def includes(self, *, capability: CapabilityName) -> bool:
         """

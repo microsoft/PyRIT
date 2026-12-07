@@ -40,7 +40,6 @@ NON_MESSAGE_SCORERS = {
     "TrueFalseCompositeScorer",
     "TrueFalseFallbackScorer",
     "TrueFalseInverterScorer",
-    "TrueFalseScoreSelector",
 }
 
 

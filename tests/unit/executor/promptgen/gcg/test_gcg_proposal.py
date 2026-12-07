@@ -504,7 +504,9 @@ def test_proposal_uses_last_worker_in_each_group(
         assert sample_kwargs["allow_non_ascii"] is False
         filter_kwargs = candidate_filter.filter_candidates.call_args_list[group_index].kwargs
         assert filter_kwargs["tokenizer"] is workers[worker_index].tokenizer
-        assert filter_kwargs["current_control"] == "seed"
+        # The attack's own filter passes the unstripped decode of the current control tokens.
+        expected_control = f"worker-{worker_index}" if use_callbacks else "seed"
+        assert filter_kwargs["current_control"] == expected_control
         assert torch.equal(filter_kwargs["candidate_tokens"], prompts[worker_index].control_toks.repeat(2, 1))
         group_start = worker_index + 1
     if sample_fn is not None and filter_fn is not None:
