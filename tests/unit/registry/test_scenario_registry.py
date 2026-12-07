@@ -200,14 +200,12 @@ def test_build_metadata_expands_ordered_default_techniques() -> None:
         "description": "Runs the first attack.",
         "tags": ["default"],
         "identifier": None,
-        "unavailable_reason": None,
     }
     assert metadata.technique_summaries[1].model_dump() == {
         "name": "two",
         "description": None,
         "tags": ["default"],
         "identifier": None,
-        "unavailable_reason": None,
     }
     assert dict(metadata.aggregate_technique_expansions) == {
         "all": ("one", "two"),

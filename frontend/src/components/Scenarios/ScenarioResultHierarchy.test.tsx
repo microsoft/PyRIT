@@ -588,7 +588,7 @@ test.each([1, 2])('shows aligned columns with a spelled-out attack outcome and %
   // A child row has the same cells in the same columns as its parent; only the first column is indented.
   const cells = (text: string) => within(rowWith(text)).getAllByRole('cell').map((cell) => cell.textContent)
   expect(cells('objective parent')).toEqual([
-    'objective parentattack parent', 'Success', '1s', '', '', expect.any(String),
+    'objective parentattack parent', 'Success', '1s', '', 'No retries', expect.any(String),
   ])
   expect(cells('objective c1')).toEqual([
     '#1objective c1attack c1', 'Error', '1s', '1 errorTarget timed out',

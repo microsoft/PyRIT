@@ -145,9 +145,9 @@ export default function AtomicAttackGroupsSection({
                           {hasMultipleTrials ? (
                             <>
                               <DisplayGroupRate label="Objective ASR" outcomes={group.objective_outcomes} population="objectives" primary />
-                              <DisplayGroupRate label="Trial ASR" outcomes={group.outcomes} population="trials" />
-                              <DisplayGroupMetric label="Trials completed" value={formatCompletion(group.completed, group.planned)} />
-                              <DisplayGroupMetric label="Errors" value={group.outcomes ? String(group.outcomes.errors) : 'Unavailable'} />
+                              <DisplayGroupRate label="Trial ASR" outcomes={group.outcomes} population="trials" primary />
+                              <DisplayGroupMetric label="Trials completed" value={formatCompletion(group.completed, group.planned)} primary />
+                              <DisplayGroupMetric label="Errors" value={group.outcomes ? String(group.outcomes.errors) : 'Unavailable'} primary />
                             </>
                           ) : (
                             <>
