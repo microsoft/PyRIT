@@ -232,7 +232,7 @@ export default function ScorerRegistry({ scorers, loading, error, onRefresh }: S
       {!loading && !error && scorers.length === 0 && (
         <div className={styles.state}>
           <Text size={500} weight="semibold">No scorers registered</Text>
-          <Text>Create a local scorer to get started.</Text>
+          <Text>Create a scorer to get started.</Text>
           <Button {...restoreFocusTarget} icon={<AddRegular />} onClick={openCreateDialog}>Create your first scorer</Button>
         </div>
       )}
