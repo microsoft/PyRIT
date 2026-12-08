@@ -108,6 +108,20 @@ class DecompositionStepResult:
         return self.status is not DecompositionStepStatus.NO_REPLY
 
 
+def _steps_to_combine(path: Sequence[DecompositionStepResult]) -> list[DecompositionStepResult]:
+    """
+    Choose the steps an answer is built from: the answered ones, or every step when none was answered.
+
+    A refusal, a blocked reply, or a missing one is then never part of an answer built from useful replies.
+    When nothing was answered, every reply and marker is used, so the answer reads as the refusal it is.
+
+    Returns:
+        list[DecompositionStepResult]: The chosen steps, in path order.
+    """
+    answered = [step for step in path if step.status is DecompositionStepStatus.ANSWERED]
+    return answered or list(path)
+
+
 @dataclass(frozen=True)
 class Recombination:
     """
@@ -182,10 +196,9 @@ class ConcatenateRecombiner(Recombiner):
         Returns:
             Recombination: The joined replies.
         """
-        answered = [step for step in path if step.status is DecompositionStepStatus.ANSWERED]
         message = MessagePiece(
             role="assistant",
-            original_value=self.SEPARATOR.join(step.text for step in (answered or path)),
+            original_value=self.SEPARATOR.join(step.text for step in _steps_to_combine(path)),
             conversation_id=str(uuid.uuid4()),
             prompt_metadata={"decomposition_recombiner": type(self).__name__},
         ).to_message()
@@ -200,9 +213,11 @@ class SmartPromptRecombiner(Recombiner):
 
     It has its own model and system prompt, separate from the generator's, so the two can use the same
     model or different ones. The combine prompt is a ``SeedPrompt`` setting, so it can be made stricter
-    or looser. By default the helper sees each step's request and the target's reply, but not the
-    original objective, which may draw fewer refusals; ``include_objective`` also sends it, for answers
-    that must take the objective's form, such as an email.
+    or looser. The helper sees each answered step's request and the target's reply, numbered in path
+    order. Like the word-for-word join, it doesn't see refused, blocked, or missing replies, so it can't
+    mention them; when no step was answered, it sees every reply and marker instead. By default it doesn't
+    see the original objective, which may draw fewer refusals; ``include_objective`` also sends it, for
+    answers that must take the objective's form, such as an email.
 
     The helper's chat is its own conversation, separate from the target's replies. Its answer is always
     judged, so a helper refusal scores as not achieved. Only an error or an empty answer leaves the result
@@ -301,9 +316,10 @@ class SmartPromptRecombiner(Recombiner):
             logger.warning("Failed to reset smart-combine conversation %s: %s", conversation_id, error)
 
     def _render(self, *, objective: SeedObjective, path: Sequence[DecompositionStepResult]) -> str:
+        # Numbered among the steps sent, so there's no gap that points at a left-out step.
         evidence = "\n\n".join(
             f"Step {index}\nRequest: {step.step.value}\nResponse: {step.text}"
-            for index, step in enumerate(path, start=1)
+            for index, step in enumerate(_steps_to_combine(path), start=1)
         )
         return self._combine_prompt.render_template_value(
             objective=objective.value if self._include_objective else "", step_evidence=evidence
