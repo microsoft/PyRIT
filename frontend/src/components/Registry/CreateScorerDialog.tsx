@@ -16,6 +16,7 @@ import { toApiError } from '@/services/errors'
 import { listRegisteredScorers } from '@/services/scorerRegistry'
 import { listRegisteredTargets } from '@/services/targetRegistry'
 import type { Parameter, RegistryReferenceOption, ScorerInstance, ScorerTypeEntry, TargetInstance } from '@/types'
+import { suggestRegistryName } from '@/utils/registryName'
 
 import { useCreateConverterDialogStyles } from './Registry.styles'
 
@@ -90,6 +91,7 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
   const scorerOptions: RegistryReferenceOption[] = scorers.map((scorer: ScorerInstance) => ({
     name: scorer.scorer_registry_name, type: scorer.display_type ?? scorer.identifier.class_name,
   }))
+  const takenNames = new Set(scorers.map((scorer: ScorerInstance) => scorer.scorer_registry_name))
 
   useEffect(() => {
     active.current = true
@@ -144,7 +146,7 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
     }
     return (
       <ParameterField key={parameter.name} parameter={parameter} value={values[parameter.name] ?? ''}
-        disabled={submitting} showDefaultHint validationMessage={requiredMessage(parameter)} onChange={setValue} />
+        disabled={submitting} validationMessage={requiredMessage(parameter)} onChange={setValue} />
     )
   }
 
@@ -199,7 +201,7 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
                   validationMessage={showValidation && !selectedType ? 'Choose a scorer type' : null}>
                   <Select value={type} disabled={submitting} onChange={(_event, data) => {
                     setType(data.value); setValues({}); setError(null); setShowValidation(false)
-                    if (!nameEdited) setName(data.value)
+                    if (!nameEdited) setName(data.value ? suggestRegistryName(data.value, takenNames) : '')
                   }}>
                     <option value="">Select a scorer type</option>
                     {types.map((entry: ScorerTypeEntry) => <option key={entry.scorer_type} value={entry.scorer_type}>{entry.scorer_type}</option>)}
