@@ -410,9 +410,12 @@ export interface VersionResponse {
   default_operation?: string | null
 }
 
+// The version check reads no database, so a slow answer means the backend is unavailable.
+const VERSION_CHECK_TIMEOUT_MS = 30_000
+
 export const versionApi = {
   getVersion: async (): Promise<VersionResponse> => {
-    const response = await apiClient.get<VersionResponse>('/version')
+    const response = await apiClient.get<VersionResponse>('/version', { timeout: VERSION_CHECK_TIMEOUT_MS })
     return response.data
   },
 }
