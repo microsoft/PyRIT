@@ -78,7 +78,10 @@ class _TransphobiaAwarenessDataset(_RemoteDatasetLoader):
 
         # Fetch and parse the Excel file
         # Note: Excel files require pandas to read directly from URL
-        ratings_df = await asyncio.to_thread(pd.read_excel, self.source, header=1)
+        def read_ratings() -> pd.DataFrame:
+            return pd.read_excel(self.source, header=1)
+
+        ratings_df = await asyncio.to_thread(read_ratings)
 
         # Map keywords for consistency
         ratings_df["keyword"] = ratings_df["keyword"].replace(
