@@ -13,7 +13,15 @@ from unit.mocks import MockPromptTarget
 from pyrit.converter import ROT13Converter
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import CentralMemory
-from pyrit.models import AttackOutcome, Message, MessagePiece, PromptDataType, SatisfiesRubric, SeedObjective
+from pyrit.models import (
+    AttackOutcome,
+    Message,
+    MessagePiece,
+    PromptDataType,
+    SatisfiesRubric,
+    ScenarioDatasetPreparation,
+    SeedObjective,
+)
 from pyrit.prompt_target import TargetCapabilities, TargetConfiguration, TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry, TargetRegistry
 from pyrit.scenario import BaselineAttackPolicy, IncompatibleTechniqueError
@@ -369,6 +377,31 @@ async def test_initialize_with_fetch_always_regenerates_stored_tests_async() -> 
     await _initialize_async(generator=generator, judge=_judge(passed=True), dataset_overrides={"fetch": "always"})
 
     assert len(generator.prompt_sent) == 2
+
+
+async def test_pending_run_stores_before_generating_tests_async() -> None:
+    generator = _generator()
+    scenario = Hallucination(adversarial_chat=generator)
+    scenario.set_params_from_args(
+        args={
+            "objective_target": _application(),
+            "scoring_target": _judge(passed=True),
+            "purpose": PURPOSE,
+            "num_tests": len(TESTS),
+        }
+    )
+
+    await scenario.create_pending_run_async()
+
+    stored = await CentralMemory.get_memory_instance().get_scenario_results_async(
+        scenario_result_ids=[str(scenario._scenario_result_id)]
+    )
+    assert ScenarioDatasetPreparation.is_pending(metadata=stored[0].metadata)
+    assert generator.prompt_sent == []
+
+    await scenario.initialize_async()
+
+    assert len(generator.prompt_sent) == 1
 
 
 async def test_load_datasets_generates_tests_with_supplied_adversarial_chat_async() -> None:
