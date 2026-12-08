@@ -67,6 +67,14 @@ class DatasetListResponse(BaseModel):
     items: list[DatasetInfo] = Field(..., description="List of available datasets")
 
 
+class DatasetUpdatesResponse(BaseModel):
+    """Stored datasets that this PyRIT build packages a different version of."""
+
+    names: list[str] = Field(
+        ..., description="The requested stored datasets whose packaged version differs from their stored copy"
+    )
+
+
 @dataclass(frozen=True)
 class DatasetUploadLimits:
     """Positive environment-configured limits, in bytes except for prompt count."""

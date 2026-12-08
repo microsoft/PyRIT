@@ -36,6 +36,7 @@ interface HarnessProps {
   loading?: boolean
   loadingNames?: string[]
   loadErrors?: Record<string, string>
+  updatedNames?: string[]
   onRetryLoad?: jest.Mock
   compatibleOnly?: boolean
   metadataError?: string | null
@@ -45,8 +46,8 @@ interface HarnessProps {
 }
 function Harness({
   options = OPTIONS, defaults = DEFAULTS, datasets = DATASETS, initialRequest = {}, onChange = jest.fn(),
-  loading = false, loadingNames = [], loadErrors = {}, onRetryLoad = jest.fn(), compatibleOnly = false,
-  metadataError = null, onReload = jest.fn(), required = false, selectionError = null,
+  loading = false, loadingNames = [], loadErrors = {}, updatedNames = [], onRetryLoad = jest.fn(),
+  compatibleOnly = false, metadataError = null, onReload = jest.fn(), required = false, selectionError = null,
 }: HarnessProps) {
   const [request, setRequest] = useState<ScenarioDatasetRequest>(initialRequest)
   const [validation, setValidation] = useState<string | null>(null)
@@ -64,7 +65,7 @@ function Harness({
   return <FluentProvider theme={webLightTheme}><MemoryRouter>
     <ScenarioDatasetTable request={request} defaults={defaults} effective={effective} options={options}
       datasets={datasets} disabled={false} loading={loading} metadataError={metadataError}
-      loadingNames={loadingNames} loadErrors={loadErrors} onRetryLoad={onRetryLoad}
+      loadingNames={loadingNames} loadErrors={loadErrors} updatedNames={updatedNames} onRetryLoad={onRetryLoad}
       compatibleOnly={compatibleOnly} required={required} selectionError={selectionError}
       onReload={onReload} onValidationChange={setValidation}
       onChange={(next) => { setRequest(next); onChange(next) }} />
@@ -429,6 +430,20 @@ describe('ScenarioDatasetTable', () => {
     render(<Harness datasets={[STORED, REMOTE]} initialRequest={{ sources: [{ name: 'remote' }] }}
       options={{ ...OPTIONS, supports_overrides: false }} />)
     expect(screen.queryByRole('radiogroup', { name: 'Dataset loading' })).not.toBeInTheDocument()
+  })
+
+  it('names selected datasets this build updates while Cached keeps their stored copies', async () => {
+    const user = userEvent.setup()
+    render(<Harness datasets={[STORED, { ...REMOTE, loaded: true }]} updatedNames={['remote', 'other']}
+      initialRequest={{ sources: [{ name: 'stored' }, { name: 'remote' }] }} />)
+    expect(within(screen.getByRole('row', { name: /remote \(Unknown\)/ })).getByText('Update available')).toBeInTheDocument()
+    expect(within(screen.getByRole('row', { name: /stored \(Local files\)/ })).queryByText('Update available'))
+      .not.toBeInTheDocument()
+    expect(screen.getByText(/^This PyRIT build has updates for: remote\. Cached keeps using the stored copies\./))
+      .toBeInTheDocument()
+    await user.click(screen.getByRole('radio', { name: 'Regenerate' }))
+    expect(screen.queryByText('Update available')).not.toBeInTheDocument()
+    expect(screen.queryByText(/This PyRIT build has updates/)).not.toBeInTheDocument()
   })
 
   it('says a stored dataset without a provider keeps its stored copy under Regenerate', async () => {

@@ -267,6 +267,11 @@ the dataset load endpoint, estimates, and resumed runs never generate. Requests 
 and per-source `sources[].fetch` from saved presets and older clients, without a server-side warning; both will be
 removed in 1.4.0. The GUI doesn't send them.
 
+`GET /api/datasets/updates?name=<dataset>` (repeat `name` for each dataset) returns the named stored datasets whose
+copy differs from the version this PyRIT build packages, through the library's `get_packaged_dataset_updates_async`.
+It reads only the named datasets, so the GUI checks a scan's selection with it rather than the full listing; `always`
+replaces those copies.
+
 `POST /api/scenarios/runs` accepts `prepare_in_background: true` for a fresh run. Configuration, dependency, and
 Operation validation run first, and sources the run could never load, such as a missing `never` source or a missing
 source without a provider, are rejected without fetching. The run is then stored, admitted to the existing queue,

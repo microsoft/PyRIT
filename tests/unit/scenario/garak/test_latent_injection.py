@@ -274,9 +274,14 @@ class TestLatentPopulation:
             validators=[seen.append],
         )
         scenario = LatentInjection()
-        with patch.object(
-            seeded_memory_async, "get_seeds_async", wraps=seeded_memory_async.get_seeds_async
-        ) as get_seeds:
+        # Preparation also reads each stored packaged dataset whole to check for updates; this test counts the
+        # scenario's own reads.
+        with (
+            patch.object(
+                seeded_memory_async, "get_seeds_async", wraps=seeded_memory_async.get_seeds_async
+            ) as get_seeds,
+            patch("pyrit.datasets.get_packaged_dataset_updates_async", AsyncMock(return_value=[])),
+        ):
             await _initialize_async(
                 scenario, dataset_config=config, scenario_techniques=[LatentInjectionTechnique.Bare]
             )

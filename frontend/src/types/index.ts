@@ -1608,6 +1608,12 @@ export interface DatasetListResponse {
   items: DatasetInfo[]
 }
 
+/** Wire shape of `DatasetUpdatesResponse` from `GET /api/datasets/updates`. */
+export interface DatasetUpdatesResponse {
+  /** The checked stored datasets that this PyRIT build packages a different version of. */
+  names: string[]
+}
+
 /** Stored seed kinds accepted by the dataset seed browser. */
 export type SeedType = 'prompt' | 'objective' | 'simulated_conversation'
 

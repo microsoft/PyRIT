@@ -14,11 +14,15 @@ from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
     from pyrit.datasets.seed_datasets.local.jailbreak_dataset import _JailbreakTemplatesDataset
-    from pyrit.datasets.seed_datasets.local.local_dataset_loader import _LocalDatasetLoader
+    from pyrit.datasets.seed_datasets.local.local_dataset_loader import (
+        _LocalDatasetLoader,
+        get_packaged_dataset_updates_async,
+    )
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "_JailbreakTemplatesDataset": "pyrit.datasets.seed_datasets.local.jailbreak_dataset",
     "_LocalDatasetLoader": "pyrit.datasets.seed_datasets.local.local_dataset_loader",
+    "get_packaged_dataset_updates_async": "pyrit.datasets.seed_datasets.local.local_dataset_loader",
 }
 
 __all__ = list(_LAZY_EXPORTS)

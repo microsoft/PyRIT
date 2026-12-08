@@ -137,7 +137,9 @@ names replace the default or preset datasets; other dataset settings, such as
 limits and filters, stay. A scenario that can't take the linked datasets won't
 launch with them and offers a link to open it without them. A scenario that lists
 only compatible datasets, such as `foundry.assert_policy`, leaves out linked names
-it can't use and says so in the Datasets section.
+it can't use and says so in the Datasets section. A selected dataset that ships
+with PyRIT and whose stored copy differs from this build's version says **Update
+available**; see [scanner dataset loading](../code/datasets/0_dataset.md#scanner-dataset-loading).
 
 Use the chevron on the right of a technique to inspect its identity JSON.
 This does not change the checkbox selection on the left.

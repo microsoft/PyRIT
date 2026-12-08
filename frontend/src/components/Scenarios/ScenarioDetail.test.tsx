@@ -43,7 +43,7 @@ jest.mock('@/services/api', () => ({
     name, selection_key: `dataset:named:${name}`, loaded: true, provider_available: true,
     logical_examples: 8, seed_pieces: null, objectives: null, modalities: ['text', 'image_path', 'audio_path'],
     harm_categories: ['cyber', 'violence', 'other'], has_unlabeled_harm_categories: false,
-  })) }) },
+  })) }), listUpdates: jest.fn().mockResolvedValue({ names: [] }) },
   scenarioPresetsApi: { get: jest.fn() },
   promptGeneratorsApi: { list: jest.fn().mockResolvedValue({ items: [] }) },
   scenariosApi: {
@@ -399,6 +399,7 @@ describe('ScenarioDetail', () => {
     jest.mocked(scenariosApi.loadDatasets).mockReset().mockResolvedValue({
       items: [], settings: { sources: [], max_per_dataset: 5, max_total: 'all', fetch: 'if_missing', filters: {} },
     })
+    jest.mocked(datasetsApi.listUpdates).mockReset().mockResolvedValue({ names: [] })
     mockEstimateRun.mockResolvedValue(makeEstimate(8))
     mockStartRun.mockResolvedValue({ scenario_result_id: 'sr-default' })
     mockTechniques.getConfiguration.mockReset()
@@ -417,6 +418,14 @@ describe('ScenarioDetail', () => {
 
   afterEach(() => {
     jest.useRealTimers()
+  })
+
+  it('checks the selected datasets for updates in this build and names them under Cached', async () => {
+    jest.mocked(datasetsApi.listUpdates).mockResolvedValue({ names: ['harmbench'] })
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    const datasets = await screen.findByRole('region', { name: 'Datasets' })
+    expect(await within(datasets).findByText(/^This PyRIT build has updates for: harmbench\./)).toBeInTheDocument()
+    expect(datasetsApi.listUpdates).toHaveBeenCalledWith(['harmbench'], expect.any(AbortSignal))
   })
 
   it('loads a missing selected dataset on its own and keeps Launch available while it loads', async () => {

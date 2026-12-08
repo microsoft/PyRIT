@@ -129,6 +129,16 @@ class _PreparationPlan:
             if policy is DatasetFetchPolicy.ALWAYS and name not in self.providers
         ]
 
+    @property
+    def reused(self) -> list[str]:
+        """The stored datasets that ``IF_MISSING`` or ``NEVER`` use as they are."""
+        # Planning fetches or rejects every missing dataset, so an unplanned one is a stored copy.
+        return [
+            name
+            for name, policy in self.policies.items()
+            if policy is not DatasetFetchPolicy.ALWAYS and name not in self.providers
+        ]
+
 
 def _warn_about_kept_copies(*, plans: Sequence[_PreparationPlan]) -> None:
     not_regenerated = {name: reason for plan in plans for name, reason in plan.not_regenerated.items()}
@@ -138,6 +148,22 @@ def _warn_about_kept_copies(*, plans: Sequence[_PreparationPlan]) -> None:
     if kept:
         logger.warning(
             "Datasets %s have no provider and can't be generated again, so they keep their stored copies.", kept
+        )
+
+
+async def _warn_about_packaged_updates_async(*, plans: Sequence[tuple[DatasetConfiguration, _PreparationPlan]]) -> None:
+    from pyrit.datasets import get_packaged_dataset_updates_async
+
+    updated: list[str] = []
+    for config, plan in plans:
+        if plan.reused:
+            updated += await get_packaged_dataset_updates_async(dataset_names=plan.reused, memory=config._memory)
+    if updated:
+        logger.warning(
+            "Datasets %s keep their stored copies, but this PyRIT build packages different versions. Prepare them "
+            "with fetch 'always' (Regenerate in the GUI) to use the packaged versions; that replaces the stored "
+            "copies, including any edits.",
+            updated,
         )
 
 
@@ -238,6 +264,7 @@ async def prepare_configurations_async(
     _check_shared_names(configurations)
     plans = [(config, await config._plan_preparation_async(fetch=fetch)) for config in configurations]
     _warn_about_kept_copies(plans=[plan for _, plan in plans])
+    await _warn_about_packaged_updates_async(plans=plans)
     writers = {(id(config._memory), name): config._memory for config, plan in plans for name in plan.providers}
     async with AsyncExitStack() as held:
         # One acquisition order keeps preparations that share datasets from waiting on each other.
