@@ -1,7 +1,7 @@
 import type { Ref } from 'react'
 
-import { Button, MessageBar, MessageBarBody, Text } from '@fluentui/react-components'
-import { ArrowClockwiseRegular, PlayRegular, StopRegular } from '@fluentui/react-icons'
+import { Button, MessageBar, MessageBarActions, MessageBarBody, Text } from '@fluentui/react-components'
+import { ArrowClockwiseRegular, ArrowDownloadRegular, DismissRegular, PlayRegular, StopRegular } from '@fluentui/react-icons'
 import { Link } from 'react-router'
 
 import OperationParentLink from '@/components/Operations/OperationParentLink'
@@ -39,6 +39,12 @@ export default function ScenarioRunHeader({ run, active, controls, headerRef }: 
         </div>
         <div className={styles.headerActions}>
           {active && <Link className={styles.backLink} to="/scanner/queue">View queue</Link>}
+          <Button icon={<ArrowDownloadRegular />} className={styles.touchTarget}
+            disabled={active || controls.downloadPending}
+            title={active ? 'Artifacts are available once the scan completes, fails, or is cancelled.' : undefined}
+            onClick={controls.downloadArtifacts}>
+            {controls.downloadPending ? 'Downloading...' : 'Download artifacts'}
+          </Button>
           <Button icon={<ArrowClockwiseRegular />} disabled={controls.rerunPending} onClick={controls.rerun}>
             {controls.rerunPending ? 'Loading...' : 'Rerun with changes'}
           </Button>
@@ -53,6 +59,20 @@ export default function ScenarioRunHeader({ run, active, controls, headerRef }: 
           )}
         </div>
       </header>
+      {controls.downloadFilename && <MessageBar intent="success" role="status" aria-live="polite" aria-label="Artifact download confirmation">
+        <MessageBarBody>
+          Download started: <Text weight="semibold">{controls.downloadFilename}</Text>.
+          Check your browser's download location (usually Downloads), or the folder you chose in a Save as dialog.
+          The browser does not expose the exact saved path to this page.
+        </MessageBarBody>
+        <MessageBarActions>
+          <Button appearance="transparent" icon={<DismissRegular />} className={styles.touchTarget}
+            aria-label="Dismiss download confirmation" onClick={controls.dismissDownload} />
+        </MessageBarActions>
+      </MessageBar>}
+      {controls.downloadError && <MessageBar intent="error"><MessageBarBody>
+        {controls.downloadError}
+      </MessageBarBody></MessageBar>}
       {controls.controlError && <MessageBar intent="error"><MessageBarBody>
         {controls.controlError}
       </MessageBarBody></MessageBar>}
