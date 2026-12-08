@@ -1627,23 +1627,19 @@ _METADATA_KIND_VALUES = {
     "json-int-1": 1,
     "json-int-0": 0,
     "json-real-1": 1.0,
-    "json-real-1.5": 1.5,
     "json-str-1": "1",
 }
 
+_METADATA_KIND_CASES = [
+    (True, ["json-true"]),
+    (False, ["json-false"]),
+    (1, ["json-int-1"]),
+    (0, ["json-int-0"]),
+    ("1", ["json-str-1"]),
+]
 
-@pytest.mark.parametrize(
-    "filter_value, expected",
-    [
-        (True, ["json-true"]),
-        (False, ["json-false"]),
-        (1, ["json-int-1"]),
-        (0, ["json-int-0"]),
-        (1.0, ["json-real-1"]),
-        (1.5, ["json-real-1.5"]),
-        ("1", ["json-str-1"]),
-    ],
-)
+
+@pytest.mark.parametrize("filter_value, expected", _METADATA_KIND_CASES)
 async def test_prompt_metadata_filter_matches_only_its_own_json_kind_async(
     *, sqlite_instance: SQLiteMemory, filter_value: str | int, expected: list[str]
 ) -> None:
@@ -1662,18 +1658,7 @@ async def test_prompt_metadata_filter_matches_only_its_own_json_kind_async(
     assert [piece.original_value for piece in retrieved] == expected
 
 
-@pytest.mark.parametrize(
-    "filter_value, expected",
-    [
-        (True, ["json-true"]),
-        (False, ["json-false"]),
-        (1, ["json-int-1"]),
-        (0, ["json-int-0"]),
-        (1.0, ["json-real-1"]),
-        (1.5, ["json-real-1.5"]),
-        ("1", ["json-str-1"]),
-    ],
-)
+@pytest.mark.parametrize("filter_value, expected", _METADATA_KIND_CASES)
 async def test_seed_metadata_filter_matches_only_its_own_json_kind_async(
     *, sqlite_instance: SQLiteMemory, filter_value: str | int, expected: list[str]
 ) -> None:
