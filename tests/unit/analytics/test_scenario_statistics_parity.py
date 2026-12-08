@@ -99,9 +99,12 @@ def _plan(*groups: ScenarioRunPlanAtomicGroup, seeds: list[ScenarioRunPlanSeedGr
 @pytest.mark.parametrize(
     ("outcomes", "expected"),
     [
-        ([AttackOutcome.FAILURE] * 4 + [AttackOutcome.ERROR], AttackOutcome.FAILURE),
+        ([AttackOutcome.FAILURE] * 5, AttackOutcome.FAILURE),
+        ([AttackOutcome.FAILURE] * 4 + [AttackOutcome.ERROR], AttackOutcome.ERROR),
         ([AttackOutcome.ERROR] * 5, AttackOutcome.ERROR),
-        ([AttackOutcome.FAILURE, AttackOutcome.UNDETERMINED], AttackOutcome.UNDETERMINED),
+        ([AttackOutcome.FAILURE] * 4 + [AttackOutcome.UNDETERMINED], AttackOutcome.UNDETERMINED),
+        ([AttackOutcome.FAILURE, AttackOutcome.UNDETERMINED], None),
+        ([AttackOutcome.FAILURE], None),
         ([AttackOutcome.ERROR, AttackOutcome.SUCCESS], AttackOutcome.SUCCESS),
         ([], None),
     ],

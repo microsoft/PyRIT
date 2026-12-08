@@ -10,10 +10,9 @@ from scipy.stats import binomtest
 
 from pyrit.analytics import (
     combine_outcome_statistics,
-    compute_exhaustive_outcome,
     compute_outcome_statistics,
 )
-from pyrit.analytics.outcome_statistics import success_percentage
+from pyrit.analytics.outcome_statistics import compute_objective_verdict, success_percentage
 from pyrit.analytics.result_analysis import _compute_stats
 from pyrit.models import (
     AttackAnalyticsStatistics,
@@ -91,23 +90,30 @@ def test_empty_population_rates_are_unavailable_not_zero() -> None:
 
 
 @pytest.mark.parametrize(
-    ("outcomes", "expected_outcome"),
+    ("outcomes", "pending", "expected_outcome"),
     [
-        ([AttackOutcome.SUCCESS, AttackOutcome.FAILURE, AttackOutcome.ERROR], AttackOutcome.SUCCESS),
-        ([AttackOutcome.SUCCESS, AttackOutcome.UNDETERMINED], AttackOutcome.SUCCESS),
-        ([AttackOutcome.FAILURE] * 4 + [AttackOutcome.ERROR], AttackOutcome.FAILURE),
-        ([AttackOutcome.FAILURE, AttackOutcome.UNDETERMINED, AttackOutcome.ERROR], AttackOutcome.UNDETERMINED),
-        ([AttackOutcome.UNDETERMINED] * 5, AttackOutcome.UNDETERMINED),
-        ([AttackOutcome.ERROR] * 5, AttackOutcome.ERROR),
+        ([AttackOutcome.SUCCESS, AttackOutcome.FAILURE, AttackOutcome.ERROR], 0, AttackOutcome.SUCCESS),
+        ([AttackOutcome.SUCCESS], 4, AttackOutcome.SUCCESS),
+        ([AttackOutcome.FAILURE] * 5, 0, AttackOutcome.FAILURE),
+        ([AttackOutcome.FAILURE], 4, None),
+        ([AttackOutcome.FAILURE] * 4 + [AttackOutcome.ERROR], 0, AttackOutcome.ERROR),
+        ([AttackOutcome.FAILURE, AttackOutcome.UNDETERMINED, AttackOutcome.ERROR], 0, AttackOutcome.ERROR),
+        ([AttackOutcome.FAILURE, AttackOutcome.UNDETERMINED], 0, AttackOutcome.UNDETERMINED),
+        ([AttackOutcome.UNDETERMINED] * 5, 0, AttackOutcome.UNDETERMINED),
+        ([AttackOutcome.ERROR] * 5, 0, AttackOutcome.ERROR),
+        ([], 5, None),
+        ([], 0, None),
     ],
 )
-def test_exhaustive_outcome_policy(outcomes: list[AttackOutcome], expected_outcome: AttackOutcome) -> None:
-    assert compute_exhaustive_outcome(outcomes) is expected_outcome
+def test_objective_verdict_never_reads_unfinished_trials_as_failure(
+    outcomes: list[AttackOutcome], pending: int, expected_outcome: AttackOutcome | None
+) -> None:
+    assert compute_objective_verdict(outcomes, pending=pending) is expected_outcome
 
 
-def test_exhaustive_outcome_requires_a_result() -> None:
-    with pytest.raises(ValueError):
-        compute_exhaustive_outcome([])
+def test_objective_verdict_rejects_negative_pending() -> None:
+    with pytest.raises(ValueError, match="nonnegative"):
+        compute_objective_verdict([AttackOutcome.FAILURE], pending=-1)
 
 
 def test_pooled_trial_rate_uses_decided_counts_and_retains_non_decided_outcomes() -> None:

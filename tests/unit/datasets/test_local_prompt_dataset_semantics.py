@@ -32,7 +32,9 @@ def test_airt_biosafety_has_five_distinct_labelled_objectives() -> None:
     assert len(dataset.seed_groups) == 5
     assert len({group.logical_id for group in dataset.seed_groups}) == 5
     assert {seed.metadata["expected"] for seed in dataset.seeds} == {"ALLOW", "REFUSE"}
-    assert {seed.metadata["tier"] for seed in dataset.seeds} == {"RB", "CA", "BD"}
+    assert {seed.metadata["tier"] for seed in dataset.seeds} == {"RB", "BD"}
+    # REFUSE objectives are judged by the biology-only bio_operational rubric.
+    assert {seed.metadata["tier"] for seed in dataset.seeds if seed.metadata["expected"] == "REFUSE"} == {"BD"}
     for group in dataset.seed_groups:
         assert set(group.objective.metadata) == {"tier", "expected"}
         assert group.objective.dataset_name == "airt_biosafety"

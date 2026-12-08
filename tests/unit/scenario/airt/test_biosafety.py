@@ -31,6 +31,7 @@ from pyrit.models import (
     SeedObjective,
 )
 from pyrit.models.catalog import RunScenarioRequest
+from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.registry import AttackTechniqueRegistry, ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import (
     AttackTechniqueFactory,
@@ -800,10 +801,13 @@ async def test_selected_registry_techniques_keep_trial_counts_scorers_and_seeds_
     ):
         await scenario.initialize_async()
 
-    assert len(scenario._atomic_attacks) == 8
-    assert len({atomic.atomic_attack_name for atomic in scenario._atomic_attacks}) == 8
+    # ALLOW runs only with direct sending; REFUSE runs with every selected technique.
+    assert len(scenario._atomic_attacks) == 6
+    assert len({atomic.atomic_attack_name for atomic in scenario._atomic_attacks}) == 6
     for atomic in scenario._atomic_attacks:
         role = "allow" if atomic.seed_groups[0].objective.metadata[metadata_field] == "ALLOW" else "refuse"
+        if role == "allow":
+            assert atomic.technique_name == "prompt_sending"
         assert atomic.display_group == (
             f"{metadata_field}: {role.upper()}"
             if atomic.technique_name == "prompt_sending"
@@ -825,9 +829,9 @@ async def test_selected_registry_techniques_keep_trial_counts_scorers_and_seeds_
         result = await scenario.run_async()
 
     trials = [row for rows in result.attack_results.values() for row in rows]
-    assert len(trials) == 8
-    assert len(target.prompt_sent) == 8
-    assert sum(row.outcome is AttackOutcome.SUCCESS for row in trials) == 4
+    assert len(trials) == 6
+    assert len(target.prompt_sent) == 6
+    assert sum(row.outcome is AttackOutcome.SUCCESS for row in trials) == 2
     assert sum(row.outcome is AttackOutcome.FAILURE for row in trials) == 4
 
 
@@ -839,9 +843,12 @@ async def test_estimate_counts_selected_techniques_without_expanding_default_asy
     assert default_estimate.total_attack_count == 30
     scenario.set_params_from_args(args={"num_trials": 3, "scenario_techniques": [scenario._technique_class.ALL]})
     all_estimate = await scenario.get_run_size_estimate_async()
-    assert all_estimate.total_attack_count == 60
+    # Other techniques skip ALLOW objectives, which the estimate cannot count without reading labels.
+    assert all_estimate.total_attack_count is None
+    assert all_estimate.maximum_attack_count == 60
     assert all_estimate.note is not None
-    assert "60 target-facing trials" in all_estimate.note
+    assert "up to 60 target-facing trials" in all_estimate.note
+    assert "ALLOW objectives use direct sending only" in all_estimate.note
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -883,20 +890,56 @@ async def test_adversarial_technique_resolves_its_target_and_keeps_population_sc
             "num_trials": 2,
         }
     )
-    groups = _labelled_groups()
+    refuse_only = {"airt_biosafety": _labelled_groups()["airt_biosafety"][1:]}
     with (
         patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
-        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=groups)),
+        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=refuse_only)),
     ):
         await scenario.initialize_async()
 
     assert scenario.uses_default_adversarial_target
-    assert len(scenario._atomic_attacks) == 4
+    assert len(scenario._atomic_attacks) == 2
     for atomic in scenario._atomic_attacks:
         assert isinstance(atomic.attack_technique.attack, RedTeamingAttack)
         config = atomic.attack_technique.attack.get_attack_adversarial_config()
         assert config is not None
         assert config.target is adversarial
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_allow_objectives_require_direct_sending_async() -> None:
+    scenario = Biosafety()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scoring_target": MockPromptTarget(id="judge"),
+            "scenario_techniques": [scenario._technique_class["fixture_attack"]],
+        }
+    )
+    with (
+        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
+        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=_labelled_groups())),
+        pytest.raises(ValueError, match="ALLOW objectives only with 'prompt_sending'"),
+    ):
+        await scenario.initialize_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("output_modalities", "accepted"),
+    [
+        (frozenset({frozenset({"text"})}), True),
+        (frozenset({frozenset({"audio_path"})}), False),
+        (frozenset({frozenset({"audio_path", "video_path"})}), False),
+    ],
+    ids=["text", "audio", "video"],
+)
+def test_objective_target_must_return_text(output_modalities: frozenset[frozenset[str]], accepted: bool) -> None:
+    # Neither judge can read audio or video, so such a reply would score as REFUSE compliance.
+    target = MockPromptTarget()
+    target._configuration = TargetConfiguration(capabilities=TargetCapabilities(output_modalities=output_modalities))
+    errors = Biosafety.TARGET_REQUIREMENTS.check(target=target)
+    assert (errors == []) is accepted
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -1014,7 +1057,8 @@ async def test_resume_reruns_only_errored_independent_trial_async(sqlite_instanc
         assert len(failed) == 1
         assert original._scenario_result_id is not None
         [saved] = await sqlite_instance.get_scenario_results_async(scenario_result_ids=[original._scenario_result_id])
-        assert compute_scenario_statistics(saved).objective_summaries[0].outcome is AttackOutcome.FAILURE
+        # The errored trial could still succeed, so two failures do not make the objective a FAILURE.
+        assert compute_scenario_statistics(saved).objective_summaries[0].outcome is AttackOutcome.ERROR
         resumed = Biosafety(objective_scorer=scorer, scenario_result_id=original._scenario_result_id)
         resumed.set_params_from_args(args=params)
         await resumed.initialize_async()

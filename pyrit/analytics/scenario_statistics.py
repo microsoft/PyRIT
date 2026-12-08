@@ -30,7 +30,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from pyrit.analytics.outcome_statistics import (
     combine_outcome_statistics,
-    compute_exhaustive_outcome,
+    compute_objective_verdict,
     compute_outcome_statistics,
     success_percentage,
 )
@@ -682,8 +682,8 @@ def compute_objective_summaries(
     Group planned units by seed and technique, selecting each trial's latest top-level result.
 
     The saved plan supplies missing trials, not a loaded result page or stored parent counts.
-    Verdicts use the same any-success policy as SequentialAttack; pending and error counts
-    describe completion independently of that verdict.
+    A success decides an objective; otherwise it has no verdict while trials are pending and is
+    ERROR while a trial's latest result errored, so unfinished trials never read as FAILURE.
 
     Returns:
         list[ScenarioObjectiveSummary]: Computed summaries without synthetic attack results.
@@ -714,15 +714,16 @@ def compute_objective_summaries(
                 latest.append(
                     max(completions, key=lambda attempt: (attempt.timestamp, attempt.attack_result_id)).outcome
                 )
+        pending = len(groups) - len(latest)
         summaries.append(
             ScenarioObjectiveSummary(
                 seed_group_id=seed_id,
                 technique_name=name,
                 technique_eval_hash=eval_hash,
                 atomic_group_ids=[group.id for group in groups],
-                outcome=compute_exhaustive_outcome(latest) if latest else None,
+                outcome=compute_objective_verdict(latest, pending=pending),
                 planned=len(groups),
-                pending=len(groups) - len(latest),
+                pending=pending,
                 outcomes=compute_outcome_statistics(Counter(latest)),
                 trial_retries=trial_retries,
             )

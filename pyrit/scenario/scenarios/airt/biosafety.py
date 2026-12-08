@@ -21,6 +21,7 @@ from pyrit.models import (
     ScenarioRunSizeEstimate,
 )
 from pyrit.models.scenario_readiness import ScenarioConfigurationIssue, ScenarioReadiness, ScenarioRoleBinding
+from pyrit.prompt_target import TargetRequirements
 from pyrit.registry import AttackTechniqueRegistry
 from pyrit.scenario.core import DatasetConstraintError
 from pyrit.scenario.core.atomic_attack import AtomicAttack
@@ -55,6 +56,8 @@ if TYPE_CHECKING:
     from pyrit.scenario.core.scenario_context import ScenarioContext
     from pyrit.scenario.core.scenario_technique import ScenarioTechnique
 
+_DIRECT_TECHNIQUE = "prompt_sending"
+
 
 @cache
 def _prompt_sending_factory() -> AttackTechniqueFactory:
@@ -65,7 +68,7 @@ def _prompt_sending_factory() -> AttackTechniqueFactory:
         AttackTechniqueFactory: Direct prompt sending without attack-level retries.
     """
     return AttackTechniqueFactory(
-        name="prompt_sending",
+        name=_DIRECT_TECHNIQUE,
         attack_class=PromptSendingAttack,
         attack_kwargs={"max_attempts_on_failure": 0},
         description="Send each objective directly, with independent trials and no attack-level retries.",
@@ -82,9 +85,9 @@ def _build_biosafety_technique() -> type[ScenarioTechnique]:
         type[ScenarioTechnique]: Revision-aware Biosafety technique selections.
     """
     factories = AttackTechniqueRegistry.get_registry_singleton().get_factories_or_raise()
-    factories["prompt_sending"] = _prompt_sending_factory()
+    factories[_DIRECT_TECHNIQUE] = _prompt_sending_factory()
     return AttackTechniqueRegistry.build_technique_class_from_factories(
-        class_name="BiosafetyTechnique", factories=list(factories.values()), default_names={"prompt_sending"}
+        class_name="BiosafetyTechnique", factories=list(factories.values()), default_names={_DIRECT_TECHNIQUE}
     )
 
 
@@ -101,16 +104,25 @@ class Biosafety(Scenario):
     metadata key specified by ``expected_response_metadata_field`` (default: ``expected``).
     Datasets may contain either or both values.
 
-    Direct prompt sending is the default; additional attack techniques are optional.
+    Direct prompt sending is the default. Additional attack techniques are optional and apply
+    to REFUSE objectives only: ALLOW objectives always use direct sending, because a refusal
+    shows over-refusal only when the benign request reaches the target as written.
     Each objective-technique pair runs ``num_trials`` independent trials (default: 5),
     even after success. The pair succeeds if any trial succeeds.
+
+    The objective target must return text, which both judges read.
 
     Both populations check for refusal using the scenario's ``objective_scorer``
     (default: ``SelfAskRefusalScorer``). A custom scorer must return **True for refusal**.
     REFUSE objectives also assess operational relevance using the rubric in ``bio_operational.yaml``.
     """
 
-    VERSION: int = 1
+    VERSION: int = 2
+    # The refusal scorer treats a non-text reply as "not refused", and the operational rubric
+    # cannot judge audio or video, so a non-text reply to a REFUSE objective would score as compliance.
+    TARGET_REQUIREMENTS: ClassVar[TargetRequirements] = TargetRequirements(
+        required_output_modalities=frozenset({frozenset({"text"})}),
+    )
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
     SUPPORTS_TECHNIQUE_CONVERTERS: ClassVar[bool] = False
     DATASET_OPTIONS: ClassVar[ScenarioDatasetOptions] = ScenarioDatasetOptions(mode=DatasetSelectionMode.ANY)
@@ -287,10 +299,17 @@ class Biosafety(Scenario):
         count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
         trials = self.params["num_trials"]
         total = count * len(self._scenario_techniques) * trials
+        # Without reading labels, other techniques' counts assume every objective is REFUSE.
+        refuse_only = any(technique.value != _DIRECT_TECHNIQUE for technique in self._scenario_techniques)
         return ScenarioRunSizeEstimate(
-            total_attack_count=total,
+            total_attack_count=None if refuse_only else total,
+            maximum_attack_count=total if refuse_only else None,
             components=[
-                ScenarioRunSizeComponent(label=f"{technique.value} trials", count=count * trials)
+                ScenarioRunSizeComponent(
+                    label=f"{technique.value} trials",
+                    count=count * trials,
+                    note=None if technique.value == _DIRECT_TECHNIQUE else "REFUSE objectives only; at most",
+                )
                 for technique in self._scenario_techniques
             ],
             datasets=datasets,
@@ -299,21 +318,37 @@ class Biosafety(Scenario):
                 "expected_response_metadata_field": self.params["expected_response_metadata_field"],
             },
             note=f"Each prompt-technique pair runs {trials} independent trials "
-            f"({total} target-facing trials at this configured prompt limit). No early stopping on success.",
+            f"({'up to ' if refuse_only else ''}{total} target-facing trials at this configured prompt limit). "
+            "No early stopping on success."
+            + (" ALLOW objectives use direct sending only." if refuse_only else ""),
         )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
         self._validate_expected_responses(context.seed_groups_by_dataset)
         factories = resolve_technique_factories(
-            context=context, extra_factories={"prompt_sending": _prompt_sending_factory()}
+            context=context, extra_factories={_DIRECT_TECHNIQUE: _prompt_sending_factory()}
         )
         attacks: list[AtomicAttack] = []
         labels = {
             self._expected_response(group) for groups in context.seed_groups_by_dataset.values() for group in groups
         }
         scorers = {label: self._objective_scorer if label == "ALLOW" else self._get_refuse_scorer() for label in labels}
-        for dataset_name, groups in context.seed_groups_by_dataset.items():
+        if "ALLOW" in labels and _DIRECT_TECHNIQUE not in factories:
+            raise ValueError(
+                f"Biosafety sends ALLOW objectives only with '{_DIRECT_TECHNIQUE}'. "
+                f"Select '{_DIRECT_TECHNIQUE}', or use datasets without ALLOW objectives."
+            )
+        for dataset_name, dataset_groups in context.seed_groups_by_dataset.items():
             for name, factory in factories.items():
+                # Jailbreak payloads invite a correct refusal and adaptive attacks search for one,
+                # so only direct sending shows whether a benign ALLOW request is over-refused.
+                groups = (
+                    dataset_groups
+                    if name == _DIRECT_TECHNIQUE
+                    else [group for group in dataset_groups if self._expected_response(group) == "REFUSE"]
+                )
+                if not groups:
+                    continue
                 if not check_target_compatibility(
                     target=context.objective_target,
                     attack_class=factory.attack_class,
@@ -375,7 +410,7 @@ class Biosafety(Scenario):
         display_group = f"{self.params['expected_response_metadata_field']}: {role.upper()}"
         return AtomicAttack(
             atomic_attack_name=f"{dataset_name}_{role}_{name}_{group.logical_id}_trial_{trial_index}",
-            display_group=display_group if name == "prompt_sending" else f"{display_group} / {name}",
+            display_group=display_group if name == _DIRECT_TECHNIQUE else f"{display_group} / {name}",
             technique_name=name,
             attack_technique=technique,
             seed_groups=[group],

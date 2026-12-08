@@ -808,7 +808,7 @@ describe('ScenarioRunPage', () => {
           ...SUMMARY.seed_groups[0],
           objective_summaries: [{
             seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct',
-            atomic_group_ids: ['trial-1'], outcome: 'failure', planned: 5, pending: 1,
+            atomic_group_ids: ['trial-1'], outcome: null, planned: 5, pending: 1,
             outcomes: { successes: 0, failures: 3, errors: 1, undetermined: 0, total_results: 4,
               total_decided: 3, decided_share: 0.75, success_rate: 0, success_rate_decided: 0, success_rate_all: 0,
               outcome_shares: { success: 0, failure: 0.75, error: 0.25, undetermined: 0 } },
@@ -826,7 +826,7 @@ describe('ScenarioRunPage', () => {
     const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
     expect(objectives.getAllByRole('columnheader').map((header) => header.textContent))
       .toEqual(['Dataset', 'Objective', 'Attack success', 'Completed'])
-    expect(objectives.queryByText('direct: Failure (1 pending)')).not.toBeInTheDocument()
+    expect(objectives.queryByText('direct: Pending (1 pending)')).not.toBeInTheDocument()
     expect(objectives.queryByText('other: Pending (5 pending)')).not.toBeInTheDocument()
     expect(objectives.getByRole('row', { name: /First objective/ })).toHaveTextContent('1 / 1')
   })

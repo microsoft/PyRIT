@@ -141,12 +141,13 @@ trial's latest top-level result by logical seed, technique configuration, and
 objective scorer binding, retaining planned atomic-group IDs and counting missing
 results as `pending`.
 
-Verdicts follow `SequentialAttack`'s exhaustive policy: any success gives SUCCESS;
-all errors gives ERROR; otherwise any undetermined result gives UNDETERMINED;
-otherwise FAILURE. No results means no verdict yet. An objective is complete once
-every planned trial has a result, including errors. Four failures and one error
-give FAILURE, but the errored trial remains independently resumable. These read-time
-summaries do not create parent attacks or change resume eligibility.
+`compute_objective_verdict` decides each objective so that unfinished trials never
+read as FAILURE. Any success gives SUCCESS, even while other trials are pending.
+Otherwise there is no verdict while any trial is pending; once every planned trial
+has a result, any error gives ERROR, then any undetermined result gives
+UNDETERMINED, and only all failures give FAILURE. Four failures and one error give
+ERROR because the errored trial could still succeed when the run resumes. These
+read-time summaries do not create parent attacks or change resume eligibility.
 
 Display-group `objective_outcomes` counts objective verdicts; latest-unit
 `outcomes` counts trials. Both use the denominator policies above. Current trial

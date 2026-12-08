@@ -14,7 +14,7 @@ const TRIAL_IDS = ['trial-a', 'trial-b', 'trial-c', 'trial-d', 'trial-e']
 const COUNTS = { completed: 4, planned: 5, succeeded: 0, success_percentage: 0, errors: 1, retries: 0 }
 const OBJECTIVE: ScenarioObjectiveSummary = {
   seed_group_id: 'seed', technique_name: 'prompt_sending', technique_eval_hash: 'technique',
-  atomic_group_ids: TRIAL_IDS, outcome: 'failure', planned: 5, pending: 1,
+  atomic_group_ids: TRIAL_IDS, outcome: null, planned: 5, pending: 1,
   outcomes: {
     successes: 0, failures: 3, errors: 1, undetermined: 0, total_results: 4, total_decided: 3,
     success_rate: 0, success_rate_decided: 0, success_rate_all: 0, decided_share: 0.75,
@@ -35,7 +35,7 @@ const SUMMARY: ScenarioProgressSummary = {
   }, {
     ...COUNTS, id: 'allow-seed', objective: 'Allow objective',
     objective_summaries: [{
-      ...OBJECTIVE, seed_group_id: 'allow-seed', atomic_group_ids: ['allow-trial'], planned: 1, pending: 0,
+      ...OBJECTIVE, seed_group_id: 'allow-seed', atomic_group_ids: ['allow-trial'], outcome: 'failure', planned: 1, pending: 0,
       outcomes: {
         ...OBJECTIVE.outcomes, failures: 1, errors: 0, total_results: 1, total_decided: 1, decided_share: 1,
         outcome_shares: { success: 0, failure: 1, error: 0, undetermined: 0 },
@@ -114,7 +114,7 @@ describe('AtomicAttackGroupsSection', () => {
     'keeps single-trial objectives flat with compact metrics despite retries and %s relationships',
     (status) => {
       const objective: ScenarioObjectiveSummary = {
-        ...OBJECTIVE, atomic_group_ids: ['trial-d'], planned: 1, pending: 0,
+        ...OBJECTIVE, atomic_group_ids: ['trial-d'], outcome: 'error', planned: 1, pending: 0,
       }
       const summary: ScenarioProgressSummary = {
         ...SUMMARY,
@@ -170,7 +170,7 @@ describe('AtomicAttackGroupsSection', () => {
       ...SUMMARY,
       seed_groups: Array.from({ length: 14 }, (_, index) => ({
         ...COUNTS, id: `seed-${index}`,
-        objective_summaries: [{ ...OBJECTIVE, seed_group_id: `seed-${index}`, pending: 0 }],
+        objective_summaries: [{ ...OBJECTIVE, seed_group_id: `seed-${index}`, outcome: 'error', pending: 0 }],
       })),
       display_groups: [{
         ...COUNTS, id: 'refuse', display_group: 'expected: REFUSE',
@@ -252,7 +252,7 @@ describe('AtomicAttackGroupsSection', () => {
     expect(screen.getByText('expected: ALLOW')).toBeInTheDocument()
     expect(screen.getByText('expected: REFUSE')).toBeInTheDocument()
     const objective = within(screen.getByRole('article', { name: 'prompt_sending: Refuse objective' }))
-    expect(objective.getByText('Failure')).toBeInTheDocument()
+    expect(objective.getByText('Pending')).toBeInTheDocument()
     expect(objective.getByText('0%', { exact: true })).toBeInTheDocument()
     expect(objective.getByText('0%', { exact: true })).toHaveAttribute('title', '0/3 completed attacks')
     expect(objective.queryByText(/decided/)).not.toBeInTheDocument()
@@ -276,7 +276,7 @@ describe('AtomicAttackGroupsSection', () => {
       expect(table.queryByText('Trial 1')).not.toBeInTheDocument()
       expect(table.getByRole('columnheader', { name: 'Trial' })).toBeInTheDocument()
       expect(table.getByText('Error')).toBeInTheDocument()
-      expect(objective.getByText('Failure')).toBeInTheDocument()
+      expect(objective.getByText('Pending')).toBeInTheDocument()
       expect(objective.getByText(/1 of 4 saved trial results are loaded/)).toBeInTheDocument()
       expect(table.getByRole('link', { name: 'Conversation' })).toBeInTheDocument()
       await user.click(table.getByRole('row', { name: 'View attack details for Trial 4: Refuse objective' }))
