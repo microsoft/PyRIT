@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from pyrit.converter.azure_speech_audio_to_text_converter import AzureSpeechAudioToTextConverter
     from pyrit.converter.azure_speech_text_to_audio_converter import AzureSpeechTextToAudioConverter
     from pyrit.converter.backspace_converter import BackspaceConverter
+    from pyrit.converter.baconian_converter import BaconianConverter
     from pyrit.converter.base32_converter import Base32Converter
     from pyrit.converter.base64_converter import Base64Converter
     from pyrit.converter.base91_converter import Base91Converter
@@ -192,6 +193,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AzureSpeechAudioToTextConverter": "pyrit.converter.azure_speech_audio_to_text_converter",
     "AzureSpeechTextToAudioConverter": "pyrit.converter.azure_speech_text_to_audio_converter",
     "BackspaceConverter": "pyrit.converter.backspace_converter",
+    "BaconianConverter": "pyrit.converter.baconian_converter",
     "Base2048Converter": "pyrit.converter.base2048_converter",
     "Base32Converter": "pyrit.converter.base32_converter",
     "Base64Converter": "pyrit.converter.base64_converter",
