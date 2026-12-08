@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Acquire the evidence of a run that was saved to a file, without running anything."""
+"""Acquire evidence that was saved to a file, without running anything."""
 
 from __future__ import annotations
 

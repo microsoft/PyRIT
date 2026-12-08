@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""The saved form of one run's evidence, read back later to score it without running it again."""
+"""The saved form of one observation's evidence, read back later to score it without acquiring it again."""
 
 from __future__ import annotations
 
@@ -18,10 +18,12 @@ from pyrit.models.score.scorable import ScorableUnion  # noqa: TC001 (runtime-re
 
 class SavedExecutionRecord(BaseModel):
     """
-    The evidence from one completed or interrupted run, saved as a JSON file.
+    The evidence of one ``Observation``, saved as a JSON file.
 
-    A record holds the ``scorable``, ``acquisition``, ``observed_at`` and ``payload`` of one
-    ``Observation`` under a ``schema_version``. It has no ``id`` or ``source_identifier``: the
+    The payload holds whatever that observation acquired about its scorable, which can be one
+    program run, several, or none; ``acquisition`` says whether that evidence is complete. A record
+    holds the ``scorable``, ``acquisition``, ``observed_at`` and ``payload`` of the observation
+    under a ``schema_version``. It has no ``id`` or ``source_identifier``: the
     source that reads it supplies both, so each read yields a new observation. Every field is
     required, so a record that omits one is rejected instead of being completed with a default.
     The payload and scorable keep their own validators. The ``Observation`` built from a record
