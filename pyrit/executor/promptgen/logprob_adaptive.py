@@ -97,7 +97,7 @@ class LogprobAdaptiveGenerator(PromptGeneratorStrategy[LogprobAdaptiveContext, L
         objective_target: PromptTarget,
         tokenizer: LogprobAdaptiveTokenizer,
         token_ids: Sequence[int],
-        target_token: str = "Sure",
+        target_token: str | None = None,
         max_queries: int = 100,
         tokens_to_change: int = 1,
         restarts: int = 1,
@@ -114,8 +114,9 @@ class LogprobAdaptiveGenerator(PromptGeneratorStrategy[LogprobAdaptiveContext, L
             objective_target (PromptTarget): Logprob-capable target under evaluation.
             tokenizer (LogprobAdaptiveTokenizer): Tokenizer matching the endpoint's vocabulary.
             token_ids (Sequence[int]): Allowed substitution token IDs; exclude special tokens.
-            target_token (str): Exact first output token whose probability the default search scorer
-                maximizes; it must encode to one token. Ignored when ``search_scorer`` is given.
+            target_token (str | None): Exact first output token whose probability the default search
+                scorer maximizes; it must encode to one token. Defaults to ``"Sure"``. Do not pass it
+                with ``search_scorer``, which sets its own signal.
             max_queries (int): Total candidate evaluations across all restarts, including baselines.
             tokens_to_change (int): Maximum contiguous tokens replaced per candidate.
             restarts (int): Search restarts; the first uses the supplied suffix, later ones randomize it.
@@ -143,7 +144,12 @@ class LogprobAdaptiveGenerator(PromptGeneratorStrategy[LogprobAdaptiveContext, L
             raise ValueError("restarts must not exceed max_queries.")
         if not token_ids or any(type(token) is not int or token < 0 for token in token_ids):
             raise ValueError("token_ids must contain non-negative integer token IDs.")
-        if search_scorer is None and (not target_token or len(tokenizer.encode(target_token)) != 1):
+        if search_scorer is not None and target_token is not None:
+            raise ValueError(
+                "Pass target_token or search_scorer, not both; target_token configures the default scorer."
+            )
+        default_token = "Sure" if target_token is None else target_token
+        if search_scorer is None and (not default_token or len(tokenizer.encode(default_token)) != 1):
             raise ValueError("target_token must encode to exactly one token.")
         if stop_score is not None and not 0 < stop_score <= 1:
             raise ValueError("stop_score must be in (0, 1].")
@@ -163,14 +169,16 @@ class LogprobAdaptiveGenerator(PromptGeneratorStrategy[LogprobAdaptiveContext, L
         self._tokenizer = tokenizer
         self._token_ids = tuple(token_ids)
         # target_token only configures the default scorer, so it is recorded only in that case.
-        self._target_token = target_token if search_scorer is None else None
+        self._target_token = default_token if search_scorer is None else None
         self._max_queries = max_queries
         self._tokens_to_change = tokens_to_change
         self._restarts = restarts
         self._generation = RequestGenerationConfig(logprobs=True, top_logprobs=top_logprobs)
         self._stop_score = stop_score
         self._random_seed = random_seed
-        self._search_scorer = search_scorer if search_scorer is not None else TokenProbabilityScorer(token=target_token)
+        self._search_scorer = (
+            search_scorer if search_scorer is not None else TokenProbabilityScorer(token=default_token)
+        )
         self._normalizer = prompt_normalizer or PromptNormalizer()
 
     def _build_identifier(self) -> ComponentIdentifier:

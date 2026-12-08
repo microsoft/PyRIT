@@ -222,12 +222,19 @@ def test_identifier_records_tokenizer_and_default_search_scorer(target: MagicMoc
     assert identifier.get_child("search_scorer").params["token"] == "Sure"
 
 
-def test_custom_search_scorer_ignores_target_token(target: MagicMock) -> None:
+def test_custom_search_scorer_refuses_target_token(target: MagicMock) -> None:
+    with pytest.raises(ValueError, match="not both"):
+        LogprobAdaptiveGenerator(
+            objective_target=target,
+            tokenizer=Tokenizer(),
+            token_ids=[97],
+            target_token=" Sure",
+            search_scorer=TokenProbabilityScorer(token="Sure"),
+        )
     generator = LogprobAdaptiveGenerator(
         objective_target=target,
         tokenizer=Tokenizer(),
         token_ids=[97],
-        target_token="two words",
         search_scorer=TokenProbabilityScorer(token="No"),
     )
     assert "target_token" not in generator.get_identifier().params
