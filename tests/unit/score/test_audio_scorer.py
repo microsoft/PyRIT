@@ -24,6 +24,7 @@ from pyrit.score import (
     ScorerPromptValidator,
     SystemPromptExtractionScorer,
     TokenAmplificationScorer,
+    TrueFalseInverterScorer,
     create_conversation_scorer,
 )
 from pyrit.score.audio_transcript_scorer import AudioTranscriptHelper, _audio_to_wav
@@ -224,6 +225,24 @@ class TestAudioTrueFalseScorer:
             assert len(scores) == 1
             assert scores[0].score_type == "true_false"
             assert scores[0].score_value == "false"
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestAudioScorerKindValidation:
+    """The audio scorers reject a wrapped scorer of the wrong kind when they are built."""
+
+    def test_true_false_rejects_float_scale_scorer(self) -> None:
+        with pytest.raises(ValueError, match="text_capable_scorer must be a true/false scorer"):
+            AudioTrueFalseScorer(text_capable_scorer=MockTextFloatScaleScorer())
+
+    def test_float_scale_rejects_true_false_scorer(self) -> None:
+        with pytest.raises(ValueError, match="text_capable_scorer must be a float scale scorer"):
+            AudioFloatScaleScorer(text_capable_scorer=MockTextTrueFalseScorer())
+
+    def test_rejects_scorer_without_message_validator(self) -> None:
+        inverter = TrueFalseInverterScorer(scorer=MockTextTrueFalseScorer())
+        with pytest.raises(ValueError, match="text_capable_scorer must be a message scorer"):
+            AudioTrueFalseScorer(text_capable_scorer=inverter)
 
 
 @pytest.mark.usefixtures("patch_central_database")

@@ -6,7 +6,7 @@ from pyrit.models import ComponentIdentifier, MessagePiece, Score, ScoreStatus, 
 from pyrit.score.scorer import Scorer
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 from pyrit.score.true_false.true_false_score_aggregator import TrueFalseScoreAggregator
-from pyrit.score.true_false.true_false_scorer import MessageTrueFalseScorer
+from pyrit.score.true_false.true_false_scorer import MessageTrueFalseScorer, TrueFalseScorer
 from pyrit.score.video_scorer import VideoHelper
 
 
@@ -56,8 +56,15 @@ class VideoTrueFalseScorer(MessageTrueFalseScorer):
                 describe visual content that doesn't apply to audio.
 
         Raises:
-            ValueError: If audio_scorer is provided and does not support audio_path data type.
+            ValueError: If image_capable_scorer is not a true/false scorer or does not support image_path,
+                or audio_scorer is provided and is not a true/false scorer or does not support audio_path.
         """
+        if not isinstance(image_capable_scorer, TrueFalseScorer):
+            raise ValueError(
+                f"image_capable_scorer must be a true/false scorer, got {type(image_capable_scorer).__name__}"
+            )
+        if audio_scorer is not None and not isinstance(audio_scorer, TrueFalseScorer):
+            raise ValueError(f"audio_scorer must be a true/false scorer, got {type(audio_scorer).__name__}")
         super().__init__(validator=validator or self._DEFAULT_VALIDATOR)
 
         self._video_helper = VideoHelper(

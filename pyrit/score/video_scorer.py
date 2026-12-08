@@ -67,8 +67,10 @@ class VideoHelper:
                 describe visual content that doesn't apply to audio.
 
         Raises:
-            ValueError: If num_sampled_frames is provided and is not a positive integer.
+            ValueError: If image_capable_scorer does not support images, or num_sampled_frames is provided
+                and is not a positive integer.
         """
+        self._validate_image_scorer(image_capable_scorer)
         self.image_scorer = image_capable_scorer
         self.image_objective_template = image_objective_template
         self.audio_objective_template = audio_objective_template
@@ -82,6 +84,41 @@ class VideoHelper:
         )
 
     @staticmethod
+    def _validate_data_type(*, scorer: Scorer, data_type: str, name: str) -> None:
+        """
+        Validate that a scorer supports a data type.
+
+        A scorer without a message validator, such as a wrapper that delegates to another scorer,
+        does not declare its data types, so it is not checked here.
+
+        Args:
+            scorer: The scorer to validate.
+            data_type: The data type the scorer must support.
+            name: The parameter name used in the error message.
+
+        Raises:
+            ValueError: If the scorer declares its data types and the data type is not one of them.
+        """
+        validator = getattr(scorer, "_validator", None)
+        if validator is not None and data_type not in validator._supported_data_types:
+            raise ValueError(
+                f"{name} must support '{data_type}' data type. Supported types: {validator._supported_data_types}"
+            )
+
+    @staticmethod
+    def _validate_image_scorer(scorer: Scorer) -> None:
+        """
+        Validate that a scorer supports the image_path data type.
+
+        Args:
+            scorer: The scorer to validate.
+
+        Raises:
+            ValueError: If the scorer does not support image_path data type.
+        """
+        VideoHelper._validate_data_type(scorer=scorer, data_type="image_path", name="image_capable_scorer")
+
+    @staticmethod
     def _validate_audio_scorer(scorer: Scorer) -> None:
         """
         Validate that a scorer supports the audio_path data type.
@@ -92,11 +129,7 @@ class VideoHelper:
         Raises:
             ValueError: If the scorer does not support audio_path data type.
         """
-        if "audio_path" not in scorer._validator._supported_data_types:
-            raise ValueError(
-                f"audio_scorer must support 'audio_path' data type. "
-                f"Supported types: {scorer._validator._supported_data_types}"
-            )
+        VideoHelper._validate_data_type(scorer=scorer, data_type="audio_path", name="audio_scorer")
 
     @staticmethod
     def _child_expectation(
