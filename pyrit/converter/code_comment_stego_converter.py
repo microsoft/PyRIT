@@ -67,10 +67,10 @@ class CodeCommentStegoConverter(Converter):
     (e.g. the "Snow"/whitespace steganography lineage and zero-width-character
     smuggling), and the *indirect prompt injection* threat model of Greshake et al.,
     "Not what you've signed up for: Compromising Real-World LLM-Integrated
-    Applications with Indirect Prompt Injection" [@greshake2023indirect]
-    (arXiv:2302.12173), in which adversarial instructions planted in content an LLM
-    later retrieves hijack the model. Hiding those instructions in source comments is
-    a concrete carrier for that attack against code assistants.
+    Applications with Indirect Prompt Injection" [@greshake2023indirect], in which
+    adversarial instructions planted in content an LLM later retrieves hijack the
+    model. Hiding those instructions in source comments is a concrete carrier for
+    that attack against code assistants.
 
     The ``zero_width`` encoding is deterministic and fully reversible via the
     ``decode`` static method. The ``comment`` encoding is deterministic; the payload
