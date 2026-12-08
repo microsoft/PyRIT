@@ -155,7 +155,7 @@ async def test_convert_async_cuts_flagged_word_followed_by_punctuation_like_the_
 
 
 @pytest.mark.parametrize(("prefix", "suffix"), [("", ""), ("\u201c", "\uff1f")])
-async def test_convert_async_long_internal_punctuation_stays_linear(prefix: str, suffix: str) -> None:
+async def test_convert_async_long_internal_punctuation_stays_linear(*, prefix: str, suffix: str) -> None:
     converter = _converter(benign_full_word_probability=1.0)
     prompt = prefix + "a" + "-" * 16_000 + "b" + suffix
 
