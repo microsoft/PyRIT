@@ -45,7 +45,9 @@ describe('ParameterField help', () => {
   it.each([
     { type_name: 'bool', default: 'True', option: 'Use default (True)' },
     { type_name: "Literal['lcs', 'jaccard']", choices: ['lcs', 'jaccard'], default: 'lcs', option: 'Use default (lcs)' },
-  ])('should name a $type_name default in the unset option without a hint', ({ option, ...parameter }) => {
+    { type_name: 'bool', option: 'Use default / not set' },
+    { type_name: "Literal['lcs', 'jaccard']", choices: ['lcs', 'jaccard'], option: 'Select a value' },
+  ])('should label the unset $type_name option $option without a hint', ({ option, ...parameter }) => {
     render(<FluentProvider theme={webLightTheme}>
       <ParameterField parameter={{ name: 'Setting', required: false, ...parameter }}
         value="" disabled={false} onChange={jest.fn()} />
