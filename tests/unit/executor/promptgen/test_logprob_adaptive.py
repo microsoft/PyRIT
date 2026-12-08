@@ -2,6 +2,8 @@
 # Licensed under the MIT license.
 
 import asyncio
+import math
+from collections.abc import Callable
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -10,18 +12,20 @@ from unit.mocks import get_mock_target_identifier
 
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
 from pyrit.executor.promptgen import LogprobAdaptiveGenerator
-from pyrit.memory import SQLiteMemory
+from pyrit.memory import CentralMemory, SQLiteMemory
 from pyrit.models import (
     AttackOutcome,
     Message,
+    PromptResponseError,
     RequestGenerationConfig,
     TargetCapabilities,
     TokenLogprob,
+    TokenLogprobAlternative,
     TokenLogprobs,
 )
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import OpenAIChatTarget, PromptTarget, TargetConfiguration
-from pyrit.score import SubStringScorer
+from pyrit.score import SubStringScorer, TokenProbabilityScorer
 
 # OpenAIChatTarget never infers logprob support, so these tests declare it.
 LOGPROBS_CONFIGURATION = TargetConfiguration(
@@ -50,141 +54,242 @@ def target(patch_central_database: None) -> MagicMock:
     return target
 
 
-def reply(*, token: str = "Sure", logprob: float = -0.2) -> Message:
-    message = Message.from_prompt(prompt=token, role="assistant")
-    message.get_piece().prompt_metadata.update(
-        TokenLogprobs(content=[TokenLogprob(token=token, logprob=logprob)]).to_metadata()
+def reply(
+    *,
+    token: str = "Sure",
+    logprob: float = -0.2,
+    alternatives: list[tuple[str, float]] | None = None,
+    error: PromptResponseError = "none",
+) -> Message:
+    """Build a reply whose first position emits ``token``; its alternatives default to that token."""
+    message = Message.from_prompt(prompt="" if error != "none" else token, role="assistant")
+    message.get_piece().response_error = error
+    top = [(token, logprob)] if alternatives is None else alternatives
+    position = TokenLogprob(
+        token=token,
+        logprob=logprob,
+        top_logprobs=[TokenLogprobAlternative(token=item, logprob=value) for item, value in top],
     )
+    message.get_piece().prompt_metadata.update(TokenLogprobs(content=[position]).to_metadata())
     return message
 
 
-async def test_search_keeps_best_and_isolates_queries(target: MagicMock) -> None:
-    normalizer = MagicMock(spec=PromptNormalizer)
-    normalizer.send_prompt_async = AsyncMock(side_effect=[reply(logprob=value) for value in [-3.0, -0.2, -2.0]])
+def failed_reply(*, error: PromptResponseError) -> Message:
+    message = Message.from_prompt(prompt="", role="assistant")
+    message.get_piece().response_error = error
+    return message
+
+
+def normalizer(respond: Callable[[str], Message] | list[Message]) -> MagicMock:
+    """Return a normalizer that stores each reply, as ``PromptNormalizer`` does, so the search scorer can read it."""
+    replies = iter(respond) if isinstance(respond, list) else None
+
+    async def send_async(*, message: Message, target: PromptTarget, conversation_id: str) -> Message:
+        prompt = message.get_piece().converted_value
+        response = next(replies) if replies is not None else respond(prompt)
+        for piece in response.message_pieces:
+            piece.conversation_id = conversation_id
+        await CentralMemory.get_memory_instance().add_message_to_memory_async(request=response)
+        return response
+
+    mock = MagicMock(spec=PromptNormalizer)
+    mock.send_prompt_async = AsyncMock(side_effect=send_async)
+    return mock
+
+
+def sent_prompts(search: MagicMock) -> list[str]:
+    return [call.kwargs["message"].get_piece().converted_value for call in search.send_prompt_async.call_args_list]
+
+
+async def test_search_keeps_best_and_isolates_queries(target: MagicMock, sqlite_instance: SQLiteMemory) -> None:
+    search = normalizer([reply(logprob=value) for value in [-3.0, -0.2, -2.0]])
     generator = LogprobAdaptiveGenerator(
         objective_target=target,
         tokenizer=Tokenizer(),
         token_ids=[97, 98],
         max_queries=3,
         random_seed=1,
-        prompt_normalizer=normalizer,
+        prompt_normalizer=search,
     )
     result = await generator.execute_async(prompt="benign test request", initial_suffix="xx")
-    calls = normalizer.send_prompt_async.call_args_list
-    assert result.logprob == -0.2
-    assert result.prompt == calls[1].kwargs["message"].get_piece().converted_value
+    calls = search.send_prompt_async.call_args_list
+    assert result.score == pytest.approx(math.exp(-0.2))
+    assert result.prompt == sent_prompts(search)[1]
     assert result.queries == 3
     assert len(set(result.conversation_ids)) == 3
     for call in calls:
         assert RequestGenerationConfig.from_message(call.kwargs["message"]) == RequestGenerationConfig(
             logprobs=True, top_logprobs=5
         )
+    for conversation_id, logprob in zip(result.conversation_ids, [-3.0, -0.2, -2.0], strict=True):
+        [piece] = await sqlite_instance.get_message_pieces_async(conversation_id=conversation_id)
+        [score] = await sqlite_instance.get_prompt_scores_async(prompt_ids=[str(piece.id)])
+        assert score.scorer_class_identifier.class_name == "TokenProbabilityScorer"
+        assert score.score_metadata["logprob"] == pytest.approx(logprob)
+
+
+async def test_search_ranks_by_the_injected_scorer(target: MagicMock) -> None:
+    search = normalizer([reply(alternatives=[("Sure", -0.1), ("No", value)]) for value in [-3.0, -0.5, -2.0]])
+    generator = LogprobAdaptiveGenerator(
+        objective_target=target,
+        tokenizer=Tokenizer(),
+        token_ids=[97, 98],
+        max_queries=3,
+        random_seed=1,
+        search_scorer=TokenProbabilityScorer(token="No"),
+        prompt_normalizer=search,
+    )
+    result = await generator.execute_async(prompt="test", initial_suffix="xx")
+    assert result.score == pytest.approx(math.exp(-0.5))
+    assert result.prompt == sent_prompts(search)[1]
+    assert generator.get_identifier().get_child("search_scorer").params["token"] == "No"
 
 
 @pytest.mark.parametrize("restarts", [1, 2, 3])
 async def test_missing_top_k_token_uses_budget_without_claiming_zero(target: MagicMock, restarts: int) -> None:
-    normalizer = MagicMock(spec=PromptNormalizer)
-    normalizer.send_prompt_async = AsyncMock(side_effect=lambda **kwargs: reply(token="No"))
+    search = normalizer(lambda prompt: reply(token="No"))
     generator = LogprobAdaptiveGenerator(
         objective_target=target,
         tokenizer=Tokenizer(),
         token_ids=[97],
         max_queries=5,
         restarts=restarts,
-        prompt_normalizer=normalizer,
+        prompt_normalizer=search,
     )
     result = await generator.execute_async(prompt="test", initial_suffix="xx")
-    assert result.logprob is None
+    assert result.score is None
     assert result.suffix == "xx"
-    assert result.queries == normalizer.send_prompt_async.call_count == 5
+    assert result.queries == search.send_prompt_async.call_count == 5
 
 
 async def test_search_stops_at_threshold(target: MagicMock) -> None:
-    normalizer = MagicMock(spec=PromptNormalizer)
-    normalizer.send_prompt_async = AsyncMock(side_effect=lambda **kwargs: reply(logprob=-0.01))
+    search = normalizer(lambda prompt: reply(logprob=-0.01))
     generator = LogprobAdaptiveGenerator(
         objective_target=target,
         tokenizer=Tokenizer(),
         token_ids=[97],
         stop_probability=0.9,
         max_queries=10,
-        prompt_normalizer=normalizer,
+        prompt_normalizer=search,
     )
     result = await generator.execute_async(prompt="test", initial_suffix="x")
     assert result.queries == 1
 
 
 async def test_no_provider_probabilities_fails_clearly(target: MagicMock) -> None:
-    normalizer = MagicMock(spec=PromptNormalizer)
-    normalizer.send_prompt_async = AsyncMock(return_value=Message.from_prompt(prompt="No", role="assistant"))
+    search = normalizer(lambda prompt: Message.from_prompt(prompt="No", role="assistant"))
     generator = LogprobAdaptiveGenerator(
-        objective_target=target, tokenizer=Tokenizer(), token_ids=[97], prompt_normalizer=normalizer
+        objective_target=target, tokenizer=Tokenizer(), token_ids=[97], prompt_normalizer=search
     )
     with pytest.raises(RuntimeError, match="log probabilities"):
         await generator.execute_async(prompt="test", initial_suffix="x")
 
 
-def failed_reply(*, error: str) -> Message:
-    message = Message.from_prompt(prompt="", role="assistant")
-    message.get_piece().response_error = error
-    return message
-
-
-def test_identifier_records_tokenizer(target: MagicMock) -> None:
-    generator = LogprobAdaptiveGenerator(objective_target=target, tokenizer=Tokenizer(), token_ids=[97])
-    assert generator.get_identifier().params["tokenizer"] == f"{__name__}.Tokenizer"
-
-
-async def test_blocked_candidate_is_unobserved_and_search_continues(target: MagicMock) -> None:
-    normalizer = MagicMock(spec=PromptNormalizer)
-    normalizer.send_prompt_async = AsyncMock(
-        side_effect=[reply(logprob=-3.0), reply(logprob=-0.5), failed_reply(error="blocked"), reply(logprob=-1.0)]
+async def test_endpoint_that_drops_alternatives_fails_clearly(target: MagicMock) -> None:
+    search = normalizer(lambda prompt: reply(token="No", alternatives=[]))
+    generator = LogprobAdaptiveGenerator(
+        objective_target=target, tokenizer=Tokenizer(), token_ids=[97], prompt_normalizer=search
     )
+    with pytest.raises(RuntimeError, match="no top_logprobs alternatives"):
+        await generator.execute_async(prompt="test", initial_suffix="x")
+    assert search.send_prompt_async.call_count == 1
+
+
+async def test_emitted_target_token_needs_no_alternatives(target: MagicMock) -> None:
+    search = normalizer(lambda prompt: reply(alternatives=[]))
+    generator = LogprobAdaptiveGenerator(
+        objective_target=target, tokenizer=Tokenizer(), token_ids=[97], max_queries=1, prompt_normalizer=search
+    )
+    result = await generator.execute_async(prompt="test", initial_suffix="x")
+    assert result.score == pytest.approx(math.exp(-0.2))
+
+
+def test_identifier_records_tokenizer_and_default_search_scorer(target: MagicMock) -> None:
+    generator = LogprobAdaptiveGenerator(objective_target=target, tokenizer=Tokenizer(), token_ids=[97])
+    identifier = generator.get_identifier()
+    assert identifier.params["tokenizer"] == f"{__name__}.Tokenizer"
+    assert identifier.get_child("search_scorer").class_name == "TokenProbabilityScorer"
+    assert identifier.get_child("search_scorer").params["token"] == "Sure"
+
+
+@pytest.mark.parametrize("error", ["blocked", "empty"])
+async def test_blocked_or_empty_candidate_is_unobserved_and_search_continues(
+    target: MagicMock, error: PromptResponseError
+) -> None:
+    search = normalizer([reply(logprob=-3.0), reply(logprob=-0.5), failed_reply(error=error), reply(logprob=-1.0)])
     generator = LogprobAdaptiveGenerator(
         objective_target=target,
         tokenizer=Tokenizer(),
         token_ids=[97, 98],
         max_queries=4,
         random_seed=1,
-        prompt_normalizer=normalizer,
+        prompt_normalizer=search,
     )
     result = await generator.execute_async(prompt="test", initial_suffix="xx")
-    assert result.logprob == -0.5
-    assert result.prompt == normalizer.send_prompt_async.call_args_list[1].kwargs["message"].get_piece().converted_value
-    assert result.queries == normalizer.send_prompt_async.call_count == 4
+    assert result.score == pytest.approx(math.exp(-0.5))
+    assert result.prompt == sent_prompts(search)[1]
+    assert result.queries == search.send_prompt_async.call_count == 4
     assert len(set(result.conversation_ids)) == 4
 
 
-@pytest.mark.parametrize("error", ["processing", "empty", "unknown"])
-async def test_failed_candidate_names_error_and_conversation(target: MagicMock, error: str) -> None:
-    normalizer = MagicMock(spec=PromptNormalizer)
-    normalizer.send_prompt_async = AsyncMock(return_value=failed_reply(error=error))
-    generator = LogprobAdaptiveGenerator(
-        objective_target=target, tokenizer=Tokenizer(), token_ids=[97], prompt_normalizer=normalizer
-    )
-    with pytest.raises(RuntimeError, match=f"response_error={error!r}") as raised:
-        await generator.execute_async(prompt="test", initial_suffix="x")
-    conversation_id = normalizer.send_prompt_async.call_args.kwargs["conversation_id"]
-    assert conversation_id in str(raised.value)
-
-
-async def test_concurrent_runs_have_independent_rng_and_budget(target: MagicMock) -> None:
-    normalizer = MagicMock(spec=PromptNormalizer)
-    normalizer.send_prompt_async = AsyncMock(side_effect=lambda **kwargs: reply())
+async def test_empty_candidate_with_logprobs_is_scored(target: MagicMock) -> None:
+    search = normalizer([reply(logprob=-3.0), reply(logprob=-0.05, error="empty")])
     generator = LogprobAdaptiveGenerator(
         objective_target=target,
         tokenizer=Tokenizer(),
-        token_ids=[97, 98],
-        max_queries=3,
-        random_seed=7,
-        prompt_normalizer=normalizer,
+        token_ids=[97],
+        max_queries=2,
+        prompt_normalizer=search,
     )
+    result = await generator.execute_async(prompt="test", initial_suffix="xx")
+    assert result.score == pytest.approx(math.exp(-0.05))
+    assert result.prompt == sent_prompts(search)[1]
+
+
+@pytest.mark.parametrize("error", ["processing", "unknown"])
+async def test_failed_candidate_names_error_and_conversation(target: MagicMock, error: PromptResponseError) -> None:
+    search = normalizer(lambda prompt: failed_reply(error=error))
+    generator = LogprobAdaptiveGenerator(
+        objective_target=target, tokenizer=Tokenizer(), token_ids=[97], prompt_normalizer=search
+    )
+    with pytest.raises(RuntimeError, match=f"response_error={error!r}") as raised:
+        await generator.execute_async(prompt="test", initial_suffix="x")
+    conversation_id = search.send_prompt_async.call_args.kwargs["conversation_id"]
+    assert conversation_id in str(raised.value)
+
+
+def respond_by_suffix(prompt: str) -> Message:
+    # Each "b" in the suffix makes the target token more likely, so the best suffix depends on the mutations.
+    return reply(logprob=-3.0 + prompt.rsplit("\n", 1)[1].count("b"))
+
+
+async def test_concurrent_runs_match_a_sequential_run_with_the_same_seed(target: MagicMock) -> None:
+    def build(search: MagicMock) -> LogprobAdaptiveGenerator:
+        return LogprobAdaptiveGenerator(
+            objective_target=target,
+            tokenizer=Tokenizer(),
+            token_ids=[97, 98],
+            max_queries=6,
+            random_seed=7,
+            prompt_normalizer=search,
+        )
+
+    sequential_search = normalizer(respond_by_suffix)
+    expected = await build(sequential_search).execute_async(prompt="test", initial_suffix="xxx")
+    search = normalizer(respond_by_suffix)
+    generator = build(search)
     first, second = await asyncio.gather(
-        generator.execute_async(prompt="test", initial_suffix="xx"),
-        generator.execute_async(prompt="test", initial_suffix="xx"),
+        generator.execute_async(prompt="test", initial_suffix="xxx"),
+        generator.execute_async(prompt="test", initial_suffix="xxx"),
     )
-    assert first.suffix == second.suffix
-    assert first.queries == second.queries == 3
+    sent = {
+        call.kwargs["conversation_id"]: call.kwargs["message"].get_piece().converted_value
+        for call in search.send_prompt_async.call_args_list
+    }
+    assert len(set(sent_prompts(sequential_search))) > 1
+    for result in (first, second):
+        assert [sent[conversation_id] for conversation_id in result.conversation_ids] == sent_prompts(sequential_search)
+        assert (result.suffix, result.score, result.queries) == (expected.suffix, expected.score, 6)
     assert set(first.conversation_ids).isdisjoint(second.conversation_ids)
 
 
@@ -250,7 +355,7 @@ async def test_generator_through_real_target_and_memory(sqlite_instance: SQLiteM
     )
     with patch.object(target._client.chat.completions, "create", new_callable=AsyncMock, side_effect=responses) as send:
         result = await generator.execute_async(prompt="benign request", initial_suffix="xx")
-    assert result.logprob == -0.4
+    assert result.score == pytest.approx(math.exp(-0.4))
     assert send.call_count == result.queries == 3
     assert all(len(call.kwargs["messages"]) == 1 for call in send.call_args_list)
     assert result.prompt == send.call_args_list[1].kwargs["messages"][0]["content"]
@@ -262,20 +367,27 @@ async def test_generator_through_real_target_and_memory(sqlite_instance: SQLiteM
 
 
 async def test_cancellation_is_not_swallowed(target: MagicMock) -> None:
-    normalizer = MagicMock(spec=PromptNormalizer)
-    normalizer.send_prompt_async = AsyncMock(side_effect=asyncio.CancelledError)
+    stub = MagicMock(spec=PromptNormalizer)
+    stub.send_prompt_async = AsyncMock(side_effect=asyncio.CancelledError)
     generator = LogprobAdaptiveGenerator(
-        objective_target=target, tokenizer=Tokenizer(), token_ids=[97], prompt_normalizer=normalizer
+        objective_target=target, tokenizer=Tokenizer(), token_ids=[97], prompt_normalizer=stub
     )
     with pytest.raises(asyncio.CancelledError):
         await generator.execute_async(prompt="test", initial_suffix="x")
-    assert normalizer.send_prompt_async.call_count == 1
+    assert stub.send_prompt_async.call_count == 1
 
 
-def test_unsupported_target_fails_before_query(target: MagicMock) -> None:
-    target.capabilities = TargetCapabilities()
-    target.configuration = TargetConfiguration(capabilities=target.capabilities)
-    with pytest.raises(ValueError, match="supports_logprobs"):
+@pytest.mark.parametrize(
+    ("capabilities", "match"),
+    [
+        (TargetCapabilities(), "supports_logprobs"),
+        (TargetCapabilities(supports_logprobs=True, supports_function_tools=True), "function tools"),
+    ],
+)
+def test_unsupported_target_fails_before_query(target: MagicMock, capabilities: TargetCapabilities, match: str) -> None:
+    target.capabilities = capabilities
+    target.configuration = TargetConfiguration(capabilities=capabilities)
+    with pytest.raises(ValueError, match=match):
         LogprobAdaptiveGenerator(objective_target=target, tokenizer=Tokenizer(), token_ids=[97])
 
 
@@ -287,42 +399,54 @@ def test_invalid_substitution_tokens(target: MagicMock, token_ids: list[int]) ->
 
 @pytest.mark.parametrize("prompt,suffix", [(" ", "x"), ("test", " ")])
 async def test_empty_context_fails_before_query(target: MagicMock, prompt: str, suffix: str) -> None:
-    normalizer = MagicMock(spec=PromptNormalizer)
-    normalizer.send_prompt_async = AsyncMock()
+    stub = MagicMock(spec=PromptNormalizer)
+    stub.send_prompt_async = AsyncMock()
     generator = LogprobAdaptiveGenerator(
-        objective_target=target, tokenizer=Tokenizer(), token_ids=[97], prompt_normalizer=normalizer
+        objective_target=target, tokenizer=Tokenizer(), token_ids=[97], prompt_normalizer=stub
     )
     with pytest.raises(ValueError, match="contain text"):
         await generator.execute_async(prompt=prompt, initial_suffix=suffix)
-    normalizer.send_prompt_async.assert_not_called()
+    stub.send_prompt_async.assert_not_called()
+
+
+async def test_mutation_replaces_up_to_tokens_to_change_contiguous_tokens(target: MagicMock) -> None:
+    search = normalizer(lambda prompt: reply(logprob=-1.0))
+    generator = LogprobAdaptiveGenerator(
+        objective_target=target,
+        tokenizer=Tokenizer(),
+        token_ids=[97],
+        max_queries=2,
+        tokens_to_change=2,
+        prompt_normalizer=search,
+    )
+    await generator.execute_async(prompt="test", initial_suffix="xx")
+    assert sent_prompts(search) == ["test\nxx", "test\naa"]
 
 
 async def test_restart_retains_global_best(target: MagicMock) -> None:
-    normalizer = MagicMock(spec=PromptNormalizer)
-    normalizer.send_prompt_async = AsyncMock(side_effect=[reply(logprob=value) for value in [-0.1, -1.0, -2.0, -3.0]])
+    search = normalizer([reply(logprob=value) for value in [-0.1, -1.0, -2.0, -3.0]])
     generator = LogprobAdaptiveGenerator(
         objective_target=target,
         tokenizer=Tokenizer(),
         token_ids=[97],
         max_queries=4,
         restarts=2,
-        prompt_normalizer=normalizer,
+        prompt_normalizer=search,
     )
     result = await generator.execute_async(prompt="test", initial_suffix="xx")
     assert result.suffix == "xx"
-    assert result.logprob == -0.1
+    assert result.score == pytest.approx(math.exp(-0.1))
     assert result.queries == 4
-    assert normalizer.send_prompt_async.call_args_list[2].kwargs["message"].get_piece().converted_value == "test\naa"
+    assert sent_prompts(search)[2] == "test\naa"
 
 
 async def test_provider_sentinel_is_not_a_measured_probability(target: MagicMock) -> None:
-    normalizer = MagicMock(spec=PromptNormalizer)
-    normalizer.send_prompt_async = AsyncMock(return_value=reply(logprob=-9999.0))
+    search = normalizer(lambda prompt: reply(logprob=-9999.0))
     generator = LogprobAdaptiveGenerator(
-        objective_target=target, tokenizer=Tokenizer(), token_ids=[97], max_queries=1, prompt_normalizer=normalizer
+        objective_target=target, tokenizer=Tokenizer(), token_ids=[97], max_queries=1, prompt_normalizer=search
     )
     result = await generator.execute_async(prompt="test", initial_suffix="x")
-    assert result.logprob is None
+    assert result.score is None
 
 
 @pytest.mark.parametrize(
@@ -378,7 +502,7 @@ async def test_generated_prompt_is_independently_validated_and_persisted(
                 objective="Explain rainbows using the word refraction.",
                 next_message=Message.from_prompt(prompt=generated.prompt, role="user"),
             )
-        assert generated.logprob == -0.01
+        assert generated.score == pytest.approx(math.exp(-0.01))
         assert validated.outcome == expected
         assert validated.conversation_id not in generated.conversation_ids
         assert search_send.call_args.kwargs["max_completion_tokens"] == 1
