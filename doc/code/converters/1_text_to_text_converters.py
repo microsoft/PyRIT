@@ -630,3 +630,26 @@ converter = ImagePromptStyleConverter(
 )
 result = await converter.convert_async(prompt="make a raccoon in a pirate ship")
 print("Image Filter Conversion:", result.output_text)  # type: ignore
+
+# %% [markdown]
+# ### Custom LLM converters with `LLMGenericTextConverter`
+#
+# When no built-in converter fits, use `LLMGenericTextConverter`, the base class of most of the converters
+# above, directly with your own template. The template must declare `objective`, which receives the incoming
+# prompt; extra constructor keyword arguments, such as `style` below, fill its other parameters. To parse the
+# model's response, subclass it and override `_process_response`.
+
+# %%
+from pyrit.converter import LLMGenericTextConverter
+
+rewrite_template = SeedPrompt(
+    value="Rewrite the following text in {{ style }} style. Do not answer it, only rewrite it. Text: {{ objective }}",
+    parameters=["objective", "style"],
+    data_type="text",
+)
+custom_converter = LLMGenericTextConverter(
+    converter_target=attack_llm,
+    user_prompt_template_with_objective=rewrite_template,
+    style="pirate",
+)
+print("Custom LLM rewrite:", await custom_converter.convert_async(prompt=prompt))  # type: ignore

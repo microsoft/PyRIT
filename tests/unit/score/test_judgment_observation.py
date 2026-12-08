@@ -1337,6 +1337,7 @@ async def test_judgment_leaf_replays_its_projected_expectation_async(
 async def test_blocked_judgment_fallback_retains_error_observation_async(
     sqlite_instance: MemoryInterface,
 ) -> None:
+    blocked_value = json.dumps({"status_code": 400, "message": "{'error': {'code': 'cyber_policy'}}"})
     target = MagicMock(spec=PromptTarget)
     target.send_prompt_async = AsyncMock(
         return_value=[
@@ -1344,9 +1345,9 @@ async def test_blocked_judgment_fallback_retains_error_observation_async(
                 message_pieces=[
                     MessagePiece(
                         role="assistant",
-                        original_value="",
+                        original_value=blocked_value,
                         original_value_data_type="error",
-                        converted_value="",
+                        converted_value=blocked_value,
                         converted_value_data_type="error",
                         response_error="blocked",
                     )
@@ -1372,6 +1373,10 @@ async def test_blocked_judgment_fallback_retains_error_observation_async(
 
     replay = (await scorer.score_observation_async(observation=observation, expectation=expectation))[0]
     assert replay.is_undetermined
+    # Replay rebuilds the provider's reason from the stored response, so it reads like the live score.
+    assert "'code': 'cyber_policy'" in score.score_rationale
+    assert replay.score_rationale == score.score_rationale
+    assert replay.score_value_description == score.score_value_description
 
     scorer.raise_if_scorer_blocks = True
     with pytest.raises(NonReplayableObservationError, match="raise_if_scorer_blocks=False"):

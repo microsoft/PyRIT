@@ -8,7 +8,9 @@ import { useScenarioQueue } from '@/hooks/useScenarioQueue'
 import { labelsApi, operationsApi, scenariosApi } from '@/services/api'
 import { advanceAutoRefresh, installAutoRefreshTimers } from '@/test-utils/autoRefresh'
 import { deferred } from '@/test-utils/deferred'
-import type { ScenarioRunListItem, ScenarioRunListResponse, ScenarioRunState, ScenarioRunSummary } from '@/types'
+import type {
+  ScenarioRunListItem, ScenarioRunListResponse, ScenarioRunState, ScenarioRunSummary, ScorerInstance,
+} from '@/types'
 
 import ScenarioHistory from './ScenarioHistory'
 import {
@@ -72,6 +74,11 @@ const RUN: ScenarioRunListItem = {
     model_name: 'gpt-4o',
     endpoint: 'https://example.test/v1',
     identifier_hash: 'safe-hash',
+  },
+  scorer: {
+    scorer_type: 'TrueFalseInverterScorer',
+    display_type: 'TrueFalseInverterScorer(SelfAskRefusalScorer)',
+    identifier_hash: 'scorer-hash',
   },
 }
 
@@ -419,6 +426,8 @@ describe('ScenarioHistory', () => {
     expect(screen.getByText('foundry.red_team')).toBeInTheDocument()
     expect(screen.getByText('RedTeamScenario · v3')).toBeInTheDocument()
     expect(screen.getByText('gpt-4o')).toBeInTheDocument()
+    expect(screen.getByTestId('scenario-history-scorer-run-1'))
+      .toHaveTextContent('TrueFalseInverterScorer(SelfAskRefusalScorer)')
     expect(screen.getByText('1/2 (50%)')).toBeInTheDocument()
     expect(screen.getAllByRole('columnheader').map((header) => header.textContent)).toEqual([
       'Scenario',
@@ -426,6 +435,7 @@ describe('ScenarioHistory', () => {
       'Operator',
       'Operation',
       'Target',
+      'Scorer',
       'Timing',
       'Attack Success',
       'Errors / retries',
@@ -515,6 +525,7 @@ describe('ScenarioHistory', () => {
           endpoint: null,
           model_name: null,
         },
+        scorer: null,
       }],
       pagination: { limit: 25, has_more: false },
     })
@@ -530,7 +541,73 @@ describe('ScenarioHistory', () => {
     expect(screen.getByText('0/0 attacks complete')).toBeInTheDocument()
     expect(screen.getByText('0/0')).toBeInTheDocument()
     expect(screen.getByText('1 / 0')).toBeInTheDocument()
-    expect(screen.getAllByText('Unavailable')).toHaveLength(2)
+    expect(screen.getAllByText('Unavailable')).toHaveLength(3)
+    expect(screen.getByTestId('scenario-history-scorer-run-1')).toHaveTextContent('Unavailable')
+  })
+
+  it('tells same-class scorers apart by their registered identity, not their class', async () => {
+    const substring = (id: string, hash: string): ScenarioRunListItem => ({
+      ...RUN,
+      scenario_result_id: id,
+      scorer: { scorer_type: 'SubStringScorer', display_type: 'SubStringScorer', identifier_hash: hash },
+    })
+    const registered = (name: string, hash: string): ScorerInstance => ({
+      scorer_registry_name: name,
+      identifier: { class_name: 'SubStringScorer', class_module: 'pyrit.score', hash },
+    })
+    mockedScenariosApi.listRuns.mockResolvedValue({
+      items: [substring('allow', 'allow-hash'), substring('refuse', 'refuse-hash'), substring('gone', 'gone-hash-0123456789')],
+      pagination: { limit: 25, has_more: false },
+    })
+    const scorers = [registered('expect_allow_scorer', 'allow-hash'), registered('expect_refusal_scorer', 'refuse-hash')]
+    const view = render(
+      <FluentProvider theme={webLightTheme}>
+        <ScenarioHistory {...defaultProps} scorers={scorers} scorersLoading />
+      </FluentProvider>,
+    )
+
+    expect(await screen.findByTestId('scenario-history-scorer-gone')).toHaveTextContent(/^SubStringScorergone-hash-01$/)
+    view.rerender(
+      <FluentProvider theme={webLightTheme}>
+        <ScenarioHistory {...defaultProps} scorers={scorers} scorersLoading={false} />
+      </FluentProvider>,
+    )
+
+    expect(screen.getByTestId('scenario-history-scorer-allow')).toHaveTextContent(/^expect_allow_scorerSubStringScorer$/)
+    expect(screen.getByTestId('scenario-history-scorer-refuse')).toHaveTextContent(/^expect_refusal_scorerSubStringScorer$/)
+    expect(screen.getByTestId('scenario-history-scorer-gone'))
+      .toHaveTextContent(/^SubStringScorerNot registered · gone-hash-01$/)
+  })
+
+  it('keeps the recorded scorer identity, not "Not registered", when the scorer lookup failed', async () => {
+    mockedScenariosApi.listRuns.mockResolvedValue({
+      items: [{
+        ...RUN,
+        scorer: { scorer_type: 'SubStringScorer', display_type: 'SubStringScorer', identifier_hash: 'kept-hash-0123456789' },
+      }],
+      pagination: { limit: 25, has_more: false },
+    })
+    // What App passes after the scorer catalog request is rejected: an empty list, loading finished, and the error.
+    const lookupFailed = { ...defaultProps, scorers: [], scorersLoading: false, scorersError: 'Service unavailable' }
+    renderHistory(lookupFailed)
+
+    expect(await screen.findByTestId('scenario-history-scorer-run-1')).toHaveTextContent(/^SubStringScorerkept-hash-01$/)
+    expect(screen.getByText(/^Could not load scorer registrations: Service unavailable/)).toBeInTheDocument()
+  })
+
+  it('reports an unreadable scorer record separately from a run that recorded none', async () => {
+    const user = userEvent.setup()
+    mockedScenariosApi.listRuns.mockResolvedValue({
+      items: [{ ...RUN, scorer: null, scorer_error: 'children: Input should be a valid dictionary' }],
+      pagination: { limit: 25, has_more: false },
+    })
+    renderHistory()
+
+    const cell = await screen.findByTestId('scenario-history-scorer-run-1')
+    expect(cell).toHaveTextContent(/^Invalid scorer record$/)
+    expect(screen.getByText('Completed')).toBeInTheDocument()
+    await user.hover(within(cell).getByText('Invalid scorer record'))
+    expect(await screen.findByText('children: Input should be a valid dictionary')).toBeInTheDocument()
   })
 
   it('does not display queue wait as execution elapsed time', async () => {
@@ -766,6 +843,58 @@ describe('ScenarioHistory', () => {
     await advanceAutoRefresh()
     expect(await screen.findByTestId('scenario-history-table')).toBeInTheDocument()
     expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(2)
+  })
+
+  it('backs off automatic refreshes while history reads keep failing', async () => {
+    mockedScenariosApi.listRuns.mockRejectedValue(new Error('history unavailable'))
+    renderHistory()
+    expect(await screen.findByText('history unavailable')).toBeInTheDocument()
+
+    await advanceAutoRefresh()
+    await waitFor(() => expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(2))
+    await advanceAutoRefresh()
+    expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(2)
+    await advanceAutoRefresh()
+    await waitFor(() => expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(3))
+  })
+
+  it('does not grow the backoff while a slow retry is still pending', async () => {
+    mockedScenariosApi.listRuns.mockRejectedValueOnce(new Error('history unavailable'))
+    renderHistory()
+    expect(await screen.findByText('history unavailable')).toBeInTheDocument()
+    const slowRetry = deferred<ScenarioRunListResponse>()
+    mockedScenariosApi.listRuns.mockReturnValueOnce(slowRetry.promise)
+    mockedScenariosApi.listRuns.mockRejectedValue(new Error('history unavailable'))
+
+    await advanceAutoRefresh()
+    await waitFor(() => expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(2))
+    for (let interval = 0; interval < 3; interval += 1) await advanceAutoRefresh()
+    await act(async () => { slowRetry.reject(new Error('history unavailable')) })
+
+    // One retry has run, so the next one is due two intervals after the slow read settles.
+    await advanceAutoRefresh()
+    expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(2)
+    await advanceAutoRefresh()
+    await waitFor(() => expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(3))
+  })
+
+  it('leaves the next read to the backoff when the queue changes after a failed read', async () => {
+    mockedScenariosApi.listRuns.mockRejectedValue(new Error('history unavailable'))
+    const history = renderHistory()
+    expect(await screen.findByText('history unavailable')).toBeInTheDocument()
+
+    mockUseScenarioQueue.mockReturnValue({
+      snapshot: { revision: 1, snapshot_at: '2026-01-01T00:01:00Z', active: null, queued: [] },
+      loading: false, stale: false, error: null, retry: mockQueueRetry,
+    })
+    history.rerender(
+      <FluentProvider theme={webLightTheme}>
+        <main>
+          <ScenarioHistory {...defaultProps} />
+        </main>
+      </FluentProvider>,
+    )
+    expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(1)
   })
 
   it('distinguishes unfiltered and filtered empty states', async () => {
@@ -1037,7 +1166,7 @@ describe('ScenarioHistory', () => {
       await expectFirstPageOfA()
     })
 
-    it('keeps navigation loading when a queue update reloads the pending page', async () => {
+    it('waits for the pending page before reloading it for a queue update', async () => {
       const user = userEvent.setup()
       mockListRuns()
       const history = render(renderWithFilters(FILTERS_A))
@@ -1054,18 +1183,18 @@ describe('ScenarioHistory', () => {
         loading: false, stale: false, error: null, retry: mockQueueRetry,
       })
       history.rerender(renderWithFilters(FILTERS_A))
-      await waitFor(() => expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(3))
-      expect(mockedScenariosApi.listRuns).toHaveBeenLastCalledWith(
-        expect.objectContaining({ cursor: 'a-page-2' }),
-      )
+      expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(2)
       expect(screen.getByText('Loading scanner history...')).toBeInTheDocument()
       expect(screen.queryByTestId('scenario-history-row-run-1')).not.toBeInTheDocument()
-      expect(screen.queryByText('Page 2')).not.toBeInTheDocument()
 
       await act(async () => {
         nextPage.resolve({ items: [RUN], pagination: { limit: 25, has_more: false } })
       })
-      expect(screen.getByText('Loading scanner history...')).toBeInTheDocument()
+      await waitFor(() => expect(mockedScenariosApi.listRuns).toHaveBeenCalledTimes(3))
+      expect(mockedScenariosApi.listRuns).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cursor: 'a-page-2' }),
+      )
+      expect(screen.getByText('Page 2')).toBeInTheDocument()
       await act(async () => {
         reloadedPage.resolve({ items: [PAGE_TWO_RUN], pagination: { limit: 25, has_more: false } })
       })

@@ -46,6 +46,8 @@ class RestToolset:
         "list_targets",
         "list_scenarios",
         "get_scenario",
+        "estimate_scenario_run_size",
+        "get_scenario_readiness",
         "list_techniques",
         "list_datasets",
         "list_scorers",

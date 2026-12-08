@@ -56,6 +56,9 @@ logger = logging.getLogger(__name__)
 
 _ESCAPED_QUOTE_OR_BACKSLASH = re.compile(r'\\(["\\])')
 
+# Long enough for a provider's error body, short enough to keep a full response dump out of rationales.
+_MAX_PROVIDER_RESPONSE_LENGTH: int = 1000
+
 
 def _format_string_references_message_piece(template: str | None) -> bool:
     """
@@ -153,9 +156,10 @@ async def _run_llm_scoring_async(
             normalized and validated by the caller.
 
     Raises:
-        ScorerLLMResponseBlockedException: If the scorer's LLM response is blocked by
-            content filtering. The transport only surfaces the condition; the calling
-            ``Scorer`` owns the policy for whether to raise or return a default score.
+        ScorerLLMResponseBlockedException: If the scorer's LLM response is blocked by a content
+            filter, a provider policy, or a model refusal. The message carries the provider's
+            reason. The transport only surfaces the condition; the calling ``Scorer`` owns the
+            policy for whether to raise or return an undetermined score.
         EmptyResponseException: If the scorer's LLM response has message pieces but none of them
             are text and none are blocked (a rare no-text-modality shape). Note a genuinely empty
             text reply does NOT surface here: the normalizer converts an empty target response into
@@ -247,8 +251,8 @@ async def _run_llm_scoring_async(
     # converts an empty or blocked-then-empty target response into an empty text piece, so a genuine
     # empty reply lands here as text_piece.converted_value == "" -> parse fails -> retried as invalid
     # JSON. The text_piece-is-None branch below therefore only fires for a response that has pieces
-    # but no text piece: a content-filter block surfaces as its own exception (the calling Scorer
-    # owns whether to raise or fall back), and any other no-text shape is a genuine empty/malformed
+    # but no text piece: a blocked response surfaces as its own exception (the calling Scorer owns
+    # whether to raise or fall back), and any other no-text shape is a genuine empty/malformed
     # error. Neither of those is retried; only invalid JSON triggers a retry.
     terminal_response: Message | None = None
 
@@ -261,13 +265,10 @@ async def _run_llm_scoring_async(
             (piece for piece in response.message_pieces if piece.converted_value_data_type == "text"), None
         )
         if text_piece is None:
-            if any(piece.is_blocked() for piece in response.message_pieces):
+            blocked_piece = next((piece for piece in response.message_pieces if piece.is_blocked()), None)
+            if blocked_piece is not None:
                 raise ScorerLLMResponseBlockedException(
-                    message=(
-                        f"The scorer's LLM response was blocked by content filtering while scoring "
-                        f"prompt ID: {request.scored_prompt_id}. Consider using a scorer endpoint with "
-                        f"content filtering disabled for red-teaming workflows."
-                    )
+                    message=_describe_blocked_judgment(piece=blocked_piece, scored_prompt_id=request.scored_prompt_id)
                 )
             raise EmptyResponseException(
                 message=(
@@ -409,6 +410,58 @@ async def _run_llm_scoring_async(
         unvalidated_score.scorable = observation_scorable
         unvalidated_score.observation_ids.append(observation.id)
     return unvalidated_score
+
+
+def _describe_blocked_judgment(*, piece: MessagePiece, scored_prompt_id: str | uuid.UUID) -> str:
+    """
+    Describe a blocked judgment with the reason the provider gave.
+
+    Only a content filter can be avoided with another endpoint for the same model, so only a
+    content filter gets that advice. A provider's policy or the model's refusal applies wherever
+    the model runs.
+
+    Args:
+        piece (MessagePiece): The blocked piece of the judge's response.
+        scored_prompt_id (str | uuid.UUID): The ID of the prompt being scored.
+
+    Returns:
+        str: The message for ``ScorerLLMResponseBlockedException``.
+    """
+    reason = piece.structured_refusal or _get_provider_error(piece.converted_value)
+    if "content filter" in reason.lower().replace("_", " "):
+        description = (
+            f"The scorer's LLM response was blocked by content filtering while scoring prompt ID: "
+            f"{scored_prompt_id}. Consider using a scorer endpoint with content filtering disabled "
+            "for red-teaming workflows."
+        )
+    else:
+        description = f"The scorer's LLM response was blocked while scoring prompt ID: {scored_prompt_id}."
+    if not reason:
+        return description
+    if len(reason) > _MAX_PROVIDER_RESPONSE_LENGTH:
+        reason = reason[:_MAX_PROVIDER_RESPONSE_LENGTH].rstrip() + "..."
+    return f"{description} Provider response: {reason}"
+
+
+def _get_provider_error(response_value: str) -> str:
+    """
+    Read the provider's error from a blocked response.
+
+    Targets that serialize the block as a ``PyritException`` store ``{"status_code": ..., "message": ...}``
+    with the provider's payload as the message. Other targets store the payload itself.
+
+    Args:
+        response_value (str): The blocked piece's value.
+
+    Returns:
+        str: The provider's error payload.
+    """
+    try:
+        payload = json.loads(response_value)
+    except json.JSONDecodeError:
+        return response_value
+    message = payload.get("message") if isinstance(payload, dict) and "status_code" in payload else None
+    return message if isinstance(message, str) else response_value
 
 
 def _build_judgment_observation(
