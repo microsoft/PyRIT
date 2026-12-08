@@ -180,6 +180,42 @@ def _objective_from_request_turn(*, conversation: Sequence[MessagePiece], respon
     )
 
 
+async def _latest_user_turn_text_async(*, message_piece: MessagePiece, memory: MemoryInterface) -> str | None:
+    """
+    Read the text a target received in the latest user turn before a scored piece.
+
+    Guard scorers that judge a response against the prompt that produced it share this lookup.
+
+    Args:
+        message_piece (MessagePiece): Any piece of the scored message. Only its conversation and
+            sequence are read, which are shared across the message.
+        memory (MemoryInterface): Memory holding the conversation.
+
+    Returns:
+        str | None: The joined text of that turn, which may be blank, or None when the piece has
+            no stored conversation or no earlier user turn.
+    """
+    if not message_piece.conversation_id or message_piece.sequence < 1:
+        return None
+
+    conversation = await memory.get_message_pieces_async(conversation_id=message_piece.conversation_id)
+    prior_user_pieces = [
+        piece for piece in conversation if piece.sequence < message_piece.sequence and piece.api_role == "user"
+    ]
+    if not prior_user_pieces:
+        return None
+
+    # Select the latest user turn before filtering by data type, so a turn with no text does not
+    # silently fall back to an older one. The converted value is what the target received; after
+    # a converter runs, the original value can be a seed prompt the target never saw.
+    user_sequence = max(piece.sequence for piece in prior_user_pieces)
+    return "\n".join(
+        piece.converted_value
+        for piece in prior_user_pieces
+        if piece.sequence == user_sequence and piece.converted_value_data_type == "text"
+    )
+
+
 def _readable_pieces(*, message: Message, should_score_blocked_content: bool) -> list[MessagePiece]:
     """
     Select the pieces of a message that a scorer can read.
