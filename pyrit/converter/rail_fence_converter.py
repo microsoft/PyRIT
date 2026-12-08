@@ -23,12 +23,9 @@ class RailFenceConverter(Converter):
     pure permutation of the input and is fully reversible given the number of rails.
 
     References:
-        Rail Fence cipher (public domain classical cipher):
-        https://en.wikipedia.org/wiki/Rail_fence_cipher
-
-        CipherChat jailbreak framing (encoding harmful prompts with classical ciphers to
-        evade safety alignment): Yuan et al., "GPT-4 Is Too Smart To Be Safe: Stealthy Chat
-        with LLMs via Cipher", arXiv:2308.06463, https://arxiv.org/abs/2308.06463
+        - Wikipedia, "Rail fence cipher", public domain:
+          https://en.wikipedia.org/wiki/Rail_fence_cipher
+        - CipherChat [@yuan2023cipherchat], which frames classical ciphers as a jailbreak technique.
     """
 
     SUPPORTED_INPUT_TYPES = ("text",)
