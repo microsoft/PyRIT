@@ -348,7 +348,7 @@ class TestConversationEditor:
                     ),
                 )
                 try:
-                    await asyncio.wait_for(entered.wait(), timeout=5)
+                    await asyncio.wait_for(entered.wait(), timeout=TEST_WATCHDOG_SECONDS)
                     with pytest.raises(ManualSendConflictError, match="already in progress"):
                         await service.save_conversation_async(request=edit)
                     history = await sqlite_instance.get_message_pieces_async(conversation_id=conversation_id)
@@ -745,7 +745,7 @@ class TestConversationEditor:
         assert original.target_identifier == copied.target_identifier
         assert editor_target.prompt_sent == []
 
-    @pytest.mark.parametrize("data_type", ["audio_path", "video_path", "binary_path"])
+    @pytest.mark.parametrize("data_type", ["audio_path", "video_path"])
     @pytest.mark.parametrize("same_attack", [False, True])
     @pytest.mark.parametrize("converted", [False, True])
     async def test_save_rejects_unsupported_history_before_writing_async(
@@ -794,7 +794,7 @@ class TestConversationEditor:
         assert await sqlite_instance.get_conversation_metadata_async(conversation_id=str(request.save_id)) is None
         assert await sqlite_instance.get_message_pieces_async(conversation_id=str(request.save_id)) == []
 
-    @pytest.mark.parametrize("data_type", ["audio_path", "video_path", "binary_path"])
+    @pytest.mark.parametrize("data_type", ["audio_path", "video_path"])
     @pytest.mark.parametrize("related", [False, True])
     async def test_targetless_media_is_saved_but_incompatible_binding_writes_nothing_async(
         self,

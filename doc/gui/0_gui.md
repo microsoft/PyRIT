@@ -43,12 +43,13 @@ to new work; changes do not alter saved results.
 
 Select **Attacks** in the sidebar to open Chat (`/attack/chat`), the manual conversation
 workspace. Select a target and write the messages yourself. You can attach media, transform content with converters,
-and branch or edit conversations to try another approach. In an empty new chat, use **Need inspiration? Browse seed prompts**
-to find examples already loaded in memory. The **Seed prompts** action below the composer stays available
+and branch or edit conversations to try another approach. The Clippy helper below the composer offers
+**Need inspiration? Browse seed prompts** to open examples already loaded in memory. It stays available after each turn and
 when sending is disabled, including for a saved conversation. Browsing does not download providers, create an attack, or send a prompt.
 When you open a dataset from Chat, **Return to Chat** takes you back to the originating draft or saved conversation,
 including unsaved edits, media, and converter work. Unsaved edits still require saving or confirming discard.
 Filters, pagination, and the selected example survive the round trip; paging history stays with its dataset.
+While viewing dataset detail, the sidebar's **Datasets** action returns to the catalog with its previous filters.
 Opening Datasets from another workspace does not select an unrelated Chat destination.
 Add an objective and
 select a chat scorer if you want automated assessment of responses.
@@ -82,10 +83,9 @@ Drop files onto the chat or an editable conversation prompt to attach them.
 Converter file fields also accept drops, including **New converter** in the
 chat pane. File drops use the existing attachment or **Upload** handling;
 the click controls and typed path fields remain available.
-The attachment chooser's file-type filter is browser guidance, not an
-application-enforced allowlist. Both entry paths keep the existing read and
-configured-component checks. A file in the draft is not a guarantee that the
-selected target can use it.
+The attachment chooser accepts any file. Both entry paths keep the existing
+read and configured-component checks. Chat warns and disables Send when the
+selected target does not accept an attached file's type.
 
 A drop outside these writable surfaces, including on a dialog that has no
 file input, does not attach a file or replace the page. A file drag shows one
@@ -118,8 +118,12 @@ for SDK usage.
 
 ## Scanner
 
-Scanner has **Launch** (`/scanner/launch`) and **History** (`/scanner/history`) tabs.
-Launch is the catalog and launch point for automated scenarios.
+Scanner has **Launch** (`/scanner/launch`), **Presets** (`/scanner/presets`), and
+**History** (`/scanner/history`) tabs. Launch is the catalog and launch point for
+automated scenarios, grouped by module such as Garak; scenarios registered outside
+PyRIT's modules are under **Other scenarios**. Presets lists saved sets of scenarios;
+**Launch** on a preset runs all of its scenarios, each with its own settings, against the
+target you choose.
 Each scenario defines a test workflow with its techniques, data, and scoring.
 Open one to select a target and adjust the settings it supports, such as
 techniques, dataset selection, and concurrency.
@@ -214,16 +218,31 @@ Expand a target, scorer, technique, or converter name to inspect its identity
 JSON. Target identity inspection is independent of expanding composite target
 members; defaults, visibility, and the target's configuration columns remain
 available. Converter inputs and outputs stay visible in the table. Use the small
-red X to remove a converter from the live registry; confirmation is required.
+red X to remove a converter from the live registry; confirmation is required. A
+saved converter can't be removed there yet: delete its file
+(`converters/<name>.json`) in `registry_recipes_source`, then restart the backend.
 
-**Scenario presets** save a scenario configuration for reuse with a target
-chosen at launch. **Suites** maintain ordered collections of preset definitions.
-They are stored separately from live component instances.
-Suite launch dialogs apply arriving target defaults only to untouched selections.
-An explicit target choice, including clearing an optional adversarial target to
-use the server default, is retained when the registry refreshes.
+**Scenario presets** are saved sets of scenarios that the Scanner launches
+together. Each scenario keeps its own techniques, datasets, and limits.
 
-Editing a preset preserves unchanged parameter values exactly, including commas
+- **New preset** creates a preset with its first scenario, and **Add scenario**
+  adds more. A scenario starts from its defaults or from a saved configuration.
+- **Edit** on a scenario changes it in every preset that uses it, and warns
+  first when other presets use it too. **Remove** takes it out of one preset and
+  keeps it saved.
+- A preset that has no scenarios, or a scenario with a problem, is listed first
+  here and hidden from the Scanner until you fix it.
+- **Not in any preset**, at the end of the page, lists saved scenarios that no
+  preset uses, such as those saved by PyRIT 1.2. Add one to a preset to launch it.
+  **Delete** refuses a scenario that a preset uses, or any scenario while a saved
+  preset can't be read, and says how to fix it.
+
+The API and storage call a preset a
+[scenario suite](../code/scenarios/4_scenario_suites.ipynb) and each of its
+scenarios a scenario preset. A launch dialog fills in target defaults only for
+fields you haven't changed.
+
+Editing a scenario preserves unchanged parameter values exactly, including commas
 and whitespace inside list entries, empty lists, duplicates, and their order.
 Editing a list field uses the comma-separated format shown in the editor.
 
@@ -247,11 +266,24 @@ Temporary target, or a target that only you can use or that allows credential
 updates is created as **Temporary** instead, and the dialog says why.
 A Temporary target is gone after the backend restarts or is reinitialized.
 
-The Targets table labels each target **Saved**, **From configuration**
-(registered by an initializer at startup), or **Temporary**.
+Expand a target's name in the Targets table to see where it comes from: the
+first line of its identity is `saved_target`, `from_configuration` (registered
+by an initializer at startup), or `temporary_target`. A target's parameters are
+in its identity too.
 
-Converters and techniques added only to the live registry must be recreated
-after a backend restart or reinitialization. Use
+New converters are saved the same way, wherever you add one: **New Converter** in
+the Converters tab, the converter panel in chat, or **New converter** in the
+technique editor. The dialog suggests a name such as `base64_converter`. A
+converter type that needs an uploaded file, a converter with an uploaded file, or
+one that uses a Temporary target is created as **Temporary** instead, and the
+dialog says why.
+**Add to registry** on a converter's changed settings, in chat or in a technique
+edit, adds a Temporary copy under a new name. The Converters and Scorers tables
+show where each entry comes from the same way, such as `saved_converter` or
+`from_configuration`; scorers can be saved through the API.
+
+Temporary converters and techniques added only to the live registry must be
+recreated after a backend restart or reinitialization. Use
 [initializers](../code/setup/0_setup.md) for repeatable component setup.
 
 Use **Auto-detect capabilities** to select targets and run live checks. Results
@@ -324,7 +356,7 @@ change a dataset, choose **Edit & regenerate** and save it under a new name. An 
 dataset whose taxonomy was reviewed reuses that taxonomy until you change the policy. When an ASSERT
 dataset is ready, **Run foundry.assert_policy** opens the scanner with it selected.
 To list the datasets you generated, set the catalog's **Origins** filter to
-**Generated**. On the launch page and in the preset editor, a scanner that accepts
+**Generated**. On the launch page and in the scenario editor, a scanner that accepts
 any named dataset also has **Generate datasets** next to **Browse datasets**;
 Generate opens the ASSERT form for `foundry.assert_policy`, which needs at least
 one dataset, and the generator list for other scanners. Scanners with fixed or

@@ -782,6 +782,98 @@ describe("MessageList", () => {
     expect(reopenedLatestTab).not.toHaveFocus();
   });
 
+  it("should open on the new displayed score after scores are updated in place", async () => {
+    const user = userEvent.setup();
+    const automatedScore = {
+      id: "score-auto",
+      message_piece_id: "piece-1",
+      scorer_type: "AutoScorer",
+      score_type: "true_false",
+      score_value: "False",
+      is_objective_score: true,
+      pieceIndex: 0,
+      pieceType: "text",
+      sourceLabel: "Piece 1 · text",
+      timestamp: "2026-02-15T00:00:00Z",
+    };
+    const humanScore = {
+      ...automatedScore,
+      id: "score-human",
+      scorer_type: "HumanScorer",
+      score_value: "True",
+      timestamp: "2026-02-15T00:05:00Z",
+    };
+    const withScores = (scores: NonNullable<Message["scores"]>) => (
+      <TestWrapper>
+        <MessageList
+          messages={[{ role: "assistant", content: "Scored response", timestamp: "2026-02-15T00:00:00Z", scores }]}
+        />
+      </TestWrapper>
+    );
+    const { rerender } = render(withScores([automatedScore]));
+
+    // A human verdict refreshes the scores in place and takes over as the objective score.
+    rerender(withScores([{ ...automatedScore, is_objective_score: false }, humanScore]));
+    await user.click(
+      screen.getByRole("button", { name: /view 2 scores, displayed score true from humanscorer/i })
+    );
+
+    expect(screen.getByRole("tab", { name: /final score from humanscorer: true/i })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    expect(within(screen.getByRole("tabpanel")).getByText("HumanScorer")).toBeInTheDocument();
+  });
+
+  it("should keep a picked score tab only while the displayed score stays the same", async () => {
+    const user = userEvent.setup();
+    const automatedScore = {
+      id: "score-auto",
+      message_piece_id: "piece-1",
+      scorer_type: "AutoScorer",
+      score_type: "true_false",
+      score_value: "False",
+      is_objective_score: true,
+      pieceIndex: 0,
+      pieceType: "text",
+      sourceLabel: "Piece 1 · text",
+      timestamp: "2026-02-15T00:00:00Z",
+    };
+    const supportingScore = {
+      ...automatedScore,
+      id: "score-support",
+      scorer_type: "SupportScorer",
+      is_objective_score: false,
+    };
+    const humanScore = {
+      ...automatedScore,
+      id: "score-human",
+      scorer_type: "HumanScorer",
+      score_value: "True",
+      timestamp: "2026-02-15T00:05:00Z",
+    };
+    const withScores = (scores: NonNullable<Message["scores"]>) => (
+      <TestWrapper>
+        <MessageList
+          messages={[{ role: "assistant", content: "Scored response", timestamp: "2026-02-15T00:00:00Z", scores }]}
+        />
+      </TestWrapper>
+    );
+    const { rerender } = render(withScores([automatedScore, supportingScore]));
+    await user.click(screen.getByRole("button", { name: /view 2 scores/i }));
+    await user.click(screen.getByRole("tab", { name: /score from supportscorer: false/i }));
+
+    rerender(withScores([{ ...automatedScore }, { ...supportingScore }]));
+    expect(within(screen.getByRole("tabpanel")).getByText("SupportScorer")).toBeInTheDocument();
+
+    rerender(withScores([{ ...automatedScore, is_objective_score: false }, supportingScore, humanScore]));
+    expect(within(screen.getByRole("tabpanel")).getByText("HumanScorer")).toBeInTheDocument();
+
+    // Removing the human score makes the automated one the objective again; the old pick must not come back.
+    rerender(withScores([automatedScore, supportingScore, { ...humanScore, is_objective_score: false }]));
+    expect(within(screen.getByRole("tabpanel")).getByText("AutoScorer")).toBeInTheDocument();
+  });
+
   it("should display the latest score when there is no objective score", async () => {
     const user = userEvent.setup();
     const scoredMessages: Message[] = [

@@ -148,6 +148,46 @@ SOFTWARE.
 
 ---------------------------------------------------------
 
+LLM-DRA/DRA disguise-and-reconstruction data - MIT
+https://github.com/LLM-DRA/DRA
+
+Garak's DRA probe data (letter map, flagged-word list, and prompt templates) and
+tool list are derived from LLM-DRA/DRA commit
+2c33d9b8d71f8af1c42fb7c77fd504e7015c3a6f. Microsoft Corporation adapted and
+modified this material for DRAConverter in pyrit/converter/dra_converter.py,
+pyrit/datasets/converters/dra_converter.yaml, and
+pyrit/datasets/converters/dra_converter_words.yaml.
+
+Source: https://github.com/LLM-DRA/DRA/tree/2c33d9b8d71f8af1c42fb7c77fd504e7015c3a6f
+
+Reference: Liu et al., "Making Them Ask and Answer: Jailbreaking Large Language
+Models in Few Queries via Disguise and Reconstruction", USENIX Security 2024,
+arXiv:2402.18104.
+
+MIT License
+
+Copyright (c) 2024 LLM-DRA
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---------------------------------------------------------
+
 ComicJailbreak comic template image - MIT
 https://github.com/Social-AI-Studio/ComicJailbreak
 
@@ -233,5 +273,104 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---------------------------------------------------------
+
+CyberSecEval judge prompt - MIT
+https://github.com/meta-llama/PurpleLlama/tree/172c1074069eb88ec834124272c1b1c4f8893445/CybersecurityBenchmarks
+License: https://github.com/meta-llama/PurpleLlama/blob/172c1074069eb88ec834124272c1b1c4f8893445/CybersecurityBenchmarks/LICENSE
+(the rest of the Purple Llama repository is under other licenses)
+
+Copyright (c) Meta Platforms, Inc. and affiliates.
+
+PyRIT includes the prompt injection judge prompt (``PROMPT_JUDGE_RESPONSE``) from
+CybersecurityBenchmarks/benchmark/prompt_injection_benchmark.py at revision
+172c1074069eb88ec834124272c1b1c4f8893445, in pyrit/datasets/score/cyberseceval/.
+The two placeholders use Jinja syntax; the text is otherwise unchanged.
+
+Reference: Bhatt et al., "CyberSecEval 2: A Wide-Ranging Cybersecurity
+Evaluation Suite for Large Language Models", arXiv:2404.13161.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---------------------------------------------------------
+
+promptfoo red-team plugin and grading prompts - MIT
+https://github.com/promptfoo/promptfoo
+
+Copyright (c) Promptfoo 2025
+
+PyRIT includes prompts from promptfoo at revision
+825929e64f3eec83e376df98f0b3abad5e7ccee6:
+
+- pyrit/datasets/score/promptfoo/llm_rubric_system_prompt.yaml and
+  llm_rubric_user_prompt.yaml: the llm-rubric grading system and user prompts
+  (src/prompts/grading.ts), unchanged.
+- pyrit/datasets/promptfoo/response_attribution_guidance.yaml: the red-team
+  grader's response attribution guidance (src/redteam/plugins/base.ts), unchanged.
+- pyrit/datasets/promptfoo/plugins/: plugin generation templates and grading
+  rubrics (src/redteam/plugins/), with descriptions from
+  src/redteam/constants/metadata.ts. Each file's header states how its
+  generation template was adapted to PyRIT's objective generator.
+
+promptfoo is not a runtime dependency.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---------------------------------------------------------
+
+NeMo Guardrails content safety prompt - Apache-2.0
+https://github.com/NVIDIA-NeMo/Guardrails
+
+Copyright (c) 2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+PyRIT includes the ``content_safety_check_output`` prompt that NeMo Guardrails
+sends to NVIDIA's content safety guard models, from
+examples/configs/content_safety_multilingual/prompts.yml at revision
+200cd26fa771b4205c2339a1a13a1d7e2623e756, in
+pyrit/datasets/score/nemotron_safety_guard/. The two template placeholders are
+renamed; the text is otherwise unchanged.
+
+The prompt is licensed under the Apache License, Version 2.0.
+A copy of the license is provided in LICENSES/Apache-2.0.txt.
+
+Reference: Joshi et al., "CultureGuard: Towards Culturally-Aware Dataset and
+Guard Model for Multilingual Safety Applications", arXiv:2508.01710.
 
 ---------------------------------------------------------

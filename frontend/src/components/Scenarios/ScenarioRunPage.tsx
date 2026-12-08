@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 
 import {
   Accordion, AccordionHeader, AccordionItem, AccordionPanel, Button, MessageBar, MessageBarBody, Text,
@@ -6,12 +6,13 @@ import {
 import { ArrowLeftRegular } from '@fluentui/react-icons'
 import { Link, useLocation, useParams } from 'react-router'
 
+import { plannedTechniqueLabel } from '@/components/AttackResults/attackAttemptFormatting'
 import { useScenarioQueue } from '@/hooks/useScenarioQueue'
 import { useScenarioResultHierarchy } from '@/hooks/useScenarioResultHierarchy'
 import { useScenarioRunAttackDetails } from '@/hooks/useScenarioRunAttackDetails'
 import { useScenarioRunControls } from '@/hooks/useScenarioRunControls'
 import { useScenarioRunProgress } from '@/hooks/useScenarioRunProgress'
-import type { ScenarioProgressResult, ScenarioRunPlanSeedGroup } from '@/types'
+import type { ScenarioHierarchyNode, ScenarioProgressResult, ScenarioRunPlanSeedGroup } from '@/types'
 import { routerPathParamValue } from '@/utils/routeParams'
 import { isTerminalRunState } from '@/utils/scenarioRunProgress'
 
@@ -49,14 +50,12 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
   const location = useLocation()
   const backLink = scenarioRunBackLink(location.state as ScenarioRunNavigationState | null)
   const { state, retry, applyRunSummary } = useScenarioRunProgress(scenarioResultId)
-  const hierarchy = useScenarioResultHierarchy(scenarioResultId, state.run !== null && state.summary !== null)
-  const { roots: { status: hierarchyStatus, runStatus: hierarchyRunStatus }, reloadRoots } = hierarchy
-  const runStatus = state.run?.status
-  // Saved results load once; reload them when the run finishes so its final results replace the running snapshot.
-  useEffect(() => {
-    if (runStatus && isTerminalRunState(runStatus) && hierarchyStatus === 'ready'
-      && hierarchyRunStatus !== null && runStatus !== hierarchyRunStatus) reloadRoots()
-  }, [runStatus, hierarchyStatus, hierarchyRunStatus, reloadRoots])
+  const hierarchyRevision = state.run
+    ? JSON.stringify([state.run.status, state.run.started_at, state.run.completed_at])
+    : null
+  const hierarchy = useScenarioResultHierarchy(
+    scenarioResultId, state.run !== null && state.summary !== null, hierarchyRevision,
+  )
   const queue = useScenarioQueue()
   const controls = useScenarioRunControls({
     scenarioResultId, applyRunSummary, retry, refreshQueue: queue.retry, runError: state.run?.error,
@@ -78,7 +77,9 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
     [state.plan],
   )
   const techniqueNames = useMemo(
-    () => new Map(state.plan?.atomic_groups.map((group) => [group.id, group.technique_name ?? group.atomic_attack_name]) ?? []),
+    () => new Map(state.plan?.atomic_groups.map((group) => [
+      group.id, plannedTechniqueLabel(group) ?? group.atomic_attack_name,
+    ]) ?? []),
     [state.plan],
   )
   const attemptsBySeed = useMemo(() => {
@@ -101,7 +102,7 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
     })
   }
 
-  const backLinkElement = <Link to={backLink.path} className={styles.backLink}><ArrowLeftRegular /> {backLink.label}</Link>
+  const backLinkElement = <Link to={backLink.path} state={backLink.state} className={styles.backLink}><ArrowLeftRegular /> {backLink.label}</Link>
 
   if (!state.run || !state.summary) return (
     <main className={styles.root} data-testid="scenario-run-page"><div className={styles.content}>
@@ -120,6 +121,7 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
     operationId: run.operation_id,
     plan: state.plan,
     summary,
+    results: state.results,
     activeConversations: state.activeConversations,
     hierarchyGroups: hierarchy.roots.groups,
     seedObjectives,
@@ -131,7 +133,7 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
   const singleAttempt = singleGroup
     ? singleAttackAttempt(singleGroup, state.results, hierarchy.roots.groups, state.activeConversations, active)
     : null
-  const openObjectiveAttempt = (attempt: ScenarioProgressResult): void => {
+  const openObjectiveAttempt = (attempt: ScenarioProgressResult | ScenarioHierarchyNode): void => {
     attackDetails.open(attempt, objectiveTrigger.current)
     setObjective(null)
   }
@@ -147,10 +149,10 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
         <ScenarioRunNotices run={run} summary={summary} state={state} onRetry={retry} onOpenAttempt={attackDetails.open}
           inlineAttempt={singleAttempt && 'outcome' in singleAttempt ? singleAttempt : null} />
         <ScenarioRunProgress scenarioResultId={scenarioResultId} run={run} overall={summary.overall}
-          liveAttacks={runningAttacks} conversationState={location.state}
+          liveAttacks={runningAttacks} conversationState={location.state as unknown}
           onOpenAttack={attackDetails.open} />
         <ScenarioRunSavedConversations scenarioResultId={scenarioResultId} conversations={savedConversations}
-          conversationState={location.state} />
+          conversationState={location.state as unknown} />
         {run.status === 'COMPLETED' && isAssertPolicyRun(run) && <AssertPolicyMetricsPanel scenarioResultId={scenarioResultId} />}
         {singleGroupId ? (
           <section className={styles.section} aria-label="Attack details">
@@ -209,6 +211,8 @@ function ScenarioRunContent({ scenarioResultId, attackResultId }: ScenarioRunCon
       />
       <ObjectiveDetailsDialog objective={objective} onClose={closeObjective}
         attempts={objective ? attemptsBySeed.get(objective.id) ?? [] : []} techniqueNames={techniqueNames}
+        objectiveSummaries={summary.seed_groups.find((seed) => seed.id === objective?.id)?.objective_summaries ?? []}
+        hierarchy={hierarchy}
         onOpenAttempt={openObjectiveAttempt} scenarioResultId={scenarioResultId} />
     </main>
   )

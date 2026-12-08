@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
+from pydantic import ValidationError
 
 import pyrit.backend.services.scenario_configuration_resolver as _resolver_mod
 import pyrit.backend.services.scenario_progress_read_model as _progress_mod
@@ -53,6 +54,7 @@ from pyrit.models import (
     RetryEvent,
     ScenarioAttackResultDelta,
     ScenarioDatasetOptions,
+    ScenarioDatasetPreparation,
     ScenarioDatasetRequest,
     ScenarioIdentifier,
     ScenarioObjectiveScorerMetrics,
@@ -62,6 +64,7 @@ from pyrit.models import (
     ScenarioRunExecutionToken,
     ScenarioRunPlan,
     ScenarioRunPlanAtomicGroup,
+    ScenarioRunPlanGroupKind,
     ScenarioRunPlanSeedGroup,
     ScenarioRunState,
     ScenarioTechniqueSummary,
@@ -97,7 +100,13 @@ from pyrit.scenario.scenarios.airt import Jailbreak, Scam
 from pyrit.setup.finding_fields import get_active_finding_fields
 from pyrit.setup.initializers import ConverterInitializer, FindingsInitializer, ToolsInitializer
 from pyrit.setup.pyrit_initializer import PyRITInitializer
-from unit.async_utils import settle_tasks_async, wait_for_completion_async, wait_for_event_async
+from unit.async_utils import (
+    TEST_WATCHDOG_SECONDS,
+    drain_tasks_async,
+    settle_tasks_async,
+    wait_for_completion_async,
+    wait_for_event_async,
+)
 from unit.mocks import (
     MockPromptTarget,
     get_mock_target_identifier,
@@ -1185,8 +1194,8 @@ class TestAdversarialRunScope:
                 await service.cancel_run_async(scenario_result_id="scope-0")
             else:
                 release_first.set()
-            await asyncio.wait_for(finished.wait(), timeout=5)
-            await asyncio.wait_for(first_task, timeout=5)
+            await wait_for_event_async(event=finished, tasks=[first_task])
+            await wait_for_completion_async(future=first_task)
             assert introspected == []
             assert initialized == [first, second, fallback, second]
             assert executed == [first, second, fallback]
@@ -1230,7 +1239,7 @@ class TestAdversarialRunScope:
         async def initialize_async(*args: object, **kwargs: object) -> Any:
             observed.append(get_default_adversarial_target())
             started.set()
-            await asyncio.wait_for(release.wait(), 5)
+            await asyncio.wait_for(release.wait(), TEST_WATCHDOG_SECONDS)
             observed.append(get_default_adversarial_target())
             return mock_all_registries["scenario_instance"]
 
@@ -1239,13 +1248,13 @@ class TestAdversarialRunScope:
         request.adversarial_target_name = "selected"
         task = asyncio.create_task(service.start_run_async(request=request))
         try:
-            await asyncio.wait_for(started.wait(), 5)
+            await wait_for_event_async(event=started, tasks=[task])
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
             assert get_default_adversarial_target() is fallback
             release.set()
-            await asyncio.wait_for(asyncio.gather(*service._abandoned_prepare_tasks), 5)
+            await asyncio.wait_for(asyncio.gather(*service._abandoned_prepare_tasks), TEST_WATCHDOG_SECONDS)
             assert observed == [selected, selected]
             assert not service._active_tasks
         finally:
@@ -1449,6 +1458,7 @@ class TestScenarioRunServiceStartRun:
             scenario_result_id=None,
             constructor_kwargs={},
             configuration_metadata=ANY,
+            defer_dataset_preparation=False,
             initial_metadata={
                 _svc_mod._SCHEDULER_METADATA_KEY: _svc_mod._SCHEDULER_METADATA_VALUE,
                 _svc_mod._LAUNCH_REQUEST_METADATA_KEY: ANY,
@@ -1528,7 +1538,7 @@ class TestScenarioRunServiceStartRun:
         mock_memory.update_scenario_run_state_and_metadata_fields_async = AsyncMock(side_effect=_update_state)
 
         active_response = await service.start_run_async(request=_make_request())
-        await asyncio.wait_for(active_started.wait(), timeout=1)
+        await asyncio.wait_for(active_started.wait(), timeout=TEST_WATCHDOG_SECONDS)
         configured_request = _make_request(
             scenario_name="airt.jailbreak",
             techniques=["prompt_sending"],
@@ -1565,11 +1575,11 @@ class TestScenarioRunServiceStartRun:
         assert second_init.kwargs["include_baseline"] is False
 
         release_active.set()
-        await asyncio.wait_for(queued_started.wait(), timeout=1)
+        await asyncio.wait_for(queued_started.wait(), timeout=TEST_WATCHDOG_SECONDS)
         queued_task = service._active_tasks["run-2"].task
         assert queued_task is not None
         release_queued.set()
-        await asyncio.wait_for(queued_task, timeout=1)
+        await wait_for_completion_async(future=queued_task)
         assert started == ["run-1", "run-2"]
 
     async def test_queued_run_uses_its_own_admitted_caller_async(self, mock_all_registries) -> None:
@@ -1715,7 +1725,6 @@ class TestScenarioRunServiceStartRun:
         service = ScenarioRunService()
         await service.start_run_async(request=_make_request(dataset_names=["custom_a", "custom_b"], max_dataset_size=3))
 
-        init_call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args
         built_config = _apply_mapped_datasets(mock_all_registries)
 
         # Type is preserved (this is the regression assertion)
@@ -1743,7 +1752,6 @@ class TestScenarioRunServiceStartRun:
         service = ScenarioRunService()
         await service.start_run_async(request=_make_request(dataset_names=["only_this"]))
 
-        init_call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args
         built_config = _apply_mapped_datasets(mock_all_registries)
         assert type(built_config) is _MarkerDatasetConfiguration
         assert built_config.dataset_names == ["only_this"]
@@ -1767,7 +1775,6 @@ class TestScenarioRunServiceStartRun:
 
         service = ScenarioRunService()
         await service.start_run_async(request=_make_request(dataset_names=["custom"]))
-        init_call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args
         config = _apply_mapped_datasets(mock_all_registries)
         assert isinstance(config, _RequiresExtraArgConfiguration)
         assert config._required_extra == "seeded"
@@ -1793,7 +1800,6 @@ class TestScenarioRunServiceStartRun:
             )
         )
 
-        init_call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args
         built_config = _apply_mapped_datasets(mock_all_registries)
         assert built_config.dataset_names == ["custom"]
         assert built_config.max_total == 7
@@ -1808,7 +1814,6 @@ class TestScenarioRunServiceStartRun:
         service = ScenarioRunService()
         await service.start_run_async(request=_make_request(dataset_filters={"harm_categories": ["cyber"]}))
 
-        init_call = mock_all_registries["scenario_registry"].create_and_initialize_async.await_args
         built_config = _apply_mapped_datasets(mock_all_registries)
         assert built_config is not default_config
         assert default_config.filters == {}
@@ -1830,8 +1835,6 @@ class TestScenarioRunServiceStartRun:
         mock_tr.instances.get_names.return_value = ["my_target"]
 
         mock_ir = MagicMock()
-
-        service = ScenarioRunService()
 
         with (
             patch(f"{_REGISTRY_PATCH_BASE}.ScenarioRegistry.get_registry_singleton", return_value=mock_sr),
@@ -2145,12 +2148,12 @@ class TestScenarioRunServiceStartRun:
         with patch.object(service, "_prepare_run_async", _slow_prepare_async):
             task = asyncio.create_task(service.start_run_async(request=_make_request()))
             try:
-                await asyncio.wait_for(started.wait(), 5)
-                await asyncio.wait_for(asyncio.sleep(0), 5)
+                await wait_for_event_async(event=started, tasks=[task])
+                await asyncio.wait_for(asyncio.sleep(0), TEST_WATCHDOG_SECONDS)
                 assert not task.done()
             finally:
                 release.set()
-                await asyncio.wait_for(task, 5)
+                await wait_for_completion_async(future=task)
 
     async def test_start_run_background_task_survives_handoff(self, mock_all_registries) -> None:
         """The background task must outlive start_run_async and actually execute the run."""
@@ -2165,7 +2168,7 @@ class TestScenarioRunServiceStartRun:
 
         response = await service.start_run_async(request=_make_request())
 
-        await asyncio.wait_for(executed.wait(), timeout=5)
+        await asyncio.wait_for(executed.wait(), timeout=TEST_WATCHDOG_SECONDS)
         assert executed.is_set()
         assert response.status == ScenarioRunState.IN_PROGRESS
 
@@ -2185,14 +2188,14 @@ class TestScenarioRunServiceStartRun:
         with patch.object(service, "_prepare_run_async", _slow_prepare_async):
             with patch.object(service._memory, "try_update_scenario_run_state_async") as update_state:
                 task = asyncio.create_task(service.start_run_async(request=_make_request()))
-                await asyncio.wait_for(started.wait(), 5)
+                await wait_for_event_async(event=started, tasks=[task])
                 task.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await task
 
                 assert service.has_active_work()
                 release.set()
-                await asyncio.wait_for(asyncio.gather(*service._abandoned_prepare_tasks), 5)
+                await asyncio.wait_for(asyncio.gather(*service._abandoned_prepare_tasks), TEST_WATCHDOG_SECONDS)
                 assert not service.has_active_work()
                 scenario_instance.run_async.assert_not_awaited()
                 update_state.assert_called_once()
@@ -2226,7 +2229,7 @@ class TestScenarioRunServiceStartRun:
                 with patch.object(service._memory, "try_update_scenario_run_state_async") as update_state:
                     with pytest.raises(asyncio.CancelledError):
                         await service.start_run_async(request=_make_request())
-                    await asyncio.wait_for(asyncio.gather(*service._abandoned_prepare_tasks), 5)
+                    await asyncio.wait_for(asyncio.gather(*service._abandoned_prepare_tasks), TEST_WATCHDOG_SECONDS)
 
         update_state.assert_called_once()
         assert update_state.call_args.kwargs["scenario_result_id"] == "raced-id"
@@ -2284,11 +2287,11 @@ class TestScenarioRunServiceStartRun:
         ):
             start = asyncio.create_task(service.start_run_async(request=_make_request(scenario_result_id=run_id)))
             try:
-                await asyncio.wait_for(entered.wait(), 5)
+                await wait_for_event_async(event=entered, tasks=[start])
                 start.cancel()
                 with pytest.raises(asyncio.CancelledError):
-                    await asyncio.wait_for(start, 5)
-                await asyncio.wait_for(cleanup_entered.wait(), 5)
+                    await wait_for_completion_async(future=start)
+                await asyncio.wait_for(cleanup_entered.wait(), TEST_WATCHDOG_SECONDS)
                 assert service.has_active_work()
                 assert service._preparation_lock.locked()
                 assert run_id in service._preparing_run_ids
@@ -2296,14 +2299,14 @@ class TestScenarioRunServiceStartRun:
                 assert not service._queued_runs
                 scenario.run_async.assert_not_awaited()
                 cleanup_release.set()
-                await asyncio.wait_for(asyncio.gather(*service._abandoned_prepare_tasks), 5)
+                await asyncio.wait_for(asyncio.gather(*service._abandoned_prepare_tasks), TEST_WATCHDOG_SECONDS)
                 assert record.scenario_run_state == ScenarioRunState.CANCELLED
                 assert run_id not in service._preparing_run_ids
                 assert not service._preparation_lock.locked()
             finally:
                 release.set()
                 cleanup_release.set()
-                await asyncio.gather(start, *service._abandoned_prepare_tasks, return_exceptions=True)
+                await settle_tasks_async(start, *service._abandoned_prepare_tasks)
                 service._active_scenario_result_id = None
                 await service.shutdown_async()
 
@@ -2328,11 +2331,11 @@ class TestScenarioRunServiceStartRun:
         with patch.object(service, "get_run_from_storage_async", side_effect=read_response_async):
             start = asyncio.create_task(service.start_run_async(request=_make_request()))
             try:
-                await asyncio.wait_for(entered.wait(), 5)
+                await wait_for_event_async(event=entered, tasks=[start])
                 start.cancel()
                 with pytest.raises(asyncio.CancelledError):
-                    await asyncio.wait_for(start, 5)
-                await asyncio.wait_for(asyncio.gather(*service._abandoned_prepare_tasks), 5)
+                    await wait_for_completion_async(future=start)
+                await asyncio.wait_for(asyncio.gather(*service._abandoned_prepare_tasks), TEST_WATCHDOG_SECONDS)
                 service._memory.try_update_scenario_run_state_async.assert_not_awaited()
                 if queued:
                     assert [run.scenario_result_id for run in service._queued_runs] == [run_id]
@@ -2342,7 +2345,7 @@ class TestScenarioRunServiceStartRun:
             finally:
                 release.set()
                 execution_release.set()
-                await asyncio.gather(start, return_exceptions=True)
+                await settle_tasks_async(start)
                 if queued:
                     service._active_scenario_result_id = None
                 await service.shutdown_async()
@@ -2466,7 +2469,7 @@ class TestScenarioRunServiceStartRun:
                 ):
                     with pytest.raises(asyncio.CancelledError):
                         await service.start_run_async(request=_make_request())
-                    await asyncio.gather(*service._abandoned_prepare_tasks, return_exceptions=True)
+                    await settle_tasks_async(*service._abandoned_prepare_tasks)
         with pytest.raises(ExceptionGroup, match="shutdown transitions") as caught:
             await service.shutdown_async()
         assert str(caught.value.exceptions[0]) == "cleanup exploded"
@@ -2507,20 +2510,20 @@ class TestScenarioRunServiceStartRun:
         ):
             first = asyncio.create_task(service.start_run_async(request=_make_request()))
             try:
-                await asyncio.wait_for(started.wait(), 5)
+                await wait_for_event_async(event=started, tasks=[first])
                 first.cancel()
                 with pytest.raises(asyncio.CancelledError):
-                    await asyncio.wait_for(first, 5)
+                    await wait_for_completion_async(future=first)
                 second = asyncio.create_task(_second_start_async())
-                await asyncio.wait_for(second_waiting.wait(), 5)
+                await wait_for_event_async(event=second_waiting, tasks=[second])
                 assert preparations == 1
                 release.set()
-                await asyncio.wait_for(cleanup_started.wait(), 5)
+                await asyncio.wait_for(cleanup_started.wait(), TEST_WATCHDOG_SECONDS)
                 assert service.has_active_work()
                 assert service._preparation_lock.locked()
                 assert not second_prepared.is_set()
                 release_cleanup.set()
-                await asyncio.wait_for(second, 5)
+                await wait_for_completion_async(future=second)
                 assert preparations == 2
             finally:
                 release.set()
@@ -2550,17 +2553,17 @@ class TestScenarioRunServiceStartRun:
             first = asyncio.create_task(service.start_run_async(request=_make_request(scenario_name="first")))
             second: asyncio.Task[Any] | None = None
             try:
-                await asyncio.wait_for(entered.wait(), 5)
+                await wait_for_event_async(event=entered, tasks=[first])
                 second = asyncio.create_task(second_async())
-                await asyncio.wait_for(second_waiting.wait(), 5)
+                await wait_for_event_async(event=second_waiting, tasks=[second])
                 assert order == ["first"]
                 release.set()
-                await asyncio.wait_for(asyncio.gather(first, second), 5)
+                await asyncio.wait_for(asyncio.gather(first, second), TEST_WATCHDOG_SECONDS)
                 assert order == ["first", "second"]
                 assert not service.has_active_work()
             finally:
                 release.set()
-                await asyncio.gather(first, *([second] if second else []), return_exceptions=True)
+                await settle_tasks_async(first, *([second] if second else []))
 
     @pytest.mark.parametrize("stage", ["introspection", "initializer"])
     @pytest.mark.parametrize("cancelled", [False, True])
@@ -2578,7 +2581,7 @@ class TestScenarioRunServiceStartRun:
         def construct(*args: Any, **kwargs: Any) -> Any:
             assert threading.get_ident() != backend_thread
             loop.call_soon_threadsafe(entered.set)
-            if not release.wait(5):
+            if not release.wait(TEST_WATCHDOG_SECONDS):
                 raise TimeoutError("Construction was not released.")
             return initializer if stage == "initializer" else mock_all_registries["scenario_instance"]
 
@@ -2597,26 +2600,26 @@ class TestScenarioRunServiceStartRun:
             )
         )
         try:
-            await asyncio.wait_for(entered.wait(), 5)
+            await wait_for_event_async(event=entered, tasks=[task])
             assert service.has_active_work()
             assert not task.done()
             if cancelled:
                 task.cancel()
                 with pytest.raises(asyncio.CancelledError):
-                    await asyncio.wait_for(task, 5)
+                    await wait_for_completion_async(future=task)
                 assert service.has_active_work()
                 assert service._preparation_lock.locked()
             release.set()
             if cancelled:
-                await asyncio.wait_for(asyncio.gather(*service._abandoned_prepare_tasks), 5)
+                await asyncio.wait_for(asyncio.gather(*service._abandoned_prepare_tasks), TEST_WATCHDOG_SECONDS)
                 mock_all_registries["scenario_instance"].run_async.assert_not_awaited()
             else:
-                await asyncio.wait_for(task, 5)
+                await wait_for_completion_async(future=task)
             if stage == "initializer":
                 initializer.initialize_async.assert_awaited_once()
         finally:
             release.set()
-            await asyncio.gather(task, return_exceptions=True)
+            await drain_tasks_async(task)
             await service.shutdown_async()
 
     @pytest.mark.parametrize(
@@ -2648,12 +2651,12 @@ class TestScenarioRunServiceStartRun:
             patch.object(service._memory, "try_update_scenario_run_state_async", side_effect=update_async),
         ):
             task = asyncio.create_task(service.start_run_async(request=_make_request()))
-            await asyncio.wait_for(entered.wait(), 5)
+            await wait_for_event_async(event=entered, tasks=[task])
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(task, 5)
+                await wait_for_completion_async(future=task)
             release.set()
-            await asyncio.wait_for(asyncio.gather(*service._abandoned_prepare_tasks), 5)
+            await asyncio.wait_for(asyncio.gather(*service._abandoned_prepare_tasks), TEST_WATCHDOG_SECONDS)
         assert record.scenario_run_state == (ScenarioRunState.CANCELLED if state == ScenarioRunState.CREATED else state)
         mock_all_registries["scenario_instance"].run_async.assert_not_awaited()
         assert not service.has_active_work()
@@ -2669,12 +2672,12 @@ class TestScenarioRunServiceStartRun:
 
         with patch.object(service, "_prepare_run_async", side_effect=prepare_async):
             task = asyncio.create_task(service.start_run_async(request=_make_request()))
-            await asyncio.wait_for(entered.wait(), 5)
+            await wait_for_event_async(event=entered, tasks=[task])
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(task, 5)
+                await wait_for_completion_async(future=task)
             release.set()
-            await asyncio.wait_for(asyncio.gather(*service._abandoned_prepare_tasks), 5)
+            await asyncio.wait_for(asyncio.gather(*service._abandoned_prepare_tasks), TEST_WATCHDOG_SECONDS)
         assert "failed retained initialization" in caplog.text
         service._memory.try_update_scenario_run_state_async.assert_not_awaited()
         assert not service.has_active_work()
@@ -2703,12 +2706,12 @@ class TestScenarioRunServiceStartRun:
         ):
             task = asyncio.create_task(service.start_run_async(request=_make_request(scenario_result_id=run_id)))
             try:
-                await asyncio.wait_for(entered.wait(), 5)
+                await wait_for_event_async(event=entered, tasks=[task])
                 task.cancel()
                 with pytest.raises(asyncio.CancelledError):
-                    await asyncio.wait_for(task, 5)
+                    await wait_for_completion_async(future=task)
                 release.set()
-                await asyncio.wait_for(cleanup_entered.wait(), 5)
+                await asyncio.wait_for(cleanup_entered.wait(), TEST_WATCHDOG_SECONDS)
                 assert run_id in service._preparing_run_ids
                 assert service.has_active_work()
                 with pytest.raises(ScenarioRunConflictError, match="scheduled or initializing"):
@@ -2719,7 +2722,7 @@ class TestScenarioRunServiceStartRun:
             finally:
                 release.set()
                 release_cleanup.set()
-                await asyncio.wait_for(service.shutdown_async(), 5)
+                await asyncio.wait_for(service.shutdown_async(), TEST_WATCHDOG_SECONDS)
         assert run_id not in service._preparing_run_ids
         assert not service.has_active_work()
 
@@ -2746,26 +2749,26 @@ class TestScenarioRunServiceStartRun:
             patch.object(service, "stop_admission", side_effect=stop),
         ):
             first = asyncio.create_task(service.start_run_async(request=_make_request()))
-            await asyncio.wait_for(entered.wait(), 5)
+            await wait_for_event_async(event=entered, tasks=[first])
             first.cancel()
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(first, 5)
+                await wait_for_completion_async(future=first)
             second = asyncio.create_task(second_async())
-            await asyncio.wait_for(second_entered.wait(), 5)
+            await wait_for_event_async(event=second_entered, tasks=[second])
             shutdown = asyncio.create_task(service.shutdown_async())
             try:
-                await asyncio.wait_for(stopped.wait(), 5)
+                await wait_for_event_async(event=stopped, tasks=[shutdown])
                 assert not second.done()
                 assert not shutdown.done()
                 release.set()
                 with pytest.raises(RuntimeError, match="scheduling is stopping"):
-                    await asyncio.wait_for(second, 5)
-                await asyncio.wait_for(shutdown, 5)
+                    await wait_for_completion_async(future=second)
+                await wait_for_completion_async(future=shutdown)
                 prepare.assert_awaited_once()
                 assert not service.has_active_work()
             finally:
                 release.set()
-                await asyncio.gather(first, second, shutdown, return_exceptions=True)
+                await settle_tasks_async(first, second, shutdown)
 
     async def test_initialization_tasks_stay_on_live_backend_loop(self, mock_all_registries) -> None:
         """Preparation does not drain or cancel unrelated tasks on the live loop."""
@@ -2784,12 +2787,12 @@ class TestScenarioRunServiceStartRun:
 
         with patch.object(service, "_prepare_run_async", _prepare_async):
             try:
-                await asyncio.wait_for(service.start_run_async(request=_make_request()), 5)
-                await asyncio.wait_for(child_started.wait(), 5)
+                await asyncio.wait_for(service.start_run_async(request=_make_request()), TEST_WATCHDOG_SECONDS)
+                await asyncio.wait_for(child_started.wait(), TEST_WATCHDOG_SECONDS)
                 assert len(children) == 1 and not children[0].done()
             finally:
                 release.set()
-                await asyncio.wait_for(asyncio.gather(*children), 5)
+                await asyncio.wait_for(asyncio.gather(*children), TEST_WATCHDOG_SECONDS)
                 await service.shutdown_async()
 
     async def test_start_run_propagates_prepare_failure(self, mock_all_registries) -> None:
@@ -2873,7 +2876,7 @@ class TestScenarioRunServiceStartRun:
         mock_all_registries["scenario_instance"].run_async = _run_async
 
         await service.start_run_async(request=_make_request())
-        await asyncio.wait_for(released.wait(), timeout=5)
+        await asyncio.wait_for(released.wait(), timeout=TEST_WATCHDOG_SECONDS)
         await asyncio.sleep(0)
 
     @pytest.mark.parametrize("queued", [False, True])
@@ -2938,12 +2941,12 @@ class TestScenarioRunServiceGetRun:
         mock_memory.get_scenario_results_async.side_effect = get_results_async
         task = asyncio.create_task(service.get_run_async(scenario_result_id=run_id))
         try:
-            await asyncio.wait_for(entered.wait(), timeout=5)
+            await wait_for_event_async(event=entered, tasks=[task])
             active.error = "later error"
             service._queued_runs.clear()
             service._active_scenario_result_id = run_id
             release.set()
-            fetched = await asyncio.wait_for(task, timeout=5)
+            fetched = await wait_for_completion_async(future=task)
 
             assert fetched is not None
             assert fetched.error == "captured error"
@@ -3531,50 +3534,37 @@ class TestScenarioRunServiceListRuns:
         assert summary.total_attacks == 2
         mock_memory.get_scenario_history_aggregates_async.assert_not_called()
 
-    async def test_history_requeries_legacy_aggregates_when_plan_is_rejected(self, mock_memory) -> None:
-        """A plan the service cannot trust forces a plan-free aggregate re-query."""
+    async def test_history_uses_page_aggregate_when_plan_is_rejected(self, mock_memory) -> None:
+        """Memory counts a run with an unusable plan as legacy, so the service does not query again."""
         record = _make_history_record(result_id="sr-rejected-plan", run_state=ScenarioRunState.COMPLETED)
         record = replace(record, plan_atomic_groups="{}", plan_seed_id_map="[]")
+        aggregate = ScenarioHistoryAggregate(
+            scenario_result_id=record.scenario_result_id,
+            unit_count=3,
+            completed_units=2,
+            successful_units=1,
+            error_attempts=1,
+            total_retries=4,
+            latest_attempt_timestamp=datetime(2026, 8, 7, tzinfo=UTC),
+            atomic_attack_names=("attack",),
+            target_facing_attempts=0,
+            target_facing_error_attempts=0,
+            target_facing_retries=0,
+            orchestration_attempts=0,
+            orchestration_error_attempts=0,
+            orchestration_retries=0,
+            unknown_role_attempts=0,
+            unknown_role_error_attempts=0,
+            unknown_role_retries=0,
+        )
         mock_memory.get_scenario_run_history_page_async = AsyncMock(
-            return_value=(
-                [record],
-                {
-                    record.scenario_result_id: ScenarioHistoryAggregate.empty(
-                        scenario_result_id=record.scenario_result_id
-                    )
-                },
-                False,
-            )
+            return_value=([record], {record.scenario_result_id: aggregate}, False)
         )
-        mock_memory.get_scenario_history_aggregates_async = AsyncMock(
-            return_value={
-                record.scenario_result_id: ScenarioHistoryAggregate(
-                    scenario_result_id=record.scenario_result_id,
-                    unit_count=3,
-                    completed_units=2,
-                    successful_units=1,
-                    error_attempts=1,
-                    total_retries=4,
-                    latest_attempt_timestamp=datetime(2026, 8, 7, tzinfo=UTC),
-                    atomic_attack_names=("attack",),
-                    target_facing_attempts=0,
-                    target_facing_error_attempts=0,
-                    target_facing_retries=0,
-                    orchestration_attempts=0,
-                    orchestration_error_attempts=0,
-                    orchestration_retries=0,
-                    unknown_role_attempts=0,
-                    unknown_role_error_attempts=0,
-                    unknown_role_retries=0,
-                )
-            }
-        )
+        mock_memory.get_scenario_history_aggregates_async = AsyncMock()
 
         summary = (await ScenarioRunService().list_runs_async()).items[0]
 
-        mock_memory.get_scenario_history_aggregates_async.assert_called_once_with(
-            scenario_result_ids=[record.scenario_result_id]
-        )
+        mock_memory.get_scenario_history_aggregates_async.assert_not_called()
         assert summary.planned_total_available is False
         assert summary.total_attacks == 3
         assert summary.completed_attacks == 2
@@ -3672,6 +3662,54 @@ async def test_legacy_plan_techniques_agree_across_projections(
     assert all(group.description and group.tags == ["default"] for group in progress.plan.atomic_groups)
     stored = (await sqlite_instance.get_scenario_results_async(scenario_result_ids=[run_id]))[0]
     assert stored.metadata[SCENARIO_RUN_PLAN_METADATA_KEY] == raw_plan
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    "stored",
+    [{"pending": "yes"}, 1, "yes", None],
+    ids=["non-boolean-pending", "non-object", "non-json-text", "json-null"],
+)
+async def test_malformed_dataset_preparation_fails_run_reads_and_blocks_resume_in_history(
+    *, sqlite_instance: SQLiteMemory, stored: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    """
+    Detail and progress raise on preparation state the model rejects instead of reading it as prepared.
+
+    History keeps listing every run: only the malformed row is reported as not resumable, with a warning.
+    """
+    scenario_result = make_scenario_result(
+        scenario_name="test.malformed_preparation",
+        techniques=["base64"],
+        objective_target_identifier=get_mock_target_identifier(),
+        attack_results={},
+        scenario_run_state=ScenarioRunState.FAILED,
+        metadata={ScenarioDatasetPreparation.METADATA_KEY: stored},
+    )
+    healthy = make_scenario_result(
+        scenario_name="test.prepared",
+        techniques=["base64"],
+        objective_target_identifier=get_mock_target_identifier(),
+        attack_results={},
+        scenario_run_state=ScenarioRunState.FAILED,
+        metadata=ScenarioDatasetPreparation(pending=False).to_metadata(),
+    )
+    await sqlite_instance.add_scenario_results_to_memory_async(scenario_results=[scenario_result, healthy])
+    run_id = str(scenario_result.id)
+    service = ScenarioRunService()
+
+    with pytest.raises(ValidationError, match="ScenarioDatasetPreparation"):
+        await service.get_run_async(scenario_result_id=run_id)
+    with pytest.raises(ValidationError, match="ScenarioDatasetPreparation"):
+        await service.get_run_progress_from_storage_async(
+            scenario_result_id=run_id, since=None, limit=25, active_group_ids=[]
+        )
+    with caplog.at_level(logging.WARNING, logger=_svc_mod.__name__):
+        listing = await service.list_runs_async()
+
+    pending = {run.scenario_result_id: run.dataset_preparation_pending for run in listing.items}
+    assert pending == {run_id: True, str(healthy.id): False}
+    assert f"Run {run_id} has malformed dataset-preparation state" in caplog.text
 
 
 class TestScenarioRunServiceCancelRun:
@@ -3868,7 +3906,7 @@ class TestScenarioRunServiceCancelRun:
 
         mock_all_registries["scenario_instance"].run_async.side_effect = run_until_cancelled_async
         response = await service.start_run_async(request=_make_request())
-        await asyncio.wait_for(run_started.wait(), timeout=5)
+        await asyncio.wait_for(run_started.wait(), timeout=TEST_WATCHDOG_SECONDS)
         execution_token = service._active_tasks[response.scenario_result_id].execution_token
         assert execution_token is not None
 
@@ -4226,7 +4264,6 @@ class TestScenarioRunServiceRecovery:
     ) -> None:
         mock_memory = mock_all_registries["memory"]
         run_id = "shutdown-resume-before-initial-cas"
-        token_key = ScenarioRunExecutionToken.METADATA_KEY
         original_token = ScenarioRunExecutionToken(token="a" * 32)
         resumed_token = ScenarioRunExecutionToken(token="b" * 32)
         record = _make_db_scenario_result(result_id=run_id, run_state=ScenarioRunState.IN_PROGRESS)
@@ -4336,7 +4373,7 @@ class TestScenarioRunServiceRecovery:
 
         async def _prepare_async(*, request: Any) -> _svc_mod._PreparedRun:
             preparation_started.set()
-            await asyncio.wait_for(release_preparation.wait(), 5)
+            await asyncio.wait_for(release_preparation.wait(), TEST_WATCHDOG_SECONDS)
             return _svc_mod._PreparedRun(scenario=prepared_scenario)
 
         async def _shutdown_async() -> None:
@@ -4363,14 +4400,14 @@ class TestScenarioRunServiceRecovery:
 
         with patch.object(service, "_prepare_run_async", _prepare_async):
             start_task = asyncio.create_task(service.start_run_async(request=_make_request()))
-            await asyncio.wait_for(preparation_started.wait(), 5)
+            await wait_for_event_async(event=preparation_started, tasks=[start_task])
             shutdown_task = asyncio.create_task(_shutdown_async())
             await shutdown_started.wait()
 
             assert not shutdown_task.done()
             assert records["preparing"].scenario_run_state == ScenarioRunState.CREATED
             release_preparation.set()
-            await asyncio.wait_for(asyncio.gather(start_task, shutdown_task), timeout=5)
+            await asyncio.wait_for(asyncio.gather(start_task, shutdown_task), timeout=TEST_WATCHDOG_SECONDS)
 
         assert records["active"].scenario_run_state == ScenarioRunState.FAILED
         assert records["preparing"].scenario_run_state == ScenarioRunState.FAILED
@@ -4493,7 +4530,7 @@ class TestScenarioRunServiceRecovery:
         mock_all_registries["scenario_instance"].run_async.side_effect = run_until_cancelled
         service = ScenarioRunService()
         response = await service.start_run_async(request=_make_request())
-        await asyncio.wait_for(started.wait(), timeout=5)
+        await asyncio.wait_for(started.wait(), timeout=TEST_WATCHDOG_SECONDS)
         rid = response.scenario_result_id
         # Narrowly scoped internal invariant: the live run stays tracked until readback.
         assert rid in service._active_tasks
@@ -4543,7 +4580,6 @@ class TestScenarioRunServiceExecution:
         """Test that a successful execution removes active task and DB reflects COMPLETED."""
         service = ScenarioRunService()
         mock_instance = mock_all_registries["scenario_instance"]
-        mock_memory = mock_all_registries["memory"]
 
         mock_scenario_result = MagicMock()
         mock_scenario_result.id = "sr-uuid-1"
@@ -4906,6 +4942,26 @@ class TestScenarioRunServiceGetResults:
 
         assert result is db_result
         assert result.attack_results["base64_attack"][0].outcome == AttackOutcome.SUCCESS
+
+    @pytest.mark.parametrize("run_state", [ScenarioRunState.FAILED, ScenarioRunState.CANCELLED])
+    async def test_partial_artifacts_do_not_weaken_completed_results_contract_async(
+        self, mock_memory, run_state
+    ) -> None:
+        db_result = _make_db_scenario_result(result_id="partial-run", run_state=run_state)
+        mock_memory.get_scenario_results_async = AsyncMock(return_value=[db_result])
+        service = ScenarioRunService()
+        assert await service.get_run_artifacts_async(scenario_result_id="partial-run") is db_result
+        with pytest.raises(ValueError, match="only available for completed runs"):
+            await service.get_run_results_async(scenario_result_id="partial-run")
+
+    @pytest.mark.parametrize(
+        "run_state", [ScenarioRunState.CREATED, ScenarioRunState.QUEUED, ScenarioRunState.IN_PROGRESS]
+    )
+    async def test_artifacts_reject_active_runs_async(self, mock_memory, run_state) -> None:
+        db_result = _make_db_scenario_result(result_id="active-run", run_state=run_state)
+        mock_memory.get_scenario_results_async = AsyncMock(return_value=[db_result])
+        with pytest.raises(ValueError, match="only available for terminal runs"):
+            await ScenarioRunService().get_run_artifacts_async(scenario_result_id="active-run")
 
 
 class TestScenarioRunServiceProgressReporting:
@@ -5528,12 +5584,12 @@ async def test_get_progress_keeps_live_snapshot_across_storage_await(mock_memory
     mock_memory.get_scenario_attack_result_deltas_async.return_value = ([], False)
     task = asyncio.create_task(service.get_run_progress_async(scenario_result_id=run_id, since=None, limit=25))
     try:
-        await asyncio.wait_for(entered.wait(), timeout=5)
+        await wait_for_event_async(event=entered, tasks=[task])
         active_groups.clear()
         service._queued_runs.clear()
         service._active_scenario_result_id = run_id
         release.set()
-        progress = await asyncio.wait_for(task, timeout=5)
+        progress = await wait_for_completion_async(future=task)
 
         assert progress is not None
         assert progress.run.queue_position == 1
@@ -5665,8 +5721,14 @@ async def test_progress_page_starts_after_bookmark_when_results_share_timestamp(
     assert (progress.plan is not None) is (since is None)
     assert progress.summary.overall.completed == len(deltas)
     if expected_ids:
+        # The run has not stopped, so its cursor is marked live.
+        assert header.scenario_run_state not in (
+            ScenarioRunState.COMPLETED,
+            ScenarioRunState.FAILED,
+            ScenarioRunState.CANCELLED,
+        )
         assert progress.next_cursor == service._encode_progress_cursor(
-            scenario_result_id=run_id, delta=make_delta(expected_ids[-1])
+            scenario_result_id=run_id, delta=make_delta(expected_ids[-1]), live=True
         )
     else:
         assert progress.next_cursor == since
@@ -5938,6 +6000,51 @@ async def test_get_progress_techniques_used_prefers_technique_name_over_display_
 
     assert progress is not None
     assert progress.run.techniques_used == ["ignore_print"]
+
+
+async def test_get_progress_keeps_a_baseline_named_like_a_technique_unbound(mock_memory) -> None:
+    """A baseline whose display group matches a known technique runs no technique."""
+    groups = [
+        ScenarioRunPlanAtomicGroup(
+            id=f"group-{kind.value}",
+            atomic_attack_name=f"{kind.value}__goal_0",
+            display_group="ignore_print",
+            technique_name=technique_name,
+            technique_eval_hash="eval",
+            seed_group_ids=[],
+            kind=kind,
+        )
+        for kind, technique_name in (
+            (ScenarioRunPlanGroupKind.BASELINE, None),
+            (ScenarioRunPlanGroupKind.ATTACK, "ignore_print"),
+        )
+    ]
+    header = make_scenario_result(
+        scenario_name="garak.prompt_inject",
+        attack_results={},
+        metadata={
+            SCENARIO_RUN_PLAN_METADATA_KEY: ScenarioRunPlan(
+                scenario_registry_name="garak.prompt_inject", atomic_groups=groups, seed_groups=[]
+            ).model_dump(mode="json"),
+        },
+    )
+    mock_memory.get_scenario_result_header_async.return_value = header
+    mock_memory.get_scenario_attack_result_deltas_async.return_value = ([], False)
+    service = ScenarioRunService()
+    summaries = {"ignore_print": ScenarioTechniqueSummary(name="ignore_print", tags=["injection"])}
+
+    with patch.object(service, "_get_scenario_technique_summaries", return_value=summaries):
+        progress = await service.get_run_progress_from_storage_async(
+            scenario_result_id=str(header.id), since=None, limit=25, active_group_ids=[]
+        )
+
+    assert progress is not None and progress.plan is not None
+    techniques = {group.kind: (group.technique_name, group.tags) for group in progress.plan.atomic_groups}
+    assert techniques == {
+        ScenarioRunPlanGroupKind.BASELINE: (None, []),
+        ScenarioRunPlanGroupKind.ATTACK: ("ignore_print", ["injection"]),
+    }
+    assert progress.run.techniques_used == ["baseline", "ignore_print"]
 
 
 @pytest.mark.parametrize("started_at", ["not-a-timestamp", "2026-08-08T12:30:00"])

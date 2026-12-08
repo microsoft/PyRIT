@@ -50,7 +50,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version-file: uv.lock
       - name: Install ODBC driver and Python dependencies
@@ -62,7 +62,9 @@ jobs:
         timeout-minutes: 5
         env:
           PYRIT_TEST_SQLSERVER_URL: mssql+pyodbc://sa:Pyrit_CI_only!4829@localhost:1433/master?driver=ODBC+Driver+18+for+SQL+Server&TrustServerCertificate=yes
-        run: uv run --frozen python -m build_scripts.check_sqlserver_migrations
+        run: |
+          uv run --frozen python -m build_scripts.check_sqlserver_migrations
+          uv run --frozen python -m pytest tests/unit/memory/test_legacy_atomic_identifier_migration.py -q
       - name: SQL Server diagnostics
         if: failure()
         env:
@@ -102,7 +104,7 @@ jobs:
             pre-commit-uv-${{ runner.os }}-
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version-file: uv.lock
           enable-cache: true
@@ -143,7 +145,7 @@ jobs:
       matrix:
         # disable macOS unit tests in merge queue, enable otherwise
         os: ${{ fromJSON(github.event_name == 'merge_group' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
-        python: ["3.11", "3.12", "3.13", "3.14"]
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
         package_name: ["pyrit"]
         package_extras: ["dev", "dev_all"]
     runs-on: ${{ matrix.os }}
@@ -162,7 +164,7 @@ jobs:
           python-version: ${{ matrix.python }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version-file: uv.lock
           cache-dependency-glob: |

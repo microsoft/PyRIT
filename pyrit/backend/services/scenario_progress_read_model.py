@@ -7,7 +7,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pyrit.analytics import (
+    compute_objective_summaries,
+    compute_outcome_statistics,
     compute_scenario_statistics,
     count_execution_units,
 )
@@ -48,6 +50,7 @@ from pyrit.models import (
     ScenarioHierarchyProjection,
     ScenarioObjectiveScorer,
     ScenarioObjectiveScorerMetrics,
+    ScenarioObjectiveSummary,
     ScenarioOrchestrationParentSummary,
     ScenarioProgressCounts,
     ScenarioProgressResult,
@@ -245,7 +248,10 @@ class ScenarioProgressReadModel:
                 for delta in entry.deltas
             )
             was_terminal = entry.summary_state is not None and entry.summary_state.terminal
-            if has_unenriched_identifier and (not terminal or not was_terminal):
+            # Concurrent attacks stamp a result when it finishes but may save it after a later-stamped
+            # one, behind a cursor read while the run was live. Every result is saved before the run
+            # stops, so the first read of a stopped run starts again from the beginning.
+            if (terminal and not was_terminal) or (has_unenriched_identifier and not terminal):
                 entry = None
         if entry is None or entry.plan_signature != plan_signature:
             entry = _ProgressCacheEntry(plan_signature=plan_signature)
@@ -531,14 +537,14 @@ class ScenarioProgressReadModel:
                 "logical-unit progress rollups, but retained in overall producer counts.",
                 unattributed_attempts,
             )
-        latest_results = [
-            completions[-1]
+        latest_by_unit = {
+            unit: completions[-1]
             for unit in overall_units
             if (completions := [result for result in attempts_by_unit.get(unit, ()) if result.attempt_index is None])
-        ]
+        }
         objective_scorer = ScenarioProgressReadModel._build_objective_scorer(
             scorer_identifier=objective_scorer_identifier,
-            results=latest_results,
+            results=list(latest_by_unit.values()),
             metrics=scorer_metrics,
         )
 
@@ -585,12 +591,18 @@ class ScenarioProgressReadModel:
 
         groups_by_technique: dict[str, list[ScenarioRunPlanAtomicGroup]] = {}
         groups_by_display: dict[str, list[ScenarioRunPlanAtomicGroup]] = {}
+        objective_summaries = (
+            compute_objective_summaries(plan=plan, attempts_by_unit=attempts_by_unit) if plan_complete else []
+        )
         for group in plan.atomic_groups:
-            technique_name = group.technique_name or group.display_group
-            groups_by_technique.setdefault(technique_name, []).append(group)
+            groups_by_technique.setdefault(group.technique_label, []).append(group)
             groups_by_display.setdefault(group.display_group, []).append(group)
         display_groups: list[ScenarioDisplayGroupProgress] = []
         for display_group, groups in groups_by_display.items():
+            group_ids = {group.id for group in groups}
+            group_objectives = [
+                summary for summary in objective_summaries if set(summary.atomic_group_ids).issubset(group_ids)
+            ]
             units = [unit for group in groups for unit in group_units[group.id]]
             counts = aggregate(
                 units=units,
@@ -603,6 +615,13 @@ class ScenarioProgressReadModel:
                     display_group=display_group,
                     atomic_attack_names=list(dict.fromkeys(group.atomic_attack_name for group in groups)),
                     atomic_group_ids=[group.id for group in groups],
+                    objective_outcomes=(
+                        compute_outcome_statistics(
+                            Counter(summary.outcome for summary in group_objectives if summary.outcome is not None)
+                        )
+                        if group_objectives
+                        else None
+                    ),
                     **counts.model_dump(),
                 )
             )
@@ -632,6 +651,9 @@ class ScenarioProgressReadModel:
         techniques.sort(key=lambda technique: technique.display_group)
 
         seed_by_id = {seed.id: seed for seed in plan.seed_groups}
+        summaries_by_seed: dict[str, list[ScenarioObjectiveSummary]] = {}
+        for summary in objective_summaries:
+            summaries_by_seed.setdefault(summary.seed_group_id, []).append(summary)
         seed_groups: list[ScenarioSeedGroupProgress] = []
         for seed_id, seed in seed_by_id.items():
             units = units_by_seed.get(seed_id, [])
@@ -643,6 +665,7 @@ class ScenarioProgressReadModel:
                 ScenarioSeedGroupProgress(
                     id=seed_id,
                     objective=seed.objective,
+                    objective_summaries=summaries_by_seed.get(seed_id, []),
                     **counts.model_dump(),
                 )
             )
@@ -727,6 +750,8 @@ class ScenarioProgressReadModel:
             precision=official_metrics.precision,
             recall=official_metrics.recall,
             average_score_time_seconds=official_metrics.average_score_time_seconds,
+            num_responses=official_metrics.num_responses,
+            num_input_responses=official_metrics.num_input_responses,
         )
 
     @staticmethod

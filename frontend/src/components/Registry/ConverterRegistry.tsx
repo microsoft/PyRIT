@@ -23,6 +23,7 @@ import {
   TableHeaderCell,
   TableRow,
   Text,
+  Tooltip,
   mergeClasses,
   useRestoreFocusTarget,
 } from '@fluentui/react-components'
@@ -34,11 +35,16 @@ import { useAutoRefresh } from '@/hooks/useAutoRefresh'
 import { convertersApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type { ConverterInstance } from '@/types'
+import { originHeading } from '@/utils/registryOrigin'
 
 import CreateConverterDialog from './CreateConverterDialog'
 import { useConverterRegistryPageStyles } from './ConverterRegistry.styles'
 import RegistryIdentityRow from './RegistryIdentityRow'
 import { useConverterRegistryStyles } from './Registry.styles'
+import { fluentRef } from '@/utils/fluentRef'
+
+const SAVED_CONVERTER_REMOVAL_NOTE =
+  "Saved converters can't be removed here yet. Delete the converter's saved file and restart the backend."
 
 // One token per dialog opening. A create response can land after the dialog it
 // was submitted from is gone, and by then another dialog may be open, so the
@@ -183,7 +189,7 @@ export default function ConverterRegistry() {
   useEffect(() => {
     mounted.current = true
     let active = true
-    Promise.resolve().then(() => {
+    void Promise.resolve().then(() => {
       if (active) void loadConverters()
     })
     return () => { active = false; mounted.current = false; listEpoch.current = {} }
@@ -273,7 +279,7 @@ export default function ConverterRegistry() {
         <div className={styles.actions}>
           <Button
             {...restoreFocusTarget}
-            ref={newConverterRef}
+            ref={fluentRef(newConverterRef)}
             className={styles.action}
             appearance="primary"
             icon={<AddRegular />}
@@ -339,7 +345,7 @@ export default function ConverterRegistry() {
           <Table className={mergeClasses(styles.table, pageStyles.table)} aria-label="Converter instances">
             <TableHeader>
               <TableRow>
-                <TableHeaderCell aria-label="Name" className={pageStyles.nameColumn}><ContextualHelpLabel term="Name">The registry name used to select this configured converter.</ContextualHelpLabel></TableHeaderCell>
+                <TableHeaderCell aria-label="Name" className={pageStyles.nameColumn}><ContextualHelpLabel term="Name">The registry name used to select this configured converter. Expand it to see where the converter comes from: saved_converter comes back after the backend restarts or is reinitialized, from_configuration comes back because the server registers it again, and temporary_converter is gone.</ContextualHelpLabel></TableHeaderCell>
                 <TableHeaderCell aria-label="Type"><ContextualHelpLabel term="Type">The converter class that performs the transformation.</ContextualHelpLabel></TableHeaderCell>
                 <TableHeaderCell aria-label="Inputs" className={pageStyles.modalityColumn}><ContextualHelpLabel term="Inputs">Content types this converter accepts.</ContextualHelpLabel></TableHeaderCell>
                 <TableHeaderCell aria-label="Outputs" className={pageStyles.modalityColumn}><ContextualHelpLabel term="Outputs">Content types this converter can produce.</ContextualHelpLabel></TableHeaderCell>
@@ -350,7 +356,8 @@ export default function ConverterRegistry() {
               {visible.map((converter: ConverterInstance) => (
                 <RegistryIdentityRow key={converter.converter_id} name={converter.converter_id}
                   identity={converter.identifier} columns={5} expanded={expanded.has(converter.converter_id)}
-                  onToggle={() => toggleDetails(converter.converter_id)}>
+                  onToggle={() => toggleDetails(converter.converter_id)}
+                  identityHeading={originHeading(converter.origin, 'converter')}>
                   <TableCell>
                     <div className={pageStyles.type}>
                     <Text>{converter.identifier.class_name}</Text>
@@ -364,15 +371,28 @@ export default function ConverterRegistry() {
                     <DataTypeBadges dataTypes={converter.identifier.supported_output_types} />
                   </TableCell>
                   <TableCell className={pageStyles.actionCell}>
-                    <Button
-                      {...restoreFocusTarget}
-                      className={pageStyles.removeButton}
-                      appearance="subtle"
-                      size="small"
-                      icon={<DismissRegular className={pageStyles.dismissIcon} />}
-                      aria-label={`Remove ${converter.converter_id}`}
-                      onClick={(event) => openRemoveDialog(event, converter)}
-                    />
+                    {converter.origin === 'saved' ? (
+                      <Tooltip content={SAVED_CONVERTER_REMOVAL_NOTE} relationship="description">
+                        <Button
+                          className={pageStyles.removeButton}
+                          appearance="subtle"
+                          size="small"
+                          icon={<DismissRegular className={pageStyles.dismissIcon} />}
+                          aria-label={`Remove ${converter.converter_id}`}
+                          disabledFocusable
+                        />
+                      </Tooltip>
+                    ) : (
+                      <Button
+                        {...restoreFocusTarget}
+                        className={pageStyles.removeButton}
+                        appearance="subtle"
+                        size="small"
+                        icon={<DismissRegular className={pageStyles.dismissIcon} />}
+                        aria-label={`Remove ${converter.converter_id}`}
+                        onClick={(event) => openRemoveDialog(event, converter)}
+                      />
+                    )}
                   </TableCell>
                 </RegistryIdentityRow>
               ))}
