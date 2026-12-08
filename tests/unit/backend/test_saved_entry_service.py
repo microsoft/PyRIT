@@ -39,6 +39,7 @@ from pyrit.models.catalog import (
     RestoreFailureReason,
     SavedEntryOwner,
 )
+from pyrit.models.component_spec import SourceInstanceSpec
 from pyrit.registry import (
     AttackTechniqueRegistry,
     ConverterRegistry,
@@ -539,3 +540,43 @@ async def test_a_delete_waits_for_a_save_in_progress_and_then_sees_it(tmp_path: 
         await delete
     assert "saved converter 'formal_tone'" in str(refusal.value)
     assert (tmp_path / "targets" / "saved_chat.json").exists()
+
+
+async def test_a_delete_waits_for_a_copy_being_saved_and_then_sees_it(tmp_path: Path) -> None:
+    await _save_replace(tmp_path)
+    copied = ConverterRegistry.get_registry_singleton().instances.get_entry("cat_replace")
+    assert copied is not None
+    version = await _version(tmp_path, CONVERTERS, "cat_replace")
+    writing, finish_writing = threading.Event(), threading.Event()
+    create_recipe = RegistryRecipeStorage.create_recipe
+
+    def create_recipe_slowly(storage: RegistryRecipeStorage, *, name: str, recipe: ComponentRecipe) -> str:
+        writing.set()
+        finish_writing.wait(TEST_WATCHDOG_SECONDS)
+        return create_recipe(storage, name=name, recipe=recipe)
+
+    request = CreateConverterRequest(
+        name="bird_replace",
+        type="SearchReplaceConverter",
+        persist=True,
+        source=SourceInstanceSpec(
+            source_name="cat_replace", source_hash=copied.instance.get_identifier().hash, params={"replace": "bird"}
+        ),
+    )
+    with patch.object(RegistryRecipeStorage, "create_recipe", create_recipe_slowly):
+        save = asyncio.create_task(
+            ConverterService().create_converter_async(request=request, owner=ADA, recipes_source=str(tmp_path))
+        )
+        try:
+            assert await asyncio.to_thread(writing.wait, TEST_WATCHDOG_SECONDS)
+            delete = asyncio.create_task(_delete(tmp_path, CONVERTERS, "cat_replace", version=version))
+            await asyncio.sleep(0.05)
+            assert not delete.done()
+        finally:
+            finish_writing.set()
+        await save
+
+    with pytest.raises(SavedEntryInUseError) as refusal:
+        await delete
+    assert "saved converter 'bird_replace'" in str(refusal.value)
+    assert (tmp_path / "converters" / "cat_replace.json").exists()

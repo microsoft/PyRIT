@@ -68,7 +68,6 @@ from pyrit.registry import (
     prepare_saved_copy_params_async,
     prepare_saved_params_async,
     record_private_references,
-    save_then_register_async,
 )
 from pyrit.registry.instance_registry import RegistryNameTakenError, registry_entry_origin
 from pyrit.registry.registry import Reconstructable
@@ -571,7 +570,7 @@ class ConverterService:
             converter_id=name, converter_obj=converter_obj, origin=RegistryEntryOrigin.SAVED
         )
         creator = creator_metadata(name=name, requested_private=request.private, private_references=private_references)
-        await save_then_register_async(
+        await save_then_register_locked_async(
             kind=RegistryRecipeKind.CONVERTERS,
             name=name,
             recipe=ComponentRecipe(
