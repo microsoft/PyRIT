@@ -294,6 +294,15 @@ converter with your changes; a copy of a Temporary converter is created as
 show where each entry comes from the same way, such as `saved_converter` or
 `from_configuration`; scorers can be saved through the API.
 
+**New technique** saves the technique the same way. Give it a registry name of
+lowercase letters, digits, and underscores that starts with a letter. A technique
+the backend can't save, such as one that uses a Temporary converter or adversarial
+target, is created as **Temporary** instead, and the dialog says why. Settings changed for a single run
+in Scanner stay with that run. The Techniques table shows where each technique
+comes from the same way, such as `saved_technique`. To
+remove a saved technique, delete its file (`techniques/<name>.json`) in
+`registry_recipes_source`, then restart the backend.
+
 Temporary converters and techniques added only to the live registry must be
 recreated after a backend restart or reinitialization. Use
 [initializers](../code/setup/0_setup.md) for repeatable component setup.
