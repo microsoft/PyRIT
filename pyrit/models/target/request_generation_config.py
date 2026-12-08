@@ -3,9 +3,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Generic, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+from typing_extensions import TypeVar
 
 from pyrit.models.target.target_capabilities import CapabilityName
 
@@ -117,23 +118,20 @@ class RequestGenerationConfig(BaseModel):
         metadata.pop(cls.METADATA_KEY, None)
 
 
-class ParameterResolution(BaseModel):
-    """The requested numeric value, submitted parameter, and origin of that parameter."""
+_ResolvedValueT = TypeVar("_ResolvedValueT", default=float)
+
+
+class ParameterResolution(BaseModel, Generic[_ResolvedValueT]):
+    """
+    The requested value, submitted parameter, and origin of that parameter.
+
+    The value type defaults to ``float``; ``RequestGenerationInfo`` declares the type of each option.
+    """
 
     model_config = ConfigDict(frozen=True, strict=True, extra="forbid", allow_inf_nan=False)
 
-    requested: float | None
-    resolved: float | None
-    source: Literal["request", "target_default", "provider_default"]
-
-
-class LogprobParameterResolution(BaseModel):
-    """Requested and submitted logprob options, retaining boolean and integer types."""
-
-    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
-
-    requested: bool | int | None
-    resolved: bool | int | None
+    requested: _ResolvedValueT | None
+    resolved: _ResolvedValueT | None
     source: Literal["request", "target_default", "provider_default"]
 
 
@@ -143,9 +141,9 @@ class RequestGenerationInfo(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True, extra="forbid", allow_inf_nan=False)
 
     METADATA_KEY: ClassVar[str] = "_pyrit_generation"
-    temperature: ParameterResolution
-    logprobs: LogprobParameterResolution | None = None
-    top_logprobs: LogprobParameterResolution | None = None
+    temperature: ParameterResolution[float]
+    logprobs: ParameterResolution[bool] | None = None
+    top_logprobs: ParameterResolution[int] | None = None
     request_piece_ids: tuple[str, ...] = ()
 
     def to_metadata(self) -> dict[str, Any]:

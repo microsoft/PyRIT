@@ -19,7 +19,6 @@ from pyrit.models import (
     ChatMessageRole,
     ComponentIdentifier,
     Conversation,
-    LogprobParameterResolution,
     Message,
     MessagePiece,
     ParameterResolution,
@@ -701,8 +700,6 @@ async def test_response_preserves_metadata_after_history_squash():
     # Lineage metadata survives alongside the metadata captured from the API response.
     info = RequestGenerationInfo(
         temperature=ParameterResolution(requested=None, resolved=None, source="provider_default"),
-        logprobs=LogprobParameterResolution(requested=None, resolved=None, source="provider_default"),
-        top_logprobs=LogprobParameterResolution(requested=None, resolved=None, source="provider_default"),
         request_piece_ids=(str(user_msg.get_piece().id),),
     )
     assert response_piece.prompt_metadata == {

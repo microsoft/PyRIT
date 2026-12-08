@@ -16,13 +16,12 @@ from pyrit.exceptions import (
 from pyrit.models import (
     ComponentIdentifier,
     JsonResponseConfig,
-    LogprobParameterResolution,
     Message,
     MessagePiece,
+    ParameterResolution,
     PromptDataType,
     RequestGenerationConfig,
     RequestGenerationInfo,
-    TokenLogprobs,
 )
 from pyrit.prompt_target.common.chat_completions_message_builder import (
     build_multimodal_chat_messages_async,
@@ -330,43 +329,16 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
             request=request,
         )
 
-    def _prepare_request_generation(self, *, body: dict[str, Any], request: Message) -> None:
-        # Response probabilities are provider evidence, never inherited request metadata.
-        # Clear before dispatch so content-filter and SDK error paths cannot copy stale values.
-        for piece in request.message_pieces:
-            TokenLogprobs.clear_metadata(piece.prompt_metadata)
-        super()._prepare_request_generation(body=body, request=request)
-        metadata = request.get_piece().prompt_metadata
-        info = RequestGenerationInfo.from_metadata(metadata=metadata)
-        assert info is not None
-        config = RequestGenerationConfig.from_message(request)
-        updates: dict[str, LogprobParameterResolution] = {}
-        nested = body.get("extra_body") or {}
-        for name in ("logprobs", "top_logprobs"):
-            resolution = getattr(info, name)
-            requested = getattr(config, name)
-            if resolution is None:
-                resolved = requested if requested is not None else nested.get(name, body.get(name))
-                if name == "top_logprobs" and config.logprobs is False:
-                    resolved = None
-                resolution = LogprobParameterResolution(
-                    requested=requested,
-                    resolved=resolved,
-                    source="request"
-                    if requested is not None
-                    else "target_default"
-                    if resolved is not None
-                    else "provider_default",
-                )
-            if resolution.resolved is None:
-                body.pop(name, None)
-                nested.pop(name, None)
-            else:
-                body[name] = resolution.resolved
-                if name in nested:
-                    nested[name] = resolution.resolved
-            updates[name] = resolution
-        metadata.update(info.model_copy(update=updates).to_metadata())
+    def _resolve_request_generation(
+        self, *, body: dict[str, Any], config: RequestGenerationConfig
+    ) -> RequestGenerationInfo:
+        info = super()._resolve_request_generation(body=body, config=config)
+        if config.logprobs is not False or info.top_logprobs is None:
+            return info
+        # Alternatives require logprobs, so a request that disables them drops a configured top_logprobs.
+        self._apply_request_option(body=body, name="top_logprobs", value=None)
+        dropped = ParameterResolution[int](requested=None, resolved=None, source="provider_default")
+        return info.model_copy(update={"top_logprobs": dropped})
 
     def _detect_response_content(self, message: Any) -> tuple[bool, bool, bool]:
         """
@@ -464,8 +436,6 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
             # genuinely empty (non-truncated) responses.
             if truncated:
                 empty_message = build_empty_truncated_response(request=request)
-                for piece in empty_message.message_pieces:
-                    TokenLogprobs.clear_metadata(piece.prompt_metadata)
                 self._capture_response_metadata(response=response, pieces=empty_message.message_pieces)
                 empty_message.message_pieces[0].mark_as_truncated()
                 return empty_message
@@ -473,18 +443,6 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
 
         # Capture token usage and the stop reason from the API response into the first piece.
         self._capture_response_metadata(response=response, pieces=pieces)
-        for piece in pieces:
-            TokenLogprobs.clear_metadata(piece.prompt_metadata)
-        logprobs = response.choices[0].logprobs
-        if logprobs is not None:
-            # OpenAI-compatible providers may add fields (for example llama.cpp's token IDs).
-            # Keep strict validation of canonical values without rejecting provider extensions.
-            token_fields = {"token": True, "logprob": True, "bytes": True}
-            position_fields = {**token_fields, "top_logprobs": {"__all__": token_fields}}
-            payload = logprobs.model_dump(
-                include={name: {"__all__": position_fields} for name in ("content", "refusal")}
-            )
-            pieces[0].prompt_metadata.update(TokenLogprobs.model_validate(payload).to_metadata())
         if truncated:
             pieces[0].mark_as_truncated()
 

@@ -35,7 +35,6 @@ if TYPE_CHECKING:
     )
     from pyrit.models.target.request_generation_config import (
         GenerationRange,
-        LogprobParameterResolution,
         ParameterResolution,
         RequestGenerationConfig,
         RequestGenerationInfo,
@@ -62,7 +61,6 @@ _LAZY_EXPORTS: dict[str, str] = {
     "SEED_RESPONSE_JSON_SCHEMA_METADATA_KEY": "pyrit.models.target.json_schema_definition",
     "TOKEN_USAGE_METADATA_PREFIX": "pyrit.models.target.token_usage",
     "TargetCapabilities": "pyrit.models.target.target_capabilities",
-    "LogprobParameterResolution": "pyrit.models.target.request_generation_config",
     "ParameterResolution": "pyrit.models.target.request_generation_config",
     "TokenUsage": "pyrit.models.target.token_usage",
     "TokenLogprob": "pyrit.models.target.token_logprobs",

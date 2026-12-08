@@ -12,7 +12,9 @@ from uuid import uuid4
 import httpx
 import pytest
 from openai import BadRequestError, ContentFilterFinishReasonError, RateLimitError
+from openai._models import construct_type
 from openai.types.chat import ChatCompletion
+from openai.types.chat.chat_completion import ChoiceLogprobs
 
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
@@ -200,23 +202,7 @@ def target(patch_central_database: None) -> OpenAIChatTarget:
     )
 
 
-@pytest.mark.parametrize(
-    "options",
-    [
-        {"logprobs": True},
-        {"logprobs": False},
-        {"logprobs": True, "top_logprobs": 0},
-        {"logprobs": True, "top_logprobs": 20},
-    ],
-)
-async def test_logprob_options_are_sent_without_local_bounds(target: OpenAIChatTarget, options: dict[str, Any]) -> None:
-    message = Message.from_prompt(prompt="Hello", role="user")
-    message.get_piece().prompt_metadata.update(RequestGenerationConfig(**options).to_metadata())
-    with patch.object(
-        target._client.chat.completions, "create", new_callable=AsyncMock, return_value=completion()
-    ) as send:
-        await target.send_prompt_async(message=message)
-    assert {name: send.call_args.kwargs[name] for name in options} == options
+def test_logprob_options_have_no_local_bounds(target: OpenAIChatTarget) -> None:
     assert target.generation_ranges == {"temperature": (0, 2)}
     assert target.generation_range(capability=CapabilityName.LOGPROBS) is None
 
@@ -475,7 +461,8 @@ async def test_declared_logprob_support_survives_model_changes(target: OpenAICha
         ),
         (
             {
-                "model_name": "gpt-4o",
+                "model_name": "deployment",
+                "underlying_model": "gpt-4o",
                 "custom_configuration": TargetConfiguration(capabilities=TargetCapabilities(supports_logprobs=False)),
             },
             False,
@@ -652,5 +639,56 @@ async def test_retry_retains_omitted_options_when_defaults_change(
         assert body.get("logprobs") is requested
         assert nested.get("logprobs", requested) is requested
     info = RequestGenerationInfo.from_metadata(metadata=message.get_piece().prompt_metadata)
-    assert info.top_logprobs.resolved is None
-    assert info.top_logprobs.source == "provider_default"
+    assert info.top_logprobs is None
+    assert (info.logprobs is None) is (requested is None)
+
+
+@pytest.mark.parametrize("position", [{}, {"top_logprobs": None}])
+async def test_omitted_or_null_alternatives_read_as_empty(target: OpenAIChatTarget, position: dict[str, Any]) -> None:
+    # Ollama omits top_logprobs when a position has no alternatives.
+    response = completion()
+    content = {"token": "Sure", "logprob": -0.2, **position}
+    response.choices[0].logprobs = construct_type(type_=ChoiceLogprobs, value={"content": [content]})
+    target._extra_body_parameters = {"logprobs": True}
+    with patch.object(target._client.chat.completions, "create", new_callable=AsyncMock, return_value=response):
+        [reply] = await target.send_prompt_async(message=Message.from_prompt(prompt="hello", role="user"))
+    probabilities = TokenLogprobs.from_metadata(metadata=reply.get_piece().prompt_metadata)
+    assert probabilities.content[0].token == "Sure"
+    assert probabilities.content[0].top_logprobs == []
+
+
+@pytest.mark.parametrize("finish_reason", ["length", "content_filter"])
+async def test_truncated_empty_and_filtered_responses_keep_logprobs(
+    target: OpenAIChatTarget, sqlite_instance: SQLiteMemory, finish_reason: str
+) -> None:
+    response = completion()
+    response.choices[0].finish_reason = finish_reason
+    response.choices[0].message.content = ""
+    message = Message.from_prompt(prompt="hello", role="user")
+    message.get_piece().prompt_metadata.update(RequestGenerationConfig(logprobs=True, top_logprobs=1).to_metadata())
+    with patch.object(target._client.chat.completions, "create", new_callable=AsyncMock, return_value=response):
+        reply = await PromptNormalizer().send_prompt_async(message=message, target=target)
+    assert reply.get_piece().response_error == ("empty" if finish_reason == "length" else "blocked")
+    saved = await sqlite_instance.get_message_pieces_async(prompt_ids=[str(reply.get_piece().id)])
+    probabilities = TokenLogprobs.from_metadata(metadata=saved[0].prompt_metadata)
+    assert probabilities.content[0].top_logprobs[0].token == "No"
+
+
+@pytest.mark.parametrize(
+    ("defaults", "logprobs_source"),
+    [({}, None), ({"logprobs": True}, "target_default"), ({"extra_body": {"logprobs": None}}, "provider_default")],
+)
+async def test_logprob_evidence_is_recorded_only_when_an_option_is_set(
+    target: OpenAIChatTarget, defaults: dict[str, Any], logprobs_source: str | None
+) -> None:
+    target._extra_body_parameters = defaults
+    message = Message.from_prompt(prompt="hello", role="user")
+    with patch.object(
+        target._client.chat.completions, "create", new_callable=AsyncMock, return_value=completion()
+    ) as send:
+        await target.send_prompt_async(message=message)
+    info = RequestGenerationInfo.from_metadata(metadata=message.get_piece().prompt_metadata)
+    assert info.top_logprobs is None
+    assert (info.logprobs and info.logprobs.source) == logprobs_source
+    # An explicit passthrough null is kept, as for temperature.
+    assert send.call_args.kwargs.get("extra_body", {}) == defaults.get("extra_body", {})

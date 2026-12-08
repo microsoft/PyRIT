@@ -815,8 +815,9 @@ async def _probe_logprobs_async(  # pyrit-keyword-only-exempt _CapabilityProbe r
     Probe whether ``target`` returns token log probabilities.
 
     Unlike the acceptance-only probes, this one also requires the response to
-    carry log probabilities, because many OpenAI-compatible endpoints accept
-    ``logprobs`` and silently drop it.
+    carry log probabilities and the requested ``top_logprobs`` alternative,
+    because many OpenAI-compatible endpoints accept these options and silently
+    drop them.
 
     Args:
         target (PromptTarget): The target to probe.
@@ -825,7 +826,8 @@ async def _probe_logprobs_async(  # pyrit-keyword-only-exempt _CapabilityProbe r
             Defaults to 1.
 
     Returns:
-        bool: ``True`` if the response reported content token log probabilities.
+        bool: ``True`` if the response reported content token log probabilities
+            with at least one alternative at the first position.
     """
     if CapabilityName.LOGPROBS not in target._SUPPORTED_GENERATION_CAPABILITIES:
         # The adapter cannot send the request option, so the endpoint's support is moot.
@@ -834,12 +836,17 @@ async def _probe_logprobs_async(  # pyrit-keyword-only-exempt _CapabilityProbe r
     piece.prompt_metadata.update(RequestGenerationConfig(logprobs=True, top_logprobs=1).to_metadata())
 
     def check_responses(responses: Sequence[Message]) -> str | None:
+        reason = "the response did not include token log probabilities"
         for response in responses:
             for response_piece in response.message_pieces:
                 logprobs = TokenLogprobs.from_metadata(metadata=response_piece.prompt_metadata)
-                if logprobs is not None and logprobs.content:
+                if logprobs is None or not logprobs.content:
+                    continue
+                # The probe asks for one alternative; the capability also gates top_logprobs.
+                if logprobs.content[0].top_logprobs:
                     return None
-        return "the response did not include token log probabilities"
+                reason = "the response did not include the requested top_logprobs alternatives"
+        return reason
 
     return await _send_and_check_async(
         target=target,

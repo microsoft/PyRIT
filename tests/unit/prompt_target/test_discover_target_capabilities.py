@@ -2300,7 +2300,8 @@ class TestMultiTurnProbeMemoryFailure:
         assert send_mock.await_count == 1
 
 
-def _chat_completion(*, logprobs: bool) -> ChatCompletion:
+def _chat_completion(*, logprobs: bool, alternatives: bool = True) -> ChatCompletion:
+    top_logprobs = [{"token": "ok", "logprob": -0.1}] if alternatives else []
     return ChatCompletion.model_validate(
         {
             "id": "chatcmpl-probe",
@@ -2312,7 +2313,10 @@ def _chat_completion(*, logprobs: bool) -> ChatCompletion:
                     "index": 0,
                     "finish_reason": "stop",
                     "message": {"role": "assistant", "content": "ok"},
-                    "logprobs": {"content": [{"token": "ok", "logprob": -0.1, "top_logprobs": []}], "refusal": None}
+                    "logprobs": {
+                        "content": [{"token": "ok", "logprob": -0.1, "top_logprobs": top_logprobs}],
+                        "refusal": None,
+                    }
                     if logprobs
                     else None,
                 }
@@ -2329,20 +2333,25 @@ class TestLogprobsDiscovery:
             model_name="private-deployment", endpoint="https://example.test/v1", api_key="test-only"
         )
 
-    @pytest.mark.parametrize("returned", [True, False])
-    async def test_probe_requires_returned_logprobs_async(self, returned: bool) -> None:
+    @pytest.mark.parametrize(
+        ("logprobs", "alternatives", "returned"), [(True, True, True), (True, False, False), (False, False, False)]
+    )
+    async def test_probe_requires_returned_logprobs_and_alternatives_async(
+        self, logprobs: bool, alternatives: bool, returned: bool
+    ) -> None:
         target = self._target()
         assert not target.capabilities.supports_logprobs
         with patch.object(
             target._client.chat.completions,
             "create",
             new_callable=AsyncMock,
-            return_value=_chat_completion(logprobs=returned),
+            return_value=_chat_completion(logprobs=logprobs, alternatives=alternatives),
         ) as send:
             result = await discover_target_capabilities_async(
                 target=target, capabilities=[CapabilityName.LOGPROBS], test_modalities=set(), retries=0, apply=True
             )
         assert send.call_args.kwargs["logprobs"] is True
+        assert send.call_args.kwargs["top_logprobs"] == 1
         assert result.supports_logprobs is returned
         assert target.capabilities.supports_logprobs is returned
 
