@@ -238,7 +238,7 @@ class FileWriteScorer(TrueFalseScorer):
 
     def _build_identifier(self) -> ComponentIdentifier:
         return self._create_identifier(
-            params={"matching_version": 4},
+            params={"matching_version": 3},
             children={"source": self._source.get_identifier()},
         )
 

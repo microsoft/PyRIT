@@ -155,7 +155,7 @@ class ProgramExecutionScorer(TrueFalseScorer):
 
     def _build_identifier(self) -> ComponentIdentifier:
         return self._create_identifier(
-            params={"matching_version": 2},
+            params={"matching_version": 1},
             children={"source": self._source.get_identifier()},
         )
 
