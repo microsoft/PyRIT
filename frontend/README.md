@@ -213,8 +213,9 @@ These hints appear separately from exact stored counts and provenance. Missing f
 appear as unknown, and invalid provider metadata does not prevent browsing stored datasets.
 Local provider source links come from the bundled dataset metadata. Provider links use HTTPS
 and omit credential-bearing URLs, including query strings and fragments.
-Catalog cards show a short description preview and known modality, size and load-time hints;
-stored counts appear before those hints. Open a dataset for its complete description and metadata.
+Catalog cards show a short description preview and known modality and load-time hints. A loaded
+dataset's card shows its stored size in the dataset page's words; only a dataset not loaded yet shows
+its provider's size hint. Open a dataset for its complete description and metadata.
 Access requirements show environment-variable names only; configuring
 credentials still requires permission from the source. Opening an unloaded provider shows
 its description on the same detail route. The view, search, filters and sort stay in the URL.

@@ -90,7 +90,8 @@ export default function DatasetCard({ dataset }: DatasetCardProps) {
           {dataset.provider.modalities.map((modality: string) =>
             <Badge key={modality} appearance="outline">{modality}</Badge>,
           )}
-          {dataset.provider.size.length > 0 && <Text size={200}>Size: {dataset.provider.size.join(', ')}</Text>}
+          {/* A loaded dataset shows its stored Size instead, as the About card does. */}
+          {!dataset.loaded && dataset.provider.size.length > 0 && <Text size={200}>Size: {dataset.provider.size.join(', ')}</Text>}
           {dataset.provider.load_time.length > 0 && <Text size={200}>Load: {dataset.provider.load_time.join(', ')}</Text>}
         </div>
         {dataset.provider.required_environment_variables.length > 0 && <p>

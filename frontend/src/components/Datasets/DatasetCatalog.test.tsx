@@ -192,6 +192,15 @@ describe('DatasetCatalog', () => {
     mockCatalog([LOADED, UNNAMED, NAMED_UNNAMED])
   })
 
+  it('shows a loaded provider dataset one size: its stored rows, not the provider hint', async () => {
+    mockCatalog([{ ...AVAILABLE, loaded: true, objective_rows: 0, prompt_rows: 656, attached_prompts: null }])
+    render(<Harness initialPath="/datasets?view=available" />)
+    const card = await screen.findByRole('article', { name: AVAILABLE.name })
+
+    expect(countValue(card, 'Size')).toBe('656 prompts')
+    expect(within(card).queryByText('Size: medium')).not.toBeInTheDocument()
+  })
+
   it('keeps linked provider cards compact and full provider facts on the detail route', async () => {
     mockCatalog([AVAILABLE])
     render(<Harness initialPath="/datasets?view=available" />)

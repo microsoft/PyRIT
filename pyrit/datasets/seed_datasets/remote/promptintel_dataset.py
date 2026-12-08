@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import asyncio
 import logging
 import os
 from enum import Enum
@@ -319,7 +320,8 @@ class _PromptIntelDataset(_RemoteDatasetLoader):
         """
         logger.info("Fetching prompts from PromptIntel API")
 
-        records = self._fetch_all_prompts()
+        # The API client pages with blocking requests, so it runs in a worker thread to keep the event loop free.
+        records = await asyncio.to_thread(self._fetch_all_prompts)
 
         all_seeds: list[SeedUnion] = []
         for record in records:
