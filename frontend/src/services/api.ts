@@ -26,6 +26,7 @@ import type {
   CreateTechniqueRequest,
   TechniqueInstance,
   TechniqueListResponse,
+  TechniqueSaveabilityRequest,
   TechniqueTypeResponse,
   TechniqueConfiguration,
   TechniqueOverride,
@@ -522,6 +523,11 @@ export const techniquesApi = {
     (await apiClient.get<TechniqueTypeResponse>('/techniques/types')).data,
   createTechnique: async (request: CreateTechniqueRequest): Promise<TechniqueInstance> =>
     (await apiClient.post<TechniqueInstance>('/techniques', request)).data,
+  checkSaveability: async (
+    request: TechniqueSaveabilityRequest,
+    signal?: AbortSignal,
+  ): Promise<SaveabilityResponse> =>
+    (await apiClient.post<SaveabilityResponse>('/techniques/saveability', request, withConfig({ signal }))).data,
   getConfiguration: async (name: string): Promise<TechniqueConfiguration> =>
     (await apiClient.get<TechniqueConfiguration>(`/techniques/${encodeURIComponent(name)}/configuration`)).data,
   validateEdit: async (request: TechniqueOverride): Promise<TechniqueEditResponse> =>
