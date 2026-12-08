@@ -26,7 +26,7 @@ class AffineConverter(Converter):
     Source: Affine cipher, public domain
     (https://en.wikipedia.org/wiki/Affine_cipher). The jailbreak framing of
     communicating with a model purely through a classical cipher follows CipherChat
-    (Yuan et al., "GPT-4 Is Too Smart To Be Safe", arXiv:2308.06463).
+    [@yuan2023cipherchat].
     """
 
     SUPPORTED_INPUT_TYPES = ("text",)
