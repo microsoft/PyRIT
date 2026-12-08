@@ -131,8 +131,8 @@ class ProgramExecutionScorer(TrueFalseScorer):
     """
     Compare execution evidence with the expected results in a ``ProgramBehaves`` condition.
 
-    The source receives verbatim program text, a runtime profile name, and invocation inputs,
-    but never expected results. Each case checks its expected exit and output; a timeout or
+    The source receives the program, a runtime profile name, and invocation inputs, but never
+    expected results. Each case checks its expected exit and output; a timeout or
     resource limit fails the case. All cases passing yields true, any proven failure yields
     false, and insufficient evidence leaves the verdict undetermined.
 

@@ -182,7 +182,9 @@ async def sqlite_instance(sqlite_template: sqlite3.Connection) -> AsyncGenerator
             with use_sqlite_memory(sqlite_memory):
                 yield sqlite_memory
         finally:
-            await sqlite_memory.dispose_engine_async()
+            # Initialization can fail before the engine exists; disposal would mask that error.
+            if sqlite_memory.engine is not None:
+                await sqlite_memory.dispose_engine_async()
 
 
 @pytest.fixture()
