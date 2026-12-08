@@ -35,6 +35,7 @@ from pyrit.models import (
     ScoreType,
     SeedPrompt,
 )
+from pyrit.models.identifiers import compute_inner_attack_eval_hash
 from pyrit.prompt_target import PromptTarget
 from pyrit.score import FloatScaleThresholdScorer, SelfAskRefusalScorer, TrueFalseScorer
 from pyrit.score.score_utils import ORIGINAL_FLOAT_VALUE_KEY
@@ -1294,6 +1295,25 @@ class TestResponseScoring:
         call_kwargs = mock_refusal_scorer.score_async.call_args.kwargs
         assert "skip_on_error_result" not in call_kwargs
         assert "role_filter" not in call_kwargs
+
+    async def test_check_refusal_is_keyword_only(
+        self,
+        mock_objective_target: MagicMock,
+        mock_adversarial_chat: MagicMock,
+        mock_refusal_scorer: MagicMock,
+        basic_context: CrescendoAttackContext,
+        sample_response: Message,
+    ):
+        attack = CrescendoAttack(
+            objective_target=mock_objective_target,
+            attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+            attack_scoring_config=AttackScoringConfig(refusal_scorer=mock_refusal_scorer),
+        )
+        basic_context.last_response = sample_response
+
+        with pytest.raises(TypeError):
+            await attack._check_refusal_async(basic_context, "test task")  # ty: ignore[too-many-positional-arguments]
+        mock_refusal_scorer.score_async.assert_not_called()
 
     async def test_backtrack_refusal_check_receives_the_attack_objective(
         self,
@@ -3283,3 +3303,39 @@ class TestCrescendoAdversarialIdentity:
             attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
         )
         assert attack._adversarial_chat_system_prompt_template is seed
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestCrescendoBudgetIdentity:
+    """Tests for the turn and backtrack limits in the Crescendo attack identity."""
+
+    @pytest.fixture
+    def create_attack(self, mock_objective_target, mock_adversarial_chat, mock_objective_scorer):
+        def create(**limits) -> CrescendoAttack:
+            return CrescendoAttack(
+                objective_target=mock_objective_target,
+                attack_adversarial_config=AttackAdversarialConfig(target=mock_adversarial_chat),
+                attack_scoring_config=AttackScoringConfig(objective_scorer=mock_objective_scorer),
+                **limits,
+            )
+
+        return create
+
+    def test_default_limits_are_omitted(self, create_attack):
+        default = create_attack()
+        explicit = create_attack(max_turns=10, max_backtracks=10)
+
+        assert not {"max_turns", "max_backtracks"} & set(default.get_identifier().params)
+        assert explicit.get_identifier().hash == default.get_identifier().hash
+
+    @pytest.mark.parametrize(
+        "limits", [{"max_turns": 3}, {"max_backtracks": 0}, {"max_turns": 20, "max_backtracks": 5}]
+    )
+    def test_non_default_limits_change_full_and_eval_hash(self, create_attack, limits):
+        default = create_attack()
+        limited = create_attack(**limits)
+
+        params = limited.get_identifier().params
+        assert {name: params[name] for name in {"max_turns", "max_backtracks"} & set(params)} == limits
+        assert limited.get_identifier().hash != default.get_identifier().hash
+        assert compute_inner_attack_eval_hash(attack=limited) != compute_inner_attack_eval_hash(attack=default)
