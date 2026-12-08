@@ -104,7 +104,10 @@ await printer.write_async(image_result)  # type: ignore
 # - **`selector`** — a pre-built `TechniqueSelector` instance. Pass an
 #   `EpsilonGreedyTechniqueSelector(epsilon=..., random_seed=...)`
 #   to tune the selection algorithm. Defaults to an epsilon-greedy selector with
-#   `epsilon=0.2`.
+#   `epsilon=0.2`. `order_by="success_per_request"` runs the chosen techniques in
+#   order of estimated success per objective-target request, so a cheaper technique
+#   with a similar success rate goes first. Techniques without recorded request
+#   counts keep their positions.
 # - **`scenario_techniques`** (a run param) — restricts which techniques the
 #   selector can pick from. Use `TextAdaptive.get_technique_class()` to access the enum.
 #

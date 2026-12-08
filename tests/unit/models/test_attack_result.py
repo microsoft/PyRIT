@@ -406,6 +406,26 @@ def test_technique_name_reads_a_non_empty_string_from_metadata(metadata: dict, e
     assert result.technique_name == expected
 
 
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        ({AttackResult.OBJECTIVE_TARGET_REQUESTS_METADATA_KEY: 4}, 4),
+        ({AttackResult.OBJECTIVE_TARGET_REQUESTS_METADATA_KEY: 0}, 0),
+        ({}, None),
+        ({AttackResult.OBJECTIVE_TARGET_REQUESTS_METADATA_KEY: -1}, None),
+        ({AttackResult.OBJECTIVE_TARGET_REQUESTS_METADATA_KEY: True}, None),
+        ({AttackResult.OBJECTIVE_TARGET_REQUESTS_METADATA_KEY: 4.0}, None),
+        ({AttackResult.OBJECTIVE_TARGET_REQUESTS_METADATA_KEY: "4"}, None),
+    ],
+)
+def test_objective_target_requests_reads_a_non_negative_integer_from_metadata(
+    metadata: dict, expected: int | None
+) -> None:
+    result = AttackResult(conversation_id="conv-1", objective="test", metadata=metadata)
+
+    assert result.objective_target_requests == expected
+
+
 class TestAttackResultValidation:
     """Tests for the Pydantic validation behaviour introduced by the BaseModel conversion."""
 
