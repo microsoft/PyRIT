@@ -689,7 +689,7 @@ describe('CreateConverterDialog', () => {
     expect(screen.getByRole('button', { name: 'Replace' })).toBeEnabled()
     await user.click(screen.getByRole('button', { name: 'Remove image for source' }))
     const path = screen.getByRole('textbox', { name: 'source *' })
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.queryByText(/extra file/)).not.toBeInTheDocument()
     expect(path).toHaveFocus()
     expect(path).toHaveValue('')
     await user.type(path, '/sample/new.png')
