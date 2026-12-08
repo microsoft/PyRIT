@@ -413,6 +413,20 @@ describe('TechniqueRegistry', () => {
     expect(screen.queryByText('previous_runtime description')).not.toBeInTheDocument()
   })
 
+  it('says that expanding a name shows where the technique comes from', async () => {
+    const user = userEvent.setup()
+    render(tree())
+    const table = await screen.findByRole('table', { name: 'Registered techniques' })
+
+    expect(screen.getByText('Expand a name to view its identity')).toBeInTheDocument()
+    await user.click(within(table).getByRole('button', { name: /^Name.*information/i }))
+    expect(await screen.findByRole('note')).toHaveTextContent(
+      'The registry name used to select this technique for a run. Expand it to see where the technique comes from: '
+        + 'saved_technique comes back after the backend restarts or is reinitialized, from_configuration comes back '
+        + 'because the server registers it again, and temporary_technique is gone.',
+    )
+  })
+
   it('shows where each technique comes from in its identity', async () => {
     const user = userEvent.setup()
     techniques.listTechniques.mockResolvedValue(techniquePage([

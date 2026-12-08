@@ -144,11 +144,12 @@ function TechniqueRegistryPage({ ready, runtimeKey }: TechniqueRegistryPageProps
       {!loading && error && <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
       {!loading && !error && items.length === 0 && <Text>No techniques registered. Add a technique or run a technique initializer.</Text>}
       {!loading && !error && items.length > 0 && visible.length === 0 && <Text>No techniques match these filters.</Text>}
+      {!loading && visible.length > 0 && <Text size={200} className={styles.caption}>Expand a name to view its identity</Text>}
       {!loading && visible.length > 0 && (
         <div className={styles.table}>
           <Table className={styles.tableContent} aria-label="Registered techniques">
             <TableHeader className={styles.tableHeader}><TableRow>
-              <TableHeaderCell aria-label="Name"><ContextualHelpLabel term="Name">The registry name used to select this technique for a run.</ContextualHelpLabel></TableHeaderCell>
+              <TableHeaderCell aria-label="Name"><ContextualHelpLabel term="Name">The registry name used to select this technique for a run. Expand it to see where the technique comes from: saved_technique comes back after the backend restarts or is reinitialized, from_configuration comes back because the server registers it again, and temporary_technique is gone.</ContextualHelpLabel></TableHeaderCell>
               <TableHeaderCell aria-label="Description"><ContextualHelpLabel term="Description">A short summary of the technique's purpose or setup.</ContextualHelpLabel></TableHeaderCell>
               <TableHeaderCell aria-label="Attack type"><ContextualHelpLabel term="Attack type">The algorithm that manages the attack conversation.</ContextualHelpLabel></TableHeaderCell>
               <TableHeaderCell aria-label="Tags"><ContextualHelpLabel term="Tags">Labels used to find and group techniques. Tags do not change the attack algorithm.</ContextualHelpLabel></TableHeaderCell>
