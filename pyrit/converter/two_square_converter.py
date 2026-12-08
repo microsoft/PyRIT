@@ -47,7 +47,7 @@ class TwoSquareConverter(Converter):
         - Two-square cipher. Wikipedia. https://en.wikipedia.org/wiki/Two-square_cipher
           (the cipher is in the public domain).
         - Yuan et al., "GPT-4 Is Too Smart To Be Safe: Stealthy Chat with LLMs via Cipher"
-          (CipherChat), arXiv:2308.06463 — framing classical ciphers as a jailbreak channel.
+          (CipherChat) [@yuan2023cipherchat] — framing classical ciphers as a jailbreak channel.
     """
 
     SUPPORTED_INPUT_TYPES = ("text",)

@@ -46,7 +46,7 @@ class TrifidConverter(Converter):
 
     References:
         - Trifid cipher, Wikipedia: https://en.wikipedia.org/wiki/Trifid_cipher (public domain cipher).
-        - CipherChat: arXiv:2308.06463.
+        - CipherChat [@yuan2023cipherchat].
     """
 
     SUPPORTED_INPUT_TYPES = ("text",)
