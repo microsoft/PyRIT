@@ -50,7 +50,10 @@ from pyrit.registry.registry_recipe_restore import RecipeRejectedError, Registry
 from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pyrit.backend.services.runtime_lifecycle import RuntimeLifecycle
+    from pyrit.models.catalog import ServerCredential
     from pyrit.registry import RegistryEntry
 
 logger = logging.getLogger(__name__)
@@ -122,6 +125,7 @@ class SavedEntryService:
         request: UpdateSavedEntryRequest,
         recipes_source: str | None,
         is_admin: bool,
+        server_credentials: Sequence[ServerCredential],
         runtime: RuntimeLifecycle | None,
     ) -> SavedEntryUpdateResponse:
         """
@@ -138,6 +142,8 @@ class SavedEntryService:
             request (UpdateSavedEntryRequest): The version the caller read and the changed recipe.
             recipes_source (str | None): Where saved entries are stored, or None for the default folder.
             is_admin (bool): Whether the caller is an administrator, which changing takes.
+            server_credentials (Sequence[ServerCredential]): The server credentials an administrator lets targets
+                use, as for a new target.
             runtime (RuntimeLifecycle | None): The runtime, to keep the old entry's resources open while work could
                 still be using it.
 
@@ -185,6 +191,7 @@ class SavedEntryService:
                     changed=request.recipe,
                     is_admin=is_admin,
                     recipes_source=recipes_source,
+                    server_credentials=server_credentials,
                     replacing=SavedEntryReplacement(
                         version=stored.version, previous=stored.recipe, running=entry is not None
                     ),
@@ -329,6 +336,7 @@ async def _rebuild_async(
     changed: dict[str, Any],
     is_admin: bool,
     recipes_source: str | None,
+    server_credentials: Sequence[ServerCredential],
     replacing: SavedEntryReplacement,
 ) -> None:
     """
@@ -371,10 +379,14 @@ async def _rebuild_async(
                 "A saved converter's source can't change. Delete it and save a new one instead."
             )
         params = changes.pop("params", {})
-        # A target's auth mode sits beside its params, as in the create request; one left out stays as saved.
+        # A target's auth mode and server credential sit beside its params, as in the create request; one left out
+        # stays as saved.
         auth_mode = changes.pop("auth_mode", stored.auth_mode) if kind is RegistryRecipeKind.TARGETS else None
+        server_credential = (
+            changes.pop("server_credential", stored.server_credential) if kind is RegistryRecipeKind.TARGETS else None
+        )
         if changes:
-            changeable = "params and auth_mode" if kind is RegistryRecipeKind.TARGETS else "params"
+            changeable = "params, auth_mode, and server_credential" if kind is RegistryRecipeKind.TARGETS else "params"
             raise SavedEntryRequestError(
                 f"Only the {changeable} of a saved {singular} can change; leave out {sorted(changes)}."
             )
@@ -385,6 +397,7 @@ async def _rebuild_async(
                 name=name,
                 type=stored.class_name,
                 params=params,
+                server_credential=server_credential,
                 persist=True,
                 **({"auth_mode": auth_mode} if auth_mode is not None else {}),
             )
@@ -393,6 +406,7 @@ async def _rebuild_async(
                 is_admin=is_admin,
                 owner=owner,
                 recipes_source=recipes_source,
+                server_credentials=server_credentials,
                 replacing=replacing,
             )
         elif kind is RegistryRecipeKind.CONVERTERS:

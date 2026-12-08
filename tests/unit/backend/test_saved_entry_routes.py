@@ -24,7 +24,7 @@ from pyrit.backend.services.saved_entry_service import (
     SavedEntryService,
     SavedEntryVersionRequiredError,
 )
-from pyrit.models.catalog import RegistryRecipeKind
+from pyrit.models.catalog import RegistryRecipeKind, ServerCredential
 from pyrit.registry import NotSaveableError, SavedEntryConflictError, SavedEntryStorageError
 
 _ENTRY = SavedEntryResponse(
@@ -188,6 +188,24 @@ def test_put_sends_the_changed_recipe_and_returns_the_saved_file(client: TestCli
     assert (response.json()["running"], response.json()["still_using_old"]) == (True, ["temporary converter 'x'"])
     body = update.call_args.kwargs["request"]
     assert (body.expected_version, body.recipe) == ("v1", {"params": {"pattern": "cat", "replace": "bird"}})
+
+
+def test_put_passes_the_server_credentials_users_can_pick(client: TestClient) -> None:
+    credentials = [ServerCredential(name="contoso", env_var="CONTOSO_KEY", endpoint="https://api.contoso.com/v1")]
+    updated = SavedEntryUpdateResponse(
+        kind=RegistryRecipeKind.TARGETS, name="contoso_chat", version="v2", can_change=True, running=True
+    )
+    with (
+        patch.object(app.state, "server_credentials", credentials, create=True),
+        patch.object(SavedEntryService, "update_saved_entry_async", AsyncMock(return_value=updated)) as update,
+    ):
+        response = client.put(
+            "/api/saved-entries/targets/contoso_chat",
+            json={"expected_version": "v1", "recipe": {"server_credential": "contoso"}},
+        )
+
+    assert response.status_code == 200
+    assert update.call_args.kwargs["server_credentials"] == credentials
 
 
 @pytest.mark.parametrize(

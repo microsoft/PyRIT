@@ -14,10 +14,10 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi import FastAPI
 
-from pyrit.backend.models import CreateConverterRequest, CreateScorerRequest
+from pyrit.backend.models import CreateConverterRequest, CreateScorerRequest, CreateTargetRequest
 from pyrit.backend.models.saved_entries import UpdateSavedEntryRequest
 from pyrit.backend.models.techniques import CreateTechniqueRequest
-from pyrit.backend.services import ConverterService, get_converter_service, get_target_service
+from pyrit.backend.services import ConverterService, TargetService, get_converter_service, get_target_service
 from pyrit.backend.services.component_lifecycle import release_component_async
 from pyrit.backend.services.configuration_file_service import ConfigurationFileService
 from pyrit.backend.services.runtime_lifecycle import RuntimeLifecycle
@@ -39,6 +39,7 @@ from pyrit.models.catalog import (
     RegistryRestoreReport,
     RestoreFailureReason,
     SavedEntryOwner,
+    ServerCredential,
 )
 from pyrit.models.component_spec import SourceInstanceSpec
 from pyrit.prompt_target import OpenAIChatTarget
@@ -65,6 +66,10 @@ from unit.mocks import MockPromptTarget
 ADA = SavedEntryOwner(oid="00000000-0000-0000-0000-000000000001", name="Ada")
 BEN_OID = "00000000-0000-0000-0000-000000000002"
 CONVERTERS, TARGETS = RegistryRecipeKind.CONVERTERS, RegistryRecipeKind.TARGETS
+_CONTOSO = ServerCredential(name="contoso", env_var="CONTOSO_TEST_KEY", endpoint="https://api.contoso.com/v1")
+_CONTOSO_EU = ServerCredential(
+    name="contoso_eu", env_var="CONTOSO_EU_TEST_KEY", endpoint="https://eu.api.contoso.com/v1"
+)
 _SAVED_CHAT = {
     "schema_version": 1,
     "class_module": "pyrit.prompt_target.openai.openai_chat_target",
@@ -144,6 +149,21 @@ async def _save_copy(root: Path) -> None:
     )
 
 
+async def _save_listed_chat(root: Path) -> None:
+    await TargetService().create_target_async(
+        request=CreateTargetRequest(
+            name="contoso_chat",
+            type="OpenAIChatTarget",
+            params={"endpoint": "https://api.contoso.com/v1", "model_name": "gpt-4o"},
+            server_credential="contoso",
+            persist=True,
+        ),
+        owner=ADA,
+        recipes_source=str(root),
+        server_credentials=[_CONTOSO],
+    )
+
+
 async def _read(root: Path, kind: RegistryRecipeKind, name: str, *, is_admin: bool = True) -> Any:
     return await SavedEntryService().get_saved_entry_async(
         kind=kind, name=name, recipes_source=str(root), is_admin=is_admin
@@ -159,6 +179,7 @@ async def _edit(
     recipe: dict[str, Any],
     is_admin: bool = True,
     runtime: RuntimeLifecycle | None = None,
+    server_credentials: tuple[ServerCredential, ...] = (),
 ) -> Any:
     return await SavedEntryService().update_saved_entry_async(
         kind=kind,
@@ -166,6 +187,7 @@ async def _edit(
         request=UpdateSavedEntryRequest(expected_version=version, recipe=recipe),
         recipes_source=str(root),
         is_admin=is_admin,
+        server_credentials=server_credentials,
         runtime=runtime,
     )
 
@@ -312,6 +334,100 @@ async def test_a_saved_copy_whose_converter_isnt_registered_cant_change(tmp_path
 
     assert _file(tmp_path, CONVERTERS, "bird_replace").read_bytes() == before
     assert ConverterRegistry.get_registry_singleton().instances.get("bird_replace") is None
+
+
+@pytest.mark.parametrize("send_credential", [True, False])
+async def test_an_administrator_changes_a_saved_target_that_uses_a_server_credential(
+    tmp_path: Path, send_credential: bool
+) -> None:
+    with patch.dict("os.environ", {"CONTOSO_TEST_KEY": "listed-key"}):
+        await _save_listed_chat(tmp_path)
+        details = await _read(tmp_path, TARGETS, "contoso_chat")
+        recipe = {**details.recipe, "params": {**details.recipe["params"], "model_name": "gpt-4.1"}}
+        if not send_credential:
+            del recipe["server_credential"]
+
+        await _edit(
+            tmp_path, TARGETS, "contoso_chat", version=details.version, recipe=recipe, server_credentials=(_CONTOSO,)
+        )
+
+    assert json.loads(_file(tmp_path, TARGETS, "contoso_chat").read_text()) == {
+        "schema_version": 1,
+        "class_module": "pyrit.prompt_target.openai.openai_chat_target",
+        "class_name": "OpenAIChatTarget",
+        "auth_mode": "api_key",
+        "params": {"endpoint": "https://api.contoso.com/v1", "model_name": "gpt-4.1", "headers": "{}"},
+        "server_credential": "contoso",
+        "owner": {"oid": ADA.oid, "name": "Ada"},
+    }
+    target = TargetRegistry.get_registry_singleton().instances.get("contoso_chat")
+    assert (target._model_name, target._api_key) == ("gpt-4.1", "listed-key")  # type: ignore[attr-defined]
+
+
+async def test_a_saved_target_changes_to_another_listed_server_credential(tmp_path: Path) -> None:
+    with patch.dict("os.environ", {"CONTOSO_TEST_KEY": "listed-key", "CONTOSO_EU_TEST_KEY": "eu-key"}):
+        await _save_listed_chat(tmp_path)
+        details = await _read(tmp_path, TARGETS, "contoso_chat")
+
+        await _edit(
+            tmp_path,
+            TARGETS,
+            "contoso_chat",
+            version=details.version,
+            recipe={
+                **details.recipe,
+                "params": {**details.recipe["params"], "endpoint": "https://eu.api.contoso.com/v1"},
+                "server_credential": "contoso_eu",
+            },
+            server_credentials=(_CONTOSO, _CONTOSO_EU),
+        )
+
+    saved = json.loads(_file(tmp_path, TARGETS, "contoso_chat").read_text())
+    assert (saved["server_credential"], saved["params"]["endpoint"]) == ("contoso_eu", "https://eu.api.contoso.com/v1")
+    target = TargetRegistry.get_registry_singleton().instances.get("contoso_chat")
+    assert target._api_key == "eu-key"  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("change", "credentials", "error", "message"),
+    [
+        (
+            {"server_credential": None},
+            (_CONTOSO,),
+            NotSaveableError,
+            "'api_key' is empty, so 'OpenAIChatTarget' can use this server's credential instead.",
+        ),
+        ({}, (), ValueError, "This server has no server credential named 'contoso'."),
+    ],
+)
+async def test_a_server_credential_an_edit_cant_use_leaves_the_saved_target_as_it_was(
+    tmp_path: Path,
+    change: dict[str, Any],
+    credentials: tuple[ServerCredential, ...],
+    error: type[Exception],
+    message: str,
+) -> None:
+    with patch.dict("os.environ", {"CONTOSO_TEST_KEY": "listed-key"}):
+        await _save_listed_chat(tmp_path)
+        instances = TargetRegistry.get_registry_singleton().instances
+        old = instances.get("contoso_chat")
+        details = await _read(tmp_path, TARGETS, "contoso_chat")
+        before = _file(tmp_path, TARGETS, "contoso_chat").read_bytes()
+
+        with pytest.raises(error) as refusal:
+            await _edit(
+                tmp_path,
+                TARGETS,
+                "contoso_chat",
+                version=details.version,
+                recipe={**details.recipe, **change},
+                server_credentials=credentials,
+            )
+
+    assert type(refusal.value) is error
+    assert str(refusal.value).startswith(message)
+    assert _file(tmp_path, TARGETS, "contoso_chat").read_bytes() == before
+    assert instances.get("contoso_chat") is old
 
 
 async def test_a_saved_scorer_and_technique_change_through_their_create_checks(tmp_path: Path) -> None:

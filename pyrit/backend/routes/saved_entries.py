@@ -168,6 +168,7 @@ async def update_saved_entry(  # pyrit-async-suffix-exempt
             request=body,
             recipes_source=_recipes_source(request),
             is_admin=has_admin_access(request),
+            server_credentials=getattr(request.app.state, "server_credentials", ()),
             runtime=getattr(request.app.state, "runtime_lifecycle", None),
         )
     except SavedEntryNotFoundError as e:
