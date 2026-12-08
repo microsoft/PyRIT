@@ -235,7 +235,7 @@ def register_error_handlers(app: FastAPI) -> None:
     async def dataset_fetch_error_handler(  # pyrit-async-suffix-exempt
         request: Request,
         exc: DatasetFetchError,
-    ) -> JSONResponse:
+    ) -> JSONResponse:  # pyrit-keyword-only-exempt Starlette exception handler (request, exc)
         """
         Handle a provider's failed dataset fetch, such as an unreachable source, as 502 Bad Gateway.
 
