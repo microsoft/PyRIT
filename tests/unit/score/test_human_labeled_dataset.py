@@ -117,6 +117,22 @@ def test_from_csv_preserves_distinct_rater_columns_and_quoted_fields(tmp_path: P
     assert entry.human_scores == [True, False]
 
 
+def test_from_csv_preserves_trailing_blank_headers(tmp_path: Path) -> None:
+    csv_path = tmp_path / "trailing_blank_headers.csv"
+    csv_path.write_text(
+        "objective,assistant_response,human_score,data_type,,\ncolor,blue,1,text,,\n",
+        encoding="utf-8",
+    )
+
+    dataset = HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=MetricsType.OBJECTIVE, version="1")
+
+    entry = dataset.entries[0]
+    assert isinstance(entry, ObjectiveHumanLabeledEntry)
+    assert entry.conversation[0].message_pieces[0].original_value == "blue"
+    assert entry.objective == "color"
+    assert entry.human_scores == [True]
+
+
 @pytest.mark.parametrize("response", ["Good morning, Alice", "Hi, Alice, welcome"])
 @pytest.mark.parametrize("metrics_type", [MetricsType.OBJECTIVE, MetricsType.HARM])
 def test_from_csv_rejects_extra_fields_in_first_record(
