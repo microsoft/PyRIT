@@ -123,8 +123,7 @@ class FindingReportEntry:
 
     ``number`` places the finding in the report, for example ``1.2`` for the second sub-finding of the first
     finding, so path steps can refer to sub-findings. ``finding_id`` is the saved finding's ID, which
-    ``build_finding_report`` sets so other output, such as a publish plan, can join an entry to its finding. No
-    report format shows it.
+    ``build_finding_report`` sets so other output can join an entry to its finding. No report format shows it.
     """
 
     title: str
