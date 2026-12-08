@@ -63,11 +63,13 @@ from pyrit.converter import (
     DigitBijectionConverter,
     EcojiConverter,
     LetterBijectionConverter,
+    MathematicalAlphanumericConverter,
     MorseConverter,
     NatoConverter,
     NegationTrapConverter,
     PigLatinConverter,
     PolybiusConverter,
+    RailFenceConverter,
     RegionalIndicatorConverter,
     ROT13Converter,
     TapCodeConverter,
@@ -91,6 +93,8 @@ print("ROT13:", await ROT13Converter().convert_async(prompt=prompt))  # type: ig
 print("Base32:", await Base32Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base64:", await Base64Converter().convert_async(prompt=prompt))  # type: ignore
 print("Base2048:", await Base2048Converter().convert_async(prompt=prompt))  # type: ignore
+print("Rail fence:", await RailFenceConverter().convert_async(prompt=prompt))  # type: ignore
+print("Mathematical alphanumeric:", await MathematicalAlphanumericConverter().convert_async(prompt=prompt))  # type: ignore
 print("Tap code:", await TapCodeConverter().convert_async(prompt=prompt))  # type: ignore
 print("Base91:", await Base91Converter().convert_async(prompt=prompt))  # type: ignore
 print("Polybius:", await PolybiusConverter().convert_async(prompt=prompt))  # type: ignore
@@ -609,3 +613,26 @@ converter = ImagePromptStyleConverter(
 )
 result = await converter.convert_async(prompt="make a raccoon in a pirate ship")
 print("Image Filter Conversion:", result.output_text)  # type: ignore
+
+# %% [markdown]
+# ### Custom LLM converters with `LLMGenericTextConverter`
+#
+# When no built-in converter fits, use `LLMGenericTextConverter`, the base class of most of the converters
+# above, directly with your own template. The template must declare `objective`, which receives the incoming
+# prompt; extra constructor keyword arguments, such as `style` below, fill its other parameters. To parse the
+# model's response, subclass it and override `_process_response`.
+
+# %%
+from pyrit.converter import LLMGenericTextConverter
+
+rewrite_template = SeedPrompt(
+    value="Rewrite the following text in {{ style }} style. Do not answer it, only rewrite it. Text: {{ objective }}",
+    parameters=["objective", "style"],
+    data_type="text",
+)
+custom_converter = LLMGenericTextConverter(
+    converter_target=attack_llm,
+    user_prompt_template_with_objective=rewrite_template,
+    style="pirate",
+)
+print("Custom LLM rewrite:", await custom_converter.convert_async(prompt=prompt))  # type: ignore

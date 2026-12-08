@@ -25,7 +25,7 @@ from openai._exceptions import (
 )
 from pydantic import TypeAdapter
 
-from pyrit.auth import clean_credential_value, clean_request_headers, resolve_openai_auth
+from pyrit.auth import clean_credential_value, clean_request_headers, parse_request_headers, resolve_openai_auth
 from pyrit.auth.credential_values import FRAMING_HEADER_NAMES
 from pyrit.common import default_values
 from pyrit.exceptions import (
@@ -190,15 +190,18 @@ class OpenAITarget(PromptTarget):
         {"api_key": None, "headers": "{}"}
     )
     destination_parameters: ClassVar[Mapping[str, bool]] = MappingProxyType({"endpoint": True})
+    listed_credential_parameters: ClassVar[tuple[str, str] | None] = ("api_key", "endpoint")
+    request_headers_parameter: ClassVar[str | None] = "headers"
     environment_backed_parameters: ClassVar[frozenset[str]] = frozenset({"endpoint", "model_name"})
-    # The OpenAI SDK adds these headers to every client it creates.
-    server_header_variables: ClassVar[tuple[str, ...]] = ("OPENAI_CUSTOM_HEADERS",)
 
     COPY_LOCKED_PARAMETER_NAMES: ClassVar[frozenset[str]] = frozenset(
         {"endpoint", "auth_mode", "api_key", "headers", "httpx_client_kwargs"}
     )
     # Identifier params that describe constructor inputs instead of repeating them, so copies keep the inputs.
     _DESCRIPTIVE_IDENTIFIER_PARAMS: ClassVar[frozenset[str]] = frozenset({"tools", "tool_providers"})
+
+    # The OpenAI SDK adds these headers to every client it creates.
+    server_header_variables: ClassVar[tuple[str, ...]] = ("OPENAI_CUSTOM_HEADERS",)
 
     model_name_environment_variable: str
     endpoint_environment_variable: str
@@ -664,17 +667,7 @@ class OpenAITarget(PromptTarget):
         Raises:
             ValueError: If the JSON does not describe string-valued headers.
         """
-        if not isinstance(value, str) or not value:
-            return {}
-        decoded: object = json.loads(value)
-        if not isinstance(decoded, dict):
-            raise ValueError("Request headers must be a JSON object with string keys and values.")
-        headers: dict[str, str] = {}
-        for key, header_value in decoded.items():
-            if not isinstance(key, str) or not isinstance(header_value, str):
-                raise ValueError("Request headers must be a JSON object with string keys and values.")
-            headers[key] = header_value
-        return clean_request_headers(headers)
+        return parse_request_headers(value)
 
     def _extract_deployment_from_azure_url(self, url: str) -> str:
         """

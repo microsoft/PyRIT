@@ -96,7 +96,8 @@ from pyrit.memory.analytics_sql import (
 )
 
 if TYPE_CHECKING:
-    from pyrit.memory.dataset_mutation import DatasetEditingSnapshot
+    from pyrit.memory.dataset_lifecycle import DatasetCleanupResult
+    from pyrit.memory.dataset_mutation import DatasetEditingSnapshot, DatasetMutationResult
     from pyrit.memory.dataset_upload_lease import DatasetUploadLease
     from pyrit.memory.memory_embedding import MemoryEmbedding
 
@@ -467,6 +468,7 @@ class ScenarioHistoryRunRecord:
     plan_seed_id_map: str | list[dict[str, str]] | None
     started_at: datetime | None = None
     operation_id: uuid.UUID | None = None
+    objective_scorer_identifier: dict[str, Any] | None = None
     dataset_preparation: str | dict[str, Any] | None = None
     dataset_preparation_present: bool = False
 
@@ -6024,12 +6026,12 @@ class MemoryInterface(abc.ABC):
         write_media: Callable[[list[SeedUnion]], Awaitable[None]],
         max_records: int,
         max_bytes: int,
-    ) -> dict[str, Any]:
+    ) -> "DatasetMutationResult":
         """
         Commit exact inserts/replacements/deletions with final-group and state validation.
 
         Returns:
-            dict[str, Any]: Exact committed counts, IDs, population and version.
+            DatasetMutationResult: Exact committed counts, IDs, population and version.
         """
         from pyrit.memory.dataset_mutation import commit_mutation_async
 
@@ -6074,12 +6076,12 @@ class MemoryInterface(abc.ABC):
 
     async def cleanup_dataset_media_async(
         self, *, operation_id: uuid.UUID, abandon_upload: bool = False
-    ) -> dict[str, object]:
+    ) -> "DatasetCleanupResult":
         """
         Retry owned-media cleanup.
 
         Returns:
-            dict[str, object]: Durable, non-sensitive cleanup status.
+            DatasetCleanupResult: Durable, non-sensitive cleanup status.
         """
         from pyrit.memory.dataset_lifecycle import cleanup_dataset_media_async
 
@@ -9744,6 +9746,21 @@ class MemoryInterface(abc.ABC):
             next_cursor=next_cursor,
             partial_message_sequences=tuple(sorted(partial_sequences)),
         )
+
+    def _execute_get_latest_message(self, *, conversation_id: str, role: str) -> Message | None:
+        """
+        Read the pieces of the highest sequence that ``role`` has in the conversation.
+
+        Returns:
+            Message | None: The message, or None when the conversation has no message from ``role``.
+        """
+        conditions = [PromptMemoryEntry.conversation_id == conversation_id, PromptMemoryEntry.role == role]
+        latest = select(func.max(PromptMemoryEntry.sequence)).where(*conditions).scalar_subquery()
+        entries = self._query_entries(
+            PromptMemoryEntry, conditions=and_(*conditions, PromptMemoryEntry.sequence == latest)
+        )
+        pieces = sort_message_pieces(message_pieces=[entry.get_message_piece() for entry in entries])
+        return Message(message_pieces=pieces) if pieces else None
 
     def _execute_get_attack_conversation_page(
         self, *, attack_result_id: str, offset: int = 0, limit: int = 50, conversation_id: str | None = None
@@ -13784,6 +13801,17 @@ class MemoryInterface(abc.ABC):
             conversation_id=conversation_id,
             cursor=cursor,
             limit=limit,
+        )
+
+    async def get_latest_message_async(self, *, conversation_id: str, role: str) -> Message | None:
+        """
+        Read every piece of a conversation's latest message from ``role`` without loading earlier turns.
+
+        Returns:
+            Message | None: The message, or None when the conversation has no message from ``role``.
+        """
+        return await self._run_database_operation_async(
+            self._execute_get_latest_message, conversation_id=conversation_id, role=role
         )
 
     def get_scenario_results(

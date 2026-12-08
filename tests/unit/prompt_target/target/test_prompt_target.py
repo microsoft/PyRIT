@@ -38,6 +38,7 @@ from pyrit.prompt_target import (
     TargetConfiguration,
     UnsupportedCapabilityBehavior,
 )
+from pyrit.prompt_target.common.target_send_context import ProvidedHistorySendContext
 
 
 @pytest.fixture
@@ -1155,3 +1156,61 @@ def test_apply_capabilities_rebuilds_pipeline(patch_central_database):
 def test_targets_without_no_key_support_reject_none_auth_mode(target_class: type, kwargs: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match=f"{target_class.__name__} does not support auth_mode='none'"):
         target_class(auth_mode="none", **kwargs)
+
+
+_CALLER_CONVERSATION_ID = "caller-owned-conversation"
+
+
+def _caller_message(role: ChatMessageRole, value: str) -> Message:
+    return MessagePiece(role=role, conversation_id=_CALLER_CONVERSATION_ID, original_value=value).to_message()
+
+
+def _caller_history() -> list[Message]:
+    return [
+        _caller_message("system", "You are the agent."),
+        _caller_message("user", "Remember ORCHID."),
+        _caller_message("assistant", "OK"),
+    ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_provided_history_send_context_supplies_its_history_to_every_send_async() -> None:
+    context = ProvidedHistorySendContext(conversation_id=_CALLER_CONVERSATION_ID, history=_caller_history())
+    target = MockPromptTarget()
+
+    with patch.object(
+        target,
+        "_send_prompt_to_target_async",
+        new_callable=AsyncMock,
+        return_value=[_caller_message("assistant", "ORCHID")],
+    ) as send:
+        for question in ("What was the word?", "Spell it."):
+            await target.send_prompt_async(message=_caller_message("user", question), send_context=context)
+
+    sent = [[message.get_value() for message in call.kwargs["normalized_conversation"]] for call in send.call_args_list]
+    assert sent == [
+        ["You are the agent.", "Remember ORCHID.", "OK", "What was the word?"],
+        ["You are the agent.", "Remember ORCHID.", "OK", "Spell it."],
+    ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_send_prompt_async_leaves_the_selected_history_unchanged_async() -> None:
+    history = _caller_history()
+    original_history = list(history)
+    context = ProvidedHistorySendContext(conversation_id=_CALLER_CONVERSATION_ID, history=history)
+    target = MockPromptTarget()
+
+    # Return the caller's own list, as a context that doesn't copy it would.
+    with (
+        patch.object(context, "select_history", return_value=history),
+        patch.object(
+            target,
+            "_send_prompt_to_target_async",
+            new_callable=AsyncMock,
+            return_value=[_caller_message("assistant", "ORCHID")],
+        ),
+    ):
+        await target.send_prompt_async(message=_caller_message("user", "What was the word?"), send_context=context)
+
+    assert history == original_history
