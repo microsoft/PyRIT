@@ -27,8 +27,8 @@ class BeaufortConverter(RepeatingKeyCipherConverter):
 
     References:
         - Beaufort cipher: https://en.wikipedia.org/wiki/Beaufort_cipher (public domain).
-        - CipherChat ("GPT-4 Is Too Smart To Be Safe: Stealthy Chat with LLMs via Cipher"),
-          arXiv:2308.06463, which frames classical ciphers as a jailbreak vector by having a
+        - CipherChat [@yuan2023cipherchat] ("GPT-4 Is Too Smart To Be Safe: Stealthy Chat with
+          LLMs via Cipher"), which frames classical ciphers as a jailbreak vector by having a
           model communicate only through the cipher.
     """
 

@@ -25,7 +25,7 @@ class PortaConverter(RepeatingKeyCipherConverter):
     References:
         - Porta / della Porta cipher (classic tableau): https://en.wikipedia.org/wiki/Tabula_recta and
           https://en.wikipedia.org/wiki/Giovan_Battista_della_Porta
-        - Classical-cipher jailbreak framing (CipherChat): https://arxiv.org/abs/2308.06463
+        - Classical-cipher jailbreak framing (CipherChat) [@yuan2023cipherchat].
     """
 
     _CIPHER_NAME = "porta"

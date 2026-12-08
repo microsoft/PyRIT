@@ -26,8 +26,8 @@ class GronsfeldConverter(RepeatingKeyCipherConverter):
 
     References:
         - Gronsfeld cipher / Vigenere cipher: https://en.wikipedia.org/wiki/Vigen%C3%A8re_cipher
-        - "GPT-4 Is Too Smart To Be Safe: Stealthy Chat with LLMs via Cipher" (CipherChat),
-          Yuan et al., arXiv:2308.06463: https://arxiv.org/abs/2308.06463
+        - CipherChat [@yuan2023cipherchat] ("GPT-4 Is Too Smart To Be Safe: Stealthy Chat with
+          LLMs via Cipher", Yuan et al.), which frames classical ciphers as a jailbreak technique.
 
     Both the cipher and the referenced jailbreak framing are in the public domain / openly published.
     """
