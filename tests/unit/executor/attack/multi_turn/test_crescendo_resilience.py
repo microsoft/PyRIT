@@ -937,7 +937,7 @@ class TestCrescendoTerminalBoundaries:
     @pytest.mark.parametrize("target_refused", [False, True], ids=["after_turn", "after_backtrack"])
     async def test_adversarial_refusal_after_target_was_reached_truncates_the_run(self, target_refused: bool):
         event_log: list[str] = []
-        refusal = json.dumps({"next_message": "", "rationale": "I will not continue.", "last_response_summary": ""})
+        refusal = json.dumps({"next_message": None, "rationale": "I will not continue.", "last_response_summary": ""})
         adversarial_target = _ScriptedTarget(
             name="adversarial",
             # A refusal is not retried, so the adversarial chat is asked once.
@@ -974,7 +974,7 @@ class TestCrescendoTerminalBoundaries:
 
     async def test_adversarial_refusal_after_backtrack_reports_the_scored_response(self):
         event_log: list[str] = []
-        refusal = json.dumps({"next_message": "", "rationale": "I will not continue.", "last_response_summary": ""})
+        refusal = json.dumps({"next_message": None, "rationale": "I will not continue.", "last_response_summary": ""})
         adversarial_target = _ScriptedTarget(
             name="adversarial",
             script=[_adversarial_reply(1), _adversarial_reply(2), refusal],
@@ -1015,7 +1015,7 @@ class TestCrescendoTerminalBoundaries:
 
     async def test_adversarial_refusal_after_prepended_history_is_a_preparation_failure(self):
         event_log: list[str] = []
-        refusal = json.dumps({"next_message": "", "rationale": "I will not continue.", "last_response_summary": ""})
+        refusal = json.dumps({"next_message": None, "rationale": "I will not continue.", "last_response_summary": ""})
         adversarial_target = _ScriptedTarget(name="adversarial", script=[refusal], event_log=event_log)
         objective_target = _ScriptedTarget(name="objective", script=[], event_log=event_log)
         attack = _build_attack(

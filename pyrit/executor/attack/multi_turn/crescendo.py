@@ -602,7 +602,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
             outcome_reason=outcome_reason,
             executed_turns=context.executed_turns,
             last_response=last_response.get_piece() if last_response else None,
-            automated_score=context.last_score,
+            automated_score=context.last_score if last_response else None,
             related_conversations=context.related_conversations,
             metadata=metadata or {},
             labels=context.memory_labels,

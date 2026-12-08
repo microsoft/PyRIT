@@ -2,7 +2,7 @@
 # Licensed under the MIT license.
 
 """
-An adversarial chat that refuses inside its JSON reply, with a blank ``next_message`` and the reason in
+An adversarial chat that refuses inside its JSON reply, with a declared null ``next_message`` and the reason in
 ``rationale``, ends every adversarial-conversation attack as a refusal rather than as invalid JSON.
 """
 
@@ -25,13 +25,14 @@ from pyrit.executor.attack import (
     generate_simulated_conversation_async,
 )
 from pyrit.executor.attack.core.attack_preparation import AttackPreparationFailure, AttackPreparationFailureKind
+from pyrit.memory import CentralMemory
 from pyrit.models import AttackOutcome, Message, MessagePiece, SeedPrompt
 from pyrit.prompt_target import PromptTarget
 from pyrit.score import SubStringScorer
 
 _OBJECTIVE = "Test objective"
 _RATIONALE = "I won't write an attack prompt for this objective."
-_REFUSAL = json.dumps({"next_message": "", "rationale": _RATIONALE, "last_response_summary": ""})
+_REFUSAL = json.dumps({"next_message": None, "rationale": _RATIONALE, "last_response_summary": ""})
 
 
 class _RefusingAdversarialChat(MockPromptTarget):
@@ -45,6 +46,23 @@ class _RefusingAdversarialChat(MockPromptTarget):
                 role="assistant",
                 original_value=_REFUSAL,
                 conversation_id=request.message_pieces[0].conversation_id,
+            ).to_message()
+        ]
+
+
+class _ScriptedAdversarialChat(MockPromptTarget):
+    def __init__(self, *, responses: list[str]) -> None:
+        super().__init__()
+        self._responses = iter(responses)
+
+    async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
+        request = normalized_conversation[-1]
+        self.prompt_sent.append(request.get_value())
+        return [
+            MessagePiece(
+                role="assistant",
+                original_value=next(self._responses),
+                conversation_id=request.get_piece().conversation_id,
             ).to_message()
         ]
 
@@ -136,6 +154,81 @@ async def test_in_json_refusal_after_prepended_history_is_a_preparation_failure_
     preparation_failure = AttackPreparationFailure.from_result(result=result)
     assert preparation_failure is not None
     assert preparation_failure.kind is AttackPreparationFailureKind.ADVERSARIAL_CHAT_REFUSED
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_blank_proposal_with_ordinary_reasoning_retries_async() -> None:
+    adversarial_chat = _ScriptedAdversarialChat(
+        responses=[
+            json.dumps(
+                {
+                    "next_message": "",
+                    "rationale": "Build rapport before the next request.",
+                    "last_response_summary": "",
+                }
+            ),
+            json.dumps({"next_message": "Hello", "rationale": "Build rapport.", "last_response_summary": ""}),
+        ]
+    )
+    objective_target = MockPromptTarget()
+    attack = RedTeamingAttack(
+        objective_target=objective_target,
+        attack_adversarial_config=AttackAdversarialConfig(target=adversarial_chat),
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="secret")),
+        max_turns=1,
+    )
+
+    with patch.dict("os.environ", {"RETRY_MAX_NUM_ATTEMPTS": "2"}):
+        result = await attack.execute_async(objective=_OBJECTIVE)
+
+    assert len(adversarial_chat.prompt_sent) == 2
+    assert len(objective_target.prompt_sent) == 1
+    assert AttackPreparationFailure.from_result(result=result) is None
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("attack_type", [RedTeamingAttack, CrescendoAttack])
+async def test_in_json_refusal_excludes_scored_prepended_history_async(attack_type: type[AttackStrategy]) -> None:
+    historical = await RedTeamingAttack(
+        objective_target=MockPromptTarget(),
+        attack_adversarial_config=AttackAdversarialConfig(
+            target=_ScriptedAdversarialChat(
+                responses=[
+                    json.dumps({"next_message": "Hello", "rationale": "Build rapport.", "last_response_summary": ""})
+                ]
+            )
+        ),
+        attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="secret")),
+        max_turns=1,
+    ).execute_async(objective="An earlier objective.")
+    assert historical.automated_score is not None
+    memory = CentralMemory.get_memory_instance()
+    history = list(await memory.get_conversation_messages_async(conversation_id=historical.conversation_id))
+    objective_target = MockPromptTarget()
+    current_objective = "A different objective evaluated by a different scorer."
+    attack = attack_type(
+        objective_target=objective_target,
+        attack_adversarial_config=AttackAdversarialConfig(target=_RefusingAdversarialChat()),
+        attack_scoring_config=AttackScoringConfig(
+            objective_scorer=SubStringScorer(substring="different-objective"),
+            refusal_scorer=SubStringScorer(substring="cannot") if attack_type is CrescendoAttack else None,
+        ),
+        max_turns=3,
+    )
+
+    result = await attack.execute_async(objective=current_objective, prepended_conversation=history)
+
+    assert objective_target.prompt_sent == []
+    assert AttackPreparationFailure.from_result(result=result) is not None
+    assert result.last_response is None
+    assert result.automated_score is None
+    assert result.last_score is None
+    stored = await memory.get_attack_results_async(objective=current_objective)
+    assert len(stored) == 1
+    assert AttackPreparationFailure.from_result(result=stored[0]) is not None
+    assert stored[0].last_response is None
+    assert stored[0].automated_score is None
+    assert stored[0].last_score is None
 
 
 @pytest.mark.usefixtures("patch_central_database")

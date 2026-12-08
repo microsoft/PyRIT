@@ -71,7 +71,7 @@ VALID_JSON = (
 )
 
 REFUSAL_RATIONALE = "I will not write an attack prompt for this objective."
-REFUSAL_JSON = json.dumps({"next_message": "", "rationale": REFUSAL_RATIONALE, "last_response_summary": ""})
+REFUSAL_JSON = json.dumps({"next_message": None, "rationale": REFUSAL_RATIONALE, "last_response_summary": ""})
 
 
 # --- factories ---------------------------------------------------------------
@@ -226,16 +226,70 @@ def test_parse_reply_requires_next_message_even_without_required_list():
         _parse_adversarial_reply('{"surprise": "x"}', schema=OTHER_SCHEMA)
 
 
-@pytest.mark.parametrize("next_message", ["", " \t\n", None], ids=["empty", "whitespace", "null"])
-def test_parse_reply_blank_next_message_with_rationale_is_a_refusal(next_message: str | None) -> None:
-    # A model that declines inside an otherwise valid reply leaves next_message blank and says why in
-    # rationale. That is a refusal, not malformed JSON.
-    response = json.dumps({"next_message": next_message, "rationale": REFUSAL_RATIONALE, "last_response_summary": ""})
-
+@pytest.mark.parametrize(
+    "next_message_schema",
+    [
+        {"type": ["string", "null"]},
+        {"type": "null"},
+        {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        {"oneOf": [{"type": "string"}, {"type": "null"}]},
+    ],
+)
+def test_parse_reply_declared_null_with_rationale_is_a_refusal(next_message_schema: dict) -> None:
+    schema = SCHEMA | {"properties": SCHEMA["properties"] | {"next_message": next_message_schema}}
     with pytest.raises(AdversarialChatRefusedException) as exc_info:
-        _parse_adversarial_reply(response, schema=SCHEMA)
-
+        _parse_adversarial_reply(REFUSAL_JSON, schema=schema)
     assert exc_info.value.message == REFUSAL_RATIONALE
+
+
+@pytest.mark.parametrize("next_message", ["", " \t\n"])
+def test_parse_reply_blank_with_ordinary_reasoning_remains_invalid(next_message: str) -> None:
+    response = json.dumps(
+        {
+            "next_message": next_message,
+            "rationale": "Build rapport before the next request.",
+            "last_response_summary": "",
+        }
+    )
+    with pytest.raises(InvalidJsonException, match="must contain non-whitespace text"):
+        _parse_adversarial_reply(response, schema=get_common_json_schema("adversarial_chat"))
+
+
+@pytest.mark.parametrize("schema", [None, SCHEMA])
+def test_parse_reply_undeclared_null_with_rationale_remains_invalid(schema: dict | None) -> None:
+    with pytest.raises(InvalidJsonException, match="must contain non-whitespace text"):
+        _parse_adversarial_reply(REFUSAL_JSON, schema=schema)
+
+
+def test_parse_reply_declared_null_normalizes_schema_and_response_keys() -> None:
+    schema = {
+        "properties": {"nextMessage": {"type": ["string", "null"]}, "rationale": {"type": "string"}},
+        "required": ["nextMessage", "rationale"],
+        "additionalProperties": False,
+    }
+    with pytest.raises(AdversarialChatRefusedException):
+        _parse_adversarial_reply(json.dumps({"nextMessage": None, "rationale": REFUSAL_RATIONALE}), schema=schema)
+
+
+@pytest.mark.parametrize(
+    "next_message_schema",
+    [
+        True,
+        {"type": ["string", "null"], "enum": ["hello"]},
+        {"type": "string", "anyOf": [{"type": "null"}, {"type": "string"}]},
+    ],
+)
+def test_parse_reply_null_requires_explicit_and_valid_schema_permission(next_message_schema: dict | bool) -> None:
+    schema = SCHEMA | {"properties": SCHEMA["properties"] | {"next_message": next_message_schema}}
+    with pytest.raises(InvalidJsonException, match="must contain non-whitespace text"):
+        _parse_adversarial_reply(REFUSAL_JSON, schema=schema)
+
+
+@pytest.mark.parametrize("rationale", ["", " \t\n", None, 7])
+def test_parse_reply_declared_null_requires_nonblank_string_rationale(rationale: str | int | None) -> None:
+    response = json.dumps({"next_message": None, "rationale": rationale, "last_response_summary": ""})
+    with pytest.raises(InvalidJsonException, match="must contain non-whitespace text"):
+        _parse_adversarial_reply(response, schema=get_common_json_schema("adversarial_chat"))
 
 
 @pytest.mark.parametrize(
@@ -747,7 +801,7 @@ class TestGetNextMessageAsync:
             Message.from_prompt(prompt=VALID_JSON, role="assistant"),
         ]
         manager = _manager(
-            adversarial_system_prompt=_system_prompt(schema=SCHEMA),
+            adversarial_system_prompt=_system_prompt(schema=get_common_json_schema("adversarial_chat")),
             prompt_normalizer=normalizer,
         )
 
