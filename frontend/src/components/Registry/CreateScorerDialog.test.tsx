@@ -218,6 +218,8 @@ describe('CreateScorerDialog', () => {
     await user.selectOptions(select, 'SubStringScorer')
     await user.type(screen.getByRole('textbox', { name: /substring/i }), 'discard')
     await user.selectOptions(select, 'Other')
+    expect(screen.getByRole('option', { name: 'Use default (True)' })).toBeInTheDocument()
+    expect(screen.queryByText(/^Defaults to/)).not.toBeInTheDocument()
     await user.type(screen.getByRole('textbox', { name: /registry name/i }), 'local')
     await user.type(screen.getByRole('spinbutton', { name: /threshold/i }), '0')
     await user.type(screen.getByRole('textbox', { name: /words/i }), 'yes, no')
