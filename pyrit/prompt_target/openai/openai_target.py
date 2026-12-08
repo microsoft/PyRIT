@@ -62,7 +62,7 @@ class _OpenAIModelSampling:
     """Resolve shared OpenAI model sampling rules, independently of API-specific support."""
 
     _REASONING_DEFAULT_MODELS: ClassVar[frozenset[str]] = frozenset(
-        {"gpt-5.5", "gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"}
+        {"gpt-5.5", "gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6.1-terra", "gpt-6-luna"}
     )
     _UNSUPPORTED_MODELS: ClassVar[frozenset[str]] = frozenset(
         {
@@ -79,6 +79,8 @@ class _OpenAIModelSampling:
             "gpt-5.1-codex-max",
             "gpt-5.2-codex",
             "gpt-5.3-codex",
+            "gpt-6.2-sol",
+            "gpt-6.2-astra",
             "o1",
             "o1-mini",
             "o1-preview",
