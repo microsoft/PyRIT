@@ -90,17 +90,11 @@ flowchart LR
         A_created_at["created_at (TIMESTAMP)"]
         A_updated_at["updated_at (TIMESTAMP)"]
   end
- subgraph AgentMessageEntries["AgentMessageEntries"]
-        AM_id["id (UUID)"]
-        AM_conversation_id["conversation_id (UUID)"]
-        AM_sequence["sequence (INTEGER)"]
-        AM_piece["piece (JSON)"]
-  end
     S_value_sha256 -- N:N relationship to query --> P_original_value_sha256
     P_id -- 1:N relationship to query --> Sc_prompt_request_response_id
     P_conversation_id -- N:1 relationship to query --> C_conversation_id
     G_dataset_name -- creates once, by name --> S_dataset_name
-    AM_conversation_id -- N:1 foreign key --> A_id
+    P_conversation_id -- N:1 relationship to query --> A_id
 
     style S_value_sha256 fill:#ff8800ff
     style P_id fill:#14a519ff

@@ -631,7 +631,9 @@ conversation editor. For upgraded history without an ownership link, the lookup
 uses a verified main or pruned attack reference without changing stored rows.
 Missing IDs, standalone conversations, and internal conversations return 404.
 Saving from the scanner creates a copy through `POST /api/attacks/save-conversation`;
-it does not change the source or send to a target.
+it does not change the source or send to a target. A `save_id` that already names a
+conversation, such as another attack's or an agent conversation, returns 409; an identical
+retry returns the saved copy.
 
 For on-demand saved-result browsing, use
 `GET /api/attacks/{attack_result_id}/metadata?conversation_id={conversation_id}`
@@ -1021,30 +1023,46 @@ must be able to copy it. The status endpoint lists each target that can't, with 
 - `POST /api/agent/conversations/{id}/turns/{turn_id}/stop` - Stop the reply. Returns
   **204** once the turn has ended, or **404** if it already ended, for example because the
   reply just finished. Read the conversation again to see how it ended.
+- `POST /api/agent/conversations/{id}/proposals/{proposal_id}/start` - Start a scan the agent
+  proposed, named by `message_details[].proposals[].id`. The backend starts the request it saved,
+  with the conversation's `operator` label (or none, without one), through `POST /api/scenarios/runs`
+  as the caller. It records `starting` before the scan starts, then `started` with the scan's ID, or
+  `refused`. Returns **202** with the `started` record; **409** if the proposal already started a scan,
+  may have started one, or a turn is running; the scan start's own client error, such as **400**, after
+  which Start can be retried; or **500** if a scan may have started: the scan start failed with a
+  server error, or the scan's ID couldn't be read or recorded. The proposal then stays `starting`
+  and answers **409**, so check Scan history.
 
-Anyone can list and read conversations, but only a conversation's owner can send or stop
-(others get **403**). The owner is whoever started it: the signed-in user, or, in local mode,
-the local user. `operator` only labels a new conversation and is ignored with sign-in.
+Anyone can list and read conversations, but only a conversation's owner can send, stop, or
+start a proposal (others get **403**). Another reader gets each tool call without its arguments,
+each tool result as its tool's name and status only, and each proposal as its ID and scenario,
+since lookups run as the owner and can name the owner's private registry entries. The agent's
+replies are shown to every reader as written. The owner is whoever started it: the signed-in
+user, or, in local mode, the local user. `operator` only labels a new conversation and is ignored
+with sign-in. A conversation outside an attack, such as an agent conversation, can't be branched
+into an attack, prepended to a scan, or taken as a saved conversation's `save_id`.
 
-Agent conversations are saved in their own tables, never in attack memory. When a turn ends
-without a reply, because it was stopped, failed, hit the five-minute limit, or was
-interrupted, it is saved as an assistant error message with
-`prompt_metadata.agent_turn_outcome`. A failed turn's message names the error that ended
+Each conversation's header is saved in the `AgentConversationEntries` table, and its messages in
+`PromptMemoryEntries` under the conversation's ID, outside any attack, so attack history and
+attack analytics leave them out. When a turn ends without a reply, because it was stopped, failed, hit
+the five-minute limit, or was interrupted, it is saved as an assistant error message with
+`prompt_metadata.pyrit_copyrit_turn_end.outcome`. A failed turn's message names the error that ended
 it, and the backend logs it with its traceback. If the target's tool loop stops early, after 10
 rounds of tool calls or, for Chat Completions targets, on tool calls it can't read, the calls it
-made are saved and the turn ends as failed.
+made are saved and the turn ends as failed, with the loop's reason in its message.
 
 Each turn sends through a copy of its agent target whose tools are this server's
 [REST tools](#rest-tools), the operations the [MCP endpoint](#mcp) serves, called in-process with the
 caller's `Authorization` header, so lookups see what the caller can. The copy runs those tools
 itself and keeps none of the target's own tools or tool settings. The model's tool calls
 and their results are saved in the conversation, and later turns send them back to the model.
-While a turn runs, `active_turn.lookups` lists the lookups it has finished; a turn that is
-stopped, hits the time limit, fails with an error, or is interrupted saves only its turn end. A
-scan the agent starts with `start_scenario_run` is labeled with the conversation's `operator`,
-replacing any the model passed; a conversation without one keeps the model's. A turn end still
-records any scan the agent started, in `prompt_metadata.agent_turn_scans` (`null` if the start
-never returned) and in its text, and the next turn tells the model, so it isn't started twice.
+While a turn runs, `active_turn.lookups` lists the calls of the tool rounds it has finished, by
+the same rule as the saved messages' `lookups`. A turn that is stopped, hits the time limit,
+fails with an error, or is interrupted saves those rounds before its turn end. The agent's
+`start_scenario_run` starts nothing: a request that passes the operation's validation is saved as
+a proposal (`message_details[].proposals`), which the owner starts with the endpoint above. Each
+start record is an assistant message with `prompt_metadata.pyrit_copyrit_proposal_start`, and the
+next turn tells the model how the start went.
 
 Each conversation runs one turn at a time, inside this backend process. Live runtime
 reinitialization is refused while turns run, and shutdown saves them as interrupted. Nothing

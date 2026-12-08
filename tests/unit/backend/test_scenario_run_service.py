@@ -50,6 +50,7 @@ from pyrit.models import (
     ComponentIdentifier,
     FindingField,
     FindingFields,
+    MessagePiece,
     Operation,
     RetryEvent,
     ScenarioAttackResultDelta,
@@ -162,6 +163,32 @@ async def test_missing_operation_rejected_before_initializers_async(sqlite_insta
             with pytest.raises(LookupError, match="Operation"):
                 await service.start_run_async(
                     request=RunScenarioRequest(scenario_name="test", target_name="target", operation_id=uuid.uuid4())
+                )
+            initialize.assert_not_awaited()
+            assert await sqlite_instance.get_scenario_results_async() == []
+        finally:
+            await service.close_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_a_prepended_conversation_outside_any_attack_is_rejected_before_initializers_async(
+    sqlite_instance: SQLiteMemory,
+) -> None:
+    # Such as a Co-PyRIT agent conversation, whose tool results only its owner may read.
+    conversation_id = str(uuid.uuid4())
+    await sqlite_instance.add_message_to_memory_async(
+        request=MessagePiece(role="user", original_value="Which targets?", conversation_id=conversation_id).to_message()
+    )
+    service = ScenarioRunService()
+    with patch.object(service, "_run_initializers_async", new_callable=AsyncMock) as initialize:
+        try:
+            with pytest.raises(ValueError, match="not part of an attack"):
+                await service.start_run_async(
+                    request=RunScenarioRequest(
+                        scenario_name="technique.execute",
+                        target_name="target",
+                        scenario_params={"objective": "x", "prepended_conversation_id": conversation_id},
+                    )
                 )
             initialize.assert_not_awaited()
             assert await sqlite_instance.get_scenario_results_async() == []

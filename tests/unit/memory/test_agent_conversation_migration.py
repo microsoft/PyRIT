@@ -11,12 +11,12 @@ from alembic.operations import Operations
 MIGRATION = importlib.import_module("pyrit.memory.alembic.versions.ffd3cf3adbd9_add_agent_conversations")
 
 
-def test_migration_creates_and_drops_agent_tables() -> None:
+def test_migration_creates_and_drops_the_agent_conversation_table() -> None:
     engine = sa.create_engine("sqlite:///:memory:")
     try:
         with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
             MIGRATION.upgrade()
-            assert set(sa.inspect(connection).get_table_names()) == {"AgentConversationEntries", "AgentMessageEntries"}
+            assert sa.inspect(connection).get_table_names() == ["AgentConversationEntries"]
             MIGRATION.downgrade()
             assert sa.inspect(connection).get_table_names() == []
     finally:

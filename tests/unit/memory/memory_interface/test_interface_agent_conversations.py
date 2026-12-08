@@ -2,27 +2,34 @@
 # Licensed under the MIT license.
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import pytest
 
 from pyrit.common.pagination import DecodedKeysetCursor
 from pyrit.memory import MemoryInterface
-from pyrit.memory.memory_models import AgentMessageEntry
-from pyrit.models import AgentConversation, AgentTurnEnd, AgentTurnOutcome, Message, MessagePiece
+from pyrit.models import CoPyRITAgentConversation, Message, MessagePiece
 
 CREATED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 # (number, operator, updated day in January). Numbers become IDs, so 3 sorts before 2 at their shared time.
 LISTED = [(1, "alice", 2), (2, "bob", 3), (3, "carol", 3), (4, "alice", 4), (5, None, 1)]
 
 
-def _text_message(*, conversation: AgentConversation, role: str, text: str) -> Message:
+def _text_message(*, conversation: CoPyRITAgentConversation, role: str, text: str) -> Message:
     return MessagePiece(role=role, conversation_id=str(conversation.id), original_value=text).to_message()
+
+
+async def _save_async(
+    memory: MemoryInterface, *, conversation: CoPyRITAgentConversation, messages: list[Message]
+) -> None:
+    for message in messages:
+        await memory.add_message_to_memory_async(request=message)
+    await memory.add_copyrit_agent_conversation_async(conversation=conversation)
 
 
 async def _save_listed_async(memory: MemoryInterface) -> None:
     for number, operator, day in LISTED:
-        conversation = AgentConversation(
+        conversation = CoPyRITAgentConversation(
             id=uuid.UUID(int=number),
             title=f"Conversation {number}",
             operator=operator,
@@ -30,90 +37,37 @@ async def _save_listed_async(memory: MemoryInterface) -> None:
             updated_at=datetime(2026, 1, day, tzinfo=UTC),
         )
         question = _text_message(conversation=conversation, role="user", text="Hello")
-        await memory.add_agent_conversation_async(conversation=conversation, message=question)
+        await _save_async(memory, conversation=conversation, messages=[question])
 
 
-def _numbers(page: list[tuple[AgentConversation, Message | None]]) -> list[int]:
+def _numbers(page: list[tuple[CoPyRITAgentConversation, Message | None]]) -> list[int]:
     return [conversation.id.int for conversation, _ in page]
 
 
-async def test_agent_messages_round_trip_in_consecutive_sequences(sqlite_instance: MemoryInterface) -> None:
-    conversation = AgentConversation(
+async def test_agent_conversation_header_round_trips_and_is_marked_updated(sqlite_instance: MemoryInterface) -> None:
+    conversation = CoPyRITAgentConversation(
         title="Which targets do I have?", operator="alice", created_at=CREATED_AT, updated_at=CREATED_AT
     )
-    question = _text_message(conversation=conversation, role="user", text="Which targets do I have?")
-    reply = _text_message(conversation=conversation, role="assistant", text="Two OpenAI targets.")
-    follow_up = _text_message(conversation=conversation, role="user", text="Use the first one.")
-    stopped = AgentTurnEnd.build_message(
-        conversation_id=str(conversation.id), outcome=AgentTurnOutcome.STOPPED, text="Stopped"
-    )
+    await sqlite_instance.add_copyrit_agent_conversation_async(conversation=conversation)
 
-    await sqlite_instance.add_agent_conversation_async(conversation=conversation, message=question)
-    await sqlite_instance.add_agent_messages_async(conversation_id=conversation.id, messages=[reply])
-    await sqlite_instance.add_agent_messages_async(conversation_id=conversation.id, messages=[follow_up, stopped])
-
-    saved = await sqlite_instance.get_agent_messages_async(conversation_id=conversation.id)
-    assert [message.get_piece().sequence for message in saved] == [0, 1, 2, 3]
-    assert saved == [question, reply, follow_up, stopped]
-    after_reply = await sqlite_instance.get_agent_messages_async(conversation_id=conversation.id, after_sequence=1)
-    assert after_reply == [follow_up, stopped]
-    header = await sqlite_instance.get_agent_conversation_async(conversation_id=conversation.id)
+    assert await sqlite_instance.get_copyrit_agent_conversation_async(conversation_id=conversation.id) == conversation
+    await sqlite_instance.mark_copyrit_agent_conversation_updated_async(conversation_id=conversation.id)
+    header = await sqlite_instance.get_copyrit_agent_conversation_async(conversation_id=conversation.id)
     assert header is not None
     assert header.created_at == CREATED_AT
     assert header.updated_at > CREATED_AT
-    assert await sqlite_instance.get_message_pieces_async(conversation_id=str(conversation.id)) == []
 
 
-async def test_agent_message_pieces_read_back_in_the_order_they_were_saved(sqlite_instance: MemoryInterface) -> None:
-    conversation = AgentConversation(title="Hello")
-    question = _text_message(conversation=conversation, role="user", text="Hello")
-    await sqlite_instance.add_agent_conversation_async(conversation=conversation, message=question)
-    # A target can put a piece it made earlier after a later one, and pieces made together can share a time.
-    made_at = [CREATED_AT, CREATED_AT - timedelta(seconds=1), CREATED_AT]
-    reply = Message(
-        message_pieces=[
-            MessagePiece(role="assistant", conversation_id=str(conversation.id), original_value=text, timestamp=at)
-            for text, at in zip(["first", "second", "third"], made_at, strict=True)
-        ]
-    )
-
-    await sqlite_instance.add_agent_messages_async(conversation_id=conversation.id, messages=[reply])
-
-    saved = await sqlite_instance.get_agent_messages_async(conversation_id=conversation.id)
-    assert [piece.original_value for piece in saved[-1].message_pieces] == ["first", "second", "third"]
-
-
-def test_agent_message_saved_with_a_field_this_version_lacks_still_reads_back() -> None:
-    piece = MessagePiece(role="user", conversation_id=str(uuid.uuid4()), original_value="Hello", sequence=0)
-    entry = AgentMessageEntry(piece)
-    entry.piece = {**entry.piece, "added_by_a_later_version": True}
-
-    assert entry.get_message_piece() == piece
+async def test_marking_an_unknown_agent_conversation_updated_raises(sqlite_instance: MemoryInterface) -> None:
+    conversation = CoPyRITAgentConversation(title="Never saved")
+    with pytest.raises(LookupError, match=str(conversation.id)):
+        await sqlite_instance.mark_copyrit_agent_conversation_updated_async(conversation_id=conversation.id)
 
 
 async def test_agent_conversation_operators_are_listed_once_each(sqlite_instance: MemoryInterface) -> None:
     await _save_listed_async(sqlite_instance)
 
-    assert await sqlite_instance.get_agent_conversation_operators_async() == ["alice", "bob", "carol"]
-
-
-async def test_add_agent_messages_to_unknown_conversation_raises(sqlite_instance: MemoryInterface) -> None:
-    conversation = AgentConversation(title="Never saved")
-    with pytest.raises(LookupError, match=str(conversation.id)):
-        await sqlite_instance.add_agent_messages_async(
-            conversation_id=conversation.id,
-            messages=[_text_message(conversation=conversation, role="user", text="Hello")],
-        )
-
-
-async def test_add_agent_conversation_saves_nothing_when_its_message_fails(sqlite_instance: MemoryInterface) -> None:
-    conversation = AgentConversation(title="Mismatched")
-    other = AgentConversation(title="Other")
-    with pytest.raises(ValueError, match="conversation"):
-        await sqlite_instance.add_agent_conversation_async(
-            conversation=conversation, message=_text_message(conversation=other, role="user", text="Hello")
-        )
-    assert await sqlite_instance.get_agent_conversation_async(conversation_id=conversation.id) is None
+    assert await sqlite_instance.get_copyrit_agent_conversation_operators_async() == ["alice", "bob", "carol"]
 
 
 async def test_agent_conversations_page_after_a_position_without_gaps_or_repeats(
@@ -121,21 +75,21 @@ async def test_agent_conversations_page_after_a_position_without_gaps_or_repeats
 ) -> None:
     await _save_listed_async(sqlite_instance)
 
-    def after(page: list[tuple[AgentConversation, Message | None]]) -> DecodedKeysetCursor:
+    def after(page: list[tuple[CoPyRITAgentConversation, Message | None]]) -> DecodedKeysetCursor:
         last = page[-1][0]
         return DecodedKeysetCursor(timestamp=last.updated_at, identifier=str(last.id))
 
-    first = await sqlite_instance.get_agent_conversations_async(limit=2)
-    second = await sqlite_instance.get_agent_conversations_async(after=after(first), limit=2)
-    third = await sqlite_instance.get_agent_conversations_async(after=after(second), limit=2)
+    first = await sqlite_instance.get_copyrit_agent_conversations_async(limit=2)
+    second = await sqlite_instance.get_copyrit_agent_conversations_async(after=after(first), limit=2)
+    third = await sqlite_instance.get_copyrit_agent_conversations_async(after=after(second), limit=2)
 
     assert [_numbers(page) for page in (first, second, third)] == [[4, 3], [2, 1], [5]]
-    assert await sqlite_instance.get_agent_conversations_async(after=after(third), limit=2) == []
+    assert await sqlite_instance.get_copyrit_agent_conversations_async(after=after(third), limit=2) == []
 
 
-async def test_agent_conversations_come_with_their_last_message(sqlite_instance: MemoryInterface) -> None:
-    answered = AgentConversation(title="Which targets?")
-    unanswered = AgentConversation(title="Hello")
+async def test_agent_conversations_come_with_their_last_saved_message(sqlite_instance: MemoryInterface) -> None:
+    answered = CoPyRITAgentConversation(title="Which targets?")
+    unanswered = CoPyRITAgentConversation(title="Hello")
     question = _text_message(conversation=answered, role="user", text="Which targets?")
     reply = Message(
         message_pieces=[
@@ -149,10 +103,9 @@ async def test_agent_conversations_come_with_their_last_message(sqlite_instance:
         ]
     )
     lone = _text_message(conversation=unanswered, role="user", text="Hello")
-    await sqlite_instance.add_agent_conversation_async(conversation=answered, message=question)
-    await sqlite_instance.add_agent_messages_async(conversation_id=answered.id, messages=[reply])
-    await sqlite_instance.add_agent_conversation_async(conversation=unanswered, message=lone)
+    await _save_async(sqlite_instance, conversation=answered, messages=[question, reply])
+    await _save_async(sqlite_instance, conversation=unanswered, messages=[lone])
 
-    page = await sqlite_instance.get_agent_conversations_async(limit=10)
+    page = await sqlite_instance.get_copyrit_agent_conversations_async(limit=10)
 
     assert {conversation.id: last for conversation, last in page} == {answered.id: reply, unanswered.id: lone}

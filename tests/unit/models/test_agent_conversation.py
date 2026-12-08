@@ -7,19 +7,23 @@ import pytest
 from pydantic import ValidationError
 
 from pyrit.models import (
-    AgentConversation,
-    AgentLookup,
-    AgentMessageDetails,
-    AgentOperatorMessage,
-    AgentTurnEnd,
-    AgentTurnOutcome,
-    AttackPageReference,
+    CoPyRITAgentConversation,
+    CoPyRITAgentLookup,
+    CoPyRITAgentMessageContext,
+    CoPyRITAgentMessageDetails,
+    CoPyRITAgentTurnEnd,
+    CoPyRITAgentTurnOutcome,
+    CoPyRITAttackPageReference,
+    CoPyRITProposalStart,
+    CoPyRITScanProposal,
     Message,
     MessagePiece,
 )
 
 CONVERSATION_ID = "5f0c6f1e-6a51-4d0b-9a55-6d4b0f6c2a10"
 ASTRAL = "\U0001f600"  # two UTF-16 code units, like SQL Server counts NVARCHAR
+STOPPED = CoPyRITAgentTurnOutcome.STOPPED
+INTERRUPTED = CoPyRITAgentTurnOutcome.INTERRUPTED
 
 
 @pytest.mark.parametrize(
@@ -36,72 +40,142 @@ ASTRAL = "\U0001f600"  # two UTF-16 code units, like SQL Server counts NVARCHAR
 )
 def test_agent_conversation_rejects_values_the_tables_cannot_hold(fields: dict[str, str]) -> None:
     with pytest.raises(ValidationError):
-        AgentConversation.model_validate({"title": "Title", **fields})
+        CoPyRITAgentConversation.model_validate({"title": "Title", **fields})
 
 
 def test_agent_conversation_accepts_the_largest_values_the_tables_hold() -> None:
-    conversation = AgentConversation(title=ASTRAL * 100, operator=ASTRAL * 64)
+    conversation = CoPyRITAgentConversation(title=ASTRAL * 100, operator=ASTRAL * 64)
     assert conversation.title == ASTRAL * 100
 
 
-@pytest.mark.parametrize("outcome", list(AgentTurnOutcome))
-def test_turn_end_is_an_assistant_processing_error_that_reads_back(outcome: AgentTurnOutcome) -> None:
-    message = AgentTurnEnd.build_message(
-        conversation_id=CONVERSATION_ID, outcome=outcome, text="You stopped the reply."
+@pytest.mark.parametrize("outcome", list(CoPyRITAgentTurnOutcome))
+def test_turn_end_is_an_assistant_processing_error_that_reads_back(outcome: CoPyRITAgentTurnOutcome) -> None:
+    message = CoPyRITAgentTurnEnd(outcome=outcome).build_message(
+        conversation_id=CONVERSATION_ID, text="You stopped the reply."
     )
     piece = message.get_piece()
     assert (piece.role, piece.converted_value_data_type, piece.response_error) == ("assistant", "error", "processing")
     assert (piece.conversation_id, piece.converted_value) == (CONVERSATION_ID, "You stopped the reply.")
-    assert AgentTurnEnd.get_outcome(message) == outcome
+    assert piece.prompt_metadata == {"pyrit_copyrit_turn_end": {"outcome": outcome.value}}
+    assert CoPyRITAgentTurnEnd.from_message(message) == CoPyRITAgentTurnEnd(outcome=outcome)
 
 
 def test_turn_end_requires_text_to_show() -> None:
     with pytest.raises(ValueError, match="text"):
-        AgentTurnEnd.build_message(conversation_id=CONVERSATION_ID, outcome=AgentTurnOutcome.STOPPED, text=" ")
+        CoPyRITAgentTurnEnd(outcome=CoPyRITAgentTurnOutcome.STOPPED).build_message(
+            conversation_id=CONVERSATION_ID, text=" "
+        )
 
 
-def test_get_outcome_reads_an_unknown_stored_outcome_as_none() -> None:
-    message = AgentTurnEnd.build_message(
-        conversation_id=CONVERSATION_ID, outcome=AgentTurnOutcome.FAILED, text="Provider returned 401"
-    )
-    message.get_piece().prompt_metadata[AgentTurnEnd.METADATA_KEY] = "completed"
-    assert AgentTurnEnd.get_outcome(message) is None
+@pytest.mark.parametrize("stored", [{"outcome": "completed"}, {}, "stopped", None])
+def test_turn_end_reads_a_missing_or_unknown_stored_outcome_as_unset(stored: object) -> None:
+    assert CoPyRITAgentTurnEnd.from_metadata(metadata={"pyrit_copyrit_turn_end": stored}) is None
 
 
-def test_get_scans_reads_malformed_stored_scans_as_unknown() -> None:
-    message = AgentTurnEnd.build_message(
-        conversation_id=CONVERSATION_ID, outcome=AgentTurnOutcome.FAILED, text="Provider returned 401"
-    )
-    metadata = message.get_piece().prompt_metadata
-    metadata[AgentTurnEnd.SCANS_METADATA_KEY] = ["scan-1", 7]
-    assert AgentTurnEnd.get_scans(message) == ["scan-1", None]
-    metadata[AgentTurnEnd.SCANS_METADATA_KEY] = "scan-1"
-    assert AgentTurnEnd.get_scans(message) == []
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {"proposal_id": "p1"},
+        {"proposal_id": "p1", "status": "started"},
+        {"proposal_id": "p1", "status": "starting", "scenario_result_id": "s1"},
+        {"proposal_id": "p1", "status": "queued"},
+        "p1",
+    ],
+)
+def test_proposal_start_reads_an_incomplete_stored_start_as_unset(stored: object) -> None:
+    assert CoPyRITProposalStart.from_metadata(metadata={"pyrit_copyrit_proposal_start": stored}) is None
 
 
 def test_operator_message_reads_back_its_target_and_page() -> None:
-    page = AttackPageReference(kind="attack", id="6f1c2a4e-9b7d-4e3a-8c5f-2d1e0b9a7c63")
-    message = AgentOperatorMessage.build_message(
-        conversation_id=CONVERSATION_ID, text="Why did this fail?", target_registry_name="agent", page_reference=page
-    )
-    assert AgentOperatorMessage.get_target_registry_name(message) == "agent"
-    assert AgentOperatorMessage.get_page_reference(message) == page
+    page = CoPyRITAttackPageReference(kind="attack", id="6f1c2a4e-9b7d-4e3a-8c5f-2d1e0b9a7c63")
+    context = CoPyRITAgentMessageContext(target_registry_name="agent", page_reference=page)
+    message = context.build_message(conversation_id=CONVERSATION_ID, text="Why did this fail?")
+
+    assert message.get_piece().prompt_metadata == {
+        "pyrit_copyrit_message": {
+            "target_registry_name": "agent",
+            "page_reference": {"kind": "attack", "id": "6f1c2a4e-9b7d-4e3a-8c5f-2d1e0b9a7c63"},
+        }
+    }
+    assert CoPyRITAgentMessageContext.from_message(message) == context
 
 
 @pytest.mark.parametrize("stored", [{"kind": "dashboard", "id": "x"}, {"kind": "attack", "id": "not-a-uuid"}, "attack"])
-def test_get_page_reference_reads_an_unknown_stored_page_as_none(stored: object) -> None:
-    message = AgentOperatorMessage.build_message(
-        conversation_id=CONVERSATION_ID, text="Hello", target_registry_name="agent"
-    )
-    message.get_piece().prompt_metadata[AgentOperatorMessage.PAGE_REFERENCE_METADATA_KEY] = stored
-    assert AgentOperatorMessage.get_page_reference(message) is None
-    assert AgentOperatorMessage.page_notes(conversation_id=CONVERSATION_ID, message=message) == []
+def test_operator_message_reads_an_unknown_stored_page_as_unset(stored: object) -> None:
+    metadata = {"pyrit_copyrit_message": {"target_registry_name": "agent", "page_reference": stored, "added": 1}}
+    message = MessagePiece(
+        role="user", conversation_id=CONVERSATION_ID, original_value="Hello", prompt_metadata=metadata
+    ).to_message()
+
+    context = CoPyRITAgentMessageContext.from_message(message)
+
+    assert context == CoPyRITAgentMessageContext(target_registry_name="agent")
+    assert context.page_notes(conversation_id=CONVERSATION_ID) == []
 
 
 def _sequenced(message: Message, sequence: int) -> Message:
     for piece in message.message_pieces:
         piece.sequence = sequence
     return message
+
+
+def _question(text: str) -> Message:
+    return CoPyRITAgentMessageContext(target_registry_name="a").build_message(
+        conversation_id=CONVERSATION_ID, text=text
+    )
+
+
+def _reply(text: str) -> Message:
+    return MessagePiece(role="assistant", conversation_id=CONVERSATION_ID, original_value=text).to_message()
+
+
+_STARTED = CoPyRITProposalStart(proposal_id="p1", status="started", scenario_result_id="s1")
+
+
+@pytest.mark.parametrize("scan_started", [False, True], ids=["questions only", "a scan started in between"])
+def test_a_question_cut_off_before_another_question_and_its_reply_reads_as_unanswered_everywhere(
+    scan_started: bool,
+) -> None:
+    # A scan the operator started from an earlier proposal is recorded between turns, and isn't a reply.
+    between = [_STARTED.build_message(conversation_id=CONVERSATION_ID)] if scan_started else []
+    unsequenced = [_question("First"), *between, _question("Second"), _reply("Answer")]
+    messages = [_sequenced(m, i) for i, m in enumerate(unsequenced)]
+
+    sent = CoPyRITAgentTurnEnd.history_with_notes(conversation_id=CONVERSATION_ID, history=messages)
+
+    assert CoPyRITAgentMessageDetails.unanswered(messages) == [True, *[False] * len(between), False, False]
+    assert [detail.follows_unanswered for detail in CoPyRITAgentMessageDetails.describe(messages)] == [
+        False,
+        *[False] * len(between),
+        True,
+        False,
+    ]
+    assert [message.get_value() for message in sent] == [
+        "First",
+        CoPyRITAgentTurnEnd.NOTES[INTERRUPTED],
+        *[_STARTED.note()] * len(between),
+        "Second",
+        "Answer",
+    ]
+    assert CoPyRITAgentMessageDetails.last_outcome(messages) is None
+    assert CoPyRITAgentMessageDetails.last_outcome(messages[: 1 + len(between)]) is INTERRUPTED
+
+
+def test_only_a_start_left_unfinished_or_refused_tells_the_agent_so() -> None:
+    starting = CoPyRITProposalStart(proposal_id="p1", status="starting")
+    refused = CoPyRITProposalStart(proposal_id="p1", status="refused")
+    history = [
+        start.build_message(conversation_id=CONVERSATION_ID)
+        for start in (starting, refused, starting, _STARTED, CoPyRITProposalStart(proposal_id="p2", status="starting"))
+    ]
+
+    sent = CoPyRITAgentTurnEnd.history_with_notes(conversation_id=CONVERSATION_ID, history=history)
+
+    assert [message.get_value() for message in sent] == [
+        refused.note(),
+        _STARTED.note(),
+        CoPyRITProposalStart(proposal_id="p2", status="starting").note(),
+    ]
 
 
 def _call(call_id: str, name: str) -> Message:
@@ -126,24 +200,24 @@ def _output(call_id: str, output: object) -> Message:
 
 def test_describe_presents_targets_turn_ends_unanswered_questions_and_lookups() -> None:
     messages = [
-        AgentOperatorMessage.build_message(conversation_id=CONVERSATION_ID, text="First", target_registry_name="a"),
-        AgentOperatorMessage.build_message(conversation_id=CONVERSATION_ID, text="Second", target_registry_name="a"),
+        _question("First"),
+        _question("Second"),
         _call("ok", "list_attacks"),
         _output("ok", {"items": []}),
         _call("bad", "get_attack"),
         _output("bad", {"content": [], "is_error": True}),
         _call("unanswered", "get_scan"),
-        AgentTurnEnd.build_message(conversation_id=CONVERSATION_ID, outcome=AgentTurnOutcome.STOPPED, text="Stopped"),
+        CoPyRITAgentTurnEnd(outcome=STOPPED).build_message(conversation_id=CONVERSATION_ID, text="Stopped"),
     ]
-    details = AgentMessageDetails.describe([_sequenced(m, i) for i, m in enumerate(messages)])
+    details = CoPyRITAgentMessageDetails.describe([_sequenced(m, i) for i, m in enumerate(messages)])
 
     assert [detail.sequence for detail in details] == list(range(len(messages)))
     assert [detail.target_registry_name for detail in details[:3]] == ["a", "a", None]
     assert [detail.follows_unanswered for detail in details[:3]] == [False, True, False]
-    assert details[2].lookups == [AgentLookup(name="list_attacks", arguments={"id": "ok"}, failed=False)]
-    assert details[4].lookups == [AgentLookup(name="get_attack", arguments={"id": "bad"}, failed=True)]
+    assert details[2].lookups == [CoPyRITAgentLookup(name="list_attacks", arguments={"id": "ok"}, failed=False)]
+    assert details[4].lookups == [CoPyRITAgentLookup(name="get_attack", arguments={"id": "bad"}, failed=True)]
     assert details[6].lookups[0].failed
-    assert [detail.turn_end for detail in details] == [None] * 7 + [AgentTurnOutcome.STOPPED]
+    assert [detail.turn_end for detail in details] == [None] * 7 + [STOPPED]
 
 
 def _call_piece(content: dict[str, object]) -> Message:
@@ -173,20 +247,20 @@ def test_describe_marks_a_call_failed_unless_its_result_shows_it_ran_without_an_
         _call("c4", "get_attack"),
         _output("c4", "plain text"),
     ]
-    details = AgentMessageDetails.describe([_sequenced(m, i) for i, m in enumerate(messages)])
+    details = CoPyRITAgentMessageDetails.describe([_sequenced(m, i) for i, m in enumerate(messages)])
 
     assert [lookup for detail in details for lookup in detail.lookups] == [
-        AgentLookup(name="start_scenario_run", arguments={"id": "c1"}, failed=False),
-        AgentLookup(name="list_targets", arguments={"id": "c2"}, failed=True),
-        AgentLookup(name="get_target", arguments={}, failed=True),
-        AgentLookup(name="get_attack", arguments={"id": "c4"}, failed=False),
+        CoPyRITAgentLookup(name="start_scenario_run", arguments={"id": "c1"}, failed=False),
+        CoPyRITAgentLookup(name="list_targets", arguments={"id": "c2"}, failed=True),
+        CoPyRITAgentLookup(name="get_target", arguments={}, failed=True),
+        CoPyRITAgentLookup(name="get_attack", arguments={"id": "c4"}, failed=False),
     ]
 
 
 def test_describe_matches_each_result_to_the_latest_call_before_it_with_its_id() -> None:
     messages = [_call("call_0", "start_scenario_run"), _not_run_output("call_0")]
     messages += [_call("call_0", "start_scenario_run"), _output("call_0", {"id": "run-1"})]
-    details = AgentMessageDetails.describe([_sequenced(m, i) for i, m in enumerate(messages)])
+    details = CoPyRITAgentMessageDetails.describe([_sequenced(m, i) for i, m in enumerate(messages)])
 
     assert [details[0].lookups[0].failed, details[2].lookups[0].failed] == [True, False]
 
@@ -194,6 +268,75 @@ def test_describe_matches_each_result_to_the_latest_call_before_it_with_its_id()
 def test_describe_reads_calls_in_the_chat_completions_shape() -> None:
     call = {"type": "function", "id": "call-1", "function": {"name": "list_scenarios", "arguments": '{"limit":50}'}}
     messages = [_call_piece(call), _output("call-1", {"items": []})]
-    details = AgentMessageDetails.describe([_sequenced(m, i) for i, m in enumerate(messages)])
+    details = CoPyRITAgentMessageDetails.describe([_sequenced(m, i) for i, m in enumerate(messages)])
 
-    assert details[0].lookups == [AgentLookup(name="list_scenarios", arguments={"limit": 50}, failed=False)]
+    assert details[0].lookups == [CoPyRITAgentLookup(name="list_scenarios", arguments={"limit": 50}, failed=False)]
+
+
+def _start_call(call_id: str, arguments: dict[str, object]) -> Message:
+    content = {
+        "type": "function_call",
+        "call_id": call_id,
+        "name": "start_scenario_run",
+        "arguments": json.dumps(arguments),
+    }
+    return _call_piece(content)
+
+
+def _mcp_output(call_id: str, result: object, *, is_error: bool = False) -> Message:
+    return _output(
+        call_id, json.dumps({"content": [{"type": "text", "text": json.dumps(result)}], "is_error": is_error})
+    )
+
+
+def test_describe_reads_a_proposal_from_a_start_scenario_run_result_that_names_one() -> None:
+    body = {"scenario_name": "airt.jailbreak", "target_name": "chat"}
+    proposed = CoPyRITScanProposal.result_for(proposal_id="p1")
+    started = CoPyRITProposalStart(proposal_id="p1", status="started", scenario_result_id="s1")
+    messages = [
+        _start_call("c1", {"body": body}),
+        _mcp_output("c1", proposed),
+        _start_call("c2", {"body": body}),
+        _mcp_output("c2", proposed, is_error=True),
+        _call("c3", "list_scenarios"),
+        _mcp_output("c3", proposed),
+        started.build_message(conversation_id=CONVERSATION_ID),
+    ]
+    details = CoPyRITAgentMessageDetails.describe([_sequenced(m, i) for i, m in enumerate(messages)])
+
+    assert [detail.proposals for detail in details] == [[], [CoPyRITScanProposal(id="p1", request=body)], *[[]] * 5]
+    assert [detail.proposal_start for detail in details] == [None] * 6 + [started]
+    assert (
+        CoPyRITAgentTurnEnd.history_with_notes(conversation_id=CONVERSATION_ID, history=messages[-1:])[0].get_value()
+        == started.note()
+    )
+
+
+def test_other_readers_get_tool_calls_without_arguments_and_results_as_tool_and_status() -> None:
+    messages = [
+        _start_call("c1", {"body": {"scenario_name": "airt.jailbreak"}}),
+        _mcp_output("c1", CoPyRITScanProposal.result_for(proposal_id="p1")),
+        _call("c2", "list_targets"),
+        _mcp_output("c2", {"items": [{"target_registry_name": "private"}]}),
+        _call("c3", "get_target"),
+        _mcp_output("c3", {"detail": "not found"}, is_error=True),
+        _output("orphan", "private"),
+    ]
+
+    summarized = CoPyRITAgentMessageDetails.messages_for_other_readers(messages)
+
+    outputs = [json.loads(summarized[index].get_value()) for index in (1, 3, 5, 6)]
+    assert [output.get("call_id") for output in outputs] == ["c1", "c2", "c3", "orphan"]
+    assert [json.loads(output["output"]) for output in outputs] == [
+        {"tool": "start_scenario_run", "status": "proposed"},
+        {"tool": "list_targets", "status": "succeeded"},
+        {"tool": "get_target", "status": "failed"},
+        {"tool": None, "status": "failed"},
+    ]
+    calls = [json.loads(summarized[index].get_value()) for index in (0, 2, 4)]
+    assert [(call["call_id"], call["name"], call["arguments"]) for call in calls] == [
+        ("c1", "start_scenario_run", "{}"),
+        ("c2", "list_targets", "{}"),
+        ("c3", "get_target", "{}"),
+    ]
+    assert "private" in messages[3].get_value()

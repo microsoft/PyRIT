@@ -80,7 +80,7 @@ async def get_label_options(  # pyrit-async-suffix-exempt
         return LabelOptionsResponse(source=source, labels=labels, **attribution)
 
     if source == "agent_conversations":
-        operators = await memory.get_agent_conversation_operators_async()
+        operators = await memory.get_copyrit_agent_conversation_operators_async()
         return LabelOptionsResponse(source=source, labels={"operator": operators})
 
     labels = await memory.get_unique_scenario_labels_async()

@@ -2,11 +2,10 @@
 # Licensed under the MIT license.
 
 """
-Add agent conversations and their messages.
+Add Co-PyRIT agent conversations.
 
-Creates ``AgentConversationEntries`` for each conversation's header and
-``AgentMessageEntries`` for its messages, one serialized ``MessagePiece`` per row.
-Agent messages are kept apart from ``PromptMemoryEntries``.
+Creates ``AgentConversationEntries`` for each conversation's header. Its messages are
+``PromptMemoryEntries`` rows with the conversation's ID.
 
 Revision ID: ffd3cf3adbd9
 Revises: e01744b2524b
@@ -28,7 +27,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    """Create the agent conversation and message tables."""
+    """Create the agent conversation table."""
     op.create_table(
         "AgentConversationEntries",
         sa.Column("id", CustomUUID(), primary_key=True),
@@ -45,28 +44,10 @@ def upgrade() -> None:
         ["operator", "updated_at", "id"],
     )
     op.create_index("ix_AgentConversationEntries_updated_at_id", "AgentConversationEntries", ["updated_at", "id"])
-    op.create_table(
-        "AgentMessageEntries",
-        sa.Column("id", CustomUUID(), primary_key=True),
-        sa.Column("conversation_id", CustomUUID(), nullable=False),
-        sa.Column("sequence", sa.INTEGER(), nullable=False),
-        sa.Column("piece", sa.JSON(), nullable=False),
-        sa.Column("pyrit_version", sa.String(), nullable=True),
-        sa.ForeignKeyConstraint(
-            ["conversation_id"], ["AgentConversationEntries.id"], name="fk_agent_messages_conversation"
-        ),
-    )
-    op.create_index(
-        "ix_AgentMessageEntries_conversation_sequence_id",
-        "AgentMessageEntries",
-        ["conversation_id", "sequence", "id"],
-    )
 
 
 def downgrade() -> None:
-    """Drop the agent conversation and message tables."""
-    op.drop_index("ix_AgentMessageEntries_conversation_sequence_id", table_name="AgentMessageEntries")
-    op.drop_table("AgentMessageEntries")
+    """Drop the agent conversation table."""
     op.drop_index("ix_AgentConversationEntries_updated_at_id", table_name="AgentConversationEntries")
     op.drop_index("ix_AgentConversationEntries_operator_updated_at_id", table_name="AgentConversationEntries")
     op.drop_table("AgentConversationEntries")

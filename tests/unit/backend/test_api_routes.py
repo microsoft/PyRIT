@@ -2936,7 +2936,7 @@ class TestLabelsRoutes:
         """Test that agent conversation labels list the operators of saved agent conversations."""
         with patch("pyrit.backend.routes.labels.CentralMemory") as mock_central_memory:
             mock_memory = MagicMock(spec=MemoryInterface)
-            mock_memory.get_agent_conversation_operators_async = AsyncMock(return_value=["alice", "bob"])
+            mock_memory.get_copyrit_agent_conversation_operators_async = AsyncMock(return_value=["alice", "bob"])
             mock_central_memory.get_memory_instance.return_value = mock_memory
 
             response = client.get("/api/labels?source=agent_conversations")

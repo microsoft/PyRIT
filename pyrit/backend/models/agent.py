@@ -6,14 +6,19 @@ REST request and response types for the agent endpoints.
 """
 
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
 
 from pyrit.backend.models.attacks import MessageView
 from pyrit.backend.models.common import IdentifierStr, PaginationInfo
-from pyrit.models import AgentMessageDetails, AgentPageReference, AgentTurnOutcome
+from pyrit.models import (
+    CoPyRITAgentLookup,
+    CoPyRITAgentMessageDetails,
+    CoPyRITAgentTurnOutcome,
+    CoPyRITPageReference,
+)
 from pyrit.models.agent_conversation import utf16_bound
 
 MAX_AGENT_MESSAGE_LENGTH = 8_000
@@ -43,7 +48,7 @@ class AgentTurnRequest(BaseModel):
     operator: Annotated[str, utf16_bound(128)] | None = Field(
         None, description="The labels bar's operator label, shown on a new conversation; ignored with sign-in"
     )
-    page_reference: AgentPageReference | None = Field(
+    page_reference: CoPyRITPageReference | None = Field(
         None, description="The attack, scan, or other page the operator is viewing, to tell the agent"
     )
 
@@ -68,7 +73,7 @@ class AgentConversationSummary(BaseModel):
 class AgentConversationListItem(AgentConversationSummary):
     """A listed agent conversation."""
 
-    last_state: Literal["responding"] | AgentTurnOutcome | None = Field(
+    last_state: Literal["responding"] | CoPyRITAgentTurnOutcome | None = Field(
         None, description="Whether a turn is running or how the last turn ended without a reply; null after a reply"
     )
 
@@ -80,20 +85,14 @@ class AgentConversationListResponse(BaseModel):
     pagination: PaginationInfo = Field(..., description="Pagination metadata")
 
 
-class AgentLookupView(BaseModel):
-    """A lookup the running turn has finished."""
-
-    name: str = Field(..., description="The tool called")
-    arguments: dict[str, Any] = Field(..., description="The arguments it was called with")
-    failed: bool = Field(..., description="Whether the tool reported an error")
-
-
 class ActiveAgentTurnView(BaseModel):
     """The conversation's running turn."""
 
     id: UUID = Field(..., description="The turn, for Stop")
     target_registry_name: str = Field(..., description="Registry name of the turn's agent target")
-    lookups: list[AgentLookupView] = Field(..., description="The lookups the turn has finished so far, oldest first")
+    lookups: list[CoPyRITAgentLookup] = Field(
+        ..., description="The tool calls of the rounds the turn has finished so far, oldest first"
+    )
 
 
 class AgentConversationResponse(BaseModel):
@@ -101,7 +100,7 @@ class AgentConversationResponse(BaseModel):
 
     conversation: AgentConversationSummary = Field(..., description="The conversation's header")
     messages: list[MessageView] = Field(..., description="Messages after the requested sequence, oldest first")
-    message_details: list[AgentMessageDetails] = Field(
+    message_details: list[CoPyRITAgentMessageDetails] = Field(
         ..., description="What each returned message means for the conversation, in the same order"
     )
     active_turn: ActiveAgentTurnView | None = Field(None, description="The running turn, if any")

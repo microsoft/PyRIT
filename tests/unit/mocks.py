@@ -52,7 +52,12 @@ from pyrit.prompt_target import (
     limit_requests_per_minute,
 )
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
-from pyrit.prompt_target.common.tool_loop import ToolDispatchResult, make_tool_result_piece
+from pyrit.prompt_target.common.tool_loop import (
+    PendingToolCall,
+    ToolDispatchResult,
+    dispatch_tool_call_async,
+    run_tool_loop_async,
+)
 from pyrit.scenario import ScenarioTechnique, TechniqueRequirements
 
 T = TypeVar("T")
@@ -590,8 +595,8 @@ class MockAgentTarget(MockPromptTarget):
     An eligible agent target that records each conversation it receives and can hold, fail, or script its reply.
 
     A copy made by the registry records into, and replies as, the target it was copied from. With ``calls``, a
-    send runs them through its tool providers before it holds, then replies after their calls and results, as a
-    tool loop does. Each copy records itself in ``released`` when it's released.
+    send runs them through its tool providers in the shared tool loop, one call per round, before it holds, then
+    replies after their calls and results. Each copy records itself in ``released`` when it's released.
     """
 
     RUNS_TOOLS_LOCALLY = True
@@ -644,47 +649,64 @@ class MockAgentTarget(MockPromptTarget):
         source = self._source
         source.received.append(normalized_conversation)
         request = normalized_conversation[-1].get_piece()
-        lookups = await self._run_calls_async(calls=source.calls, request=request)
-        source.entered.set()
-        if source.hold is not None:
-            await source.hold.wait()
-        if source.error is not None:
-            raise source.error
-        if source.respond is not None:
-            return [*lookups, *source.respond(request)]
-        reply = MessagePiece(
-            role="assistant", conversation_id=request.conversation_id, original_value=f"Reply {len(source.received)}"
-        )
-        return [*lookups, reply.to_message()]
+        scripted_calls = iter(enumerate(source.calls, start=1))
 
-    async def _run_calls_async(
-        self, *, calls: Sequence[tuple[str, dict[str, object]]], request: MessagePiece
-    ) -> list[Message]:
-        if not calls:
-            return []
-        tools = {tool.name: tool for tool in await collect_tools_async(providers=self.tool_providers)}
-        messages: list[Message] = []
-        for index, (name, arguments) in enumerate(calls, start=1):
-            tools[name].validate_arguments(arguments=arguments)
-            output = await tools[name].execute_async(arguments=arguments)
-            call = MessagePiece(
-                role="assistant",
-                conversation_id=request.conversation_id,
-                original_value=json.dumps(
-                    {
-                        "type": "function_call",
-                        "call_id": f"call_{index}",
-                        "name": name,
-                        "arguments": json.dumps(arguments),
-                    }
-                ),
-                original_value_data_type="function_call",
+        async def send_async(working: Sequence[Message]) -> Message:
+            scripted = next(scripted_calls, None)
+            if scripted is not None:
+                index, (name, arguments) = scripted
+                return self._call_message(call_id=f"call_{index}", name=name, arguments=arguments, request=request)
+            source.entered.set()
+            if source.hold is not None:
+                await source.hold.wait()
+            if source.error is not None:
+                raise source.error
+            reply = f"Reply {len(source.received)}"
+            return MessagePiece(
+                role="assistant", conversation_id=request.conversation_id, original_value=reply
+            ).to_message()
+
+        responses = await run_tool_loop_async(
+            conversation=normalized_conversation,
+            request_piece=request,
+            send_async=send_async,
+            find_calls=self._find_calls,
+            dispatch_async=self._dispatch_async,
+            max_tool_rounds=self.max_tool_rounds,
+        )
+        if source.respond is not None:
+            return [*responses[:-1], *source.respond(request)]
+        return responses
+
+    async def _dispatch_async(self, call: PendingToolCall) -> ToolDispatchResult:
+        async def resolve_tools_async() -> tuple[Sequence[Tool], dict[str, Any]]:
+            return await collect_tools_async(providers=self.tool_providers), {}
+
+        return await dispatch_tool_call_async(call=call, resolve_tools_async=resolve_tools_async)
+
+    @staticmethod
+    def _call_message(*, call_id: str, name: str, arguments: dict[str, object], request: MessagePiece) -> Message:
+        content = {"type": "function_call", "call_id": call_id, "name": name, "arguments": json.dumps(arguments)}
+        return MessagePiece(
+            role="assistant",
+            conversation_id=request.conversation_id,
+            original_value=json.dumps(content),
+            original_value_data_type="function_call",
+        ).to_message()
+
+    @staticmethod
+    def _find_calls(response: Message) -> list[PendingToolCall]:
+        sections = [
+            json.loads(piece.converted_value)
+            for piece in response.message_pieces
+            if piece.converted_value_data_type == "function_call"
+        ]
+        return [
+            PendingToolCall(
+                call_id=section["call_id"], name=section["name"], arguments=section["arguments"], section=section
             )
-            result = make_tool_result_piece(
-                result=ToolDispatchResult(output=output, invoked=True), call_id=f"call_{index}", reference_piece=request
-            )
-            messages += [call.to_message(), Message(message_pieces=[result])]
-        return messages
+            for section in sections
+        ]
 
 
 async def get_azure_sql_memory_async() -> AsyncGenerator[AzureSQLMemory, None]:

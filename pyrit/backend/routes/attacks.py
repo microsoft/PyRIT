@@ -309,7 +309,7 @@ async def get_converter_options() -> ConverterOptionsResponse:  # pyrit-async-su
     status_code=status.HTTP_201_CREATED,
     responses={
         400: {"model": ProblemDetail, "description": "Invalid request"},
-        404: {"model": ProblemDetail, "description": "Target or converter not found"},
+        404: {"model": ProblemDetail, "description": "Target, converter, or attack source conversation not found"},
         422: {"model": ProblemDetail, "description": "Validation error"},
     },
 )
@@ -318,7 +318,7 @@ async def create_attack(request: CreateAttackRequest) -> CreateAttackResponse:  
     Create a new attack.
 
     Establishes a new attack session with the specified target.
-    Optionally specify source_conversation_id and cutoff_index to branch from an existing conversation.
+    Optionally specify source_conversation_id and cutoff_index to branch from a conversation of an attack.
 
     Returns:
         CreateAttackResponse: The created attack details.

@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from pyrit.backend.services.agent_targets import AgentTargetService
-from pyrit.backend.services.agent_tools import AgentLookupRecorder
+from pyrit.backend.services.agent_tools import AgentToolProvider
 from pyrit.models import PromptDataType, TargetCapabilities
 from pyrit.prompt_target import (
     ClaudeChatTarget,
@@ -21,6 +21,7 @@ from pyrit.prompt_target import (
     OpenAICompletionTarget,
     OpenAIResponseTarget,
     PromptTarget,
+    TargetConfiguration,
     Tool,
 )
 from pyrit.prompt_target.common.tool_call_history import TOOL_CALL_INPUT_MODALITIES
@@ -47,12 +48,23 @@ class _RemoteToolsTarget(MockAgentTarget):
 
 
 class _NoToolProvidersTarget(MockPromptTarget):
-    """Runs tools locally but can't be given the agent's tool providers."""
+    """Runs tools locally on a model that supports them, but can't be given the agent's tool providers."""
 
     RUNS_TOOLS_LOCALLY = True
 
     def __init__(self, *, tools: Sequence[Tool] | None = None, max_tool_rounds: int = 10) -> None:
-        super().__init__()
+        super().__init__(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(
+                    supports_multi_turn=True,
+                    supports_system_prompt=True,
+                    input_modalities=_TEXT | TOOL_CALL_INPUT_MODALITIES,
+                )
+            )
+        )
+
+    def get_reconstruction_parameters(self) -> dict[str, object]:
+        return {}
 
 
 def _detected_target(
@@ -100,9 +112,8 @@ class TestAgentTargetExclusionReason:
         [
             lambda: OpenAICompletionTarget(model_name="davinci-002", endpoint=_ENDPOINT, api_key=_API_KEY),
             _RemoteToolsTarget,
-            _NoToolProvidersTarget,
         ],
-        ids=["openai completion", "returns tool calls to its caller", "no tool providers"],
+        ids=["openai completion", "returns tool calls to its caller"],
     )
     def test_targets_without_a_tool_loop_are_excluded(self, make_target: Callable[[], PromptTarget]) -> None:
         reason = AgentTargetService.get_exclusion_reason(target=make_target())
@@ -110,20 +121,20 @@ class TestAgentTargetExclusionReason:
         assert reason == AgentTargetService.NO_TOOL_LOOP_REASON
 
     @pytest.mark.parametrize(
-        ("missing", "expected"),
-        [
-            ({"tool_calls": False}, "tool calls"),
-            ({"system_prompt": False, "multi_turn": False}, "system prompts or multi-turn conversations"),
-            (
-                {"tool_calls": False, "system_prompt": False, "multi_turn": False},
-                "tool calls, system prompts, or multi-turn conversations",
-            ),
-        ],
+        "missing",
+        [{"tool_calls": False}, {"system_prompt": False}, {"multi_turn": False}],
+        ids=["tool calls", "system prompts", "multi-turn conversations"],
     )
-    def test_detected_model_names_each_missing_capability(self, missing: dict[str, bool], expected: str) -> None:
+    def test_a_model_not_known_to_meet_the_agents_requirements_is_excluded(self, missing: dict[str, bool]) -> None:
         reason = AgentTargetService.get_exclusion_reason(target=_detected_target(**missing))
 
-        assert reason == f"Its model isn't known to support {expected}. Run Auto-detect capabilities."
+        assert reason == AgentTargetService.MISSING_CAPABILITIES_REASON
+
+    def test_a_target_that_cant_take_the_agents_tool_providers_is_excluded_with_the_refusal(self) -> None:
+        reason = AgentTargetService.get_exclusion_reason(target=_NoToolProvidersTarget())
+
+        assert reason is not None
+        assert reason.startswith("It can't be copied for the agent: _NoToolProvidersTarget doesn't take")
 
     def test_top_level_temperature_in_extra_body_is_excluded_with_the_refusal(self) -> None:
         target = OpenAIResponseTarget(
@@ -164,15 +175,17 @@ def test_a_turn_copy_keeps_none_of_the_source_targets_own_tools_or_tool_settings
         fail_on_missing_function=True,
         extra_body_parameters={"tools": [{"type": "web_search"}], "tool_choice": "required", "reasoning": {}},
     )
-    provider = AgentLookupRecorder(toolset=MockRestToolset(), authorization=None)
+    provider = AgentToolProvider(toolset=MockRestToolset(), authorization=None)
     registry = TargetRegistry.get_registry_singleton()
 
-    params = AgentTargetService.get_copy_parameters(target=source, tool_providers=[provider], max_tool_rounds=10)
-    copied = registry.get_reconstruction_parameters(registry.recreate_instance(source=source, params=params))
+    copied = registry.get_reconstruction_parameters(
+        AgentTargetService.copy_for_turn(target=source, tool_providers=[provider])
+    )
 
     assert copied["tools"] is None
     assert copied["custom_functions"] is None
     assert copied["execute_tools"] is True
     assert copied["fail_on_missing_function"] is False
     assert copied["tool_providers"] == [provider]
+    assert copied["max_tool_rounds"] == AgentTargetService.MAX_TOOL_ROUNDS
     assert copied["extra_body_parameters"] == {"reasoning": {}}

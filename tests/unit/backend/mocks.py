@@ -5,7 +5,7 @@
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Collection, Mapping
+from collections.abc import AsyncGenerator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -21,7 +21,9 @@ from pyrit.models import (
     AttackResult,
     CapabilityName,
     ComponentIdentifier,
+    CoPyRITAgentConversation,
     Finding,
+    Message,
 )
 from pyrit.prompt_target import PromptTarget
 from unit.async_utils import TEST_WATCHDOG_SECONDS
@@ -32,6 +34,15 @@ async def read_finding_async(*, memory: MemoryInterface, finding: Finding) -> Fi
     stored = await memory.get_finding_async(operation_id=finding.operation_id, finding_id=finding.id)
     assert stored is not None
     return stored
+
+
+async def save_agent_conversation_async(
+    *, memory: MemoryInterface, conversation: CoPyRITAgentConversation, messages: Sequence[Message]
+) -> None:
+    """Save an agent conversation as the agent service does: its messages, then its header."""
+    for message in messages:
+        await memory.add_message_to_memory_async(request=message)
+    await memory.add_copyrit_agent_conversation_async(conversation=conversation)
 
 
 class MockRestToolset:

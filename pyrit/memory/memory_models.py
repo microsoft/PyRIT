@@ -44,7 +44,6 @@ from pyrit.memory.analytics_sql import ResolvedAttackIdentifierHash
 from pyrit.models import (
     MEDIA_PATH_DATA_TYPES,
     SEED_RESPONSE_JSON_SCHEMA_METADATA_KEY,
-    AgentConversation,
     AtomicAttackEvaluationIdentifier,
     AtomicAttackIdentifier,
     AttackIdentifier,
@@ -60,6 +59,7 @@ from pyrit.models import (
     ConversationRetry,
     ConversationType,
     ConverterIdentifier,
+    CoPyRITAgentConversation,
     DecompositionPath,
     EvaluationIdentifier,
     Finding,
@@ -588,7 +588,10 @@ class FindingEvidenceEntry(Base):
 
 
 class AgentConversationEntry(Base):
-    """A saved agent conversation's header. Its messages are ``AgentMessageEntry`` rows."""
+    """
+    A saved Co-PyRIT agent conversation's header. Its messages are ``PromptMemoryEntry`` rows with its ID as their
+    conversation ID.
+    """
 
     __tablename__ = "AgentConversationEntries"
     __table_args__ = (
@@ -605,9 +608,9 @@ class AgentConversationEntry(Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     pyrit_version: Mapped[str | None] = mapped_column(String, nullable=True)
 
-    def __init__(self, conversation: AgentConversation) -> None:
+    def __init__(self, conversation: CoPyRITAgentConversation) -> None:
         """Store a validated conversation header."""
-        validated = AgentConversation.model_validate(conversation.model_dump())
+        validated = CoPyRITAgentConversation.model_validate(conversation.model_dump())
         self.id = validated.id
         self.operator = validated.operator
         self.owner_principal = validated.owner_principal
@@ -616,62 +619,20 @@ class AgentConversationEntry(Base):
         self.updated_at = validated.updated_at.astimezone(UTC)
         self.pyrit_version = pyrit.__version__
 
-    def get_agent_conversation(self) -> AgentConversation:
+    def get_copyrit_agent_conversation(self) -> CoPyRITAgentConversation:
         """
         Rebuild the conversation header.
 
         Returns:
-            AgentConversation: The stored header.
+            CoPyRITAgentConversation: The stored header.
         """
-        return AgentConversation(
+        return CoPyRITAgentConversation(
             id=self.id,
             operator=self.operator,
             owner_principal=self.owner_principal,
             title=self.title,
             created_at=self.created_at,
             updated_at=self.updated_at,
-        )
-
-
-class AgentMessageEntry(Base):
-    """
-    One piece of an agent conversation's messages, stored as a serialized ``MessagePiece``.
-
-    Agent messages have their own table, so attack queries, scoring, and analytics over
-    ``PromptMemoryEntries`` never see them. The piece's ID, conversation, and sequence are columns;
-    the rest of the piece is the ``piece`` JSON.
-    """
-
-    __tablename__ = "AgentMessageEntries"
-    __table_args__ = (Index("ix_AgentMessageEntries_conversation_sequence_id", "conversation_id", "sequence", "id"),)
-
-    id: Mapped[uuid.UUID] = mapped_column(CustomUUID, primary_key=True)
-    conversation_id: Mapped[uuid.UUID] = mapped_column(
-        CustomUUID, ForeignKey(f"{AgentConversationEntry.__tablename__}.id"), nullable=False
-    )
-    sequence: Mapped[int] = mapped_column(INTEGER, nullable=False)
-    piece: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
-    pyrit_version: Mapped[str | None] = mapped_column(String, nullable=True)
-
-    def __init__(self, piece: MessagePiece) -> None:
-        """Store a message piece."""
-        self.id = piece.id
-        self.conversation_id = uuid.UUID(piece.conversation_id)
-        self.sequence = piece.sequence
-        self.piece = piece.model_dump(mode="json", exclude={"id", "conversation_id", "sequence"})
-        self.pyrit_version = pyrit.__version__
-
-    def get_message_piece(self) -> MessagePiece:
-        """
-        Rebuild the message piece.
-
-        Returns:
-            MessagePiece: The stored piece.
-        """
-        # A row saved by a newer PyRIT may hold fields this version's MessagePiece doesn't have.
-        known = {key: value for key, value in self.piece.items() if key in MessagePiece.model_fields}
-        return MessagePiece.model_validate(
-            {**known, "id": self.id, "conversation_id": str(self.conversation_id), "sequence": self.sequence}
         )
 
 
