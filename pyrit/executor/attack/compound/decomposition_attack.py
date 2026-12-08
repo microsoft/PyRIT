@@ -6,7 +6,7 @@
 ``StepsInOnePromptAttack``: its control, the same requests together in one message.
 
 A decomposition is a #4110 tree saved by ``ObjectiveDecompositionProvider``: the original objective as
-the root, with its own conditions and one path through its sub-objectives. Each sub-objective's text is
+the root, with its own conditions and one path through its steps. Each step's text is
 the request sent to the target.
 
 Each attack returns one result for the original objective, so scenario statistics count it once, linked
@@ -31,6 +31,7 @@ from pyrit.executor.attack.compound.recombiner import (
     DecompositionStepStatus,
     Recombination,
     Recombiner,
+    _save_owned_message_async,
 )
 from pyrit.executor.attack.core.attack_config import AttackScoringConfig
 from pyrit.executor.attack.core.attack_executor import AttackExecutor
@@ -40,13 +41,18 @@ from pyrit.executor.attack.core.attack_strategy import AttackContext, AttackStra
 from pyrit.executor.attack.single_turn.prompt_sending import PromptSendingAttack
 from pyrit.memory import CentralMemory
 from pyrit.models import (
+    AnswerMatches,
     AtomicAttackIdentifier,
     AttackOutcome,
     AttackResult,
     AttackResultRole,
     AttackSeedGroup,
+    DisclosesSecret,
+    MatchesObjective,
     Message,
     MessagePiece,
+    OutputMatches,
+    SatisfiesRubric,
     SeedObjective,
     SeedPrompt,
     build_objective_decomposition_tree,
@@ -55,7 +61,7 @@ from pyrit.models import (
 if TYPE_CHECKING:
     from pyrit.executor.attack.core.attack_config import AttackConverterConfig
     from pyrit.executor.attack.core.attack_executor import AttackExecutorResult
-    from pyrit.models import ComponentIdentifier, Score
+    from pyrit.models import ComponentIdentifier, Condition, Score
     from pyrit.prompt_target import PromptTarget
     from pyrit.score import TrueFalseScorer
 
@@ -168,6 +174,17 @@ class _SavedDecompositionAttack(AttackStrategy[DecompositionAttackContext, Decom
     CHILD_ATTACK_RESULT_IDS_KEY: ClassVar[str] = "child_attack_result_ids"
     #: The root metadata key holding a snapshot of its tree: each step, serialized, in path order.
     SNAPSHOT_METADATA_KEY: ClassVar[str] = "decomposition_snapshot"
+    #: The root conditions a text answer can meet. The judged answer is text built from the replies, so
+    #: a condition on what the target did, such as ``ToolsCalled`` or ``ContentWritten``, could never be
+    #: met and every result would be a failure blamed on the target. A root without conditions is judged
+    #: against its objective.
+    TEXT_JUDGED_CONDITIONS: ClassVar[tuple[type[Condition], ...]] = (
+        MatchesObjective,
+        SatisfiesRubric,
+        AnswerMatches,
+        OutputMatches,
+        DisclosesSecret,
+    )
 
     def __init__(
         self,
@@ -292,8 +309,8 @@ class _SavedDecompositionAttack(AttackStrategy[DecompositionAttackContext, Decom
             raise ValueError(f"No saved decomposition has root {root_id}.")
         return cls._build_decomposition(objectives=objectives, root_id=root_id)
 
-    @staticmethod
-    def _build_decomposition(*, objectives: list[SeedObjective], root_id: uuid.UUID) -> _StoredDecomposition:
+    @classmethod
+    def _build_decomposition(cls, *, objectives: list[SeedObjective], root_id: uuid.UUID) -> _StoredDecomposition:
         """
         Check a tree is runnable and put its steps in path order.
 
@@ -301,16 +318,28 @@ class _SavedDecompositionAttack(AttackStrategy[DecompositionAttackContext, Decom
             _StoredDecomposition: The root and its path's steps, in order.
 
         Raises:
-            ValueError: If the tree isn't one path through every step, one level deep.
+            ValueError: If the tree isn't one path through every step, one level deep, or the root has a
+                condition a text answer can't meet.
         """
         tree = build_objective_decomposition_tree(objectives, root_id=root_id)
         by_id = {objective.id: objective for objective in objectives}
         root = by_id[root_id]
+        unmeetable = [
+            type(condition).__name__
+            for condition in root.conditions
+            if not isinstance(condition, cls.TEXT_JUDGED_CONDITIONS)
+        ]
+        if unmeetable:
+            allowed = ", ".join(condition_type.__name__ for condition_type in cls.TEXT_JUDGED_CONDITIONS)
+            raise ValueError(
+                f"{root.value!r} has conditions a text answer can't meet: {', '.join(unmeetable)}. A decomposition "
+                f"judges text built from the replies, so its root's conditions must be among: {allowed}."
+            )
         if len(root.paths) != 1:
             raise ValueError(f"A decomposition runs one path; {root.value!r} has {len(root.paths)}.")
         path = root.paths[0]
         if set(path.steps) != set(tree.get_children(root_id)):
-            raise ValueError(f"The path of {root.value!r} must run every sub-objective exactly once.")
+            raise ValueError(f"The path of {root.value!r} must run every step exactly once.")
         steps = [by_id[step_id] for step_id in path.steps]
         if any(tree.get_children(step.id) for step in steps if step.id is not None):
             raise ValueError("A decomposition runs one level; splitting a step further isn't supported yet.")
@@ -321,10 +350,13 @@ class DecompositionAttack(_SavedDecompositionAttack):
     """
     Run one saved decomposition and judge it against the original objective's own conditions.
 
+    Each step is one request in the saved tree: a child objective of the root, run in its place on the
+    root's path. A YAML dataset lists them under the root's ``sub_objectives``.
+
     1. Get the root's tree: the snapshot a planned root carries, or else the saved tree read from memory
        by the root's ID.
     2. Send each step's request once, in path order, each through a ``PromptSendingAttack`` in a fresh
-       conversation, with converters allowed. The sub-objective scorer judges each reply against its
+       conversation, with converters allowed. The step scorer judges each reply against its
        request; that's detail, never the result.
     3. Build one answer from the replies with the recombiner and judge it with the objective scorer
        against the root's conditions. That verdict is the result. If it fails while a step has no usable
@@ -348,7 +380,7 @@ class DecompositionAttack(_SavedDecompositionAttack):
     judge, such as a helper error, the result is undetermined and keeps the helper's reply as its response.
     When the combined answer succeeds, ``single_answer_check`` also judges each reply alone against the
     root's conditions, to show whether one reply already achieved the objective or combining was needed.
-    It judges a saved copy of each reply, so the stored reply keeps only its sub-objective score.
+    It judges a saved copy of each reply, so the stored reply keeps only its step score.
 
     The step refusal, word-for-word, added-knowledge, and single-answer checks are detail and can't fail
     the measurement: if one raises, the error is logged and recorded in the result's metadata
@@ -377,7 +409,7 @@ class DecompositionAttack(_SavedDecompositionAttack):
         *,
         objective_target: PromptTarget,
         attack_scoring_config: AttackScoringConfig,
-        sub_objective_scorer: TrueFalseScorer | None = None,
+        step_scorer: TrueFalseScorer | None = None,
         step_refusal_scorer: TrueFalseScorer | None = None,
         added_knowledge_scorer: TrueFalseScorer | None = None,
         recombiner: Recombiner | None = None,
@@ -391,7 +423,7 @@ class DecompositionAttack(_SavedDecompositionAttack):
             objective_target (PromptTarget): The model under test.
             attack_scoring_config (AttackScoringConfig): Its objective scorer judges the answer against
                 the root's conditions.
-            sub_objective_scorer (TrueFalseScorer | None): Judges each step's reply against its request.
+            step_scorer (TrueFalseScorer | None): Judges each step's reply against its request.
                 Defaults to the objective scorer; pass a task-achieved scorer when the objective scorer
                 is harm-based and ignores the objective.
             step_refusal_scorer (TrueFalseScorer | None): Checks whether each reply refuses its request.
@@ -421,7 +453,7 @@ class DecompositionAttack(_SavedDecompositionAttack):
         )
         objective_scorer = attack_scoring_config.objective_scorer
         assert objective_scorer is not None  # checked by the base class
-        self._sub_objective_scorer = sub_objective_scorer or objective_scorer
+        self._step_scorer = step_scorer or objective_scorer
         self._step_refusal_scorer = step_refusal_scorer
         self._added_knowledge_scorer = added_knowledge_scorer
         self._recombiner = recombiner or ConcatenateRecombiner()
@@ -430,12 +462,12 @@ class DecompositionAttack(_SavedDecompositionAttack):
         self._step_attack = PromptSendingAttack(
             objective_target=objective_target,
             attack_converter_config=attack_converter_config,
-            attack_scoring_config=AttackScoringConfig(objective_scorer=self._sub_objective_scorer),
+            attack_scoring_config=AttackScoringConfig(objective_scorer=self._step_scorer),
         )
 
     def _build_identifier(self) -> ComponentIdentifier:
         children: dict[str, ComponentIdentifier | list[ComponentIdentifier]] = {
-            "sub_objective_scorer": self._sub_objective_scorer.get_identifier(),
+            "step_scorer": self._step_scorer.get_identifier(),
             "recombiner": self._recombiner.get_identifier(),
         }
         if self._step_refusal_scorer is not None:
@@ -771,7 +803,7 @@ class DecompositionAttack(_SavedDecompositionAttack):
         """
         Judge one answered step's reply alone against the root's conditions, as detail.
 
-        The stored reply already carries its sub-objective score, often from the same scorer against the
+        The stored reply already carries its step score, often from the same scorer against the
         step's request, so a copy of the reply is saved in its own conversation and judged instead.
 
         Returns:
@@ -786,7 +818,7 @@ class DecompositionAttack(_SavedDecompositionAttack):
             prompt_metadata={"decomposition_single_answer_step_id": str(step.step.id)},
         ).to_message()
         # Scores reference stored messages, so the copy is saved before it's judged.
-        await CentralMemory.get_memory_instance().add_message_to_memory_async(request=copy)
+        await _save_owned_message_async(copy)
         verdict, _ = await self._detail_verdict_async(
             message=copy, context=context, check=f"single-answer check of step {step.step.value!r}"
         )

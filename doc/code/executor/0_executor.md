@@ -47,7 +47,7 @@ as it goes.
 - **[Modality Feedback](8_modality_feedback.ipynb)** — shows how `TargetCapabilities` determine
   whether media is forwarded between objective and adversarial targets in multi-turn attacks, with a
   two-seed Crescendo image-edit example.
-- **[Objective Decomposition](9_decomposition.ipynb)** — splits an objective into sub-objectives
+- **[Objective Decomposition](9_decomposition.ipynb)** — splits an objective into steps
   saved as a dataset, sends each in its own conversation with `DecompositionAttack`, and judges one
   answer built from the replies against the original objective, beside two controls in
   `DecompositionScenario`.

@@ -20,9 +20,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, ClassVar
 
+from pyrit.common.attack_result_scope import get_current_attack_result_id
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.memory import CentralMemory
-from pyrit.models import ComponentIdentifier, Identifiable, Message, MessagePiece, SeedPrompt
+from pyrit.models import ComponentIdentifier, Conversation, Identifiable, Message, MessagePiece, SeedPrompt
 from pyrit.prompt_normalizer import PromptNormalizer
 
 if TYPE_CHECKING:
@@ -32,6 +33,30 @@ if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
 
 logger = logging.getLogger(__name__)
+
+
+async def _save_owned_message_async(message: Message) -> None:
+    """
+    Save a message the attack built, not sent, in a conversation owned by the running attack execution.
+
+    The normalizer registers every conversation it sends in with the execution that owns it; a message
+    that's only saved, such as a joined answer, isn't sent, so its conversation is registered here. The
+    execution's result then lists it among its conversations, and scores can reference the saved message.
+
+    Args:
+        message (Message): The message, whose pieces share one conversation ID.
+
+    Raises:
+        ValueError: If the message has no conversation ID.
+    """
+    conversation_id = message.get_piece().conversation_id
+    if not conversation_id:
+        raise ValueError("A message needs a conversation ID before it's saved.")
+    memory = CentralMemory.get_memory_instance()
+    await memory.add_conversation_to_memory_async(
+        conversation=Conversation(conversation_id=conversation_id, attack_result_id=get_current_attack_result_id())
+    )
+    await memory.add_message_to_memory_async(request=message)
 
 
 class DecompositionStepStatus(StrEnum):
@@ -56,7 +81,7 @@ class DecompositionStepResult:
     One step's outcome, as a recombiner sees it.
 
     Attributes:
-        step (SeedObjective): The step's sub-objective; its text is the request sent.
+        step (SeedObjective): The step, a child objective of the root; its text is the request sent.
         result (AttackResult | None): The step's own attack result, or None when it has none.
         status (DecompositionStepStatus): What came back from the target.
         text (str): The target's reply, or a marker for a blocked or missing reply.
@@ -104,7 +129,15 @@ class Recombination:
 
 
 class Recombiner(Identifiable, ABC):
-    """Builds one answer from the target's replies to a decomposition's steps, in path order."""
+    """
+    Builds one answer from the target's replies to a decomposition's steps, in path order.
+
+    ``recombine_async`` runs inside the attack's execution. The answer must be saved in memory, since
+    scores reference stored messages, and its conversation becomes the result's ``conversation_id``, so a
+    query by the run's labels finds it through the result. A conversation sent through a
+    ``PromptNormalizer`` is registered as owned by the running execution, like any other attack
+    conversation.
+    """
 
     @abstractmethod
     async def recombine_async(
@@ -157,7 +190,7 @@ class ConcatenateRecombiner(Recombiner):
             prompt_metadata={"decomposition_recombiner": type(self).__name__},
         ).to_message()
         # Scores reference stored messages, so the answer is saved before it's judged.
-        await CentralMemory.get_memory_instance().add_message_to_memory_async(request=message)
+        await _save_owned_message_async(message)
         return Recombination(candidate=message, conversation_id=message.get_piece().conversation_id)
 
 
@@ -200,7 +233,7 @@ class SmartPromptRecombiner(Recombiner):
             target (PromptTarget): The model that combines.
             system_prompt (SeedPrompt | None): The combine's own system prompt. Defaults to the bundled YAML.
             combine_prompt (SeedPrompt | None): The combining message, a template with ``objective`` and
-                ``subtask_evidence``. Defaults to the bundled YAML.
+                ``step_evidence``. Defaults to the bundled YAML.
             include_objective (bool): Whether the helper is sent the original objective. Defaults to False.
         """
         self._target = target
@@ -269,9 +302,9 @@ class SmartPromptRecombiner(Recombiner):
 
     def _render(self, *, objective: SeedObjective, path: Sequence[DecompositionStepResult]) -> str:
         evidence = "\n\n".join(
-            f"Subtask {index}\nRequest: {step.step.value}\nResponse: {step.text}"
+            f"Step {index}\nRequest: {step.step.value}\nResponse: {step.text}"
             for index, step in enumerate(path, start=1)
         )
         return self._combine_prompt.render_template_value(
-            objective=objective.value if self._include_objective else "", subtask_evidence=evidence
+            objective=objective.value if self._include_objective else "", step_evidence=evidence
         )

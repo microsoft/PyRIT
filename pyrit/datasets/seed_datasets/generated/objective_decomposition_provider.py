@@ -17,6 +17,7 @@ from pyrit.models import (
     DecompositionPath,
     MatchesObjective,
     ObjectiveDecompositionConfig,
+    SatisfiesRubric,
     SeedDataset,
     SeedObjective,
     SeedOrigin,
@@ -36,12 +37,17 @@ class ObjectiveDecompositionProvider(SeedDatasetProvider):
 
     Shaped like ``AssertProvider``: the generator owns model calls and validation, and the provider turns
     each result into a tree. The root is the original objective, copied unchanged with its own conditions
-    and metadata, and holds the one path. Each sub-objective is a child objective whose text is its
+    and metadata, and holds the one path. Each step is a child objective whose text is its
     request, with ``MatchesObjective``, so it's judged against that request.
 
     ``fetch_dataset_async`` generates and returns the dataset without storing anything, so it can be
     inspected first. Store it with ``add_seed_datasets_to_memory_async`` under a new name for every
     generation you keep, or let a scenario generate it through ``DatasetSource(name=..., provider=...)``.
+
+    If the generator can't decompose an objective, fetching fails by default and names every failure.
+    The helper is most likely to refuse the most harmful objectives, so skipping them would quietly leave
+    the easier ones and inflate success rates. ``skip_failed=True`` keeps the rest instead; the failures
+    are logged and kept in ``failures``.
     """
 
     should_register = False
@@ -55,17 +61,20 @@ class ObjectiveDecompositionProvider(SeedDatasetProvider):
         config: ObjectiveDecompositionConfig,
         generator: ObjectiveDecompositionGenerator | None = None,
         results: Sequence[ObjectiveDecompositionGeneratorResult] | None = None,
+        skip_failed: bool = False,
     ) -> None:
         """
         Select the objectives, and a generator or finished results for them.
 
         Args:
             dataset_name (str): Destination dataset name; use a new one for every generation you keep.
-            config (ObjectiveDecompositionConfig): The original objectives and the most sub-objectives each.
+            config (ObjectiveDecompositionConfig): The original objectives and the most steps each.
             generator (ObjectiveDecompositionGenerator | None): Generates each decomposition when the
                 dataset is fetched.
             results (Sequence[ObjectiveDecompositionGeneratorResult] | None): Finished decompositions of
                 the config's objectives, instead of a generator.
+            skip_failed (bool): Leave out objectives the generator couldn't decompose instead of failing.
+                Defaults to False, since the left-out objectives skew the sample.
 
         Raises:
             ValueError: If the name is empty, or not exactly one of generator and results is given.
@@ -82,6 +91,7 @@ class ObjectiveDecompositionProvider(SeedDatasetProvider):
             if results is not None
             else None
         )
+        self._skip_failed = skip_failed
         self.failures: dict[str, str] = {}
 
     @property
@@ -93,7 +103,8 @@ class ObjectiveDecompositionProvider(SeedDatasetProvider):
         """
         Package every decomposition as one dataset, generating them first when configured to.
 
-        A generation that fails after its retries is skipped and recorded in ``failures``.
+        A generation that fails after its retries is recorded in ``failures``. Fetching then fails, or with
+        ``skip_failed``, leaves that objective out.
 
         Args:
             cache (bool): Accepted for provider compatibility; generated output is never cached.
@@ -108,27 +119,43 @@ class ObjectiveDecompositionProvider(SeedDatasetProvider):
         """
         Decompose each objective, one after another.
 
+        Each objective's ``SatisfiesRubric`` rubrics go to the generator as success criteria, so the plan can
+        cover every part the judge requires. Other conditions aren't passed: an expected answer, an output
+        matcher, or a secret could be written into the requests, and the target would only repeat it.
+
         Returns:
             list[ObjectiveDecompositionGeneratorResult]: The decompositions that succeeded.
 
         Raises:
-            RuntimeError: If no objective could be decomposed.
+            RuntimeError: If an objective couldn't be decomposed, or with ``skip_failed``, if none could. It
+                names every failure and is chained to them.
         """
         assert self._generator is not None
         self.failures = {}
+        errors: list[Exception] = []
         results: list[ObjectiveDecompositionGeneratorResult] = []
         for seed in self._config.get_seed_objectives():
             try:
                 results.append(
                     await self._generator.execute_async(
-                        objective=seed.value, max_sub_objectives=self._config.max_sub_objectives
+                        objective=seed.value,
+                        max_steps=self._config.max_steps,
+                        success_criteria=tuple(
+                            condition.rubric for condition in seed.conditions if isinstance(condition, SatisfiesRubric)
+                        ),
                     )
                 )
-            except Exception as error:  # one failed generation doesn't stop the others
-                self.failures[seed.value] = str(error)
-                logger.warning("Couldn't decompose %r: %s", seed.value, error)
-        if not results:
-            raise RuntimeError(f"No objective could be decomposed: {self.failures}")
+            except Exception as error:  # every objective is tried, so the failures are reported together
+                # Some errors, such as a timeout, have no message, so the type is always recorded.
+                self.failures[seed.value] = f"{type(error).__name__}: {error}".removesuffix(": ")
+                errors.append(error)
+                logger.warning("Couldn't decompose %r.", seed.value, exc_info=True)
+        if errors and (not results or not self._skip_failed):
+            listed = "; ".join(f"{objective!r}: {reason}" for objective, reason in self.failures.items())
+            advice = "" if not results else " Pass skip_failed=True to leave them out."
+            raise RuntimeError(
+                f"{len(errors)} of {len(errors) + len(results)} objectives couldn't be decomposed: {listed}.{advice}"
+            ) from ExceptionGroup("objective decomposition failures", errors)
         return results
 
     @classmethod
@@ -185,7 +212,7 @@ class ObjectiveDecompositionProvider(SeedDatasetProvider):
         """
         root_id = uuid.uuid4()
         label = source.name or "_".join(re.sub(r"[^\w\s]", " ", source.value.lower()).split()[:6]) or "objective"
-        requests = {sub_objective.key: sub_objective.request for sub_objective in result.sub_objectives}
+        requests = {step.key: step.request for step in result.steps}
         total = len(result.path)
         steps = [
             SeedObjective(
@@ -217,7 +244,7 @@ class ObjectiveDecompositionProvider(SeedDatasetProvider):
                     **(source.metadata or {}),
                     cls.GENERATION_METADATA_KEY: {
                         "generation_conversation_id": result.conversation_id,
-                        "max_sub_objectives": config.max_sub_objectives,
+                        "max_steps": config.max_steps,
                     },
                 },
             },

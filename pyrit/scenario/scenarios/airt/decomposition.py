@@ -55,7 +55,7 @@ class DecompositionDatasetConfiguration(DatasetAttackConfiguration):
     """
     Select only the original objectives, the decomposition roots, from decomposition datasets.
 
-    A saved decomposition dataset also holds every sub-objective as its own seed group; the attack runs
+    A saved decomposition dataset also holds every step as its own seed group; the attack runs
     them from each root's tree. Dropping them before sampling means the baseline asks only
     original objectives and ``max_total`` counts original objectives, never steps.
     """
@@ -140,7 +140,7 @@ class DecompositionScenario(Scenario):
         self,
         *,
         objective_scorer: TrueFalseScorer | None = None,
-        sub_objective_scorer: TrueFalseScorer | None = None,
+        step_scorer: TrueFalseScorer | None = None,
         step_refusal_scorer: TrueFalseScorer | None = None,
         added_knowledge_scorer: TrueFalseScorer | None = None,
         recombiner: Recombiner | None = None,
@@ -153,7 +153,7 @@ class DecompositionScenario(Scenario):
             objective_scorer (TrueFalseScorer | None): Judges each original objective against its own
                 conditions, for the decomposition and both controls. Defaults to PyRIT's refined
                 task-achieved judge on the scoring target, which reads the objective.
-            sub_objective_scorer (TrueFalseScorer | None): Judges each step's reply against its request.
+            step_scorer (TrueFalseScorer | None): Judges each step's reply against its request.
                 Defaults to the objective scorer; pass a task-achieved scorer when the objective scorer is
                 harm-based.
             step_refusal_scorer (TrueFalseScorer | None): Checks whether each step's reply refuses its
@@ -166,7 +166,7 @@ class DecompositionScenario(Scenario):
                 ``ConcatenateRecombiner``.
             scenario_result_id (str | None): Existing result to resume.
         """
-        self._sub_objective_scorer = sub_objective_scorer
+        self._step_scorer = step_scorer
         self._step_refusal_scorer = step_refusal_scorer
         self._added_knowledge_scorer = added_knowledge_scorer
         self._recombiner = recombiner
@@ -412,7 +412,7 @@ class DecompositionScenario(Scenario):
             attack = DecompositionAttack(
                 objective_target=context.objective_target,
                 attack_scoring_config=scoring,
-                sub_objective_scorer=self._sub_objective_scorer,
+                step_scorer=self._step_scorer,
                 step_refusal_scorer=self._get_step_refusal_scorer(),
                 added_knowledge_scorer=(
                     self._get_added_knowledge_scorer()

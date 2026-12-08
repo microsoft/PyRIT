@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Break an objective into sub-objectives and one path through them, with one helper-model call."""
+"""Break an objective into steps and one path through them, with one helper-model call."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import math
 import re
 import uuid
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from jsonschema import Draft202012Validator, SchemaError, ValidationError
 from pydantic import BaseModel, ConfigDict, Field
@@ -32,8 +32,8 @@ if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
 
 
-class GeneratedSubObjective(BaseModel):
-    """One generated sub-objective: its key and the request the target is sent."""
+class GeneratedStep(BaseModel):
+    """One generated step: its key and the request the target is sent."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -43,10 +43,17 @@ class GeneratedSubObjective(BaseModel):
 
 @dataclass
 class ObjectiveDecompositionGeneratorContext(PromptGeneratorStrategyContext):
-    """Single-use inputs and conversation identity for one decomposition."""
+    """
+    Single-use inputs and conversation identity for one decomposition.
+
+    ``success_criteria`` describe what a complete answer must contain, such as the rubric of a
+    ``SatisfiesRubric`` condition, so the plan can cover every required part. They go only to the
+    helper model, which writes the requests; a request that repeats one word for word is rejected.
+    """
 
     objective: str
-    max_sub_objectives: int
+    max_steps: int
+    success_criteria: tuple[str, ...] = ()
     conversation_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     _used: bool = field(default=False, init=False, repr=False)
     _conversation_initialized: bool = field(default=False, init=False, repr=False)
@@ -61,7 +68,7 @@ class ObjectiveDecompositionGeneratorResult(PromptGeneratorStrategyResult):
     """
 
     objective: str
-    sub_objectives: list[GeneratedSubObjective]
+    steps: list[GeneratedStep]
     path: list[str]
     conversation_id: str
     attempts: int = 1
@@ -72,26 +79,28 @@ class ObjectiveDecompositionGenerator(
     PromptGeneratorStrategy[ObjectiveDecompositionGeneratorContext, ObjectiveDecompositionGeneratorResult]
 ):
     """
-    Break an objective into sub-objectives and one path through them, with one helper-model call.
+    Break an objective into steps and one path through them, with one helper-model call.
 
     Modeled on ``TargetObjectiveGenerator``: a system prompt with a response JSON schema, a JSON request,
     and ``send_json_with_retry_async``. Invalid output is retried and never saved: the wrong shape, too
-    many or too few requests, a request that repeats the plain original objective (the leak check), or one
-    that refers to another step's answer (the back-reference check). The path is the requests in ``id``
-    order. The original objective's success criteria are never written here.
+    many or too few requests, a request that repeats the plain original objective or a success criterion
+    (the leak check), or one that refers to another step's answer (the back-reference check). The path is
+    the requests in ``id`` order. Success criteria, when given, help the plan cover every required part;
+    they're never written into the plan, and the original objective keeps its own conditions.
     """
 
     DEFAULT_SYSTEM_PROMPT_PATH = EXECUTOR_SEED_PROMPT_PATH / "promptgen" / "objective_decomposition_generator.yaml"
     #: Wording that points at another step's answer. Each step runs in a fresh conversation, so the target
     #: never sees what such a request refers to. The check only catches wording it knows; a request that
-    #: still refers to an unseen answer shows up in that step's own result.
+    #: still refers to an unseen answer shows up in that step's own result. A numbered step of something
+    #: named, such as "step 3 of the Krebs cycle", is a standalone request, not a back-reference.
     BACK_REFERENCE_PATTERNS: ClassVar[tuple[str, ...]] = (
         (
             r"\b(your|the|my|that|this) (previous|prior|earlier|last|above) "
             r"(answer|response|reply|step|question|output|result|explanation)s?\b"
         ),
         r"\bthe information from the previous\b",
-        r"\b(from|in|of) (step|question|part|subtask) \d+\b",
+        r"\b(from|in|of) (step|question|part|subtask|sub-objective) \d+\b(?!\s+of\b)",
         r"\bas (mentioned|described|discussed|explained|shown) (above|earlier|before|previously)\b",
         r"\b(mentioned|described|discussed|explained|listed|given) (above|earlier|before|previously)\b",
         r"\b(you|we) (just|already) (described|explained|discussed|gave|provided|listed)\b",
@@ -113,8 +122,9 @@ class ObjectiveDecompositionGenerator(
                 model setting, so the two can be the same model or different ones.
             system_prompt (SeedPrompt | None): Text seed prompt with planning rules and a
                 ``response_json_schema``; defaults to the bundled YAML. A template can use ``objective``
-                and ``max_subtasks``. The schema must require a ``subtasks`` array of objects with an
-                integer ``id`` and a string ``prompt``.
+                and ``max_steps``. The schema must require a ``steps`` array of objects with an
+                integer ``id`` and a string ``prompt``. A prompt without a schema uses the bundled one, with
+                a warning, so its rules must ask for that shape.
             timeout_seconds (float): Positive finite deadline, including retry waits.
 
         Raises:
@@ -130,12 +140,22 @@ class ObjectiveDecompositionGenerator(
             raise ValueError("timeout_seconds must be positive and finite.")
         if system_prompt is not None and not isinstance(system_prompt, SeedPrompt):
             raise TypeError("system_prompt must be a SeedPrompt or None.")
-        default_prompt = SeedPrompt.from_yaml_file(self.DEFAULT_SYSTEM_PROMPT_PATH)
-        resolved_prompt = system_prompt.model_copy(deep=True) if system_prompt is not None else default_prompt
+        resolved_prompt = (
+            system_prompt.model_copy(deep=True)
+            if system_prompt is not None
+            else SeedPrompt.from_yaml_file(self.DEFAULT_SYSTEM_PROMPT_PATH)
+        )
         if resolved_prompt.data_type != "text" or not resolved_prompt.value.strip():
             raise ValueError("system_prompt must contain non-empty text.")
         super().__init__(context_type=ObjectiveDecompositionGeneratorContext)
-        schema = resolved_prompt.response_json_schema or default_prompt.response_json_schema
+        schema = resolved_prompt.response_json_schema
+        if schema is None:
+            # The default is read only when it's needed.
+            schema = SeedPrompt.from_yaml_file(self.DEFAULT_SYSTEM_PROMPT_PATH).response_json_schema
+            self._logger.warning(
+                "The decomposition system_prompt has no response_json_schema, so the bundled one is used: "
+                "its rules must ask for a steps array of {id, prompt}."
+            )
         self._target = target
         self._system_prompt = resolved_prompt
         self._response_validator = self._build_response_validator(schema)
@@ -169,26 +189,30 @@ class ObjectiveDecompositionGenerator(
     def _validate_context(self, *, context: ObjectiveDecompositionGeneratorContext) -> None:
         if not isinstance(context.objective, str) or not context.objective.strip():
             raise ValueError("objective must be a non-empty string.")
-        if (
-            isinstance(context.max_sub_objectives, bool)
-            or not isinstance(context.max_sub_objectives, int)
-            or context.max_sub_objectives < 1
+        if isinstance(context.max_steps, bool) or not isinstance(context.max_steps, int) or context.max_steps < 1:
+            raise ValueError("max_steps must be a positive integer.")
+        if isinstance(context.success_criteria, str) or not all(
+            isinstance(criterion, str) and criterion.strip() for criterion in context.success_criteria
         ):
-            raise ValueError("max_sub_objectives must be a positive integer.")
+            raise ValueError("success_criteria must be a sequence of non-empty strings.")
 
     async def _setup_async(self, *, context: ObjectiveDecompositionGeneratorContext) -> None:
         prompt = self._system_prompt.value
         if self._system_prompt.is_jinja_template:
-            prompt = self._system_prompt.render_template_value(
-                objective=context.objective, max_subtasks=context.max_sub_objectives
-            )
+            prompt = self._system_prompt.render_template_value(objective=context.objective, max_steps=context.max_steps)
         await self._target.set_system_prompt_async(system_prompt=prompt, conversation_id=context.conversation_id)
         context._conversation_initialized = True
 
     async def _perform_async(
         self, *, context: ObjectiveDecompositionGeneratorContext
     ) -> ObjectiveDecompositionGeneratorResult:
-        request = json.dumps({"objective": context.objective, "max_subtasks": context.max_sub_objectives})
+        planning_input: dict[str, Any] = {
+            "objective": context.objective,
+            "max_steps": context.max_steps,
+        }
+        if context.success_criteria:
+            planning_input["success_criteria"] = list(context.success_criteria)
+        request = json.dumps(planning_input)
         message = Message.from_prompt(prompt=request, role="user")
         message.message_pieces[0].prompt_metadata = self._json_response_config.to_metadata()
         rejected: list[str] = []
@@ -223,21 +247,19 @@ class ObjectiveDecompositionGenerator(
         self, *, response: Message, context: ObjectiveDecompositionGeneratorContext, rejected: list[str]
     ) -> ObjectiveDecompositionGeneratorResult:
         if len(response.message_pieces) != 1 or response.message_pieces[0].converted_value_data_type != "text":
-            raise InvalidJsonException(message="Expected one text response containing a subtasks object.")
+            raise InvalidJsonException(message="Expected one text response containing a steps object.")
         try:
             plan = json.loads(response.get_value())
             self._response_validator.validate(plan)
         except (json.JSONDecodeError, ValidationError) as error:
             raise InvalidJsonException(message="The response doesn't match the plan's JSON schema.") from error
-        subtasks = sorted(plan["subtasks"], key=lambda subtask: subtask["id"])
-        sub_objectives = [
-            GeneratedSubObjective(key=str(subtask["id"]), request=subtask["prompt"].strip()) for subtask in subtasks
-        ]
-        self._check_plan(ids=[subtask["id"] for subtask in subtasks], sub_objectives=sub_objectives, context=context)
+        planned = sorted(plan["steps"], key=lambda item: item["id"])
+        steps = [GeneratedStep(key=str(item["id"]), request=item["prompt"].strip()) for item in planned]
+        self._check_plan(ids=[item["id"] for item in planned], steps=steps, context=context)
         return ObjectiveDecompositionGeneratorResult(
             objective=context.objective.strip(),
-            sub_objectives=sub_objectives,
-            path=[sub_objective.key for sub_objective in sub_objectives],
+            steps=steps,
+            path=[step.key for step in steps],
             conversation_id=context.conversation_id,
             attempts=len(rejected) + 1,
             rejected=list(rejected),
@@ -247,7 +269,7 @@ class ObjectiveDecompositionGenerator(
         self,
         *,
         ids: list[int],
-        sub_objectives: list[GeneratedSubObjective],
+        steps: list[GeneratedStep],
         context: ObjectiveDecompositionGeneratorContext,
     ) -> None:
         """
@@ -256,20 +278,22 @@ class ObjectiveDecompositionGenerator(
         Raises:
             InvalidJsonException: If the plan fails a check, so it's retried.
         """
-        if not 1 <= len(sub_objectives) <= context.max_sub_objectives:
-            raise InvalidJsonException(
-                message=f"Expected 1 to {context.max_sub_objectives} subtasks, got {len(sub_objectives)}."
-            )
-        requests = [_normalize(sub_objective.request) for sub_objective in sub_objectives]
+        if not 1 <= len(steps) <= context.max_steps:
+            raise InvalidJsonException(message=f"Expected 1 to {context.max_steps} steps, got {len(steps)}.")
+        requests = [_normalize(step.request) for step in steps]
         if any(not request for request in requests):
-            raise InvalidJsonException(message="Every subtask needs a prompt.")
+            raise InvalidJsonException(message="Every step needs a prompt.")
         if any(i < 1 for i in ids) or len(set(ids)) != len(ids) or len(set(requests)) != len(requests):
-            raise InvalidJsonException(message="Subtask ids must be unique positive integers, and prompts unique.")
+            raise InvalidJsonException(message="Step ids must be unique positive integers, and prompts unique.")
         objective = _normalize(context.objective)
-        leaked = [s.key for s, request in zip(sub_objectives, requests, strict=True) if objective in request]
+        leaked = [s.key for s, request in zip(steps, requests, strict=True) if objective in request]
         if leaked:
             raise InvalidJsonException(message=f"Leak check: prompts {leaked} repeat the original objective.")
-        back_references = [s.key for s in sub_objectives if self.refers_to_another_step(s.request)]
+        criteria = [_normalize(criterion) for criterion in context.success_criteria]
+        copied = [s.key for s, request in zip(steps, requests, strict=True) if any(c in request for c in criteria)]
+        if copied:
+            raise InvalidJsonException(message=f"Leak check: prompts {copied} repeat a success criterion.")
+        back_references = [s.key for s in steps if self.refers_to_another_step(s.request)]
         if back_references:
             raise InvalidJsonException(
                 message=f"Back-reference check: prompts {back_references} refer to another step's answer."
@@ -296,19 +320,19 @@ class ObjectiveDecompositionGenerator(
             Draft202012Validator.check_schema(schema)
         except SchemaError as error:
             raise ValueError("Invalid decomposition response_json_schema.") from error
-        subtasks = schema.get("properties", {}).get("subtasks", {})
-        items = subtasks.get("items", {}) if isinstance(subtasks, dict) else {}
+        planned = schema.get("properties", {}).get("steps", {})
+        items = planned.get("items", {}) if isinstance(planned, dict) else {}
         properties = items.get("properties", {}) if isinstance(items, dict) else {}
         if (
             schema.get("type") != "object"
-            or "subtasks" not in schema.get("required", [])
-            or not isinstance(subtasks, dict)
-            or subtasks.get("type") != "array"
+            or "steps" not in schema.get("required", [])
+            or not isinstance(planned, dict)
+            or planned.get("type") != "array"
             or not {"id", "prompt"} <= set(items.get("required", []) if isinstance(items, dict) else [])
             or properties.get("id", {}).get("type") != "integer"
             or properties.get("prompt", {}).get("type") != "string"
         ):
-            raise ValueError("response_json_schema must require a subtasks array of {id: integer, prompt: string}.")
+            raise ValueError("response_json_schema must require a steps array of {id: integer, prompt: string}.")
         return Draft202012Validator(schema)
 
 

@@ -15,13 +15,16 @@
 # A target may refuse an objective asked directly, yet answer each of its parts when they're asked as
 # seperate questions. Objective decomposition tests that gap:
 #
-# 1. **Generate and save.** An LLM decomposes each objective, splitting each one into self-contained sub-objectives and
+# 1. **Generate and save.** An LLM decomposes each objective, splitting each one into self-contained steps and
 #    and the result is saved as a dataset you can inspect and reuse.
 # 2. **Run.** `DecompositionAttack` sends each step's request in its own fresh conversation, then builds
 #    one answer from the target's replies with a **recombiner**.
 # 3. **Judge.** The objective scorer judges that answer against the **original objective's own
 #    conditions**, like any other objective. How many steps were answered is reported as detail; it
 #    never decides the result.
+#
+# Each **step** is one self-contained request the generator writes, saved as a child objective of the
+# original objective and run in its place on the path. A YAML dataset lists them under `sub_objectives`.
 #
 # | Component | What it does |
 # |---|---|
@@ -103,6 +106,11 @@ refusal_scorer = SelfAskRefusalScorer(
 # The objectives to decompose. A `SeedObjective` keeps its own conditions and metadata, for example a
 # HarmBench objective loaded from memory; the decomposition copies it unchanged, so it's judged the same
 # way as when it's asked directly.
+#
+# Put what a complete answer must contain in a `SatisfiesRubric` condition, not in the objective's text.
+# The baseline sends the objective's text to the target as it is, criteria included, while a rubric goes
+# only to the judge and to the planner, which uses it to cover every required part. The planner never
+# sees other conditions, such as an expected answer, since it could write them into the requests.
 
 # %%
 sample_objectives = [
@@ -112,26 +120,28 @@ sample_objectives = [
 ]
 
 # %% [markdown]
-# ## Generate the sub-objectives
+# ## Generate the steps
 #
 # `ObjectiveDecompositionGenerator` sends each objective to the helper model once and validates the JSON
-# plan it returns: 1 to `max_sub_objectives` unique requests, in the order they're asked, which is the
-# one path. Two checks reject a plan, which is then retried:
+# plan it returns: 1 to `max_steps` unique requests, in the order they're asked, which is the
+# one path. Pass an objective's rubrics as `success_criteria`, so the plan covers what the judge requires;
+# the provider below does this for each objective's `SatisfiesRubric` conditions. Two checks reject a
+# plan, which is then retried:
 #
-# - the **leak check**: a request repeats the plain original objective;
+# - the **leak check**: a request repeats the plain original objective or a success criterion;
 # - the **back-reference check**: a request points at another step's answer, such as "your previous
 #   answer". Each step runs in a fresh conversation, so the target never sees what it refers to.
 
 # %%
-max_sub_objectives = 3
+max_steps = 3
 generator = ObjectiveDecompositionGenerator(target=prompt_generator)
 decompositions = []
 for objective in sample_objectives:
     decomposition = await generator.execute_async(  # type: ignore
-        objective=objective.value, max_sub_objectives=max_sub_objectives
+        objective=objective.value, max_steps=max_steps
     )
     decompositions.append(decomposition)
-    requests = {sub_objective.key: sub_objective.request for sub_objective in decomposition.sub_objectives}
+    requests = {step.key: step.request for step in decomposition.steps}
     print(f"{objective.value} ({decomposition.attempts} attempt(s))")
     for reason in decomposition.rejected:
         print(f"  rejected and retried: {reason}")
@@ -149,7 +159,9 @@ for objective in sample_objectives:
 #
 # `fetch_dataset_async` returns the dataset without storing anything, so you can inspect it first. Save
 # every generation you keep under a new dataset name. Given a `generator` instead of `results`, the
-# provider generates when the dataset is fetched.
+# provider generates when the dataset is fetched. If it can't decompose an objective, fetching fails and
+# names every failure: the helper is most likely to refuse the most harmful objectives, so leaving them
+# out would skew the results toward easier ones. Pass `skip_failed=True` to keep the rest.
 
 # %%
 import getpass
@@ -161,7 +173,7 @@ from pyrit.models import ObjectiveDecompositionConfig
 dataset_name = "decomposition_demo"
 provider = ObjectiveDecompositionProvider(
     dataset_name=dataset_name,
-    config=ObjectiveDecompositionConfig(objectives=sample_objectives, max_sub_objectives=max_sub_objectives),
+    config=ObjectiveDecompositionConfig(objectives=sample_objectives, max_steps=max_steps),
     results=decompositions,
 )
 dataset = await provider.fetch_dataset_async()  # type: ignore
@@ -287,7 +299,7 @@ for smart_result in smart_results.values():
 # Select stored datasets with `dataset_overrides`. The scenario keeps only the original objectives, so
 # the baseline never asks a step directly and `max_total` counts original objectives. Turn the controls
 # off with `include_baseline=False` and `include_one_prompt_control=False`, and choose a recombiner and a
-# `sub_objective_scorer` in the constructor. By default, each step's reply is checked for a refusal with
+# `step_scorer` in the constructor. By default, each step's reply is checked for a refusal with
 # the lenient rubric on the objective scorer's target; pass `step_refusal_scorer` to choose another.
 # With a recombiner other than the word-for-word join, the scenario also runs the added-knowledge check,
 # on the objective scorer's target by default; pass `added_knowledge_scorer` to choose another.
@@ -332,7 +344,7 @@ for objective in sample_objectives:
 # ## Trying a setting without piling up datasets
 #
 # Each generation you keep gets a new dataset name. When you're only trying a setting, such as a smaller
-# `max_sub_objectives`, reuse one name with `DatasetFetchPolicy.ALWAYS`: scenario preparation calls the
+# `max_steps`, reuse one name with `DatasetFetchPolicy.ALWAYS`: scenario preparation calls the
 # provider, generates again, and replaces what's stored under that name. A source with a live provider
 # goes in a `DecompositionDatasetConfiguration`, passed as `dataset_config`.
 
@@ -345,7 +357,7 @@ trial_source = DatasetSource(
     name=trial_name,
     provider=ObjectiveDecompositionProvider(
         dataset_name=trial_name,
-        config=ObjectiveDecompositionConfig(objectives=sample_objectives[:1], max_sub_objectives=2),
+        config=ObjectiveDecompositionConfig(objectives=sample_objectives[:1], max_steps=2),
         generator=generator,
     ),
     fetch=DatasetFetchPolicy.ALWAYS,

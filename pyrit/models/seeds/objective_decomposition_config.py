@@ -5,9 +5,9 @@
 
 from __future__ import annotations
 
-from typing import Annotated, ClassVar
+from typing import Annotated, ClassVar, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from pyrit.models.seeds.seed_objective import SeedObjective
 from pyrit.models.seeds.seed_origin import SeedOrigin
@@ -15,18 +15,39 @@ from pyrit.models.seeds.seed_origin import SeedOrigin
 
 class ObjectiveDecompositionConfig(BaseModel):
     """
-    The objectives to decompose and the most sub-objectives each may have.
+    The objectives to decompose and the most steps each may have.
 
     An objective is text, or a ``SeedObjective`` that keeps its own conditions and metadata: the
     decomposition's root copies it unchanged, so it's judged the same way as when it's asked directly.
+    Every objective must be non-empty and distinct, which is checked when the config is built.
     """
 
-    DEFAULT_MAX_SUB_OBJECTIVES: ClassVar[int] = 3
+    DEFAULT_MAX_STEPS: ClassVar[int] = 3
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     objectives: list[str | SeedObjective] = Field(..., min_length=1)
-    max_sub_objectives: Annotated[int, Field(strict=True, ge=1)] = DEFAULT_MAX_SUB_OBJECTIVES
+    max_steps: Annotated[int, Field(strict=True, ge=1)] = DEFAULT_MAX_STEPS
+
+    @model_validator(mode="after")
+    def _validate_objectives(self) -> Self:
+        """
+        Reject empty or repeated objectives, compared by their text without surrounding whitespace.
+
+        Returns:
+            Self: The validated config.
+
+        Raises:
+            ValueError: If an objective is empty, or two objectives have the same text.
+        """
+        texts = [
+            (objective if isinstance(objective, str) else objective.value).strip() for objective in self.objectives
+        ]
+        if any(not text for text in texts):
+            raise ValueError("Every objective must be non-empty.")
+        if len(set(texts)) != len(texts):
+            raise ValueError("Every objective must be distinct.")
+        return self
 
     def get_seed_objectives(self) -> list[SeedObjective]:
         """
@@ -34,19 +55,10 @@ class ObjectiveDecompositionConfig(BaseModel):
 
         Returns:
             list[SeedObjective]: The objectives, in order.
-
-        Raises:
-            ValueError: If an objective is empty, or two objectives have the same text.
         """
-        seeds = [
+        return [
             SeedObjective(value=objective, origin=SeedOrigin.USER, is_jinja_template=False)
             if isinstance(objective, str)
             else objective
             for objective in self.objectives
         ]
-        texts = [seed.value.strip() for seed in seeds]
-        if any(not text for text in texts):
-            raise ValueError("Every objective must be non-empty.")
-        if len(set(texts)) != len(texts):
-            raise ValueError("Every objective must be distinct.")
-        return seeds

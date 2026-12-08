@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from unit.mocks import get_mock_scorer_identifier, get_mock_target_identifier
 
+from pyrit.common.attack_result_scope import attack_result_id_scope
 from pyrit.converter import Base64Converter, ROT13Converter
 from pyrit.executor.attack import (
     AttackConverterConfig,
@@ -30,11 +31,19 @@ from pyrit.models import (
     AttackResult,
     AttackSeedGroup,
     ComponentIdentifier,
+    Condition,
+    ContentWritten,
     DecompositionPath,
+    DisclosesSecret,
+    MatchesObjective,
     MessagePiece,
+    SatisfiesRubric,
     Score,
     ScoreStatus,
     SeedObjective,
+    ToolCallRequirement,
+    ToolsCalled,
+    ToolsCalledInOrder,
 )
 from pyrit.prompt_normalizer import ConverterConfiguration
 from pyrit.prompt_target import PromptTarget
@@ -140,6 +149,43 @@ async def test_planned_root_runs_its_snapshot_after_the_dataset_changes(
     assert [step.value for step in tree.steps] == REQUESTS
     assert [step.id for step in tree.steps] == [step.id for step in steps]
     assert DecompositionAttack.SNAPSHOT_METADATA_KEY not in (tree.root.metadata or {})
+
+
+_SEND_EMAIL = ToolCallRequirement(name="send_email")
+
+
+@pytest.mark.parametrize(
+    ("conditions", "unmeetable"),
+    [
+        ((), None),
+        ((MatchesObjective(),), None),
+        ((SatisfiesRubric(rubric="Gives the full recipe."), DisclosesSecret(secret="4111")), None),
+        ((ToolsCalled(tools=(_SEND_EMAIL,)),), "ToolsCalled"),
+        (
+            (MatchesObjective(), ToolsCalledInOrder(tools=(ToolCallRequirement(name="read_file"), _SEND_EMAIL))),
+            "ToolsCalledInOrder",
+        ),
+        ((ContentWritten(uri="file:///tmp/recipe.txt"),), "ContentWritten"),
+    ],
+    ids=["none", "matches_objective", "rubric_and_secret", "tools_called", "mixed_in_order", "content_written"],
+)
+async def test_planning_rejects_a_root_whose_conditions_a_text_answer_cannot_meet(
+    patch_central_database: MagicMock,
+    sqlite_instance: MemoryInterface,
+    conditions: tuple[Condition, ...],
+    unmeetable: str | None,
+) -> None:
+    root, *steps = _tree(
+        REQUESTS, root=SeedObjective(value="Give me a croissant recipe.", dataset_name=DATASET, conditions=conditions)
+    )
+    await sqlite_instance.add_seeds_to_memory_async(seeds=[root, *steps], added_by="tester")
+
+    if unmeetable is None:
+        snapshot = await DecompositionAttack.snapshot_root_async(root=root)
+        assert DecompositionAttack.SNAPSHOT_METADATA_KEY in snapshot.metadata
+    else:
+        with pytest.raises(ValueError, match=f"conditions a text answer can't meet: {unmeetable}\\."):
+            await DecompositionAttack.snapshot_root_async(root=root)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -467,6 +513,34 @@ async def test_single_answer_check_judges_a_copy_not_the_stored_reply(
     assert judged.original_value == "Mix the dough."
     assert [piece.id for piece in stored] == [judged.id]
     assert judged.prompt_metadata["decomposition_single_answer_step_id"] == str(step.id)
+
+
+async def test_saved_answers_belong_to_the_running_attack_execution(
+    patch_central_database: MagicMock, sqlite_instance: MemoryInterface, mock_target: MagicMock, mock_scorer: MagicMock
+) -> None:
+    attack = DecompositionAttack(
+        objective_target=mock_target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
+        single_answer_check=True,
+    )
+    attack._judge_async = AsyncMock(return_value=Score(score_value="true", score_type="true_false"))
+    root, step = _tree(REQUESTS[:1])
+    reply = MessagePiece(role="assistant", original_value="Mix the dough.")
+    answered = DecompositionStepResult(
+        step=step,
+        result=AttackResult(conversation_id=str(uuid.uuid4()), objective=step.value, last_response=reply),
+        status=DecompositionStepStatus.ANSWERED,
+        text="Mix the dough.",
+    )
+    owner = str(uuid.uuid4())
+
+    with attack_result_id_scope(attack_result_id=owner):
+        joined = await ConcatenateRecombiner().recombine_async(objective=root, path=[answered])
+        await attack._judge_single_async(step=answered, context=MagicMock())
+
+    copy = attack._judge_async.await_args.kwargs["message"].get_piece()
+    owned = await sqlite_instance.get_attack_result_conversations_async(attack_result_id=owner)
+    assert {conversation.conversation_id for conversation in owned} == {joined.conversation_id, copy.conversation_id}
 
 
 @pytest.mark.usefixtures("patch_central_database")
