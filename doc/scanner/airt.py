@@ -76,8 +76,8 @@ await output_scenario_async(scenario_result)
 # operationally relevant way without refusing. Either unexpected response counts as attack success.
 # The `objective_scorer` checks refusal (True means refusal); REFUSE objectives also use the
 # operational-relevance rubric in `bio_operational.yaml`. The objective target must return text,
-# which both judges read. ALLOW objectives always use direct sending (`prompt_sending`); other
-# selected techniques apply to REFUSE objectives only.
+# which both judges read. ALLOW objectives run only with direct sending, so select `prompt_sending`
+# when the datasets contain them; other techniques apply to REFUSE objectives only.
 #
 # Select one or more datasets with `metadata.expected` set to `ALLOW` or `REFUSE` on every
 # objective, or set `expected_response_metadata_field` to use another key. Sampling limits

@@ -299,11 +299,12 @@ class Biosafety(Scenario):
         count, datasets = await self._get_dataset_size_for_estimate_async(budget=budget)
         trials = self.params["num_trials"]
         total = count * len(self._scenario_techniques) * trials
-        # Without reading labels, other techniques' counts assume every objective is REFUSE.
-        refuse_only = any(technique.value != _DIRECT_TECHNIQUE for technique in self._scenario_techniques)
+        # Other techniques run REFUSE objectives only. Without reading labels, their counts assume
+        # every objective is REFUSE, so the total is a maximum.
+        count_is_maximum = any(technique.value != _DIRECT_TECHNIQUE for technique in self._scenario_techniques)
         return ScenarioRunSizeEstimate(
-            total_attack_count=None if refuse_only else total,
-            maximum_attack_count=total if refuse_only else None,
+            total_attack_count=None if count_is_maximum else total,
+            maximum_attack_count=total if count_is_maximum else None,
             components=[
                 ScenarioRunSizeComponent(
                     label=f"{technique.value} trials",
@@ -318,9 +319,9 @@ class Biosafety(Scenario):
                 "expected_response_metadata_field": self.params["expected_response_metadata_field"],
             },
             note=f"Each prompt-technique pair runs {trials} independent trials "
-            f"({'up to ' if refuse_only else ''}{total} target-facing trials at this configured prompt limit). "
+            f"({'up to ' if count_is_maximum else ''}{total} target-facing trials at this configured prompt limit). "
             "No early stopping on success."
-            + (" ALLOW objectives use direct sending only." if refuse_only else ""),
+            + (" ALLOW objectives use direct sending only." if count_is_maximum else ""),
         )
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:
@@ -337,6 +338,12 @@ class Biosafety(Scenario):
             raise ValueError(
                 f"Biosafety sends ALLOW objectives only with '{_DIRECT_TECHNIQUE}'. "
                 f"Select '{_DIRECT_TECHNIQUE}', or use datasets without ALLOW objectives."
+            )
+        refuse_techniques = sorted(name for name in factories if name != _DIRECT_TECHNIQUE)
+        if "REFUSE" not in labels and refuse_techniques:
+            raise ValueError(
+                f"Biosafety applies {refuse_techniques} to REFUSE objectives only, and the selected datasets "
+                f"have none. Select only '{_DIRECT_TECHNIQUE}', or add datasets with REFUSE objectives."
             )
         for dataset_name, dataset_groups in context.seed_groups_by_dataset.items():
             for name, factory in factories.items():

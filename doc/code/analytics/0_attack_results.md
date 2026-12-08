@@ -141,8 +141,8 @@ trial's latest top-level result by logical seed, technique configuration, and
 objective scorer binding, retaining planned atomic-group IDs and counting missing
 results as `pending`.
 
-`compute_objective_verdict` decides each objective so that unfinished trials never
-read as FAILURE. Any success gives SUCCESS, even while other trials are pending.
+An objective's verdict never reads unfinished trials as FAILURE. Any success gives
+SUCCESS, even while other trials are pending.
 Otherwise there is no verdict while any trial is pending; once every planned trial
 has a result, any error gives ERROR, then any undetermined result gives
 UNDETERMINED, and only all failures give FAILURE. Four failures and one error give

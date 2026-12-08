@@ -925,6 +925,28 @@ async def test_allow_objectives_require_direct_sending_async() -> None:
 
 
 @pytest.mark.usefixtures("patch_central_database")
+async def test_refuse_only_techniques_require_refuse_objectives_async() -> None:
+    scenario = Biosafety()
+    scenario.set_params_from_args(
+        args={
+            "objective_target": MockPromptTarget(),
+            "scoring_target": MockPromptTarget(id="judge"),
+            "scenario_techniques": [
+                scenario._technique_class["prompt_sending"],
+                scenario._technique_class["fixture_attack"],
+            ],
+        }
+    )
+    allow_only = {"airt_biosafety": _labelled_groups()["airt_biosafety"][:1]}
+    with (
+        patch.object(DatasetAttackConfiguration, "prepare_async", AsyncMock()),
+        patch.object(Scenario, "_resolve_seed_groups_by_dataset_async", AsyncMock(return_value=allow_only)),
+        pytest.raises(ValueError, match=r"applies \['fixture_attack'\] to REFUSE objectives only"),
+    ):
+        await scenario.initialize_async()
+
+
+@pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
     ("output_modalities", "accepted"),
     [
