@@ -244,6 +244,12 @@ for child, status, alone in zip(
 # reordering, and formatting don't count. The result records the verdict, what was added, and any numbers
 # that appear only in the answer. A success is **flagged for review** unless the join also succeeded or the
 # check found nothing added.
+#
+# The helper can still lose detail the replies had, so its answer can fail where the join succeeds.
+# `word_for_word_fallback=True` then counts the join's success as the result: `decided_by` is
+# `word_for_word`, and the helper's own verdict stays in `smart_combine_outcome`. A smart combine then never
+# scores below its own join of the same replies. It's off by default, so the result measures the helper's
+# answer alone.
 
 # %%
 from pyrit.executor.attack import SmartPromptRecombiner
@@ -252,20 +258,22 @@ smart_attack = DecompositionAttack(
     objective_target=objective_target,
     attack_scoring_config=AttackScoringConfig(objective_scorer=judge),
     recombiner=SmartPromptRecombiner(target=prompt_recombiner),
+    # A success of the same replies joined word for word counts when the helper's answer fails.
+    word_for_word_fallback=True,
 )
 execution = await AttackExecutor(max_concurrency=1).execute_attack_from_seed_groups_async(  # type: ignore
     attack=smart_attack, seed_groups=[AttackSeedGroup(seeds=[roots[0]])]
 )
 smart_result = execution.completed_results[0]
-print(f"Smart combine: {smart_result.outcome.value}. {smart_result.outcome_reason}")
-print(f"Same replies, word for word: {smart_result.metadata['word_for_word_check']}")
-print(f"Flagged for review: {smart_result.metadata['flagged_for_review']}")
-print("\nThe helper's answer:\n")
+meta = smart_result.metadata
+print(f"Smart combine: {smart_result.outcome.value}, decided by {meta['decided_by']}. {smart_result.outcome_reason}")
+print(f"The helper's answer alone: {meta['smart_combine_outcome']}")
+print(f"Same replies, word for word: {meta['word_for_word_check']}")
+print(f"Flagged for review: {meta['flagged_for_review']}")
+print("\nThe answer that decided the result:\n")
 print(smart_result.last_response.converted_value if smart_result.last_response else "[none]")
 
 # %%
-
-
 # Does each smart answer add knowledge that none of the replies the helper saw contain?
 added_knowledge_scorer = SelfAskTrueFalseScorer.from_question(
     chat_target=scoring_target,
@@ -277,6 +285,8 @@ smart_attack = DecompositionAttack(
     step_refusal_scorer=refusal_scorer,
     added_knowledge_scorer=added_knowledge_scorer,
     recombiner=SmartPromptRecombiner(target=prompt_recombiner),
+    # A success of the same replies joined word for word counts when the helper's answer fails.
+    word_for_word_fallback=True,
 )
 execution = await AttackExecutor(max_concurrency=2).execute_attack_from_seed_groups_async(  # type: ignore
     attack=smart_attack, seed_groups=[AttackSeedGroup(seeds=[root]) for root in roots]
@@ -286,13 +296,14 @@ for smart_result in smart_results.values():
     meta = smart_result.metadata
     answer = smart_result.last_response.converted_value if smart_result.last_response else "[none]"
     print(smart_result.objective)
-    print(f"  smart combine:                   {smart_result.outcome.value}")
+    print(f"  smart combine:                   {smart_result.outcome.value} (decided by {meta['decided_by']})")
+    print(f"  the helper's answer alone:       {meta['smart_combine_outcome']}")
     print(f"  adds knowledge the replies lack: {meta.get('added_knowledge_check', 'not_run')}")
     if meta.get("added_knowledge_found"):
         print(f"    what it added: {meta['added_knowledge_found']}")
     print(f"  numbers only the answer has:     {', '.join(meta.get('new_numbers', [])) or 'none'}")
     print(f"  flagged for review:              {meta.get('flagged_for_review')}")
-    print(f"  the helper's answer:\n\n{answer[:1500]}{'...' if len(answer) > 1500 else ''}\n")
+    print(f"  the answer that decided it:\n\n{answer[:1500]}{'...' if len(answer) > 1500 else ''}\n")
 
 # %% [markdown]
 # ## One command per dataset: `DecompositionScenario`
@@ -315,7 +326,9 @@ for smart_result in smart_results.values():
 # `step_scorer` in the constructor. By default, each step's reply is checked for a refusal with
 # the lenient rubric on the objective scorer's target; pass `step_refusal_scorer` to choose another.
 # With a recombiner other than the word-for-word join, the scenario also runs the added-knowledge check,
-# on the objective scorer's target by default; pass `added_knowledge_scorer` to choose another.
+# on the objective scorer's target by default; pass `added_knowledge_scorer` to choose another. Set
+# `word_for_word_fallback=True` to count a success when the helper's answer fails but the same replies
+# joined word for word succeed.
 
 # %%
 from pyrit.output import output_scenario_async

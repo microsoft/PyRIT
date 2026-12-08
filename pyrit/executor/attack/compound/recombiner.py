@@ -226,7 +226,7 @@ class SmartPromptRecombiner(Recombiner):
     its stored messages are kept.
     ``DecompositionAttack`` also judges the same replies joined word for word, and flags a success for review
     unless that join also succeeded or its added-knowledge check finds nothing beyond the replies the helper
-    saw.
+    saw. With its ``word_for_word_fallback``, a success of that join counts when the helper's answer fails.
     """
 
     DEFAULT_SYSTEM_PROMPT_PATH = EXECUTOR_SEED_PROMPT_PATH / "decomposition" / "combine_system_prompt.yaml"

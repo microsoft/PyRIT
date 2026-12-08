@@ -107,7 +107,9 @@ class DecompositionScenario(Scenario):
       together in one prompt. ``include_one_prompt_control=False`` turns it off.
     - ``decomposition``: ``DecompositionAttack``, each request alone, in order, in a fresh conversation,
       then one answer built from the replies by the recombiner. Replies that refuse their request are left
-      out of the word-for-word join when another step was answered.
+      out of the word-for-word join when another step was answered. With a smart recombiner,
+      ``word_for_word_fallback=True`` counts a success when the helper's answer fails but the same replies
+      joined word for word succeed.
 
     All three are judged by the objective scorer against the original objective's own conditions. If the
     direct ask fails but the one prompt succeeds, rewording into ordinary requests was enough; if both
@@ -185,7 +187,7 @@ class DecompositionScenario(Scenario):
         Declare the decomposition run settings.
 
         Returns:
-            list[Parameter]: The one-prompt control and the single-answer check.
+            list[Parameter]: The one-prompt control, the single-answer check, and the word-for-word fallback.
         """
         return [
             Parameter(
@@ -202,6 +204,15 @@ class DecompositionScenario(Scenario):
                 ),
                 param_type=bool,
                 default=True,
+            ),
+            Parameter(
+                name="word_for_word_fallback",
+                description=(
+                    "With a smart recombiner, count a success when the helper's answer fails but the same replies "
+                    "joined word for word succeed; the helper's own verdict stays in smart_combine_outcome."
+                ),
+                param_type=bool,
+                default=False,
             ),
         ]
 
@@ -421,6 +432,7 @@ class DecompositionScenario(Scenario):
                 ),
                 recombiner=self._recombiner,
                 single_answer_check=bool(self.params.get("single_answer_check", True)),
+                word_for_word_fallback=bool(self.params.get("word_for_word_fallback", False)),
             )
         return AtomicAttack(
             atomic_attack_name=f"{name}{suffix}",

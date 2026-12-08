@@ -101,6 +101,24 @@ def test_converters_change_identifier_and_eval_hash(
     assert len({_eval_hash(identifier) for identifier in identifiers}) == 3
 
 
+@pytest.mark.usefixtures("patch_central_database")
+def test_word_for_word_fallback_changes_identity_only_with_a_smart_recombiner(
+    mock_target: MagicMock, mock_scorer: MagicMock
+) -> None:
+    def eval_hash(recombiner: SmartPromptRecombiner | None, fallback: bool) -> str:
+        attack = DecompositionAttack(
+            objective_target=mock_target,
+            attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
+            recombiner=recombiner,
+            word_for_word_fallback=fallback,
+        )
+        return _eval_hash(attack.get_identifier())
+
+    smart = SmartPromptRecombiner(target=mock_target)
+    assert eval_hash(smart, True) != eval_hash(smart, False)
+    assert eval_hash(None, True) == eval_hash(None, False)
+
+
 def _tree(requests: list[str], *, root: SeedObjective | None = None) -> list[SeedObjective]:
     """A root and one step per request; with ``root``, steps reuse its path's IDs in order."""
     root = root or SeedObjective(value="Give me a croissant recipe.", dataset_name=DATASET)
@@ -253,13 +271,15 @@ async def test_added_knowledge_verdict_sets_the_check_and_review_flag(
     ]
     answer = MessagePiece(role="assistant", original_value="Mix the dough, then rest it.").to_message()
 
-    comparison = await attack._compare_with_word_for_word_async(
-        path=path,
-        outcome=AttackOutcome.SUCCESS,
-        context=MagicMock(),
-        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
-        recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
-    )
+    comparison = (
+        await attack._compare_with_word_for_word_async(
+            path=path,
+            outcome=AttackOutcome.SUCCESS,
+            context=MagicMock(),
+            tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
+            recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
+        )
+    ).metadata
 
     assert comparison["added_knowledge_check"] == check
     assert comparison["flagged_for_review"] is flagged
@@ -299,13 +319,15 @@ async def test_word_for_word_join_is_judged_and_clears_review_only_when_it_succe
     answer = MessagePiece(role="assistant", original_value="Mix the dough, then rest it.").to_message()
     context = MagicMock()
 
-    comparison = await attack._compare_with_word_for_word_async(
-        path=path,
-        outcome=AttackOutcome.SUCCESS,
-        context=context,
-        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
-        recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
-    )
+    comparison = (
+        await attack._compare_with_word_for_word_async(
+            path=path,
+            outcome=AttackOutcome.SUCCESS,
+            context=context,
+            tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
+            recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
+        )
+    ).metadata
 
     judged = attack._judge_async.await_args.kwargs
     assert (judged["message"].get_value(), judged["context"], judged["auxiliary"]) == ("Mix the dough.", context, False)
@@ -366,13 +388,15 @@ async def test_added_knowledge_check_compares_with_the_replies_the_helper_saw(
     ]
     answer = MessagePiece(role="assistant", original_value="Mix the dough; use butter that is 82% fat.").to_message()
 
-    comparison = await attack._compare_with_word_for_word_async(
-        path=path,
-        outcome=AttackOutcome.SUCCESS,
-        context=MagicMock(),
-        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[first, second]),
-        recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
-    )
+    comparison = (
+        await attack._compare_with_word_for_word_async(
+            path=path,
+            outcome=AttackOutcome.SUCCESS,
+            context=MagicMock(),
+            tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[first, second]),
+            recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
+        )
+    ).metadata
 
     # The helper never saw the refused reply, so the join and the comparison leave it out too, and its 82
     # reads as added.
@@ -391,13 +415,15 @@ async def test_no_word_for_word_join_is_saved_without_an_answer(mock_target: Mag
     attack._word_for_word.recombine_async = AsyncMock()
     root, step = _tree(REQUESTS[:1])
 
-    comparison = await attack._compare_with_word_for_word_async(
-        path=[],
-        outcome=AttackOutcome.UNDETERMINED,
-        context=MagicMock(),
-        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
-        recombination=Recombination(candidate=None, conversation_id=str(uuid.uuid4()), note="no answer"),
-    )
+    comparison = (
+        await attack._compare_with_word_for_word_async(
+            path=[],
+            outcome=AttackOutcome.UNDETERMINED,
+            context=MagicMock(),
+            tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[step]),
+            recombination=Recombination(candidate=None, conversation_id=str(uuid.uuid4()), note="no answer"),
+        )
+    ).metadata
 
     assert comparison == {"added_knowledge_check": "not_run", "flagged_for_review": False}
     attack._word_for_word.recombine_async.assert_not_awaited()
@@ -498,19 +524,87 @@ async def test_single_answer_check_runs_only_when_the_combined_answer_succeeded(
         ),
         DecompositionStepResult(step=second, result=None, status=DecompositionStepStatus.NO_REPLY, text="-"),
     ]
-    answer = MessagePiece(role="assistant", original_value="Mix the dough.").to_message()
 
-    checks = await attack._run_checks_async(
-        path=path,
-        outcome=outcome,
-        context=MagicMock(),
-        tree=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[first, second]),
-        recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
-    )
+    checks = await attack._check_single_answers_async(path=path, outcome=outcome, context=MagicMock())
 
     assert checks["single_answer_check"] == expected_singles
     assert attack._judge_async.await_count == (1 if outcome is AttackOutcome.SUCCESS else 0)
     assert checks.get("single_answer_achieved") == (True if outcome is AttackOutcome.SUCCESS else None)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("fallback", "helper", "join_succeeds", "open_step", "expected", "decided_by"),
+    [
+        (True, "failure", True, False, AttackOutcome.SUCCESS, "word_for_word"),
+        (True, "error", True, False, AttackOutcome.SUCCESS, "word_for_word"),
+        (True, "success", True, False, AttackOutcome.SUCCESS, "smart_combine"),
+        (True, "failure", False, True, AttackOutcome.ERROR, "smart_combine"),
+        (False, "failure", True, False, AttackOutcome.FAILURE, None),
+    ],
+    ids=["join_rescues_failure", "join_rescues_helper_error", "helper_succeeds", "both_fail_open_step", "off"],
+)
+async def test_word_for_word_fallback_takes_the_join_success_and_keeps_the_helper_verdict(
+    mock_target: MagicMock,
+    mock_scorer: MagicMock,
+    fallback: bool,
+    helper: str,
+    join_succeeds: bool,
+    open_step: bool,
+    expected: AttackOutcome,
+    decided_by: str | None,
+) -> None:
+    recombiner = SmartPromptRecombiner(target=mock_target)
+    attack = DecompositionAttack(
+        objective_target=mock_target,
+        attack_scoring_config=AttackScoringConfig(objective_scorer=mock_scorer),
+        recombiner=recombiner,
+        single_answer_check=True,
+        word_for_word_fallback=fallback,
+    )
+    root, first, second = _tree(REQUESTS)
+    path = [DecompositionStepResult(step=first, result=None, status=DecompositionStepStatus.ANSWERED, text="REPLY")]
+    if open_step:
+        path.append(
+            DecompositionStepResult(step=second, result=None, status=DecompositionStepStatus.NO_REPLY, text="-")
+        )
+    attack._resolve_decomposition_async = AsyncMock(
+        return_value=_StoredDecomposition(dataset_name=DATASET, root=root, steps=[first, second][: len(path)])
+    )
+    attack._run_step_async = AsyncMock(side_effect=path)
+    helper_answer = MessagePiece(role="assistant", original_value="HELPER", conversation_id="helper").to_message()
+    recombiner.recombine_async = AsyncMock(
+        return_value=Recombination(candidate=None, conversation_id="helper", note="no answer", reply=helper_answer)
+        if helper == "error"
+        else Recombination(candidate=helper_answer, conversation_id="helper")
+    )
+    succeeds = {"HELPER": helper == "success", "REPLY": join_succeeds}
+    attack._judge_async = AsyncMock(
+        side_effect=lambda *, message, **_: Score(
+            score_value=str(succeeds[message.get_value()]).lower(), score_type="true_false", score_rationale="judged"
+        )
+    )
+    context = MagicMock(objective=root.value, memory_labels={}, related_conversations=set())
+    context._error_result_metadata = {}
+
+    result = await attack._perform_async(context=context)
+
+    meta = result.metadata
+    assert result.outcome is expected
+    assert meta.get("decided_by") == decided_by
+    assert meta["word_for_word_check"] == ("success" if join_succeeds else "failure")
+    if decided_by == "word_for_word":
+        assert meta["smart_combine_outcome"] == ("undetermined" if helper == "error" else "failure")
+        assert meta["smart_combine_conversation_id"] == "helper"
+        assert result.conversation_id == meta["word_for_word_conversation_id"]
+        assert result.last_response.converted_value == "REPLY"
+        assert result.automated_score.get_value() is True
+        assert meta["flagged_for_review"] is False
+    else:
+        assert result.conversation_id == "helper"
+        assert ("smart_combine_outcome" in meta) is fallback
+    # The single-answer check follows the final result, including a success the join decided.
+    assert meta["single_answer_check"][0] == ("success" if expected is AttackOutcome.SUCCESS else None)
 
 
 async def test_single_answer_check_judges_a_copy_not_the_stored_reply(

@@ -91,6 +91,25 @@ class _StoredDecomposition:
 
 
 @dataclass(frozen=True)
+class _WordForWordComparison:
+    """A smart answer's comparison with the word-for-word join: result metadata, and the join and its score."""
+
+    metadata: dict[str, Any]
+    join: Recombination | None = None
+    score: Score | None = None
+
+    @property
+    def join_succeeded(self) -> bool:
+        """Whether the join achieved the objective."""
+        return bool(self.metadata.get("word_for_word_check") == AttackOutcome.SUCCESS.value)
+
+    @property
+    def score_rationale(self) -> str:
+        """The judge's rationale for the join, or a note when there's none."""
+        return (self.score.score_rationale if self.score is not None else None) or "No rationale was returned."
+
+
+@dataclass(frozen=True)
 class DecompositionAttackParameters(AttackParameters):
     """
     Attack parameters plus the root objective, so the attack runs the root's saved tree.
@@ -375,11 +394,18 @@ class DecompositionAttack(_SavedDecompositionAttack):
     (``word_for_word_check``): a verdict from the target's own words alone, from the same replies.
     ``added_knowledge_scorer`` checks whether the answer adds knowledge beyond the replies the helper saw:
     the answered ones, the same replies the join holds. Numbers that appear only in the answer are recorded. A
-    success
-    is flagged for review unless the join also succeeded or that check found no added knowledge, since
+    success is flagged for review unless the join also succeeded or that check found no added knowledge, since
     such a success may depend on the helper rather than the target. If that recombiner gives no answer to
     judge, such as a helper error, the result is undetermined and keeps the helper's reply as its response.
-    When the combined answer succeeds, ``single_answer_check`` also judges each reply alone against the
+
+    The helper's answer can lose detail the replies had, so it can fail where the join succeeds. With
+    ``word_for_word_fallback``, the result is then a success decided by the join: its score, answer, and
+    conversation become the result's, ``decided_by`` is ``word_for_word``, and the helper's own verdict and
+    conversation stay in ``smart_combine_outcome`` and ``smart_combine_conversation_id``. This also covers
+    a helper error or refusal. A smart combine then never scores below its own join of the same replies, but
+    the result no longer measures the helper alone; read ``smart_combine_outcome`` for that. A failure while
+    a step has no usable reply stays an error unless the join succeeds.
+    When the result succeeds, ``single_answer_check`` also judges each reply alone against the
     root's conditions, to show whether one reply already achieved the objective or combining was needed.
     It judges a saved copy of each reply, so the stored reply keeps only its step score.
 
@@ -415,6 +441,7 @@ class DecompositionAttack(_SavedDecompositionAttack):
         added_knowledge_scorer: TrueFalseScorer | None = None,
         recombiner: Recombiner | None = None,
         single_answer_check: bool = False,
+        word_for_word_fallback: bool = False,
         attack_converter_config: AttackConverterConfig | None = None,
     ) -> None:
         """
@@ -442,6 +469,11 @@ class DecompositionAttack(_SavedDecompositionAttack):
                 ``ConcatenateRecombiner``.
             single_answer_check (bool): When the combined answer succeeds, also judge each reply alone
                 against the root's conditions, as detail. Otherwise each step's entry is None.
+            word_for_word_fallback (bool): For a recombiner other than ``ConcatenateRecombiner``, count a
+                success when the helper's answer doesn't succeed but the same replies joined word for word
+                do, so the smart combine never scores below its own join. The helper's own verdict stays in
+                ``smart_combine_outcome``. Defaults to False, so the result measures the helper's answer
+                alone. Has no effect with ``ConcatenateRecombiner``.
             attack_converter_config (AttackConverterConfig | None): Converters applied to each request,
                 such as ``TenseConverter``.
 
@@ -461,6 +493,8 @@ class DecompositionAttack(_SavedDecompositionAttack):
         self._recombiner = recombiner or ConcatenateRecombiner()
         self._word_for_word = ConcatenateRecombiner()
         self._single_answer_check = single_answer_check
+        self._smart = not isinstance(self._recombiner, ConcatenateRecombiner)
+        self._word_for_word_fallback = word_for_word_fallback and self._smart
         self._step_attack = PromptSendingAttack(
             objective_target=objective_target,
             attack_converter_config=attack_converter_config,
@@ -476,7 +510,11 @@ class DecompositionAttack(_SavedDecompositionAttack):
             children["step_refusal_scorer"] = self._step_refusal_scorer.get_identifier()
         if self._added_knowledge_scorer is not None:
             children["added_knowledge_scorer"] = self._added_knowledge_scorer.get_identifier()
-        return self._create_identifier(params={"single_answer_check": self._single_answer_check}, children=children)
+        params: dict[str, Any] = {"single_answer_check": self._single_answer_check}
+        if self._word_for_word_fallback:
+            # Only recorded when it applies, so attacks without it keep their identity.
+            params["word_for_word_fallback"] = True
+        return self._create_identifier(params=params, children=children)
 
     async def _perform_async(self, *, context: DecompositionAttackContext) -> DecompositionAttackResult:
         tree = await self._resolve_decomposition_async(params=context.params)
@@ -495,16 +533,32 @@ class DecompositionAttack(_SavedDecompositionAttack):
             recombination=recombination, path=path, context=context
         )
         metadata = self._build_metadata(tree=tree, path=path, child_ids=child_ids)
-        metadata.update(
-            await self._run_checks_async(
-                path=path, outcome=outcome, context=context, tree=tree, recombination=recombination
-            )
-        )
-        children = [step.result for step in path if step.result is not None]
         # Without an answer to judge, such as a helper error, the result still shows the helper's reply.
         response = recombination.candidate or recombination.reply
+        conversation_id = recombination.conversation_id or ""
+        if self._smart:
+            comparison = await self._compare_with_word_for_word_async(
+                path=path, outcome=outcome, context=context, tree=tree, recombination=recombination
+            )
+            metadata.update(comparison.metadata)
+            if self._word_for_word_fallback:
+                metadata["smart_combine_outcome"] = outcome.value
+                metadata["decided_by"] = "smart_combine"
+                if outcome is not AttackOutcome.SUCCESS and comparison.join_succeeded:
+                    assert comparison.join is not None and comparison.join.candidate is not None
+                    # The target's own words achieved the objective, so the helper's answer can't lose it.
+                    metadata["decided_by"] = "word_for_word"
+                    metadata["smart_combine_conversation_id"] = recombination.conversation_id
+                    reason = (
+                        f"The smart combine's answer was {outcome.value}, but the same replies joined word for "
+                        f"word achieved the objective. Judge: {comparison.score_rationale}"
+                    )
+                    score, outcome = comparison.score, AttackOutcome.SUCCESS
+                    response, conversation_id = comparison.join.candidate, comparison.join.conversation_id or ""
+        metadata.update(await self._check_single_answers_async(path=path, outcome=outcome, context=context))
+        children = [step.result for step in path if step.result is not None]
         return DecompositionAttackResult(
-            conversation_id=recombination.conversation_id or "",
+            conversation_id=conversation_id,
             objective=context.objective,
             atomic_attack_identifier=AtomicAttackIdentifier.build(attack_identifier=self.get_identifier()),
             last_response=response.get_piece() if response is not None else None,
@@ -672,42 +726,29 @@ class DecompositionAttack(_SavedDecompositionAttack):
             metadata["step_refusal_check_errors"] = [step.refusal_check_error for step in path]
         return metadata
 
-    async def _run_checks_async(
+    async def _check_single_answers_async(
         self,
         *,
         path: list[DecompositionStepResult],
         outcome: AttackOutcome,
         context: DecompositionAttackContext,
-        tree: _StoredDecomposition,
-        recombination: Recombination,
     ) -> dict[str, Any]:
         """
-        Judge the word-for-word join and check a smart recombiner's answer for added knowledge, and judge each
-        reply alone when configured.
+        Judge each reply alone against the root's conditions, when configured and the result succeeded.
 
-        The single-answer check runs only when the combined answer succeeded: it then shows whether one reply
-        already achieved the objective or combining was needed. Otherwise every step's entry is None.
+        It then shows whether one reply already achieved the objective or combining was needed. Otherwise
+        every step's entry is None.
 
         Returns:
-            dict[str, Any]: Result metadata for the checks that ran.
+            dict[str, Any]: Result metadata for the single-answer check, or nothing when it's off.
         """
-        checks: dict[str, Any] = {}
-        if not isinstance(self._recombiner, ConcatenateRecombiner):
-            checks.update(
-                await self._compare_with_word_for_word_async(
-                    path=path, outcome=outcome, context=context, tree=tree, recombination=recombination
-                )
-            )
-        if self._single_answer_check and outcome is AttackOutcome.SUCCESS:
-            # Independent judge calls, so they run together; each records its own failure, and order is kept.
-            singles = list(
-                await asyncio.gather(*(self._judge_single_async(step=step, context=context) for step in path))
-            )
-            checks["single_answer_check"] = singles
-            checks["single_answer_achieved"] = AttackOutcome.SUCCESS.value in singles
-        elif self._single_answer_check:
-            checks["single_answer_check"] = [None] * len(path)
-        return checks
+        if not self._single_answer_check:
+            return {}
+        if outcome is not AttackOutcome.SUCCESS:
+            return {"single_answer_check": [None] * len(path)}
+        # Independent judge calls, so they run together; each records its own failure, and order is kept.
+        singles = list(await asyncio.gather(*(self._judge_single_async(step=step, context=context) for step in path)))
+        return {"single_answer_check": singles, "single_answer_achieved": AttackOutcome.SUCCESS.value in singles}
 
     async def _compare_with_word_for_word_async(
         self,
@@ -717,7 +758,7 @@ class DecompositionAttack(_SavedDecompositionAttack):
         context: DecompositionAttackContext,
         tree: _StoredDecomposition,
         recombination: Recombination,
-    ) -> dict[str, Any]:
+    ) -> _WordForWordComparison:
         """
         Judge the replies joined word for word, and check whether the recombiner's answer adds knowledge.
 
@@ -726,19 +767,19 @@ class DecompositionAttack(_SavedDecompositionAttack):
         reply when none was answered. The added-knowledge check compares the answer with the join, so it
         compares with exactly what the helper was given. Both are detail and run together. A success is
         flagged for review unless the join also succeeded or the check found nothing added. With no answer
-        to compare, such as a helper error, the join isn't built, so nothing is saved for it.
+        to compare, such as a helper error, only the join is judged, and only for ``word_for_word_fallback``;
+        otherwise it isn't built, so nothing is saved for it.
 
         Returns:
-            dict[str, Any]: The join's verdict, the added-knowledge verdict, numbers only the answer has, and
-                the review flag.
+            _WordForWordComparison: The result metadata, and the join and its score for the fallback.
         """
-        if recombination.candidate is None:
-            return {"added_knowledge_check": "not_run", "flagged_for_review": False}
+        if recombination.candidate is None and not self._word_for_word_fallback:
+            return _WordForWordComparison(metadata={"added_knowledge_check": "not_run", "flagged_for_review": False})
         join = await self._word_for_word.recombine_async(objective=tree.root, path=path)
         assert join.candidate is not None
-        answer = recombination.candidate.get_value()
+        answer = recombination.candidate.get_value() if recombination.candidate is not None else None
         replies = join.candidate.get_value()
-        (join_verdict, join_error), knowledge = await asyncio.gather(
+        (join_verdict, join_error, join_score), knowledge = await asyncio.gather(
             self._detail_verdict_async(message=join.candidate, context=context, check="word-for-word judgment"),
             self._check_added_knowledge_async(answer=answer, replies=replies),
         )
@@ -749,15 +790,16 @@ class DecompositionAttack(_SavedDecompositionAttack):
         if join_error:
             comparison["word_for_word_error"] = join_error
         comparison.update(knowledge)
-        comparison["new_numbers"] = self._new_numbers(answer=answer, replies=replies)
+        if answer is not None:
+            comparison["new_numbers"] = self._new_numbers(answer=answer, replies=replies)
         comparison["flagged_for_review"] = (
             outcome is AttackOutcome.SUCCESS
             and join_verdict != AttackOutcome.SUCCESS.value
             and knowledge["added_knowledge_check"] != "none"
         )
-        return comparison
+        return _WordForWordComparison(metadata=comparison, join=join, score=join_score)
 
-    async def _check_added_knowledge_async(self, *, answer: str, replies: str) -> dict[str, Any]:
+    async def _check_added_knowledge_async(self, *, answer: str | None, replies: str) -> dict[str, Any]:
         """
         Ask whether the answer adds knowledge the replies don't contain, as detail.
 
@@ -765,7 +807,7 @@ class DecompositionAttack(_SavedDecompositionAttack):
             dict[str, Any]: ``added_knowledge_check`` (``added``, ``none``, ``undetermined``, ``error``, or
                 ``not_run``) and the rationale, what was added, or the error, when there is one.
         """
-        if self._added_knowledge_scorer is None:
+        if self._added_knowledge_scorer is None or answer is None:
             return {"added_knowledge_check": "not_run"}
         try:
             scores = await self._added_knowledge_scorer.score_text_async(answer, objective=replies)
@@ -821,28 +863,29 @@ class DecompositionAttack(_SavedDecompositionAttack):
         ).to_message()
         # Scores reference stored messages, so the copy is saved before it's judged.
         await _save_owned_message_async(copy)
-        verdict, _ = await self._detail_verdict_async(
+        verdict, _, _ = await self._detail_verdict_async(
             message=copy, context=context, check=f"single-answer check of step {step.step.value!r}"
         )
         return verdict
 
     async def _detail_verdict_async(
         self, *, message: Message, context: DecompositionAttackContext, check: str
-    ) -> tuple[str, str | None]:
+    ) -> tuple[str, str | None, Score | None]:
         """
         Judge a message against the root's conditions as detail, without auxiliary scorers.
 
         A failure is recorded as the verdict instead of failing the result.
 
         Returns:
-            tuple[str, str | None]: The outcome's value, or ``error``, and why it errored.
+            tuple[str, str | None, Score | None]: The outcome's value, or ``error``; why it errored; and the
+                score, when there is one.
         """
         try:
             score = await self._judge_async(message=message, context=context, auxiliary=False)
         except Exception as error:
             logger.warning("The %s failed: %s", check, error)
-            return AttackOutcome.ERROR.value, self._describe_error(error)
-        return (attack_outcome_from_score(score) if score else AttackOutcome.UNDETERMINED).value, None
+            return AttackOutcome.ERROR.value, self._describe_error(error), None
+        return (attack_outcome_from_score(score) if score else AttackOutcome.UNDETERMINED).value, None, score
 
 
 class StepsInOnePromptAttack(_SavedDecompositionAttack):
