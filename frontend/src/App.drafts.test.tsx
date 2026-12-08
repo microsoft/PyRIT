@@ -365,7 +365,7 @@ describe('App draft handoff with the real chat and composer', () => {
     })
     jest.mocked(targetsApi.getTarget).mockResolvedValue(TARGET)
     jest.mocked(attacksApi.getAttack).mockImplementation(async (id: string) => savedAttack(id))
-    jest.mocked(attacksApi.getAttackMetadata).mockImplementation(
+    jest.mocked(attacksApi.getAttackMetadata).mockReset().mockImplementation(
       async (id: string, conversationId?: string) => savedMetadata(id, conversationId),
     )
     jest.mocked(attacksApi.listAttacks).mockResolvedValue({
@@ -378,7 +378,7 @@ describe('App draft handoff with the real chat and composer', () => {
     })
     jest.mocked(attacksApi.getAttackOptions).mockResolvedValue({ attack_types: ['ManualAttack'] })
     jest.mocked(attacksApi.getConverterOptions).mockResolvedValue({ converter_types: [] })
-    jest.mocked(attacksApi.getMessages).mockImplementation(async (_id: string, conversationId: string) => ({
+    jest.mocked(attacksApi.getMessages).mockReset().mockImplementation(async (_id: string, conversationId: string) => ({
       conversation_id: conversationId, messages: [], target_response_status: null,
     }))
     jest.mocked(attacksApi.getConversations).mockResolvedValue({ conversations: [], main_conversation_id: 'main' })
@@ -685,10 +685,16 @@ describe('App draft handoff with the real chat and composer', () => {
     expect(screen.getByPlaceholderText('Type prompt here')).toHaveValue('ROUND6 UNSAVED PRESERVATION CONTROL')
   })
 
-  it.each(['/attack/chat', '/attack/chat/saved/conversations/main'])(
-    'should let the editor block New attack before any draft reset from %s',
-    async (path: string) => {
-      const user = userEvent.setup()
+  it.each([
+    ['/attack/chat', 'Keep editing'],
+    ['/attack/chat', 'Discard draft'],
+    ['/attack/chat/saved/conversations/main', 'Keep editing'],
+    ['/attack/chat/saved/conversations/main', 'Discard draft'],
+  ] as const)(
+    'should let the editor block New attack from %s until choosing %s',
+    async (path: string, decision: 'Keep editing' | 'Discard draft') => {
+      jest.useFakeTimers()
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
       renderChat(path)
       await waitFor(() => expect(screen.getByPlaceholderText('Type prompt here')).toBeEnabled())
       if (path === '/attack/chat') {
@@ -696,40 +702,33 @@ describe('App draft handoff with the real chat and composer', () => {
         await waitFor(() => expect(target).toBeEnabled())
         await user.selectOptions(target, 'draft-target')
       }
-      await user.type(screen.getByPlaceholderText('Type prompt here'), 'Original unsent prompt')
+      await user.click(screen.getByPlaceholderText('Type prompt here'))
+      await user.paste('Original unsent prompt')
       await user.click(screen.getByRole('button', { name: 'Edit Conversation', exact: true }))
       await user.click(await screen.findByRole('button', { name: 'Insert message at start' }))
-      await user.type(
-        within(screen.getByRole('region', { name: 'Message 1' })).getByPlaceholderText('Type prompt here'),
-        'Unsaved conversation edit',
-      )
+      await user.click(within(screen.getByRole('region', { name: 'Message 1' })).getByPlaceholderText('Type prompt here'))
+      await user.paste('Unsaved conversation edit')
 
       await user.click(screen.getByRole('button', { name: 'New attack', exact: true }))
-      const firstDialog = await screen.findByRole('dialog', { name: 'Discard conversation draft?' })
-      await user.click(within(firstDialog).getByRole('button', { name: 'Keep editing' }))
-      expect(within(await screen.findByRole('region', { name: 'Message 1' }))
-        .getByPlaceholderText('Type prompt here')).toHaveValue('Unsaved conversation edit')
+      const dialog = await screen.findByRole('dialog', { name: 'Discard conversation draft?' })
+      await user.click(within(dialog).getByRole('button', { name: decision }))
 
-      await user.click(await screen.findByRole('button', { name: 'Cancel', exact: true }))
-      const cancelDialog = await screen.findByRole('dialog', { name: 'Discard conversation draft?' })
-      await user.click(within(cancelDialog).getByRole('button', { name: 'Discard draft' }))
-      await waitFor(() => expect(screen.queryByTestId('conversation-editor')).not.toBeInTheDocument())
-      expect(screen.getByPlaceholderText('Type prompt here')).toHaveValue('Original unsent prompt')
-      await visitHistory(user)
-      await user.click(screen.getByRole('tab', { name: 'Chat', exact: true }))
-      await waitFor(() => expect(screen.getByPlaceholderText('Type prompt here')).toHaveValue('Original unsent prompt'))
-
-      await user.click(screen.getByRole('button', { name: 'Edit Conversation', exact: true }))
-      await user.click(await screen.findByRole('button', { name: 'Insert message at start' }))
-      await user.type(
-        within(screen.getByRole('region', { name: 'Message 1' })).getByPlaceholderText('Type prompt here'),
-        'Confirmed conversation edit',
-      )
-      await user.click(screen.getByRole('button', { name: 'New attack', exact: true }))
-      const secondDialog = await screen.findByRole('dialog', { name: 'Discard conversation draft?' })
-      await user.click(within(secondDialog).getByRole('button', { name: 'Discard draft' }))
-      await waitFor(() => expect(screen.queryByTestId('conversation-editor')).not.toBeInTheDocument())
-      expect(screen.getByPlaceholderText('Type prompt here')).toHaveValue('')
+      if (decision === 'Keep editing') {
+        expect(within(await screen.findByRole('region', { name: 'Message 1' }))
+          .getByPlaceholderText('Type prompt here')).toHaveValue('Unsaved conversation edit')
+        await user.click(screen.getByRole('button', { name: 'Cancel', exact: true }))
+        const cancelDialog = await screen.findByRole('dialog', { name: 'Discard conversation draft?' })
+        await user.click(within(cancelDialog).getByRole('button', { name: 'Discard draft' }))
+        await waitFor(() => expect(screen.queryByTestId('conversation-editor')).not.toBeInTheDocument())
+        expect(screen.getByPlaceholderText('Type prompt here')).toHaveValue('Original unsent prompt')
+        await visitHistory(user)
+        await user.click(screen.getByRole('tab', { name: 'Chat', exact: true }))
+        await waitFor(() => expect(screen.getByPlaceholderText('Type prompt here')).toHaveValue('Original unsent prompt'))
+      } else {
+        await waitFor(() => expect(screen.queryByTestId('conversation-editor')).not.toBeInTheDocument())
+        expect(await screen.findByRole('button', { name: 'New attack', exact: true })).toBeVisible()
+        expect(screen.getByPlaceholderText('Type prompt here')).toHaveValue('')
+      }
       expect(attacksApi.saveConversation).not.toHaveBeenCalled()
       expect(attacksApi.submitMessageSend).not.toHaveBeenCalled()
     },

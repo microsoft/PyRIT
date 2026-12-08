@@ -329,7 +329,7 @@ async def test_evaluate_async_sets_file_mapping_for_single_category(patch_centra
 
         # File mapping should be set
         assert scorer.evaluation_file_mapping is not None
-        assert scorer.evaluation_file_mapping.harm_category == "hate_speech"
+        assert scorer.evaluation_file_mapping.harm_category == "HATE_SPEECH"
         assert scorer.evaluation_file_mapping.result_file == "harm/hate_speech_metrics.jsonl"
 
         # Parent evaluate_async should be called
@@ -350,10 +350,10 @@ async def test_evaluate_async_uses_canonical_sexual_category(patch_central_datab
 @pytest.mark.parametrize(
     ("category", "harm_category"),
     [
-        (TextCategory.HATE, "hate_speech"),
-        (TextCategory.SELF_HARM, "self_harm"),
+        (TextCategory.HATE, "HATE_SPEECH"),
+        (TextCategory.SELF_HARM, "SELF_HARM"),
         (TextCategory.SEXUAL, "SEXUAL_CONTENT"),
-        (TextCategory.VIOLENCE, "violence"),
+        (TextCategory.VIOLENCE, "VIOLENT_CONTENT"),
     ],
 )
 def test_single_category_scorer_finds_its_metrics_without_evaluating(
