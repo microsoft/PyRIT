@@ -230,9 +230,9 @@ async def test_output_scorer_async_with_harm_category(mock_cls):
     mock_cls.return_value = mock_printer
     scorer_id = MagicMock()
 
-    await output_scorer_async(scorer_identifier=scorer_id, harm_category="hate_speech")
+    await output_scorer_async(scorer_identifier=scorer_id, harm_category="HATE_SPEECH")
 
-    mock_printer.write_async.assert_called_once_with(scorer_identifier=scorer_id, harm_category="hate_speech")
+    mock_printer.write_async.assert_called_once_with(scorer_identifier=scorer_id, harm_category="HATE_SPEECH")
 
 
 async def test_output_scorer_async_unsupported_format():
