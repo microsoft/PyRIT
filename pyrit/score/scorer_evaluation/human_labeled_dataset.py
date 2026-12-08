@@ -227,7 +227,12 @@ class HumanLabeledDataset:
 
     @staticmethod
     def _validate_csv_header(*, csv_path: str | Path, skiprows: int) -> None:
-        """Reject duplicate source headers before pandas renames them."""
+        """
+        Reject duplicate source headers before pandas renames them.
+
+        Raises:
+            ValueError: If nonblank CSV header names are duplicated.
+        """
         for encoding in ("utf-8-sig", "latin-1"):
             try:
                 with open(csv_path, encoding=encoding, newline="") as csv_file:
@@ -249,8 +254,7 @@ class HumanLabeledDataset:
                         seen.add(column)
                     if duplicates:
                         raise ValueError(
-                            "Duplicate column names in the CSV header are not allowed. "
-                            f"Found duplicates: {duplicates}"
+                            f"Duplicate column names in the CSV header are not allowed. Found duplicates: {duplicates}"
                         )
                     return
             except UnicodeDecodeError:
@@ -307,7 +311,7 @@ class HumanLabeledDataset:
         Raises:
             FileNotFoundError: If the CSV file does not exist.
             ValueError: If version is not provided and not found in the CSV file,
-                required cells are missing, or objective labels are not binary.
+                column names are duplicated, required cells are missing, or objective labels are not binary.
         """
         csv_path = verify_and_resolve_path(csv_path)
         # One scan of the leading block yields both the metadata comments and the number

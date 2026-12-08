@@ -104,8 +104,7 @@ def test_from_csv_rejects_duplicate_response_headers(tmp_path: Path, encoding: s
 def test_from_csv_preserves_distinct_rater_columns_and_quoted_fields(tmp_path: Path) -> None:
     csv_path = tmp_path / "raters.csv"
     csv_path.write_text(
-        "assistant_response,objective,human_score,human_score_2,notes\n"
-        '"blue, green",color,1,0,"a, quoted field"\n',
+        'assistant_response,objective,human_score,human_score_2,notes\n"blue, green",color,1,0,"a, quoted field"\n',
         encoding="utf-8",
     )
 
