@@ -87,7 +87,7 @@ describe('ScorerRegistry', () => {
       .toEqual(['Delete saved scorer saved_judge'])
   })
 
-  it('moves focus to the page heading after a saved scorer is deleted', async () => {
+  it('moves focus to New Scorer after a saved scorer is deleted', async () => {
     const user = userEvent.setup()
     jest.spyOn(savedEntriesApi, 'get').mockResolvedValue({
       kind: 'scorers', name: 'saved_judge', version: 'v1', problem: null,
@@ -109,7 +109,7 @@ describe('ScorerRegistry', () => {
     rerender(tree([]))
 
     expect(deleteEntry).toHaveBeenCalledWith('scorers', 'saved_judge', 'v1')
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Scorer Registry' })).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New Scorer' })).toHaveFocus())
     jest.restoreAllMocks()
   })
 

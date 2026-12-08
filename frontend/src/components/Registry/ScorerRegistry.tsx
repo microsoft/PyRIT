@@ -204,22 +204,16 @@ export default function ScorerRegistry({ scorers, loading, error, onRefresh }: S
     triggerRef.current = createButtonRef.current
     onRefresh()
   }
-
-  const heading = useRef<HTMLHeadingElement>(null)
-  const [deletions, setDeletions] = useState(0)
-  useEffect(() => {
-    if (deletions) heading.current?.focus()
-  }, [deletions])
-  const handleDeleted = () => {
-    // The deleted scorer's row, or its whole table, is about to unmount, so focus goes to the page heading.
-    setDeletions((current) => current + 1)
+  const handleDeleted = (): void => {
+    // The deleted scorer's row, or its whole table, is about to unmount, so focus goes to New Scorer.
+    setFocusRestore({ trigger: createButtonRef.current })
     onRefresh()
   }
   return (
     <div className={styles.root}>
       <div className={styles.header}>
         <div className={styles.headerText}>
-          <Text as="h1" ref={fluentRef(heading)} tabIndex={-1} aria-label="Scorer Registry" size={600} weight="semibold">
+          <Text as="h1" aria-label="Scorer Registry" size={600} weight="semibold">
             <ContextualHelpLabel term="Scorer Registry" labelProps={{ weight: 'semibold' }}>
               Components that evaluate evidence and return a score or verdict. The attack decides what to do with that result.
             </ContextualHelpLabel>
