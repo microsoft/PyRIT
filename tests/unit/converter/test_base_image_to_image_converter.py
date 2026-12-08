@@ -54,4 +54,4 @@ def test_transform_image_rejects_positional_arguments() -> None:
     image = Image.new("RGB", (8, 8))
 
     with pytest.raises(TypeError):
-        converter._transform_image(image, "PNG")  # type: ignore[misc]
+        converter._transform_image(image, "PNG")  # ty: ignore[too-many-positional-arguments]
