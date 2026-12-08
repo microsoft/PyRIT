@@ -58,7 +58,7 @@ async def test_emoji_converter_preserves_word_level_options():
     assert identifier.params["word_split_separator"] == "|"
 
 
-@pytest.mark.parametrize("prompt", ["ÀÉ", "ΑΒΓ", "ǅ", "İ"])
+@pytest.mark.parametrize("prompt", ["ÀÉ", "ΑΒΓ", "ǅ", "İ", "\u212a"])
 async def test_emoji_converter_leaves_unmapped_characters_unchanged(prompt):
     converter = EmojiConverter()
     result = await converter.convert_async(prompt=prompt, input_type="text")

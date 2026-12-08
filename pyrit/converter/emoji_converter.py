@@ -90,7 +90,8 @@ class EmojiConverter(WordLevelConverter):
         rng = self._get_random_generator(stream="emoji-substitutions")
         result = []
         for char in word:
-            # Look up each letter case-insensitively, but keep a character that has no emoji as it is.
-            emojis = EmojiConverter.emoji_dict.get(char.lower())
+            # Look up A-Z case-insensitively, but keep a character that has no emoji as it is. Only ASCII
+            # is lowercased, because the Kelvin sign (U+212A) lowercases to "k".
+            emojis = EmojiConverter.emoji_dict.get(char.lower() if char.isascii() else char)
             result.append(rng.choice(emojis) if emojis else char)
         return "".join(result)
