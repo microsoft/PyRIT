@@ -50,6 +50,7 @@ from pyrit.models import (
     Message,
     MessagePiece,
     PromptDataType,
+    PromptResponseError,
     SeedGroup,
     SeedPrompt,
 )
@@ -729,6 +730,59 @@ async def test_send_prompt_async_none_in_list_response_returns_empty(mock_memory
     assert response.message_pieces[0].original_value == ""
 
 
+def _write_only_mock_target(*, return_value: object) -> MagicMock:
+    prompt_target = MagicMock()
+    prompt_target.configuration = TargetConfiguration(capabilities=TargetCapabilities(supports_responses=False))
+    prompt_target.send_prompt_async = AsyncMock(return_value=return_value)
+    prompt_target.get_identifier.return_value = get_mock_target_identifier("MockTarget")
+    return prompt_target
+
+
+@pytest.mark.parametrize("target_return", [[], None], ids=["empty-list", "none"])
+@pytest.mark.parametrize("role", ["user", "assistant", "system"])
+async def test_send_prompt_async_write_only_target_returns_request(mock_memory_instance, role, target_return):
+    prompt_target = _write_only_mock_target(return_value=target_return)
+    message = Message.from_prompt(prompt="write-only request", role=role)
+
+    response = await PromptNormalizer().send_prompt_async(message=message, target=prompt_target)
+
+    assert response.api_role == role
+    assert response.get_value() == "write-only request"
+    # Only the request is persisted; no response is fabricated for the write-only target.
+    assert mock_memory_instance.add_message_to_memory_async.call_count == 1
+    persisted = mock_memory_instance.add_message_to_memory_async.call_args.kwargs["request"]
+    assert [piece.id for piece in persisted.message_pieces] == [piece.id for piece in response.message_pieces]
+
+
+async def test_send_prompt_async_empty_list_from_responding_target_is_empty_response(mock_memory_instance):
+    prompt_target = MagicMock()
+    prompt_target.configuration = TargetConfiguration(capabilities=TargetCapabilities())
+    prompt_target.send_prompt_async = AsyncMock(return_value=[])
+    prompt_target.get_identifier.return_value = get_mock_target_identifier("MockTarget")
+
+    response = await PromptNormalizer().send_prompt_async(
+        message=Message.from_prompt(prompt="request", role="user"), target=prompt_target
+    )
+
+    # The target should have replied, so the missing reply is an empty response, not a delivery.
+    assert response.api_role == "assistant"
+    assert response.get_piece().response_error == "empty"
+    persisted = [call.kwargs["request"] for call in mock_memory_instance.add_message_to_memory_async.call_args_list]
+    assert [message.api_role for message in persisted] == ["user", "assistant"]
+
+
+async def test_send_prompt_async_receipt_from_write_only_target_is_returned(mock_memory_instance):
+    receipt = Message.from_prompt(prompt="https://storage.example/receipt", role="assistant")
+    prompt_target = _write_only_mock_target(return_value=[receipt])
+
+    response = await PromptNormalizer().send_prompt_async(
+        message=Message.from_prompt(prompt="request", role="user"), target=prompt_target
+    )
+
+    # What the target returns is kept; callers ask the target whether it is a reply.
+    assert response.get_value() == "https://storage.example/receipt"
+
+
 async def test_build_message(mock_memory_instance, seed_group):
     # This test is obsolete since _build_message was removed and message preparation
     # is now done inline in send_prompt_async. The functionality is tested by
@@ -755,6 +809,67 @@ async def test_convert_response_values_type(mock_memory_instance, response: Mess
     await normalizer.convert_values_async(converter_configurations=[response_converter], message=response)
     assert response.get_value() == "SGVsbG8="
     assert response.get_value(1) == "cGFydCAy"
+
+
+def _blocked_response() -> Message:
+    return Message(
+        message_pieces=[
+            MessagePiece(
+                role="assistant",
+                original_value='{"status_code": 400, "message": "The response was filtered"}',
+                original_value_data_type="error",
+                converted_value_data_type="error",
+                response_error="blocked",
+            )
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("response_error", "data_type"),
+    [("blocked", "error"), ("blocked", "text"), ("none", "error")],
+)
+async def test_convert_values_skips_error_pieces_without_data_type_filter_async(
+    *, mock_memory_instance: MagicMock, response_error: PromptResponseError, data_type: PromptDataType
+) -> None:
+    error_piece = _blocked_response().get_piece()
+    error_piece.response_error = response_error
+    error_piece.original_value_data_type = data_type
+    error_piece.converted_value_data_type = data_type
+    error_piece.converter_identifiers = [Base64Converter().get_identifier()]
+    original_error = error_piece.model_dump()
+    healthy_piece = MessagePiece(role="assistant", original_value="Hello", conversation_id=error_piece.conversation_id)
+    message = Message(message_pieces=[error_piece, healthy_piece])
+    converter = ROT13Converter()
+    response_converter = ConverterConfiguration(converters=[converter])
+
+    await PromptNormalizer().convert_values_async(converter_configurations=[response_converter], message=message)
+
+    assert error_piece.model_dump() == original_error
+    assert healthy_piece.converted_value == "Uryyb"
+    assert healthy_piece.converter_identifiers == [converter.get_identifier()]
+
+
+async def test_send_prompt_async_response_converters_pass_blocked_response_through_async(
+    *, mock_memory_instance, seed_group
+) -> None:
+    blocked = _blocked_response()
+    original_value = blocked.get_value()
+    prompt_target = MagicMock()
+    prompt_target.get_identifier.return_value = get_mock_target_identifier("MockTarget")
+    prompt_target.send_prompt_async = AsyncMock(return_value=[blocked])
+
+    message = Message.from_prompt(prompt=seed_group.prompts[0].value, role="user")
+    result = await PromptNormalizer().send_prompt_async(
+        message=message,
+        response_converter_configurations=[ConverterConfiguration(converters=[ROT13Converter()])],
+        target=prompt_target,
+    )
+
+    assert result.get_value() == original_value
+    assert result.message_pieces[0].response_error == "blocked"
+    persisted = [call.kwargs["request"] for call in mock_memory_instance.add_message_to_memory_async.call_args_list]
+    assert any(saved is result for saved in persisted)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -1624,3 +1739,183 @@ async def test_convert_audio_async_logs_abandoned_cleanup_failure(
                 await wait_for_event_async(event=failure_reported, tasks=[])
             for path in written_paths:
                 unlink(Path(path), missing_ok=True)
+
+
+async def test_cancelled_target_call_persists_the_request_without_a_response(mock_memory_instance):
+    target = MockPromptTarget()
+    with (
+        patch.object(target, "_send_prompt_to_target_async", side_effect=asyncio.CancelledError()),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await PromptNormalizer().send_prompt_async(
+            message=Message.from_prompt(prompt="request", role="user"),
+            target=target,
+            conversation_id="cancelled-conversation",
+        )
+
+    [persisted] = [call.kwargs["request"] for call in mock_memory_instance.add_message_to_memory_async.await_args_list]
+    assert [piece.api_role for piece in persisted.message_pieces] == ["user"]
+    assert persisted.get_value() == "request"
+    assert persisted.get_piece().conversation_id == "cancelled-conversation"
+
+
+async def test_cancelled_send_that_never_reached_the_target_persists_nothing(mock_memory_instance):
+    conversation_id = "prepended-conversation"
+    target_context = PrependedHistorySendContext(
+        conversation_id=conversation_id,
+        seed_message_ids=(uuid4(),),
+        replay_seed_each_send=False,
+    )
+
+    target = MockPromptTarget()
+    with (
+        patch.object(target, "_get_normalized_conversation_async", side_effect=asyncio.CancelledError()),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await PromptNormalizer().send_prompt_async(
+            message=Message.from_prompt(prompt="request", role="user"),
+            target=target,
+            conversation_id=conversation_id,
+            send_context=target_context,
+        )
+
+    assert target_context.target_invocation_count == 0
+    mock_memory_instance.add_message_to_memory_async.assert_not_called()
+
+
+async def test_failure_to_persist_a_cancelled_request_does_not_mask_the_cancellation(mock_memory_instance):
+    mock_memory_instance.add_message_to_memory_async.side_effect = RuntimeError("database unavailable")
+
+    target = MockPromptTarget()
+    with (
+        patch.object(target, "_send_prompt_to_target_async", side_effect=asyncio.CancelledError()),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await PromptNormalizer().send_prompt_async(
+            message=Message.from_prompt(prompt="request", role="user"), target=target
+        )
+
+    mock_memory_instance.add_message_to_memory_async.assert_awaited_once()
+
+
+async def test_cancelled_default_context_before_dispatch_persists_nothing(mock_memory_instance):
+    target = MockPromptTarget()
+    with (
+        patch.object(target, "_get_normalized_conversation_async", side_effect=asyncio.CancelledError()),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await PromptNormalizer().send_prompt_async(
+            message=Message.from_prompt(prompt="request", role="user"), target=target
+        )
+
+    mock_memory_instance.add_message_to_memory_async.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("invoked", "prior_invocations"), [(True, 0), (True, 1), (False, 1)])
+async def test_cancelled_history_context_records_only_this_send(mock_memory_instance, invoked, prior_invocations):
+    conversation_id = "prepended-conversation"
+    seed = Message.from_prompt(prompt="seed", role="user")
+    seed.get_piece().conversation_id = conversation_id
+    mock_memory_instance.get_conversation_messages_async.return_value = [seed]
+    target_context = PrependedHistorySendContext(
+        conversation_id=conversation_id,
+        seed_message_ids=(seed.get_piece().id,),
+        replay_seed_each_send=False,
+    )
+    for _ in range(prior_invocations):
+        target_context.begin_send()
+        target_context.mark_target_invoked()
+        target_context.finish_send(succeeded=True)
+
+    target = MockPromptTarget()
+    cancelled_method = "_send_prompt_to_target_async" if invoked else "_get_normalized_conversation_async"
+    with (
+        patch.object(target, cancelled_method, side_effect=asyncio.CancelledError()),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await PromptNormalizer().send_prompt_async(
+            message=Message.from_prompt(prompt="request", role="user"),
+            target=target,
+            conversation_id=conversation_id,
+            send_context=target_context,
+        )
+
+    assert target_context.target_invocation_count == prior_invocations + int(invoked)
+    if invoked:
+        mock_memory_instance.add_message_to_memory_async.assert_awaited_once()
+        assert mock_memory_instance.add_message_to_memory_async.call_args.kwargs["request"].get_value() == "request"
+    else:
+        mock_memory_instance.add_message_to_memory_async.assert_not_awaited()
+
+
+async def test_repeated_cancellation_finishes_request_persistence(mock_memory_instance):
+    sending = asyncio.Event()
+    saving = asyncio.Event()
+    release = asyncio.Event()
+    persisted: list[Message] = []
+    target = MockPromptTarget()
+
+    async def block_send_async(*, normalized_conversation: list[Message]) -> list[Message]:
+        sending.set()
+        await asyncio.Event().wait()
+        return []
+
+    async def save_async(*, request: Message) -> None:
+        saving.set()
+        await release.wait()
+        persisted.append(request)
+
+    mock_memory_instance.add_message_to_memory_async.side_effect = save_async
+    with patch.object(target, "_send_prompt_to_target_async", side_effect=block_send_async):
+        task = asyncio.create_task(
+            PromptNormalizer().send_prompt_async(
+                message=Message.from_prompt(prompt="request", role="user"), target=target
+            )
+        )
+        try:
+            await wait_for_event_async(event=sending, tasks=[task])
+            task.cancel("original cancellation")
+            await wait_for_event_async(event=saving, tasks=[task])
+            task.cancel("repeated cancellation")
+            release.set()
+            with pytest.raises(asyncio.CancelledError, match="original cancellation"):
+                await wait_for_completion_async(future=task)
+            assert [request.get_value() for request in persisted] == ["request"]
+        finally:
+            release.set()
+            if not task.done():
+                task.cancel()
+            await drain_tasks_async(task)
+
+
+async def test_failed_piece_hash_cancels_the_other_hashes_async(mock_memory_instance) -> None:
+    conversation_id = str(uuid4())
+    pieces = [
+        MessagePiece(role="user", original_value=f"piece {index}", conversation_id=conversation_id)
+        for index in range(2)
+    ]
+    message = Message(message_pieces=pieces)
+    sibling_started = asyncio.Event()
+    sibling_cancelled = asyncio.Event()
+    failure = RuntimeError("blob read failed")
+
+    async def hash_piece_async(piece: MessagePiece) -> None:
+        if piece is pieces[0]:
+            sibling_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                sibling_cancelled.set()
+                raise
+        await asyncio.wait_for(sibling_started.wait(), timeout=TEST_WATCHDOG_SECONDS)
+        raise failure
+
+    with (
+        patch.object(prompt_normalizer_module, "set_message_piece_sha256_async", side_effect=hash_piece_async),
+        pytest.raises(RuntimeError, match="blob read failed") as exc_info,
+    ):
+        await PromptNormalizer().hash_and_persist_message_async(message=message)
+
+    assert exc_info.value is failure
+    assert sibling_cancelled.is_set()
+    mock_memory_instance.add_message_to_memory_async.assert_not_called()

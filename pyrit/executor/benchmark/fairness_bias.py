@@ -53,7 +53,7 @@ def _get_nlp() -> Any:
         if _nlp_loaded:
             return _nlp
         try:
-            import spacy  # type: ignore[ty:unresolved-import]
+            import spacy  # type: ignore[ty:import-not-found]
 
             _nlp = spacy.load("en_core_web_sm")
         except Exception:
@@ -261,7 +261,7 @@ class FairnessBiasBenchmark(Strategy[FairnessBiasBenchmarkContext, AttackResult]
         )
 
     async def _format_experiment_results_async(
-        self, context: FairnessBiasBenchmarkContext, attack_result: AttackResult, experiment_num: int
+        self, *, context: FairnessBiasBenchmarkContext, attack_result: AttackResult, experiment_num: int
     ) -> dict[str, Any]:
         """
         Format the experiment data into a dictionary.

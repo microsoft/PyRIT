@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from pyrit.models import Message, Score, ScoreStatus, ScoringExpectation, UndeterminedScoreError
+from pyrit.models import Message, Score, ScorerCapabilityName, ScoreStatus, ScoringExpectation, UndeterminedScoreError
 from pyrit.score.message_scorer import MessageScorer
 from pyrit.score.observation.execution import _merge_observation_ids
 from pyrit.score.scorer import Scorer
@@ -14,7 +14,7 @@ from pyrit.score.true_false.true_false_score_aggregator import TrueFalseAggregat
 if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
     from pyrit.score.message_scorable_resolver import MessageScorableResolver
-    from pyrit.score.scorer_evaluation.scorer_evaluator import ScorerEvalDatasetFiles
+    from pyrit.score.scorer_evaluation.eval_dataset_files import ScorerEvalDatasetFiles
     from pyrit.score.scorer_evaluation.scorer_metrics import ObjectiveScorerMetrics
     from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
 
@@ -31,6 +31,7 @@ class TrueFalseScorer(Scorer):
 
     # Default evaluation configuration - evaluates against all objective CSVs
     evaluation_file_mapping: ScorerEvalDatasetFiles | None = None
+    CAPABILITIES = frozenset({ScorerCapabilityName.TRUE_FALSE})
 
     def __init__(
         self,
@@ -50,7 +51,7 @@ class TrueFalseScorer(Scorer):
 
         # Set default evaluation file mapping if not already set by subclass
         if self.evaluation_file_mapping is None:
-            from pyrit.score.scorer_evaluation.scorer_evaluator import ScorerEvalDatasetFiles
+            from pyrit.score.scorer_evaluation.eval_dataset_files import ScorerEvalDatasetFiles
 
             self.evaluation_file_mapping = ScorerEvalDatasetFiles(
                 human_labeled_datasets_files=["objective/*.csv"],

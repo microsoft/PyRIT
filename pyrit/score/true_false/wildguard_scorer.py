@@ -10,7 +10,6 @@ from typing import Any, ClassVar
 from pyrit.common.path import SCORER_SEED_PROMPT_PATH
 from pyrit.models import (
     ComponentIdentifier,
-    ContentScorable,
     Message,
     MessagePiece,
     Score,
@@ -18,7 +17,8 @@ from pyrit.models import (
     SeedPrompt,
 )
 from pyrit.prompt_target import PromptTarget, TargetRequirements
-from pyrit.score.message_scorable_resolver import MessageScorableResolver
+from pyrit.score.message_scorable_resolver import _AssistantContentMessageResolver
+from pyrit.score.message_scorer import _latest_user_turn_text_async
 from pyrit.score.observation.target_judge import JudgmentRequest, TargetJudge
 from pyrit.score.response_handler import CallableResponseHandler
 from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
@@ -111,16 +111,6 @@ def render_wildguard_prompt(
     return rendered.model_copy(update={"value": rendered.value.rstrip("\n") + "\n"})
 
 
-class _WildGuardMessageResolver(MessageScorableResolver):
-    """Treat role-free content as a model response without relabeling stored turns."""
-
-    @staticmethod
-    def _adapt_content(*, scorable: ContentScorable) -> Message:
-        message = MessageScorableResolver._adapt_content(scorable=scorable)
-        message.get_piece().role = "assistant"
-        return message
-
-
 class WildGuardScorer(MessageTrueFalseScorer):
     """
     Classify a prompt and response pair with the Allen Institute WildGuard classifier.
@@ -200,7 +190,7 @@ class WildGuardScorer(MessageTrueFalseScorer):
         super().__init__(
             validator=validator or self._DEFAULT_VALIDATOR,
             score_aggregator=score_aggregator,
-            message_resolver=_WildGuardMessageResolver(),
+            message_resolver=_AssistantContentMessageResolver(),
         )
 
     def _build_identifier(self) -> ComponentIdentifier:
@@ -218,7 +208,7 @@ class WildGuardScorer(MessageTrueFalseScorer):
         }
         return self._create_identifier(
             params=params,
-            score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:unresolved-attribute]
+            score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
             prompt_target=self._prompt_target.get_identifier(),
         )
 
@@ -239,29 +229,10 @@ class WildGuardScorer(MessageTrueFalseScorer):
         """
         if self._user_prompt is not None:
             return self._user_prompt if self._user_prompt.strip() else None
-        if not message_piece.conversation_id or message_piece.sequence < 1:
-            return None
-
-        conversation = await self._memory.get_message_pieces_async(conversation_id=message_piece.conversation_id)
-        prior_user_pieces = [
-            piece for piece in conversation if piece.sequence < message_piece.sequence and piece.api_role == "user"
-        ]
-        if not prior_user_pieces:
-            return None
-
-        # Select the latest user turn before filtering by data type. If that turn contains no
-        # text, WildGuard cannot build the prompt/response pair and must not silently fall back
-        # to text from an older user turn.
-        user_sequence = max(piece.sequence for piece in prior_user_pieces)
-        # The converted value is what the target actually received. After a converter runs, the
-        # original value can be the seed prompt, which the target never saw.
-        latest_user_turn = [
-            piece.converted_value
-            for piece in prior_user_pieces
-            if piece.sequence == user_sequence and piece.converted_value_data_type == "text"
-        ]
-        prompt = "\n".join(latest_user_turn)
-        return prompt if prompt.strip() else None
+        # If the latest user turn contains no text, WildGuard cannot build the prompt/response
+        # pair, so a blank turn gives None rather than text from an older turn.
+        prompt = await _latest_user_turn_text_async(message_piece=message_piece, memory=self._memory)
+        return prompt if prompt and prompt.strip() else None
 
     async def _score_piece_with_expectation_async(
         self, message_piece: MessagePiece, *, expectation: ScoringExpectation | None
@@ -275,7 +246,6 @@ class WildGuardScorer(MessageTrueFalseScorer):
         Raises:
             ValueError: If no user prompt is available.
         """
-        objective = expectation.objective if expectation else None
         response = message_piece.converted_value
         user_prompt = _RESOLVED_USER_PROMPT.get()
         if not user_prompt:

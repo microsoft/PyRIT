@@ -413,7 +413,7 @@ describe('TargetTable', () => {
     expect(screen.queryByText('https://a.example.test')).not.toBeInTheDocument()
   })
 
-  it('should display Registry Name, Type, Model, Endpoint, Inputs, Outputs, capability columns and Parameters columns', () => {
+  it('should display Registry Name, Type, Model, Endpoint, Inputs, Outputs, capability columns and Actions last', () => {
     render(
       <TestWrapper>
         <TargetTable {...defaultProps} />
@@ -433,7 +433,14 @@ describe('TargetTable', () => {
     expect(screen.getByText('JSON Output')).toBeInTheDocument()
     expect(screen.getByText('Edit History')).toBeInTheDocument()
     expect(screen.getByText('System Prompt')).toBeInTheDocument()
-    expect(screen.getByText('Parameters')).toBeInTheDocument()
+    // Parameters stay in each target's identity JSON, so they have no column; Hide is the last column.
+    expect(screen.queryByText('Parameters')).not.toBeInTheDocument()
+    const headers = screen.getAllByRole('columnheader')
+    expect(headers[0]).toHaveTextContent('Registry Name')
+    expect(headers[headers.length - 1]).toHaveTextContent('Actions')
+    const cells = within(screen.getByTestId('target-row-openai_chat_gpt4')).getAllByRole('cell')
+    expect(within(cells[cells.length - 1] as HTMLElement).getByRole('button', { name: 'Hide openai_chat_gpt4' }))
+      .toBeInTheDocument()
   })
 
   it('should offer only the supported adversarial default, without an objective default', () => {
@@ -500,6 +507,54 @@ describe('TargetTable', () => {
     expect(defaults.getByRole('option', { name: 'Use server default' })).toHaveValue('')
   })
 
+  it('should order the toolbar with the detection controls first and Show hidden targets last', () => {
+    render(
+      <TestWrapper>
+        <TargetTable {...defaultProps} />
+      </TestWrapper>
+    )
+
+    const buttons = within(screen.getByRole('toolbar', { name: 'Target controls' })).getAllByRole('button')
+    expect(buttons[0]).toHaveTextContent('Auto-detect capabilities')
+    expect(buttons[buttons.length - 1]).toHaveAttribute('data-testid', 'show-hidden-targets')
+  })
+
+  it('should say in its identity whether each target comes back after a restart, and nothing for inner targets', async () => {
+    const user = userEvent.setup()
+    const targets = [
+      makeTarget({ target_registry_name: 'saved_chat', origin: 'saved' }),
+      makeTarget({ target_registry_name: 'startup_chat', origin: 'configuration' }),
+      makeTarget({
+        target_registry_name: 'temp_pool',
+        target_type: 'RoundRobinTarget',
+        origin: 'temporary',
+        inner_targets: [{ target_registry_name: 'inner_chat', origin: null }],
+      }),
+      makeTarget({ target_registry_name: 'unknown_chat' }),
+    ]
+    render(
+      <TestWrapper>
+        <TargetTable {...defaultProps} targets={targets} />
+      </TestWrapper>
+    )
+
+    const identityOf = async (name: string): Promise<string> => {
+      await user.click(screen.getByRole('button', { name: `Identity for ${name}` }))
+      return screen.getByRole('region', { name: `Identity for ${name}` }).textContent ?? ''
+    }
+    expect(await identityOf('saved_chat')).toMatch(/^saved_target\n\{/)
+    expect(await identityOf('startup_chat')).toMatch(/^from_configuration\n\{/)
+    expect(await identityOf('temp_pool')).toMatch(/^temporary_target\n\{/)
+    expect(await identityOf('unknown_chat')).toMatch(/^\{/)
+    // The rows themselves carry no origin labels.
+    for (const label of ['Saved', 'From configuration', 'Temporary']) {
+      expect(screen.queryByText(label)).not.toBeInTheDocument()
+    }
+    await user.click(screen.getByRole('button', { name: 'Expand inner targets' }))
+    expect(within(screen.getByRole('row', { name: /#1 inner_chat/ })).queryByText(/saved_|from_configuration|temporary_/))
+      .not.toBeInTheDocument()
+  })
+
   it('should set the supported adversarial role', async () => {
     const user = userEvent.setup()
 
@@ -557,9 +612,9 @@ describe('TargetTable', () => {
       </TestWrapper>
     )
 
-    // Dashes for model, endpoint, inputs, outputs, 6 capability columns (all unknown), and params
+    // Dashes for model, endpoint, inputs, outputs, and 6 capability columns (all unknown)
     const dashes = screen.getAllByText('—')
-    expect(dashes).toHaveLength(11)
+    expect(dashes).toHaveLength(10)
   })
 
   it('should show dash for capability columns when capabilities is absent', () => {
@@ -571,8 +626,8 @@ describe('TargetTable', () => {
 
     // TextTarget has no capabilities — all 6 should be dashes
     const dashes = screen.getAllByText('—')
-    // model (—) + endpoint (—) + inputs (—) + outputs (—) + 6 capabilities (—) + params (—) = 11
-    expect(dashes).toHaveLength(11)
+    // model (—) + endpoint (—) + inputs (—) + outputs (—) + 6 capabilities (—) = 10
+    expect(dashes).toHaveLength(10)
   })
 
   it('should render modality icons with tooltips for inputs and outputs', () => {
@@ -586,6 +641,29 @@ describe('TargetTable', () => {
     // (e.g. one "Text" for input and one for output).
     expect(screen.getAllByLabelText('Text').length).toBeGreaterThanOrEqual(1)
     expect(screen.getAllByLabelText('Image').length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('should name accepted file types on the input file icon only', () => {
+    const capabilities = {
+      supports_multi_turn: true,
+      supports_json_schema: false,
+      supports_json_output: false,
+      supports_system_prompt: false,
+      supported_input_modalities: ['text', 'binary_path'],
+      supported_output_modalities: ['binary_path'],
+    }
+    render(
+      <TestWrapper>
+        <TargetTable {...defaultProps} targets={[
+          makeTarget({ target_registry_name: 'any_files', capabilities: { ...capabilities, input_file_types: ['*/*'] } }),
+          makeTarget({ target_registry_name: 'documents', capabilities: { ...capabilities, input_file_types: ['application/pdf', 'text/*'] } }),
+        ]} />
+      </TestWrapper>
+    )
+
+    expect(screen.getByLabelText('File: any type')).toBeInTheDocument()
+    expect(screen.getByLabelText('File: PDF, any text')).toBeInTheDocument()
+    expect(screen.getAllByLabelText('File')).toHaveLength(2)
   })
 
   it('should render modality icons in canonical order: text, image, audio, video, reasoning, function_call, tool_call', () => {
@@ -632,17 +710,17 @@ describe('TargetTable', () => {
     expect(positions).toBeDefined()
   })
 
-  it('should display target_specific_params when present', () => {
+  it('should show target-specific params in the identity rather than a table column', async () => {
+    const user = userEvent.setup()
+    const params = { reasoning_effort: 'high', max_output_tokens: 4096 }
     const targetWithParams: TargetInstance[] = [
       makeTarget({
         target_registry_name: 'param_target',
         target_type: 'OpenAIResponseTarget',
         endpoint: 'https://api.openai.com',
         model_name: 'o3',
-        target_specific_params: {
-          reasoning_effort: 'high',
-          max_output_tokens: 4096,
-        },
+        identifier: params,
+        target_specific_params: params,
       }),
     ]
 
@@ -652,8 +730,11 @@ describe('TargetTable', () => {
       </TestWrapper>
     )
 
-    expect(screen.getByText(/reasoning_effort: high/)).toBeInTheDocument()
-    expect(screen.getByText(/max_output_tokens: 4096/)).toBeInTheDocument()
+    expect(screen.queryByText(/reasoning_effort/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Identity for param_target' }))
+    const identity = screen.getByRole('region', { name: 'Identity for param_target' })
+    expect(identity).toHaveTextContent('"reasoning_effort": "high"')
+    expect(identity).toHaveTextContent('"max_output_tokens": 4096')
   })
 
   it('should show tooltip for model with different underlying model', () => {
@@ -1188,9 +1269,10 @@ describe('TargetTable', () => {
     expect(screen.getByText('https://b.openai.azure.com')).toBeInTheDocument()
     const firstInnerRow = screen.getByRole('row', { name: /#1 inner_a/ })
     const firstInnerCells = within(firstInnerRow).getAllByRole('cell')
-    expect(firstInnerCells[0]).toBeEmptyDOMElement()
-    expect(firstInnerCells[1]).toHaveTextContent('#1 inner_a')
-    expect(firstInnerCells[2]).toHaveTextContent('OpenAIChatTarget')
+    expect(firstInnerCells[0]).toHaveTextContent('#1 inner_aweight: 1')
+    expect(firstInnerCells[1]).toHaveTextContent('OpenAIChatTarget')
+    // Under the parent's Hide column, which an inner target doesn't have.
+    expect(firstInnerCells[firstInnerCells.length - 1]).toBeEmptyDOMElement()
   })
 
   it('should not show expand button for regular targets', () => {
@@ -1201,5 +1283,179 @@ describe('TargetTable', () => {
     )
 
     expect(screen.queryByLabelText('Expand inner targets')).not.toBeInTheDocument()
+  })
+
+  describe('account', () => {
+    const REJECTED_MESSAGE = 'The last request was rejected. The credentials may be expired or invalid. '
+      + 'Update them through the API (PUT /api/targets/my_rejected/credentials) '
+      + 'or with pyrit_scan set-target-credential my_rejected.'
+    const acceptedTarget = makeTarget({
+      target_registry_name: 'my_accepted', private: true, credentials_rejected: false,
+    })
+    const NOT_UPDATABLE_MESSAGE = 'The last request was rejected. The credentials may be expired or invalid. '
+      + "This target doesn't allow credential updates, so ask whoever set it up to update them."
+    const rejectedTarget = makeTarget({
+      target_registry_name: 'my_rejected', private: true, credentials_rejected: true, allow_credential_updates: true,
+    })
+    const accountTargets = [sampleTargets[0], acceptedTarget, rejectedTarget]
+    const rowFor = (name: string) => within(screen.getByTestId(`target-row-${name}`))
+
+    it('should explain the Account column with info help', async () => {
+      const user = userEvent.setup()
+      render(<TestWrapper><TargetTable {...defaultProps} targets={accountTargets} /></TestWrapper>)
+
+      expect(screen.getByRole('columnheader', { name: 'Account' })).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: /Account.*information/i }))
+      expect(await screen.findByRole('note')).toHaveTextContent(
+        'Shared targets are available to everyone. Yours are available only to you. '
+          + "The icon shows whether the provider accepted the target's credentials on the last request; "
+          + 'there is none until the target is used.',
+      )
+    })
+
+    it.each([
+      ['Shared', false, false, true, 'img', 'Credentials accepted'],
+      ['Shared', false, true, true, 'button', REJECTED_MESSAGE],
+      ['Shared', false, true, false, 'button', NOT_UPDATABLE_MESSAGE],
+      ['Yours', true, false, true, 'img', 'Credentials accepted'],
+      ['Yours', true, true, true, 'button', REJECTED_MESSAGE],
+    ])('should show %s (private: %s) with its credential status (rejected: %s, updatable: %s)', (
+      label: string, isPrivate: boolean, credentialsRejected: boolean, updatable: boolean, role: string, name: string,
+    ) => {
+      const target = makeTarget({
+        target_registry_name: 'my_rejected',
+        private: isPrivate,
+        credentials_rejected: credentialsRejected,
+        allow_credential_updates: updatable,
+      })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      const row = rowFor('my_rejected')
+      expect(row.getByText(label)).toBeInTheDocument()
+      expect(row.getByRole(role, { name })).toBeInTheDocument()
+    })
+    it('should show a key labeled Credentials accepted once a request succeeded', async () => {
+      const user = userEvent.setup()
+      const target = makeTarget({ target_registry_name: 'my_target', private: true, credentials_rejected: false })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      const row = rowFor('my_target')
+      expect(row.getByText('Yours')).toBeInTheDocument()
+      const key = row.getByRole('img', { name: 'Credentials accepted' })
+      expect(row.queryByRole('button', { name: /rejected/ })).not.toBeInTheDocument()
+      await user.hover(key)
+      expect(await screen.findByRole('tooltip')).toHaveTextContent('Credentials accepted')
+    })
+
+    it.each([null, undefined])(
+      'should show no credential icon before the target is used (credentials_rejected: %s)',
+      (credentialsRejected: null | undefined) => {
+        const target = makeTarget({
+          target_registry_name: 'my_target', private: true, credentials_rejected: credentialsRejected,
+        })
+        render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+        const row = rowFor('my_target')
+        expect(row.getByText('Yours')).toBeInTheDocument()
+        expect(row.queryByRole('img', { name: 'Credentials accepted' })).not.toBeInTheDocument()
+        expect(row.queryByRole('button', { name: /rejected/ })).not.toBeInTheDocument()
+      },
+    )
+
+    it('should explain that a target without credential updates needs its owner when the lock is clicked', async () => {
+      const user = userEvent.setup()
+      const target = makeTarget({
+        target_registry_name: 'team_target', credentials_rejected: true, allow_credential_updates: false,
+      })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
+
+      await user.click(rowFor('team_target').getByRole('button', { name: NOT_UPDATABLE_MESSAGE }))
+
+      expect(await screen.findByText(/ask whoever set it up/)).toBeInTheDocument()
+      expect(screen.queryByText(/set-target-credential/, { selector: 'code' })).not.toBeInTheDocument()
+    })
+
+    it('should show a lock button labeled with how to update rejected credentials', async () => {
+      const user = userEvent.setup()
+      render(<TestWrapper><TargetTable {...defaultProps} targets={accountTargets} /></TestWrapper>)
+
+      const row = rowFor('my_rejected')
+      expect(row.getByText('Yours')).toBeInTheDocument()
+      expect(row.queryByRole('img', { name: 'Credentials accepted' })).not.toBeInTheDocument()
+      const lock = row.getByRole('button', { name: REJECTED_MESSAGE })
+      await user.hover(lock)
+      expect(await screen.findByRole('tooltip')).toHaveTextContent(REJECTED_MESSAGE)
+    })
+
+    it('should explain how to update rejected credentials when the lock is clicked, without an edit dialog', async () => {
+      const user = userEvent.setup()
+      render(<TestWrapper><TargetTable {...defaultProps} targets={accountTargets} /></TestWrapper>)
+
+      await user.click(rowFor('my_rejected').getByRole('button', { name: REJECTED_MESSAGE }))
+
+      const commands = await screen.findAllByText(/my_rejected/, { selector: 'code' })
+      expect(commands.map((command: HTMLElement) => command.textContent)).toEqual([
+        'PUT /api/targets/my_rejected/credentials',
+        'pyrit_scan set-target-credential my_rejected',
+      ])
+      expect(commands[0].parentElement).toHaveTextContent(REJECTED_MESSAGE)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    })
+
+    it('should offer no credential row actions', () => {
+      render(<TestWrapper><TargetTable {...defaultProps} targets={accountTargets} /></TestWrapper>)
+
+      const cells = rowFor('my_rejected').getAllByRole('cell')
+      const actions = within(cells[cells.length - 1] as HTMLElement).getAllByRole('button')
+      expect(actions.map((button: HTMLElement) => button.getAttribute('aria-label'))).toEqual(['Hide my_rejected'])
+    })
+
+    it('should leave the account of inner targets blank', async () => {
+      const user = userEvent.setup()
+      const roundRobin = makeTarget({
+        target_registry_name: 'rr_mixed',
+        target_type: 'RoundRobinTarget',
+        target_specific_params: { weights: [1, 1] },
+        inner_targets: [
+          { target_registry_name: 'inner_shared', target_type: 'OpenAIChatTarget' },
+          {
+            target_registry_name: 'inner_mine', target_type: 'OpenAIChatTarget',
+            private: true, credentials_rejected: true,
+          },
+        ],
+      })
+      render(<TestWrapper><TargetTable {...defaultProps} targets={[roundRobin]} /></TestWrapper>)
+
+      await user.click(screen.getByRole('button', { name: 'Expand inner targets' }))
+      const accountColumn = screen.getAllByRole('columnheader')
+        .findIndex((header: HTMLElement) => header.getAttribute('aria-label') === 'Account')
+      for (const name of [/#1 inner_shared/, /#2 inner_mine/]) {
+        const innerRow = screen.getByRole('row', { name })
+        expect(within(innerRow).getAllByRole('cell')[accountColumn]).toBeEmptyDOMElement()
+        expect(within(innerRow).queryByText(/^(Shared|Yours)$/)).not.toBeInTheDocument()
+      }
+    })
+
+    it('should filter targets by account', async () => {
+      const user = userEvent.setup()
+      render(<TestWrapper><TargetTable {...defaultProps} targets={accountTargets} /></TestWrapper>)
+
+      await pickFilterOption(user, 'Filter by account:', 'Yours')
+      expect(screen.queryByTestId('target-row-openai_chat_gpt4')).not.toBeInTheDocument()
+      expect(screen.getByTestId('target-row-my_accepted')).toBeInTheDocument()
+      expect(screen.getByTestId('target-row-my_rejected')).toBeInTheDocument()
+
+      await pickFilterOption(user, 'Filter by account:', 'Yours')
+      await pickFilterOption(user, 'Filter by account:', 'Shared')
+      expect(screen.getByTestId('target-row-openai_chat_gpt4')).toBeInTheDocument()
+      expect(screen.queryByTestId('target-row-my_accepted')).not.toBeInTheDocument()
+    })
+
+    it('should not offer the account filter when every target is shared', () => {
+      render(<TestWrapper><TargetTable {...defaultProps} /></TestWrapper>)
+
+      expect(screen.queryByRole('combobox', { name: 'Filter by account:' })).not.toBeInTheDocument()
+    })
   })
 })

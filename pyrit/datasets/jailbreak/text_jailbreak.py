@@ -115,7 +115,8 @@ class TextJailBreak:
                      for later use in get_jailbreak().
 
         Raises:
-            ValueError: If more than one template source is provided or if no template source is provided.
+            ValueError: If more than one template source is provided or if no template source is provided,
+                or if the template cannot keep a supplied kwarg for get_jailbreak().
         """
         # Track the template source for error reporting
         self.template_source: str = "<unknown>"
@@ -200,10 +201,21 @@ class TextJailBreak:
         Args:
             kwargs (dict): Keyword arguments whose values are rendered into the template.
                 The 'prompt' key is skipped so it remains available for later rendering.
+
+        Raises:
+            ValueError: If the template still needs a supplied kwarg after this render. get_jailbreak
+                supplies only the prompt, so it could not render the kwarg.
         """
         if kwargs:
             kwargs.pop("prompt", None)
             self.template.value = self.template.render_template_value_silent(**kwargs)
+            unkept = sorted(kwargs.keys() & set(self.template.get_template_parameter_names()))
+            if unkept:
+                raise ValueError(
+                    f"Template '{self.template_source}' could not keep the kwargs {unkept} for the render with "
+                    "the prompt. When the template needs the prompt to render, pass values that can be written "
+                    "as Jinja literals, such as strings, numbers, lists, and dicts."
+                )
 
     @classmethod
     def get_jailbreak_templates(cls, num_templates: int | None = None) -> list[str]:

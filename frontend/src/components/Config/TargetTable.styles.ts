@@ -3,16 +3,36 @@ import { MINIMUM_TOUCH_TARGET_SIZE, TOUCH_INPUT_QUERY, mobileTouchTarget } from 
 
 import { TARGET_FILTER_RESET_WIDTH } from './TargetFiltersBar.styles'
 
+const DETECTION_COLUMN_WIDTH = '120px'
+
 export const useTargetTableStyles = makeStyles({
   tableContainer: {
     flex: 1,
     minWidth: 0,
     maxWidth: '100%',
     overflow: 'auto',
+    containerType: 'inline-size',
   },
+  // As wide as the table, so what's above and below it can stay in view while it scrolls sideways.
+  scrollContent: {
+    width: 'max-content',
+    minWidth: '100%',
+  },
+  // The visible width, held at the left edge, so Show hidden targets stays at the right above the Hide column.
+  pinnedToView: {
+    position: 'sticky',
+    insetInlineStart: 0,
+    width: '100cqi',
+  },
+  headerRow: {
+    backgroundColor: tokens.colorNeutralBackground1,
+  },
+  // The columns' widths, or the visible width when that's wider. A percentage width would leave scrollContent no
+  // intrinsic width to follow.
   table: {
     tableLayout: 'fixed',
-    width: '100%',
+    width: 'max-content',
+    minWidth: '100%',
   },
   stickyHeader: {
     position: 'sticky',
@@ -35,12 +55,6 @@ export const useTargetTableStyles = makeStyles({
     marginTop: tokens.spacingVerticalXL,
     marginBottom: tokens.spacingVerticalXL,
   },
-  defaultIndicators: {
-    display: 'flex',
-    flexWrap: 'wrap',
-    gap: tokens.spacingHorizontalXS,
-    marginTop: tokens.spacingVerticalXXS,
-  },
   registryNameCell: {
     minWidth: 0,
   },
@@ -58,9 +72,9 @@ export const useTargetTableStyles = makeStyles({
     overflowWrap: 'break-word',
     wordBreak: 'break-all',
   },
-  paramsCell: {
-    whiteSpace: 'pre-line',
-    wordBreak: 'break-word',
+  innerTargetWeight: {
+    display: 'block',
+    color: tokens.colorNeutralForeground3,
   },
   capabilityCell: {
     width: '75px',
@@ -105,15 +119,38 @@ export const useTargetTableStyles = makeStyles({
     color: tokens.colorPaletteRedForeground1,
     fontSize: tokens.fontSizeBase500,
   },
+  accountColumn: {
+    width: '110px',
+  },
+  accountCell: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalXS,
+  },
+  credentialsAcceptedIcon: {
+    color: tokens.colorStatusSuccessForeground1,
+    fontSize: tokens.fontSizeBase400,
+  },
+  credentialsRejectedIcon: {
+    color: tokens.colorStatusDangerForeground1,
+  },
+  credentialsHelp: {
+    maxWidth: '20rem',
+    overflowWrap: 'anywhere',
+  },
   helpHeader: {
     cursor: 'help',
   },
   visibilityControls: {
     display: 'flex',
-    flexDirection: 'column',
-    alignItems: 'flex-start',
-    gap: tokens.spacingVerticalS,
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: tokens.spacingHorizontalS,
     marginBottom: tokens.spacingVerticalM,
+  },
+  // Pushed to the right edge, above the Hide column at the right of the table.
+  showHiddenTargets: {
+    marginInlineStart: 'auto',
   },
   detectionControls: {
     display: 'flex',
@@ -131,8 +168,12 @@ export const useTargetTableStyles = makeStyles({
   selectionCell: {
     width: '48px',
   },
+  // Detection and Actions stay at the right edge with the row's background, so Hide is in reach at any width.
   detectionCell: {
-    width: '120px',
+    width: DETECTION_COLUMN_WIDTH,
+    position: 'sticky',
+    insetInlineEnd: 0,
+    backgroundColor: 'inherit',
   },
   noMatchState: {
     display: 'flex',
@@ -145,6 +186,13 @@ export const useTargetTableStyles = makeStyles({
   },
   actionCell: {
     width: '100px',
+    position: 'sticky',
+    insetInlineEnd: 0,
+    backgroundColor: 'inherit',
+    borderLeft: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke2}`,
+  },
+  actionCellBeforeDetection: {
+    insetInlineEnd: DETECTION_COLUMN_WIDTH,
   },
   rowAction: {
     ...mobileTouchTarget,

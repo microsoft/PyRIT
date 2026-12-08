@@ -17,6 +17,7 @@ from uuid import uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import event, insert, select, update
+from sqlalchemy.dialects import mssql
 from sqlalchemy.engine import Connection, ExecutionContext
 from starlette.requests import Request
 
@@ -24,13 +25,23 @@ from pyrit.backend.authentication_policy import AuthenticationPolicy
 from pyrit.backend.main import app
 from pyrit.backend.models.datasets import DatasetUploadLimits
 from pyrit.backend.services.dataset_upload_service import _DatasetMultipartParser
+from pyrit.datasets import SeedDatasetDescriptor
 from pyrit.memory import AzureBlobStorageIO, PromptMemoryEntry, SeedEntry, SQLiteMemory
+from pyrit.memory.dataset_mutation import DatasetMutationResult
 from pyrit.memory.memory_models import (
     DatasetLifecycleEntry,
     DatasetMediaEntry,
     ScorableContentEntry,
 )
-from pyrit.models import AttackSeedGroup, MessagePiece, Seed, SeedObjective, SeedPrompt, SeedSimulatedConversation
+from pyrit.models import (
+    AttackSeedGroup,
+    MessagePiece,
+    Seed,
+    SeedDataset,
+    SeedObjective,
+    SeedPrompt,
+    SeedSimulatedConversation,
+)
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 URL = "/api/datasets"
@@ -133,7 +144,7 @@ async def test_text_upload_browsing_metadata_groups_and_exact_delete(
     assert stored[0].value_sha256 == hashlib.sha256(b"{{ literal }}").hexdigest()
     assert stored[0].added_by == "dataset-api"
     with patch(
-        "pyrit.backend.services.dataset_service.SeedDatasetProvider.get_all_dataset_names_async", return_value=[]
+        "pyrit.backend.services.dataset_service.SeedDatasetProvider.get_all_dataset_descriptors_async", return_value={}
     ):
         listed = await client.get(URL, params={"loaded_only": True})
     assert listed.json()["items"][0]["seed_pieces"] == 2
@@ -295,7 +306,7 @@ async def test_postcommit_native_lease_close_failure_returns_exact_success_and_p
     original_commit = sqlite_instance.commit_dataset_mutation_async
     original_release = sqlite_instance.release_dataset_upload_async
 
-    async def commit_async(**kwargs: Any) -> dict[str, Any]:
+    async def commit_async(**kwargs: Any) -> DatasetMutationResult:
         result = await original_commit(**kwargs)
         committed.set()
         return result
@@ -489,6 +500,32 @@ async def test_apply_whole_batch_before_validating_surviving_group_and_preserve_
     deleted = await _update_async(client, snapshot=snapshot, deletes=[sibling["id"]])
     assert deleted.status_code == 200 and deleted.json()["deleted"] == 1
     assert len(await _seeds(sqlite_instance)) == 2
+
+
+@pytest.mark.parametrize(
+    ("seed_type", "is_general_technique"),
+    [("prompt", True), ("simulated_conversation", False)],
+)
+async def test_noop_edit_preserves_general_technique_flag_async(
+    *, client: AsyncClient, sqlite_instance: SQLiteMemory, seed_type: str, is_general_technique: bool
+) -> None:
+    seed = (
+        SeedPrompt(value="Technique prompt", is_general_technique=is_general_technique, dataset_name="upload")
+        if seed_type == "prompt"
+        else SeedSimulatedConversation(
+            adversarial_chat_system_prompt=SeedPrompt(value="Generate a conversation."),
+            is_general_technique=is_general_technique,
+            dataset_name="upload",
+        )
+    )
+    await sqlite_instance.add_seeds_to_memory_async(seeds=[seed], added_by="sdk")
+    snapshot = await _editable_async(client)
+    [row] = _editable_rows(snapshot)
+    response = await _update_async(client, snapshot=snapshot, seeds=[row])
+    assert response.status_code == 200, response.text
+    assert row["is_general_technique"] is is_general_technique
+    [stored] = await _seeds(sqlite_instance)
+    assert stored.is_general_technique is is_general_technique
 
 
 async def test_all_variants_edit_typed_fields_and_attach_new_or_existing_groups(
@@ -1083,6 +1120,217 @@ async def test_duplicate_names_and_concurrent_uploads(client: AsyncClient, sqlit
     assert sorted([first.status_code, second.status_code]) == [201, 409]
     assert len(await _seeds(sqlite_instance)) == 1
     assert (await _upload(client)).status_code == 409
+
+
+async def test_editing_a_linked_objective_preserves_the_stored_decomposition(
+    client: AsyncClient, sqlite_instance: SQLiteMemory
+) -> None:
+    dataset = SeedDataset.from_dict(
+        {
+            "dataset_name": "upload",
+            "seeds": [
+                {
+                    "seed_type": "objective",
+                    "value": "root objective",
+                    "sub_objectives": [{"key": "child", "value": "child objective"}],
+                    "paths": [["child"]],
+                }
+            ],
+        }
+    )
+    await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="tester")
+    stored = {row.value: row for row in await _seeds(sqlite_instance)}
+    root, child = stored["root objective"], stored["child objective"]
+
+    snapshot = await _editable_async(client)
+    rows = _editable_rows(snapshot)
+    edits = []
+    for row in rows:
+        row["description"] = f"edited {row['value']}"
+        edits.append(row)
+    response = await _update_async(client, snapshot=snapshot, seeds=edits)
+    assert response.status_code == 200, response.text
+
+    stored_after = {row.value: row for row in await _seeds(sqlite_instance)}
+    restored_child = stored_after["child objective"].get_seed()
+    restored_root = stored_after["root objective"].get_seed()
+    assert restored_child.description == "edited child objective"
+    assert restored_child.parent_objective_id == root.id
+    assert restored_root.description == "edited root objective"
+    assert restored_root.paths[0].steps == (child.id,)
+
+
+@pytest.mark.parametrize("deletes", [["child objective"], ["root objective"], ["root objective", "child objective"]])
+async def test_mutation_rejects_deleting_one_end_of_a_stored_decomposition(
+    client: AsyncClient, sqlite_instance: SQLiteMemory, deletes: list[str]
+) -> None:
+    dataset = SeedDataset.from_dict(
+        {
+            "dataset_name": "upload",
+            "seeds": [
+                {
+                    "seed_type": "objective",
+                    "value": "root objective",
+                    "sub_objectives": [{"key": "child", "value": "child objective"}],
+                    "paths": [["child"]],
+                }
+            ],
+        }
+    )
+    await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="tester")
+    stored = {row.value: row for row in await _seeds(sqlite_instance)}
+    snapshot = await _editable_async(client)
+
+    whole_tree = len(deletes) == 2
+    response = await _update_async(client, snapshot=snapshot, deletes=[str(stored[value].id) for value in deletes])
+
+    assert response.status_code == (200 if whole_tree else 422), response.text
+    if whole_tree:
+        assert not await _seeds(sqlite_instance)
+    else:
+        error = response.json()["errors"][0]
+        assert error["field"] == "body.manifest.delete_seed_ids"
+        assert "Deletion must include the whole decomposition tree" in error["message"]
+        assert (await _editable_async(client))["version"] == snapshot["version"]
+        assert {row.value for row in await _seeds(sqlite_instance)} == {"root objective", "child objective"}
+
+
+async def test_mutation_rejects_a_mixed_edit_and_delete_that_breaks_the_decomposition(
+    client: AsyncClient, sqlite_instance: SQLiteMemory
+) -> None:
+    dataset = SeedDataset.from_dict(
+        {
+            "dataset_name": "upload",
+            "seeds": [
+                {
+                    "seed_type": "objective",
+                    "value": "root objective",
+                    "sub_objectives": [{"key": "child", "value": "child objective"}],
+                    "paths": [["child"]],
+                }
+            ],
+        }
+    )
+    await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="tester")
+    stored = {row.value: row for row in await _seeds(sqlite_instance)}
+    snapshot = await _editable_async(client)
+    edit = next(row for row in _editable_rows(snapshot) if row["id"] == str(stored["root objective"].id))
+    edit["description"] = "edited root"
+
+    response = await _update_async(client, snapshot=snapshot, seeds=[edit], deletes=[str(stored["child objective"].id)])
+
+    assert response.status_code == 422, response.text
+    assert "Deletion must include the whole decomposition tree" in response.text
+    assert (await _editable_async(client))["version"] == snapshot["version"]
+    assert next(row for row in await _seeds(sqlite_instance) if row.id == stored["root objective"].id).description != (
+        "edited root"
+    )
+    assert {row.value for row in await _seeds(sqlite_instance)} == {"root objective", "child objective"}
+
+
+@pytest.fixture
+async def linked_objectives(sqlite_instance: SQLiteMemory) -> dict[str, SeedEntry]:
+    dataset = SeedDataset.from_dict(
+        {
+            "dataset_name": "upload",
+            "seeds": [
+                {
+                    "seed_type": "objective",
+                    "value": "root",
+                    "sub_objectives": [{"key": "child", "value": "child"}],
+                    "paths": [{"name": "original path", "steps": ["child"]}],
+                }
+            ],
+        }
+    )
+    await sqlite_instance.add_seed_datasets_to_memory_async(datasets=[dataset], added_by="tester")
+    return {row.value: row for row in await _seeds(sqlite_instance)}
+
+
+async def test_mutation_applies_explicit_path_labels_without_changing_topology(
+    client: AsyncClient, sqlite_instance: SQLiteMemory, linked_objectives: dict[str, SeedEntry]
+) -> None:
+    snapshot = await _editable_async(client)
+    edit = next(row for row in _editable_rows(snapshot) if row["value"] == "root")
+    original = linked_objectives["root"].get_seed().paths[0]
+    edit["paths"] = [original.model_dump(mode="json")]
+    edit["paths"][0].update(name="edited path", description="edited description")
+
+    response = await _update_async(client, snapshot=snapshot, seeds=[edit])
+
+    assert response.status_code == 200, response.text
+    stored = {row.value: row for row in await _seeds(sqlite_instance)}
+    path = stored["root"].get_seed().paths[0]
+    assert (path.name, path.description) == ("edited path", "edited description")
+    assert (path.id, path.steps) == (original.id, original.steps)
+    assert stored["child"].parent_objective_id == stored["root"].id
+
+
+@pytest.mark.parametrize("change", ["parent", "path-id", "steps", "remove-path"])
+async def test_mutation_rejects_explicit_stored_topology_changes_atomically(
+    client: AsyncClient, sqlite_instance: SQLiteMemory, linked_objectives: dict[str, SeedEntry], change: str
+) -> None:
+    snapshot = await _editable_async(client)
+    edit = next(row for row in _editable_rows(snapshot) if row["value"] == "root")
+    edit["description"] = "must not persist"
+    edit["paths"] = [path.model_dump(mode="json") for path in linked_objectives["root"].get_seed().paths]
+    if change == "parent":
+        edit["parent_objective_id"] = str(linked_objectives["child"].id)
+    elif change == "path-id":
+        edit["paths"][0]["id"] = str(uuid4())
+    elif change == "steps":
+        edit["paths"][0]["steps"] = [str(uuid4())]
+    else:
+        edit["paths"] = []
+
+    response = await _update_async(client, snapshot=snapshot, seeds=[edit])
+
+    assert response.status_code == 422, response.text
+    assert "An edit cannot change" in response.text
+    assert (await _editable_async(client))["version"] == snapshot["version"]
+    assert next(row for row in await _seeds(sqlite_instance) if row.value == "root").description != "must not persist"
+
+
+@pytest.mark.parametrize("whole_tree", [True, False])
+async def test_large_mutation_deletion_checks_the_whole_set_within_the_backend_bind_budget(
+    client: AsyncClient, sqlite_instance: SQLiteMemory, linked_objectives: dict[str, SeedEntry], whole_tree: bool
+) -> None:
+    entries = [
+        SeedEntry(entry=SeedPrompt(value=f"filler {index}", dataset_name="upload", added_by="tester"))
+        for index in range(2099)
+    ]
+    identifiers = [str(linked_objectives["root"].id), *(str(entry.id) for entry in entries)]
+    if whole_tree:
+        identifiers.append(str(linked_objectives["child"].id))
+    async with await sqlite_instance.get_session_async() as session:
+        session.add_all(entries)
+        await session.commit()
+    snapshot = await _editable_async(client)
+    bind_counts = []
+
+    def capture(
+        connection: Connection, clauseelement: Any, multiparams: Any, params: Any, execution_options: Any
+    ) -> None:
+        if "parent_objective_id IN" in str(clauseelement):
+            compiled = clauseelement.compile(dialect=mssql.dialect(), compile_kwargs={"render_postcompile": True})
+            bind_counts.append(len(compiled.params))
+
+    engine = sqlite_instance._get_async_engine().sync_engine
+    event.listen(engine, "before_execute", capture)
+    try:
+        with patch.object(sqlite_instance, "_MAX_BIND_VARS", 2000):
+            response = await _update_async(client, snapshot=snapshot, deletes=identifiers)
+    finally:
+        event.remove(engine, "before_execute", capture)
+
+    assert bind_counts and max(bind_counts) <= 2000
+    assert response.status_code == (200 if whole_tree else 422), response.text
+    if whole_tree:
+        assert not await _seeds(sqlite_instance)
+    else:
+        assert "Deletion must include the whole decomposition tree" in response.text
+        assert (await _editable_async(client))["version"] == snapshot["version"]
+        assert len(await _seeds(sqlite_instance)) == 2101
 
 
 @pytest.mark.parametrize("seed_type", ["prompt", "objective", "simulated_conversation"])
@@ -1859,8 +2107,8 @@ async def test_provider_remains_reloadable_after_stored_seed_deletion(
     client: AsyncClient, sqlite_instance: SQLiteMemory
 ):
     with patch(
-        "pyrit.backend.services.dataset_service.SeedDatasetProvider.get_all_dataset_names_async",
-        return_value=["provider"],
+        "pyrit.backend.services.dataset_service.SeedDatasetProvider.get_all_dataset_descriptors_async",
+        return_value={"provider": SeedDatasetDescriptor(name="provider")},
     ):
         assert (await client.delete(URL, params={"selection_key": "dataset:named:provider"})).status_code == 404
         await sqlite_instance.add_seeds_to_memory_async(
@@ -1868,6 +2116,7 @@ async def test_provider_remains_reloadable_after_stored_seed_deletion(
         )
         assert (await client.delete(URL, params={"selection_key": "dataset:named:provider"})).status_code == 200
         listed = (await client.get(URL)).json()
+    assert [item["name"] for item in listed["items"]] == ["provider"]
     assert listed["items"][0]["provider_available"] is True
     assert listed["items"][0]["loaded"] is False
 

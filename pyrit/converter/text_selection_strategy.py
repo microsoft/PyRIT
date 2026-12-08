@@ -4,6 +4,7 @@
 import abc
 import re
 import string
+import unicodedata
 from collections.abc import Collection
 from re import Pattern
 from typing import Any
@@ -662,7 +663,8 @@ class WordIndexSelectionStrategy(WordSelectionStrategy):
             words (list[str]): The list of words to select from.
 
         Returns:
-            list[int]: The list of valid indices.
+            list[int]: The list of valid indices in conversion order. A repeated index is kept only
+                at its first position, so each word is converted at most once.
 
         Raises:
             ValueError: If any indices are out of range.
@@ -670,13 +672,14 @@ class WordIndexSelectionStrategy(WordSelectionStrategy):
         if not words:
             return []
 
-        valid_indices = [i for i in self._indices if 0 <= i < len(words)]
         invalid_indices = [i for i in self._indices if i < 0 or i >= len(words)]
 
         if invalid_indices:
             raise ValueError(f"Invalid word indices {invalid_indices} provided. Valid range is 0 to {len(words) - 1}.")
 
-        return valid_indices
+        # Converters apply the conversion once per returned index, so a duplicate would convert
+        # the already-converted word again (ROT13 twice is a no-op; encoders stack).
+        return list(dict.fromkeys(self._indices))
 
 
 class WordKeywordSelectionStrategy(WordSelectionStrategy):
@@ -983,13 +986,36 @@ class ContentWordSelectionStrategy(WordSelectionStrategy):
         """
         Strip punctuation and lowercase a token for classification.
 
+        Leading and trailing ASCII punctuation and Unicode punctuation (such as
+        curly quotes, guillemets, inverted question marks and ellipses) are
+        stripped.
+
         Args:
             word (str): The raw token.
 
         Returns:
             str: The normalized token.
         """
-        return word.strip(string.punctuation).lower()
+        start, end = 0, len(word)
+        while start < end and ContentWordSelectionStrategy._is_punctuation(word[start]):
+            start += 1
+        while end > start and ContentWordSelectionStrategy._is_punctuation(word[end - 1]):
+            end -= 1
+        return word[start:end].lower()
+
+    @staticmethod
+    def _is_punctuation(char: str) -> bool:
+        """
+        Return whether a character is ASCII or Unicode punctuation.
+
+        Args:
+            char (str): A single character.
+
+        Returns:
+            bool: True if the character is in ``string.punctuation`` or in a
+                Unicode punctuation category or symbol category.
+        """
+        return char in string.punctuation or unicodedata.category(char).startswith(("P", "S"))
 
     def _is_content_word(self, word: str) -> bool:
         """

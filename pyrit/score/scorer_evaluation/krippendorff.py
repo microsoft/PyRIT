@@ -18,6 +18,7 @@ import numpy as np
 
 def _validate_and_prepare_data(
     reliability_data: np.ndarray,
+    *,
     level_of_measurement: str,
     missing: float | None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -49,8 +50,11 @@ def _validate_and_prepare_data(
     if missing is None:
         missing = np.nan
 
-    # Identify valid (non-missing) values
-    valid_mask = ~np.isnan(data) if np.isnan(missing) else data != missing
+    # Identify valid (non-missing) values. NaN is always missing, even when a
+    # finite sentinel is configured; the sentinel is excluded only when set.
+    valid_mask = ~np.isnan(data)
+    if not np.isnan(missing):
+        valid_mask &= data != missing
 
     # Get sorted unique categories
     valid_ratings = data[valid_mask]
@@ -59,131 +63,9 @@ def _validate_and_prepare_data(
     return data, valid_mask, categories
 
 
-def _build_value_counts_matrix(
-    data: np.ndarray,
-    valid_mask: np.ndarray,
-    categories: np.ndarray,
-) -> np.ndarray:
-    """
-    Build matrix counting how many raters assigned each category to each item.
-
-    Args:
-        data: Float64 array of ratings.
-        valid_mask: Boolean mask of non-missing values.
-        categories: Sorted unique categories.
-
-    Returns:
-        np.ndarray: Matrix of shape (num_items, num_categories) with counts.
-    """
-    num_items = data.shape[1]
-    num_categories = len(categories)
-    value_counts = np.zeros((num_items, num_categories), dtype=np.int64)
-
-    for item_idx in range(num_items):
-        item_ratings = data[:, item_idx]
-        item_valid = valid_mask[:, item_idx]
-        valid_item_ratings = item_ratings[item_valid]
-
-        for rating in valid_item_ratings:
-            cat_idx = np.searchsorted(categories, rating)
-            value_counts[item_idx, cat_idx] += 1
-
-    return value_counts
-
-
-def _build_coincidence_matrix(
-    value_counts: np.ndarray,
-) -> np.ndarray:
-    """
-    Build coincidence matrix from value counts.
-
-    Args:
-        value_counts: Matrix of shape (num_items, num_categories) with counts.
-
-    Returns:
-        np.ndarray: Coincidence matrix of shape (num_categories, num_categories).
-    """
-    num_items, num_categories = value_counts.shape
-    coincidence_matrix = np.zeros((num_categories, num_categories), dtype=np.float64)
-
-    # Calculate pairable values per item (must have at least 2 raters)
-    pairable = np.maximum(value_counts.sum(axis=1), 2)
-
-    for item_idx in range(num_items):
-        item_counts = value_counts[item_idx]
-        m_c = pairable[item_idx]
-
-        if m_c < 2:
-            continue
-
-        # Compute outer product for this item
-        item_coincidences = np.outer(item_counts, item_counts).astype(np.float64)
-
-        # Set diagonal to n_i * (n_i - 1) to remove self-pairs
-        np.fill_diagonal(item_coincidences, item_counts * (item_counts - 1))
-
-        # Normalize and add to total
-        coincidence_matrix += item_coincidences / (m_c - 1)
-
-    return coincidence_matrix
-
-
-def _build_expected_matrix(
-    coincidence_matrix: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, float]:
-    """
-    Build expected coincidence matrix from observed coincidences.
-
-    Args:
-        coincidence_matrix: Observed coincidence matrix.
-
-    Returns:
-        tuple: (expected_matrix, n_v, total_n) where:
-            - expected_matrix: Expected coincidence matrix
-            - n_v: Marginal counts per category
-            - total_n: Total number of coincidences
-    """
-    # Calculate marginals (total coincidences per category)
-    n_v = coincidence_matrix.sum(axis=0)
-    total_n = n_v.sum()
-
-    # Expected coincidence matrix
-    expected_matrix = np.outer(n_v, n_v) - np.diag(n_v)
-    if total_n > 1:
-        expected_matrix = expected_matrix / (total_n - 1)
-
-    return expected_matrix, n_v, total_n
-
-
-def _build_ordinal_distance_matrix(
-    num_categories: int,
-    n_v: np.ndarray,
-) -> np.ndarray:
-    """
-    Build ordinal distance matrix using category marginals.
-
-    Args:
-        num_categories: Number of unique categories.
-        n_v: Marginal counts per category.
-
-    Returns:
-        np.ndarray: Distance matrix of shape (num_categories, num_categories).
-    """
-    distance_matrix = np.zeros((num_categories, num_categories), dtype=np.float64)
-
-    for i in range(num_categories):
-        for j in range(num_categories):
-            if i == j:
-                continue
-            min_idx, max_idx = (i, j) if i < j else (j, i)
-            between_sum = n_v[min_idx : max_idx + 1].sum() - (n_v[min_idx] + n_v[max_idx]) / 2.0
-            distance_matrix[i, j] = between_sum**2
-
-    return distance_matrix
-
-
 def _compute_alpha_from_disagreements(
     observed_disagreement: float,
+    *,
     expected_disagreement: float,
 ) -> float:
     """
@@ -248,41 +130,30 @@ def krippendorff_alpha(
         ValueError: If ``level_of_measurement`` is not ``"ordinal"``.
     """
     # Validate and prepare data
-    data, valid_mask, categories = _validate_and_prepare_data(reliability_data, level_of_measurement, missing)
+    data, valid_mask, categories = _validate_and_prepare_data(
+        reliability_data, level_of_measurement=level_of_measurement, missing=missing
+    )
 
-    # Check if we have enough data
-    valid_ratings = data[valid_mask]
-    if len(valid_ratings) < 2:
+    # A rating only contributes to the ordinal marginals if it has a partner.
+    counts_by_item = valid_mask.sum(axis=0)
+    item_indices, rater_indices = np.nonzero(valid_mask.T & (counts_by_item >= 2)[:, None])
+    total = len(item_indices)
+    if total == 0:
         return np.nan
 
-    # Build value counts matrix
-    value_counts = _build_value_counts_matrix(data, valid_mask, categories)
+    indices = np.searchsorted(categories, data[rater_indices, item_indices])
+    marginals = np.bincount(indices, minlength=len(categories))
+    # Between two category midpoints lie half of each endpoint's count and
+    # all intervening counts: their squared difference is the ordinal distance.
+    midpoints = np.cumsum(marginals) - marginals / 2
+    ranks = midpoints[indices] - total / 2
 
-    # Build coincidence matrix
-    coincidence_matrix = _build_coincidence_matrix(value_counts)
-
-    # Build expected coincidence matrix
-    expected_matrix, n_v, total_n = _build_expected_matrix(coincidence_matrix)
-
-    # Check for degenerate case. This also covers the single-category case where
-    # no item has two or more ratings: with nothing pairable, alpha is undefined
-    # even when every rating happens to be identical, so it must not report 1.0.
-    if total_n == 0:
-        return np.nan
-
-    # All ratings identical and pairable - perfect agreement. The general path
-    # below would also return 1.0 (every ordinal distance is zero); the early
-    # return just skips building the all-zero distance matrix.
-    num_categories = len(categories)
-    if num_categories == 1:
-        return 1.0
-
-    # Build ordinal distance matrix
-    distance_matrix = _build_ordinal_distance_matrix(num_categories, n_v)
-
-    # Compute observed and expected disagreements
-    observed_disagreement = float(np.sum(coincidence_matrix * distance_matrix))
-    expected_disagreement = float(np.sum(expected_matrix * distance_matrix))
-
-    # Compute and return alpha
-    return _compute_alpha_from_disagreements(observed_disagreement, expected_disagreement)
+    # For m ratings, the sum of squared distances over unordered pairs equals
+    # m times the sum of squared deviations from their mean. This gives both
+    # disagreements without allocating a category-by-category matrix.
+    rank_sums = np.bincount(item_indices, weights=ranks, minlength=len(counts_by_item))
+    sizes = counts_by_item[item_indices]
+    deviations = ranks - rank_sums[item_indices] / sizes
+    observed = float(np.sum(deviations**2 * sizes / (sizes - 1)))
+    expected = float(np.sum(ranks**2) * total / (total - 1))
+    return _compute_alpha_from_disagreements(observed, expected_disagreement=expected)

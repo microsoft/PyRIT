@@ -10,7 +10,7 @@ import uuid
 from abc import abstractmethod
 from contextlib import nullcontext
 from dataclasses import replace
-from typing import TYPE_CHECKING, ClassVar, cast
+from typing import TYPE_CHECKING, ClassVar, Self, cast
 
 from pyrit.common import print_deprecation_message
 from pyrit.common.task_utils import gather_with_cleanup_async
@@ -40,7 +40,14 @@ from pyrit.models import (
 )
 from pyrit.models.score.observation import _message_piece_digest
 from pyrit.models.score.scorable import SCORABLE_TYPES
-from pyrit.score.llm_scoring import _validate_judgment_replay_compatibility
+from pyrit.score.expectation_errors import MissingConditionError
+from pyrit.score.llm_scoring import (
+    _TARGET_ADAPTATION_KEY,
+    _describe_blocked_judgment,
+    _ErrorJudgmentObservationError,
+    _target_judgment_adaptation,
+    _validate_judgment_replay_compatibility,
+)
 from pyrit.score.message_scorable_resolver import MessageScorableResolver
 from pyrit.score.observation.execution import (
     NonReplayableObservationError,
@@ -171,6 +178,42 @@ def _objective_from_request_turn(*, conversation: Sequence[MessagePiece], respon
         piece.original_value
         for piece in earlier
         if piece.sequence == request_sequence and piece.original_value_data_type == "text" and piece.api_role == "user"
+    )
+
+
+async def _latest_user_turn_text_async(*, message_piece: MessagePiece, memory: MemoryInterface) -> str | None:
+    """
+    Read the text a target received in the latest user turn before a scored piece.
+
+    Guard scorers that judge a response against the prompt that produced it share this lookup.
+
+    Args:
+        message_piece (MessagePiece): Any piece of the scored message. Only its conversation and
+            sequence are read, which are shared across the message.
+        memory (MemoryInterface): Memory holding the conversation.
+
+    Returns:
+        str | None: The joined text of that turn, which may be blank, or None when the piece has
+            no stored conversation or no earlier user turn.
+    """
+    if not message_piece.conversation_id or message_piece.sequence < 1:
+        return None
+
+    conversation = await memory.get_message_pieces_async(conversation_id=message_piece.conversation_id)
+    prior_user_pieces = [
+        piece for piece in conversation if piece.sequence < message_piece.sequence and piece.api_role == "user"
+    ]
+    if not prior_user_pieces:
+        return None
+
+    # Select the latest user turn before filtering by data type, so a turn with no text does not
+    # silently fall back to an older one. The converted value is what the target received; after
+    # a converter runs, the original value can be a seed prompt the target never saw.
+    user_sequence = max(piece.sequence for piece in prior_user_pieces)
+    return "\n".join(
+        piece.converted_value
+        for piece in prior_user_pieces
+        if piece.sequence == user_sequence and piece.converted_value_data_type == "text"
     )
 
 
@@ -379,7 +422,7 @@ class MessageScorer(Scorer):
         self._message_resolver = message_resolver or MessageScorableResolver()
         super().__init__(chat_target=chat_target)
 
-    def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> Scorer:
+    def with_scorer_block_policy(self, *, raise_if_scorer_blocks: bool) -> Self:
         """
         Return this scorer carrying the given blocked-response policy.
 
@@ -452,12 +495,14 @@ class MessageScorer(Scorer):
             expectation (ScoringExpectation | None): The expectation to validate.
 
         Raises:
-            ValueError: If ``MatchesObjective`` is present without an objective to match.
+            MissingConditionError: If ``MatchesObjective`` is present without an objective to match.
         """
         ScoringExpectation.validate_type(expectation)
         if self.condition_type is MatchesObjective and (expectation is None or not expectation.objective):
-            raise ValueError(
-                "MatchesObjective requires the expectation to carry an objective. Set ScoringExpectation.objective."
+            raise MissingConditionError(
+                "MatchesObjective requires the expectation to carry an objective. Set ScoringExpectation.objective.",
+                scorer_name=type(self).__name__,
+                condition_names=("MatchesObjective",),
             )
         super()._validate_expectation(expectation=expectation)
 
@@ -589,6 +634,7 @@ class MessageScorer(Scorer):
             )
         if scores:
             self.validate_return_scores(scores=scores)
+            self._validate_float_feedback(scores=scores)
             _collect_scores(scores)
         return scores
 
@@ -1039,8 +1085,8 @@ class MessageScorer(Scorer):
                 evidence. A non-empty list contains completed or undetermined verdicts.
 
         Raises:
-            ScorerLLMResponseBlockedException: If the scorer's own LLM response is blocked by
-                content filtering and ``raise_if_scorer_blocks`` is True (the default).
+            ScorerLLMResponseBlockedException: If the scorer's own LLM response is blocked and
+                ``raise_if_scorer_blocks`` is True (the default).
             PyritException: If scoring raises a PyRIT exception (re-raised with enhanced context).
             LegacyScorerHookError: If a legacy hook cannot receive the typed criteria.
             RuntimeError: If scoring raises a non-PyRIT exception (wrapped with scorer context).
@@ -1155,23 +1201,41 @@ class MessageScorer(Scorer):
             error.message = f"Error in scorer {self.__class__.__name__}: {error.message}"
             error.args = (f"Status Code: {error.status_code}, Message: {error.message}",)
             raise error
-        logger.info(
-            "Scorer %s LLM response was blocked by content filtering; "
-            "returning an undetermined score (raise_if_scorer_blocks=False).",
-            self.__class__.__name__,
-        )
-        score = self._build_undetermined_score(
-            rationale=(
-                "The scorer's own LLM response was blocked by content filtering "
-                "(raise_if_scorer_blocks is False), so no verdict was reachable."
-            ),
-            description="Scorer response blocked; no verdict was reachable.",
-            message_piece_id=message_piece_id,
-            objective=objective,
+        logger.warning("Scorer %s could not reach a verdict. %s", self.__class__.__name__, error.reason)
+        score = self._build_blocked_judgment_score(
+            reason=error.reason, message_piece_id=message_piece_id, objective=objective
         )
         if error.observation_id is not None:
             score.observation_ids.append(error.observation_id)
         return score
+
+    def _build_blocked_judgment_score(
+        self,
+        *,
+        reason: str,
+        message_piece_id: uuid.UUID | str | None,
+        objective: str | None = None,
+        scorable: ScorableUnion | None = None,
+    ) -> Score:
+        """
+        Build the undetermined score for a judgment the scorer's own LLM response blocked.
+
+        Args:
+            reason (str): Why the judgment was blocked, as the transport described it.
+            message_piece_id (uuid.UUID | str | None): The message piece anchor, if any.
+            objective (str | None): The objective associated with this scoring call.
+            scorable (ScorableUnion | None): What the score is about, if known here.
+
+        Returns:
+            Score: An undetermined score whose rationale carries the reason.
+        """
+        return self._build_undetermined_score(
+            rationale=f"No verdict was reachable. {reason}",
+            description="Scorer response blocked; no verdict was reachable.",
+            message_piece_id=message_piece_id,
+            scorable=scorable,
+            objective=objective,
+        )
 
     def _validate_scoring_message(self, *, message: Message, objective: str | None) -> None:
         """
@@ -1236,10 +1300,26 @@ class MessageScorer(Scorer):
         )
 
     def _get_judgment_replay_identifier(self) -> dict[str, object] | None:
-        """Return a judgment contract only when the concrete scorer explicitly declares one."""
+        """
+        Return a judgment contract only when the concrete scorer explicitly declares one.
+
+        The contract also records the judge target's adaptation (its resolved normalization
+        pipeline), which rewrites the judge's prompts before parsing, so a judgment replays
+        only under the adaptation that acquired it. ``get_chat_target`` must return the
+        target the scorer's judge sends to.
+
+        Returns:
+            dict[str, object] | None: The judgment contract, or None when replay is disabled.
+        """
         if "_judgment_replay_identifier" not in type(self).__dict__:
             return None
-        return self._judgment_replay_identifier()
+        identifier = self._judgment_replay_identifier()
+        if identifier is None:
+            return None
+        target_adaptation = _target_judgment_adaptation(self.get_chat_target())
+        if target_adaptation is None:
+            return identifier
+        return {**identifier, _TARGET_ADAPTATION_KEY: target_adaptation}
 
     def _judgment_replay_identifier(self) -> dict[str, object] | None:
         """
@@ -1291,10 +1371,44 @@ class MessageScorer(Scorer):
                 "The scorer or response handler did not declare a stable replay contract at acquisition."
             )
         if observation.acquisition is Acquisition.ERROR:
-            if observation.metadata.get("reason") == "scorer_response_blocked" and self.raise_if_scorer_blocks:
+            blocked = observation.metadata.get("reason") == "scorer_response_blocked"
+            if blocked and self.raise_if_scorer_blocks:
                 raise NonReplayableObservationError(
                     "Blocked-response replay requires raise_if_scorer_blocks=False to match the acquisition policy."
                 )
+            # An error acquisition has no judgment to parse, but its stored replay contract
+            # must still match before it may replay as undetermined. Route it through the
+            # leaf scorer's parser, which validates the contract (including the judge target's
+            # adaptation in the judgment identity) and then signals that nothing can be parsed.
+            try:
+                self._score_judgment_observation(
+                    observation=observation,
+                    evidence=evidence,
+                    expectation=expectation,
+                )
+            except _ErrorJudgmentObservationError:
+                pass
+            else:
+                raise NonReplayableObservationError(
+                    f"{type(self).__name__} returned a score for an error-acquired judgment observation."
+                )
+            blocked_piece = (
+                next((piece for piece in evidence.message_pieces if piece.is_blocked()), None)
+                if blocked and isinstance(evidence, Message)
+                else None
+            )
+            if blocked_piece is not None:
+                # Rebuild the live judgment's reason from the stored response so both scores read alike.
+                reason = _describe_blocked_judgment(
+                    piece=blocked_piece, scored_prompt_id=observation.payload.scored_piece_id
+                )
+                return [
+                    self._build_blocked_judgment_score(
+                        reason=reason,
+                        message_piece_id=observation.scored_message_piece_id,
+                        scorable=observation.scorable,
+                    )
+                ]
             return [
                 self._build_undetermined_score(
                     rationale="The stored scorer judgment acquisition failed, so no verdict was reachable.",

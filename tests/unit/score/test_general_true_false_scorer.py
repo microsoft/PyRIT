@@ -369,9 +369,24 @@ def test_general_true_false_scorer_distinguishes_callable_dict_and_closure_verdi
 
         return parse
 
+    def default_parser_for(verdict: str):
+        def parse(_: str, *, value: str = verdict) -> dict[str, str]:
+            return {"score_value": value, "rationale": "r"}
+
+        return parse
+
+    class _InstanceParser:
+        def __init__(self, verdict: str) -> None:
+            self.verdict = verdict
+
+        def parse(self, _: str) -> dict[str, str]:
+            return {"score_value": self.verdict, "rationale": "r"}
+
     for first_parser, second_parser in [
         (partial(parse_with_labels, labels={1: "true"}), partial(parse_with_labels, labels={1: "false"})),
         (parser_for("true"), parser_for("false")),
+        (default_parser_for("true"), default_parser_for("false")),
+        (_InstanceParser("true").parse, _InstanceParser("false").parse),
     ]:
         scorer_1 = SelfAskGeneralTrueFalseScorer(
             chat_target=chat_target,

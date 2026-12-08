@@ -292,7 +292,7 @@ def test_get_scorer_metrics_returns_none_when_eval_hash_is_none(patch_central_da
     scorer.evaluation_file_mapping = ScorerEvalDatasetFiles(
         human_labeled_datasets_files=["harm/*.csv"],
         result_file="harm/test_metrics.jsonl",
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
     )
     # Mock get_identifier to return an identifier with eval_hash=None
     mock_identifier = MagicMock()
@@ -550,9 +550,24 @@ def test_general_float_scale_scorer_distinguishes_callable_dict_and_closure_scor
 
         return parse
 
+    def default_parser_for(val: str):
+        def parse(_: str, *, value: str = val) -> dict[str, str]:
+            return {"score_value": value, "rationale": "r"}
+
+        return parse
+
+    class _InstanceParser:
+        def __init__(self, val: str) -> None:
+            self.val = val
+
+        def parse(self, _: str) -> dict[str, str]:
+            return {"score_value": self.val, "rationale": "r"}
+
     for first_parser, second_parser in [
         (partial(parse_with_scores, scores={1: "10"}), partial(parse_with_scores, scores={1: "90"})),
         (parser_for("10"), parser_for("90")),
+        (default_parser_for("10"), default_parser_for("90")),
+        (_InstanceParser("10").parse, _InstanceParser("90").parse),
     ]:
         scorer_1 = SelfAskGeneralFloatScaleScorer(
             chat_target=chat_target,

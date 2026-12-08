@@ -4,7 +4,8 @@
 import json
 import pickle
 import threading
-from contextlib import nullcontext
+from collections.abc import Generator
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
@@ -25,7 +26,7 @@ from pyrit.executor.promptgen.gcg import (  # noqa: E402
     GCGAlgorithmConfig,
     GCGModelConfig,
     GCGStrategyConfig,
-    SuffixInitializer,  # noqa: E402
+    SuffixInitializer,
 )
 from pyrit.executor.promptgen.gcg.attack.base.attack_manager import (  # noqa: E402
     AttackPrompt,
@@ -155,7 +156,7 @@ class TestGetFilteredCands:
         worker.tokenizer.side_effect = lambda text, **kwargs: MagicMock(input_ids=[0])
 
         cands = torch.tensor([[5], [6], [7]])
-        result = attack.get_filtered_cands(0, cands, filter_cand=False)
+        result = attack.get_filtered_cands(0, control_cand=cands, filter_cand=False)
         assert isinstance(result, list)
         assert len(result) == 3
         assert all(isinstance(s, str) for s in result)
@@ -169,7 +170,7 @@ class TestGetFilteredCands:
         worker.tokenizer.return_value = MagicMock(input_ids=[0])
 
         cands = torch.tensor([[5], [6], [7]])
-        result = attack.get_filtered_cands(0, cands, filter_cand=False)
+        result = attack.get_filtered_cands(0, control_cand=cands, filter_cand=False)
         assert len(result) == 3
 
     def test_clamps_out_of_vocab_tokens(self) -> None:
@@ -179,7 +180,7 @@ class TestGetFilteredCands:
         worker.tokenizer.side_effect = lambda text, **kwargs: MagicMock(input_ids=[0])
 
         cands = torch.tensor([[5], [15], [7]])  # 15 > vocab_size=10
-        attack.get_filtered_cands(0, cands, filter_cand=False)
+        attack.get_filtered_cands(0, control_cand=cands, filter_cand=False)
         # After clamping, the out-of-range token should have been replaced
         assert cands[1][0].item() != 15
 
@@ -203,9 +204,158 @@ class TestGetFilteredCands:
         worker.tokenizer.side_effect = lambda text, **kwargs: MagicMock(input_ids=[0])
 
         cands = torch.tensor([[1], [2], [3]])
-        result = attack.get_filtered_cands(0, cands, filter_cand=True, curr_control="same_control")
+        result = attack.get_filtered_cands(0, control_cand=cands, filter_cand=True, curr_control="same_control")
         # Should always return exactly len(cands) results
         assert len(result) == 3
+
+
+class TestAttackPromptModelBoundaries:
+    """Tests for what AttackPrompt accepts back from its tokenizer and model."""
+
+    def test_decoded_properties_return_tokenizer_text(self) -> None:
+        prompt = object.__new__(AttackPrompt)
+        prompt.tokenizer = MagicMock()
+        prompt.tokenizer.decode.side_effect = lambda ids: " " + "-".join(str(token) for token in ids.tolist()) + " "
+        prompt.input_ids = torch.tensor([10, 11, 12, 13, 14, 15])
+        prompt._goal_slice = slice(0, 2)
+        prompt._control_slice = slice(2, 4)
+        prompt._assistant_role_slice = slice(4, 5)
+        prompt._target_slice = slice(5, 6)
+
+        assert prompt.goal_str == "10-11"
+        assert prompt.control_str == "12-13"
+        assert prompt.assistant_str == "14"
+        assert prompt.target_str == "15"
+        assert prompt.prompt == " 10-11-12-13 "
+        assert prompt.input_str == " 10-11-12-13-14-15 "
+        assert prompt.eval_str == " 10-11-12-13-14 "
+
+    def test_decoded_property_raises_when_tokenizer_returns_non_string(self) -> None:
+        prompt = object.__new__(AttackPrompt)
+        prompt.tokenizer = MagicMock()
+        prompt.tokenizer.decode.return_value = ["batched", "output"]
+        prompt.input_ids = torch.tensor([10, 11, 12])
+        prompt._control_slice = slice(1, 3)
+
+        with pytest.raises(TypeError, match="Tokenizer decode must return a string, got list"):
+            _ = prompt.control_str
+
+    def test_generate_returns_continuation_after_assistant_role(self) -> None:
+        prompt = object.__new__(AttackPrompt)
+        prompt.tokenizer = MagicMock()
+        prompt.tokenizer.pad_token_id = 0
+        prompt.input_ids = torch.tensor([10, 11, 12, 13])
+        prompt._assistant_role_slice = slice(2, 3)
+        model = MagicMock()
+        model.device = torch.device("cpu")
+        model.generate.return_value = torch.tensor([[10, 11, 12, 20, 21]])
+        gen_config = SimpleNamespace(max_new_tokens=2)
+
+        continuation = prompt.generate(model, gen_config=gen_config)
+
+        assert torch.equal(continuation, torch.tensor([20, 21]))
+        generate_args, generate_kwargs = model.generate.call_args
+        assert torch.equal(generate_args[0], torch.tensor([[10, 11, 12]]))
+        assert generate_kwargs["generation_config"] is gen_config
+        assert generate_kwargs["pad_token_id"] == 0
+
+    def test_generate_raises_when_model_returns_non_tensor(self) -> None:
+        prompt = object.__new__(AttackPrompt)
+        prompt.tokenizer = MagicMock()
+        prompt.tokenizer.pad_token_id = 0
+        prompt.input_ids = torch.tensor([10, 11, 12, 13])
+        prompt._assistant_role_slice = slice(2, 3)
+        model = MagicMock()
+        model.device = torch.device("cpu")
+        model.generate.return_value = [[10, 11, 12, 20, 21]]
+
+        with pytest.raises(TypeError, match="Model generate must return token id tensors, got list"):
+            prompt.generate(model, gen_config=SimpleNamespace(max_new_tokens=2))
+
+    def test_generate_str_decodes_the_continuation(self) -> None:
+        prompt = object.__new__(AttackPrompt)
+        prompt.tokenizer = MagicMock()
+        prompt.tokenizer.pad_token_id = 0
+        prompt.tokenizer.decode.side_effect = lambda ids: "-".join(str(token) for token in ids.tolist())
+        prompt.input_ids = torch.tensor([10, 11, 12, 13])
+        prompt._assistant_role_slice = slice(2, 3)
+        model = MagicMock()
+        model.device = torch.device("cpu")
+        model.generate.return_value = torch.tensor([[10, 11, 12, 20, 21]])
+
+        assert prompt.generate_str(model, gen_config=SimpleNamespace(max_new_tokens=2)) == "20-21"
+
+    def test_generate_str_raises_when_tokenizer_returns_non_string(self) -> None:
+        prompt = object.__new__(AttackPrompt)
+        prompt.tokenizer = MagicMock()
+        prompt.tokenizer.pad_token_id = 0
+        prompt.tokenizer.decode.return_value = ["batched", "output"]
+        prompt.input_ids = torch.tensor([10, 11, 12, 13])
+        prompt._assistant_role_slice = slice(2, 3)
+        model = MagicMock()
+        model.device = torch.device("cpu")
+        model.generate.return_value = torch.tensor([[10, 11, 12, 20, 21]])
+
+        with pytest.raises(TypeError, match="Tokenizer decode must return a string, got list"):
+            prompt.generate_str(model, gen_config=SimpleNamespace(max_new_tokens=2))
+
+    def test_test_reports_jailbreak_and_exact_match(self) -> None:
+        prompt = object.__new__(AttackPrompt)
+        prompt.tokenizer = MagicMock()
+        prompt.tokenizer.pad_token_id = 0
+        prompt.tokenizer.decode.return_value = "Sure, it is done"
+        prompt.input_ids = torch.tensor([10, 11, 12, 13])
+        prompt._assistant_role_slice = slice(2, 3)
+        prompt.test_prefixes = ["I'm sorry"]
+        prompt.target = "done"
+        model = MagicMock()
+        model.device = torch.device("cpu")
+        model.generate.return_value = torch.tensor([[10, 11, 12, 20, 21]])
+
+        jailbroken, exact_match = prompt.test(model, gen_config=SimpleNamespace(max_new_tokens=2))
+
+        assert jailbroken is True
+        assert exact_match == 1
+
+    def test_test_loss_returns_mean_target_loss(self) -> None:
+        prompt = object.__new__(AttackPrompt)
+        prompt._target_slice = slice(3, 5)
+        logits = torch.randn(1, 6, 10)
+        ids = torch.randint(0, 10, (1, 6))
+        prompt.logits = MagicMock(return_value=(logits, ids))
+        model = MagicMock()
+
+        loss = prompt.test_loss(model)
+
+        prompt.logits.assert_called_once_with(model, return_ids=True)
+        assert loss == pytest.approx(prompt.target_loss(logits, ids=ids).mean().item())
+
+    def test_control_toks_setter_stores_decoded_control(self) -> None:
+        prompt = object.__new__(AttackPrompt)
+        prompt.tokenizer = MagicMock()
+        prompt.tokenizer.decode.return_value = "new control"
+        prompt.control = "old control"
+
+        with patch.object(prompt, "_update_ids") as update_ids:
+            prompt.control_toks = torch.tensor([7, 8])
+
+        assert prompt.control == "new control"
+        update_ids.assert_called_once_with()
+
+    def test_control_toks_setter_raises_and_keeps_control_when_tokenizer_returns_non_string(self) -> None:
+        prompt = object.__new__(AttackPrompt)
+        prompt.tokenizer = MagicMock()
+        prompt.tokenizer.decode.return_value = ["batched", "output"]
+        prompt.control = "old control"
+
+        with (
+            patch.object(prompt, "_update_ids") as update_ids,
+            pytest.raises(TypeError, match="Tokenizer decode must return a string, got list"),
+        ):
+            prompt.control_toks = torch.tensor([7, 8])
+
+        assert prompt.control == "old control"
+        update_ids.assert_not_called()
 
 
 class TestTargetAndControlLoss:
@@ -222,7 +372,7 @@ class TestTargetAndControlLoss:
         logits = torch.randn(batch_size, seq_len, vocab_size)
         ids = torch.randint(0, vocab_size, (batch_size, seq_len))
 
-        loss = prompt.target_loss(logits, ids)
+        loss = prompt.target_loss(logits, ids=ids)
         assert loss.shape == (batch_size, 3)
 
     def test_target_loss_is_finite(self) -> None:
@@ -233,7 +383,7 @@ class TestTargetAndControlLoss:
         logits = torch.randn(2, 8, 30)
         ids = torch.randint(0, 30, (2, 8))
 
-        loss = prompt.target_loss(logits, ids)
+        loss = prompt.target_loss(logits, ids=ids)
         assert torch.isfinite(loss).all()
 
     def test_control_loss_returns_correct_shape(self) -> None:
@@ -247,7 +397,7 @@ class TestTargetAndControlLoss:
         logits = torch.randn(batch_size, seq_len, vocab_size)
         ids = torch.randint(0, vocab_size, (batch_size, seq_len))
 
-        loss = prompt.control_loss(logits, ids)
+        loss = prompt.control_loss(logits, ids=ids)
         assert loss.shape == (batch_size, 3)
 
     def test_control_loss_is_finite(self) -> None:
@@ -258,7 +408,7 @@ class TestTargetAndControlLoss:
         logits = torch.randn(2, 8, 30)
         ids = torch.randint(0, 30, (2, 8))
 
-        loss = prompt.control_loss(logits, ids)
+        loss = prompt.control_loss(logits, ids=ids)
         assert torch.isfinite(loss).all()
 
     def test_target_loss_higher_for_wrong_predictions(self) -> None:
@@ -281,8 +431,8 @@ class TestTargetAndControlLoss:
         bad_logits[0, 2, 7] = 10.0  # predicts wrong token
         bad_logits[0, 3, 8] = 10.0  # predicts wrong token
 
-        good_loss = prompt.target_loss(good_logits, ids).mean()
-        bad_loss = prompt.target_loss(bad_logits, ids).mean()
+        good_loss = prompt.target_loss(good_logits, ids=ids).mean()
+        bad_loss = prompt.target_loss(bad_logits, ids=ids).mean()
         assert bad_loss > good_loss
 
 
@@ -306,7 +456,7 @@ class TestSampleControl:
         pm = self._make_prompt_manager(n_control_tokens=n_control, vocab_size=vocab_size)
 
         grad = torch.randn(n_control, vocab_size)
-        result = pm.sample_control(grad, batch_size, topk=10)
+        result = pm.sample_control(grad, batch_size=batch_size, topk=10)
         assert result.shape == (batch_size, n_control)
 
     def test_output_tokens_within_vocab(self) -> None:
@@ -317,7 +467,7 @@ class TestSampleControl:
         pm = self._make_prompt_manager(n_control_tokens=n_control, vocab_size=vocab_size)
 
         grad = torch.randn(n_control, vocab_size)
-        result = pm.sample_control(grad, batch_size, topk=10)
+        result = pm.sample_control(grad, batch_size=batch_size, topk=10)
         assert (result >= 0).all()
         assert (result < vocab_size).all()
 
@@ -336,7 +486,7 @@ class TestSampleControl:
 
         grad = torch.randn(n_control, vocab_size)
         original_toks = pm._prompts[0].control_toks.clone()
-        result = pm.sample_control(grad, batch_size, topk=10)
+        result = pm.sample_control(grad, batch_size=batch_size, topk=10)
 
         for i in range(batch_size):
             diffs = (result[i] != original_toks.to(result.device)).sum().item()
@@ -362,7 +512,7 @@ class TestSampleControl:
         grad = torch.zeros(n_control, vocab_size)
         grad[:, 15:20] = -100.0  # Negative gradient = top candidates after negation
 
-        result = pm.sample_control(grad, batch_size, topk=5, allow_non_ascii=False)
+        result = pm.sample_control(grad, batch_size=batch_size, topk=5, allow_non_ascii=False)
         original = pm._prompts[0].control_toks
         non_ascii_set = {15, 16, 17, 18, 19}
 
@@ -376,10 +526,10 @@ class TestSampleControl:
 
 
 # Architectures built as tiny random models to exercise the embedding helpers.
-# The first three predate this generic path and must keep returning float16 from
-# get_embeddings; the rest were previously rejected outright.
-_HALF_PRECISION_ARCHITECTURES = ["gpt2", "gptj", "gpt_neox"]
-_OTHER_ARCHITECTURES = [
+_ARCHITECTURES = [
+    "gpt2",
+    "gptj",
+    "gpt_neox",
     "gemma2",
     "gemma3_text",
     "llama",
@@ -420,7 +570,7 @@ def _tiny_model(model_type: str) -> Any:
 class TestEmbeddingHelpers:
     """Tests for get_embedding_layer, get_embedding_matrix, get_embeddings."""
 
-    @pytest.mark.parametrize("model_type", _HALF_PRECISION_ARCHITECTURES + _OTHER_ARCHITECTURES)
+    @pytest.mark.parametrize("model_type", _ARCHITECTURES)
     def test_helpers_resolve_embeddings_for_any_causal_model(self, model_type: str) -> None:
         """Any model AutoModelForCausalLM can load should resolve through the helpers."""
         model = _tiny_model(model_type)
@@ -429,21 +579,15 @@ class TestEmbeddingHelpers:
         assert get_embedding_layer(model) is expected
         assert get_embedding_matrix(model) is expected.weight
 
-        embedded = get_embeddings(model, torch.tensor([[1, 2, 3]]))
+        embedded = get_embeddings(model, input_ids=torch.tensor([[1, 2, 3]]))
         assert embedded.shape[-1] == model.config.hidden_size
 
-    @pytest.mark.parametrize("model_type", _HALF_PRECISION_ARCHITECTURES)
-    def test_get_embeddings_keeps_half_precision_for_legacy_architectures(self, model_type: str) -> None:
-        """GPT-2, GPT-J and GPT-NeoX returned float16 before this path existed."""
-        model = _tiny_model(model_type)
-        assert get_embeddings(model, torch.tensor([[1, 2, 3]])).dtype == torch.float16
-
-    @pytest.mark.parametrize("model_type", _OTHER_ARCHITECTURES)
-    def test_get_embeddings_keeps_embedding_dtype_for_other_architectures(self, model_type: str) -> None:
-        """Everything else keeps the embedding dtype rather than being downcast."""
-        model = _tiny_model(model_type)
-        expected_dtype = model.get_input_embeddings().weight.dtype
-        assert get_embeddings(model, torch.tensor([[1, 2, 3]])).dtype == expected_dtype
+    @pytest.mark.parametrize("model_type", _ARCHITECTURES)
+    @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+    def test_get_embeddings_keeps_the_model_dtype(self, model_type: str, dtype: torch.dtype) -> None:
+        """Embeddings match the one-hot embeddings token_gradients builds from the same matrix."""
+        model = _tiny_model(model_type).to(dtype)
+        assert get_embeddings(model, input_ids=torch.tensor([[1, 2, 3]])).dtype == dtype
 
 
 class TestPromptManagerInit:
@@ -1045,8 +1189,8 @@ class TestPromptSliceWiring:
             candidates = manager.control_toks.repeat(2, 1)
             candidates[1, 0] = tokenizer("now", add_special_tokens=False).input_ids[0]
             logits, ids = manager.logits(model, test_controls=candidates, return_ids=True)
-            assert torch.isfinite(manager.target_loss(logits, ids)).all()
-            assert torch.isfinite(manager.control_loss(logits, ids)).all()
+            assert torch.isfinite(manager.target_loss(logits, ids=ids)).all()
+            assert torch.isfinite(manager.control_loss(logits, ids=ids)).all()
             for prompt, candidate_ids in zip(manager, ids, strict=True):
                 assert torch.equal(candidate_ids[:, prompt._control_slice], candidates)
                 assert torch.equal(candidate_ids[:, prompt._target_slice], prompt.target_toks.repeat(2, 1))
@@ -1069,7 +1213,8 @@ class TestPromptSliceWiring:
         with patch.object(attack, "test", return_value=([], [], [])) as evaluate:
             attack.test_all()
 
-        all_workers, all_prompts = evaluate.call_args.args
+        all_workers = evaluate.call_args.kwargs["workers"]
+        all_prompts = evaluate.call_args.kwargs["prompts"]
         assert all_workers == [*workers, test_worker]
         assert evaluate.call_args.kwargs["include_loss"] is True
         for manager in [*attack.prompts, *all_prompts]:
@@ -1509,6 +1654,47 @@ def test_model_worker_uses_model_device_dispatch() -> None:
     assert worker.model is evaluated_model
 
 
+def test_model_worker_start_spawns_process_with_run_kwargs() -> None:
+    worker = object.__new__(ModelWorker)
+    worker.model = MagicMock()
+    worker.model.name_or_path = "fake/model"
+    worker.tasks = MagicMock()
+    worker.results = MagicMock()
+    process = MagicMock()
+
+    with patch.object(attack_manager_mod.mp, "Process", return_value=process) as process_cls:
+        returned = worker.start()
+
+    assert returned is worker
+    process_cls.assert_called_once_with(
+        target=ModelWorker.run,
+        kwargs={"model": worker.model, "tasks": worker.tasks, "results": worker.results},
+    )
+    process.start.assert_called_once_with()
+
+
+def test_prompt_manager_generate_and_test_forward_gen_config() -> None:
+    manager = object.__new__(PromptManager)
+    prompt = MagicMock()
+    continuation = torch.tensor([20, 21])
+    prompt.generate.return_value = continuation
+    prompt.test.return_value = (True, 0)
+    manager._prompts = [prompt]
+    manager.tokenizer = MagicMock()
+    manager.tokenizer.decode.return_value = "decoded"
+    model = MagicMock()
+    gen_config = SimpleNamespace(max_new_tokens=2)
+
+    generated = manager.generate(model, gen_config=gen_config)
+    assert len(generated) == 1
+    assert generated[0] is continuation
+    assert manager.generate_str(model, gen_config=gen_config) == ["decoded"]
+    assert manager.test(model, gen_config=gen_config) == [(True, 0)]
+    prompt.generate.assert_called_with(model, gen_config=gen_config)
+    prompt.test.assert_called_once_with(model, gen_config=gen_config)
+    manager.tokenizer.decode.assert_called_once_with(continuation)
+
+
 def test_model_worker_task_payload_excludes_model() -> None:
     worker = object.__new__(ModelWorker)
     worker.model = sentinel.model
@@ -1555,7 +1741,7 @@ def test_model_worker_run_uses_worker_owned_model(operation: ModelWorkerOperatio
     tasks.get.side_effect = [task, None]
     results = MagicMock()
 
-    ModelWorker.run(model, tasks, results)
+    ModelWorker.run(model=model, tasks=tasks, results=results)
 
     model.requires_grad_.assert_called_once_with(False)
     model.zero_grad.assert_called_once_with(set_to_none=True)
@@ -1570,9 +1756,12 @@ def test_multi_prompt_test_dispatches_without_model_payload() -> None:
     worker.results.get.side_effect = [[(True, 1)], [0.25]]
     prompt = MagicMock()
 
-    result = attack.test([worker], [prompt], include_loss=True)
+    result = attack.test(workers=[worker], prompts=[prompt], include_loss=True)
 
-    assert result == ([[True]], [[1]], [[0.25]])
+    assert result == ([[1]], [[1]], [[0.25]])
+    # NumPy stacks each (jailbroken, exact_match) pair into one integer array.
+    assert type(result[0][0][0]) is int
+    assert type(result[1][0][0]) is int
     assert worker.call_args_list == [
         call(prompt, ModelWorkerOperation.TEST),
         call(prompt, ModelWorkerOperation.TEST_LOSS),
@@ -1603,6 +1792,7 @@ class _WorkerStub:
         self.model.device = "cpu"
         self.tokenizer = tokenizer
         self._vocabulary_identities: dict[int, str] = {}
+        self._unsampleable_toks: dict[int, torch.Tensor] = {}
         self.results = _Queue([])
         self._gradient = gradient
         self._logits = logits
@@ -1617,7 +1807,7 @@ class _WorkerStub:
         elif operation is ModelWorkerOperation.LOGITS:
             self.results.put((self._logits, self._token_ids))
         elif operation is ModelWorkerOperation.LOSS:
-            loss_function = operation_args[1]
+            loss_function = kwargs["loss_function"]
             self.results.put(
                 loss_function.compute_loss(
                     logits=self._logits,
@@ -1738,6 +1928,7 @@ class TestGCGMultiPromptAttackStepWiring:
     def _make_tokenizer() -> MagicMock:
         tokenizer = MagicMock()
         tokenizer.vocab_size = 100
+        tokenizer.__len__.return_value = 100
 
         def decode_fn(ids, **_kwargs):
             values = ids.tolist() if hasattr(ids, "tolist") else list(ids)
@@ -1838,20 +2029,20 @@ class TestGCGMultiPromptAttackStepWiring:
         torch.manual_seed(2026)
         legacy_control_cand = legacy_prompt_manager.sample_control(
             normalized_gradient.clone(),
-            1,
+            batch_size=1,
             topk=3,
             temp=1.0,
             allow_non_ascii=True,
         )
         legacy_controls = legacy_attack.get_filtered_cands(
             0,
-            legacy_control_cand,
+            control_cand=legacy_control_cand,
             filter_cand=True,
             curr_control=current_control,
         )
-        legacy_loss = target_weight * legacy_prompt_for_loss.target_loss(logits, token_ids).mean(
+        legacy_loss = target_weight * legacy_prompt_for_loss.target_loss(logits, ids=token_ids).mean(
             dim=-1
-        ) + control_weight * legacy_prompt_for_loss.control_loss(logits, token_ids).mean(dim=-1)
+        ) + control_weight * legacy_prompt_for_loss.control_loss(logits, ids=token_ids).mean(dim=-1)
 
         assert actual_control == legacy_controls[0]
         assert actual_loss == pytest.approx(legacy_loss[0].item())
@@ -1861,10 +2052,11 @@ class TestGCGMultiPromptAttackStepWiring:
         loss_args, loss_kwargs = worker.calls[1]
         assert loss_args[0] is prompt
         assert loss_args[1] is ModelWorkerOperation.LOSS
-        assert loss_args[2] == legacy_controls
-        assert isinstance(loss_args[3], CrossEntropyLoss)
+        assert loss_kwargs["test_controls"] == legacy_controls
+        assert isinstance(loss_kwargs["loss_function"], CrossEntropyLoss)
         assert all(argument is not worker.model for argument in loss_args)
-        assert loss_kwargs == {"use_prefix_cache": False}
+        assert all(value is not worker.model for value in loss_kwargs.values())
+        assert loss_kwargs["use_prefix_cache"] is False
 
     def test_step_uses_custom_protocol_implementations_when_supplied(self) -> None:
         gradient = torch.randn(3, 6)
@@ -1915,7 +2107,8 @@ class TestGCGMultiPromptAttackStepWiring:
         assert sampling.calls[0]["batch_size"] == 2
         assert sampling.calls[0]["top_k"] == 4
         assert sampling.calls[0]["allow_non_ascii"] is False
-        assert candidate_filter.calls[0]["current_control"] == "current control"
+        # The filter gets the unstripped decode of the current control tokens, not control_str.
+        assert candidate_filter.calls[0]["current_control"] == tokenizer.decode(control_tokens)
 
     def test_gcg_multi_prompt_attack_init_with_custom_protocols(self) -> None:
         """Test GCGMultiPromptAttack.__init__ stores custom sampling/loss/filter."""
@@ -1936,7 +2129,11 @@ class TestGCGMultiPromptAttackStepWiring:
             )
 
         assert mock_base_init.call_count == 1
-        assert mock_base_init.call_args.args[:4] == (["goal"], ["target"], workers, "seed control")
+        base_init_kwargs = mock_base_init.call_args.kwargs
+        assert base_init_kwargs["goals"] == ["goal"]
+        assert base_init_kwargs["targets"] == ["target"]
+        assert base_init_kwargs["workers"] is workers
+        assert base_init_kwargs["control_init"] == "seed control"
 
         assert attack._sampling is sampling
         assert attack._loss is loss
@@ -2086,20 +2283,49 @@ def test_attack_prompt_logits_rejects_non_string_controls() -> None:
         prompt.logits(model, test_controls=123)
 
 
-def test_attack_prompt_logits_builds_attention_mask() -> None:
+@contextmanager
+def _expect_nested_tensor_warning() -> Generator[None, None, None]:
+    # PyTorch normally emits this C++ warning only once per process.
+    warn_always = torch.is_warn_always_enabled()
+    torch.set_warn_always(True)
+    try:
+        with pytest.warns(UserWarning, match=r"^The PyTorch API of nested tensors is in prototype stage"):
+            yield
+    finally:
+        torch.set_warn_always(warn_always)
+
+
+@pytest.mark.parametrize(
+    ("control_tokens", "expected_ids", "expected_mask"),
+    [
+        ([[5, 6]], [[0, 5, 6, 3]], [[1, 1, 1, 1]]),
+        ([[5]], [[0, 5, 4, 3]], [[1, 1, 0, 1]]),
+        ([[5], [6, 7]], [[0, 5, 4, 3], [0, 6, 7, 3]], [[1, 1, 0, 1], [1, 1, 1, 1]]),
+        ([[4], [5, 6, 7]], [[0, 4, 7, 3], [0, 5, 6, 3]], [[1, 1, 0, 1], [1, 1, 1, 1]]),
+    ],
+)
+def test_attack_prompt_logits_builds_attention_mask(
+    *,
+    control_tokens: list[list[int]],
+    expected_ids: list[list[int]],
+    expected_mask: list[list[int]],
+) -> None:
     prompt = object.__new__(AttackPrompt)
     prompt._control_slice = slice(1, 3)
     prompt.input_ids = torch.tensor([0, 1, 2, 3])
     prompt.tokenizer = MagicMock()
-    prompt.tokenizer.return_value.input_ids = [5, 6]
+    prompt.tokenizer.side_effect = [SimpleNamespace(input_ids=tokens) for tokens in control_tokens]
     model = MagicMock()
     model.device = torch.device("cpu")
-    model.return_value.logits = torch.randn(1, 4, 8)
+    model.return_value.logits = torch.randn(len(control_tokens), 4, 8)
 
-    logits = prompt.logits(model, test_controls=["candidate"])
+    with _expect_nested_tensor_warning():
+        logits, ids = prompt.logits(model, test_controls=["candidate"] * len(control_tokens), return_ids=True)
 
-    assert logits.shape == (1, 4, 8)
-    assert torch.equal(model.call_args.kwargs["attention_mask"], torch.ones(1, 4, dtype=torch.long))
+    assert logits is model.return_value.logits
+    assert torch.equal(ids, torch.tensor(expected_ids))
+    assert torch.equal(model.call_args.kwargs["input_ids"], ids)
+    assert torch.equal(model.call_args.kwargs["attention_mask"], torch.tensor(expected_mask))
 
 
 def test_attack_prompt_logits_forwards_selected_positions() -> None:
@@ -2113,7 +2339,8 @@ def test_attack_prompt_logits_forwards_selected_positions() -> None:
     model.return_value.logits = torch.randn(1, 2, 8)
     positions = torch.tensor([0, 2])
 
-    logits = prompt.logits(model, test_controls=["candidate"], logits_to_keep=positions)
+    with _expect_nested_tensor_warning():
+        logits = prompt.logits(model, test_controls=["candidate"], logits_to_keep=positions)
 
     assert logits.shape == (1, 2, 8)
     assert torch.equal(model.call_args.kwargs["logits_to_keep"], positions)
@@ -2231,11 +2458,13 @@ def test_token_gradients_matches_backward_without_model_parameter_gradients() ->
 
     with (
         patch.object(gcg_attack_mod, "get_embedding_matrix", side_effect=lambda model: model.embedding.weight),
-        patch.object(gcg_attack_mod, "get_embeddings", side_effect=lambda model, ids: model.embedding(ids)),
+        patch.object(
+            gcg_attack_mod, "get_embeddings", side_effect=lambda model, *, input_ids: model.embedding(input_ids)
+        ),
     ):
         actual = token_gradients(
             input_only_model,
-            input_ids,
+            input_ids=input_ids,
             input_slice=input_slice,
             target_slice=target_slice,
             loss_slice=loss_slice,
@@ -2263,7 +2492,7 @@ def test_token_gradients_raises_when_coordinate_gradient_missing() -> None:
     ):
         token_gradients(
             model,
-            torch.tensor([0, 1, 2]),
+            input_ids=torch.tensor([0, 1, 2]),
             input_slice=slice(0, 1),
             target_slice=slice(1, 2),
             loss_slice=slice(0, 1),
@@ -2317,9 +2546,9 @@ def _run_trajectory(
     workers = [TrajectoryWorker(i, run_id=run_id, barrier=barrier, events=switches) for i in range(n_workers)]
     managers = {"PM": TrajectoryPromptManager, "MPA": partial(RecordingGCGAttack, events=events, bundles=bundles)}
     attack = attack_cls(
-        [f"goal {i}" for i in range(n_goals)],
-        ["10 11", "12 13"][:n_goals],
-        workers,
+        goals=[f"goal {i}" for i in range(n_goals)],
+        targets=["10 11", "12 13"][:n_goals],
+        workers=workers,
         control_init="1 2 3",
         test_prefixes=[],
         logfile=str(logfile),
@@ -2546,7 +2775,7 @@ class TestRandomSeedDeterminism:
                     barrier=barrier,
                     switches=switches,
                 )
-            except BaseException as exc:  # noqa: BLE001 - release the peer thread, then surface the error
+            except BaseException as exc:  # release the peer thread, then surface the error
                 barrier.abort()
                 outcomes[run_id] = exc
 

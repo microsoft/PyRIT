@@ -180,14 +180,14 @@ describe('MediaPreview', () => {
     await user.click(screen.getByRole('button', { name: 'Show image preview' }))
     fireEvent.error(screen.getByAltText('pic'))
     await user.click(screen.getByRole('button', { name: 'Retry image' }))
-    await waitFor(() => expect(screen.getByTestId('image-refresh-error')).toHaveTextContent("Couldn't refresh the link."))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("Couldn't refresh the link."))
     expect(screen.getByTestId('image-error')).toBeInTheDocument()
     expect(screen.queryByAltText('pic')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Retry image' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry image' })).toHaveFocus()
 
     await user.click(screen.getByRole('button', { name: 'Retry image' }))
     await waitFor(() => expect(screen.getByAltText('pic')).toHaveAttribute('src', fresh))
-    expect(screen.queryByTestId('image-refresh-error')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.queryByTestId('image-error')).not.toBeInTheDocument()
   })
 
@@ -246,6 +246,84 @@ describe('MediaPreview', () => {
     },
   )
 
+  it('should remount the current url on reopen and Retry when no refresh callback is set', async () => {
+    const user = userEvent.setup()
+    const current = 'https://example.test/pic.png'
+    renderPreview({ type: 'image', src: current, alt: 'pic', lazy: true, recovery: true })
+
+    await user.click(screen.getByRole('button', { name: 'Show image preview' }))
+    fireEvent.load(screen.getByAltText('pic'))
+    await user.click(screen.getByRole('button', { name: 'Hide image preview' }))
+    await user.click(screen.getByRole('button', { name: 'Show image preview' }))
+    expect(screen.getByAltText('pic')).toHaveAttribute('src', current)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    fireEvent.error(screen.getByAltText('pic'))
+    await user.click(screen.getByRole('button', { name: 'Retry image' }))
+    expect(screen.getByAltText('pic')).toHaveAttribute('src', current)
+    expect(screen.queryByTestId('image-error')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('image-refresh-error')).not.toBeInTheDocument()
+  })
+
+  const unusableUrls = [
+    ['undefined', undefined],
+    ['null', null],
+    ['an empty string', ''],
+    ['a whitespace-only string', '   '],
+  ] as const
+
+  it.each(unusableUrls)(
+    'should keep a reopened preview closed when the refresh returns %s and allow another attempt',
+    async (_label, unusable) => {
+      const user = userEvent.setup()
+      const expired = 'https://account.blob.core.windows.net/container/pic.png?sig=expired'
+      const fresh = 'https://account.blob.core.windows.net/container/pic.png?sig=fresh'
+      const refresh = jest.fn(async (): Promise<string> => fresh)
+        .mockResolvedValueOnce(unusable as unknown as string)
+      renderPreview({ type: 'image', src: expired, alt: 'pic', lazy: true, recovery: true, onRetry: refresh })
+
+      await user.click(screen.getByRole('button', { name: 'Show image preview' }))
+      fireEvent.load(screen.getByAltText('pic'))
+      await user.click(screen.getByRole('button', { name: 'Hide image preview' }))
+      await user.click(screen.getByRole('button', { name: 'Show image preview' }))
+
+      expect(refresh).toHaveBeenCalledTimes(1)
+      expect(screen.queryByAltText('pic')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Show image preview' })).toBeEnabled()
+      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't refresh the link.")
+
+      await user.click(screen.getByRole('button', { name: 'Show image preview' }))
+      expect(screen.getByAltText('pic')).toHaveAttribute('src', fresh)
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    },
+  )
+
+  it.each(unusableUrls)(
+    'should keep the error visible when Retry refreshes to %s, then allow another retry',
+    async (_label, unusable) => {
+      const user = userEvent.setup()
+      const expired = 'https://account.blob.core.windows.net/container/pic.png?sig=expired'
+      const fresh = 'https://account.blob.core.windows.net/container/pic.png?sig=fresh'
+      const refresh = jest.fn(async (): Promise<string> => fresh)
+        .mockResolvedValueOnce(unusable as unknown as string)
+      renderPreview({ type: 'image', src: expired, alt: 'pic', lazy: true, recovery: true, onRetry: refresh })
+
+      await user.click(screen.getByRole('button', { name: 'Show image preview' }))
+      fireEvent.error(screen.getByAltText('pic'))
+      await user.click(screen.getByRole('button', { name: 'Retry image' }))
+
+      expect(refresh).toHaveBeenCalledTimes(1)
+      expect(screen.getByTestId('image-error')).toBeInTheDocument()
+      expect(screen.getByTestId('image-refresh-error')).toHaveTextContent("Couldn't refresh the link.")
+      expect(screen.queryByAltText('pic')).not.toBeInTheDocument()
+
+      await user.click(screen.getByRole('button', { name: 'Retry image' }))
+      await waitFor(() => expect(screen.getByAltText('pic')).toHaveAttribute('src', fresh))
+      expect(screen.queryByTestId('image-error')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('image-refresh-error')).not.toBeInTheDocument()
+    },
+  )
+
   it('should not show a refresh failure that lands after the preview is closed', async () => {
     const user = userEvent.setup()
     let rejectRefresh: (err: Error) => void = () => {}
@@ -259,7 +337,7 @@ describe('MediaPreview', () => {
       onRetry: () => {
         attempts += 1
         if (attempts === 1) return new Promise((_, reject) => { rejectRefresh = reject })
-        return undefined
+        return 'https://account.blob.core.windows.net/container/pic.png?sig=fresh'
       },
     })
     await user.click(screen.getByRole('button', { name: 'Show image preview' }))
@@ -273,6 +351,36 @@ describe('MediaPreview', () => {
     fireEvent.error(screen.getByAltText('pic'))
     expect(screen.getByTestId('image-error')).toBeInTheDocument()
     expect(screen.queryByTestId('image-refresh-error')).not.toBeInTheDocument()
+  })
+
+  it('should start over when src changes after a finished or failed load', () => {
+    const first = '/api/media?path=%2Fdbdata%2Fseed-prompt-entries%2Ffirst.png'
+    const second = '/api/media?path=%2Fdbdata%2Fseed-prompt-entries%2Fsecond.png'
+    const fresh = 'https://account.blob.core.windows.net/container/pic.png?sig=fresh'
+    const preview = (src: string) => (
+      <FluentProvider theme={webLightTheme}>
+        <MediaPreview type="image" src={src} alt="pic" recovery />
+      </FluentProvider>
+    )
+    const { rerender } = render(preview(first))
+    fireEvent.load(screen.getByAltText('pic'))
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+
+    rerender(preview(second))
+    expect(screen.getByAltText('pic')).toHaveAttribute('src', second)
+    expect(screen.getByRole('progressbar')).toBeInTheDocument()
+
+    fireEvent.error(screen.getByAltText('pic'))
+    expect(screen.getByTestId('image-error')).toBeInTheDocument()
+
+    rerender(preview(fresh))
+    expect(screen.queryByTestId('image-error')).not.toBeInTheDocument()
+    expect(screen.getByAltText('pic')).toHaveAttribute('src', fresh)
+    expect(screen.getByRole('progressbar')).toBeInTheDocument()
+
+    fireEvent.load(screen.getByAltText('pic'))
+    rerender(preview(fresh))
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
   })
 
   it('should not retry the current url when the refresh is aborted', async () => {

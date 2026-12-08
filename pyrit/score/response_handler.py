@@ -11,13 +11,18 @@ from abc import abstractmethod
 from collections.abc import Sequence
 from enum import Enum
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, assert_never
 
 from pydantic import BaseModel
 
 from pyrit.exceptions import InvalidJsonException, remove_markdown_json
-from pyrit.models import ComponentIdentifier, Identifiable, JsonResponseConfig, UnvalidatedScore
-from pyrit.score.score_utils import ORIGINAL_FLOAT_VALUE_KEY
+from pyrit.models import (
+    ComponentIdentifier,
+    FloatFeedback,
+    Identifiable,
+    JsonResponseConfig,
+    UnvalidatedScore,
+)
 
 if TYPE_CHECKING:
     import uuid
@@ -37,7 +42,12 @@ class CategoryConflictPolicy(Enum):
 _UNSTABLE_REPLAY_VALUE = object()
 
 
-def _stable_replay_value(value: Any, *, fallback_to_type_name: bool = False) -> Any:
+def _stable_replay_value(
+    value: Any,
+    *,
+    fallback_to_type_name: bool = False,
+    allow_non_str_dict_keys: bool = True,
+) -> Any:
     """
     Normalize supported handler configuration into a stable JSON value.
 
@@ -45,9 +55,16 @@ def _stable_replay_value(value: Any, *, fallback_to_type_name: bool = False) -> 
         Any: The normalized value, type name fallback, or an internal unstable-value sentinel.
     """
     if isinstance(value, Enum):
+        enum_value = _stable_replay_value(
+            value.value,
+            fallback_to_type_name=fallback_to_type_name,
+            allow_non_str_dict_keys=allow_non_str_dict_keys,
+        )
+        if enum_value is _UNSTABLE_REPLAY_VALUE:
+            return _UNSTABLE_REPLAY_VALUE
         return {
             "enum_type": f"{type(value).__module__}.{type(value).__qualname__}",
-            "value": _stable_replay_value(value.value, fallback_to_type_name=fallback_to_type_name),
+            "value": enum_value,
         }
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
@@ -59,14 +76,30 @@ def _stable_replay_value(value: Any, *, fallback_to_type_name: bool = False) -> 
     if isinstance(value, dict):
         if all(isinstance(key, str) for key in value):
             normalized = {
-                key: _stable_replay_value(item, fallback_to_type_name=fallback_to_type_name)
+                key: _stable_replay_value(
+                    item,
+                    fallback_to_type_name=fallback_to_type_name,
+                    allow_non_str_dict_keys=allow_non_str_dict_keys,
+                )
                 for key, item in value.items()
             }
             return _UNSTABLE_REPLAY_VALUE if _UNSTABLE_REPLAY_VALUE in normalized.values() else normalized
+        if not allow_non_str_dict_keys:
+            if fallback_to_type_name:
+                return f"<{type(value).__module__}.{type(value).__qualname__}>"
+            return _UNSTABLE_REPLAY_VALUE
         normalized_dict_items: list[dict[str, Any]] = []
         for key, item in value.items():
-            norm_key = _stable_replay_value(key, fallback_to_type_name=fallback_to_type_name)
-            norm_val = _stable_replay_value(item, fallback_to_type_name=fallback_to_type_name)
+            norm_key = _stable_replay_value(
+                key,
+                fallback_to_type_name=fallback_to_type_name,
+                allow_non_str_dict_keys=allow_non_str_dict_keys,
+            )
+            norm_val = _stable_replay_value(
+                item,
+                fallback_to_type_name=fallback_to_type_name,
+                allow_non_str_dict_keys=allow_non_str_dict_keys,
+            )
             if _UNSTABLE_REPLAY_VALUE in (norm_key, norm_val):
                 return _UNSTABLE_REPLAY_VALUE
             normalized_dict_items.append({"key": norm_key, "value": norm_val})
@@ -74,12 +107,26 @@ def _stable_replay_value(value: Any, *, fallback_to_type_name: bool = False) -> 
             "dict_items": sorted(normalized_dict_items, key=lambda entry: json.dumps(entry, sort_keys=True)),
         }
     if isinstance(value, (list, tuple)):
-        normalized_items = [_stable_replay_value(item, fallback_to_type_name=fallback_to_type_name) for item in value]
+        normalized_items = [
+            _stable_replay_value(
+                item,
+                fallback_to_type_name=fallback_to_type_name,
+                allow_non_str_dict_keys=allow_non_str_dict_keys,
+            )
+            for item in value
+        ]
         if _UNSTABLE_REPLAY_VALUE in normalized_items:
             return _UNSTABLE_REPLAY_VALUE
         return {"sequence_type": type(value).__name__, "items": normalized_items}
     if isinstance(value, (set, frozenset)):
-        normalized_items = [_stable_replay_value(item, fallback_to_type_name=fallback_to_type_name) for item in value]
+        normalized_items = [
+            _stable_replay_value(
+                item,
+                fallback_to_type_name=fallback_to_type_name,
+                allow_non_str_dict_keys=allow_non_str_dict_keys,
+            )
+            for item in value
+        ]
         if _UNSTABLE_REPLAY_VALUE in normalized_items:
             return _UNSTABLE_REPLAY_VALUE
         return {
@@ -109,8 +156,8 @@ def _callable_replay_identifier(parser: Callable[[str], dict[str, Any]]) -> dict
     function, parser_args, parser_keywords = _extract_callable_parts(parser)
     if not inspect.isfunction(function) or function.__name__ == "<lambda>" or "<locals>" in function.__qualname__:
         return None
-    normalized_args = _stable_replay_value(parser_args)
-    normalized_keywords = _stable_replay_value(parser_keywords)
+    normalized_args = _stable_replay_value(parser_args, allow_non_str_dict_keys=False)
+    normalized_keywords = _stable_replay_value(parser_keywords, allow_non_str_dict_keys=False)
     if _UNSTABLE_REPLAY_VALUE in (normalized_args, normalized_keywords):
         return None
     return {
@@ -120,27 +167,85 @@ def _callable_replay_identifier(parser: Callable[[str], dict[str, Any]]) -> dict
     }
 
 
+def _extract_object_state(obj: Any) -> tuple[dict[str, Any], bool]:
+    """
+    Extract representable instance state from ``BaseModel``, ``__dict__``, or ``__slots__``.
+
+    Returns:
+        tuple[dict[str, Any], bool]: Extracted attribute mapping and whether the object shape
+            exposes representable Python instance storage.
+    """
+    if isinstance(obj, type):
+        return {}, False
+    if isinstance(obj, BaseModel):
+        return {"model": obj}, True
+    attrs: dict[str, Any] = {}
+    has_storage = False
+    if hasattr(obj, "__dict__"):
+        has_storage = True
+        attrs.update(vars(obj))
+    for cls in type(obj).__mro__:
+        if cls is object:
+            continue
+        raw_slots = cls.__dict__.get("__slots__")
+        if not raw_slots:
+            continue
+        has_storage = True
+        slot_names = (raw_slots,) if isinstance(raw_slots, str) else raw_slots
+        for slot_name in slot_names:
+            if slot_name in ("__dict__", "__weakref__"):
+                continue
+            attr_name = (
+                f"_{cls.__name__.lstrip('_')}{slot_name}"
+                if slot_name.startswith("__") and not slot_name.endswith("__")
+                else slot_name
+            )
+            if hasattr(obj, attr_name):
+                attrs[attr_name] = getattr(obj, attr_name)
+    return attrs, has_storage
+
+
 def _extract_callable_state(function: Any) -> tuple[dict[str, Any], bool]:
     """
-    Extract captured closure variables or callable-instance attributes.
+    Extract closure variables, function defaults, bound-method instances, or object state.
 
     Returns:
         tuple[dict[str, Any], bool]: Extracted state mapping and whether the callable shape
-            is natively representable (functions or instances exposing ``__dict__``).
+            is natively representable.
     """
     if inspect.isfunction(function):
-        if not function.__closure__:
-            return {}, True
-        closure: dict[str, Any] = {}
-        for name, cell in zip(function.__code__.co_freevars, function.__closure__, strict=True):
-            try:
-                closure[name] = cell.cell_contents
-            except ValueError:
-                closure[name] = _UNSTABLE_REPLAY_VALUE
-        return closure, True
-    if hasattr(function, "__dict__"):
-        return dict(vars(function)), True
-    return {}, False
+        state: dict[str, Any] = {}
+        if function.__closure__:
+            closure: dict[str, Any] = {}
+            for name, cell in zip(function.__code__.co_freevars, function.__closure__, strict=True):
+                try:
+                    closure[name] = cell.cell_contents
+                except ValueError:
+                    closure[name] = _UNSTABLE_REPLAY_VALUE
+            state["closure"] = closure
+        if function.__defaults__ is not None:
+            state["defaults"] = function.__defaults__
+        if function.__kwdefaults__ is not None:
+            state["kwdefaults"] = dict(function.__kwdefaults__)
+        func_attrs = vars(function)
+        if func_attrs:
+            state["attributes"] = dict(func_attrs)
+        return state, True
+    if inspect.ismethod(function):
+        bound_self = function.__self__
+        self_state, representable_self = _extract_object_state(bound_self)
+        func_state, representable_func = _extract_callable_state(function.__func__)
+        if not representable_self or not representable_func:
+            return {}, False
+        self_type = type(bound_self)
+        method_state: dict[str, Any] = {
+            "self_type": f"{self_type.__module__}.{self_type.__qualname__}",
+            "self": self_state,
+        }
+        if func_state:
+            method_state["function_state"] = func_state
+        return method_state, True
+    return _extract_object_state(function)
 
 
 def _callable_has_representable_config(parser: Callable[[str], dict[str, Any]]) -> bool:
@@ -201,7 +306,12 @@ def _build_unvalidated_score(
             category_response = None
         elif category_conflict_policy is CategoryConflictPolicy.PREFER_RESPONSE:
             category = None
+        elif category_conflict_policy is CategoryConflictPolicy.REJECT_CONFLICT:
+            raise ValueError("Category is present in the response and an argument")
         else:
+            if TYPE_CHECKING:
+                assert_never(category_conflict_policy)
+            # Preserve the historical runtime fallback for values outside the declared enum.
             raise ValueError("Category is present in the response and an argument")
 
     # Validate and normalize category to a list of strings
@@ -247,7 +357,7 @@ def _build_unvalidated_score(
         # this key itself after parsing (float_scale_threshold_scorer), and
         # true_false_score_aggregator / true_false_inverter_scorer already
         # strip it defensively on the same grounds.
-        normalized_md.pop(ORIGINAL_FLOAT_VALUE_KEY, None)
+        normalized_md = FloatFeedback.remove_from(normalized_md)
 
     return UnvalidatedScore(
         raw_score_value=str(parsed_response[score_value_output_key]),
@@ -498,6 +608,20 @@ class JsonSchemaResponseHandler(ResponseHandler):
                 return legacy
         return [*legacy, historical]
 
+    def _convert_response(self, parsed_response: dict[str, Any]) -> dict[str, Any]:
+        """
+        Validate and convert the decoded response before the score is read from it.
+
+        Subclasses with their own response contract override this, so the response is decoded once.
+
+        Args:
+            parsed_response (dict[str, Any]): The decoded top-level JSON object.
+
+        Returns:
+            dict[str, Any]: The response the score is read from.
+        """
+        return parsed_response
+
     def parse(
         self,
         *,
@@ -541,7 +665,7 @@ class JsonSchemaResponseHandler(ResponseHandler):
                     message=f"Invalid JSON response, expected a top-level object: {response_json}"
                 )
             score = _build_unvalidated_score(
-                parsed_response=parsed_response,
+                parsed_response=self._convert_response(parsed_response),
                 score_value_output_key=self._score_value_output_key,
                 rationale_output_key=self._rationale_output_key,
                 description_output_key=self._description_output_key,

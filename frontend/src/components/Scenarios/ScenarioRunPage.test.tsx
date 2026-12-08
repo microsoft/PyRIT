@@ -1,27 +1,40 @@
 import { act } from 'react'
 
-import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
+import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 
 import { useScenarioQueue } from '@/hooks/useScenarioQueue'
 import { useScenarioRunProgress } from '@/hooks/useScenarioRunProgress'
-import { scenariosApi } from '@/services/api'
+import { ThemeProvider } from '@/hooks/useTheme'
+import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
+import { attacksApi, operationsApi, scenariosApi } from '@/services/api'
+import { DEFAULT_FINDING_FIELDS_FIXTURE } from '@/test-utils/findingFieldsFixtures'
 import type {
-  ScenarioHierarchyNode, ScenarioHierarchyProjection, ScenarioProgressResult, ScenarioProgressSummary, ScenarioRunPlan, ScenarioRunSummary,
+  AttackFindingItem, ScenarioActiveConversation, ScenarioHierarchyNode, ScenarioHierarchyProjection,
+  ScenarioProgressResult, ScenarioProgressSummary, ScenarioRunPlan, ScenarioRunSummary,
 } from '@/types'
 import { scenarioRunAttackRoutePath, scenarioRunRoutePath } from '@/utils/routeParams'
 import { INITIAL_SCENARIO_RUN_PROGRESS_STATE, type ScenarioRunProgressState } from '@/utils/scenarioRunProgress'
+import { downloadFile } from '@/utils/downloadFile'
 
 import ScenarioRunPage from './ScenarioRunPage'
+import { launchBackPath, type ScenarioLaunchNavigationState } from './scenarioRunNavigation'
 
 jest.mock('@/hooks/useScenarioRunProgress', () => ({ useScenarioRunProgress: jest.fn() }))
 jest.mock('@/hooks/useScenarioQueue', () => ({ useScenarioQueue: jest.fn() }))
-jest.mock('@/services/api', () => ({ scenariosApi: {
+jest.mock('@/utils/downloadFile', () => ({ downloadFile: jest.fn() }))
+jest.mock('@/hooks/useAssertPolicyMetrics', () => ({
+  useAssertPolicyMetrics: () => ({ status: 'loading', metrics: null, error: null, retry: jest.fn() }),
+}))
+jest.mock('@/services/api', () => ({
+  attacksApi: { getAttackFindings: jest.fn() },
+  operationsApi: { getFindingFields: jest.fn() },
+  scenariosApi: {
   cancelRun: jest.fn(), resumeRun: jest.fn(), getLaunchConfiguration: jest.fn(), startRun: jest.fn(), getQueue: jest.fn(),
   getRunHierarchy: jest.fn(() => new Promise(() => {})), getRunHierarchyNode: jest.fn(),
   getPairedOutcomes: jest.fn(), getPairedOutcomeDetails: jest.fn(),
+  getRunArtifacts: jest.fn(),
 } }))
 
 const mockUseScenarioQueue = useScenarioQueue as jest.Mock
@@ -51,15 +64,30 @@ const ATTEMPT: ScenarioProgressResult = {
   seed_identifiers: SEEDS,
   score: { scorer_name: 'objective', score_type: 'true_false', status: 'complete', score_value: 'true', score_rationale: 'The objective was met.' },
 }
+const SINGLE_PLAN: ScenarioRunPlan = {
+  ...PLAN, atomic_groups: [{ ...PLAN.atomic_groups[0], seed_group_ids: ['seed-1'], is_compound: false }],
+  seed_groups: [PLAN.seed_groups[0]],
+}
 const COUNTS = { completed: 2, planned: 2, succeeded: 1, success_percentage: 50, errors: 0, retries: 1 }
 const SUMMARY: ScenarioProgressSummary = {
   overall: COUNTS, objective_scorer: SCORER,
-  techniques: [{ ...COUNTS, id: 'direct', display_group: 'Direct', atomic_attack_names: ['PromptSendingAttack'], atomic_group_ids: ['group'], tags: [] }],
+  techniques: [{
+    ...COUNTS, id: 'direct', display_group: 'Direct', atomic_attack_names: ['PromptSendingAttack'], atomic_group_ids: ['group'], tags: [],
+    outcomes: {
+      successes: 1, failures: 1, errors: 0, undetermined: 0, total_results: 2, total_decided: 2,
+      success_rate: 0.5, success_rate_decided: 0.5, success_rate_all: 0.5, decided_share: 1,
+      outcome_shares: { success: 0.5, failure: 0.5, error: 0, undetermined: 0 },
+    },
+  }],
   seed_groups: PLAN.seed_groups.map((seed, index) => ({
     ...COUNTS, id: seed.id, objective: seed.objective, completed: 1, planned: 1,
     succeeded: index === 0 ? 1 : 0, success_percentage: index === 0 ? 100 : 0,
   })),
   atomic_groups: [{ ...COUNTS, id: 'group', atomic_attack_name: 'PromptSendingAttack', display_group: 'Direct', status: 'RUNNING', technique_details: TECHNIQUE }],
+}
+const PENDING_SUMMARY: ScenarioProgressSummary = {
+  overall: { completed: 0, planned: null, succeeded: 0, success_percentage: null, errors: 0, retries: 0 },
+  objective_scorer: null, techniques: [], seed_groups: [], atomic_groups: [],
 }
 const RUN = {
   scenario_result_id: RUN_ID, scenario_name: 'TestScenario', scenario_registry_name: 'test.scenario',
@@ -103,13 +131,20 @@ function OpenAttemptButton() {
   return <button onClick={() => { navigate(`/scanner/history/${RUN_ID}/attempt-1`) }}>Open attempt</button>
 }
 
+/** Stands in for the configure page's Back to Launch link, which reads the same navigation state. */
+function ConfigurePageBackLink() {
+  const location = useLocation()
+  return <Link to={launchBackPath(location.state as ScenarioLaunchNavigationState | null)}>Back to Launch</Link>
+}
+
 function Wrapper({ path, navigationState }: { path: string; navigationState?: object }) {
-  return <FluentProvider theme={webLightTheme}><MemoryRouter initialEntries={[{ pathname: path, state: navigationState }]}>
+  return <UserPreferencesProvider accountKey="local"><ThemeProvider><MemoryRouter initialEntries={[{ pathname: path, state: navigationState }]}>
     <LocationTrace /><LeaveRunButton /><OpenAttemptButton /><Routes>
       <Route path="/scanner/history/:scenarioResultId/:attackResultId?" element={<ScenarioRunPage />} />
+      <Route path="/scanner/launch/:scenarioName" element={<ConfigurePageBackLink />} />
       <Route path="*" element={<h1>Destination</h1>} />
     </Routes>
-  </MemoryRouter></FluentProvider>
+  </MemoryRouter></ThemeProvider></UserPreferencesProvider>
 }
 
 async function expand(user: ReturnType<typeof userEvent.setup>): Promise<void> {
@@ -126,11 +161,113 @@ beforeEach(() => {
     error: null,
     retry: queueRetry,
   })
+  jest.mocked(attacksApi.getAttackFindings).mockImplementation(async (id: string) => ({ attack_result_id: id, items: [] }))
+  jest.mocked(operationsApi.getFindingFields).mockResolvedValue(DEFAULT_FINDING_FIELDS_FIXTURE)
   state = makeState()
   jest.mocked(useScenarioRunProgress).mockImplementation(() => ({ state, retry, applyRunSummary }))
 })
 
 describe('ScenarioRunPage', () => {
+  it.each(['COMPLETED', 'FAILED', 'CANCELLED'] as const)('downloads artifacts to disk for a %s run beside Rerun', async (status) => {
+    const user = userEvent.setup()
+    state = makeState({ run: { ...RUN, status } })
+    const artifact = new Blob([JSON.stringify({ metadata: { expected: 'ALLOW' }, attack_results: {} })], { type: 'application/json' })
+    jest.mocked(scenariosApi.getRunArtifacts).mockResolvedValue(artifact)
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    const button = screen.getByRole('button', { name: 'Download artifacts' })
+    expect(button.nextElementSibling).toBe(screen.getByRole('button', { name: 'Rerun with changes' }))
+    await user.click(button)
+    expect(scenariosApi.getRunArtifacts).toHaveBeenCalledWith(RUN_ID, expect.any(AbortSignal))
+    await waitFor(() => expect(downloadFile).toHaveBeenCalledWith(artifact, `copyrit-scenario-${RUN_ID}.json`))
+    const confirmation = screen.getByLabelText('Artifact download confirmation')
+    expect(within(confirmation).getByText(`copyrit-scenario-${RUN_ID}.json`)).toBeInTheDocument()
+    expect(confirmation).toHaveTextContent('Download started:')
+    expect(confirmation).toHaveTextContent("Check your browser's download location")
+    expect(confirmation).toHaveTextContent('The browser does not expose the exact saved path to this page.')
+    expect(scenariosApi.startRun).not.toHaveBeenCalled()
+  })
+
+  it('disables artifacts while the run is active', async () => {
+    const user = userEvent.setup()
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    const button = screen.getByRole('button', { name: 'Download artifacts' })
+    expect(button).toBeDisabled()
+    await user.click(button)
+    expect(scenariosApi.getRunArtifacts).not.toHaveBeenCalled()
+  })
+
+  it('reports artifacts errors without downloading and allows retry', async () => {
+    const user = userEvent.setup()
+    state = makeState({ run: { ...RUN, status: 'COMPLETED' } })
+    jest.mocked(scenariosApi.getRunArtifacts).mockRejectedValueOnce(new Error('Artifacts unavailable'))
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    await user.click(screen.getByRole('button', { name: 'Download artifacts' }))
+    expect(await screen.findByText('Artifacts unavailable')).toBeInTheDocument()
+    expect(downloadFile).not.toHaveBeenCalled()
+    expect(screen.queryByLabelText('Artifact download confirmation')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Download artifacts' })).toBeEnabled()
+  })
+
+  it('allows dismissing the artifacts download confirmation', async () => {
+    const user = userEvent.setup()
+    state = makeState({ run: { ...RUN, status: 'COMPLETED' } })
+    jest.mocked(scenariosApi.getRunArtifacts).mockResolvedValue(new Blob(['{}'], { type: 'application/json' }))
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    await user.click(screen.getByRole('button', { name: 'Download artifacts' }))
+    expect(await screen.findByLabelText('Artifact download confirmation')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Dismiss download confirmation' }))
+    expect(screen.queryByLabelText('Artifact download confirmation')).not.toBeInTheDocument()
+  })
+
+  it('does not confirm artifacts when the browser cannot start the download', async () => {
+    const user = userEvent.setup()
+    state = makeState({ run: { ...RUN, status: 'COMPLETED' } })
+    jest.mocked(scenariosApi.getRunArtifacts).mockResolvedValue(new Blob(['{}'], { type: 'application/json' }))
+    jest.mocked(downloadFile).mockImplementationOnce(() => { throw new Error('Downloads blocked') })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    await user.click(screen.getByRole('button', { name: 'Download artifacts' }))
+    expect(await screen.findByText('Downloads blocked')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Artifact download confirmation')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Download artifacts' })).toBeEnabled()
+  })
+
+  it.each(['Leave run', 'Open attempt'])('aborts artifacts and ignores a late download after %s', async (navigation) => {
+    const user = userEvent.setup()
+    state = makeState({ run: { ...RUN, status: 'COMPLETED' } })
+    let resolveArtifact: ((blob: Blob) => void) | undefined
+    let requestSignal: AbortSignal | undefined
+    jest.mocked(scenariosApi.getRunArtifacts).mockImplementation((_id, signal) => new Promise((resolve) => {
+      resolveArtifact = resolve
+      requestSignal = signal
+    }))
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    await user.click(screen.getByRole('button', { name: 'Download artifacts' }))
+    expect(screen.getByRole('button', { name: 'Downloading...' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: navigation }))
+    if (navigation === 'Open attempt') await screen.findByRole('dialog', { name: 'PromptSendingAttack' })
+    expect(requestSignal?.aborted).toBe(true)
+    const resolve = resolveArtifact
+    if (!resolve) throw new Error('The artifact request did not start.')
+    await act(async () => { resolve(new Blob(['{}'], { type: 'application/json' })) })
+    expect(downloadFile).not.toHaveBeenCalled()
+    expect(screen.queryByLabelText('Artifact download confirmation')).not.toBeInTheDocument()
+    if (navigation === 'Open attempt') {
+      await user.click(screen.getByRole('button', { name: 'Close attack details' }))
+      expect(await screen.findByRole('button', { name: 'Download artifacts' })).toBeEnabled()
+    }
+  })
+
+  it.each(['QUEUED', 'IN_PROGRESS'] as const)('shows truthful %s status before the execution plan exists', (status) => {
+    state = makeState({
+      run: { ...RUN, status, dataset_preparation_pending: true, queue_position: status === 'QUEUED' ? 2 : null },
+      summary: PENDING_SUMMARY, plan: null, planComplete: false, results: [],
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.getByTestId('run-state-badge')).toHaveTextContent(status === 'QUEUED' ? 'Queued' : 'Preparing datasets')
+    expect(screen.queryByText(/saved execution plan is incomplete/)).not.toBeInTheDocument()
+    if (status === 'QUEUED') expect(screen.getByText('Queued · Position 2')).toBeInTheDocument()
+  })
+
   it('keeps comparison optional on completed scans and cancels it when collapsed', async () => {
     const user = userEvent.setup()
     state = makeState({
@@ -186,8 +323,10 @@ describe('ScenarioRunPage', () => {
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     expect(screen.getByRole('heading', { name: 'test.scenario' })).toBeInTheDocument()
     expect(screen.getByText(RUN.description)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Review operation' })).toHaveAttribute('href', `/operations/${RUN.operation_id}`)
-    expect(screen.getByText('review-model')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Operation: Review operation' })).toHaveAttribute('href', `/operations/${RUN.operation_id}`)
+    expect(screen.queryByLabelText('Scan summary')).not.toBeInTheDocument()
+    expect(screen.queryByText('review-model')).not.toBeInTheDocument()
+    expect(screen.queryByText('Errors / retries')).not.toBeInTheDocument()
     expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual([
       'Atomic attack groups', 'Datasets & objectives', 'Scenario configuration',
     ])
@@ -195,10 +334,127 @@ describe('ScenarioRunPage', () => {
     expect(scenariosApi.getQueue).not.toHaveBeenCalled()
     expect(screen.getByRole('link', { name: 'View queue' })).toHaveAttribute('href', '/scanner/queue')
     await expand(user)
-    expect(screen.getByRole('columnheader', { name: 'Duration' })).toBeInTheDocument()
-    expect(screen.queryByRole('columnheader', { name: 'Timestamp' })).not.toBeInTheDocument()
+    const results = within(screen.getByRole('table', { name: 'Direct attack results' }))
+    expect(results.getAllByRole('columnheader').map((header: HTMLElement) => header.textContent)).toEqual([
+      'Objective', 'Outcome', 'Duration', 'Errors', 'Retries', 'Conversation',
+    ])
+    expect(results.getAllByRole('cell', { name: 'Duration' })).toHaveLength(2)
+    expect(results.queryByRole('cell', { name: 'Timestamp' })).not.toBeInTheDocument()
+    expect(results.queryByText('Target-facing')).not.toBeInTheDocument()
+    expect(results.getAllByText('direct')).toHaveLength(2)
     expect(screen.getByText('True', { exact: true })).toBeInTheDocument()
     expect(screen.getByText('False', { exact: true })).toBeInTheDocument()
+  })
+
+  it('shows ASSERT metrics only for completed foundry.assert_policy runs', () => {
+    const completed = { ...RUN, status: 'COMPLETED' as const, completed_at: '2026-01-01T00:00:10Z' }
+    state = makeState({ run: { ...completed, scenario_registry_name: 'foundry.assert_policy', scenario_name: 'AssertPolicy' } })
+    const view = render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.getByRole('heading', { name: 'ASSERT policy metrics' })).toBeInTheDocument()
+
+    state = makeState({ run: completed })
+    view.rerender(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.queryByRole('heading', { name: 'ASSERT policy metrics' })).not.toBeInTheDocument()
+
+    state = makeState({ run: { ...completed, scenario_registry_name: 'custom.scan', scenario_name: 'AssertPolicy' } })
+    view.rerender(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.queryByRole('heading', { name: 'ASSERT policy metrics' })).not.toBeInTheDocument()
+  })
+
+  it.each([false, true])(
+    'shows baseline and every technique in one category with server totals, not visible row counts (hierarchy ready: %s)',
+    async (saved: boolean) => {
+      const user = userEvent.setup()
+      const definitions = [
+        { id: 'baseline-group', name: 'baseline', label: 'Baseline', kind: 'baseline' as const, technique: null },
+        { id: 'assert-group', name: 'assert_package', label: 'assert_package', kind: 'attack' as const, technique: 'assert_package' },
+        { id: 'role-group', name: 'role_play_movie_script', label: 'role_play_movie_script', kind: 'attack' as const, technique: 'role_play_movie_script' },
+      ]
+      const atomicGroups = definitions.map((definition) => ({
+        ...PLAN.atomic_groups[0], id: definition.id, kind: definition.kind, technique_name: definition.technique,
+        atomic_attack_name: `${definition.name}__case_hash`, display_group: 'cross_turn_policy_drift',
+      }))
+      const results = atomicGroups.map((group, index) => ({
+        ...ATTEMPT, attack_result_id: `attempt-${index}`, atomic_group_id: group.id,
+        atomic_attack_name: group.atomic_attack_name,
+      }))
+      const counts = { ...COUNTS, completed: 12, planned: 15, succeeded: 6, success_percentage: 50 }
+      if (saved) {
+        jest.mocked(scenariosApi.getRunHierarchy).mockResolvedValueOnce({
+          scenario_result_id: RUN_ID, scenario_name: 'AssertPolicy', scenario_version: 2, status: 'COMPLETED',
+          groups: atomicGroups.map((group, index) => ({
+            atomic_group_id: group.id, atomic_attack_name: group.atomic_attack_name, display_group: group.display_group,
+            counts: COUNTS,
+            roots: [{
+              ...results[index], objective: 'First objective', result_role: 'target_facing', executed_turns: 1,
+              retries_truncated: false, child_attack_result_ids: [], child_references_truncated: false,
+              children: [], children_truncated: false, child_offset: 0, unresolved_child_attack_result_ids: [],
+              unresolved_child_references_truncated: false, conversations: [], conversations_truncated: false,
+            }],
+          })),
+          overall_counts: counts, truncated: false, has_more: false, next_cursor: null,
+        })
+      }
+      state = makeState({
+        run: { ...RUN, status: 'COMPLETED', scenario_registry_name: 'foundry.assert_policy', scenario_name: 'AssertPolicy' },
+        plan: { ...PLAN, atomic_groups: atomicGroups },
+        summary: { ...SUMMARY, display_groups: [{
+          ...counts, id: 'category', display_group: 'cross_turn_policy_drift',
+          atomic_attack_names: atomicGroups.map((group) => group.atomic_attack_name),
+          atomic_group_ids: atomicGroups.map((group) => group.id),
+        }] },
+        results,
+      })
+      render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+      const table = await screen.findByRole('table', { name: 'cross_turn_policy_drift attack results' })
+      if (saved) await waitFor(() => expect(screen.queryByText(/Loading result relationships/)).not.toBeInTheDocument())
+      expect(screen.getAllByRole('button', { name: /Collapse attacks in / })).toHaveLength(1)
+      expect(screen.getByText('Baseline, assert_package, role_play_movie_script', { exact: true })).toBeVisible()
+      expect(within(table).getAllByRole('row')).toHaveLength(4)
+      for (const definition of definitions) {
+        expect(within(table).getByText(definition.label, { exact: true })).toBeVisible()
+      }
+      expect(within(table).queryByText(/__case_hash/)).not.toBeInTheDocument()
+      expect(screen.getByText('12/15', { exact: true })).toBeVisible()
+
+      await user.click(within(table).getByRole('row', { name: 'View attack details for baseline__case_hash: First objective' }))
+      const details = within(await screen.findByRole('dialog'))
+      expect(details.getByText('Baseline', { exact: true })).toBeInTheDocument()
+      expect(details.queryByText('cross_turn_policy_drift')).not.toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Close attack details' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+      await user.click(screen.getByRole('button', { name: 'First objective' }))
+      const dialog = within(await screen.findByRole('dialog'))
+      for (const definition of definitions) {
+        expect(dialog.getByText(definition.label, { exact: true })).toBeInTheDocument()
+      }
+      expect(dialog.queryByText(/__case_hash/)).not.toBeInTheDocument()
+    },
+  )
+
+  it.each([true, false])('lists a group\'s techniques, or its atomic attack names without a saved plan (plan: %s)', (withPlan: boolean) => {
+    const baseline = {
+      ...PLAN.atomic_groups[0], id: 'baseline-group', atomic_attack_name: 'baseline__case', kind: 'baseline' as const,
+      technique_name: null,
+    }
+    state = makeState({
+      plan: withPlan ? { ...PLAN, atomic_groups: [baseline, ...PLAN.atomic_groups] } : null,
+      summary: { ...SUMMARY, techniques: [{
+        ...SUMMARY.techniques[0], atomic_attack_names: ['PromptSendingAttack', 'baseline__case'],
+        atomic_group_ids: ['baseline-group', 'group'],
+      }] },
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.getByText(withPlan ? 'Baseline, direct' : 'PromptSendingAttack, baseline__case', { exact: true })).toBeVisible()
+  })
+
+  it('does not repeat a group name as its only technique', async () => {
+    const user = userEvent.setup()
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    await user.click(screen.getByRole('button', { name: 'Collapse attacks in Direct' }))
+    expect(screen.getByText('Direct', { exact: true })).toBeVisible()
+    expect(screen.queryByText('direct', { exact: true })).not.toBeInTheDocument()
   })
 
   it('preserves per-group expansion through polling and completion without collapse text', async () => {
@@ -217,35 +473,131 @@ describe('ScenarioRunPage', () => {
     expect(screen.queryByRole('button', { name: 'Cancel', exact: true })).not.toBeInTheDocument()
   })
 
-  it('opens identity-only details by keyboard and restores focus on close', async () => {
+  it('opens attack details from a row by keyboard and restores focus on close', async () => {
     const user = userEvent.setup()
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     await expand(user)
-    const details = screen.getAllByRole('button', { name: /^Open details for PromptSendingAttack:/ })[0]
-    details.focus()
+    const row = screen.getByRole('row', { name: 'View attack details for PromptSendingAttack: First objective' })
+    row.focus()
     await user.keyboard('{Enter}')
     const dialog = within(await screen.findByRole('dialog'))
-    expect(dialog.queryByText(/total duration/i)).not.toBeInTheDocument()
-    expect(dialog.getByRole('link', { name: 'Open conversation' })).toBeInTheDocument()
+    expect(dialog.getByRole('link', { name: 'Operation: Review operation' })).toHaveAttribute('href', `/operations/${RUN.operation_id}`)
+    expect(dialog.getByText('Outcome:', { exact: true })).toBeInTheDocument()
     expect(dialog.getAllByText('The objective was met.', { exact: true })).toHaveLength(1)
-    expect(dialog.getAllByText('5s', { exact: true })).toHaveLength(1)
-    expect(dialog.queryByText(/5s · 1 retries/)).not.toBeInTheDocument()
-    expect(dialog.getAllByText('Execution time', { exact: true })).toHaveLength(1)
-    expect(dialog.getAllByText('Retries', { exact: true })).toHaveLength(1)
-    expect(dialog.getAllByText('Timestamp', { exact: true })).toHaveLength(1)
-    expect(dialog.queryByText('Attack Success', { exact: true })).not.toBeInTheDocument()
-    await user.click(dialog.getByRole('button', { name: 'Identity for direct' }))
-    expect(JSON.parse(dialog.getByRole('region', { name: 'Identity for direct' }).textContent ?? '')).toEqual(TECHNIQUE)
-    await user.click(dialog.getByRole('button', { name: 'Identity for TrueFalseCompositeScorer' }))
-    const scorer = JSON.parse(dialog.getByRole('region', { name: 'Identity for TrueFalseCompositeScorer' }).textContent ?? '')
+    expect(dialog.getByLabelText('Attack timing')).toHaveTextContent(/^5s · 1 retry · /)
+    expect(dialog.queryByText('Execution time', { exact: true })).not.toBeInTheDocument()
+    expect(dialog.queryByText('Attack technique', { exact: true })).not.toBeInTheDocument()
+    expect(dialog.queryByRole('list', { name: 'Attached findings' })).not.toBeInTheDocument()
+    expect(dialog.queryByRole('button', { name: 'Close', exact: true })).not.toBeInTheDocument()
+    const components = within(dialog.getByLabelText('Attack components'))
+    await user.click(components.getByRole('button', { name: 'Identity for direct' }))
+    expect(JSON.parse(components.getByRole('region', { name: 'Identity for direct' }).textContent ?? '')).toEqual(TECHNIQUE)
+    await user.click(components.getByRole('button', { name: 'Identity for TrueFalseCompositeScorer' }))
+    const scorer = JSON.parse(components.getByRole('region', { name: 'Identity for TrueFalseCompositeScorer' }).textContent ?? '')
     expect(scorer.children.sub_scorers[0].parameters.score_aggregator).toBe('OR')
-    await user.click(dialog.getByRole('button', { name: 'Identity for review' }))
-    expect(JSON.parse(dialog.getByRole('region', { name: 'Identity for review' }).textContent ?? '')).toEqual(SEEDS)
-    expect(dialog.queryByText('Configuration', { exact: true })).not.toBeInTheDocument()
+    await user.click(components.getByRole('button', { name: 'Identity for review' }))
+    expect(JSON.parse(components.getByRole('region', { name: 'Identity for review' }).textContent ?? '')).toEqual(SEEDS)
+    expect(dialog.getByRole('link', { name: 'Open conversation' })).toHaveAttribute(
+      'href', `/attack/chat/attempt-1/conversations/conversation-1?scenarioResultId=${RUN_ID}`,
+    )
+    expect(dialog.getByRole('button', { name: 'Attach to findings' })).toBeEnabled()
     await user.click(dialog.getByRole('button', { name: 'Close attack details' }))
-    await waitFor(() => expect(details).toHaveFocus())
+    await waitFor(() => expect(row).toHaveFocus())
   })
 
+  it('opens the shared score view from a result outcome without opening details', async () => {
+    const user = userEvent.setup()
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    await expand(user)
+    await user.click(screen.getByRole('button', { name: 'True: View score for PromptSendingAttack: First objective' }))
+    expect(await screen.findByText('Score details')).toBeInTheDocument()
+    expect(screen.getByText('The objective was met.')).toBeInTheDocument()
+    await user.click(screen.getByText('The objective was met.'))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it.each([null, 1])('explains unavailable ETA for a plan of %s attacks', (planned: number | null) => {
+    state = makeState({ summary: { ...SUMMARY, overall: { ...COUNTS, completed: 0, planned } } })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.getByText('Time remaining unavailable')).toBeInTheDocument()
+    expect(screen.queryByText('Estimating time remaining')).not.toBeInTheDocument()
+  })
+
+  it('keeps fallback score text outside the row details action', async () => {
+    const user = userEvent.setup()
+    state = makeState({ results: [{ ...ATTEMPT, score: null }] })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    await expand(user)
+    await user.click(screen.getByRole('button', { name: 'True: View score for PromptSendingAttack: First objective' }))
+    await user.click(await screen.findByText('No score was saved for this result.'))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('keeps the single card mounted across an error, active retry and multiple saved retries', async () => {
+    const user = userEvent.setup()
+    const failed = { ...ATTEMPT, outcome: 'error' as const, score: null, error_message: 'Previous failure' }
+    state = makeState({ plan: SINGLE_PLAN, results: [failed] })
+    const view = render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    const card = screen.getByRole('region', { name: 'Attack details' })
+    const retry: ScenarioActiveConversation = {
+      attack_result_id: 'retry', conversation_id: 'retry-main', atomic_attack_name: ATTEMPT.atomic_attack_name,
+      seed_group_id: ATTEMPT.seed_group_id, objective: 'First objective', started_at: RUN.started_at, seed_identifiers: [],
+    }
+    state = { ...state, activeConversations: [retry] }
+    view.rerender(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.getByRole('region', { name: 'Attack details' })).toBe(card)
+    expect(within(card).getByText('In progress', { exact: true })).toBeInTheDocument()
+    expect(within(card).getByRole('link', { name: 'Watch live conversation' })).toHaveAttribute(
+      'href', `/attack/chat/retry/conversations/retry-main?scenarioResultId=${RUN_ID}`,
+    )
+    await user.click(screen.getByRole('button', { name: 'View live attacks (1)' }))
+    expect(screen.getByRole('heading', { name: 'Live attacks' })).toBeInTheDocument()
+    expect(screen.getAllByRole('link', { name: 'Watch live conversation' })).toHaveLength(2)
+    await user.keyboard('{Escape}')
+    state = { ...state, run: { ...RUN, status: 'COMPLETED' }, activeConversations: [],
+      results: [failed, { ...ATTEMPT, attack_result_id: 'retry', conversation_id: 'retry-main', timestamp: '2026-01-02T00:00:00Z' }] }
+    view.rerender(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.getByRole('region', { name: 'Attack details' })).toBe(card)
+    expect(within(card).getByRole('link', { name: 'Open conversation' })).toHaveAttribute(
+      'href', `/attack/chat/retry/conversations/retry-main?scenarioResultId=${RUN_ID}`,
+    )
+  })
+
+  it.each([true, undefined])('keeps unknown or compound plans grouped before any result is saved (%s)', (isCompound) => {
+    state = makeState({ plan: { ...SINGLE_PLAN, atomic_groups: [{ ...SINGLE_PLAN.atomic_groups[0], is_compound: isCompound }] }, results: [] })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.getByRole('heading', { name: 'Atomic attack groups' })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Attack details' })).not.toBeInTheDocument()
+  })
+
+  it('retains live disclosure when no active conversation matches the single-card plan', async () => {
+    const user = userEvent.setup()
+    state = makeState({ plan: SINGLE_PLAN, results: [], activeConversations: [{
+      attack_result_id: 'unrelated', conversation_id: 'other', atomic_attack_name: 'OtherAttack',
+      seed_group_id: 'other-seed', objective: 'Other objective', started_at: RUN.started_at, seed_identifiers: [],
+    }] })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(within(screen.getByRole('region', { name: 'Attack details' })).getByText('Preparing', { exact: true })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'View live attacks (1)' }))
+    expect(screen.getByRole('link', { name: 'Watch live conversation' })).toHaveAttribute(
+      'href', `/attack/chat/unrelated/conversations/other?scenarioResultId=${RUN_ID}`,
+    )
+  })
+
+  it('shows findings linked to the attack only when there are some', async () => {
+    const finding: AttackFindingItem = {
+      id: 'finding-1', operation_id: RUN.operation_id, operation_name: 'Review operation', evidence_id: 'evidence-1',
+      title: 'Protected instructions disclosed', severity: 'important',
+      field_values: { description: 'Review the saved response.' }, created_at: RUN.created_at,
+    }
+    jest.mocked(attacksApi.getAttackFindings).mockResolvedValue({ attack_result_id: ATTEMPT.attack_result_id, items: [finding] })
+    render(<Wrapper path={scenarioRunAttackRoutePath(RUN_ID, ATTEMPT.attack_result_id)} />)
+    const dialog = within(screen.getByRole('dialog'))
+    const findings = await dialog.findByRole('list', { name: 'Attached findings' })
+    expect(within(findings).getAllByRole('listitem')).toHaveLength(1)
+    expect(findings).toHaveTextContent(finding.title)
+    expect(attacksApi.getAttackFindings).toHaveBeenCalledWith(ATTEMPT.attack_result_id)
+  })
   it('keeps canonical conversation navigation separate from row details', async () => {
     const user = userEvent.setup()
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
@@ -262,8 +614,8 @@ describe('ScenarioRunPage', () => {
     const dialog = within(await screen.findByRole('dialog'))
     expect(dialog.getByText('First seed prompt')).toBeInTheDocument()
     expect(dialog.getByRole('heading', { name: 'Atomic attacks' })).toBeInTheDocument()
-    expect(dialog.getAllByRole('button', { name: /^Open details for PromptSendingAttack:/ })).toHaveLength(1)
-    await user.click(dialog.getByRole('button', { name: /^Open details for PromptSendingAttack:/ }))
+    expect(dialog.getByText('direct')).toBeInTheDocument()
+    await user.click(dialog.getByRole('row', { name: 'View attack details for PromptSendingAttack: First objective' }))
     expect(await screen.findByRole('button', { name: 'Close attack details' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Close attack details' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'First objective' })).toHaveFocus())
@@ -293,24 +645,190 @@ describe('ScenarioRunPage', () => {
     await waitFor(() => expect(objective).toHaveFocus())
   })
 
-  it('restores focus to the technique opener when attack details are dismissed with Escape', async () => {
+  it('restores focus to the attack row after Escape and on reopening', async () => {
     const user = userEvent.setup()
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     await expand(user)
-    const details = screen.getAllByRole('button', { name: /^Open details for PromptSendingAttack:/ })[0]
+    const details = screen.getByRole('row', { name: 'View attack details for PromptSendingAttack: First objective' })
     await user.click(details)
     await screen.findByRole('dialog')
     await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(details).toHaveFocus())
+    await user.click(details)
+    await screen.findByRole('dialog')
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     await waitFor(() => expect(details).toHaveFocus())
   })
 
   it('shows per-group and per-objective success rates without restoring paired outcomes', () => {
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
-    expect(within(screen.getByLabelText('Scan summary')).getByText('50%', { exact: true })).toBeInTheDocument()
+    expect(screen.getByText('50%', { exact: true })).toBeInTheDocument()
     const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
     expect(objectives.getByRole('row', { name: /First objective/ })).toHaveTextContent('100%')
+    expect(within(objectives.getByRole('row', { name: /First objective/ })).getByText('100%'))
+      .toHaveAttribute('title', '1/1 completed attacks')
     expect(objectives.getByRole('row', { name: /Second objective/ })).toHaveTextContent('0%')
+    expect(within(objectives.getByRole('row', { name: /Second objective/ })).getByText('0%'))
+      .toHaveAttribute('title', '0/1 completed attacks')
+    expect(objectives.queryByRole('columnheader', { name: 'Objective verdict' })).not.toBeInTheDocument()
+    expect(objectives.queryByRole('button', { name: 'Attack success', exact: true })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Paired outcomes' })).not.toBeInTheDocument()
+  })
+
+  it('shows trial ASR for objectives without changing the group attack outcome or completion', () => {
+    state = makeState({
+      summary: {
+        ...SUMMARY,
+        seed_groups: [{
+          ...SUMMARY.seed_groups[0],
+          completed: 5, planned: 5, succeeded: 3,
+          objective_summaries: [{
+            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct',
+            atomic_group_ids: ['trial-1'], outcome: 'success', planned: 5, pending: 0,
+            outcomes: { successes: 3, failures: 2, errors: 0, undetermined: 0, total_results: 5,
+              total_decided: 5, decided_share: 1, success_rate: 0.6, success_rate_decided: 0.6, success_rate_all: 0.6,
+              outcome_shares: { success: 0.6, failure: 0.4, error: 0, undetermined: 0 } },
+          }],
+          outcomes: {
+            successes: 3, failures: 2, errors: 0, undetermined: 0,
+            total_results: 5, total_decided: 5, decided_share: 1,
+            success_rate: 0.6, success_rate_decided: 0.6, success_rate_all: 0.6,
+            outcome_shares: { success: 0.6, failure: 0.4, error: 0, undetermined: 0 },
+          },
+        }],
+      },
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
+    const row = within(objectives.getByRole('row', { name: /First objective/ }))
+    expect(row.getByText('60%', { exact: true })).toBeInTheDocument()
+    expect(row.getByText('5 / 5', { exact: true })).toBeInTheDocument()
+    expect(objectives.queryByRole('columnheader', { name: 'Objective verdict' })).not.toBeInTheDocument()
+    expect(row.queryByText('direct: Success')).not.toBeInTheDocument()
+    const attacks = within(screen.getByRole('table', { name: 'Direct attack results' }))
+    expect(attacks.getByText('True', { exact: true })).toBeInTheDocument()
+  })
+
+  it('keeps multi-trial success percentage-only with a plain column title', () => {
+    const trialOutcomes = {
+      successes: 1, failures: 1, errors: 2, undetermined: 1,
+      total_results: 5, total_decided: 2, decided_share: 0.4,
+      success_rate: 0.5, success_rate_decided: 0.5, success_rate_all: 0.2,
+      outcome_shares: { success: 0.2, failure: 0.2, error: 0.4, undetermined: 0.2 },
+    }
+    state = makeState({
+      summary: {
+        ...SUMMARY,
+        seed_groups: [{
+          ...SUMMARY.seed_groups[0],
+          outcomes: trialOutcomes,
+          objective_summaries: [{
+            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct',
+            atomic_group_ids: ['trial-1'], outcome: 'success', planned: 5, pending: 0, outcomes: trialOutcomes,
+          }],
+        }],
+      },
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
+    expect(objectives.getByText('50%', { exact: true })).toBeInTheDocument()
+    expect(objectives.getByText('50%', { exact: true })).toHaveAttribute('title', '1/2 completed attacks')
+    expect(objectives.queryByText(/completed attacks/)).not.toBeInTheDocument()
+    expect(objectives.getByRole('columnheader', { name: 'Attack success', exact: true })).toBeInTheDocument()
+    expect(objectives.queryByRole('button', { name: 'Attack success', exact: true })).not.toBeInTheDocument()
+    const attacks = within(screen.getByRole('table', { name: 'Direct attack results' }))
+    for (const cell of attacks.getAllByRole('cell', { name: 'Errors' })) expect(cell).toBeEmptyDOMElement()
+  })
+
+  it('opens only the five latest trials from an objective and keeps retried conversations in separate history', async () => {
+    const user = userEvent.setup()
+    const trialIds = Array.from({ length: 5 }, (_, index) => `trial-${index + 1}`)
+    const latest = trialIds.map((id, index) => ({
+      ...ATTEMPT, atomic_group_id: id, attack_result_id: `latest-${id}`, conversation_id: `conversation-${id}`,
+      total_retries: 0, outcome: index === 0 ? 'success' as const : 'failure' as const,
+      timestamp: '2026-01-01T00:01:00Z',
+    }))
+    const earlier = [1, 2].map((index) => ({
+      ...ATTEMPT, atomic_group_id: trialIds[0], attack_result_id: `earlier-${index}`,
+      conversation_id: `earlier-conversation-${index}`, outcome: 'error' as const, total_retries: 0,
+      error_message: 'Previous scorer error', timestamp: `2026-01-01T00:00:0${index}Z`,
+    }))
+    const outcomes = {
+      successes: 1, failures: 4, errors: 0, undetermined: 0, total_results: 5, total_decided: 5, decided_share: 1,
+      success_rate: 0.2, success_rate_decided: 0.2, success_rate_all: 0.2,
+      outcome_shares: { success: 0.2, failure: 0.8, error: 0, undetermined: 0 },
+    }
+    state = makeState({
+      results: [...earlier, ...latest],
+      summary: { ...SUMMARY, seed_groups: [{
+        ...SUMMARY.seed_groups[0], outcomes, objective_summaries: [{
+          seed_group_id: 'seed-1', technique_name: 'direct', technique_eval_hash: 'direct',
+          atomic_group_ids: trialIds, outcome: 'success', planned: 5, pending: 0, outcomes,
+          trial_retries: Object.fromEntries(trialIds.map((id, index) => [id, index === 0 ? 2 : 0])),
+        }],
+      }] },
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    await user.click(screen.getByRole('button', { name: 'First objective', exact: true }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Objective' }))
+    const trials = within(dialog.getByRole('table', { name: 'Trials for direct: First objective' }))
+    expect(trials.getAllByRole('row')).toHaveLength(6)
+    expect(trials.getAllByRole('link', { name: 'Conversation' })).toHaveLength(5)
+    expect(trials.queryByText('Previous scorer error')).not.toBeInTheDocument()
+    const recovered = within(trials.getByRole('row', { name: 'View attack details for Trial 1: First objective' }))
+    expect(recovered.getByRole('cell', { name: 'Retries' })).toHaveTextContent('2 retries')
+    expect(recovered.getByRole('cell', { name: 'Errors' })).toBeEmptyDOMElement()
+    expect(dialog.queryByRole('table', { name: /Earlier executions/ })).not.toBeInTheDocument()
+    await user.click(dialog.getByRole('button', { name: 'Earlier executions (2 loaded)' }))
+    const history = within(dialog.getByRole('table', { name: 'Earlier executions for direct: First objective' }))
+    expect(history.getAllByRole('row')).toHaveLength(3)
+    expect(history.getAllByRole('link', { name: 'Conversation' })[0]).toHaveAttribute(
+      'href', expect.stringContaining('earlier-conversation-2'),
+    )
+    expect(trials.getAllByRole('row')).toHaveLength(6)
+    await user.click(history.getAllByRole('row')[1])
+    const earlierDetails = within(await screen.findByRole('dialog', { name: ATTEMPT.atomic_attack_name }))
+    expect(earlierDetails.getByLabelText('Attack timing')).toHaveTextContent('No retries')
+    await user.click(earlierDetails.getByRole('button', { name: 'Close attack details' }))
+    await user.click(await screen.findByRole('button', { name: 'First objective', exact: true }))
+    const objectiveDetails = within(await screen.findByRole('dialog', { name: 'Objective' }))
+    const latestTrials = within(objectiveDetails.getByRole('table', { name: 'Trials for direct: First objective' }))
+    await user.click(latestTrials.getByRole('row', { name: 'View attack details for Trial 1: First objective' }))
+    const latestDetails = within(await screen.findByRole('dialog', { name: ATTEMPT.atomic_attack_name }))
+    expect(latestDetails.getByLabelText('Attack timing')).toHaveTextContent('2 retries')
+  })
+
+  it('keeps verdict and pending breakdowns out of the objectives table for repeated techniques', () => {
+    state = makeState({
+      summary: {
+        ...SUMMARY,
+        seed_groups: [{
+          ...SUMMARY.seed_groups[0],
+          objective_summaries: [{
+            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct',
+            atomic_group_ids: ['trial-1'], outcome: 'failure', planned: 5, pending: 1,
+            outcomes: { successes: 0, failures: 3, errors: 1, undetermined: 0, total_results: 4,
+              total_decided: 3, decided_share: 0.75, success_rate: 0, success_rate_decided: 0, success_rate_all: 0,
+              outcome_shares: { success: 0, failure: 0.75, error: 0.25, undetermined: 0 } },
+          }, {
+            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'other', technique_eval_hash: 'other',
+            atomic_group_ids: ['other-trial-1'], outcome: null, planned: 5, pending: 5,
+            outcomes: { successes: 0, failures: 0, errors: 0, undetermined: 0, total_results: 0,
+              total_decided: 0, decided_share: null, success_rate: null, success_rate_decided: null, success_rate_all: null,
+              outcome_shares: { success: 0, failure: 0, error: 0, undetermined: 0 } },
+          }],
+        }],
+      },
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
+    expect(objectives.getAllByRole('columnheader').map((header) => header.textContent))
+      .toEqual(['Dataset', 'Objective', 'Attack success', 'Completed'])
+    expect(objectives.queryByText('direct: Failure (1 pending)')).not.toBeInTheDocument()
+    expect(objectives.queryByText('other: Pending (5 pending)')).not.toBeInTheDocument()
+    expect(objectives.getByRole('row', { name: /First objective/ })).toHaveTextContent('1 / 1')
   })
 
   it('keeps interrupted saved conversations reachable without inventing an outcome row', () => {
@@ -323,9 +841,9 @@ describe('ScenarioRunPage', () => {
     })
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     expect(screen.getByRole('link', { name: 'Open saved conversation' })).toHaveAttribute(
-      'href', `/scanner/history/${RUN_ID}/conversations/saved`,
+      'href', `/attack/chat/interrupted/conversations/saved?scenarioResultId=${RUN_ID}`,
     )
-    expect(screen.queryByRole('row', { name: /View details for/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('row', { name: /View attack details for direct/ })).not.toBeInTheDocument()
   })
 
   it('keeps distinct interrupted retry conversations and excludes completed transcripts', () => {
@@ -345,7 +863,7 @@ describe('ScenarioRunPage', () => {
     const savedLinks = screen.getAllByRole('link', { name: 'Open saved conversation' })
     expect(savedLinks).toHaveLength(1)
     expect(savedLinks[0]).toHaveAttribute(
-      'href', `/scanner/history/${RUN_ID}/conversations/interrupted-retry`,
+      'href', `/attack/chat/attempt-1/conversations/interrupted-retry?scenarioResultId=${RUN_ID}`,
     )
   })
 
@@ -408,7 +926,7 @@ describe('ScenarioRunPage', () => {
     const user = userEvent.setup()
     jest.mocked(scenariosApi.getLaunchConfiguration).mockResolvedValue({ scenario_name: 'test.scenario', target_name: 'original' })
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
-    await user.click(screen.getByRole('button', { name: 'Rerun' }))
+    await user.click(screen.getByRole('button', { name: 'Rerun with changes' }))
     expect(scenariosApi.getLaunchConfiguration).toHaveBeenCalledWith(RUN_ID, expect.any(AbortSignal))
     await waitFor(() => expect(screen.getByLabelText('Location')).toHaveTextContent(`/scanner/launch/test.scenario?rerun=${RUN_ID}`))
     expect(scenariosApi.startRun).not.toHaveBeenCalled()
@@ -423,7 +941,7 @@ describe('ScenarioRunPage', () => {
       requestSignal = signal
     }))
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
-    await user.click(screen.getByRole('button', { name: 'Rerun' }))
+    await user.click(screen.getByRole('button', { name: 'Rerun with changes' }))
     expect(requestSignal).toBeDefined()
     await user.click(screen.getByRole('button', { name: 'Leave run' }))
     expect(requestSignal?.aborted).toBe(true)
@@ -445,7 +963,7 @@ describe('ScenarioRunPage', () => {
     })
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     await expand(user)
-    await user.click(screen.getByRole('button', { name: /^Open details for PromptSendingAttack:/ }))
+    await user.click(screen.getByRole('row', { name: /^View attack details for PromptSendingAttack:/ }))
     const dialog = within(await screen.findByRole('dialog'))
     expect(dialog.getAllByText('TimeoutError: The target timed out.', { exact: true })).toHaveLength(1)
     expect(dialog.queryByRole('button', { name: 'Error details' })).not.toBeInTheDocument()
@@ -455,7 +973,7 @@ describe('ScenarioRunPage', () => {
     const user = userEvent.setup()
     jest.mocked(scenariosApi.getLaunchConfiguration).mockRejectedValue(new Error('Saved configuration is unavailable'))
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
-    await user.click(screen.getByRole('button', { name: 'Rerun' }))
+    await user.click(screen.getByRole('button', { name: 'Rerun with changes' }))
     expect(await screen.findByText('Saved configuration is unavailable')).toBeInTheDocument()
     expect(screen.getByLabelText('Location')).toHaveTextContent(scenarioRunRoutePath(RUN_ID))
     expect(scenariosApi.startRun).not.toHaveBeenCalled()
@@ -470,7 +988,7 @@ describe('ScenarioRunPage', () => {
       requestSignal = signal
     }))
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
-    await user.click(screen.getByRole('button', { name: 'Rerun' }))
+    await user.click(screen.getByRole('button', { name: 'Rerun with changes' }))
     await user.click(screen.getByRole('button', { name: 'Open attempt' }))
     expect(requestSignal?.aborted).toBe(true)
     const resolve = resolveConfiguration
@@ -519,6 +1037,41 @@ describe('ScenarioRunPage', () => {
     expect(screen.queryByText(/0 attacks ended with an error/)).not.toBeInTheDocument()
   })
 
+  it.each([null, 'Run was cancelled by user'])(
+    'points a run cancelled before its datasets were ready to Rerun with changes (%s)', async (error) => {
+    const user = userEvent.setup()
+    state = makeState({
+      run: { ...RUN, status: 'CANCELLED', dataset_preparation_pending: true, error },
+      summary: PENDING_SUMMARY, plan: null, planComplete: false, results: [],
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.getByText(/Scan cancelled before execution/)).toHaveTextContent('Use Rerun with changes to review the configuration.')
+    expect(screen.queryByText(/dataset loading may continue/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rerun with changes' })).toBeEnabled()
+    if (error) {
+      await user.click(screen.getByRole('button', { name: 'Error details' }))
+      expect(screen.getByText(error)).toBeVisible()
+    }
+  })
+
+  it.each([
+    ['ProviderError', 'Synthetic provider failed'],
+    ['DatasetConstraintError', 'Selected technique cannot bind the named prompts'],
+  ])('retains the real %s details when initialization fails before execution', async (errorType, error) => {
+    const user = userEvent.setup()
+    state = makeState({
+      run: { ...RUN, status: 'FAILED', dataset_preparation_pending: true, error, error_type: errorType },
+      summary: PENDING_SUMMARY, plan: null, planComplete: false, results: [],
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.getByText(/Scan initialization failed before execution/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rerun with changes' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Error details' }))
+    expect(screen.getByText(`${errorType}: ${error}`)).toBeVisible()
+  })
+
   it.each(['FAILED', 'CANCELLED'] as const)('resumes the original %s run rather than launching a new one', async (status) => {
     const user = userEvent.setup()
     state = makeState({ run: { ...RUN, status } })
@@ -538,7 +1091,7 @@ describe('ScenarioRunPage', () => {
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     await user.click(screen.getByRole('button', { name: 'Resume' }))
     expect(await screen.findByText('Resume rejected')).toBeInTheDocument()
-    expect(within(screen.getByLabelText('Scan summary')).getByText('50%', { exact: true })).toBeInTheDocument()
+    expect(screen.getByText('50%', { exact: true })).toBeInTheDocument()
     expect(retry).toHaveBeenCalled()
   })
 
@@ -561,9 +1114,12 @@ describe('ScenarioRunPage', () => {
     }] })
     render(<Wrapper path={scenarioRunAttackRoutePath(RUN_ID, 'live')} />)
     const dialog = within(screen.getByRole('dialog'))
-    expect(dialog.getByRole('link', { name: 'Watch live conversation' })).toHaveAttribute('href', `/scanner/history/${RUN_ID}/conversations/live-conversation`)
+    expect(dialog.getByRole('link', { name: 'Watch live conversation' })).toHaveAttribute(
+      'href', `/attack/chat/live/conversations/live-conversation?scenarioResultId=${RUN_ID}`,
+    )
     expect(dialog.getByText('In progress')).toBeInTheDocument()
-    expect(within(screen.getByLabelText('Scan summary')).getByText('50%', { exact: true })).toBeInTheDocument()
+    expect(dialog.getByRole('button', { name: 'Attach to findings' })).toBeDisabled()
+    expect(screen.getByText('50%', { exact: true })).toBeInTheDocument()
   })
 
   it('retains explicit stale recovery and previously loaded data', async () => {
@@ -578,8 +1134,226 @@ describe('ScenarioRunPage', () => {
   it.each(['loading', 'not-found', 'error'] as const)('renders the %s state with recovery', (loadStatus) => {
     state = makeState({ run: null, summary: null, loadStatus, error: loadStatus === 'loading' ? null : 'Scan unavailable' })
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
-    if (loadStatus === 'loading') expect(screen.getByText('Loading scan...')).toBeInTheDocument()
+    if (loadStatus === 'loading') expect(screen.getByText('Loading scan')).toBeInTheDocument()
     else expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
+  it('groups an attack with several live conversations into one live entry without listing them as saved', async () => {
+    const user = userEvent.setup()
+    const conversation: ScenarioActiveConversation = {
+      attack_result_id: 'live', conversation_id: 'branch-1', conversation_ids: ['branch-1', 'branch-2'],
+      atomic_attack_name: 'Branching attack', objective: 'First objective', started_at: RUN.started_at, seed_identifiers: [],
+    }
+    state = makeState({ results: [], activeConversations: [conversation], recordedConversations: [conversation, { ...conversation, conversation_id: 'branch-2' }] })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    await user.click(screen.getByRole('button', { name: 'View live attacks (1)' }))
+    expect(screen.getAllByRole('link', { name: 'Watch live conversation' })).toHaveLength(1)
+    expect(screen.getByText('2 live conversations')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Saved conversations' })).not.toBeInTheDocument()
+  })
+
+  it('keeps live attacks in the progress area instead of inserting a block above the results', async () => {
+    const user = userEvent.setup()
+    state = makeState({ results: [], summary: { ...SUMMARY, overall: { ...COUNTS, completed: 0 } } })
+    const view = render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    const progress = screen.getByRole('region', { name: 'Scan progress' })
+    const results = screen.getByRole('heading', { name: 'Atomic attack groups' })
+    expect(screen.getByRole('button', { name: 'View live attacks (0)' })).toBeDisabled()
+    expect(screen.getByText('Estimating time remaining')).toBeInTheDocument()
+    state = { ...state, summary: { ...SUMMARY, overall: { ...COUNTS, completed: 1 } }, activeConversations: [{
+      attack_result_id: 'live', conversation_id: 'branch', atomic_attack_name: 'PromptSendingAttack',
+      objective: 'First objective', seed_group_id: 'seed-1', started_at: RUN.started_at, seed_identifiers: [],
+    }] }
+    view.rerender(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.getByRole('region', { name: 'Scan progress' })).toBe(progress)
+    expect(screen.getByRole('heading', { name: 'Atomic attack groups' })).toBe(results)
+    await user.click(within(progress).getByRole('button', { name: 'View live attacks (1)' }))
+    expect(screen.getByRole('link', { name: 'Watch live conversation' })).toHaveAttribute(
+      'href', `/attack/chat/live/conversations/branch?scenarioResultId=${RUN_ID}`,
+    )
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('button', { name: 'View live attacks (1)' })).toHaveFocus()
+  })
+
+  it('keeps the finished progress area mounted but hidden and inert so the results do not move', () => {
+    const view = render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    const progress = screen.getByRole('region', { name: 'Scan progress' })
+    state = makeState({ run: { ...RUN, status: 'COMPLETED', completed_at: '2026-01-01T00:00:10Z' } })
+    view.rerender(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.queryByRole('region', { name: 'Scan progress' })).not.toBeInTheDocument()
+    expect(progress).toBeInTheDocument()
+    const wrapper = progress.closest('[aria-hidden="true"]')
+    expect(wrapper).not.toBeNull()
+    expect(wrapper).toHaveAttribute('inert')
+  })
+
+  it('shows a single completed atomic attack as one framed card without group sections', () => {
+    state = makeState({
+      plan: SINGLE_PLAN,
+      run: { ...RUN, scenario_registry_name: 'technique.execute', status: 'COMPLETED' },
+      summary: { ...SUMMARY, overall: { ...COUNTS, completed: 1, planned: 1 } },
+      results: [ATTEMPT],
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    const details = within(screen.getByRole('region', { name: 'Attack details' }))
+    expect(screen.queryByRole('heading', { name: 'Atomic attack groups' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Datasets & objectives' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Scenario configuration' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'View live attacks (0)' })).not.toBeInTheDocument()
+    const outcome = within(details.getByLabelText('Attack outcome'))
+    expect(outcome.getByText('Objective:')).toBeInTheDocument()
+    expect(outcome.getByText('First objective')).toBeInTheDocument()
+    expect(outcome.getByText('Outcome:')).toBeInTheDocument()
+    expect(details.getByLabelText('Attack components')).toBeInTheDocument()
+    expect(details.getByRole('link', { name: 'Open conversation' })).toBeInTheDocument()
+  })
+
+  it('keeps the single attack details mounted from preparing through running to completed', async () => {
+    const user = userEvent.setup()
+    const live: ScenarioActiveConversation = {
+      attack_result_id: 'attempt-1', conversation_id: 'branch', atomic_attack_name: 'PromptSendingAttack',
+      seed_group_id: 'seed-1', objective: 'First objective', started_at: RUN.started_at, seed_identifiers: [],
+    }
+    const single = { ...SUMMARY, overall: { ...COUNTS, completed: 0, planned: 1 } }
+    state = makeState({ plan: SINGLE_PLAN, summary: single, results: [], activeConversations: [] })
+    const view = render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    const details = screen.getByRole('region', { name: 'Attack details' })
+    const components = screen.getByLabelText('Attack components')
+    expect(screen.getByText('Preparing', { exact: true })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Watch live conversation' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Identity for direct' }))
+
+    state = { ...state, activeConversations: [live] }
+    view.rerender(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.getByRole('region', { name: 'Attack details' })).toBe(details)
+    expect(screen.getByLabelText('Attack components')).toBe(components)
+    expect(screen.getByRole('button', { name: 'Identity for direct' })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('In progress', { exact: true })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Watch live conversation' })).toHaveAttribute(
+      'href', `/attack/chat/attempt-1/conversations/branch?scenarioResultId=${RUN_ID}`,
+    )
+
+    state = makeState({
+      plan: SINGLE_PLAN,
+      run: { ...RUN, status: 'COMPLETED' }, summary: { ...single, overall: { ...single.overall, completed: 1 } },
+      results: [ATTEMPT], activeConversations: [],
+    })
+    view.rerender(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.getByRole('region', { name: 'Attack details' })).toBe(details)
+    expect(screen.getByText('True', { exact: true })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open conversation' })).toBeInTheDocument()
+  })
+
+  it('shows a completed single attack error once while keeping scan-level notices', () => {
+    state = makeState({
+      plan: SINGLE_PLAN,
+      run: { ...RUN, status: 'FAILED', error: 'The target timed out.', error_type: 'TimeoutError' },
+      summary: { ...SUMMARY, overall: { ...COUNTS, completed: 1, planned: 1, errors: 1 } },
+      results: [{ ...ATTEMPT, outcome: 'error', score: null, error_type: 'TimeoutError', error_message: 'The target timed out.' }],
+      planComplete: false,
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.getAllByText('TimeoutError: The target timed out.', { exact: true })).toHaveLength(1)
+    expect(screen.queryByText('Scan failed. Resume to continue remaining attacks.')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Error details' })).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Scan notices')).toHaveTextContent('The saved execution plan is incomplete')
+    expect(screen.getByRole('button', { name: 'Resume', exact: true })).toBeInTheDocument()
+  })
+
+  it('keeps a distinct run failure when the single attack has its own error', async () => {
+    const user = userEvent.setup()
+    state = makeState({
+      plan: SINGLE_PLAN,
+      run: { ...RUN, status: 'FAILED', error: 'The worker stopped unexpectedly.', error_type: 'WorkerError' },
+      summary: { ...SUMMARY, overall: { ...COUNTS, completed: 1, planned: 1, errors: 1 } },
+      results: [{ ...ATTEMPT, outcome: 'error', score: null, error_type: 'TimeoutError', error_message: 'The target timed out.' }],
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.getByText('TimeoutError: The target timed out.', { exact: true })).toBeInTheDocument()
+    expect(screen.getByText('Scan failed. Resume to continue remaining attacks.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'View attack' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Error details' }))
+    expect(screen.getByText('WorkerError: The worker stopped unexpectedly.', { exact: true })).toBeInTheDocument()
+  })
+
+  it('does not present a finished single attack without details as still preparing', () => {
+    state = makeState({
+      plan: SINGLE_PLAN,
+      run: { ...RUN, status: 'COMPLETED' },
+      summary: { ...SUMMARY, overall: { ...COUNTS, completed: 1, planned: 1 } },
+      results: [],
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.getByText('Attack details are not available.')).toBeInTheDocument()
+    expect(screen.queryByText('Preparing', { exact: true })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Watch live conversation' })).not.toBeInTheDocument()
+  })
+  it('reloads saved results once when the run finishes so they replace the running snapshot', async () => {
+    const projection = {
+      scenario_result_id: RUN_ID, scenario_name: 'TestScenario', scenario_version: 1, status: 'IN_PROGRESS' as const, groups: [],
+      overall_counts: COUNTS,
+      diagnostics: {
+        failed_attacks: [], failed_attacks_count: 0, failed_attacks_truncated: false,
+        attack_retries: [], attack_retries_count: 0, attack_retries_truncated: false,
+        total_retries: 0, rootless_result_ids: [], rootless_results_count: 0, rootless_results_truncated: false,
+      },
+      has_more: false, truncated: false,
+    }
+    jest.mocked(scenariosApi.getRunHierarchy).mockResolvedValueOnce(projection)
+      .mockResolvedValueOnce({ ...projection, status: 'COMPLETED' })
+    const view = render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    await waitFor(() => expect(scenariosApi.getRunHierarchy).toHaveBeenCalledTimes(1))
+    state = makeState({ run: { ...RUN, status: 'COMPLETED', completed_at: '2026-01-01T00:00:10Z' } })
+    view.rerender(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    await waitFor(() => expect(scenariosApi.getRunHierarchy).toHaveBeenCalledTimes(2))
+    await act(async () => { await Promise.resolve() })
+    expect(scenariosApi.getRunHierarchy).toHaveBeenCalledTimes(2)
+  })
+
+  it('reloads saved results after another failed resume even when the terminal status is unchanged', async () => {
+    const projection: ScenarioHierarchyProjection = {
+      scenario_result_id: RUN_ID, scenario_name: 'TestScenario', scenario_version: 1, status: 'FAILED', groups: [],
+      overall_counts: COUNTS,
+      diagnostics: {
+        failed_attacks: [], failed_attacks_count: 0, failed_attacks_truncated: false,
+        attack_retries: [], attack_retries_count: 0, attack_retries_truncated: false,
+        total_retries: 0, rootless_result_ids: [], rootless_results_count: 0, rootless_results_truncated: false,
+      },
+      has_more: false, truncated: false,
+    }
+    jest.mocked(scenariosApi.getRunHierarchy).mockResolvedValue(projection)
+    state = makeState({ run: { ...RUN, status: 'FAILED', completed_at: '2026-01-01T00:00:10Z' } })
+    const view = render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    await waitFor(() => expect(scenariosApi.getRunHierarchy).toHaveBeenCalledTimes(1))
+    state = makeState({ run: { ...RUN, status: 'FAILED', started_at: '2026-01-01T00:01:00Z',
+      completed_at: '2026-01-01T00:01:10Z' } })
+    view.rerender(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    await waitFor(() => expect(scenariosApi.getRunHierarchy).toHaveBeenCalledTimes(2))
+    view.rerender(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(scenariosApi.getRunHierarchy).toHaveBeenCalledTimes(2)
+  })
+
+  it('clears the current-error notice after recovery without deleting historical error counts', () => {
+    state = makeState({
+      run: { ...RUN, status: 'COMPLETED' },
+      summary: { ...SUMMARY, overall: { ...COUNTS, errors: 1, outcomes: SUMMARY.techniques[0].outcomes } },
+      results: [{ ...ATTEMPT, attack_result_id: 'earlier', outcome: 'error', timestamp: '2026-01-01T00:00:02Z' }, ATTEMPT],
+    })
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
+    expect(screen.queryByText(/ended with an error/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'View attack', exact: true })).not.toBeInTheDocument()
+  })
+
+  it('returns through the launched scenario to the Launch view it was opened from', async () => {
+    const user = userEvent.setup()
+    render(<Wrapper path={scenarioRunRoutePath(RUN_ID)}
+      navigationState={{ scenarioName: 'garak.encoding', launchSearch: '?q=inject&open=garak' }} />)
+
+    await user.click(screen.getByRole('link', { name: 'Back to scenario' }))
+    expect(screen.getByLabelText('Location')).toHaveTextContent('/scanner/launch/garak.encoding')
+    await user.click(screen.getByRole('link', { name: 'Back to Launch' }))
+
+    expect(screen.getByLabelText('Location')).toHaveTextContent('/scanner/launch?q=inject&open=garak')
   })
 
   it('retains history filters and transient suite return navigation', () => {
@@ -602,7 +1376,7 @@ describe('ScenarioRunPage', () => {
     })
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     expect(screen.getByText('Showing the latest 100 of 101 executions in this group.')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /^Open details for SecondAttack/ })).toBeInTheDocument()
+    expect(screen.getByRole('row', { name: /^View attack details for SecondAttack/ })).toBeInTheDocument()
   })
 
   describe('flat-row fallback while result relationships load or fail', () => {
@@ -617,8 +1391,8 @@ describe('ScenarioRunPage', () => {
     ]
     const twoMemberSummary = { ...SUMMARY, techniques: [{ ...SUMMARY.techniques[0], atomic_group_ids: ['group', 'group-b'] }] }
     const shownAttacks = (): (string | undefined)[] => within(screen.getByRole('table', { name: 'Direct attack results' }))
-      .getAllByRole('button', { name: /^Open details for / })
-      .map((button) => button.getAttribute('aria-label')?.match(/Attack \d+/)?.[0])
+      .getAllByRole('row', { name: /^View attack details for / })
+      .map((row) => row.getAttribute('aria-label')?.match(/Attack \d+/)?.[0])
     const expectLatestHundred = (): void => {
       expect(screen.getByText('Showing the latest 100 of 101 executions in this group.')).toBeInTheDocument()
       expect(shownAttacks()).toHaveLength(100)

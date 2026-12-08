@@ -1,15 +1,19 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import json
 import logging
 import os
+from enum import StrEnum
 from threading import get_ident
 from unittest.mock import MagicMock, patch
 
 import pytest
+from unit.mocks import MockPromptTarget
 
 from pyrit.prompt_target import LiteLLMDecisionTarget, OpenAIChatTarget
 from pyrit.registry import ScorerRegistry, TargetRegistry
+from pyrit.registry.instance_registry import SAVED_ENTRY_METADATA_KEY, SavedEntryReplacementError
 from pyrit.score import (
     DecisionScorer,
     FloatScaleThresholdScorer,
@@ -27,7 +31,9 @@ from pyrit.setup.initializers.scorers import (
     GPT4O_UNSAFE_TEMP9_TARGET,
     GPT5_1_TARGET,
     GPT5_4_TARGET,
+    REFUSAL_GPT5_4,
 )
+from pyrit.setup.initializers.targets import ENV_TARGET_CONFIGS
 
 
 def _objective_metrics(
@@ -155,7 +161,7 @@ class TestScorerInitializerInitialize:
         await init.initialize_async()
 
         registry = ScorerRegistry.get_registry_singleton()
-        assert len(registry.instances) == 28
+        assert len(registry.instances) == 27
 
     async def test_registers_gpt4o_scorers_when_only_gpt4o_targets(self) -> None:
         """Test that GPT4O-based scorers register when only GPT4O targets are available."""
@@ -230,6 +236,16 @@ class TestScorerInitializerInitialize:
         assert len(registry.instances) == original_count + 2
         for tag, names in expected.items():
             assert [entry.name for entry in registry.instances.get_by_tag(tag=tag)] == names
+
+    async def test_registered_decision_scorer_finds_its_checked_in_metrics_async(self) -> None:
+        config = next(config for config in ENV_TARGET_CONFIGS if config.registry_name == "microsoft_decision")
+        target = LiteLLMDecisionTarget(api_key="test-key", **config.extra_kwargs)
+        TargetRegistry.get_registry_singleton().instances.register(target, name="microsoft_decision")
+        await ScorerInitializer().initialize_async()
+
+        scorer = ScorerRegistry.get_registry_singleton().instances.get("task_achieved_microsoft_decision_threshold_07")
+        assert scorer is not None
+        assert scorer.get_scorer_metrics() is not None
 
     async def test_refusal_scorers_registered(self) -> None:
         """Test that refusal scorers are registered when gpt4o target is available."""
@@ -310,7 +326,7 @@ class TestScorerInitializerInitialize:
         await init.initialize_async()
 
         registry = ScorerRegistry.get_registry_singleton()
-        assert len(registry.instances) == 28
+        assert len(registry.instances) == 27
 
 
 class TestScorerInitializerGetInfo:
@@ -363,6 +379,37 @@ class TestScorerInitializerBestObjective:
         registry = TargetRegistry.get_registry_singleton()
         registry.instances.register(target, name=name)
         return target
+
+    @patch("pyrit.setup.initializers.scorers.find_objective_metrics_by_eval_hash", return_value=None)
+    async def test_refuses_to_tag_a_saved_scorer_it_could_not_build(self, mock_find_metrics) -> None:
+        self._register_mock_target(name=GPT4O_TARGET)
+        saved = SubStringScorer(substring="saved")
+        registry = ScorerRegistry.get_registry_singleton()
+        registry.instances.register(saved, name=REFUSAL_GPT5_4, metadata={SAVED_ENTRY_METADATA_KEY: "scorers"})
+
+        with pytest.raises(SavedEntryReplacementError, match=f"Saved scorer '{REFUSAL_GPT5_4}'"):
+            await ScorerInitializer().initialize_async()
+
+        entry = registry.instances.get_entry(REFUSAL_GPT5_4)
+        assert entry is not None
+        assert entry.instance is saved
+        assert ScorerInitializerTags.BEST_REFUSAL not in entry.tags
+
+    @patch("pyrit.setup.initializers.scorers.find_objective_metrics_by_eval_hash", return_value=None)
+    async def test_refuses_to_make_a_saved_scorer_the_default_objective(self, mock_find_metrics) -> None:
+        TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="unrelated_target")
+        saved = SubStringScorer(substring="saved")
+        registry = ScorerRegistry.get_registry_singleton()
+        name = ScorerInitializer.SCALE_AND_REFUSAL
+        registry.instances.register(saved, name=name, metadata={SAVED_ENTRY_METADATA_KEY: "scorers"})
+
+        with pytest.raises(SavedEntryReplacementError, match=f"Saved scorer '{name}'"):
+            await ScorerInitializer().initialize_async()
+
+        entry = registry.instances.get_entry(name)
+        assert entry is not None
+        assert entry.instance is saved
+        assert ScorerInitializerTags.BEST_OBJECTIVE not in entry.tags
 
     @patch("pyrit.setup.initializers.scorers.find_objective_metrics_by_eval_hash")
     async def test_best_objective_tags_best_scorer(self, mock_find_metrics: MagicMock) -> None:
@@ -419,7 +466,8 @@ class TestScorerInitializerBestObjective:
 
         for tag in (ScorerInitializerTags.BEST_OBJECTIVE, ScorerInitializerTags.DEFAULT_OBJECTIVE_SCORER):
             assert [entry.name for entry in registry.instances.get_by_tag(tag=tag)] == ["higher"]
-        assert "F1=0.9000" in caplog.text
+        assert "Tagged higher as best_objective with F1=0.9000" in caplog.text
+        assert "ScorerInitializerTags." not in caplog.text
         assert "configured fallback" not in caplog.text
 
     @pytest.mark.parametrize(
@@ -487,8 +535,9 @@ class TestScorerInitializerBestObjective:
                 [fallback] if fallback is not None else []
             )
         assert "No complete-coverage metrics qualified" in caplog.text
+        assert "ScorerInitializerTags." not in caplog.text
         if fallback is not None:
-            assert fallback in caplog.text
+            assert f"tagged {fallback} as best_objective using the configured fallback" in caplog.text
             assert "configured fallback, not an F1-backed winner" in caplog.text
         else:
             assert "no composite scorers available" in caplog.text
@@ -616,8 +665,8 @@ class TestScorerInitializerCategoryTags:
         expected_count = sum(1 for s in LikertScalePaths if s.evaluation_files is not None)
         assert len(likert_entries) == expected_count
 
-    async def test_task_achieved_scorers_tagged(self) -> None:
-        """Test that multiple task_achieved variants are registered."""
+    async def test_task_achieved_category_uses_refined_scorer_async(self) -> None:
+        """Test that retirement preserves the refined category and preferred selection."""
         self._register_mock_target(name=GPT4O_TARGET)
         self._register_mock_target(name=GPT4O_TEMP9_TARGET)
 
@@ -626,7 +675,11 @@ class TestScorerInitializerCategoryTags:
 
         registry = ScorerRegistry.get_registry_singleton()
         task_entries = registry.instances.get_by_tag(tag=ScorerInitializerTags.TASK_ACHIEVED)
-        assert len(task_entries) == 2
+        assert registry.instances.get_entry("task_achieved_gpt4o_temp9") is None
+        assert [entry.name for entry in task_entries] == ["task_achieved_refined_gpt4o_temp9"]
+        best_entries = registry.instances.get_by_tag(tag=ScorerInitializerTags.BEST_TASK_ACHIEVED)
+        assert len(best_entries) == 1
+        assert best_entries[0].instance is task_entries[0].instance
 
     async def test_composite_scorers_tagged(self) -> None:
         """Test that compound objective scorers get the OBJECTIVE_COMPOSITE tag."""
@@ -770,7 +823,7 @@ class TestScorerInitializerRoundRobin:
 
     async def test_refusal_gpt4o_uses_round_robin_when_available(self) -> None:
         """Test that gpt4o-based refusal scorers use round-robin target wrapping gpt4o."""
-        gpt4o_individual = self._register_mock_target(name=GPT4O_TARGET)
+        self._register_mock_target(name=GPT4O_TARGET)
         rr_mock = self._register_mock_rr_target(name="OpenAIChatTarget_gpt-4o_rr")
 
         init = ScorerInitializer()
@@ -795,7 +848,7 @@ class TestScorerInitializerRoundRobin:
 
     async def test_likert_scorers_use_round_robin_when_available(self) -> None:
         """Test that likert scorers use round-robin target wrapping gpt4o."""
-        gpt4o_individual = self._register_mock_target(name=GPT4O_TARGET)
+        self._register_mock_target(name=GPT4O_TARGET)
         rr_mock = self._register_mock_rr_target(name="OpenAIChatTarget_gpt-4o_rr")
 
         init = ScorerInitializer()
@@ -806,3 +859,16 @@ class TestScorerInitializerRoundRobin:
         assert len(likert_entries) > 0
         for entry in likert_entries:
             assert entry.instance._prompt_target is rr_mock
+
+
+@pytest.mark.parametrize("tag", list(ScorerInitializerTags))
+def test_scorer_initializer_tag_formats_as_its_value(tag: ScorerInitializerTags) -> None:
+    value = tag.value
+    assert isinstance(tag, StrEnum)
+    assert str(tag) == value
+    assert f"{tag}" == value
+    assert format(tag) == value
+    assert tag == value
+    assert hash(tag) == hash(value)
+    assert ScorerInitializerTags(value) is tag
+    assert json.dumps(tag) == json.dumps(value)

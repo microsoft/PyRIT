@@ -1,7 +1,6 @@
-import { type ReactElement, useState } from 'react'
+import { useState } from 'react'
 
 import {
-  Badge,
   Button,
   Dialog,
   DialogActions,
@@ -24,14 +23,13 @@ import {
 import {
   ArrowLeftRegular,
   ArrowSyncRegular,
-  CheckmarkCircleRegular,
-  DismissCircleRegular,
   ErrorCircleRegular,
   StopRegular,
 } from '@fluentui/react-icons'
 import { Link, useParams } from 'react-router'
 
 import { formatTimestamp } from '@/components/AttackResults/attackAttemptFormatting'
+import ScanStatusBadge from '@/components/ScanStatusBadge'
 import {
   isTerminalSuiteExecutionStatus,
   useScenarioSuiteExecution,
@@ -39,39 +37,12 @@ import {
 import { scenarioSuitesApi } from '@/services/api'
 import { toApiError } from '@/services/errors'
 import type {
-  ScenarioSuiteExecutionEntryState,
   ScenarioSuiteExecutionEntrySummary,
-  ScenarioSuiteExecutionStatus,
 } from '@/types'
 import { routerPathParamValue, scenarioRunRoutePath } from '@/utils/routeParams'
 
 import { useScenarioSuiteExecutionPageStyles } from './ScenarioSuiteExecutionPage.styles'
-
-const EXECUTION_BADGE_COLORS: Record<
-  ScenarioSuiteExecutionStatus,
-  'informative' | 'brand' | 'success' | 'danger' | 'warning'
-> = {
-  QUEUING: 'informative',
-  IN_PROGRESS: 'brand',
-  COMPLETED: 'success',
-  FAILED: 'danger',
-  CANCELLED: 'warning',
-}
-
-const ENTRY_BADGE_COLORS: Record<
-  ScenarioSuiteExecutionEntryState,
-  'informative' | 'brand' | 'success' | 'danger' | 'warning'
-> = {
-  PENDING: 'informative',
-  SUBMITTING: 'informative',
-  SUBMISSION_FAILED: 'danger',
-  CREATED: 'informative',
-  QUEUED: 'informative',
-  IN_PROGRESS: 'brand',
-  COMPLETED: 'success',
-  FAILED: 'danger',
-  CANCELLED: 'warning',
-}
+import { SCANNER_PRESETS_ROUTE } from './suiteRoutes'
 
 const ENTRY_SUBMISSION_FAILURE_MESSAGE = (
   'The scenario run could not be created. Check server logs before retrying.'
@@ -122,11 +93,11 @@ function ScenarioSuiteExecutionPageContent({
     return (
       <main className={styles.root} data-testid="scenario-suite-execution-page">
         <div className={styles.content}>
-          <Link to="/scanner/launch" className={styles.backLink}>
-            <ArrowLeftRegular /> Back to scanners
+          <Link to={SCANNER_PRESETS_ROUTE} className={styles.backLink}>
+            <ArrowLeftRegular /> Back to presets
           </Link>
-          <div className={styles.centeredState} aria-label="Loading suite execution">
-            <Spinner label="Loading suite execution..." />
+          <div className={styles.centeredState} aria-label="Loading preset run">
+            <Spinner label="Loading preset run..." />
           </div>
         </div>
       </main>
@@ -137,15 +108,15 @@ function ScenarioSuiteExecutionPageContent({
     return (
       <main className={styles.root} data-testid="scenario-suite-execution-page">
         <div className={styles.content}>
-          <Link to="/scanner/launch" className={styles.backLink}>
-            <ArrowLeftRegular /> Back to scanners
+          <Link to={SCANNER_PRESETS_ROUTE} className={styles.backLink}>
+            <ArrowLeftRegular /> Back to presets
           </Link>
           <div className={styles.centeredState}>
             <ErrorCircleRegular fontSize={32} />
-            <Text as="h2" size={600} weight="semibold">Suite execution not found</Text>
+            <Text as="h2" size={600} weight="semibold">Preset run not found</Text>
             <Text>{state.error}</Text>
             <Text size={200}>
-              Suite progress is process-local, but successfully created scenario runs remain in scanner history.
+              Preset run progress is kept only while the server runs, but the scenario runs it created remain in Scanner history.
             </Text>
             <Button
               appearance="primary"
@@ -165,12 +136,12 @@ function ScenarioSuiteExecutionPageContent({
     return (
       <main className={styles.root} data-testid="scenario-suite-execution-page">
         <div className={styles.content}>
-          <Link to="/scanner/launch" className={styles.backLink}>
-            <ArrowLeftRegular /> Back to scanners
+          <Link to={SCANNER_PRESETS_ROUTE} className={styles.backLink}>
+            <ArrowLeftRegular /> Back to presets
           </Link>
           <div className={styles.centeredState}>
             <ErrorCircleRegular fontSize={32} />
-            <Text as="h2" size={600} weight="semibold">Unable to load suite execution</Text>
+            <Text as="h2" size={600} weight="semibold">Unable to load preset run</Text>
             <Text>{state.error}</Text>
             <Button
               appearance="primary"
@@ -202,8 +173,8 @@ function ScenarioSuiteExecutionPageContent({
   return (
     <main className={styles.root} data-testid="scenario-suite-execution-page">
       <div className={styles.content}>
-        <Link to="/scanner/launch" className={styles.backLink}>
-          <ArrowLeftRegular /> Back to scanners
+        <Link to={SCANNER_PRESETS_ROUTE} className={styles.backLink}>
+          <ArrowLeftRegular /> Back to presets
         </Link>
 
         <header className={styles.header}>
@@ -212,17 +183,16 @@ function ScenarioSuiteExecutionPageContent({
               <Text as="h2" size={700} weight="semibold">
                 {execution.suite_name}
               </Text>
-              <Badge
+              <ScanStatusBadge
+                status={execution.status}
                 appearance="filled"
-                color={EXECUTION_BADGE_COLORS[execution.status]}
-                icon={statusIcon(execution.status)}
-                data-testid="suite-execution-state-badge"
-              >
-                {formatState(execution.status)}
-              </Badge>
+                withIcon
+                label={formatState(execution.status)}
+                testId="suite-execution-state-badge"
+              />
             </div>
             <Text size={200} className={styles.executionId}>
-              Suite execution ID: <code>{execution.suite_execution_id}</code>
+              Preset run ID: <code>{execution.suite_execution_id}</code>
             </Text>
           </div>
           {canCancel && (
@@ -236,7 +206,7 @@ function ScenarioSuiteExecutionPageContent({
                   setCancelDialogOpen(true)
                 }}
               >
-                Cancel suite
+                Cancel preset run
               </Button>
             </div>
           )}
@@ -250,9 +220,9 @@ function ScenarioSuiteExecutionPageContent({
           </MessageBar>
         )}
 
-        <div className={styles.metadata} aria-label="Suite execution metadata">
+        <div className={styles.metadata} aria-label="Preset run details">
           <div className={styles.metadataItem}>
-            <Text size={200} className={styles.metadataLabel}>Suite origin</Text>
+            <Text size={200} className={styles.metadataLabel}>Preset origin</Text>
             <Text weight="semibold">
               {execution.suite_origin === 'registered' ? 'Defined in code' : 'Stored'}
             </Text>
@@ -270,22 +240,22 @@ function ScenarioSuiteExecutionPageContent({
         <section className={styles.section} aria-labelledby="suite-progress-heading">
           <div className={styles.sectionHeading}>
             <Text as="h2" id="suite-progress-heading" size={500} weight="semibold">
-              Suite progress
+              Progress
             </Text>
-            <Text className={styles.sectionHint}>Each entry remains an ordinary scenario run.</Text>
+            <Text className={styles.sectionHint}>Each scenario runs as an ordinary scenario run.</Text>
           </div>
           <div className={styles.summaryGrid}>
-            <SummaryItem label="Entries" value={execution.entries.length} />
+            <SummaryItem label="Scenarios" value={execution.entries.length} />
             <SummaryItem label="Active" value={Math.max(0, activeEntries)} />
             <SummaryItem label="Completed" value={completedEntries} />
             <SummaryItem label="Failed" value={failedEntries} />
           </div>
           <div className={styles.tableScroll}>
-            <Table className={styles.table} aria-label="Suite entry progress">
+            <Table className={styles.table} aria-label="Scenario progress">
               <TableHeader>
                 <TableRow>
                   <TableHeaderCell>Order</TableHeaderCell>
-                  <TableHeaderCell>Preset</TableHeaderCell>
+                  <TableHeaderCell>Scenario</TableHeaderCell>
                   <TableHeaderCell>Status</TableHeaderCell>
                   <TableHeaderCell>Scenario run</TableHeaderCell>
                   <TableHeaderCell>Progress</TableHeaderCell>
@@ -302,7 +272,7 @@ function ScenarioSuiteExecutionPageContent({
                       <div className={styles.entryIdentity}>
                         <Text weight="semibold">{entry.preset_name}</Text>
                         <Text size={200} className={styles.entryMeta}>
-                          {entry.preset_origin === 'registered' ? 'Defined in code' : 'Stored preset'}
+                          {entry.preset_origin === 'registered' ? 'Defined in code' : 'Stored scenario'}
                         </Text>
                         {entry.error && (
                           <Text size={200} className={styles.errorText}>
@@ -312,13 +282,7 @@ function ScenarioSuiteExecutionPageContent({
                       </div>
                     </TableCell>
                     <TableCell>
-                      <Badge
-                        appearance="tint"
-                        color={ENTRY_BADGE_COLORS[entry.state]}
-                        icon={statusIcon(entry.state)}
-                      >
-                        {formatState(entry.state)}
-                      </Badge>
+                      <ScanStatusBadge status={entry.state} withIcon label={formatState(entry.state)} />
                     </TableCell>
                     <TableCell>
                       {entry.run ? (
@@ -343,8 +307,8 @@ function ScenarioSuiteExecutionPageContent({
           </div>
           <span className={styles.liveStatus} aria-live="polite">
             {isTerminalSuiteExecutionStatus(execution.status)
-              ? `Suite ${formatState(execution.status)}`
-              : `${completedEntries} of ${execution.entries.length} entries completed`}
+              ? `Preset run ${formatState(execution.status).toLowerCase()}`
+              : `${completedEntries} of ${execution.entries.length} scenarios completed`}
           </span>
         </section>
       </div>
@@ -355,7 +319,7 @@ function ScenarioSuiteExecutionPageContent({
       >
         <DialogSurface>
           <DialogBody>
-            <DialogTitle>Cancel {execution.suite_name}?</DialogTitle>
+            <DialogTitle>Cancel the {execution.suite_name} run?</DialogTitle>
             <DialogContent className={styles.dialogContent}>
               <Text>
                 Pending submissions and running child scenarios will be cancelled where possible.
@@ -381,7 +345,7 @@ function ScenarioSuiteExecutionPageContent({
                 disabled={cancelling}
                 data-testid="confirm-cancel-suite"
               >
-                {cancelling ? 'Cancelling...' : 'Cancel suite'}
+                {cancelling ? 'Cancelling...' : 'Cancel preset run'}
               </Button>
             </DialogActions>
           </DialogBody>
@@ -418,21 +382,6 @@ function entryErrorMessage(entry: ScenarioSuiteExecutionEntrySummary): string {
   return entry.state === 'SUBMISSION_FAILED'
     ? ENTRY_SUBMISSION_FAILURE_MESSAGE
     : ENTRY_STATUS_FAILURE_MESSAGE
-}
-
-function statusIcon(
-  status: ScenarioSuiteExecutionStatus | ScenarioSuiteExecutionEntryState,
-): ReactElement | undefined {
-  if (status === 'COMPLETED') {
-    return <CheckmarkCircleRegular />
-  }
-  if (status === 'FAILED' || status === 'SUBMISSION_FAILED') {
-    return <ErrorCircleRegular />
-  }
-  if (status === 'CANCELLED') {
-    return <DismissCircleRegular />
-  }
-  return undefined
 }
 
 function formatState(status: string): string {

@@ -2,7 +2,9 @@ import type { ReactNode } from 'react'
 
 import { Badge, Text, Tooltip } from '@fluentui/react-components'
 import type { TargetInstance } from '../../types'
+import { describeFileTypes } from '../../utils/fileTypes'
 import { targetEndpoint, targetModelName, targetType, targetUnderlyingModelName } from '../../utils/targetIdentity'
+import { formatTargetParams } from '../../utils/targetParams'
 import { useTargetBadgeStyles } from './TargetBadge.styles'
 
 interface TargetBadgeProps {
@@ -20,21 +22,7 @@ const CAPABILITY_LABELS: Array<{ key: keyof NonNullable<TargetInstance['capabili
   { key: 'supports_system_prompt', label: 'System prompt' },
 ]
 
-function formatParams(params?: Record<string, unknown> | null): string {
-  if (!params) return ''
-  const lines: string[] = []
-  for (const [key, val] of Object.entries(params)) {
-    if (val == null) continue
-    if (key === 'extra_body_parameters' && typeof val === 'object') {
-      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-        lines.push(`${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
-      }
-    } else {
-      lines.push(`${key}: ${typeof val === 'object' ? JSON.stringify(val, null, 2) : String(val)}`)
-    }
-  }
-  return lines.join('\n')
-}
+const formatParams = (params?: Record<string, unknown> | null): string => formatTargetParams(params, 2)
 
 export default function TargetBadge({ target, picker, emptyLabel = 'No target selected' }: TargetBadgeProps) {
   const styles = useTargetBadgeStyles()
@@ -68,6 +56,7 @@ export default function TargetBadge({ target, picker, emptyLabel = 'No target se
     ? CAPABILITY_LABELS.filter(c => target?.capabilities?.[c.key]).map(c => c.label)
     : []
   const inputModalities = target?.capabilities?.supported_input_modalities ?? []
+  const fileTypes = target?.capabilities?.input_file_types
   const outputModalities = target?.capabilities?.supported_output_modalities ?? []
   const params = formatParams(target?.target_specific_params)
 
@@ -96,6 +85,9 @@ export default function TargetBadge({ target, picker, emptyLabel = 'No target se
           <span className={styles.sectionLabel}>Modalities</span>
           {inputModalities.length > 0 && (
             <Text size={200}>In: {inputModalities.join(', ')}</Text>
+          )}
+          {inputModalities.includes('binary_path') && fileTypes && (
+            <Text size={200}>Files: {describeFileTypes(fileTypes)}</Text>
           )}
           {outputModalities.length > 0 && (
             <Text size={200}>Out: {outputModalities.join(', ')}</Text>

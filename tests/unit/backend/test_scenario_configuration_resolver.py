@@ -70,6 +70,42 @@ def test_scorer_override_preserves_defaults_and_rejects_stale_or_unsupported_sel
             resolver.resolve_constructor_kwargs(scenario_class=ApiKey, objective_scorer=reference)
 
 
+class _BuiltInScorerScenario(ApiKey):
+    def __init__(self) -> None:
+        super().__init__()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize(
+    ("scenario_class", "expected_remediation"),
+    [
+        pytest.param(
+            _BuiltInScorerScenario,
+            "Clear the objective scorer; this scenario always uses its built-in scorer.",
+            id="built_in_scorer",
+        ),
+        pytest.param(ApiKey, "Select the current registered scorer and review its identity.", id="stale_scorer"),
+    ],
+)
+def test_named_role_scorer_issue_tells_the_user_how_to_fix_it(
+    scenario_class: type[Scenario], expected_remediation: str
+) -> None:
+    request = RunScenarioRequest(
+        scenario_name="s",
+        target_name="t",
+        objective_scorer=RegisteredComponentReference(registry_name="missing", identifier_hash="0" * 64),
+    )
+    with (
+        patch.object(ScorerRegistry, "get_registry_singleton", return_value=ScorerRegistry()),
+        patch.object(ScenarioConfigurationResolver, "resolve_scenario_class", return_value=scenario_class),
+        patch.object(ScenarioConfigurationResolver, "resolve_target", return_value=MockPromptTarget()),
+    ):
+        issues, updates, _ = ScenarioConfigurationResolver.resolve_named_roles(scenario_name="s", request=request)
+
+    assert [(issue.role, issue.remediation) for issue in issues] == [("objective_scorer", expected_remediation)]
+    assert updates == {"objective_scorer": None}
+
+
 def _datasets(**fields: object) -> ScenarioDatasetRequest | None:
     return RunScenarioRequest.model_validate({"scenario_name": "s", "target_name": "t", **fields}).dataset_request
 
@@ -92,7 +128,7 @@ def test_dataset_name_override_applies_explicit_total(*, limit: DatasetLimit, ex
 def test_dataset_overrides_preserve_subclass_state_and_default() -> None:
     scenario = PromptInject()
     original = PromptInjectDatasetConfiguration(
-        dataset_names=PromptInject.required_datasets(),
+        sources=[DatasetSource(name=name) for name in PromptInject.required_datasets()],
         goal_texts=["first goal", "second goal"],
     )
     scenario._default_dataset_config = original
@@ -153,6 +189,24 @@ async def test_total_override_preserves_source_limits_async(
     assert resolved.max_per_dataset == 4
     assert original.max_total == "all"
     assert original.max_per_dataset == 4
+
+
+def test_request_with_deprecated_fetch_settings_applies_without_warning(recwarn: pytest.WarningsRecorder) -> None:
+    original = DatasetAttackConfiguration(sources=[DatasetSource(name="kept")])
+    request = ScenarioDatasetRequest(
+        sources=[
+            DatasetSourceInput(name="kept", fetch=DatasetFetchPolicy.ALWAYS),
+            DatasetSourceInput(name="new", fetch=DatasetFetchPolicy.NEVER),
+        ],
+        fetch=DatasetFetchPolicy.NEVER,
+    )
+    resolved = apply_dataset_overrides(config=original, request=request, options=ScenarioDatasetOptions())
+    assert not recwarn
+    assert resolved.fetch is DatasetFetchPolicy.NEVER
+    assert [(source.name, source.fetch) for source in resolved.sources] == [
+        ("kept", DatasetFetchPolicy.ALWAYS),
+        ("new", DatasetFetchPolicy.NEVER),
+    ]
 
 
 @pytest.mark.usefixtures("patch_central_database")

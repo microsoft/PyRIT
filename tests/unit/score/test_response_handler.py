@@ -1,13 +1,18 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import inspect
 import json
+import subprocess
+import sys
 import uuid
 from collections.abc import Sequence
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 import pytest
+from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 from pyrit.exceptions import InvalidJsonException
 from pyrit.models import ComponentIdentifier, UnvalidatedScore
@@ -20,6 +25,7 @@ from pyrit.score import (
 from pyrit.score.response_handler import (
     NumericRangeResponseHandler,
     TrueFalseResponseHandler,
+    _build_unvalidated_score,
 )
 
 SCORER_IDENTIFIER = ComponentIdentifier(class_name="TestScorer", class_module=__name__)
@@ -472,9 +478,149 @@ def test_callable_response_handler_distinguishes_non_str_dicts_and_closures() ->
     closure_false = CallableResponseHandler(parser=parser_for("false"))
     assert closure_true.get_identifier().hash != closure_false.get_identifier().hash
 
+    def default_pos_for(verdict: str) -> Any:
+        def parse(_: str, value: str = verdict) -> dict[str, Any]:
+            return {"score_value": value, "rationale": "r"}
+
+        return parse
+
+    def default_kw_for(verdict: str) -> Any:
+        def parse(_: str, *, value: str = verdict) -> dict[str, Any]:
+            return {"score_value": value, "rationale": "r"}
+
+        return parse
+
+    def_pos_true = CallableResponseHandler(parser=default_pos_for("true"))
+    def_pos_false = CallableResponseHandler(parser=default_pos_for("false"))
+    assert def_pos_true.get_identifier().hash != def_pos_false.get_identifier().hash
+
+    def_kw_true = CallableResponseHandler(parser=default_kw_for("true"))
+    def_kw_false = CallableResponseHandler(parser=default_kw_for("false"))
+    assert def_kw_true.get_identifier().hash != def_kw_false.get_identifier().hash
+
+    def unrepresentable_default(_: str, *, dep: object = object()) -> dict[str, Any]:
+        return {"score_value": str(dep), "rationale": "r"}
+
+    with pytest.raises(ValueError, match="parser_fingerprint is required"):
+        CallableResponseHandler(parser=unrepresentable_default)
+
+    class _BoundParser:
+        def __init__(self, verdict: str) -> None:
+            self.verdict = verdict
+
+        def parse(self, _: str) -> dict[str, Any]:
+            return {"score_value": self.verdict, "rationale": "r"}
+
+    class _SlottedBoundParser:
+        __slots__ = ("verdict",)
+
+        def __init__(self, verdict: str) -> None:
+            self.verdict = verdict
+
+        def parse(self, _: str) -> dict[str, Any]:
+            return {"score_value": self.verdict, "rationale": "r"}
+
+    class _ClassMethodParser:
+        verdict = "true"
+
+        @classmethod
+        def parse(cls, _: str) -> dict[str, Any]:
+            return {"score_value": cls.verdict, "rationale": "r"}
+
+    bound_true = CallableResponseHandler(parser=_BoundParser("true").parse)
+    bound_false = CallableResponseHandler(parser=_BoundParser("false").parse)
+    assert bound_true.get_identifier().hash != bound_false.get_identifier().hash
+
+    slotted_true = CallableResponseHandler(parser=_SlottedBoundParser("true").parse)
+    slotted_false = CallableResponseHandler(parser=_SlottedBoundParser("false").parse)
+    assert slotted_true.get_identifier().hash != slotted_false.get_identifier().hash
+
+    with pytest.raises(ValueError, match="parser_fingerprint is required"):
+        CallableResponseHandler(parser=_BoundParser(object()).parse)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="parser_fingerprint is required"):
+        CallableResponseHandler(parser=_ClassMethodParser.parse)
+
 
 def test_response_handler_default_build_identifier_uses_component_identity() -> None:
     handler = _MinimalResponseHandler()
     ident = handler.get_identifier()
     assert ident.class_name == "_MinimalResponseHandler"
     assert ident.class_module == __name__
+
+
+def _ty_check_probe(probe: Path) -> tuple[int, str]:
+    """Type-check ``probe`` with the repo's ``ty`` settings and return the exit code and output."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ty",
+            "check",
+            "--project",
+            str(Path(__file__).resolve().parents[3]),
+            "--python-version",
+            "3.11",
+            str(probe),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=TEST_WATCHDOG_SECONDS,
+        check=False,
+    )
+    return result.returncode, result.stdout + result.stderr
+
+
+def test_build_unvalidated_score_unknown_conflict_policy_keeps_rejecting() -> None:
+    """A policy outside CategoryConflictPolicy keeps the historical rejection of a category conflict."""
+    with pytest.raises(ValueError, match="^Category is present in the response and an argument$"):
+        _build_unvalidated_score(
+            parsed_response={"score_value": "true", "rationale": "r", "category": "violence"},
+            score_value_output_key="score_value",
+            rationale_output_key="rationale",
+            description_output_key="description",
+            metadata_output_key="metadata",
+            category_output_key="category",
+            scorer_identifier=SCORER_IDENTIFIER,
+            scored_prompt_id="00000000-0000-0000-0000-000000000000",
+            category="harm",
+            objective=None,
+            category_conflict_policy="future_policy",  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.parametrize("extend_enum", [False, True], ids=["current-enum", "extended-enum"])
+def test_build_unvalidated_score_dispatch_type_exhaustiveness(tmp_path: Path, *, extend_enum: bool) -> None:
+    """
+    The ``assert_never`` guard in ``_build_unvalidated_score`` makes ``ty`` flag a new ``CategoryConflictPolicy``.
+
+    The probe is built from the real enum and function source. The current enum must type-check
+    cleanly; with a temporary extra member ``ty`` must report exactly one error.
+    """
+    enum_source = inspect.getsource(CategoryConflictPolicy)
+    if extend_enum:
+        enum_source += '    FUTURE = "future"\n'
+    probe = tmp_path / "dispatch.py"
+    probe.write_text(
+        "\n".join(
+            [
+                "from __future__ import annotations",
+                "import uuid",
+                "from collections.abc import Sequence",
+                "from enum import Enum",
+                "from typing import TYPE_CHECKING, Any, assert_never",
+                "from pyrit.exceptions import InvalidJsonException",
+                "from pyrit.models import ComponentIdentifier, FloatFeedback, UnvalidatedScore",
+                enum_source,
+                inspect.getsource(_build_unvalidated_score),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    returncode, output = _ty_check_probe(probe)
+    assert returncode == (1 if extend_enum else 0), output
+    if extend_enum:
+        assert output.count("error[") == 1, output
+        assert "type-assertion-failure" in output, output
+        assert "assert_never(category_conflict_policy)" in output, output
+        assert "CategoryConflictPolicy.FUTURE" in output, output

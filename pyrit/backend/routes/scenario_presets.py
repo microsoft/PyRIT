@@ -19,36 +19,25 @@ Route structure:
 
 from typing import Annotated
 
-from azure.core.exceptions import AzureError
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 
 from pyrit.backend.middleware.auth import current_user_name, require_admin
 from pyrit.backend.models import (
     ProblemDetail,
+    ScenarioPresetInUseProblemDetail,
     ScenarioPresetListResponse,
     ScenarioPresetResponse,
     UpdateScenarioPresetRequest,
 )
 from pyrit.backend.models.common import IdentifierStr
+from pyrit.backend.models.scenario_presets import SCENARIO_PRESET_IN_USE_PROBLEM_TYPE
 from pyrit.backend.services import get_scenario_preset_service
 from pyrit.models import ResolveScenarioPresetRequest, ScenarioPreset
 from pyrit.models.catalog import RunScenarioRequest
-from pyrit.registry import ScenarioPresetConflictError, ScenarioPresetNameRegisteredError
+from pyrit.registry import ScenarioPresetConflictError, ScenarioPresetInUseError, ScenarioPresetNameRegisteredError
 
 router = APIRouter(prefix="/scenario-presets", tags=["scenario-presets"])
-
-
-def _storage_unavailable() -> HTTPException:
-    """
-    Create a sanitized response for unavailable preset storage.
-
-    Returns:
-        HTTPException: A service-unavailable response without SDK details.
-    """
-    return HTTPException(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail="Scenario preset storage is temporarily unavailable",
-    )
 
 
 def _not_found(name: str) -> HTTPException:
@@ -62,6 +51,30 @@ def _not_found(name: str) -> HTTPException:
         HTTPException: A not-found response naming the preset.
     """
     return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Scenario preset '{name}' not found")
+
+
+def _in_use_response(*, error: ScenarioPresetInUseError, request: Request) -> JSONResponse:
+    """
+    Build the problem response for a delete refused because scenario suites use the preset.
+
+    Args:
+        error: The refusal, naming the suites that use the preset or can't be read to check.
+        request: The incoming FastAPI request.
+
+    Returns:
+        JSONResponse: A 409 problem response of type ``SCENARIO_PRESET_IN_USE_PROBLEM_TYPE`` that lists the
+            suites, so a client can name them without re-reading the suites.
+    """
+    problem = ScenarioPresetInUseProblemDetail(
+        type=SCENARIO_PRESET_IN_USE_PROBLEM_TYPE,
+        title="Scenario preset in use",
+        status=status.HTTP_409_CONFLICT,
+        detail=str(error),
+        instance=str(request.url.path),
+        suite_names=error.suite_names,
+        unreadable_suite_names=error.unreadable_suite_names,
+    )
+    return JSONResponse(status_code=status.HTTP_409_CONFLICT, content=problem.model_dump(exclude_none=True))
 
 
 async def _load_preset_or_404_async(name: str) -> ScenarioPresetResponse:
@@ -79,8 +92,6 @@ async def _load_preset_or_404_async(name: str) -> ScenarioPresetResponse:
     """
     try:
         preset = await get_scenario_preset_service().get_preset_async(name=name)
-    except AzureError as exc:
-        raise _storage_unavailable() from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
 
@@ -106,10 +117,7 @@ async def list_scenario_presets(  # pyrit-async-suffix-exempt
     Returns:
         ScenarioPresetListResponse: The configured source and the stored presets.
     """
-    try:
-        return await get_scenario_preset_service().list_presets_async(include_estimates=include_estimates)
-    except AzureError as exc:
-        raise _storage_unavailable() from exc
+    return await get_scenario_preset_service().list_presets_async(include_estimates=include_estimates)
 
 
 @router.get(
@@ -177,8 +185,6 @@ async def create_scenario_preset(  # pyrit-async-suffix-exempt
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Scenario preset '{preset.name}' already exists",
         ) from exc
-    except AzureError as exc:
-        raise _storage_unavailable() from exc
 
 
 @router.put(
@@ -239,52 +245,65 @@ async def update_scenario_preset(  # pyrit-async-suffix-exempt
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Scenario preset '{name}' changed since it was read; re-read it and retry",
         ) from exc
-    except AzureError as exc:
-        raise _storage_unavailable() from exc
 
 
 @router.delete(
     "/{name}",
     status_code=status.HTTP_204_NO_CONTENT,
+    response_model=None,
     dependencies=[Depends(require_admin)],
     responses={
         404: {"model": ProblemDetail, "description": "Preset not found"},
-        409: {"model": ProblemDetail, "description": "The preset changed after it was read"},
+        409: {
+            "model": ScenarioPresetInUseProblemDetail,
+            "description": (
+                f"The preset changed after it was read, or (type {SCENARIO_PRESET_IN_USE_PROBLEM_TYPE}) scenario "
+                "suites use it or can't be read to check, named in suite_names and unreadable_suite_names"
+            ),
+        },
     },
 )
 async def delete_scenario_preset(  # pyrit-async-suffix-exempt
     name: IdentifierStr,
+    request: Request,
     expected_version: str | None = Query(None, description="Delete only if the stored preset still has this version"),
-) -> None:
+) -> JSONResponse | None:
     """
-    Delete one stored preset.
+    Delete one stored preset that no scenario suite uses.
 
     When the caller supplies ``expected_version`` the stored version must still match,
     so a delete confirmed against a stale read is reported instead of discarding an
-    edit the caller never saw.
+    edit the caller never saw. A preset a suite still names is not deleted, because
+    that suite could no longer launch, and neither is one while a stored suite can't
+    be read to check.
 
     Args:
         name: The preset name.
+        request: The incoming FastAPI request.
         expected_version: The version the caller read, or None to delete unconditionally.
 
+    Returns:
+        JSONResponse | None: The in-use problem response when suites use the preset, otherwise nothing.
+
     Raises:
-        HTTPException: 404 if no preset is stored, 409 if the stored version moved,
-            400 for an illegal name, 503 if storage fails.
+        HTTPException: 404 if no preset is stored, 409 if the stored version moved, 400 for an
+            illegal name, 503 if storage fails.
     """
     try:
         deleted = await get_scenario_preset_service().delete_preset_async(name=name, expected_version=expected_version)
+    except ScenarioPresetInUseError as exc:
+        return _in_use_response(error=exc, request=request)
     except ScenarioPresetConflictError:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Scenario preset '{name}' changed since it was read; re-read it and retry",
         ) from None
-    except (AzureError, TimeoutError) as exc:
-        raise _storage_unavailable() from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
 
     if not deleted:
         raise _not_found(name)
+    return None
 
 
 @router.post(
@@ -311,6 +330,9 @@ async def resolve_scenario_preset(  # pyrit-async-suffix-exempt
     so an edit landing between the preview and the launch is reported rather than
     quietly running a configuration the operator never confirmed.
 
+    The preset's objective scorer is bound here. The body's initializers are copied
+    into the result but do not run, so they cannot register that scorer first.
+
     Args:
         name: The preset name.
         body: The target and execution fields for this launch.
@@ -320,7 +342,7 @@ async def resolve_scenario_preset(  # pyrit-async-suffix-exempt
 
     Raises:
         HTTPException: 404 if no preset is stored, 409 if the stored version moved,
-            400 for an illegal name, 503 if storage fails.
+            400 for an illegal name or a preset scorer that cannot be bound, 503 if storage fails.
     """
     try:
         resolved = await get_scenario_preset_service().resolve_run_request_async(name=name, launch=body)
@@ -329,8 +351,6 @@ async def resolve_scenario_preset(  # pyrit-async-suffix-exempt
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Scenario preset '{name}' changed since it was read; re-read it and retry",
         ) from None
-    except AzureError as exc:
-        raise _storage_unavailable() from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
 
