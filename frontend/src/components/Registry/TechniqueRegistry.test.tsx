@@ -232,7 +232,7 @@ describe('TechniqueRegistry', () => {
     await user.keyboard('{ArrowUp}')
     await user.click(screen.getByRole('combobox', { name: 'Response converters' }))
     await user.click(screen.getByTestId('converter-option-rot13'))
-    await user.click(screen.getByRole('button', { name: 'Save technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(1))
     const request = techniques.createTechnique.mock.calls[0][0]
     expect(request).toMatchObject({ name: 'created', description: 'Custom settings', tags: ['mine', 'basic'], type: 'PromptSendingAttack', params: {
@@ -254,7 +254,7 @@ describe('TechniqueRegistry', () => {
     await user.type(screen.getByRole('textbox', { name: 'Adversarial system prompt' }), 'system')
     await user.type(screen.getByRole('textbox', { name: 'Adversarial seed prompt' }), 'seed')
     await user.type(screen.getByRole('textbox', { name: 'Adversarial per-turn prompt' }), 'turn')
-    await user.click(screen.getByRole('button', { name: 'Save technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalled())
     expect(techniques.createTechnique.mock.calls[0][0]).toMatchObject({
       adversarial_chat: 'local', adversarial_system_prompt: 'system', adversarial_seed_prompt: 'seed', adversarial_prompt_template: 'turn',
@@ -279,10 +279,10 @@ describe('TechniqueRegistry', () => {
     render(tree())
     const user = await openCreate()
     expect(screen.queryByRole('option', { name: 'ComplexAttack' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Save technique' })).toBeDisabled()
+    expect(await screen.findByRole('button', { name: 'Save technique' })).toBeDisabled()
     await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
     await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'all')
-    await user.click(screen.getByRole('button', { name: 'Save technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     await screen.findByText(/Do not use all, default, or types\./)
     expect(techniques.createTechnique).toHaveBeenCalledTimes(1)
   })
@@ -311,7 +311,7 @@ describe('TechniqueRegistry', () => {
     expect(screen.queryByLabelText('child')).not.toBeInTheDocument()
     await user.type(screen.getByRole('spinbutton', { name: 'limit' }), '0')
     await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'basic_settings')
-    await user.click(screen.getByRole('button', { name: 'Save technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(1))
     expect(techniques.createTechnique.mock.calls[0][0].params).toEqual({
       settings: { type: 'basic', parameters: { limit: 0 } },
@@ -365,7 +365,7 @@ describe('TechniqueRegistry', () => {
     const user = await openCreate()
     await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'first')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
-    await user.click(screen.getByRole('button', { name: 'Save technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     await screen.findByText('Name already exists')
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'New technique' })).toHaveFocus())
@@ -378,7 +378,7 @@ describe('TechniqueRegistry', () => {
     const user = await openCreate()
     await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'later')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
-    await user.click(screen.getByRole('button', { name: 'Save technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     await act(async () => { completeCreate?.(technique('later')) })
     expect(techniques.listTechniques).toHaveBeenCalledTimes(1)
@@ -400,7 +400,7 @@ describe('TechniqueRegistry', () => {
     const user = await openCreate()
     await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'previous_runtime')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
-    await user.click(screen.getByRole('button', { name: 'Save technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     mockRuntime = { generation: 2, ready: true }
     rerender(tree())
     await waitFor(() => expect(screen.getByText('New technique', { selector: 'button' })).toHaveFocus())
@@ -411,6 +411,20 @@ describe('TechniqueRegistry', () => {
     await act(async () => { completeCreate?.(technique('previous_runtime')) })
     expect(techniques.listTechniques).toHaveBeenCalledTimes(2)
     expect(screen.queryByText('previous_runtime description')).not.toBeInTheDocument()
+  })
+
+  it('says that expanding a name shows where the technique comes from', async () => {
+    const user = userEvent.setup()
+    render(tree())
+    const table = await screen.findByRole('table', { name: 'Registered techniques' })
+
+    expect(screen.getByText('Expand a name to view its identity')).toBeInTheDocument()
+    await user.click(within(table).getByRole('button', { name: /^Name.*information/i }))
+    expect(await screen.findByRole('note')).toHaveTextContent(
+      'The registry name used to select this technique for a run. Expand it to see where the technique comes from: '
+        + 'saved_technique comes back after the backend restarts or is reinitialized, from_configuration comes back '
+        + 'because the server registers it again, and temporary_technique is gone.',
+    )
   })
 
   it('shows where each technique comes from in its identity', async () => {
@@ -455,7 +469,7 @@ describe('TechniqueRegistry', () => {
     await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
     await user.click(screen.getByRole('combobox', { name: 'Request converters' }))
     await user.click(screen.getByTestId('converter-option-b64'))
-    expect(screen.getByRole('button', { name: 'Save technique' })).toBeEnabled()
+    expect(await screen.findByRole('button', { name: 'Save technique' })).toBeEnabled()
     await user.click(screen.getByRole('combobox', { name: 'Request converters' }))
     await user.click(screen.getByTestId('converter-option-rot13'))
 
@@ -472,7 +486,7 @@ describe('TechniqueRegistry', () => {
     })
   })
 
-  it('keeps the warning and buttons in place while edited values are checked again', async () => {
+  it('keeps the warning in place and decides nothing while edited values are checked again', async () => {
     const refusal = "Uses temporary converter 'rot13', which won't exist after a restart."
     const checks = holdTemporaryConverterChecks()
     render(tree())
@@ -480,16 +494,27 @@ describe('TechniqueRegistry', () => {
     await waitFor(() => expect(checks).toHaveLength(1))
     await act(async () => { checks[0].resolve({ not_saveable_reason: refusal }) })
     expect(screen.getByRole('status')).toHaveTextContent(`This technique can't be saved${refusal}`)
+    // A Temporary technique takes a name the saved-name rule refuses.
+    const name = screen.getByRole('textbox', { name: 'Registry name' })
+    await user.clear(name)
+    await user.type(name, 'Encoded')
 
     await user.type(screen.getByRole('spinbutton', { name: 'max_attempts_on_failure' }), '1')
 
-    // The last answer stays in view while the new values are checked, but it doesn't decide how they're saved.
+    // The last answer stays in view while the new values are checked, but it doesn't decide how they're created.
     expect(screen.getByRole('status')).toHaveTextContent(`Checking whether this technique can be saved...${refusal}`)
-    expect(screen.getByRole('button', { name: 'Save technique' })).toBeEnabled()
+    const checking = screen.getByRole('button', { name: 'Checking...' })
+    expect(checking).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByText(/Use lowercase letters/)).not.toBeInTheDocument()
+    await user.click(checking)
+    expect(techniques.createTechnique).not.toHaveBeenCalled()
     await waitFor(() => expect(checks).toHaveLength(2))
     await act(async () => { checks[1].resolve({ not_saveable_reason: refusal }) })
     expect(screen.getByRole('status')).toHaveTextContent(`This technique can't be saved${refusal}`)
-    expect(screen.getByRole('button', { name: 'Create as Temporary' })).toBeEnabled()
+    expect(screen.queryByText(/Use lowercase letters/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Create as Temporary' }))
+    await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(1))
+    expect(techniques.createTechnique.mock.calls[0][0]).toMatchObject({ name: 'Encoded', persist: false })
   })
 
   it('stops checking again when a recheck after a refusal fails, so saving reports its own refusal', async () => {
@@ -505,7 +530,7 @@ describe('TechniqueRegistry', () => {
     await act(async () => { checks[1].reject(new Error('Network Error')) })
 
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Save technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(1))
     expect(techniques.createTechnique.mock.calls[0][0]).toMatchObject({
       name: 'encoded', params: { max_attempts_on_failure: 1 }, request_converters: ['rot13'], persist: true,
@@ -523,7 +548,7 @@ describe('TechniqueRegistry', () => {
     await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'RedTeamingAttack')
 
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Save technique' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Checking...' })).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('creates a Temporary technique when its adversarial target is Temporary', async () => {
@@ -558,7 +583,7 @@ describe('TechniqueRegistry', () => {
       { type: 'PromptSendingAttack', params: {}, request_converters: ['b64'], response_converters: [] },
       expect.anything(),
     ))
-    expect(screen.getByRole('button', { name: 'Save technique' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Save technique' })).toBeInTheDocument()
   })
 
   it('keeps offering Save when the saveability check fails', async () => {
@@ -570,7 +595,7 @@ describe('TechniqueRegistry', () => {
     await waitFor(() => expect(techniques.checkSaveability).toHaveBeenCalled())
 
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Save technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(1))
     expect(techniques.createTechnique.mock.calls[0][0]).toMatchObject({ name: 'offline', persist: true })
   })
@@ -585,7 +610,7 @@ describe('TechniqueRegistry', () => {
     const user = await openCreate()
     await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'refused')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
-    await user.click(screen.getByRole('button', { name: 'Save technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
 
     // The cause and the Temporary note, each once.
     expect(await screen.findByRole('status')).toHaveTextContent(
@@ -595,7 +620,7 @@ describe('TechniqueRegistry', () => {
     expect(techniques.createTechnique.mock.calls[0][0]).toMatchObject({ persist: true })
     await user.type(screen.getByRole('spinbutton', { name: 'max_attempts_on_failure' }), '1')
     expect(screen.queryByText(/Refused\./)).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Save technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(2))
     expect(techniques.createTechnique.mock.calls[1][0]).toMatchObject({
       name: 'refused', params: { max_attempts_on_failure: 1 }, persist: true,
@@ -610,7 +635,7 @@ describe('TechniqueRegistry', () => {
     const user = await openCreate()
     await user.type(screen.getByRole('textbox', { name: 'Registry name' }), 'refused')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
-    await user.click(screen.getByRole('button', { name: 'Save technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     await user.click(await screen.findByRole('button', { name: 'Create as Temporary' }))
 
     await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(2))
@@ -628,20 +653,20 @@ describe('TechniqueRegistry', () => {
     await user.type(name, 'First')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
 
-    // The rule is given once, by the error, then the field's help.
+    // Once the check says it can be saved, the rule is given once, by the error, then the field's help.
+    expect(await screen.findByRole('button', { name: 'Save technique' })).toBeDisabled()
     expect(name).toHaveAccessibleDescription(
       'Use lowercase letters, digits and underscores, starting with a letter (max 64 characters). '
         + 'A unique name used to find and reuse this technique. Adding a technique does not run an attack.',
     )
-    expect(screen.getByRole('button', { name: 'Save technique' })).toBeDisabled()
     await user.clear(name)
     await user.type(name, 'first')
-    await user.click(screen.getByRole('button', { name: 'Save technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     expect(await screen.findByText("Technique 'first' already exists (names are case-insensitive)")).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Save technique' })).toBeDisabled()
+    expect(await screen.findByRole('button', { name: 'Save technique' })).toBeDisabled()
     await user.type(name, '_2')
     expect(screen.queryByText("Technique 'first' already exists (names are case-insensitive)")).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Save technique' })).toBeEnabled()
+    expect(await screen.findByRole('button', { name: 'Save technique' })).toBeEnabled()
   })
 
   it('shows a taken tag on Tags and lets it be changed and saved again', async () => {
@@ -656,17 +681,17 @@ describe('TechniqueRegistry', () => {
     const tags = screen.getByRole('textbox', { name: 'Tags' })
     await user.type(tags, 'first')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
-    await user.click(screen.getByRole('button', { name: 'Save technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
     await waitFor(() => expect(tags).toHaveAccessibleDescription(expect.stringContaining(taken)))
     expect(tags).toHaveAttribute('aria-invalid', 'true')
     expect(name).not.toHaveAccessibleDescription(expect.stringContaining(taken))
     expect(name).not.toHaveAttribute('aria-invalid', 'true')
-    expect(screen.getByRole('button', { name: 'Save technique' })).toBeDisabled()
+    expect(await screen.findByRole('button', { name: 'Save technique' })).toBeDisabled()
 
     await user.clear(tags)
     await user.type(tags, 'single_turn')
     expect(screen.queryByText(taken)).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Save technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
 
     await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(2))
     expect(techniques.createTechnique.mock.calls[1][0]).toMatchObject({ name: 'fresh', tags: ['single_turn'] })
@@ -680,7 +705,7 @@ describe('TechniqueRegistry', () => {
     const name = screen.getByRole('textbox', { name: 'Registry name' })
     await user.type(name, 'fresh')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
-    await user.click(screen.getByRole('button', { name: 'Save technique' }))
+    await user.click(await screen.findByRole('button', { name: 'Save technique' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent(taken)
     expect(name).not.toHaveAccessibleDescription(expect.stringContaining(taken))

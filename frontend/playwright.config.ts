@@ -140,8 +140,12 @@ export default defineConfig({
             `cd .. && uv run --no-sync python -m pyrit.backend.pyrit_backend ` +
             `--auth-mode local --host 127.0.0.1 --port ${E2E_BACKEND_PORT} --log-level warning ` +
             `--config-file "${SEEDED_BACKEND_CONFIG_FILE}"`,
-          // Deleting a saved entry takes an administrator, as on a trusted local development server.
-          env: { PYRIT_DEV_MODE: "true", PYRIT_ALLOW_UNAUTHENTICATED_ADMIN: "true" },
+          env: {
+            PYRIT_DEV_MODE: "true",
+            // Deleting a saved entry takes an administrator, as on a trusted local development server.
+            PYRIT_ALLOW_UNAUTHENTICATED_ADMIN: "true",
+            PYRIT_E2E_LISTED_KEY: "e2e-listed-key",
+          },
           url: `${E2E_BACKEND_URL}/api/health`,
           reuseExistingServer: false,
           timeout: 120_000,

@@ -3400,6 +3400,84 @@ class TestScenarioRunServiceListRuns:
         assert "/v1" not in serialized
         assert "password" not in serialized
 
+    async def test_history_reports_recorded_scorer_without_judge_endpoint(self, mock_memory) -> None:
+        judge = ComponentIdentifier(
+            class_name="OpenAIChatTarget",
+            class_module="tests",
+            endpoint="https://judge.example.test/v1?api-key=judge-secret",
+        )
+        refusal = ComponentIdentifier(
+            class_name="SelfAskRefusalScorer", class_module="tests", children={"prompt_target": judge}
+        )
+        scorer = ComponentIdentifier(
+            class_name="TrueFalseInverterScorer", class_module="tests", children={"sub_scorers": [refusal]}
+        )
+        record = replace(
+            _make_history_record(result_id="sr-scorer", run_state=ScenarioRunState.COMPLETED),
+            objective_scorer_identifier=scorer.model_dump(mode="json"),
+        )
+        mock_memory.get_scenario_run_history_page_async = AsyncMock(return_value=([record], {}, False))
+
+        summary = (await ScenarioRunService().list_runs_async()).items[0]
+
+        assert summary.scorer is not None
+        assert summary.scorer.scorer_type == "TrueFalseInverterScorer"
+        assert summary.scorer.display_type == "TrueFalseInverterScorer(SelfAskRefusalScorer)"
+        assert summary.scorer.identifier_hash == scorer.hash
+        assert "judge" not in summary.model_dump_json()
+
+    async def test_history_prefers_the_scorer_in_the_scenario_identifier(self, mock_memory) -> None:
+        judge = ComponentIdentifier(
+            class_name="OpenAIChatTarget",
+            class_module="tests",
+            endpoint="https://judge.example.test/v1?api-key=judge-secret",
+        )
+        identified = ComponentIdentifier(
+            class_name="SelfAskRefusalScorer", class_module="tests", children={"prompt_target": judge}
+        )
+        legacy = ComponentIdentifier(class_name="SubStringScorer", class_module="tests")
+        scenario_result = make_scenario_result(objective_scorer_identifier=identified, attack_results={})
+        record = replace(
+            _make_history_record(result_id="sr-identified-scorer", run_state=ScenarioRunState.COMPLETED),
+            scenario_identifier=scenario_result.scenario_identifier.model_dump(mode="json"),
+            objective_scorer_identifier=legacy.model_dump(mode="json"),
+        )
+        mock_memory.get_scenario_run_history_page_async = AsyncMock(return_value=([record], {}, False))
+
+        summary = (await ScenarioRunService().list_runs_async()).items[0]
+
+        assert summary.scorer is not None
+        assert summary.scorer.scorer_type == "SelfAskRefusalScorer"
+        assert summary.scorer.identifier_hash == identified.hash
+        assert "judge" not in summary.model_dump_json()
+
+    async def test_history_scorer_is_none_when_run_recorded_none(self, mock_memory) -> None:
+        record = _make_history_record(result_id="sr-no-scorer", run_state=ScenarioRunState.COMPLETED)
+        mock_memory.get_scenario_run_history_page_async = AsyncMock(return_value=([record], {}, False))
+
+        summary = (await ScenarioRunService().list_runs_async()).items[0]
+
+        assert summary.scorer is None
+        assert summary.scorer_error is None
+
+    async def test_history_reports_invalid_scorer_record_without_changing_run_status(self, mock_memory) -> None:
+        record = replace(
+            _make_history_record(result_id="sr-bad-scorer", run_state=ScenarioRunState.COMPLETED),
+            objective_scorer_identifier={
+                "class_name": "SubStringScorer",
+                "class_module": "tests",
+                "children": "judge-secret",
+            },
+        )
+        mock_memory.get_scenario_run_history_page_async = AsyncMock(return_value=([record], {}, False))
+
+        summary = (await ScenarioRunService().list_runs_async()).items[0]
+
+        assert summary.scorer is None
+        assert summary.scorer_error == "children: Input should be a valid dictionary"
+        assert summary.status == ScenarioRunState.COMPLETED
+        assert "judge-secret" not in summary.model_dump_json()
+
     async def test_history_falls_back_honestly_for_incomplete_persisted_plan(self, mock_memory) -> None:
         record = _make_history_record(result_id="sr-legacy", run_state=ScenarioRunState.COMPLETED)
         record = replace(
@@ -4995,6 +5073,26 @@ class TestScenarioRunServiceGetResults:
 
         assert result is db_result
         assert result.attack_results["base64_attack"][0].outcome == AttackOutcome.SUCCESS
+
+    @pytest.mark.parametrize("run_state", [ScenarioRunState.FAILED, ScenarioRunState.CANCELLED])
+    async def test_partial_artifacts_do_not_weaken_completed_results_contract_async(
+        self, mock_memory, run_state
+    ) -> None:
+        db_result = _make_db_scenario_result(result_id="partial-run", run_state=run_state)
+        mock_memory.get_scenario_results_async = AsyncMock(return_value=[db_result])
+        service = ScenarioRunService()
+        assert await service.get_run_artifacts_async(scenario_result_id="partial-run") is db_result
+        with pytest.raises(ValueError, match="only available for completed runs"):
+            await service.get_run_results_async(scenario_result_id="partial-run")
+
+    @pytest.mark.parametrize(
+        "run_state", [ScenarioRunState.CREATED, ScenarioRunState.QUEUED, ScenarioRunState.IN_PROGRESS]
+    )
+    async def test_artifacts_reject_active_runs_async(self, mock_memory, run_state) -> None:
+        db_result = _make_db_scenario_result(result_id="active-run", run_state=run_state)
+        mock_memory.get_scenario_results_async = AsyncMock(return_value=[db_result])
+        with pytest.raises(ValueError, match="only available for terminal runs"):
+            await ScenarioRunService().get_run_artifacts_async(scenario_result_id="active-run")
 
 
 class TestScenarioRunServiceProgressReporting:

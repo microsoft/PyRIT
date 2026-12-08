@@ -13,7 +13,7 @@ from typing import Any
 
 import matplotlib as mpl
 import yaml
-from PIL import Image
+from PIL import Image, ImageFont
 
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter import (
@@ -291,6 +291,9 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
     code_attack_templates[1].write_text(
         code_attack.replace("{{ wrapped_input }}", "{{ wrapped_input }} ", 1), encoding="utf-8"
     )
+    font = ImageFont.load_default(size=32)
+    for name in ("first_font.ttf", "second_font.otf"):
+        (folder / name).write_bytes(font.font_bytes)
     return {
         "FencedCodeConverter.languages": (["python"], ["py"], ["python", "javascript"]),
         "img_to_add": (pngs[0], pngs[1], str(other_png)),
@@ -333,6 +336,10 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
             (0, 0, 10, 11),
         ),
         "AddImageTextConverter.font_size": (16, (18, 30), (19, 30), (18, 31)),
+        "TextToImageConverter.font": (
+            folder / "first_font.ttf",
+            folder / "second_font.otf",
+        ),
         "CodeAttackConverter.template": code_attack_templates,
         "CodeAttackConverter.encoding": tuple(CodeAttackConverter.Encoding),
         "ScientificTranslationConverter.mode": ("academic", "technical"),

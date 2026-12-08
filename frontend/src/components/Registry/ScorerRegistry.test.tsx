@@ -23,7 +23,7 @@ const scorers: ScorerInstance[] = [
 describe('ScorerRegistry', () => {
   beforeEach(() => { window.localStorage.clear() })
 
-  it('browses existing scorers and saves a personal default without a create action', async () => {
+  it('browses existing scorers, saves a personal default, and offers scorer creation', async () => {
     const user = userEvent.setup()
     const onRefresh = jest.fn()
     const rendered = render(<FluentProvider theme={webLightTheme}><UserPreferencesProvider accountKey="alice">
@@ -34,7 +34,7 @@ describe('ScorerRegistry', () => {
     expect(within(binary).getByText('judge')).toBeVisible()
     expect(within(binary).queryByText('scale')).not.toBeInTheDocument()
     expect(within(scale).getByText('scale')).toBeVisible()
-    expect(screen.queryByRole('button', { name: /add|new|create/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'New Scorer' })).toBeEnabled()
     expect(screen.queryByRole('option', { name: /scale/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('option', { name: /criteria/ })).not.toBeInTheDocument()
     expect(screen.getByText('ScaleScorer')).toBeVisible()
@@ -87,7 +87,7 @@ describe('ScorerRegistry', () => {
       .toEqual(['Delete saved scorer saved_judge'])
   })
 
-  it('moves focus to the page heading after a saved scorer is deleted', async () => {
+  it('moves focus to New Scorer after a saved scorer is deleted', async () => {
     const user = userEvent.setup()
     jest.spyOn(savedEntriesApi, 'get').mockResolvedValue({
       kind: 'scorers', name: 'saved_judge', version: 'v1', problem: null,
@@ -109,7 +109,7 @@ describe('ScorerRegistry', () => {
     rerender(tree([]))
 
     expect(deleteEntry).toHaveBeenCalledWith('scorers', 'saved_judge', 'v1')
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Scorer Registry' })).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New Scorer' })).toHaveFocus())
     jest.restoreAllMocks()
   })
 
