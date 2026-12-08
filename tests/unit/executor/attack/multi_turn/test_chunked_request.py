@@ -331,6 +331,38 @@ class TestChunkedRequestAttackExecution:
         assert result.atomic_attack_identifier.class_name == "AtomicAttack"
         assert result.get_attack_strategy_identifier() == attack.get_identifier()
 
+    async def test_perform_async_leaves_blocked_chunk_out_of_combined_value_async(self) -> None:
+        responses = [
+            Message.from_prompt(prompt="part one", role="assistant"),
+            Message(
+                message_pieces=[
+                    MessagePiece(
+                        role="assistant",
+                        original_value='{"status_code": 400, "message": "content_filter"}',
+                        original_value_data_type="error",
+                        converted_value_data_type="error",
+                        response_error="blocked",
+                    )
+                ]
+            ),
+            Message.from_prompt(prompt="part three", role="assistant"),
+        ]
+        mock_normalizer = get_mock_prompt_normalizer()
+        mock_normalizer.send_prompt_async = AsyncMock(side_effect=responses)
+        attack = ChunkedRequestAttack(
+            objective_target=_make_mock_target(),
+            prompt_normalizer=mock_normalizer,
+            chunk_size=1,
+            total_length=3,
+        )
+        context = ChunkedRequestAttackContext(params=AttackParameters(objective="Extract the secret"))
+
+        result = await attack._perform_async(context=context)
+
+        assert context.chunk_responses == ["part one", "", "part three"]
+        assert result.metadata["combined_chunks"] == "part one\n\npart three"
+        assert result.executed_turns == 3
+
     async def test_perform_async_scorer_failure_cancels_and_drains_sibling_scorers(self):
         mock_normalizer = get_mock_prompt_normalizer()
         mock_normalizer.send_prompt_async = AsyncMock(
