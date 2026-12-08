@@ -283,7 +283,9 @@ converter type that needs an uploaded file, a converter with an uploaded file, o
 one that uses a Temporary target is created as **Temporary** instead, and the
 dialog says why.
 **Add to registry** on a converter's changed settings, in chat or in a technique
-edit, adds a Temporary copy under a new name. The Converters and Scorers tables
+edit, saves a copy under a new name that comes back after a restart, rebuilt from the original
+converter with your changes; a copy of a Temporary converter is created as
+**Temporary** instead, and the dialog says why. The Converters and Scorers tables
 show where each entry comes from the same way, such as `saved_converter` or
 `from_configuration`; scorers can be saved through the API.
 

@@ -70,6 +70,13 @@ class ComponentRecipe(_RegistryRecipe):
         max_length=MAX_ITEMS,
         description="Constructor parameters as the API accepted them; other entries are named, never embedded",
     )
+    source: _Identifier | None = Field(
+        None,
+        description=(
+            "For a converter copy made with Add to registry, the converter it copies. The copy is rebuilt from that "
+            "converter at every start with params as its changes, so its connection settings aren't stored"
+        ),
+    )
     owner: SavedEntryOwner | None = Field(None, description="Who saved the entry; None when sign-in is off")
 
 
@@ -126,7 +133,9 @@ class StoredRecipe(BaseModel):
         """
         Reject a recipe filed under a registry it doesn't fit.
 
-        A technique recipe belongs only under techniques, and only a target has an ``auth_mode``.
+        A technique recipe belongs only under techniques, only a target has an ``auth_mode``, and only a converter
+        has a ``source``: restore rebuilds a copy only for converters, so a target or scorer with one would skip
+        the checks a saved entry gets.
 
         Returns:
             StoredRecipe: The stored recipe.
@@ -141,6 +150,9 @@ class StoredRecipe(BaseModel):
         has_auth_mode = isinstance(self.recipe, ComponentRecipe) and self.recipe.auth_mode is not None
         if has_auth_mode and self.ref.kind is not RegistryRecipeKind.TARGETS:
             raise ValueError(f"Only a saved target has an auth_mode, not a saved {self.ref.kind.value} entry")
+        has_source = isinstance(self.recipe, ComponentRecipe) and self.recipe.source is not None
+        if has_source and self.ref.kind is not RegistryRecipeKind.CONVERTERS:
+            raise ValueError(f"Only a saved converter has a source, not a saved {self.ref.kind.value} entry")
         return self
 
 
