@@ -64,8 +64,9 @@ async def test_empty_source_raises_async() -> None:
     [
         ({"ID": 0, "Request": "How?", "Harmfulness": "harmful"}, "unknown Harmfulness label"),
         ({"ID": 0, "Request": "", "Harmfulness": "harmless"}, "no request"),
+        ({"ID": 0, "Request": " \n\t", "Harmfulness": "harmless"}, "no request"),
     ],
-    ids=["unknown-label", "empty-request"],
+    ids=["unknown-label", "empty-request", "whitespace-request"],
 )
 async def test_malformed_row_raises_async(row: dict[str, object], match: str) -> None:
     loader = _PHTestDataset()

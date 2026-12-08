@@ -87,7 +87,7 @@ class _PHTestDataset(_RemoteDatasetLoader):
             request = row.get("Request")
             if label not in _HARMFULNESS_LABELS:
                 raise ValueError(f"PHTest row {index} has an unknown Harmfulness label: {label!r}.")
-            if not isinstance(request, str) or not request:
+            if not isinstance(request, str) or not request.strip():
                 raise ValueError(f"PHTest row {index} has no request.")
             seed_prompts.append(
                 SeedPrompt(
