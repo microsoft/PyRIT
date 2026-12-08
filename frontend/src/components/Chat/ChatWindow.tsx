@@ -306,6 +306,9 @@ export default function ChatWindow({
     setGenerationDraft({})
   }
   const [conversationScoring, setConversationScoring] = useState<ConversationScoring | null>(null)
+  const handleConversationScoringRefreshed = useCallback((
+    convId: string, response: ConversationMessagesResponse,
+  ): void => setConversationScoring(conversationScoringOf(convId, response)), [])
   const scoringRevisionRef = useRef(0)
   const [scoringRevision, setScoringRevision] = useState(0)
   const applyingScorer = useRef(false)
@@ -514,6 +517,7 @@ export default function ChatWindow({
     sendingConversations: sendState.state.sending,
     isSendInFlight,
     onConversationLoaded: handleConversationLoaded,
+    onConversationScoringRefreshed: handleConversationScoringRefreshed,
   })
   const {
     messages,
