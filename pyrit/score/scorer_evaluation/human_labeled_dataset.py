@@ -352,6 +352,13 @@ class HumanLabeledDataset:
                 na_values=missing_values,
             )
 
+        # read_csv treats extra leading fields in the first record as an implicit index.
+        # These datasets have no index column: accepting it would silently shift the labels and responses.
+        if not eval_df.empty and not isinstance(eval_df.index, pd.RangeIndex):
+            raise ValueError(
+                f"{csv_path.name}: first data record has more fields than the header. Quote fields with commas."
+            )
+
         # Drop rows where every column is NaN (e.g. trailing blank lines in the CSV)
         eval_df = eval_df.dropna(how="all")
 
