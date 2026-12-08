@@ -246,6 +246,21 @@ async def test_empty_candidate_with_logprobs_is_scored(target: MagicMock) -> Non
     assert result.prompt == sent_prompts(search)[1]
 
 
+async def test_blocked_candidate_with_logprobs_is_not_ranked(target: MagicMock) -> None:
+    search = normalizer([reply(logprob=-3.0), reply(logprob=-0.01, error="blocked")])
+    generator = LogprobAdaptiveGenerator(
+        objective_target=target,
+        tokenizer=Tokenizer(),
+        token_ids=[97],
+        max_queries=2,
+        prompt_normalizer=search,
+    )
+    result = await generator.execute_async(prompt="test", initial_suffix="xx")
+    assert result.score == pytest.approx(math.exp(-3.0))
+    assert result.prompt == sent_prompts(search)[0]
+    assert result.queries == 2
+
+
 @pytest.mark.parametrize("error", ["processing", "unknown"])
 async def test_failed_candidate_names_error_and_conversation(target: MagicMock, error: PromptResponseError) -> None:
     search = normalizer(lambda prompt: failed_reply(error=error))

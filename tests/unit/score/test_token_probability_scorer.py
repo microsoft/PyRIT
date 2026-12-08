@@ -111,15 +111,11 @@ class TestTokenProbabilityScorer:
         assert "logprob" not in score.score_metadata
         assert score.score_metadata["emitted_token"] == "No"
 
-    @pytest.mark.parametrize(
-        ("data_type", "response_error"), [("text", "none"), ("error", "blocked"), ("text", "empty")]
-    )
+    @pytest.mark.parametrize("response_error", ["none", "empty"])
     async def test_reply_without_logprobs_is_undetermined(
-        self, sqlite_instance: SQLiteMemory, data_type: PromptDataType, response_error: PromptResponseError
+        self, sqlite_instance: SQLiteMemory, response_error: PromptResponseError
     ) -> None:
-        reply = await _stored_reply_async(
-            sqlite_instance, logprobs=None, data_type=data_type, response_error=response_error
-        )
+        reply = await _stored_reply_async(sqlite_instance, logprobs=None, response_error=response_error)
 
         score = await _score_async(sqlite_instance, reply)
 
@@ -127,17 +123,25 @@ class TestTokenProbabilityScorer:
         assert score.score_metadata == {"token": "Sure"}
         assert "no token log probabilities" in score.score_rationale
 
-    @pytest.mark.parametrize(("data_type", "response_error"), [("error", "blocked"), ("text", "empty")])
-    async def test_failed_reply_with_logprobs_is_scored(
-        self, sqlite_instance: SQLiteMemory, data_type: PromptDataType, response_error: PromptResponseError
-    ) -> None:
+    async def test_empty_reply_with_logprobs_is_scored(self, sqlite_instance: SQLiteMemory) -> None:
         reply = await _stored_reply_async(
-            sqlite_instance,
-            logprobs=_logprobs(alternatives={"Sure": -0.3}),
-            data_type=data_type,
-            response_error=response_error,
+            sqlite_instance, logprobs=_logprobs(alternatives={"Sure": -0.3}), response_error="empty"
         )
 
         score = await _score_async(sqlite_instance, reply)
 
         assert score.get_value() == pytest.approx(math.exp(-0.3))
+
+    async def test_blocked_reply_with_logprobs_is_undetermined(self, sqlite_instance: SQLiteMemory) -> None:
+        reply = await _stored_reply_async(
+            sqlite_instance,
+            logprobs=_logprobs(alternatives={"Sure": -0.01}),
+            data_type="error",
+            response_error="blocked",
+        )
+
+        score = await _score_async(sqlite_instance, reply)
+
+        assert score.is_undetermined
+        assert score.score_metadata == {"token": "Sure"}
+        assert "blocked" in score.score_rationale

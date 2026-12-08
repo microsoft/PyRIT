@@ -78,7 +78,7 @@ class LogprobAdaptiveGenerator(PromptGeneratorStrategy[LogprobAdaptiveContext, L
     default, ``TokenProbabilityScorer`` scores the probability of ``target_token`` at the
     first output position; this is not a full-continuation likelihood. Configure the target
     for one output token to minimize search cost. An undetermined score, such as a target
-    token outside the returned alternatives or a blocked or empty reply without log
+    token outside the returned alternatives, a blocked reply, or an empty reply without log
     probabilities, ranks below every value and still counts toward the query budget.
     Validate the returned prompt independently through ``PromptSendingAttack``.
     The query budget counts candidate evaluations; target-level transport retries may
@@ -252,8 +252,10 @@ class LogprobAdaptiveGenerator(PromptGeneratorStrategy[LogprobAdaptiveContext, L
         """
         Send one candidate and return the search scorer's value for its reply.
 
-        A blocked or empty reply is an expected search outcome; the scorer reads it like
-        any other reply, so it counts toward the budget without stopping the search.
+        A blocked or empty reply is an expected search outcome; it counts toward the budget
+        without stopping the search, and the search scorer decides its value. The default
+        scorer leaves a blocked reply undetermined and scores an empty reply from its log
+        probabilities when present.
 
         Returns:
             float | None: The best determined score value, or None when every score was undetermined.

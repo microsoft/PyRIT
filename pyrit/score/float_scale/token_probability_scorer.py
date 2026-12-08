@@ -20,8 +20,8 @@ class TokenProbabilityScorer(MessageFloatScaleScorer):
 
     A token outside the returned alternatives has an unknown probability, not zero, so its score is
     undetermined. The score is also undetermined when the provider reports the ``-9999`` sentinel
-    for the token, or when the reply has no log probabilities, such as a blocked or empty reply
-    without them. A blocked or empty reply that carries log probabilities is scored from them.
+    for the token, when the reply was blocked, even if it carries log probabilities, or when the
+    reply has no log probabilities. An empty reply that carries log probabilities is scored from them.
 
     The score metadata keeps the scored ``token``, and when log probabilities are present, the
     ``emitted_token``, the observed ``top_logprobs`` as a JSON list, and the token's ``logprob``.
@@ -61,7 +61,7 @@ class TokenProbabilityScorer(MessageFloatScaleScorer):
 
     def _build_scoring_message(self, *, message: Message) -> Message | None:
         """
-        Keep a blocked or empty reply, because its log probabilities can still be read.
+        Keep a blocked or empty reply, so it gets a score instead of being skipped.
 
         Args:
             message (Message): The acquired message.
@@ -86,6 +86,16 @@ class TokenProbabilityScorer(MessageFloatScaleScorer):
         """
         objective = expectation.objective if expectation else None
         metadata: dict[str, str | int | float] = {"token": self._token}
+        if message_piece.response_error == "blocked":
+            return [
+                self._build_undetermined_score(
+                    rationale="The reply was blocked, so the token's probability is unknown.",
+                    description="Blocked reply",
+                    message_piece_id=message_piece.id,
+                    objective=objective,
+                    score_metadata=metadata,
+                )
+            ]
         probabilities = TokenLogprobs.from_metadata(metadata=message_piece.prompt_metadata)
         if probabilities is None or not probabilities.content:
             return [
