@@ -3,6 +3,7 @@
 
 """The bounded local tool loop shared by targets that execute tools themselves."""
 
+import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -18,6 +19,7 @@ from pyrit.models import (
     ToolLoopStopReason,
     construct_response_from_request,
 )
+from pyrit.prompt_target.common.target_send_context import _record_tool_round
 from pyrit.prompt_target.common.tool_provider import Tool, ToolInfrastructureError
 
 logger = logging.getLogger(__name__)
@@ -194,6 +196,10 @@ async def run_tool_loop_async(
     Send failures and tool exceptions other than ``ToolInfrastructureError`` propagate. Every early stop
     answers the pending calls and ends with an error response carrying a ``ToolLoopStop`` reason.
 
+    Each round whose calls ran goes to the send's ``TargetSendContext.record_tool_round`` once every call
+    has a result. If a tool raises or the turn is cancelled mid-round, the calls that had not finished
+    are answered without running and the round is recorded before the error propagates.
+
     Args:
         conversation: The conversation to send, ending with the request.
         request_piece: The request the turn answers.
@@ -204,6 +210,9 @@ async def run_tool_loop_async(
 
     Returns:
         Every response and tool result for the normalizer to persist, in order.
+
+    Raises:
+        asyncio.CancelledError: If the turn is cancelled, after a round it cut short is recorded.
     """
     working = list(conversation)
     responses: list[Message] = []
@@ -237,9 +246,17 @@ async def run_tool_loop_async(
             return responses
         rounds += 1
 
-        tool_messages, failure = await _execute_round_async(
-            calls=calls, dispatch_async=dispatch_async, reference_piece=request_piece
-        )
+        tool_messages: list[Message] = []
+        try:
+            failure = await _execute_round_async(
+                calls=calls, dispatch_async=dispatch_async, reference_piece=request_piece, messages=tool_messages
+            )
+        except (Exception, asyncio.CancelledError):
+            unfinished = calls[len(tool_messages) :]
+            tool_messages.extend(_answer_unfinished(calls=unfinished, reference_piece=request_piece))
+            _record_tool_round([result, *tool_messages])
+            raise
+        _record_tool_round([result, *tool_messages])
         working.extend(tool_messages)
         responses.extend(tool_messages)
         if failure is not None:
@@ -253,15 +270,17 @@ async def _execute_round_async(
     calls: Sequence[PendingToolCall],
     dispatch_async: Callable[[PendingToolCall], Awaitable[ToolDispatchResult]],
     reference_piece: MessagePiece,
-) -> tuple[list[Message], str | None]:
+    messages: list[Message],
+) -> str | None:
     """
-    Run one response's calls in order, stopping at a tool infrastructure failure.
+    Run one response's calls in order, adding one result message per call to ``messages``.
+
+    Stops at a tool infrastructure failure. The calls not yet run then get error results, so every
+    call is answered.
 
     Returns:
-        One result message per call, and why the turn must end, or None to continue. After a
-        failure, the calls not yet run get error results, so every call is answered.
+        Why the turn must end, or None to continue.
     """
-    messages: list[Message] = []
     for index, call in enumerate(calls):
         try:
             result = await dispatch_async(call)
@@ -281,9 +300,24 @@ async def _execute_round_async(
                     reference_piece=reference_piece,
                 )
             )
-            return messages, f"Tool {call.name!r} could not run: {error}"
+            return f"Tool {call.name!r} could not run: {error}"
         messages.append(_tool_message(result=result, call=call, reference_piece=reference_piece))
-    return messages, None
+    return None
+
+
+def _answer_unfinished(*, calls: Sequence[PendingToolCall], reference_piece: MessagePiece) -> list[Message]:
+    # The first call was running when the turn ended, so it may have run.
+    running = ToolDispatchResult(
+        output={"error": "turn_ended", "message": "The turn ended before this call finished."}, invoked=True
+    )
+    return [
+        _tool_message(result=running, call=calls[0], reference_piece=reference_piece),
+        *_answer_without_running(
+            calls=calls[1:],
+            output={"error": "turn_ended", "message": "The turn ended before this call ran."},
+            reference_piece=reference_piece,
+        ),
+    ]
 
 
 def _answer_without_running(

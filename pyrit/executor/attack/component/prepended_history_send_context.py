@@ -6,6 +6,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from pyrit.prompt_target.common.target_send_context import TargetSendContext
+
 if TYPE_CHECKING:
     import uuid
 
@@ -13,7 +15,7 @@ if TYPE_CHECKING:
 
 
 @dataclass(slots=True)
-class PrependedHistorySendContext:
+class PrependedHistorySendContext(TargetSendContext):
     """
     Per-execution state for delivering persisted bootstrap history.
 
