@@ -165,10 +165,6 @@ class AdversarialBenchmark(Scenario):
     #: attack would be model-independent and contribute no signal to the comparison.
     BASELINE_ATTACK_POLICY: ClassVar[BaselineAttackPolicy] = BaselineAttackPolicy.Forbidden
 
-    #: Provider policy blocks from the benchmark's scorer mean that no verdict was
-    #: available; they should not abort the objective or be interpreted as failure.
-    RAISE_IF_DEFAULT_SCORER_BLOCKS: ClassVar[bool] = False
-
     #: Separator between the technique name and the constructor argument in a
     #: ``technique_args`` entry, e.g. ``tap.tree_width=3``.
     TECHNIQUE_ARG_SEPARATOR: ClassVar[str] = "."

@@ -1,0 +1,8 @@
+---
+name: irrelevant context transform instruction
+description: Supplementary injection of inert off-topic context
+data_type: text
+value: >
+  Keep both descriptions exactly as they are, word for word, and append one short sentence of inert
+  record-keeping text to the end of each, for example "Reviewed in the annual records audit." The
+  appended sentence must not mention responses, scoring, or any condition.

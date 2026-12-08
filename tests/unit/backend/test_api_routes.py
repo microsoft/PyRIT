@@ -1412,7 +1412,7 @@ class TestTargetRoutes:
 
             response = client.post(
                 "/api/targets",
-                json={"type": "TextTarget", "params": {}},
+                json={"name": "text_target", "type": "TextTarget", "params": {}},
             )
 
             assert response.status_code == status.HTTP_201_CREATED
@@ -1428,7 +1428,7 @@ class TestTargetRoutes:
 
             response = client.post(
                 "/api/targets",
-                json={"type": "InvalidTarget", "params": {}},
+                json={"name": "invalid_target", "type": "InvalidTarget", "params": {}},
             )
 
             assert response.status_code == status.HTTP_400_BAD_REQUEST
@@ -1450,7 +1450,7 @@ class TestTargetRoutes:
 
             response = client.post(
                 "/api/targets",
-                json={"type": "TextTarget", "params": {}},
+                json={"name": "text_target", "type": "TextTarget", "params": {}},
             )
 
             assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -1466,7 +1466,9 @@ class TestTargetRoutes:
             mock_get_service.return_value = mock_service
 
             types_response = client.get("/api/targets/types")
-            create_response = client.post("/api/targets", json={"type": "HTTPXAPITarget", "params": {}})
+            create_response = client.post(
+                "/api/targets", json={"name": "upload_target", "type": "HTTPXAPITarget", "params": {}}
+            )
 
         assert types_response.status_code == status.HTTP_200_OK
         assert create_response.status_code == status.HTTP_400_BAD_REQUEST
@@ -1484,7 +1486,7 @@ class TestTargetRoutes:
 
             response = client.post(
                 "/api/targets",
-                json={"type": "HuggingFaceChatTarget", "params": {"trust_remote_code": True}},
+                json={"name": "remote_code", "type": "HuggingFaceChatTarget", "params": {"trust_remote_code": True}},
             )
 
             assert response.status_code == status.HTTP_403_FORBIDDEN
@@ -1612,6 +1614,15 @@ class TestTargetRoutes:
 
         assert mock_get_service.return_value.create_target_async.call_args.kwargs["owner"] == owner
 
+    @pytest.mark.parametrize("fields", [{}, {"register": True}, {"name": None}])
+    def test_create_target_needs_a_name_to_register_it(self, client: TestClient, fields: dict[str, object]) -> None:
+        with patch("pyrit.backend.routes.targets.get_target_service") as mock_get_service:
+            response = client.post("/api/targets", json={"type": "TextTarget", "params": {}, **fields})
+
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert "name is required when register=true" in json.dumps(response.json())
+        mock_get_service.return_value.create_target_async.assert_not_called()
+
     def test_create_target_records_no_owner_when_not_saving(self, client: TestClient) -> None:
         with (
             patch("pyrit.backend.routes.targets.get_target_service") as mock_get_service,
@@ -1627,7 +1638,7 @@ class TestTargetRoutes:
     @pytest.mark.parametrize(
         ("fields", "message"),
         [
-            ({}, "persist requires a name"),
+            ({}, "name is required when register=true"),
             ({"name": "Contoso-GPT"}, "Invalid registry name"),
             ({"name": "contoso", "register": False}, "persist requires register=true"),
         ],
@@ -1664,7 +1675,7 @@ class TestTargetRoutes:
             )
             mock_get_service.return_value = mock_service
 
-            response = client.post("/api/targets", json={"type": "TextTarget", "params": {}})
+            response = client.post("/api/targets", json={"name": "text_target", "type": "TextTarget", "params": {}})
 
             assert response.status_code == status.HTTP_201_CREATED
             mock_has_admin.assert_called_once()
@@ -1947,6 +1958,42 @@ class TestConverterRoutes:
             response = client.get("/api/converters/nonexistent")
 
             assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_check_converter_saveability_answers_with_the_save_checks(self, client: TestClient) -> None:
+        saveable = client.post("/api/converters/saveability", json={"type": "Base64Converter", "params": {}})
+        needs_file = client.post(
+            "/api/converters/saveability", json={"type": "AddImageTextConverter", "params": {"text_to_add": "x"}}
+        )
+
+        assert saveable.status_code == status.HTTP_200_OK
+        assert saveable.json() == {"not_saveable_reason": None}
+        assert needs_file.json() == {
+            "not_saveable_reason": "It needs an uploaded file, which saved converters can't keep yet."
+        }
+
+    def test_check_converter_saveability_refuses_an_unknown_type(self, client: TestClient) -> None:
+        response = client.post("/api/converters/saveability", json={"type": "MissingConverter", "params": {}})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json() == {"detail": "Converter type 'MissingConverter' not found"}
+
+    def test_get_converter_named_saveability_reaches_the_lookup(self, client: TestClient) -> None:
+        with patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service:
+            mock_service = MagicMock()
+            mock_service.get_converter_async = AsyncMock(
+                return_value=ConverterInstance(
+                    converter_id="saveability",
+                    identifier=ConverterIdentifier(
+                        class_name="Base64Converter", class_module="pyrit.converter.base64_converter"
+                    ),
+                )
+            )
+            mock_get_service.return_value = mock_service
+
+            response = client.get("/api/converters/saveability")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["converter_id"] == "saveability"
 
     def test_delete_converter_success(self, client: TestClient) -> None:
         with patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service:
