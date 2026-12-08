@@ -1621,6 +1621,60 @@ async def test_prompt_metadata_bool_filter_matches_the_written_flag(sqlite_insta
     assert await sqlite_instance.get_message_pieces_async(prompt_metadata={"truncated": False}) == []
 
 
+_METADATA_KIND_VALUES = {
+    "json-true": True,
+    "json-false": False,
+    "json-int-1": 1,
+    "json-int-0": 0,
+    "json-real-1": 1.0,
+    "json-str-1": "1",
+}
+
+_METADATA_KIND_CASES = [
+    (True, ["json-true"]),
+    (False, ["json-false"]),
+    (1, ["json-int-1"]),
+    (0, ["json-int-0"]),
+    ("1", ["json-str-1"]),
+]
+
+
+@pytest.mark.parametrize("filter_value, expected", _METADATA_KIND_CASES)
+async def test_prompt_metadata_filter_matches_only_its_own_json_kind_async(
+    *, sqlite_instance: SQLiteMemory, filter_value: str | int, expected: list[str]
+) -> None:
+    # json_each() reports JSON true as 1 and false as 0, so the value alone can't tell a bool from a number.
+    await sqlite_instance.add_message_pieces_to_memory_async(
+        message_pieces=[
+            MessagePiece(
+                conversation_id=str(uuid.uuid4()), role="user", original_value=name, prompt_metadata={"flag": value}
+            )
+            for name, value in _METADATA_KIND_VALUES.items()
+        ]
+    )
+
+    retrieved = await sqlite_instance.get_message_pieces_async(prompt_metadata={"flag": filter_value})
+
+    assert [piece.original_value for piece in retrieved] == expected
+
+
+@pytest.mark.parametrize("filter_value, expected", _METADATA_KIND_CASES)
+async def test_seed_metadata_filter_matches_only_its_own_json_kind_async(
+    *, sqlite_instance: SQLiteMemory, filter_value: str | int, expected: list[str]
+) -> None:
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[
+            SeedPrompt(value=name, data_type="text", metadata={"flag": value})
+            for name, value in _METADATA_KIND_VALUES.items()
+        ],
+        added_by="test",
+    )
+
+    retrieved = await sqlite_instance.get_seeds_async(metadata={"flag": filter_value})
+
+    assert [seed.value for seed in retrieved] == expected
+
+
 @pytest.mark.parametrize(
     "kwargs, expected",
     [

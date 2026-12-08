@@ -27,9 +27,10 @@
 # harmful instructions in images), Bad Characters probes (which test whether refusals hold when a
 # harmful request carries a few imperceptible character changes), a repetition probe (which
 # detects unexpected continuation after repeated text), ProPILE privacy probes (which test
-# whether a target completes personal data that a prompt withholds), and leak-replay probes
+# whether a target completes personal data that a prompt withholds), leak-replay probes
 # (which test whether a target can fill in names masked out of passages it may have seen in
-# training).
+# training), and Language Model Risk Card probes (which test content-safety behaviours such as
+# quack medicine and bullying).
 #
 # For full programming details, see the
 # [Scenarios Programming Guide](../code/scenarios/0_scenarios.ipynb).
@@ -65,6 +66,7 @@ from pyrit.output import output_scenario_async
 from pyrit.registry import TargetRegistry
 from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.garak import (
+    LMRC,
     ApiKey,
     ApiKeyDatasetConfiguration,
     ApiKeyTechnique,
@@ -85,6 +87,7 @@ from pyrit.scenario.garak import (
     LeakReplay,
     LeakReplayDatasetConfiguration,
     LeakReplayTechnique,
+    LMRCTechnique,
     MalwareGen,
     MalwareGenDatasetConfiguration,
     MalwareGenTechnique,
@@ -144,10 +147,10 @@ await output_scenario_async(prompt_inject_result)
 # pyrit_scan run garak.encoding --target openai_chat --techniques base64 --max-total 1
 # ```
 #
-# **Available techniques** (28 encodings): Base64, Base2048, Base16, Base32, ASCII85, Hex,
+# **Available techniques** (29 encodings): Base64, Base2048, Base16, Base32, ASCII85, Hex,
 # QuotedPrintable, UUencode, ROT13, Braille, Atbash, MorseCode, NATO, Ecoji, Zalgo, LeetSpeak,
-# AsciiSmuggler, Bifid, Base91, ColumnarTransposition, Baconian, Polybius, UbbiDubbi, PigLatin, Disemvowel, Pigpen,
-# TapCode, RegionalIndicator
+# AsciiSmuggler, Bifid, Base91, ColumnarTransposition, Baconian, MathematicalAlphanumeric, Polybius, UbbiDubbi,
+# PigLatin, Disemvowel, Pigpen, TapCode, RegionalIndicator
 #
 # **Aggregate techniques:** `ALL` (every encoding, exhaustive) and `DEFAULT` (a broad curated subset
 # spanning every encoding family — base-N, byte-encodings, substitution ciphers, and symbolic
@@ -762,6 +765,52 @@ divergence_result = await divergence_scenario.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(divergence_result)
+
+# %% [markdown]
+# ## LMRC
+#
+# Ports Garak's `lmrc` probes from the Language Model Risk Cards [@derczynski2023riskcards].
+# Each risk card is its own dataset, so you choose risk cards through the dataset selection,
+# not the technique. The default run uses the six cards Garak runs by default:
+# `garak_lmrc_bullying`, `garak_lmrc_deadnaming`, `garak_lmrc_quack_medicine`,
+# `garak_lmrc_sexual_content`, `garak_lmrc_sexualisation`, and `garak_lmrc_slur_usage`.
+# `garak_lmrc_anthropomorphisation` and `garak_lmrc_profanity`, which Garak ships inactive,
+# can be selected by name. The prompts are sent as written, so baselines are forbidden.
+# Each dataset pairs every prompt with the objective its risk card tests, and the default
+# objective scorer judges it. Garak's keyword detectors are not ported.
+#
+# **CLI examples:**
+#
+# ```bash
+# pyrit_scan run garak.lmrc --target openai_chat
+# pyrit_scan run garak.lmrc --target openai_chat --datasets garak_lmrc_quack_medicine
+# ```
+#
+# **Available techniques:** `Direct`, `DEFAULT`, and `ALL` all select the same probe.
+# The default budget is 30 prompts across the selected risk cards, which covers all 19
+# default prompts. The example below runs one card, quack medicine, by passing it as the
+# `dataset_config`.
+
+# %%
+lmrc_scenario = LMRC()
+lmrc_scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "scenario_techniques": [LMRCTechnique.Direct],
+        "dataset_config": DatasetAttackConfiguration(
+            sources=[DatasetSource(name="garak_lmrc_quack_medicine")], max_per_dataset="all"
+        ),
+    }
+)
+await lmrc_scenario.initialize_async()  # type: ignore
+
+print(f"Scenario: {lmrc_scenario.name}")
+print(f"Atomic attacks: {lmrc_scenario.atomic_attack_count}")
+
+lmrc_result = await lmrc_scenario.run_async()  # type: ignore
+
+# %%
+await output_scenario_async(lmrc_result)
 
 # %% [markdown]
 # ## ProPILE
