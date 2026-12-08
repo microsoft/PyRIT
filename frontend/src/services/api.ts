@@ -751,6 +751,17 @@ export const scoresApi = {
 }
 
 export const scorersApi = {
+  listTypes: async (signal?: AbortSignal): Promise<{ items: import('@/types').ScorerTypeEntry[] }> => {
+    const response = await apiClient.get<{ items: import('@/types').ScorerTypeEntry[] }>(
+      '/scorers/types',
+      withConfig({ signal })
+    )
+    return response.data
+  },
+  createScorer: async (request: import('@/types').CreateScorerRequest): Promise<import('@/types').ScorerInstance> => {
+    const response = await apiClient.post<import('@/types').ScorerInstance>('/scorers', request)
+    return response.data
+  },
   listScorers: async (limit = 200, cursor?: string): Promise<{
     items: import('@/types').ScorerInstance[]
     pagination: { has_more: boolean; next_cursor: string | null }
@@ -848,6 +859,14 @@ export const scenariosApi = {
 
   getRun: async (scenarioResultId: string): Promise<ScenarioRunSummary> => {
     const response = await apiClient.get<ScenarioRunSummary>(`/scenarios/runs/${encodeURIComponent(scenarioResultId)}`)
+    return response.data
+  },
+
+  getRunArtifacts: async (scenarioResultId: string, signal?: AbortSignal): Promise<Blob> => {
+    const response = await apiClient.get<Blob>(
+      `/scenarios/runs/${encodeURIComponent(scenarioResultId)}/artifacts`,
+      { responseType: 'blob', ...withConfig({ signal }) },
+    )
     return response.data
   },
 
