@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
+    from types import FrameType
 
 
 def print_deprecation_message(
@@ -38,9 +39,11 @@ def print_deprecation_message(
     else:
         new_name = new_item
 
-    # Preserve stacklevel=3 attribution while treating constructor capture wrappers as transparent.
+    # Preserve stacklevel=3 attribution while treating constructor capture wrappers, and the
+    # super().__init__ chain of the instance whose constructor warns, as transparent.
     stacklevel = 3
     frame = inspect.currentframe()
+    instance = None
     try:
         if frame is not None:
             stacklevel = 1
@@ -48,16 +51,35 @@ def print_deprecation_message(
             while frame is not None and remaining_frames:
                 frame = frame.f_back
                 stacklevel += 1
-                if frame is not None and frame.f_globals.get("__name__") != "pyrit.common.constructor_capture":
-                    remaining_frames -= 1
+                if frame is None or _is_transparent_frame(frame=frame, instance=instance):
+                    continue
+                if remaining_frames == 2 and frame.f_code.co_name == "__init__":
+                    instance = frame.f_locals.get("self")
+                remaining_frames -= 1
     finally:
-        del frame
+        del frame, instance
 
     warnings.warn(
         f"{old_name} is deprecated and will be removed in {removed_in}. Use {new_name} instead.",
         DeprecationWarning,
         stacklevel=stacklevel,
     )
+
+
+def _is_transparent_frame(*, frame: FrameType, instance: object | None) -> bool:
+    """
+    Return whether a deprecation warning looks past this frame to find its caller.
+
+    Args:
+        frame: A frame between the deprecated call and the code that made it.
+        instance: The object whose ``__init__`` emitted the warning, or None outside a constructor.
+
+    Returns:
+        bool: True for constructor capture wrappers and for ``__init__`` frames of the same instance.
+    """
+    if frame.f_globals.get("__name__") == "pyrit.common.constructor_capture":
+        return True
+    return instance is not None and frame.f_code.co_name == "__init__" and frame.f_locals.get("self") is instance
 
 
 def deprecated_kwarg(
