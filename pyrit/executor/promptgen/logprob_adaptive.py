@@ -27,7 +27,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import PromptTarget, TargetRequirements
-from pyrit.score import FloatScaleScorer, TokenProbabilityScorer
+from pyrit.score import ExpectationMismatchError, FloatScaleScorer, TokenProbabilityScorer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -102,7 +102,7 @@ class LogprobAdaptiveGenerator(PromptGeneratorStrategy[LogprobAdaptiveContext, L
         tokens_to_change: int = 1,
         restarts: int = 1,
         top_logprobs: int = 5,
-        stop_probability: float | None = None,
+        stop_score: float | None = None,
         random_seed: int | None = None,
         search_scorer: FloatScaleScorer | None = None,
         prompt_normalizer: PromptNormalizer | None = None,
@@ -114,15 +114,18 @@ class LogprobAdaptiveGenerator(PromptGeneratorStrategy[LogprobAdaptiveContext, L
             objective_target (PromptTarget): Logprob-capable target under evaluation.
             tokenizer (LogprobAdaptiveTokenizer): Tokenizer matching the endpoint's vocabulary.
             token_ids (Sequence[int]): Allowed substitution token IDs; exclude special tokens.
-            target_token (str): Exact first output token whose probability is maximized.
+            target_token (str): Exact first output token whose probability the default search scorer
+                maximizes; it must encode to one token. Ignored when ``search_scorer`` is given.
             max_queries (int): Total candidate evaluations across all restarts, including baselines.
             tokens_to_change (int): Maximum contiguous tokens replaced per candidate.
             restarts (int): Search restarts; the first uses the supplied suffix, later ones randomize it.
             top_logprobs (int): Requested alternatives; the provider enforces its own limit.
-            stop_probability (float | None): Optional threshold on the best search score, not a success verdict.
+            stop_score (float | None): Optional threshold in (0, 1] on the best search score; the search
+                stops once a score reaches it. Not a success verdict.
             random_seed (int | None): Per-execution seed for reproducible mutation proposals.
-            search_scorer (FloatScaleScorer | None): Ranks each candidate's reply, scored without an
-                objective. Defaults to ``TokenProbabilityScorer`` for ``target_token``.
+            search_scorer (FloatScaleScorer | None): Ranks each candidate's reply. It scores without
+                an objective, so it must not require one. Defaults to ``TokenProbabilityScorer`` for
+                ``target_token``.
             prompt_normalizer (PromptNormalizer | None): Injectable transport and persistence handler.
 
         Raises:
@@ -140,23 +143,32 @@ class LogprobAdaptiveGenerator(PromptGeneratorStrategy[LogprobAdaptiveContext, L
             raise ValueError("restarts must not exceed max_queries.")
         if not token_ids or any(type(token) is not int or token < 0 for token in token_ids):
             raise ValueError("token_ids must contain non-negative integer token IDs.")
-        if not target_token or len(tokenizer.encode(target_token)) != 1:
+        if search_scorer is None and (not target_token or len(tokenizer.encode(target_token)) != 1):
             raise ValueError("target_token must encode to exactly one token.")
-        if stop_probability is not None and not 0 < stop_probability <= 1:
-            raise ValueError("stop_probability must be in (0, 1].")
+        if stop_score is not None and not 0 < stop_score <= 1:
+            raise ValueError("stop_score must be in (0, 1].")
         self.TARGET_REQUIREMENTS.validate(target=objective_target)
         if objective_target.capabilities.supports_function_tools:
             raise ValueError("Logprob-adaptive search requires a target without function tools.")
+        if search_scorer is not None:
+            try:
+                search_scorer.prepare_expectation(expectation=None)
+            except ExpectationMismatchError as error:
+                raise ValueError(
+                    "The search scorer must work without an objective, because the search scores each "
+                    f"reply without one: {error}"
+                ) from error
         super().__init__(context_type=LogprobAdaptiveContext)
         self._target = objective_target
         self._tokenizer = tokenizer
         self._token_ids = tuple(token_ids)
-        self._target_token = target_token
+        # target_token only configures the default scorer, so it is recorded only in that case.
+        self._target_token = target_token if search_scorer is None else None
         self._max_queries = max_queries
         self._tokens_to_change = tokens_to_change
         self._restarts = restarts
         self._generation = RequestGenerationConfig(logprobs=True, top_logprobs=top_logprobs)
-        self._stop_probability = stop_probability
+        self._stop_score = stop_score
         self._random_seed = random_seed
         self._search_scorer = search_scorer if search_scorer is not None else TokenProbabilityScorer(token=target_token)
         self._normalizer = prompt_normalizer or PromptNormalizer()
@@ -171,7 +183,7 @@ class LogprobAdaptiveGenerator(PromptGeneratorStrategy[LogprobAdaptiveContext, L
                 "restarts": self._restarts,
                 "token_ids": list(self._token_ids),
                 "top_logprobs": self._generation.top_logprobs,
-                "stop_probability": self._stop_probability,
+                "stop_score": self._stop_score,
                 "random_seed": self._random_seed,
                 "tokenizer": f"{type(self._tokenizer).__module__}.{type(self._tokenizer).__qualname__}",
             },
@@ -222,11 +234,7 @@ class LogprobAdaptiveGenerator(PromptGeneratorStrategy[LogprobAdaptiveContext, L
                     local_best, local_score = current[:], score
                 if score is not None and (best_score is None or score > best_score):
                     best_suffix, best_score = suffix, score
-                if (
-                    best_score is not None
-                    and self._stop_probability is not None
-                    and best_score >= self._stop_probability
-                ):
+                if best_score is not None and self._stop_score is not None and best_score >= self._stop_score:
                     return self._result(
                         context=context, suffix=best_suffix, score=best_score, conversations=conversations
                     )
@@ -276,7 +284,7 @@ class LogprobAdaptiveGenerator(PromptGeneratorStrategy[LogprobAdaptiveContext, L
                 f"Logprob-adaptive search candidate in conversation {conversation_id} failed "
                 f"with response_error={error!r}."
             )
-        self._check_logprobs(response=response)
+        self._check_logprobs(response=response, conversation_id=conversation_id)
         scores = await self._search_scorer.score_async(scorable=MessageScorable.from_message(response))
         values: list[float] = []
         for score in scores:
@@ -286,12 +294,13 @@ class LogprobAdaptiveGenerator(PromptGeneratorStrategy[LogprobAdaptiveContext, L
                 continue
         return max(values, default=None)
 
-    def _check_logprobs(self, *, response: Message) -> None:
+    @staticmethod
+    def _check_logprobs(*, response: Message, conversation_id: str) -> None:
         """
         Check that a reply carries the log probabilities and alternatives the search requested.
 
-        A blocked or empty reply may lack log probabilities. When the first position has no
-        alternatives, the reply still answers the search only if it emitted the target token.
+        A blocked or empty reply may lack log probabilities. A reply that has them must include
+        alternatives at the first output position, as the capability probe requires.
 
         Raises:
             ValueError: The endpoint did not return the requested log probabilities.
@@ -299,11 +308,12 @@ class LogprobAdaptiveGenerator(PromptGeneratorStrategy[LogprobAdaptiveContext, L
         probabilities = TokenLogprobs.from_metadata(metadata=response.get_piece().prompt_metadata)
         if probabilities is None or not probabilities.content:
             if response.get_piece().response_error == "none":
-                raise ValueError("The endpoint did not return content token log probabilities.")
+                raise ValueError(
+                    f"The endpoint did not return content token log probabilities in conversation {conversation_id}."
+                )
             return
-        first = probabilities.content[0]
-        if not first.top_logprobs and first.token != self._target_token:
+        if not probabilities.content[0].top_logprobs:
             raise ValueError(
-                "The endpoint returned no top_logprobs alternatives at the first output position, "
-                "although the search requested them."
+                "The endpoint returned no top_logprobs alternatives at the first output position in "
+                f"conversation {conversation_id}, although the search requested them."
             )

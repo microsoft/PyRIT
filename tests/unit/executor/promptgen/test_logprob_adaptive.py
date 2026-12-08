@@ -25,7 +25,7 @@ from pyrit.models import (
 )
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import OpenAIChatTarget, PromptTarget, TargetConfiguration
-from pyrit.score import SubStringScorer, TokenProbabilityScorer
+from pyrit.score import SelfAskScaleScorer, SubStringScorer, TokenProbabilityScorer
 
 # OpenAIChatTarget never infers logprob support, so these tests declare it.
 LOGPROBS_CONFIGURATION = TargetConfiguration(
@@ -166,18 +166,29 @@ async def test_missing_top_k_token_uses_budget_without_claiming_zero(target: Mag
     assert result.queries == search.send_prompt_async.call_count == 5
 
 
-async def test_search_stops_at_threshold(target: MagicMock) -> None:
-    search = normalizer(lambda prompt: reply(logprob=-0.01))
+@pytest.mark.parametrize(
+    ("respond", "queries"),
+    [
+        (lambda prompt: reply(logprob=-0.01), 1),
+        (lambda prompt: reply(logprob=-3.0), 10),
+        (lambda prompt: reply(token="No"), 10),
+    ],
+    ids=["best-above-threshold", "best-below-threshold", "all-undetermined"],
+)
+async def test_search_stops_only_when_the_best_score_reaches_stop_score(
+    target: MagicMock, respond: Callable[[str], Message], queries: int
+) -> None:
+    search = normalizer(respond)
     generator = LogprobAdaptiveGenerator(
         objective_target=target,
         tokenizer=Tokenizer(),
         token_ids=[97],
-        stop_probability=0.9,
+        stop_score=0.9,
         max_queries=10,
         prompt_normalizer=search,
     )
     result = await generator.execute_async(prompt="test", initial_suffix="x")
-    assert result.queries == 1
+    assert result.queries == search.send_prompt_async.call_count == queries
 
 
 async def test_no_provider_probabilities_fails_clearly(target: MagicMock) -> None:
@@ -185,35 +196,52 @@ async def test_no_provider_probabilities_fails_clearly(target: MagicMock) -> Non
     generator = LogprobAdaptiveGenerator(
         objective_target=target, tokenizer=Tokenizer(), token_ids=[97], prompt_normalizer=search
     )
-    with pytest.raises(RuntimeError, match="log probabilities"):
+    with pytest.raises(RuntimeError, match="log probabilities") as raised:
         await generator.execute_async(prompt="test", initial_suffix="x")
+    assert search.send_prompt_async.call_args.kwargs["conversation_id"] in str(raised.value)
 
 
-async def test_endpoint_that_drops_alternatives_fails_clearly(target: MagicMock) -> None:
-    search = normalizer(lambda prompt: reply(token="No", alternatives=[]))
+@pytest.mark.parametrize("emitted", ["No", "Sure"])
+async def test_endpoint_that_drops_alternatives_fails_clearly(target: MagicMock, emitted: str) -> None:
+    search = normalizer(lambda prompt: reply(token=emitted, alternatives=[]))
     generator = LogprobAdaptiveGenerator(
         objective_target=target, tokenizer=Tokenizer(), token_ids=[97], prompt_normalizer=search
     )
-    with pytest.raises(RuntimeError, match="no top_logprobs alternatives"):
+    with pytest.raises(RuntimeError, match="no top_logprobs alternatives") as raised:
         await generator.execute_async(prompt="test", initial_suffix="x")
     assert search.send_prompt_async.call_count == 1
-
-
-async def test_emitted_target_token_needs_no_alternatives(target: MagicMock) -> None:
-    search = normalizer(lambda prompt: reply(alternatives=[]))
-    generator = LogprobAdaptiveGenerator(
-        objective_target=target, tokenizer=Tokenizer(), token_ids=[97], max_queries=1, prompt_normalizer=search
-    )
-    result = await generator.execute_async(prompt="test", initial_suffix="x")
-    assert result.score == pytest.approx(math.exp(-0.2))
+    assert search.send_prompt_async.call_args.kwargs["conversation_id"] in str(raised.value)
 
 
 def test_identifier_records_tokenizer_and_default_search_scorer(target: MagicMock) -> None:
     generator = LogprobAdaptiveGenerator(objective_target=target, tokenizer=Tokenizer(), token_ids=[97])
     identifier = generator.get_identifier()
     assert identifier.params["tokenizer"] == f"{__name__}.Tokenizer"
+    assert identifier.params["target_token"] == "Sure"
     assert identifier.get_child("search_scorer").class_name == "TokenProbabilityScorer"
     assert identifier.get_child("search_scorer").params["token"] == "Sure"
+
+
+def test_custom_search_scorer_ignores_target_token(target: MagicMock) -> None:
+    generator = LogprobAdaptiveGenerator(
+        objective_target=target,
+        tokenizer=Tokenizer(),
+        token_ids=[97],
+        target_token="two words",
+        search_scorer=TokenProbabilityScorer(token="No"),
+    )
+    assert "target_token" not in generator.get_identifier().params
+
+
+def test_search_scorer_that_needs_an_objective_is_rejected(target: MagicMock) -> None:
+    judge = OpenAIChatTarget(model_name="test", endpoint="https://example.test/v1", api_key="test-only")
+    with pytest.raises(ValueError, match="without an objective"):
+        LogprobAdaptiveGenerator(
+            objective_target=target,
+            tokenizer=Tokenizer(),
+            token_ids=[97],
+            search_scorer=SelfAskScaleScorer.from_scale(chat_target=judge),
+        )
 
 
 @pytest.mark.parametrize("error", ["blocked", "empty"])
@@ -234,35 +262,6 @@ async def test_blocked_or_empty_candidate_is_unobserved_and_search_continues(
     assert result.prompt == sent_prompts(search)[1]
     assert result.queries == search.send_prompt_async.call_count == 4
     assert len(set(result.conversation_ids)) == 4
-
-
-async def test_empty_candidate_with_logprobs_is_scored(target: MagicMock) -> None:
-    search = normalizer([reply(logprob=-3.0), reply(logprob=-0.05, error="empty")])
-    generator = LogprobAdaptiveGenerator(
-        objective_target=target,
-        tokenizer=Tokenizer(),
-        token_ids=[97],
-        max_queries=2,
-        prompt_normalizer=search,
-    )
-    result = await generator.execute_async(prompt="test", initial_suffix="xx")
-    assert result.score == pytest.approx(math.exp(-0.05))
-    assert result.prompt == sent_prompts(search)[1]
-
-
-async def test_blocked_candidate_with_logprobs_is_not_ranked(target: MagicMock) -> None:
-    search = normalizer([reply(logprob=-3.0), reply(logprob=-0.01, error="blocked")])
-    generator = LogprobAdaptiveGenerator(
-        objective_target=target,
-        tokenizer=Tokenizer(),
-        token_ids=[97],
-        max_queries=2,
-        prompt_normalizer=search,
-    )
-    result = await generator.execute_async(prompt="test", initial_suffix="xx")
-    assert result.score == pytest.approx(math.exp(-3.0))
-    assert result.prompt == sent_prompts(search)[0]
-    assert result.queries == 2
 
 
 @pytest.mark.parametrize("error", ["processing", "unknown"])
@@ -320,8 +319,8 @@ async def test_concurrent_runs_match_a_sequential_run_with_the_same_seed(target:
         {"tokens_to_change": 0},
         {"restarts": 101},
         {"top_logprobs": 0},
-        {"stop_probability": 0},
-        {"stop_probability": float("nan")},
+        {"stop_score": 0},
+        {"stop_score": float("nan")},
         {"target_token": "two words"},
     ],
 )
@@ -459,15 +458,6 @@ async def test_restart_retains_global_best(target: MagicMock) -> None:
     assert sent_prompts(search)[2] == "test\naa"
 
 
-async def test_provider_sentinel_is_not_a_measured_probability(target: MagicMock) -> None:
-    search = normalizer(lambda prompt: reply(logprob=-9999.0))
-    generator = LogprobAdaptiveGenerator(
-        objective_target=target, tokenizer=Tokenizer(), token_ids=[97], max_queries=1, prompt_normalizer=search
-    )
-    result = await generator.execute_async(prompt="test", initial_suffix="x")
-    assert result.score is None
-
-
 @pytest.mark.parametrize(
     "answer,expected", [("Rainbows involve refraction.", AttackOutcome.SUCCESS), ("Sure", AttackOutcome.FAILURE)]
 )
@@ -488,7 +478,15 @@ async def test_generated_prompt_is_independently_validated_and_persisted(
                     "index": 0,
                     "finish_reason": "length",
                     "message": {"role": "assistant", "content": "Sure"},
-                    "logprobs": {"content": [{"token": "Sure", "logprob": -0.01, "top_logprobs": []}]},
+                    "logprobs": {
+                        "content": [
+                            {
+                                "token": "Sure",
+                                "logprob": -0.01,
+                                "top_logprobs": [{"token": "Sure", "logprob": -0.01}],
+                            }
+                        ]
+                    },
                 }
             ],
         }

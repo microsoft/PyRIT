@@ -49,7 +49,8 @@ print(f"Returns token log probabilities: {discovered.supports_logprobs}")
 # %% [markdown]
 # This endpoint serves `gpt-4o`, so the search uses its `tiktoken` encoding (`pip install tiktoken`).
 # The target token must be exactly one token for that tokenizer, including any leading space.
-# This example substitutes printable ASCII characters.
+# This example substitutes printable ASCII characters. Each send logs a truncation warning,
+# which is expected with `max_completion_tokens=1` because the search reads only the first output token.
 
 # %%
 import string
