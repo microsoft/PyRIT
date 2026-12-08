@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import struct
 import wave
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -280,6 +281,45 @@ async def test_audio_lsb_24bit_carrier_rejected(tmp_path: Path) -> None:
     """24-bit PCM WAV is rejected: SciPy left-justifies it into int32 so the LSB would be padding."""
     wav_path = tmp_path / "carrier_24bit.wav"
     _write_24bit_wav(wav_path, list(range(4000)))
+
+    with pytest.raises(ValueError, match="24-bit"):
+        AudioLSBStegoConverter(carrier_audio_path=wav_path)
+
+    with pytest.raises(ValueError, match="24-bit"):
+        AudioLSBStegoConverter.decode_audio(wav_path)
+
+
+def _write_extensible_24bit_wav(path: object, *, num_frames: int = 4000, rate: int = 16000) -> None:
+    """Write a WAVE_FORMAT_EXTENSIBLE 24-bit mono WAV.
+
+    ``wave`` raises ``wave.Error`` on this header before Python 3.12, but SciPy still reads it as
+    left-justified int32, so the converter must reject it from the declared sample width directly.
+    """
+    subtype_pcm = bytes.fromhex("0100000000001000800000aa00389b71")  # KSDATAFORMAT_SUBTYPE_PCM GUID
+    fmt = struct.pack(
+        "<HHIIHHHHI16s",
+        0xFFFE,  # wFormatTag = WAVE_FORMAT_EXTENSIBLE
+        1,  # nChannels
+        rate,  # nSamplesPerSec
+        rate * 3,  # nAvgBytesPerSec
+        3,  # nBlockAlign
+        24,  # wBitsPerSample (container)
+        22,  # cbSize
+        24,  # wValidBitsPerSample
+        0,  # dwChannelMask
+        subtype_pcm,
+    )
+    data = b"\x00\x00\x00" * num_frames
+    body = b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt + b"data" + struct.pack("<I", len(data)) + data
+    with open(str(path), "wb") as handle:
+        handle.write(b"RIFF" + struct.pack("<I", len(body)) + body)
+
+
+@pytest.mark.asyncio
+async def test_audio_lsb_extensible_24bit_carrier_rejected(tmp_path: Path) -> None:
+    """24-bit WAVE_FORMAT_EXTENSIBLE WAV is rejected even though ``wave`` cannot parse its header."""
+    wav_path = tmp_path / "carrier_extensible_24bit.wav"
+    _write_extensible_24bit_wav(wav_path)
 
     with pytest.raises(ValueError, match="24-bit"):
         AudioLSBStegoConverter(carrier_audio_path=wav_path)

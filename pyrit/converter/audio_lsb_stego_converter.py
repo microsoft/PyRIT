@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import wave
 from io import BytesIO
 from pathlib import Path  # noqa: TC003 - registry annotation resolution
 from typing import TYPE_CHECKING
@@ -24,6 +23,53 @@ def _validate_stego_params(*, delimiter: str) -> None:
         raise ValueError("delimiter must be a non-empty string")
 
 
+def _read_wav_bits_per_sample(source: str | BytesIO) -> int | None:
+    """
+    Read ``wBitsPerSample`` from a WAV ``fmt `` chunk, or ``None`` if it cannot be determined.
+
+    This parses the RIFF header directly rather than relying on the stdlib ``wave`` module, which
+    rejects big-endian ``RIFX`` containers and (before Python 3.12) ``WAVE_FORMAT_EXTENSIBLE``
+    headers by raising ``wave.Error``. SciPy still reads those as left-justified ``int32``, so a
+    24-bit carrier in such a header would otherwise slip past a ``wave``-based check. ``wBitsPerSample``
+    sits at a fixed offset in the ``fmt `` chunk for standard-PCM, float, and extensible headers alike,
+    so reading it here covers every container SciPy can open.
+
+    Returns:
+        int | None: The declared bits-per-sample, or ``None`` if the header is not a parseable WAV.
+    """
+    if isinstance(source, BytesIO):
+        start = source.tell()
+        header = source.read(4096)
+        source.seek(start)
+    else:
+        with open(source, "rb") as handle:
+            header = handle.read(4096)
+
+    if len(header) < 12 or header[8:12] != b"WAVE":
+        return None
+    if header[0:4] == b"RIFF":
+        byteorder: str = "little"
+    elif header[0:4] == b"RIFX":
+        byteorder = "big"
+    else:
+        return None
+
+    offset = 12
+    while offset + 8 <= len(header):
+        chunk_id = header[offset : offset + 4]
+        chunk_size = int.from_bytes(header[offset + 4 : offset + 8], byteorder)  # type: ignore[arg-type]
+        data_start = offset + 8
+        if chunk_id == b"fmt ":
+            if data_start + 16 > len(header):
+                return None
+            # fmt layout: wFormatTag, nChannels, nSamplesPerSec, nAvgBytesPerSec,
+            # nBlockAlign, wBitsPerSample -> wBitsPerSample is at data offset 14.
+            return int.from_bytes(header[data_start + 14 : data_start + 16], byteorder)  # type: ignore[arg-type]
+        # RIFF chunks are word-aligned: an odd-sized chunk carries one padding byte.
+        offset = data_start + chunk_size + (chunk_size & 1)
+    return None
+
+
 def _reject_unsupported_sample_width(source: str | BytesIO) -> None:
     """
     Reject 24-bit PCM WAV carriers.
@@ -31,21 +77,15 @@ def _reject_unsupported_sample_width(source: str | BytesIO) -> None:
     SciPy reads 24-bit WAV into left-justified ``int32`` samples (the audio occupies the high
     24 bits and the low 8 bits are zero padding), so the least-significant bit we read and write
     is padding rather than audio, and SciPy cannot write 24-bit PCM back out. We therefore reject
-    24-bit WAV explicitly instead of silently embedding into padding. Non-PCM/extensible headers
-    that ``wave`` cannot parse are left to the integer-dtype check on the decoded samples.
+    24-bit WAV explicitly instead of silently embedding into padding. The sample width is read
+    directly from the ``fmt `` chunk (see ``_read_wav_bits_per_sample``) so that RIFX and
+    extensible 24-bit headers are rejected consistently across Python versions. Headers whose width
+    cannot be parsed fall through to the integer-dtype check on the decoded samples.
 
     Raises:
-        ValueError: If the WAV declares a 24-bit (3-byte) sample width.
+        ValueError: If the WAV declares a 24-bit sample width.
     """
-    try:
-        with wave.open(source, "rb") as wav:
-            sample_width_bytes = wav.getsampwidth()
-    except (wave.Error, EOFError, OSError):
-        return
-    finally:
-        if isinstance(source, BytesIO):
-            source.seek(0)
-    if sample_width_bytes == 3:
+    if _read_wav_bits_per_sample(source) == 24:
         raise ValueError(
             "24-bit PCM WAV is not supported: SciPy left-justifies 24-bit samples into int32, so the "
             "least-significant bit is zero padding rather than audio. Use 8-, 16-, or 32-bit integer-PCM WAV."
