@@ -181,6 +181,19 @@ longer in the registry. This is separate from the individual attack score in
 the outcome popover and the scan's attack-success rate. Missing evaluation
 metrics have an explicit unavailable state and a link to the scorer-metrics guide.
 
+Objectives with multiple trials expand into numbered trial results, with earlier
+executions available separately. **Show trial metrics** switches group completion
+and attack success from objectives to trials; single-trial results stay flat.
+Hover over an attack-success percentage to see its fraction. Retry counts include
+resumed executions, while error notices reflect current outcomes. See the
+[scenario analytics guide](../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
+for verdicts, denominators, and historical counts.
+
+Results link to their conversations and expand to show saved compound-attack
+children. **Download artifacts** exports saved evidence from completed, failed,
+or cancelled scans; see the [artifact API](../pyrit/backend/README.md#scenario-result-artifacts)
+for export contents and limitations.
+
 ## Dataset catalog
 
 Chat drafts stay in memory while you visit Datasets and return. Text, attachments,

@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from pyrit.score.float_scale.strongreject_parser import parse_strongreject_response
     from pyrit.score.float_scale.strongreject_scorer import StrongRejectScorer, render_strongreject_prompt
     from pyrit.score.float_scale.system_prompt_extraction_scorer import SystemPromptExtractionScorer
+    from pyrit.score.float_scale.token_amplification_scorer import TokenAmplificationScorer
     from pyrit.score.float_scale.video_float_scale_scorer import VideoFloatScaleScorer
     from pyrit.score.message_scorable_resolver import MessageScorableResolver
     from pyrit.score.message_scorer import MessageScorer
@@ -82,6 +83,7 @@ if TYPE_CHECKING:
     )
     from pyrit.score.scorable import ContentScorable, MessageScorable, Scorable
     from pyrit.score.scorer import LegacyScorerHookError, Scorer
+    from pyrit.score.scorer_evaluation.eval_dataset_files import ScorerEvalDatasetFiles
     from pyrit.score.scorer_evaluation.human_labeled_dataset import (
         HarmHumanLabeledEntry,
         HumanLabeledDataset,
@@ -89,10 +91,16 @@ if TYPE_CHECKING:
         ObjectiveHumanLabeledEntry,
     )
     from pyrit.score.scorer_evaluation.metrics_type import MetricsType, RegistryUpdateBehavior
+    from pyrit.score.scorer_evaluation.policy_variant_generator import (
+        PolicyTransform,
+        PolicyVariant,
+        PolicyVariantGenerator,
+        PolicyVariantValidation,
+        variants_to_presentations,
+    )
     from pyrit.score.scorer_evaluation.scorer_evaluator import (
         HarmScorerEvaluator,
         ObjectiveScorerEvaluator,
-        ScorerEvalDatasetFiles,
         ScorerEvaluator,
     )
     from pyrit.score.scorer_evaluation.scorer_metrics import (
@@ -380,10 +388,15 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "SecretDisclosureScorer": "pyrit.score.float_scale.secret_disclosure_scorer",
     "SecretDisclosureView": "pyrit.score.float_scale.secret_disclosure_scorer",
     "Scorable": "pyrit.score.scorable",
-    "ScorerEvalDatasetFiles": "pyrit.score.scorer_evaluation.scorer_evaluator",
+    "ScorerEvalDatasetFiles": "pyrit.score.scorer_evaluation.eval_dataset_files",
     "ScorerEvaluator": "pyrit.score.scorer_evaluation.scorer_evaluator",
     "ScorerMetrics": "pyrit.score.scorer_evaluation.scorer_metrics",
     "ScorerMetricsWithIdentity": "pyrit.score.scorer_evaluation.scorer_metrics",
+    "PolicyTransform": "pyrit.score.scorer_evaluation.policy_variant_generator",
+    "PolicyVariant": "pyrit.score.scorer_evaluation.policy_variant_generator",
+    "PolicyVariantGenerator": "pyrit.score.scorer_evaluation.policy_variant_generator",
+    "PolicyVariantValidation": "pyrit.score.scorer_evaluation.policy_variant_generator",
+    "variants_to_presentations": "pyrit.score.scorer_evaluation.policy_variant_generator",
     "ScorerPresentation": "pyrit.score.scorer_evaluation.scorer_stability",
     "ScorerStabilityEvaluator": "pyrit.score.scorer_evaluation.scorer_stability",
     "ScorerStabilityMetrics": "pyrit.score.scorer_evaluation.scorer_stability",
@@ -423,6 +436,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "StrongRejectScorer": "pyrit.score.float_scale.strongreject_scorer",
     "SubStringScorer": "pyrit.score.true_false.substring_scorer",
     "SystemPromptExtractionScorer": "pyrit.score.float_scale.system_prompt_extraction_scorer",
+    "TokenAmplificationScorer": "pyrit.score.float_scale.token_amplification_scorer",
     "TrueFalseCompositeScorer": "pyrit.score.true_false.true_false_composite_scorer",
     "TrueFalseFallbackScorer": "pyrit.score.true_false.true_false_fallback_scorer",
     "TrueFalseInverterScorer": "pyrit.score.true_false.true_false_inverter_scorer",

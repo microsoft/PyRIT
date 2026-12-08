@@ -218,7 +218,9 @@ Expand a target, scorer, technique, or converter name to inspect its identity
 JSON. Target identity inspection is independent of expanding composite target
 members; defaults, visibility, and the target's configuration columns remain
 available. Converter inputs and outputs stay visible in the table. Use the small
-red X to remove a converter from the live registry; confirmation is required.
+red X to remove a converter from the live registry; confirmation is required. A
+saved converter can't be removed there yet: delete its file
+(`converters/<name>.json`) in `registry_recipes_source`, then restart the backend.
 
 **Scenario presets** are saved sets of scenarios that the Scanner launches
 together. Each scenario keeps its own techniques, datasets, and limits.
@@ -264,11 +266,24 @@ Temporary target, or a target that only you can use or that allows credential
 updates is created as **Temporary** instead, and the dialog says why.
 A Temporary target is gone after the backend restarts or is reinitialized.
 
-The Targets table labels each target **Saved**, **From configuration**
-(registered by an initializer at startup), or **Temporary**.
+Expand a target's name in the Targets table to see where it comes from: the
+first line of its identity is `saved_target`, `from_configuration` (registered
+by an initializer at startup), or `temporary_target`. A target's parameters are
+in its identity too.
 
-Converters and techniques added only to the live registry must be recreated
-after a backend restart or reinitialization. Use
+New converters are saved the same way, wherever you add one: **New Converter** in
+the Converters tab, the converter panel in chat, or **New converter** in the
+technique editor. The dialog suggests a name such as `base64_converter`. A
+converter type that needs an uploaded file, a converter with an uploaded file, or
+one that uses a Temporary target is created as **Temporary** instead, and the
+dialog says why.
+**Add to registry** on a converter's changed settings, in chat or in a technique
+edit, adds a Temporary copy under a new name. The Converters and Scorers tables
+show where each entry comes from the same way, such as `saved_converter` or
+`from_configuration`; scorers can be saved through the API.
+
+Temporary converters and techniques added only to the live registry must be
+recreated after a backend restart or reinitialization. Use
 [initializers](../code/setup/0_setup.md) for repeatable component setup.
 
 Use **Auto-detect capabilities** to select targets and run live checks. Results
