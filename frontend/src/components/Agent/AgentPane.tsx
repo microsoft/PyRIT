@@ -170,7 +170,7 @@ export default function AgentPane({
               </MessageBarActions>
             </MessageBar>
           )}
-          {(targetsError || noAgentTargets) && (
+          {(targetsError || noAgentTargets || excluded.length > 0) && (
             <div className={styles.targetBlock}>
               {targetsError ? (
                 <Button className={styles.targetAction} onClick={onRetryTargets}>Retry targets</Button>
@@ -190,7 +190,9 @@ export default function AgentPane({
                       </ul>
                     </>
                   )}
-                  <Button className={styles.targetAction} onClick={onOpenTargetSetup}>Register a target</Button>
+                  {noAgentTargets && (
+                    <Button className={styles.targetAction} onClick={onOpenTargetSetup}>Register a target</Button>
+                  )}
                 </>
               )}
             </div>

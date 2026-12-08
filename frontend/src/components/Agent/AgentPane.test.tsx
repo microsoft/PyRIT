@@ -203,6 +203,16 @@ describe('AgentPane', () => {
       expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('Unsent')
     })
 
+    it("should give the reason for each listed target that can't act as the agent when others can", async () => {
+      renderPane()
+      await waitForTargets()
+
+      const excluded = screen.getByRole('list', { name: "Targets that can't act as the agent" })
+      expect(within(excluded).getAllByRole('listitem').map((item: HTMLElement) => item.textContent))
+        .toEqual([`image: ${NO_TOOL_LOOP}`])
+      expect(screen.queryByRole('button', { name: 'Register a target' })).not.toBeInTheDocument()
+    })
+
     it.each([
       ['no targets are registered', [], 'No targets registered', []],
       ["one listed target can't act as the agent", [IMAGE], 'No agent targets', [`image: ${NO_TOOL_LOOP}`]],
