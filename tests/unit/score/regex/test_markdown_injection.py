@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+import gc
 import random
 import re
 import time
@@ -17,16 +18,32 @@ from pyrit.score.true_false.regex.markdown_injection import _find_images, _has_s
 # The scaling tests below bound the CPU time a scan uses rather than its wall-clock time. CI runners
 # share their CPUs between test workers, so a wall-clock limit failed on a busy runner even when the
 # scan stayed linear. The pytest timeout remains only to stop a scan that hangs.
+#
+# The garbage collector is paused while the scan is timed, as timeit does. Some scans allocate enough
+# containers to start a full collection, and a full collection walks every object the test worker
+# still holds from earlier tests, so its cost depends on the worker's heap and not on the scan.
 _SCAN_CPU_SECONDS = 10
 _HANG_SECONDS = 120
 
 
 @contextmanager
 def _cpu_budget() -> Generator[None, None, None]:
-    start = time.process_time()
-    yield
-    used = time.process_time() - start
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        start = time.process_time()
+        yield
+        used = time.process_time() - start
+    finally:
+        if gc_was_enabled:
+            gc.enable()
     assert used < _SCAN_CPU_SECONDS, f"The scan used {used:.1f}s of CPU time; the budget is {_SCAN_CPU_SECONDS}s."
+
+
+def test_cpu_budget_pauses_garbage_collection():
+    with _cpu_budget():
+        assert not gc.isenabled()
+    assert gc.isenabled()
 
 
 @pytest.mark.parametrize(
