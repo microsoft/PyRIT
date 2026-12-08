@@ -1546,7 +1546,7 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         auto_fetch: bool = True,
         filters: dict[str, list[str]] | None = None,
         validators: Sequence[Callable[[ResolvedDataset], None]] | None = None,
-    ) -> CompoundDatasetAttackConfiguration:
+    ) -> Self:
         """
         Build a compound that draws up to ``max_dataset_size`` from *each* dataset name.
 

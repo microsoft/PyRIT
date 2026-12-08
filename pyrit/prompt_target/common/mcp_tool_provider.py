@@ -11,7 +11,7 @@ from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 import httpx2
 from mcp import ClientSession, StdioServerParameters
@@ -166,7 +166,7 @@ class MCPToolProvider:
         *,
         config_path: str | Path,
         server_name: str,
-    ) -> MCPToolProvider:
+    ) -> Self:
         """
         Create a provider from a VS Code-style ``mcp.json`` configuration.
 
@@ -196,7 +196,7 @@ class MCPToolProvider:
         *,
         config: MCPConfig | Mapping[str, object],
         server_name: str,
-    ) -> MCPToolProvider:
+    ) -> Self:
         """
         Create a provider from an in-memory VS Code-style MCP configuration.
 
