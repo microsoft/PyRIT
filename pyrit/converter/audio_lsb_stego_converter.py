@@ -107,12 +107,10 @@ class AudioLSBStegoConverter(Converter):
     24-bit WAV is also rejected: SciPy left-justifies 24-bit samples into int32 (the low 8 bits are
     padding, not audio) and cannot write 24-bit PCM back, so the LSB would land in padding.
 
-    Sources:
-        - Classic LSB audio steganography: Bender, W., Gruhl, D., Morimoto, N., & Lu, A. (1996).
-          "Techniques for data hiding." IBM Systems Journal, 35(3.4), 313-336. (Describes
-          low-bit / LSB coding of data into audio samples.)
-        - Audio-attack context: Kang, M. et al. (2024). "AdvWave: Stealthy Adversarial Jailbreak
-          Attack against Large Audio-Language Models." arXiv:2412.08608.
+    References:
+        - Classic LSB audio steganography (low-bit coding of data into audio samples):
+          "Techniques for data hiding" [@bender1996techniques].
+        - Audio-attack context: AdvWave [@kang2024advwave].
     """
 
     SUPPORTED_INPUT_TYPES: tuple[PromptDataType, ...] = ("text",)
