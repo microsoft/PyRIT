@@ -67,8 +67,10 @@ class FloatScaleThresholdScorer(TrueFalseScorer):
                 scores into exactly one result; a by-category aggregator is rejected when scoring.
 
         Raises:
-            ValueError: If the threshold is non-finite or not in (0, 1].
+            ValueError: If the scorer is not a float scale scorer, or the threshold is non-finite or not in (0, 1].
         """
+        if not isinstance(scorer, FloatScaleScorer):
+            raise ValueError("The scorer must be a float scale scorer")
         self._scorer = scorer
         self._threshold = threshold
         self._float_scale_aggregator = float_scale_aggregator
