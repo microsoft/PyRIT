@@ -105,6 +105,7 @@ Here are some examples:
 | **OpenAIImageTarget**               | **No**                                            | Used for image generation; does not manage conversation history.                                 |
 | **HTTPTarget**                      | **No**                                            | Generic HTTP target. Some apps might allow conversation history, but this target doesn't handle it. |
 | **A2ATarget**                       | **No** (multi-turn, but no editable history)     | Text-only Agent-to-Agent endpoints through the official a2a-sdk (v0.3 / v1.0).                |
+| **CopilotStudioTarget**             | **No** (multi-turn, but no editable history)     | Text-only Copilot Studio agents through the Agents SDK client. See [Copilot Studio target](copilot_studio_target.md). |
 | **AzureBlobStorageTarget**          | **No**                                            | Used primarily for storage; not for conversation-based AI.                                       |
 
 ## OpenAI SDK compatibility

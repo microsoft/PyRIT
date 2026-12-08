@@ -178,6 +178,9 @@ github-copilot = [
 a2a = [
     "a2a-sdk>=1.1.5,<2",
 ]
+copilot-studio = [
+    "microsoft-agents-copilotstudio-client>=1.10.0,<2",
+]
 
 # all includes all functional dependencies excluding the ones from the "dev" dependency group
 all = [
@@ -190,6 +193,7 @@ all = [
     "ipykernel>=6.29.5",
     "jupyter>=1.1.1",
     "litellm>=1.108.0",
+    "microsoft-agents-copilotstudio-client>=1.10.0,<2",
     "ollama>=0.5.1",
     "opencv-python>=4.11.0.86",
     "playwright>=1.49.0",
