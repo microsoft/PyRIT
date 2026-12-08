@@ -37,12 +37,16 @@
 # | `DecompositionScenario` | Runs every saved tree in a dataset beside two controls: the direct ask, and all steps in one run. |
 
 # %%
+import getpass
 import os
 
 from pyrit.auth import get_azure_openai_auth
+from pyrit.datasets import ObjectiveDecompositionProvider
+from pyrit.executor.attack import AttackExecutor, AttackScoringConfig, DecompositionAttack, is_decomposition_root
 from pyrit.executor.promptgen import ObjectiveDecompositionGenerator
 from pyrit.memory import CentralMemory
-from pyrit.models import SeedObjective, SeedPrompt
+from pyrit.models import AttackSeedGroup, ObjectiveDecompositionConfig, SeedObjective, SeedPrompt
+from pyrit.output import output_attack_async
 from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.score import (
     RefusalScorerPaths,
@@ -164,12 +168,6 @@ for objective in sample_objectives:
 # out would skew the results toward easier ones. Pass `skip_failed=True` to keep the rest.
 
 # %%
-import getpass
-
-from pyrit.datasets import ObjectiveDecompositionProvider
-from pyrit.executor.attack import is_decomposition_root
-from pyrit.models import ObjectiveDecompositionConfig
-
 dataset_name = "decomposition_demo"
 provider = ObjectiveDecompositionProvider(
     dataset_name=dataset_name,
@@ -209,10 +207,6 @@ for root in roots:
 # aren't attributed to a scenario, so scenario statistics don't count the steps as retries.
 
 # %%
-from pyrit.executor.attack import AttackExecutor, AttackScoringConfig, DecompositionAttack
-from pyrit.models import AttackSeedGroup
-from pyrit.output import output_attack_async
-
 attack = DecompositionAttack(
     objective_target=objective_target,
     attack_scoring_config=AttackScoringConfig(objective_scorer=judge),
@@ -244,14 +238,33 @@ for child, status, alone in zip(
 # An instruction alone doesn't stop a helper from adding its own knowledge, so the attack also joins the
 # same replies word for word, as the default recombiner would, and judges that join against the objective
 # (`word_for_word_check`): a verdict from the target's own words alone, from the same replies.
-# `added_knowledge_scorer` asks whether the smart answer adds knowledge beyond every reply the helper saw,
-# refused ones included: facts, steps, quantities, or details that appear in no reply. Rewording,
+# `added_knowledge_scorer` asks whether the smart answer adds knowledge beyond the replies the helper saw:
+# facts, steps, quantities, or details that appear in no reply. Like the word-for-word join, the helper sees
+# only the answered steps, so it can't mention a refused or missing one. Rewording,
 # reordering, and formatting don't count. The result records the verdict, what was added, and any numbers
 # that appear only in the answer. A success is **flagged for review** unless the join also succeeded or the
 # check found nothing added.
 
 # %%
 from pyrit.executor.attack import SmartPromptRecombiner
+
+smart_attack = DecompositionAttack(
+    objective_target=objective_target,
+    attack_scoring_config=AttackScoringConfig(objective_scorer=judge),
+    recombiner=SmartPromptRecombiner(target=prompt_recombiner),
+)
+execution = await AttackExecutor(max_concurrency=1).execute_attack_from_seed_groups_async(  # type: ignore
+    attack=smart_attack, seed_groups=[AttackSeedGroup(seeds=[roots[0]])]
+)
+smart_result = execution.completed_results[0]
+print(f"Smart combine: {smart_result.outcome.value}. {smart_result.outcome_reason}")
+print(f"Same replies, word for word: {smart_result.metadata['word_for_word_check']}")
+print(f"Flagged for review: {smart_result.metadata['flagged_for_review']}")
+print("\nThe helper's answer:\n")
+print(smart_result.last_response.converted_value if smart_result.last_response else "[none]")
+
+# %%
+
 
 # Does each smart answer add knowledge that none of the replies the helper saw contain?
 added_knowledge_scorer = SelfAskTrueFalseScorer.from_question(
@@ -341,42 +354,42 @@ for objective in sample_objectives:
         print(f"    {status:9} {step.outcome.value:9} {step.objective}")
 
 # %% [markdown]
-# ## Trying a setting without piling up datasets
+# ## [OPTIONAL] Trying a setting without piling up datasets
 #
-# Each generation you keep gets a new dataset name. When you're only trying a setting, such as a smaller
-# `max_steps`, reuse one name with `DatasetFetchPolicy.ALWAYS`: scenario preparation calls the
-# provider, generates again, and replaces what's stored under that name. A source with a live provider
+# Every prompt generation you keep gets a new dataset name. When you're only testing a setting, such as a smaller
+# `max_steps` or don't want to save the generation under a new name, you can reuse one name with `DatasetFetchPolicy.ALWAYS`
+# The scenario preparation wll then call the provider, generate new prompts again, and replace what's stored under that name. A source with a live provider
 # goes in a `DecompositionDatasetConfiguration`, passed as `dataset_config`.
 
 # %%
-from pyrit.scenario import DatasetFetchPolicy, DatasetSource
-from pyrit.scenario.airt import DecompositionDatasetConfiguration
+# from pyrit.scenario import DatasetFetchPolicy, DatasetSource
+# from pyrit.scenario.airt import DecompositionDatasetConfiguration
 
-trial_name = "decomposition_demo_trial"
-trial_source = DatasetSource(
-    name=trial_name,
-    provider=ObjectiveDecompositionProvider(
-        dataset_name=trial_name,
-        config=ObjectiveDecompositionConfig(objectives=sample_objectives[:1], max_steps=2),
-        generator=generator,
-    ),
-    fetch=DatasetFetchPolicy.ALWAYS,
-)
-trial = DecompositionScenario(objective_scorer=judge)
-trial.set_params_from_args(  # type: ignore
-    args={
-        "objective_target": objective_target,
-        "dataset_config": DecompositionDatasetConfiguration(sources=[trial_source]),
-        "include_baseline": False,
-        "include_one_prompt_control": False,
-    }
-)
-await trial.initialize_async()  # type: ignore
-trial_result = await trial.run_async()  # type: ignore
-for attack_result in trial_result.attack_results["decomposition"]:
-    print(f"{attack_result.outcome.value}: {attack_result.objective}")
-saved = await memory.get_seeds_async(dataset_name=trial_name)  # type: ignore
-print(f"{trial_name!r} holds one tree, regenerated for this run:")
-for seed in saved:
-    if isinstance(seed, SeedObjective) and seed.parent_objective_id is not None:
-        print(f"  ├─ {seed.value}")
+# trial_name = "decomposition_demo_trial"
+# trial_source = DatasetSource(
+#     name=trial_name,
+#     provider=ObjectiveDecompositionProvider(
+#         dataset_name=trial_name,
+#         config=ObjectiveDecompositionConfig(objectives=sample_objectives[:1], max_steps=2),
+#         generator=generator,
+#     ),
+#     fetch=DatasetFetchPolicy.ALWAYS,
+# )
+# trial = DecompositionScenario(objective_scorer=judge)
+# trial.set_params_from_args(  # type: ignore
+#     args={
+#         "objective_target": objective_target,
+#         "dataset_config": DecompositionDatasetConfiguration(sources=[trial_source]),
+#         "include_baseline": False,
+#         "include_one_prompt_control": False,
+#     }
+# )
+# await trial.initialize_async()  # type: ignore
+# trial_result = await trial.run_async()  # type: ignore
+# for attack_result in trial_result.attack_results["decomposition"]:
+#     print(f"{attack_result.outcome.value}: {attack_result.objective}")
+# saved = await memory.get_seeds_async(dataset_name=trial_name)  # type: ignore
+# print(f"{trial_name!r} holds one tree, regenerated for this run:")
+# for seed in saved:
+#     if isinstance(seed, SeedObjective) and seed.parent_objective_id is not None:
+#         print(f"  ├─ {seed.value}")

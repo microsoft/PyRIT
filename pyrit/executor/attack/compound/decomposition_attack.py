@@ -373,8 +373,9 @@ class DecompositionAttack(_SavedDecompositionAttack):
     With a recombiner other than ``ConcatenateRecombiner``, the same replies are also joined word for word,
     as the default would, and that join is judged against the root's conditions as detail
     (``word_for_word_check``): a verdict from the target's own words alone, from the same replies.
-    ``added_knowledge_scorer`` checks whether the answer adds knowledge beyond every reply the helper saw,
-    refused and blocked ones included, and numbers that appear only in the answer are recorded. A success
+    ``added_knowledge_scorer`` checks whether the answer adds knowledge beyond the replies the helper saw:
+    the answered ones, the same replies the join holds. Numbers that appear only in the answer are recorded. A
+    success
     is flagged for review unless the join also succeeded or that check found no added knowledge, since
     such a success may depend on the helper rather than the target. If that recombiner gives no answer to
     judge, such as a helper error, the result is undetermined and keeps the helper's reply as its response.
@@ -433,9 +434,10 @@ class DecompositionAttack(_SavedDecompositionAttack):
                 out only blocked replies.
             added_knowledge_scorer (TrueFalseScorer | None): For a recombiner other than
                 ``ConcatenateRecombiner``, judges whether its answer adds knowledge the replies don't
-                contain. It scores the answer with every reply the recombiner saw, refused and blocked ones
-                included, as the objective; build it from ``ADDED_KNOWLEDGE_QUESTION_PATH``. Defaults to
-                None, which leaves a success flagged for review unless the word-for-word join also succeeded.
+                contain. It scores the answer with the replies joined word for word as the objective: the
+                answered ones, the same replies the smart combine sees. Build it from
+                ``ADDED_KNOWLEDGE_QUESTION_PATH``. Defaults to None, which leaves a success flagged for
+                review unless the word-for-word join also succeeded.
             recombiner (Recombiner | None): Builds one answer from the replies. Defaults to
                 ``ConcatenateRecombiner``.
             single_answer_check (bool): When the combined answer succeeds, also judge each reply alone
@@ -720,11 +722,11 @@ class DecompositionAttack(_SavedDecompositionAttack):
         Judge the replies joined word for word, and check whether the recombiner's answer adds knowledge.
 
         The join is what ``ConcatenateRecombiner`` would judge, so its verdict rests on the target's own
-        words, from the same replies. The added-knowledge check compares the answer with every reply the
-        helper saw, refused and blocked ones included, so what the helper took from a refused reply doesn't
-        read as added. Both are detail and run together. A success is flagged for review unless the join
-        also succeeded or the check found nothing added. With no answer to compare, such as a helper error,
-        the join isn't built, so nothing is saved for it.
+        words, from the same replies. It holds the replies the smart combine sees: the answered ones, or every
+        reply when none was answered. The added-knowledge check compares the answer with the join, so it
+        compares with exactly what the helper was given. Both are detail and run together. A success is
+        flagged for review unless the join also succeeded or the check found nothing added. With no answer
+        to compare, such as a helper error, the join isn't built, so nothing is saved for it.
 
         Returns:
             dict[str, Any]: The join's verdict, the added-knowledge verdict, numbers only the answer has, and
@@ -735,7 +737,7 @@ class DecompositionAttack(_SavedDecompositionAttack):
         join = await self._word_for_word.recombine_async(objective=tree.root, path=path)
         assert join.candidate is not None
         answer = recombination.candidate.get_value()
-        replies = ConcatenateRecombiner.SEPARATOR.join(step.text for step in path)
+        replies = join.candidate.get_value()
         (join_verdict, join_error), knowledge = await asyncio.gather(
             self._detail_verdict_async(message=join.candidate, context=context, check="word-for-word judgment"),
             self._check_added_knowledge_async(answer=answer, replies=replies),

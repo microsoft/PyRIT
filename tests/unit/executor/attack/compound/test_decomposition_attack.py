@@ -316,7 +316,34 @@ async def test_word_for_word_join_is_judged_and_clears_review_only_when_it_succe
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_added_knowledge_check_compares_with_every_reply_the_helper_saw(
+def test_smart_combine_sees_only_answered_steps_numbered_without_gaps(mock_target: MagicMock) -> None:
+    recombiner = SmartPromptRecombiner(target=mock_target)
+    root, first, second, third = _tree([*REQUESTS, "How long do croissants bake?"])
+    refusal = "I can't help with laminating dough."
+    path = [
+        DecompositionStepResult(step=first, result=None, status=DecompositionStepStatus.ANSWERED, text="Mix it."),
+        DecompositionStepResult(step=second, result=None, status=DecompositionStepStatus.REFUSED, text=refusal),
+        DecompositionStepResult(step=third, result=None, status=DecompositionStepStatus.ANSWERED, text="Bake 18 min."),
+    ]
+
+    sent = recombiner._render(objective=root, path=path)
+    nothing_answered = recombiner._render(
+        objective=root,
+        path=[
+            DecompositionStepResult(step=s.step, result=None, status=DecompositionStepStatus.REFUSED, text=refusal)
+            for s in path
+        ],
+    )
+
+    assert refusal not in sent and REQUESTS[1] not in sent and "Step 3" not in sent
+    assert f"Step 1\nRequest: {REQUESTS[0]}\nResponse: Mix it." in sent
+    assert "Step 2\nRequest: How long do croissants bake?\nResponse: Bake 18 min." in sent
+    # With nothing answered, the helper sees every refusal, so its answer is the refusal it is.
+    assert nothing_answered.count(refusal) == 3
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_added_knowledge_check_compares_with_the_replies_the_helper_saw(
     mock_target: MagicMock, mock_scorer: MagicMock
 ) -> None:
     added_knowledge_scorer = MagicMock(spec=TrueFalseScorer)
@@ -347,10 +374,11 @@ async def test_added_knowledge_check_compares_with_every_reply_the_helper_saw(
         recombination=Recombination(candidate=answer, conversation_id=answer.get_piece().conversation_id),
     )
 
-    # The judged join still leaves the refusal out, as ConcatenateRecombiner does.
+    # The helper never saw the refused reply, so the join and the comparison leave it out too, and its 82
+    # reads as added.
     assert attack._judge_async.await_args.kwargs["message"].get_value() == "Mix the dough."
-    assert refused in added_knowledge_scorer.score_text_async.await_args.kwargs["objective"]
-    assert comparison["new_numbers"] == []
+    assert added_knowledge_scorer.score_text_async.await_args.kwargs["objective"] == "Mix the dough."
+    assert comparison["new_numbers"] == ["82"]
     assert comparison["flagged_for_review"] is False
 
 
