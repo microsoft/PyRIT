@@ -89,7 +89,12 @@ def _write_temporary_config_file(*, content: bytes, suffix: str) -> Path:
 
 
 def _normalize_local_configuration_content(content: str) -> str:
-    """Normalize local configuration line endings to the representation used by reads."""
+    """
+    Normalize local configuration line endings to the representation used by reads.
+
+    Returns:
+        str: Configuration content with LF line endings.
+    """
     return content.replace("\r\n", "\n").replace("\r", "\n")
 
 
