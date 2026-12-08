@@ -93,7 +93,7 @@ def test_from_csv_rejects_empty_required_cells(tmp_path: Path, metrics_type: Met
 def test_from_csv_rejects_duplicate_response_headers(tmp_path: Path, encoding: str) -> None:
     csv_path = tmp_path / "duplicate.csv"
     csv_path.write_text(
-        '# dataset_version=1\n"assistant_response","assistant_response",objective,human_score\nblue,red,color,1\n',
+        '# dataset_version=1\n"assistant_response","assistant_response",objective,human_score\ncafé,red,color,1\n',
         encoding=encoding,
     )
 
