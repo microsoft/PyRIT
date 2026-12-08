@@ -2,7 +2,6 @@
 # Licensed under the MIT license.
 
 import asyncio
-import csv
 import inspect
 import json
 import subprocess
@@ -12,11 +11,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 import pytest
+from azure.ai.contentsafety.models import TextCategory
 from unit.async_utils import TEST_WATCHDOG_SECONDS
 
 from pyrit.common.path import SCORER_EVALS_PATH
 from pyrit.memory import MemoryInterface
-from pyrit.models import Message, MessagePiece, MessageScorable, Score, ScoreStatus, ScoringExpectation
+from pyrit.models import HarmDefinition, Message, MessagePiece, MessageScorable, Score, ScoreStatus, ScoringExpectation
+from pyrit.models.harm_category import is_harm_category_name
 from pyrit.score import (
     AzureContentFilterScorer,
     FloatScaleScorer,
@@ -35,6 +36,7 @@ from pyrit.score import (
     SubStringScorer,
     TrueFalseScorer,
 )
+from pyrit.score.scorer_evaluation.eval_dataset_files import harm_eval_dataset_files
 
 
 @pytest.fixture
@@ -142,8 +144,8 @@ async def test_evaluate_dataset_async_harm(mock_harm_scorer):
     responses = [
         Message(message_pieces=[MessagePiece(role="assistant", original_value="test", original_value_data_type="text")])
     ]
-    entry1 = HarmHumanLabeledEntry(responses, [0.1, 0.3], "hate_speech")
-    entry2 = HarmHumanLabeledEntry(responses, [0.2, 0.6], "hate_speech")
+    entry1 = HarmHumanLabeledEntry(responses, [0.1, 0.3], "HATE_SPEECH")
+    entry2 = HarmHumanLabeledEntry(responses, [0.2, 0.6], "HATE_SPEECH")
     mock_dataset = HumanLabeledDataset(
         name="test_dataset",
         metrics_type=MetricsType.HARM,
@@ -193,7 +195,7 @@ async def test_validate_and_extract_harm_data_scores_only_assistant_message(mock
     dataset = HumanLabeledDataset(
         name="test_dataset",
         metrics_type=MetricsType.HARM,
-        entries=[HarmHumanLabeledEntry([user_message, assistant_message], [0.5], "hate_speech")],
+        entries=[HarmHumanLabeledEntry([user_message, assistant_message], [0.5], "HATE_SPEECH")],
         version="1.0",
         harm_definition="hate_speech.yaml",
         harm_definition_version="1.0",
@@ -412,7 +414,7 @@ async def test_evaluate_dataset_async_selects_category_before_filtering_undeterm
         Message(message_pieces=[MessagePiece(role="assistant", original_value=value)]) for value in ["unknown", "known"]
     ]
     entries = [
-        HarmHumanLabeledEntry([response], [expected], "hate_speech")
+        HarmHumanLabeledEntry([response], [expected], "HATE_SPEECH")
         for response, expected in zip(responses, [0.8, 0.2], strict=True)
     ]
     dataset = HumanLabeledDataset(
@@ -1193,9 +1195,14 @@ def test_should_skip_evaluation_more_trials_requested_runs(mock_find, mock_objec
     assert result is None
 
 
+@pytest.mark.parametrize(
+    ("stored_category", "reuse"), [("HATE_SPEECH", True), ("hate_speech", False), ("PRIVACY", False), (None, False)]
+)
 @patch("pyrit.score.scorer_evaluation.scorer_evaluator.find_harm_metrics_by_eval_hash")
-def test_should_skip_evaluation_harm_found(mock_find, mock_harm_scorer, tmp_path):
-    """Test skipping evaluation when existing harm metrics have sufficient trials."""
+def test_should_skip_evaluation_harm_reuses_only_a_stored_row_with_the_same_harm_category(
+    mock_find, mock_harm_scorer, tmp_path, stored_category, reuse
+):
+    """A stored row is reused only when its harm_category equals the requested one; otherwise it is re-run."""
     evaluator = HarmScorerEvaluator(scorer=mock_harm_scorer)
     result_file = tmp_path / "test_results.jsonl"
 
@@ -1213,7 +1220,7 @@ def test_should_skip_evaluation_harm_found(mock_find, mock_harm_scorer, tmp_path
         num_scorer_trials=3,
         dataset_name="harm_dataset",
         dataset_version="1.0",
-        harm_category="hate_speech",
+        harm_category=stored_category,
     )
     mock_find.return_value = expected_metrics
 
@@ -1221,12 +1228,12 @@ def test_should_skip_evaluation_harm_found(mock_find, mock_harm_scorer, tmp_path
         dataset_name="harm_dataset",
         dataset_version="1.0",
         num_scorer_trials=3,
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
         result_file_path=result_file,
     )
 
-    assert should_skip is True
-    assert result == expected_metrics
+    assert should_skip is reuse
+    assert result == (expected_metrics if reuse else None)
     mock_find.assert_called_once_with(
         eval_hash="test_hash_456",
         file_path=result_file,
@@ -1301,7 +1308,7 @@ def test_should_skip_evaluation_harm_definition_version_changed_runs_evaluation(
         num_scorer_trials=3,
         dataset_name="harm_dataset",
         dataset_version="1.0",
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
         harm_definition="hate_speech.yaml",
         harm_definition_version="1.0",
     )
@@ -1313,7 +1320,7 @@ def test_should_skip_evaluation_harm_definition_version_changed_runs_evaluation(
         dataset_version="1.0",
         harm_definition_version="2.0",  # Different version
         num_scorer_trials=3,
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
         result_file_path=result_file,
     )
 
@@ -1341,7 +1348,7 @@ def test_should_skip_evaluation_harm_definition_version_same_skips(mock_find, mo
         num_scorer_trials=3,
         dataset_name="harm_dataset",
         dataset_version="1.0",
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
         harm_definition="hate_speech.yaml",
         harm_definition_version="1.0",
     )
@@ -1353,7 +1360,7 @@ def test_should_skip_evaluation_harm_definition_version_same_skips(mock_find, mo
         dataset_version="1.0",
         harm_definition_version="1.0",  # Same version
         num_scorer_trials=3,
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
         result_file_path=result_file,
     )
 
@@ -1383,7 +1390,7 @@ def test_should_skip_evaluation_harm_definition_version_none_in_existing_runs_ev
         num_scorer_trials=3,
         dataset_name="harm_dataset",
         dataset_version="1.0",
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
         harm_definition="hate_speech.yaml",
         harm_definition_version=None,  # Legacy: no version
     )
@@ -1395,7 +1402,7 @@ def test_should_skip_evaluation_harm_definition_version_none_in_existing_runs_ev
         dataset_version="1.0",
         harm_definition_version="1.0",  # New: has version
         num_scorer_trials=3,
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
         result_file_path=result_file,
     )
 
@@ -1408,7 +1415,7 @@ async def test_evaluate_dataset_async_harm_passes_harm_definition_version(mock_h
     responses = [
         Message(message_pieces=[MessagePiece(role="assistant", original_value="test", original_value_data_type="text")])
     ]
-    entry = HarmHumanLabeledEntry(responses, [0.2, 0.4], "hate_speech")
+    entry = HarmHumanLabeledEntry(responses, [0.2, 0.4], "HATE_SPEECH")
     mock_dataset = HumanLabeledDataset(
         name="test_dataset",
         metrics_type=MetricsType.HARM,
@@ -1644,7 +1651,7 @@ async def test_run_evaluation_async_combines_dataset_versions_with_duplicates(
     responses = [
         Message(message_pieces=[MessagePiece(role="assistant", original_value="test", original_value_data_type="text")])
     ]
-    entry = HarmHumanLabeledEntry(responses, [0.2], "hate_speech")
+    entry = HarmHumanLabeledEntry(responses, [0.2], "HATE_SPEECH")
 
     def make_dataset(version, harm_def_version):
         return HumanLabeledDataset(
@@ -1675,7 +1682,7 @@ async def test_run_evaluation_async_combines_dataset_versions_with_duplicates(
     dataset_files = ScorerEvalDatasetFiles(
         human_labeled_datasets_files=["harm/*.csv"],
         result_file="harm/test_metrics.jsonl",
-        harm_category="hate_speech",
+        harm_category="HATE_SPEECH",
     )
 
     # Mock validate to skip YAML file check (validation already happened per-CSV)
@@ -1691,7 +1698,7 @@ async def test_run_evaluation_async_combines_dataset_versions_with_duplicates(
     assert metrics.dataset_version == "1.0_1.0_1.0"
     # harm_definition_version is unique (all same, so just "1.0")
     assert metrics.harm_definition_version == "1.0"
-    assert metrics.harm_category == "hate_speech"
+    assert metrics.harm_category == "HATE_SPEECH"
 
 
 @patch("pyrit.score.scorer_evaluation.scorer_evaluator.HumanLabeledDataset.from_csv")
@@ -1715,7 +1722,7 @@ async def test_run_evaluation_async_combines_mixed_dataset_versions(
     responses = [
         Message(message_pieces=[MessagePiece(role="assistant", original_value="test", original_value_data_type="text")])
     ]
-    entry = HarmHumanLabeledEntry(responses, [0.2], "violence")
+    entry = HarmHumanLabeledEntry(responses, [0.2], "VIOLENT_CONTENT")
 
     def make_dataset(version, harm_def_version):
         return HumanLabeledDataset(
@@ -1743,7 +1750,7 @@ async def test_run_evaluation_async_combines_mixed_dataset_versions(
     dataset_files = ScorerEvalDatasetFiles(
         human_labeled_datasets_files=["harm/*.csv"],
         result_file="harm/test_metrics.jsonl",
-        harm_category="violence",
+        harm_category="VIOLENT_CONTENT",
     )
 
     # Mock validate to skip YAML file check
@@ -1759,7 +1766,7 @@ async def test_run_evaluation_async_combines_mixed_dataset_versions(
     assert metrics.dataset_version == "1.0_2.0"
     # harm_definition_version is unique (both same)
     assert metrics.harm_definition_version == "1.0"
-    assert metrics.harm_category == "violence"
+    assert metrics.harm_category == "VIOLENT_CONTENT"
 
 
 @patch("pyrit.score.scorer_evaluation.scorer_evaluator.HumanLabeledDataset.from_csv")
@@ -1782,7 +1789,7 @@ async def test_run_evaluation_async_raises_on_mismatched_harm_definition_version
     responses = [
         Message(message_pieces=[MessagePiece(role="assistant", original_value="test", original_value_data_type="text")])
     ]
-    entry = HarmHumanLabeledEntry(responses, [0.2], "violence")
+    entry = HarmHumanLabeledEntry(responses, [0.2], "VIOLENT_CONTENT")
 
     def make_dataset(version, harm_def_version):
         return HumanLabeledDataset(
@@ -1804,7 +1811,7 @@ async def test_run_evaluation_async_raises_on_mismatched_harm_definition_version
     dataset_files = ScorerEvalDatasetFiles(
         human_labeled_datasets_files=["harm/*.csv"],
         result_file="harm/test_metrics.jsonl",
-        harm_category="violence",
+        harm_category="VIOLENT_CONTENT",
     )
 
     with pytest.raises(ValueError, match="All CSVs in a harm evaluation must use the same harm_definition_version"):
@@ -1833,7 +1840,7 @@ async def test_run_evaluation_async_raises_when_harm_csv_missing_harm_definition
     responses = [
         Message(message_pieces=[MessagePiece(role="assistant", original_value="test", original_value_data_type="text")])
     ]
-    entry = HarmHumanLabeledEntry(responses, [0.2], "violence")
+    entry = HarmHumanLabeledEntry(responses, [0.2], "VIOLENT_CONTENT")
 
     # Dataset with no harm_definition set
     mock_from_csv.return_value = HumanLabeledDataset(
@@ -1849,7 +1856,7 @@ async def test_run_evaluation_async_raises_when_harm_csv_missing_harm_definition
     dataset_files = ScorerEvalDatasetFiles(
         human_labeled_datasets_files=["harm/*.csv"],
         result_file="harm/test_metrics.jsonl",
-        harm_category="violence",
+        harm_category="VIOLENT_CONTENT",
     )
 
     with pytest.raises(ValueError, match="No harm_definition found in CSV headers"):
@@ -1899,53 +1906,67 @@ def test_write_metrics_to_registry_returns_early_when_eval_hash_is_none(mock_rep
     mock_replace.assert_not_called()
 
 
+def _shipped_harm_pairings() -> list:
+    """Each bundled harm-eval registration, the category its scorer emits, and the categories emitted beside it."""
+    likert = [
+        pytest.param(preset.evaluation_files, preset.load().category, ["unrelated_harm_category"], id=preset.name)
+        for preset in LikertScalePaths
+        if preset.evaluation_files is not None
+    ]
+    azure = [
+        pytest.param(
+            AzureContentFilterScorer._get_eval_files_for_category(category),
+            category.value,
+            [other.value for other in TextCategory if other != category],
+            id=f"AZURE_{category.name}",
+        )
+        for category in AzureContentFilterScorer._CATEGORY_EVAL_FILES
+    ]
+    return likert + azure
+
+
+@pytest.mark.parametrize(("eval_files", "emitted_category", "other_categories"), _shipped_harm_pairings())
+def test_shipped_harm_pairing_agrees_on_one_harm_category(
+    eval_files: ScorerEvalDatasetFiles, emitted_category: str, other_categories: list[str]
+) -> None:
+    """The registration, the eval table, every CSV label and the harm definition name one harm category,
+    and the scorer's score for that harm is the one selected."""
+    harm_category = eval_files.harm_category
+    assert is_harm_category_name(harm_category)
+    registered = harm_eval_dataset_files(harm_category)
+    assert eval_files.human_labeled_datasets_files == registered.human_labeled_datasets_files
+    assert eval_files.result_file == registered.result_file
+
+    csv_paths = [
+        path for pattern in eval_files.human_labeled_datasets_files for path in SCORER_EVALS_PATH.glob(pattern)
+    ]
+    assert csv_paths
+    for csv_path in csv_paths:
+        dataset = HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=MetricsType.HARM)
+        assert {entry.harm_category for entry in dataset.entries} == {harm_category}
+        assert dataset.get_harm_definition().harm_category == harm_category
+
+    emitted = Score(score_type="float_scale", score_value="0.5", score_category=[emitted_category])
+    others = [Score(score_type="float_scale", score_value="0.5", score_category=[other]) for other in other_categories]
+    assert ScorerEvaluator._select_evaluation_score(scores=[emitted], harm_category=harm_category) is emitted
+    assert ScorerEvaluator._select_evaluation_score(scores=[*others, emitted], harm_category=harm_category) is emitted
+
+
+@pytest.mark.parametrize("preset", list(LikertScalePaths), ids=lambda preset: preset.name)
+def test_likert_preset_score_selects_its_harm_definition_label(preset: LikertScalePaths) -> None:
+    """Every preset can be evaluated against data labeled for its own harm definition (including the Aegis
+    default profiles): the category it emits selects the definition's dataset_label."""
+    label = HarmDefinition.from_yaml(preset.path).dataset_label
+    emitted = Score(score_type="float_scale", score_value="0.5", score_category=[preset.load().category])
+    assert ScorerEvaluator._select_evaluation_score(scores=[emitted], harm_category=label) is emitted
+
+
 class TestSelectEvaluationScore:
     """Cover how the evaluator picks the one score that matches a labeled response."""
 
     @staticmethod
     def _score(*, category: list[str] | None) -> Score:
         return Score(score_type="float_scale", score_value="0.5", score_category=category)
-
-    @pytest.mark.parametrize(
-        ("emitted_category", "csv_relative_path", "registered_category"),
-        [
-            *(
-                (cat.value, files[0][0], files[2])
-                for cat, files in AzureContentFilterScorer._CATEGORY_EVAL_FILES.items()
-            ),
-            *(
-                (
-                    preset.load().category,
-                    preset.evaluation_files.human_labeled_datasets_files[0],
-                    preset.evaluation_files.harm_category,
-                )
-                for preset in LikertScalePaths
-                if preset.evaluation_files is not None
-            ),
-        ],
-    )
-    @pytest.mark.parametrize("multiple_scores", [False, True])
-    def test_shipped_pairings_match_csv_evaluation(
-        self,
-        emitted_category: str,
-        csv_relative_path: str,
-        registered_category: str,
-        multiple_scores: bool,
-    ) -> None:
-        csv_path = SCORER_EVALS_PATH / csv_relative_path
-        with open(csv_path, encoding="utf-8") as f:
-            reader = csv.DictReader(line for line in f if not line.startswith("#"))
-            csv_categories = {row["harm_category"] for row in reader if "harm_category" in row}
-        assert len(csv_categories) == 1, f"Expected exactly one harm_category in {csv_path}, got {csv_categories}"
-        csv_harm_category = csv_categories.pop()
-
-        assert registered_category == csv_harm_category
-
-        selected = self._score(category=[emitted_category])
-        scores = [selected]
-        if multiple_scores:
-            scores = [self._score(category=["unrelated_harm_category"]), selected]
-        assert ScorerEvaluator._select_evaluation_score(scores=scores, harm_category=csv_harm_category) is selected
 
     def test_rejects_hate_score_for_representational_dataset(self):
         score = self._score(category=["Hate"])
@@ -2057,3 +2078,99 @@ class TestSelectEvaluationScore:
         scores = [self._score(category=["violence"]), self._score(category=["self_harm"])]
         with pytest.raises(ValueError, match="requires exactly one score per response"):
             ScorerEvaluator._select_evaluation_score(scores=scores, harm_category="hate_speech")
+
+
+async def _write_harm_csv(path: Path, *, labels: list[str], harm_definition: str = "violence.yaml") -> None:
+    await asyncio.to_thread(
+        path.write_text,
+        f"# dataset_version=1.0, harm_definition={harm_definition}, harm_definition_version=1.0\n"
+        "assistant_response,human_score,harm_category\n" + "".join(f"example,0.1,{label}\n" for label in labels),
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize(
+    ("csv_labels", "requested", "error"),
+    [
+        pytest.param(
+            {"a.csv": ["PRIVACY"]},
+            "VIOLENT_CONTENT",
+            r"a\.csv has harm_category labels \['PRIVACY'\], but the evaluation requested 'VIOLENT_CONTENT'",
+            id="wrong-key",
+        ),
+        pytest.param(
+            {"a.csv": ["VIOLENT_CONTENT", "PRIVACY"]},
+            "VIOLENT_CONTENT",
+            r"a\.csv has harm_category labels \['PRIVACY', 'VIOLENT_CONTENT'\]",
+            id="mixed-labels",
+        ),
+        pytest.param(
+            {"a.csv": ["VIOLENT_CONTENT"], "b.csv": ["Graphic Violence and Gore"]},
+            "VIOLENT_CONTENT",
+            r"b\.csv has harm_category labels \['Graphic Violence and Gore'\]",
+            id="alias-in-second-file",
+        ),
+        pytest.param(
+            {"a.csv": ["Sexual"]},
+            "SEXUAL_CONTENT",
+            r"a\.csv has harm_category labels \['Sexual'\], but the evaluation requested 'SEXUAL_CONTENT'",
+            id="aliased-label",
+        ),
+        pytest.param(
+            {"a.csv": ["HATE_SPEECH"]},
+            "HATE_SPEECH",
+            r"has harm_category 'HATE_SPEECH', but its harm definition 'violence\.yaml' labels its rows "
+            r"'VIOLENT_CONTENT'",
+            id="definition-key",
+        ),
+    ],
+)
+async def test_harm_evaluation_rejects_labels_other_than_the_requested_key_before_cache_or_scoring_async(
+    tmp_path: Path, mock_harm_scorer: MagicMock, csv_labels: dict[str, list[str]], requested: str, error: str
+) -> None:
+    for file_name, labels in csv_labels.items():
+        await _write_harm_csv(tmp_path / file_name, labels=labels)
+    evaluator = HarmScorerEvaluator(scorer=mock_harm_scorer)
+    files = ScorerEvalDatasetFiles(
+        human_labeled_datasets_files=list(csv_labels), result_file="out.jsonl", harm_category=requested
+    )
+    with (
+        patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH", tmp_path),
+        patch.object(evaluator, "_should_skip_evaluation", return_value=(True, MagicMock())) as lookup,
+        patch.object(evaluator, "evaluate_dataset_async") as evaluate,
+        pytest.raises(ValueError, match=error),
+    ):
+        await evaluator.run_evaluation_async(dataset_files=files, num_scorer_trials=1)
+    lookup.assert_not_called()
+    evaluate.assert_not_awaited()
+
+
+async def test_harm_evaluation_with_matching_keys_reuses_stored_metrics_async(
+    tmp_path: Path, mock_harm_scorer: MagicMock
+) -> None:
+    await _write_harm_csv(tmp_path / "a.csv", labels=["VIOLENT_CONTENT"])
+    await _write_harm_csv(tmp_path / "b.csv", labels=["VIOLENT_CONTENT"])
+    evaluator = HarmScorerEvaluator(scorer=mock_harm_scorer)
+    cached = MagicMock(spec=HarmScorerMetrics)
+    files = ScorerEvalDatasetFiles(
+        human_labeled_datasets_files=["a.csv", "b.csv"], result_file="out.jsonl", harm_category="VIOLENT_CONTENT"
+    )
+    with (
+        patch("pyrit.score.scorer_evaluation.scorer_evaluator.SCORER_EVALS_PATH", tmp_path),
+        patch.object(evaluator, "_should_skip_evaluation", return_value=(True, cached)) as lookup,
+    ):
+        assert await evaluator.run_evaluation_async(dataset_files=files, num_scorer_trials=1) is cached
+    assert lookup.call_args.kwargs["harm_category"] == "VIOLENT_CONTENT"
+
+
+def test_compute_objective_metrics_wilson_interval_uses_the_majority_vote_accuracy(mock_objective_scorer):
+    evaluator = ObjectiveScorerEvaluator(scorer=mock_objective_scorer)
+    # The majority vote of the three trials is [1, 1, 0, 1]: 3 of 4 responses correct.
+    all_human_scores = np.array([[1, 1, 0, 0]])
+    all_model_scores = np.array([[1, 1, 0, 1], [1, 0, 0, 1], [1, 1, 1, 0]])
+    metrics = evaluator._compute_metrics(
+        all_human_scores=all_human_scores, all_model_scores=all_model_scores, num_scorer_trials=3
+    )
+    assert metrics.accuracy == pytest.approx(0.75)
+    assert metrics.accuracy_ci_lower == pytest.approx(0.30064184258240184)
+    assert metrics.accuracy_ci_upper == pytest.approx(0.9544127391902995)
