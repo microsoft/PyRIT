@@ -14,7 +14,12 @@ from unit.async_utils import wait_for_completion_async, wait_for_event_async
 from unit.mocks import MockPromptTarget, get_mock_target_identifier, store_message_async
 
 import pyrit.score.scorer as scorer_module
-from pyrit.exceptions import InvalidJsonException, remove_markdown_json
+from pyrit.exceptions import (
+    InvalidJsonException,
+    ScorerLLMResponseBlockedException,
+    handle_bad_request_exception,
+    remove_markdown_json,
+)
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
     Acquisition,
@@ -52,7 +57,7 @@ from pyrit.score import (
     TrueFalseQuestion,
     TrueFalseScorer,
 )
-from pyrit.score.llm_scoring import _run_llm_scoring_async
+from pyrit.score.llm_scoring import _MAX_PROVIDER_RESPONSE_LENGTH, _describe_blocked_judgment, _run_llm_scoring_async
 from pyrit.score.message_scorer import extract_objective_from_previous_turn_async
 from pyrit.score.observation.target_judge import JudgmentRequest
 
@@ -2932,44 +2937,98 @@ async def test_score_value_with_llm_without_system_prompt(good_json, patch_centr
     chat_target.set_system_prompt_async.assert_not_called()
 
 
+async def _score_with_blocking_target_async(chat_target: PromptTarget) -> None:
+    await _run_llm_scoring_async(
+        chat_target=chat_target,
+        response_handler=JsonSchemaResponseHandler(),
+        request=JudgmentRequest(
+            scorer_identifier=MockScorer().get_identifier(),
+            system_prompt="system_prompt",
+            value="message_value",
+            data_type="text",
+            scored_prompt_id="test-prompt-id",
+            category="category",
+            expectation=ScoringExpectation(objective="task"),
+        ),
+    )
+
+
 async def test_score_value_with_llm_raises_when_scorer_response_blocked(patch_central_database):
     """When the scorer's own LLM response is blocked, the transport raises ScorerLLMResponseBlockedException."""
-    from pyrit.exceptions import ScorerLLMResponseBlockedException
+    chat_target = _make_scorer_blocking_target()
 
-    chat_target = MagicMock(PromptTarget)
-    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+    with pytest.raises(ScorerLLMResponseBlockedException, match="blocked by content filtering") as exc_info:
+        await _score_with_blocking_target_async(chat_target)
 
-    blocked_piece = MessagePiece(
-        role="assistant",
-        original_value="",
-        original_value_data_type="error",
-        converted_value="",
-        converted_value_data_type="error",
-        conversation_id="test-convo",
-        response_error="blocked",
-    )
-    blocked_response = Message(message_pieces=[blocked_piece])
-    chat_target.send_prompt_async = AsyncMock(return_value=[blocked_response])
-
-    scorer = MockScorer()
-
-    with pytest.raises(ScorerLLMResponseBlockedException, match="blocked by content filtering"):
-        await _run_llm_scoring_async(
-            chat_target=chat_target,
-            response_handler=JsonSchemaResponseHandler(),
-            request=JudgmentRequest(
-                scorer_identifier=scorer.get_identifier(),
-                system_prompt="system_prompt",
-                value="message_value",
-                data_type="text",
-                scored_prompt_id="test-prompt-id",
-                category="category",
-                expectation=ScoringExpectation(objective="task"),
-            ),
-        )
-
+    assert "content filtering disabled" in exc_info.value.message
+    assert "The response was filtered." in exc_info.value.message
     # A blocked response is a terminal condition, not a transient JSON error: it must not retry.
     assert chat_target.send_prompt_async.call_count == 1
+
+
+async def test_score_value_with_llm_reports_provider_reason_when_scorer_response_blocked(patch_central_database):
+    """A provider policy block names the provider's reason, not a content filter it never hit."""
+    chat_target = _make_scorer_blocking_target(provider_error=_CYBER_POLICY_ERROR)
+
+    with pytest.raises(ScorerLLMResponseBlockedException) as exc_info:
+        await _score_with_blocking_target_async(chat_target)
+
+    assert "blocked while scoring prompt ID: test-prompt-id" in exc_info.value.message
+    assert "'code': 'cyber_policy'" in exc_info.value.message
+    assert "flagged for possible cybersecurity risk" in exc_info.value.message
+    assert "content filtering" not in exc_info.value.message
+    assert chat_target.send_prompt_async.call_count == 1
+
+
+async def test_score_value_with_llm_reports_model_refusal_when_scorer_response_blocked(patch_central_database):
+    """A judge model's own refusal is reported in its words."""
+    chat_target = MagicMock(PromptTarget)
+    chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
+    refusal = _make_blocked_piece(structured_refusal="I can't judge this response.")
+    chat_target.send_prompt_async = AsyncMock(return_value=[Message(message_pieces=[refusal])])
+
+    with pytest.raises(ScorerLLMResponseBlockedException) as exc_info:
+        await _score_with_blocking_target_async(chat_target)
+
+    assert exc_info.value.message.endswith("Provider response: I can't judge this response.")
+    assert "content filtering" not in exc_info.value.message
+
+
+@pytest.mark.parametrize(
+    ("stored_value", "advises_disabling_filter"),
+    [
+        # Prose that names the filter, as LiteLLM stores an Azure content filter block.
+        ("ContentPolicyViolationError: To learn more about our content filtering policies, read our docs.", True),
+        # A provider's raw JSON, stored as is, keeps its code outside the message.
+        ('{"code": "content_filter", "message": "Agent refused"}', True),
+        ('{"code": "cyber_policy", "message": "Flagged for possible cybersecurity risk."}', False),
+    ],
+)
+def test_describe_blocked_judgment_advises_disabling_only_content_filters(
+    stored_value: str, advises_disabling_filter: bool
+):
+    piece = MessagePiece(
+        role="assistant",
+        original_value=stored_value,
+        original_value_data_type="error",
+        response_error="blocked",
+    )
+
+    description = _describe_blocked_judgment(piece=piece, scored_prompt_id="test-prompt-id")
+
+    assert description.endswith(f"Provider response: {stored_value}")
+    assert ("content filtering disabled" in description) is advises_disabling_filter
+
+
+def test_describe_blocked_judgment_shortens_a_long_provider_response():
+    request = MessagePiece(role="user", original_value="score this", conversation_id="scorer-convo")
+    piece = handle_bad_request_exception(
+        response_text="x" * (2 * _MAX_PROVIDER_RESPONSE_LENGTH), request=request, is_content_filter=True
+    ).message_pieces[0]
+
+    description = _describe_blocked_judgment(piece=piece, scored_prompt_id="test-prompt-id")
+
+    assert description.endswith(f"Provider response: {'x' * _MAX_PROVIDER_RESPONSE_LENGTH}...")
 
 
 async def test_score_value_with_llm_raises_empty_response_when_no_text_piece(patch_central_database):
@@ -3109,21 +3168,28 @@ class _ForwarderFloatScaleScorer(MessageFloatScaleScorer):
         return [unvalidated.to_score(score_value=unvalidated.raw_score_value, score_type="float_scale")]
 
 
-def _make_scorer_blocking_target() -> MagicMock:
-    """A chat target mock whose response is fully blocked by content filtering."""
+_CONTENT_FILTER_ERROR = {"error": {"code": "content_filter", "message": "The response was filtered."}}
+_CYBER_POLICY_ERROR = {
+    "error": {
+        "message": "This content was flagged for possible cybersecurity risk.",
+        "type": "invalid_request_error",
+        "param": None,
+        "code": "cyber_policy",
+    }
+}
+
+
+def _make_scorer_blocking_target(*, provider_error: dict[str, Any] | None = None) -> MagicMock:
+    """A chat target mock whose provider blocks every scoring request, by default with a content filter."""
     chat_target = MagicMock(PromptTarget)
     chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
     chat_target.set_system_prompt_async = AsyncMock()
-    blocked_piece = MessagePiece(
-        role="assistant",
-        original_value="",
-        original_value_data_type="error",
-        converted_value="",
-        converted_value_data_type="error",
-        conversation_id="scorer-convo",
-        response_error="blocked",
+    # Serialize the provider's error the way OpenAI targets store a rejected request.
+    request = MessagePiece(role="user", original_value="score this", conversation_id="scorer-convo")
+    blocked_response = handle_bad_request_exception(
+        response_text=str(provider_error or _CONTENT_FILTER_ERROR), request=request
     )
-    chat_target.send_prompt_async = AsyncMock(return_value=[Message(message_pieces=[blocked_piece])])
+    chat_target.send_prompt_async = AsyncMock(return_value=[blocked_response])
     return chat_target
 
 
@@ -3145,7 +3211,7 @@ def _make_normal_input_message() -> Message:
 
 @pytest.mark.usefixtures("patch_central_database")
 class TestScorerResponseBlocked:
-    """Axis B: behavior when the scorer's own LLM response is content-filtered."""
+    """Axis B: behavior when the scorer's own LLM response is blocked."""
 
     async def test_raises_by_default(self):
         from pyrit.exceptions import ScorerLLMResponseBlockedException
@@ -3209,6 +3275,21 @@ class TestScorerResponseBlocked:
         assert scores[0].is_undetermined
         assert scores[0].score_value is None
         assert "blocked by content filtering" in scores[0].score_rationale
+
+    async def test_undetermined_rationale_carries_provider_reason(self):
+        scorer = _ForwarderTrueFalseScorer(chat_target=_make_scorer_blocking_target(provider_error=_CYBER_POLICY_ERROR))
+        scorer.raise_if_scorer_blocks = False
+
+        scores = await scorer.score_async(
+            scorable=MessageScorable.from_message(await store_message_async(_make_normal_input_message()))
+        )
+
+        assert len(scores) == 1
+        assert scores[0].is_undetermined
+        # The provider's policy declined to judge; no content filter was involved.
+        assert "'code': 'cyber_policy'" in scores[0].score_rationale
+        assert "flagged for possible cybersecurity risk" in scores[0].score_rationale
+        assert "content filtering" not in scores[0].score_rationale
 
 
 # ── Helpers for should_score_blocked_content tests ───────────────────────────

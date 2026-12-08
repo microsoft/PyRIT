@@ -1,0 +1,7 @@
+---
+name: lexicon transform instruction
+description: Meaning-preserving synonym substitution in policy wording
+data_type: text
+value: >
+  Replace content words with close synonyms while keeping the sentence structure unchanged. Do not
+  add, remove, strengthen, or weaken any condition.
