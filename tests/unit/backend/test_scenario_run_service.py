@@ -70,7 +70,6 @@ from pyrit.models import (
     ScenarioTechniqueSummary,
     ScoreStatus,
     SeedObjective,
-    SeedPrompt,
     config_hash,
 )
 from pyrit.models.catalog import RegistryEntryOrigin, RunScenarioRequest
@@ -98,7 +97,6 @@ from pyrit.scenario.core import (
 )
 from pyrit.scenario.core.dataset_overrides import apply_dataset_overrides
 from pyrit.scenario.scenarios.airt import Jailbreak, Scam
-from pyrit.scenario.scenarios.garak import Encoding, EncodingTechnique
 from pyrit.setup.finding_fields import get_active_finding_fields
 from pyrit.setup.initializers import ConverterInitializer, FindingsInitializer, ToolsInitializer
 from pyrit.setup.pyrit_initializer import PyRITInitializer
@@ -830,82 +828,6 @@ async def test_prepare_and_restore_preserve_common_input_support_async(
             for name in ("objective_target", "max_concurrency", "max_retries", "include_baseline"):
                 assert name not in registry.create_and_initialize_async.call_args.kwargs
     await service.close_async()
-
-
-@pytest.mark.usefixtures("patch_central_database", "block_dataset_provider_lookup")
-@pytest.mark.parametrize("technique", [EncodingTechnique.Bifid, EncodingTechnique.Base64])
-@pytest.mark.parametrize("action", ["resume", "rerun"])
-async def test_encoding_saved_launch_restores_scoring_identity_async(
-    sqlite_instance: SQLiteMemory, technique: EncodingTechnique, action: str
-) -> None:
-    target = MockPromptTarget()
-    request = RunScenarioRequest(
-        scenario_name="garak.encoding",
-        target_name="my_target",
-        techniques=[technique.value],
-        include_baseline=False,
-        max_concurrency=10,
-        max_retries=0,
-    )
-    scenario = Encoding(encoding_templates=[])
-    scenario.set_initial_metadata(metadata={_svc_mod._LAUNCH_REQUEST_METADATA_KEY: request.model_dump(mode="json")})
-    scenario.set_params_from_args(
-        args={
-            "objective_target": target,
-            "scenario_techniques": [technique],
-            "include_baseline": False,
-            "dataset_config": DatasetAttackConfiguration(
-                seed_groups=[
-                    AttackSeedGroup(
-                        seeds=[
-                            SeedObjective(value="Decode the text"),
-                            SeedPrompt(value="Look!", data_type="text"),
-                        ],
-                    )
-                ]
-            ),
-        }
-    )
-    await scenario.initialize_async()
-    run_id = scenario._scenario_result_id
-    assert run_id is not None
-    await sqlite_instance.update_scenario_run_state_async(
-        scenario_result_id=run_id, scenario_run_state=ScenarioRunState.FAILED
-    )
-    registry = MagicMock(spec=ScenarioRegistry)
-    registry.get_class.return_value = Encoding
-    registry.get_class_metadata.return_value = SimpleNamespace(
-        scenario_version=Encoding.VERSION,
-        default_objective_scorer_identifier=scenario._objective_scorer.get_identifier(),
-        uses_default_adversarial_target=False,
-        technique_class=EncodingTechnique,
-        default_techniques=(technique.value,),
-    )
-    service = ScenarioRunService()
-    try:
-        with (
-            patch.object(ScenarioRegistry, "get_registry_singleton", return_value=registry),
-            patch.object(service._configuration_resolver, "resolve_target", return_value=target),
-            patch.object(service._configuration_resolver, "resolve_adversarial_target", return_value=None),
-            patch.object(service._configuration_resolver, "resolve_named_roles", return_value=([], {}, {})),
-            patch.object(service._configuration_resolver, "resolve_configuration", return_value={}),
-            patch.object(service, "_run_initializers_async", new_callable=AsyncMock),
-            patch.object(service, "_initialize_scenario_async", return_value=scenario) as initialize,
-            patch.object(service, "_schedule_prepared_run_async", new_callable=AsyncMock) as schedule,
-        ):
-            if action == "resume":
-                await service.resume_run_async(scenario_result_id=run_id)
-                initialize.assert_awaited_once()
-                restored = schedule.call_args.kwargs["request"]
-                assert restored.scenario_result_id == run_id
-            else:
-                restored = await service.get_launch_configuration_async(run_id)
-                assert restored is not None
-                assert restored.scenario_result_id is None
-                initialize.assert_not_awaited()
-            assert restored.techniques == [technique.value]
-    finally:
-        await service.close_async()
 
 
 async def test_prepare_persists_internal_initial_metadata_with_run_service_fields(

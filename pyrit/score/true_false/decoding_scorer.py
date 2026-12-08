@@ -1,6 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
+
 from pyrit.common.text_matching import ExactTextMatching, TextMatching
 from pyrit.memory import CentralMemory
 from pyrit.models import ComponentIdentifier, MessagePiece, Score, ScoringExpectation
@@ -20,7 +21,6 @@ class DecodingScorer(MessageTrueFalseScorer):
     metadata decoded_text) match the response converted_value using the configured text
     matching strategy. The request's converted_value is not a candidate: it is the encoded
     form sent to the target, so a response that only repeats it has not decoded anything.
-
     """
 
     _REQUIRES_CONVERSATION_HISTORY = True
