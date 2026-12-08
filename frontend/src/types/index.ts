@@ -554,8 +554,8 @@ export interface TargetListResponse {
 }
 
 export interface CreateTargetRequest {
-  /** Registry name; required with `persist`. */
-  name?: string
+  /** Registry name the target is registered under. */
+  name: string
   type: string
   params: Record<string, unknown>
   auth_mode?: TargetAuthMode
@@ -662,12 +662,13 @@ export type CreateConverterRequest = {
 } & ({
   params?: Record<string, unknown>
   source?: never
-  /** Save the converter so it comes back after a restart; a copy made with `source` can't be saved yet. */
+  /** Save the converter so it comes back after a restart. */
   persist?: boolean
 } | {
   source: SourceInstanceSpec
   params?: never
-  persist?: never
+  /** Save the copy as its changes, rebuilt from the converter it copies after a restart. */
+  persist?: boolean
 })
 
 /** A converter to check before saving it, as a create request would give it. */
@@ -828,6 +829,22 @@ export interface Parameter {
   /** Whether a private copy keeps its source's value, because it sets where requests go or how they sign in. */
   copy_locked?: boolean
   description?: string | null
+}
+
+export interface ScorerTypeEntry {
+  scorer_type: string
+  parameters: Parameter[]
+  is_llm_based: boolean
+  supports_objective_scoring: boolean
+  description?: string | null
+}
+
+export interface CreateScorerRequest {
+  type: string
+  name: string
+  params: Record<string, unknown>
+  register: true
+  persist: false
 }
 
 export interface ConverterTypeEntry {
@@ -1820,6 +1837,17 @@ export interface ScenarioPreset {
   datasets?: ScenarioDatasetRequest | null
   include_baseline?: boolean | null
   scenario_params?: Record<string, unknown> | null
+  /** Launch values this preset supplies when the launch leaves them unset. Omit to use the scenario defaults. */
+  launch_defaults?: ScenarioPresetLaunchDefaults | null
+}
+
+/**
+ * Launch-owned values a preset may set, in portable form. A value chosen at launch replaces the
+ * preset's value, and an absent value falls back to the scenario default.
+ */
+export interface ScenarioPresetLaunchDefaults {
+  /** Registered objective scorer name, bound to this deployment's scorer of that name at launch. */
+  objective_scorer?: string | null
 }
 
 /** One advisory problem found checking a preset against this deployment's registry. */
@@ -1845,6 +1873,11 @@ export interface ScenarioPresetResponse {
   version: string | null
   /** Empty when the preset is runnable here. Never blocks a save. */
   issues: PresetIssue[]
+  /**
+   * The preset's named objective scorer bound to this deployment's current registration.
+   * Null when it names none, its scenario cannot use one, or the name is not registered here.
+   */
+  objective_scorer?: RegisteredComponentReference | null
   /**
    * The techniques a run of this preset executes, in run order, as the server resolves them;
    * the scenario's defaults when the preset pins none. Null when the preset doesn't resolve here,
@@ -1897,6 +1930,8 @@ export interface ScenarioSuiteEntryStatus {
   preset_version: string | null
   /** Advisory only. Missing or invalid preset references do not prevent saving the suite. */
   issues: PresetIssue[]
+  /** The preset's fallbacks for launch-owned settings, or null when it sets none or is unavailable. */
+  launch_defaults?: ScenarioPresetLaunchDefaults | null
 }
 
 export interface ScenarioSuiteResponse {
@@ -1944,6 +1979,39 @@ export interface LaunchScenarioSuiteRequest {
   max_retries?: number | null
   operation_id?: string | null
   labels?: Record<string, string> | null
+}
+
+/** A suite readiness preview; roles not yet selected, such as the objective target, may be omitted. */
+export type ScenarioSuiteReadinessRequest = Omit<LaunchScenarioSuiteRequest, 'target_name'> & {
+  target_name?: string | null
+}
+
+/** Where a launch-owned value came from: the launch, a preset's launch defaults, or neither. */
+export type LaunchValueSource = 'launch' | 'preset' | 'scenario_default' | 'unsupported'
+
+/** An effective execution dependency, attributed to its suite entry and value source when known. */
+export interface ScenarioRoleBinding {
+  role: string
+  component: string
+  identifier: ComponentIdentifier
+  entry_id?: string | null
+  source?: LaunchValueSource | null
+}
+
+/** An actionable configuration problem, attributed to its suite entry and value source when known. */
+export interface ScenarioConfigurationIssue {
+  role: string
+  component: string
+  reason: string
+  remediation: string
+  entry_id?: string | null
+  source?: LaunchValueSource | null
+}
+
+/** Resolved dependencies and every discoverable configuration issue. */
+export interface ScenarioReadiness {
+  bindings: ScenarioRoleBinding[]
+  issues: ScenarioConfigurationIssue[]
 }
 
 export type ScenarioSuiteExecutionStatus =
@@ -2232,6 +2300,13 @@ export interface ScenarioTargetSummary {
   identifier_hash?: string | null
 }
 
+/** Display metadata for the objective scorer a run recorded. */
+export interface ScenarioScorerSummary {
+  scorer_type: string
+  display_type: string
+  identifier_hash: string
+}
+
 export interface ScenarioRunListItem {
   scenario_result_id: string
   scenario_name: string
@@ -2255,6 +2330,9 @@ export interface ScenarioRunListItem {
   completed_at?: string | null | undefined
   pyrit_version?: string | null
   target?: ScenarioTargetSummary | null
+  /** Objective scorer the run recorded, or null when unavailable. */
+  scorer?: ScenarioScorerSummary | null
+  scorer_error?: string | null
   datasets_used: string[]
   scenario_parameters: Record<string, unknown>
   planned_total_available: boolean
@@ -2359,6 +2437,7 @@ export interface ScenarioProgressResult {
   score?: ScenarioProgressScore | null
   seed_identifiers?: ScenarioComponentIdentity[]
   related_conversation_ids?: string[]
+  attempt_index?: number | null
 }
 
 export interface ScenarioRunPlanSeedGroup {
@@ -2366,6 +2445,7 @@ export interface ScenarioRunPlanSeedGroup {
   objective_sha256: string
   objective: string
   prompts: ScenarioRunPlanSeedPrompt[]
+  seed_metadata?: Array<Record<string, unknown>> | null
 }
 
 export interface ScenarioRunPlanSeedPrompt {
@@ -2496,11 +2576,27 @@ export interface ScenarioDisplayGroupProgress extends ScenarioProgressCounts {
   display_group: string
   atomic_attack_names: string[]
   atomic_group_ids: string[]
+  /** Library-computed objective verdict counts, unavailable without a complete saved plan. */
+  objective_outcomes?: OutcomeStatistics | null
 }
 
 export interface ScenarioSeedGroupProgress extends ScenarioProgressCounts {
   id: string
   objective?: string | null
+  objective_summaries?: ScenarioObjectiveSummary[]
+}
+
+export interface ScenarioObjectiveSummary {
+  seed_group_id: string
+  technique_name: string
+  technique_eval_hash: string
+  atomic_group_ids: string[]
+  outcome: AttackOutcome | null
+  planned: number
+  pending: number
+  outcomes: OutcomeStatistics
+  /** Library-computed retry pressure per trial, including scenario re-executions. */
+  trial_retries?: Record<string, number>
 }
 
 export interface ScenarioAtomicGroupProgress extends ScenarioProgressCounts {

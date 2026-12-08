@@ -79,6 +79,23 @@ def check_saved_entry_params(
     _check_destinations(cls=cls, params=params)
 
 
+def check_saved_copy_params(*, parameters: Sequence[Parameter], params: Mapping[str, Any]) -> None:
+    """
+    Refuse the changes a saved copy stores if they hold a credential.
+
+    A copy is rebuilt from the entry it copies, which keeps where requests go and how they sign in, so only the
+    changes the copy stores are checked.
+
+    Args:
+        parameters (Sequence[Parameter]): The class's constructor parameters.
+        params (Mapping[str, Any]): The copy's changes.
+
+    Raises:
+        SavedEntryRefusedError: If a change holds a credential.
+    """
+    _check_stored_credentials(parameters=parameters, params=params)
+
+
 def resolve_listed_credential(
     *, cls: type, params: Mapping[str, Any], name: str, server_credentials: Sequence[ServerCredential]
 ) -> tuple[str, str]:

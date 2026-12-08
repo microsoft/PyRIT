@@ -53,16 +53,18 @@ from pyrit.backend.models.targets import TargetTypeResponse
 from pyrit.backend.routes import version as version_routes
 from pyrit.backend.routes.common import parse_label_query_params, saved_entry_owner_from_request
 from pyrit.backend.routes.scores import _get_user_identifier
-from pyrit.backend.services import AttackService
+from pyrit.backend.services import AttackService, get_converter_service
 from pyrit.backend.services.attack_service import AttackObjectiveConflictError
 from pyrit.backend.services.chat_scoring_service import ChatScoringError
 from pyrit.backend.services.manual_send_scheduler import ManualSendConflictError, ManualSendQueueFullError
 from pyrit.backend.services.saved_entries import SavedEntryRemovalError
+from pyrit.converter import SearchReplaceConverter
 from pyrit.memory import MemoryInterface
 from pyrit.memory.memory_interface import AttackStateConflictError
 from pyrit.models import AttackOutcome, ConverterIdentifier, MessagePiece, Score, TargetCapabilities, TargetIdentifier
-from pyrit.models.catalog import SavedEntryOwner, ServerCredential, TargetInstance
-from pyrit.registry import NotSaveableError, SavedEntryConflictError, SavedEntryStorageError
+from pyrit.models.catalog import RegistryEntryOrigin, SavedEntryOwner, ServerCredential, TargetInstance
+from pyrit.registry import ConverterRegistry, NotSaveableError, SavedEntryConflictError, SavedEntryStorageError
+from pyrit.registry.instance_registry import registration_origin
 
 
 def _make_message_view(*, role: str = "user", value: str = "hello", sequence: int = 1) -> MessageView:
@@ -1413,7 +1415,7 @@ class TestTargetRoutes:
 
             response = client.post(
                 "/api/targets",
-                json={"type": "TextTarget", "params": {}},
+                json={"name": "text_target", "type": "TextTarget", "params": {}},
             )
 
             assert response.status_code == status.HTTP_201_CREATED
@@ -1429,7 +1431,7 @@ class TestTargetRoutes:
 
             response = client.post(
                 "/api/targets",
-                json={"type": "InvalidTarget", "params": {}},
+                json={"name": "invalid_target", "type": "InvalidTarget", "params": {}},
             )
 
             assert response.status_code == status.HTTP_400_BAD_REQUEST
@@ -1451,7 +1453,7 @@ class TestTargetRoutes:
 
             response = client.post(
                 "/api/targets",
-                json={"type": "TextTarget", "params": {}},
+                json={"name": "text_target", "type": "TextTarget", "params": {}},
             )
 
             assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -1467,7 +1469,9 @@ class TestTargetRoutes:
             mock_get_service.return_value = mock_service
 
             types_response = client.get("/api/targets/types")
-            create_response = client.post("/api/targets", json={"type": "HTTPXAPITarget", "params": {}})
+            create_response = client.post(
+                "/api/targets", json={"name": "upload_target", "type": "HTTPXAPITarget", "params": {}}
+            )
 
         assert types_response.status_code == status.HTTP_200_OK
         assert create_response.status_code == status.HTTP_400_BAD_REQUEST
@@ -1485,7 +1489,7 @@ class TestTargetRoutes:
 
             response = client.post(
                 "/api/targets",
-                json={"type": "HuggingFaceChatTarget", "params": {"trust_remote_code": True}},
+                json={"name": "remote_code", "type": "HuggingFaceChatTarget", "params": {"trust_remote_code": True}},
             )
 
             assert response.status_code == status.HTTP_403_FORBIDDEN
@@ -1613,6 +1617,15 @@ class TestTargetRoutes:
 
         assert mock_get_service.return_value.create_target_async.call_args.kwargs["owner"] == owner
 
+    @pytest.mark.parametrize("fields", [{}, {"register": True}, {"name": None}])
+    def test_create_target_needs_a_name_to_register_it(self, client: TestClient, fields: dict[str, object]) -> None:
+        with patch("pyrit.backend.routes.targets.get_target_service") as mock_get_service:
+            response = client.post("/api/targets", json={"type": "TextTarget", "params": {}, **fields})
+
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert "name is required when register=true" in json.dumps(response.json())
+        mock_get_service.return_value.create_target_async.assert_not_called()
+
     def test_create_target_records_no_owner_when_not_saving(self, client: TestClient) -> None:
         with (
             patch("pyrit.backend.routes.targets.get_target_service") as mock_get_service,
@@ -1628,7 +1641,7 @@ class TestTargetRoutes:
     @pytest.mark.parametrize(
         ("fields", "message"),
         [
-            ({}, "persist requires a name"),
+            ({}, "name is required when register=true"),
             ({"name": "Contoso-GPT"}, "Invalid registry name"),
             ({"name": "contoso", "register": False}, "persist requires register=true"),
         ],
@@ -1694,7 +1707,7 @@ class TestTargetRoutes:
             )
             mock_get_service.return_value = mock_service
 
-            response = client.post("/api/targets", json={"type": "TextTarget", "params": {}})
+            response = client.post("/api/targets", json={"name": "text_target", "type": "TextTarget", "params": {}})
 
             assert response.status_code == status.HTTP_201_CREATED
             mock_has_admin.assert_called_once()
@@ -2143,6 +2156,39 @@ class TestConverterRoutes:
             True,
         )
 
+    def test_create_converter_saves_a_copy_through_the_api(
+        self, client: TestClient, patch_central_database: None, tmp_path: Path
+    ) -> None:
+        # The cached service holds the registry it was made with, so both start from this test's state.
+        get_converter_service.cache_clear()
+        ConverterRegistry.reset_registry_singleton()
+        source = SearchReplaceConverter(pattern="cat", replace="dog")
+        instances = ConverterRegistry.get_registry_singleton().instances
+        with registration_origin(RegistryEntryOrigin.CONFIGURATION):
+            instances.register(source, name="startup_replace")
+        body = {
+            "name": "bird_replace",
+            "type": "SearchReplaceConverter",
+            "persist": True,
+            "source": {
+                "source_name": "startup_replace",
+                "source_hash": source.get_identifier().hash,
+                "params": {"replace": "bird"},
+            },
+        }
+
+        try:
+            with patch.object(client.app.state, "registry_recipes_source", str(tmp_path), create=True):
+                response = client.post("/api/converters", json=body)
+        finally:
+            get_converter_service.cache_clear()
+            ConverterRegistry.reset_registry_singleton()
+
+        assert response.status_code == status.HTTP_201_CREATED, response.text
+        assert response.json()["origin"] == "saved"
+        saved = json.loads((tmp_path / "converters" / "bird_replace.json").read_text())
+        assert (saved["source"], saved["params"]) == ("startup_replace", {"replace": "bird"})
+
     def test_create_converter_records_no_owner_when_not_saving(self, client: TestClient) -> None:
         with (
             patch("pyrit.backend.routes.converters.get_converter_service") as mock_get_service,
@@ -2161,10 +2207,6 @@ class TestConverterRoutes:
             ({}, "name is required when register=true"),
             ({"name": "Shift-Two"}, "Invalid registry name"),
             ({"name": "shift", "register": False}, "persist requires register=true"),
-            (
-                {"name": "shift", "source": {"source_name": "caesar", "source_hash": "a" * 64, "params": {}}},
-                "persist can't be used with source",
-            ),
         ],
     )
     def test_create_converter_checks_what_persist_needs(
