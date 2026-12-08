@@ -251,7 +251,7 @@ class ConverterLLMResponseBlockedException(BadRequestException):
 
 
 class ScorerLLMResponseBlockedException(BadRequestException):
-    """Exception raised when a scorer's own LLM response is blocked by content filtering."""
+    """Exception raised when a scorer's own LLM response is blocked by a content filter, provider policy, or refusal."""
 
     def __init__(
         self,
@@ -271,6 +271,8 @@ class ScorerLLMResponseBlockedException(BadRequestException):
         """
         super().__init__(status_code=status_code, message=message)
         self.observation_id = observation_id
+        # Scorers prefix ``message`` with their names as the exception propagates; ``reason`` keeps the original.
+        self.reason = message
 
 
 class ScenarioPartialFailureException(PyritException, ValueError):  # noqa: N818

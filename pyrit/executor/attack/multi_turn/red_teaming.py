@@ -416,8 +416,9 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
                 # executed the target has already been probed under this conversation id, so a
                 # mid-run block is a truncated run rather than a preparation failure: marking it
                 # would re-run the objective under fresh conversation ids and orphan the turns
-                # that did land.
-                if context.executed_turns:
+                # that did land. Prepended turns count toward executed_turns but never reached the
+                # objective target, so a live response is what marks the target as reached.
+                if context.last_response is not None:
                     return self._create_attack_result(
                         context=context,
                         outcome=AttackOutcome.UNDETERMINED,
@@ -491,7 +492,7 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
             outcome_reason=outcome_reason,
             executed_turns=context.executed_turns,
             last_response=context.last_response.get_piece() if context.last_response else None,
-            automated_score=context.last_score,
+            automated_score=context.last_score if context.last_response else None,
             related_conversations=context.related_conversations,
             metadata=metadata or {},
             labels=context.memory_labels,
