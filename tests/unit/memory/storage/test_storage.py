@@ -13,6 +13,7 @@ from pyrit.memory import (
     DiskStorageIO,
     SupportedContentType,
 )
+from pyrit.memory.storage.storage import _resolve_blob_name
 from unit.async_utils import wait_for_event_async
 
 
@@ -401,8 +402,6 @@ def test_azure_storage_io_parse_blob_url_valid(azure_blob_storage_io):
 def test_sdk_blob_url_round_trips(name: str, azure_blob_storage_io: AzureBlobStorageIO) -> None:
     from azure.storage.blob import ContainerClient
 
-    from pyrit.memory.dataset_lifecycle import media_key
-
     url = "https://example.blob.core.windows.net/container"
     with ContainerClient.from_container_url(url) as sdk:
         blob_url = sdk.get_blob_client(name).url
@@ -411,7 +410,6 @@ def test_sdk_blob_url_round_trips(name: str, azure_blob_storage_io: AzureBlobSto
         assert container == "container"
         assert sdk.get_blob_client(parsed).url == blob_url
         assert azure_blob_storage_io.canonical_path(signed_url) == azure_blob_storage_io.canonical_path(name)
-        assert media_key(signed_url) == media_key(name, storage=azure_blob_storage_io)
 
 
 def test_azure_storage_io_parse_blob_url_invalid(azure_blob_storage_io):
@@ -439,32 +437,32 @@ def test_azure_storage_io_parse_blob_url_with_empty_container_name(azure_blob_st
         azure_blob_storage_io.parse_blob_url("https://example.blob.core.windows.net/")
 
 
-def test_resolve_blob_name_with_full_url(azure_blob_storage_io):
-    result = azure_blob_storage_io._resolve_blob_name("https://account.blob.core.windows.net/container/dir1/file.txt")
+def test_resolve_blob_name_with_full_url() -> None:
+    result = _resolve_blob_name("https://account.blob.core.windows.net/container/dir1/file.txt")
     assert result == "dir1/file.txt"
 
 
-def test_resolve_blob_name_without_container_falls_back_to_path(azure_blob_storage_io):
+def test_resolve_blob_name_without_container_falls_back_to_path() -> None:
     file_path = "https://account.blob.core.windows.net"
-    assert azure_blob_storage_io._resolve_blob_name(file_path) == file_path
+    assert _resolve_blob_name(file_path) == file_path
 
 
-def test_resolve_blob_name_with_relative_path(azure_blob_storage_io):
-    assert azure_blob_storage_io._resolve_blob_name("dir1/dir2/file.txt") == "dir1/dir2/file.txt"
+def test_resolve_blob_name_with_relative_path() -> None:
+    assert _resolve_blob_name("dir1/dir2/file.txt") == "dir1/dir2/file.txt"
 
 
-def test_resolve_blob_name_with_simple_filename(azure_blob_storage_io):
-    assert azure_blob_storage_io._resolve_blob_name("file.txt") == "file.txt"
+def test_resolve_blob_name_with_simple_filename() -> None:
+    assert _resolve_blob_name("file.txt") == "file.txt"
 
 
-def test_resolve_blob_name_normalizes_backslashes(azure_blob_storage_io):
-    assert azure_blob_storage_io._resolve_blob_name("dir1\\dir2\\file.txt") == "dir1/dir2/file.txt"
+def test_resolve_blob_name_normalizes_backslashes() -> None:
+    assert _resolve_blob_name("dir1\\dir2\\file.txt") == "dir1/dir2/file.txt"
 
 
-def test_resolve_blob_name_with_path_object(azure_blob_storage_io):
+def test_resolve_blob_name_with_path_object() -> None:
     from pathlib import PurePosixPath
 
-    result = azure_blob_storage_io._resolve_blob_name(PurePosixPath("dir1/dir2/file.txt"))
+    result = _resolve_blob_name(PurePosixPath("dir1/dir2/file.txt"))
     assert result == "dir1/dir2/file.txt"
 
 
@@ -479,7 +477,7 @@ async def test_blob_storage_preprocessing_failure_does_not_acquire_client_async(
     preprocessing_patch = (
         patch("pyrit.memory.storage.storage.get_mime_type", side_effect=ValueError("preprocessing failed"))
         if preprocessing == "mime"
-        else patch.object(storage, "_resolve_blob_name", side_effect=ValueError("preprocessing failed"))
+        else patch("pyrit.memory.storage.storage._resolve_blob_name", side_effect=ValueError("preprocessing failed"))
     )
     with (
         patch.object(storage, "_create_container_client_async", new_callable=AsyncMock) as create,

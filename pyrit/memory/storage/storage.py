@@ -344,7 +344,8 @@ class AzureBlobStorageIO(StorageIO):
             logger.exception(msg=f"An unexpected error occurred: {exc}")
             raise
 
-    def parse_blob_url(self, file_path: str) -> tuple[str, str]:
+    @staticmethod
+    def parse_blob_url(file_path: str) -> tuple[str, str]:
         """
         Parse a blob URL to extract the container and blob name.
 
@@ -373,33 +374,7 @@ class AzureBlobStorageIO(StorageIO):
         Returns:
             str: The effective blob identity, without SAS parameters.
         """
-        return "blob:" + self._resolve_blob_name(path)
-
-    def _resolve_blob_name(self, path: Path | str) -> str:
-        """
-        Resolve a blob name from either a full blob URL or a relative blob path.
-
-        When a full URL is provided the blob name is extracted from it. The container
-        name embedded in the URL is intentionally discarded — operations always run
-        against the container configured in the constructor.
-
-        Backslashes are normalized to forward slashes so that ``Path`` objects
-        created on Windows still produce valid blob names.
-
-        Args:
-            path (Path | str): Blob URL or relative blob path.
-
-        Returns:
-            str: The resolved blob name.
-
-        """
-        path_str = str(path).replace("\\", "/")
-        try:
-            # parse_blob_url validates scheme + netloc internally
-            _, blob_name = self.parse_blob_url(path_str)
-            return blob_name
-        except ValueError:
-            return path_str
+        return "blob:" + _resolve_blob_name(path)
 
     async def delete_file_async(self, path: Path | str) -> None:
         """Delete one blob created by the caller."""
@@ -407,7 +382,7 @@ class AzureBlobStorageIO(StorageIO):
 
         client = await self._acquire_client_async()
         try:
-            await client.delete_blob(self._resolve_blob_name(path))
+            await client.delete_blob(_resolve_blob_name(path))
         except ResourceNotFoundError:
             pass
         finally:
@@ -420,7 +395,7 @@ class AzureBlobStorageIO(StorageIO):
         client = await self._acquire_client_async()
         try:
             await client.upload_blob(
-                name=self._resolve_blob_name(path),
+                name=_resolve_blob_name(path),
                 data=chunks,
                 overwrite=False,
                 content_settings=ContentSettings(
@@ -454,7 +429,7 @@ class AzureBlobStorageIO(StorageIO):
             ``file_content = await read_file_async("dir1/dir2/1726627689003831.png")``
 
         """
-        blob_name = self._resolve_blob_name(path)
+        blob_name = _resolve_blob_name(path)
         client = await self._acquire_client_async()
         try:
             blob_client = client.get_blob_client(blob=blob_name)
@@ -480,7 +455,7 @@ class AzureBlobStorageIO(StorageIO):
             path (Path | str): Full blob URL or relative blob path.
             data (bytes): The data to write.
         """
-        blob_name = self._resolve_blob_name(path)
+        blob_name = _resolve_blob_name(path)
         content_type = get_mime_type(blob_name) or self._blob_content_type
         client = await self._acquire_client_async()
         try:
@@ -505,7 +480,7 @@ class AzureBlobStorageIO(StorageIO):
 
         client = await self._acquire_client_async()
         try:
-            blob_name = self._resolve_blob_name(path)
+            blob_name = _resolve_blob_name(path)
             blob_client = client.get_blob_client(blob=blob_name)
             await blob_client.get_blob_properties()
             return True
@@ -528,7 +503,7 @@ class AzureBlobStorageIO(StorageIO):
 
         client = await self._acquire_client_async()
         try:
-            blob_name = self._resolve_blob_name(path)
+            blob_name = _resolve_blob_name(path)
             blob_client = client.get_blob_client(blob=blob_name)
             blob_properties = await blob_client.get_blob_properties()
             return bool(blob_properties.size > 0)
@@ -549,3 +524,31 @@ class AzureBlobStorageIO(StorageIO):
             f"Directory creation is handled automatically during upload operations in Azure Blob Storage. "
             f"Directory path: {directory_path}"
         )
+
+
+def _resolve_blob_name(path: Path | str) -> str:
+    """
+    Resolve a blob name from either a full blob URL or a relative blob path.
+
+    When a full URL is provided the blob name is extracted from it. The container
+    name embedded in the URL is intentionally discarded — operations always run
+    against the container configured in the constructor. The dataset lifecycle uses
+    the same rule for blob URLs it keys without an adapter.
+
+    Backslashes are normalized to forward slashes so that ``Path`` objects
+    created on Windows still produce valid blob names.
+
+    Args:
+        path (Path | str): Blob URL or relative blob path.
+
+    Returns:
+        str: The resolved blob name.
+
+    """
+    path_str = str(path).replace("\\", "/")
+    try:
+        # parse_blob_url validates scheme + netloc internally
+        _, blob_name = AzureBlobStorageIO.parse_blob_url(path_str)
+        return blob_name
+    except ValueError:
+        return path_str

@@ -33,6 +33,7 @@ from pyrit.memory.memory_models import (
     SeedEntry,
     planned_media_values,
 )
+from pyrit.memory.storage.storage import _resolve_blob_name
 from pyrit.models import DATASET_NAME_RELEASING_STATUSES, MEDIA_PATH_DATA_TYPES, ScenarioRunState
 
 if TYPE_CHECKING:
@@ -115,7 +116,7 @@ def media_key(value: str, *, storage: StorageIO | None = None) -> str:
     elif parsed.scheme in {"http", "https"} and (parsed.hostname or "").endswith(".blob.core.windows.net"):
         # AzureBlobStorageIO resolves the URL's blob name against its configured container,
         # not against the supplied hostname/container. Match that effective storage identity.
-        canonical = "blob:" + unquote("/".join(parsed.path.split("/")[2:]))
+        canonical = "blob:" + _resolve_blob_name(value)
     elif parsed.scheme in {"http", "https"}:
         canonical = parsed._replace(
             netloc=parsed.netloc.lower(), path=unquote(parsed.path), query="", fragment=""
