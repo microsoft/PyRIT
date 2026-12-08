@@ -3606,7 +3606,7 @@ describe("CreateTargetDialog saving", () => {
       },
       expect.any(AbortSignal),
     ));
-    await user.click(screen.getByRole("button", { name: "Save Target" }));
+    await user.click(await screen.findByRole("button", { name: "Save Target" }));
 
     await waitFor(() => expect(defaultProps.onCreated).toHaveBeenCalledTimes(1));
     expect(mockedTargetsApi.createTarget).toHaveBeenCalledWith({
