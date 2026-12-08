@@ -1,5 +1,6 @@
-import { expect, test, type Page } from "./_fixtures";
+import { expect, test, type Locator, type Page } from "./_fixtures";
 import { compatibilityHeaders, mockVersion } from "./_compatibility";
+import { READY_RUNTIME } from "./_runtime";
 
 test("creates and selects a runtime technique with the real backend @seeded", async ({ page, request }) => {
   test.setTimeout(120_000);
@@ -56,7 +57,7 @@ test("creates and selects a runtime technique with the real backend @seeded", as
     await toggle.click();
     const identity = page.getByRole("region", { name: `Identity for ${builtinName}`, exact: true });
     await expect(identity).toBeVisible();
-    expect(JSON.parse(await identity.innerText())).toEqual(builtin.identifier);
+    expect(await readIdentity(identity)).toEqual({ heading: "from_configuration", identifier: builtin.identifier });
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await toggle.press("Enter");
     await expect(identity).toHaveCount(0);
@@ -73,15 +74,18 @@ test("creates and selects a runtime technique with the real backend @seeded", as
     await requestConverters.click();
     await page.getByTestId(`converter-option-${converterName}`).click();
   }
+  // The converter was created without saving it, so the technique can only be Temporary.
+  await expect(page.getByRole("dialog").getByText(`Uses temporary converter '${converterName}'`)).toBeVisible();
   const create = page.waitForResponse((response) => response.url().endsWith("/api/techniques") && response.request().method() === "POST");
-  await page.getByRole("button", { name: "Add technique" }).click();
+  await page.getByRole("button", { name: "Create as Temporary" }).click();
   const created = await create;
   expect(created.status()).toBe(201);
   const createdTechnique = await created.json();
+  expect(createdTechnique.origin).toBe("temporary");
   const body = created.request().postDataJSON();
   expect(body).toMatchObject({
     name, type: "PromptSendingAttack", params: { max_attempts_on_failure: 0 },
-    request_converters: [converterName, converterName], response_converters: [],
+    request_converters: [converterName, converterName], response_converters: [], persist: false,
   });
   expect(body).not.toHaveProperty("factory_options");
   expect(body).not.toHaveProperty("seed_technique");
@@ -92,7 +96,7 @@ test("creates and selects a runtime technique with the real backend @seeded", as
   await identityToggle.click();
   const identity = page.getByRole("region", { name: `Identity for ${name}`, exact: true });
   await expect(identity).toBeVisible();
-  expect(JSON.parse(await identity.innerText())).toEqual(createdTechnique.identifier);
+  expect(await readIdentity(identity)).toEqual({ heading: "temporary_technique", identifier: createdTechnique.identifier });
   expect(createdTechnique.identifier.kwargs).toMatchObject({ max_attempts_on_failure: 0 });
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await identityToggle.press("Space");
@@ -118,7 +122,7 @@ test("creates and selects a runtime technique with the real backend @seeded", as
   await page.getByRole("button", { name: "New technique" }).click();
   await page.getByRole("textbox", { name: "Registry name" }).fill("old_runtime_response");
   await page.getByRole("combobox", { name: "Attack type", exact: true }).selectOption("PromptSendingAttack");
-  await page.getByRole("button", { name: "Add technique" }).click();
+  await page.getByRole("button", { name: "Save technique" }).click();
   await createStarted;
   replacementGeneration = "registry-replacement-test";
   await expect(page.getByRole("dialog")).not.toBeVisible();
@@ -140,6 +144,35 @@ test("creates and selects a runtime technique with the real backend @seeded", as
   await checkbox.check();
   await expect(checkbox).toBeChecked();
   expect(promptRequests).toEqual([]);
+});
+
+/** Reads an identity region, whose first line says where the entry comes from and whose rest is its identifier. */
+async function readIdentity(identity: Locator): Promise<{ heading: string; identifier: unknown }> {
+  const [heading = "", ...identifier] = (await identity.innerText()).split("\n");
+  return { heading, identifier: JSON.parse(identifier.join("\n")) };
+}
+
+test("saves a technique from the New technique dialog and still lists it as saved after a reload @seeded", async ({ page, request }) => {
+  const name = `saved_send_${Date.now()}`;
+  await page.goto("/registry/techniques");
+  await page.getByRole("button", { name: "New technique" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "Registry name" }).fill(name);
+  await dialog.getByRole("textbox", { name: "Description" }).fill("Saved from the browser");
+  await dialog.getByRole("combobox", { name: "Attack type", exact: true }).selectOption("PromptSendingAttack");
+  await expect(dialog.getByText("This technique can't be saved")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Save technique" }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await page.getByRole("textbox", { name: "Search techniques" }).fill(name);
+  await expect(await openIdentity(page, name)).toContainText("saved_technique");
+  const saved = await request.get(`/api/techniques/${name}`, { headers: compatibilityHeaders() });
+  expect(saved.ok(), await saved.text()).toBe(true);
+  expect((await saved.json()).origin).toBe("saved");
+
+  await page.reload();
+  await page.getByRole("textbox", { name: "Search techniques" }).fill(name);
+  await expect(await openIdentity(page, name)).toContainText("saved_technique");
 });
 
 test("saves a converter from the New Converter dialog and still lists it as saved after a reload @seeded", async ({ page, request }) => {
@@ -701,6 +734,95 @@ test.describe("Converter Registry", () => {
         expect(button!.y + button!.height).toBeLessThanOrEqual(surface!.y + surface!.height);
         await dialog.getByRole("textbox", { name: "setting_11", exact: true }).fill("last");
         await expect(dialog.getByRole("textbox", { name: "setting_11", exact: true })).toBeInViewport();
+      });
+    });
+  }
+});
+
+function mockTechnique(name: string) {
+  return {
+    name,
+    attack_type: "PromptSendingAttack",
+    tags: [],
+    description: `${name} description`,
+    uses_adversarial: false,
+    uses_default_adversarial_target: false,
+    identifier: { class_name: "AttackTechniqueFactory", class_module: "pyrit.scenario", hash: name, name },
+    creation_statement: `AttackTechniqueFactory(name="${name}")`,
+    origin: "saved",
+  };
+}
+
+async function installTechniqueMocks(page: Page, names: string[]): Promise<void> {
+  await installRegistryMocks(page);
+  // New technique waits for a ready runtime.
+  await page.route("**/api/runtime", async (route) => {
+    await route.fulfill({ json: READY_RUNTIME });
+  });
+  await page.route(/\/api\/techniques(?:\?.*)?$/, async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.fallback();
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ items: names.map(mockTechnique), pagination: { limit: 200, has_more: false } }),
+    });
+  });
+  await page.route(/\/api\/techniques\/types$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        items: [
+          {
+            attack_type: "RedTeamingAttack",
+            description: "Uses an adversarial target.",
+            parameters: [],
+            supports_converters: true,
+            supports_adversarial: true,
+          },
+        ],
+      }),
+    });
+  });
+  await page.route(/\/api\/techniques\/saveability$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        not_saveable_reason: "Uses temporary converter 'rot13', which won't exist after a restart.",
+      }),
+    });
+  });
+}
+
+test.describe("Technique Registry", () => {
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 390, height: 700 },
+    { width: 1440, height: 700 },
+    { width: 1280, height: 720 },
+  ]) {
+    test.describe(`${viewport.width}x${viewport.height}`, () => {
+      test.use({ viewport });
+
+      test("keeps Create as Temporary inside the New technique dialog", async ({ page }) => {
+        await installTechniqueMocks(page, ["first"]);
+        await page.goto("/registry/techniques");
+        await page.getByRole("button", { name: "New technique" }).click();
+        const dialog = page.getByRole("dialog");
+        await dialog.getByRole("combobox", { name: "Attack type", exact: true }).selectOption("RedTeamingAttack");
+
+        await expect(dialog.getByRole("status")).toContainText("This technique can't be saved");
+        const create = dialog.getByRole("button", { name: "Create as Temporary" });
+        await expect(create).toBeInViewport({ ratio: 1 });
+        const surface = await dialog.boundingBox();
+        const button = await create.boundingBox();
+        expect(surface).not.toBeNull();
+        expect(button).not.toBeNull();
+        expect(button!.y + button!.height).toBeLessThanOrEqual(surface!.y + surface!.height);
       });
     });
   }

@@ -34,7 +34,7 @@ import {
   buildParametersFromForm,
   type ParameterFormValue,
 } from '@/components/Parameters/parameterForm'
-import { useSaveability } from '@/hooks/useSaveability'
+import { useSaveOrTemporary } from '@/hooks/useSaveOrTemporary'
 import { targetsApi } from '@/services/api'
 import { isNotSaveableError, notSaveableReason, toApiError } from '@/services/errors'
 import { listRegisteredTargets } from '@/services/targetRegistry'
@@ -272,12 +272,6 @@ interface SelectedInnerTarget {
   weightInput: string
 }
 
-/** A save the backend refused, for the form values it refused. */
-interface SaveRefusal {
-  readonly formKey: string
-  readonly reason: string
-}
-
 /** A name the backend said is taken. */
 interface NameConflict {
   readonly name: string
@@ -355,7 +349,6 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
   // Until the user edits the name, the field shows a suggestion instead.
   const [nameEdited, setNameEdited] = useState(false)
   const [nameConflict, setNameConflict] = useState<NameConflict | null>(null)
-  const [saveRefusal, setSaveRefusal] = useState<SaveRefusal | null>(null)
   const nameInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -656,24 +649,30 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
       ...(serverCredential ? { server_credential: serverCredential.name } : {}),
     }
   })()
-  const checkedReason = useSaveability(saveabilityRequest, targetsApi.checkSaveability)
-  // A refused save only applies to the values it was refused for, so any edit lets the user try saving again.
-  const formKey = JSON.stringify([
-    targetType,
-    endpoint,
-    modelName,
-    hasDifferentUnderlying,
-    underlyingModel,
-    authMode,
-    serverCredential?.name,
-    apiKey,
-    parameterValues,
-    selectedInnerTargets,
-  ])
-  const refusedReason = saveRefusal?.formKey === formKey ? saveRefusal.reason : null
   // Each reason gives only its cause: the footer shows the first, and changing what it names can leave another.
-  const temporaryReason = typeTemporaryReason ?? choiceTemporaryReason ?? checkedReason ?? refusedReason
-  const submitLabel = submitting ? 'Creating...' : (temporaryReason === null ? 'Save Target' : 'Create as Temporary')
+  const saveDecision = useSaveOrTemporary({
+    request: saveabilityRequest,
+    check: targetsApi.checkSaveability,
+    formKey: () => JSON.stringify([
+      targetType,
+      endpoint,
+      modelName,
+      hasDifferentUnderlying,
+      underlyingModel,
+      authMode,
+      serverCredential?.name,
+      apiKey,
+      parameterValues,
+      selectedInnerTargets,
+    ]),
+    scope: targetType,
+    knownReason: typeTemporaryReason ?? choiceTemporaryReason,
+  })
+  // persist is null while the values are checked, so the dialog doesn't decide how to create them before the answer.
+  const { temporaryReason, warningReason, persist } = saveDecision
+  const submitLabel = submitting
+    ? 'Creating...'
+    : persist === null ? 'Checking...' : persist ? 'Save Target' : 'Create as Temporary'
 
   // Fetch the available targets when the dialog opens with RoundRobin selected.
   // If the parent already passed targets, derive availableTargets from them
@@ -783,7 +782,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
     setRegistryName('')
     setNameEdited(false)
     setNameConflict(null)
-    setSaveRefusal(null)
+    saveDecision.reset()
   }
 
   const handleClose = () => {
@@ -795,7 +794,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
   const handleCreateError = (err: unknown, persist: boolean) => {
     const apiError = toApiError(err)
     if (persist && isNotSaveableError(apiError)) {
-      setSaveRefusal({ formKey, reason: notSaveableReason(apiError) ?? apiError.detail })
+      saveDecision.recordRefusal(notSaveableReason(apiError) ?? apiError.detail)
       return
     }
     // A taken name is a 409 without a problem type; a typed 409 is the build-identity mismatch the client handles.
@@ -820,7 +819,6 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
       setNameEdited(true)
       return
     }
-    const persist = temporaryReason === null
 
     // For RoundRobinTarget, validation is different: we need ≥2 selected targets, not endpoint
     if (isRoundRobin) {
@@ -840,6 +838,8 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
         }
         parsedWeights.push(parsed.value)
       }
+      // Enter in a field submits the form while the values are checked too, and nothing is created until the answer.
+      if (persist === null) return
 
       setSubmitting(true)
       setError(null)
@@ -891,6 +891,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
       setError(formParams.error)
       return
     }
+    if (persist === null) return
 
     setSubmitting(true)
     setError(null)
@@ -1465,15 +1466,18 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
             </form>
           </DialogContent>
           {/* Outside the scrolling form, so it shows next to the button it explains without moving the fields. */}
-          {temporaryReason && (
+          {/* While edited values are checked again, the last answer stays here as a pending check. */}
+          {warningReason && (
             <MessageBar intent="warning" className={styles.temporaryWarning} role="status">
               <MessageBarBody className={styles.warningMessageBody}>
-                <MessageBarTitle>This target can&apos;t be saved</MessageBarTitle>
-                {temporaryReason} {TEMPORARY_TARGET_NOTE}
+                <MessageBarTitle>
+                  {temporaryReason ? "This target can't be saved" : 'Checking whether this target can be saved...'}
+                </MessageBarTitle>
+                {warningReason} {TEMPORARY_TARGET_NOTE}
               </MessageBarBody>
             </MessageBar>
           )}
-          <DialogActions className={temporaryReason ? styles.actionsBelowWarning : undefined}>
+          <DialogActions className={warningReason ? styles.actionsBelowWarning : undefined}>
             <Button appearance="secondary" onClick={handleClose} disabled={submitting}>
               Cancel
             </Button>
@@ -1492,7 +1496,9 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                   || (apiKeyRequired && !apiKey.trim())
                   || requiredMetadataParameterMissing
                   || nameBlocked
+                  || persist === null
               }
+              disabledFocusable={persist === null}
             >
               {submitLabel}
             </Button>

@@ -715,6 +715,8 @@ export interface TechniqueInstance {
   identifier: ComponentIdentifier
   /** Supplied factory creation inputs, with live component credentials omitted. */
   creation_statement: string
+  /** Whether the technique comes back after a restart. */
+  origin?: RegistryEntryOrigin | null
 }
 
 export interface TechniqueTypeEntry {
@@ -736,6 +738,8 @@ export interface TechniqueTypeResponse {
 
 export interface CreateTechniqueRequest {
   name: string
+  /** Save the technique so it comes back after the backend restarts or is reinitialized. */
+  persist?: boolean
   description?: string
   tags: string[]
   type: string
@@ -746,6 +750,15 @@ export interface CreateTechniqueRequest {
   adversarial_system_prompt?: string
   adversarial_seed_prompt?: string
   adversarial_prompt_template?: string
+}
+
+/** A technique to check before saving it, as a create request would give it. */
+export interface TechniqueSaveabilityRequest {
+  type: string
+  params: Record<string, unknown>
+  request_converters?: string[]
+  response_converters?: string[]
+  adversarial_chat?: string
 }
 
 export interface SimulationSettings {
