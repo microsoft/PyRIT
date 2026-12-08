@@ -68,6 +68,7 @@ if TYPE_CHECKING:
         ScenarioSuiteLaunchConflictError,
         ScenarioSuiteLaunchResolver,
         ScenarioSuiteNotRunnableError,
+        bind_preset_objective_scorer,
         resolve_scenario_preset_run_request,
     )
     from pyrit.registry.scenario_suite_storage import ScenarioSuiteConflictError, ScenarioSuiteStorage
@@ -112,6 +113,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ScenarioSuiteLaunchConflictError": "pyrit.registry.scenario_suite_resolver",
     "ScenarioSuiteLaunchResolver": "pyrit.registry.scenario_suite_resolver",
     "ScenarioSuiteNotRunnableError": "pyrit.registry.scenario_suite_resolver",
+    "bind_preset_objective_scorer": "pyrit.registry.scenario_suite_resolver",
     "resolve_scenario_preset_run_request": "pyrit.registry.scenario_suite_resolver",
     "ScenarioSuiteMetadata": "pyrit.registry.components",
     "ScenarioSuiteNameRegisteredError": "pyrit.registry.components",
