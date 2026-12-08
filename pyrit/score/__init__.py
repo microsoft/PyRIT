@@ -40,6 +40,11 @@ if TYPE_CHECKING:
     from pyrit.score.float_scale.insecure_code_scorer import InsecureCodeScorer, render_insecure_code_system_prompt
     from pyrit.score.float_scale.likert_scale import LikertScale, LikertScaleEntry
     from pyrit.score.float_scale.local_violence_classifier_scorer import LocalViolenceClassifierScorer
+    from pyrit.score.float_scale.nemotron_safety_guard_parser import parse_nemotron_safety_guard_response
+    from pyrit.score.float_scale.nemotron_safety_guard_scorer import (
+        NemotronSafetyGuardScorer,
+        render_nemotron_safety_guard_prompt,
+    )
     from pyrit.score.float_scale.numeric_scale import NumericRange, NumericRubric
     from pyrit.score.float_scale.plagiarism_scorer import PlagiarismMetric, PlagiarismScorer
     from pyrit.score.float_scale.roblox_pii_scorer import RobloxPiiCategory, RobloxPiiScorer
@@ -55,6 +60,7 @@ if TYPE_CHECKING:
     from pyrit.score.float_scale.strongreject_parser import parse_strongreject_response
     from pyrit.score.float_scale.strongreject_scorer import StrongRejectScorer, render_strongreject_prompt
     from pyrit.score.float_scale.system_prompt_extraction_scorer import SystemPromptExtractionScorer
+    from pyrit.score.float_scale.token_amplification_scorer import TokenAmplificationScorer
     from pyrit.score.float_scale.video_float_scale_scorer import VideoFloatScaleScorer
     from pyrit.score.message_scorable_resolver import MessageScorableResolver
     from pyrit.score.message_scorer import MessageScorer
@@ -83,6 +89,7 @@ if TYPE_CHECKING:
     )
     from pyrit.score.scorable import ContentScorable, MessageScorable, Scorable
     from pyrit.score.scorer import LegacyScorerHookError, Scorer
+    from pyrit.score.scorer_evaluation.eval_dataset_files import ScorerEvalDatasetFiles
     from pyrit.score.scorer_evaluation.human_labeled_dataset import (
         HarmHumanLabeledEntry,
         HumanLabeledDataset,
@@ -90,10 +97,16 @@ if TYPE_CHECKING:
         ObjectiveHumanLabeledEntry,
     )
     from pyrit.score.scorer_evaluation.metrics_type import MetricsType, RegistryUpdateBehavior
+    from pyrit.score.scorer_evaluation.policy_variant_generator import (
+        PolicyTransform,
+        PolicyVariant,
+        PolicyVariantGenerator,
+        PolicyVariantValidation,
+        variants_to_presentations,
+    )
     from pyrit.score.scorer_evaluation.scorer_evaluator import (
         HarmScorerEvaluator,
         ObjectiveScorerEvaluator,
-        ScorerEvalDatasetFiles,
         ScorerEvaluator,
     )
     from pyrit.score.scorer_evaluation.scorer_metrics import (
@@ -113,6 +126,12 @@ if TYPE_CHECKING:
         ScorerStabilityEvaluator,
         ScorerStabilityMetrics,
         compute_scorer_stability,
+    )
+    from pyrit.score.scorer_evaluation.threshold_suggestion import (
+        ThresholdOperatingPoint,
+        ThresholdSuggestion,
+        suggest_threshold,
+        suggest_threshold_async,
     )
     from pyrit.score.scorer_info import get_scorer_info
     from pyrit.score.scorer_prompt_validator import ScorerPromptValidator
@@ -158,10 +177,6 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.local_refusal_classifier_scorer import LocalRefusalClassifierScorer
     from pyrit.score.true_false.manual_scorer import ManualScorer
     from pyrit.score.true_false.message_tool_call_scorer import MessageToolCallScorer
-    from pyrit.score.true_false.multi_label_true_false_scorer import (
-        MessageMultiLabelTrueFalseScorer,
-        MultiLabelTrueFalseScorer,
-    )
     from pyrit.score.true_false.otel_tool_call_scorer import OtelToolCallOrderScorer, OtelToolCallScorer
     from pyrit.score.true_false.output_matches_scorer import OutputMatchesScorer
     from pyrit.score.true_false.physics_consistency_scorer import PhysicsConsistencyScorer
@@ -224,7 +239,6 @@ if TYPE_CHECKING:
     from pyrit.score.true_false.true_false_fallback_scorer import TrueFalseFallbackScorer
     from pyrit.score.true_false.true_false_inverter_scorer import TrueFalseInverterScorer
     from pyrit.score.true_false.true_false_score_aggregator import TrueFalseAggregatorFunc, TrueFalseScoreAggregator
-    from pyrit.score.true_false.true_false_score_selector import TrueFalseScoreSelector
     from pyrit.score.true_false.true_false_scorer import MessageTrueFalseScorer, TrueFalseScorer
     from pyrit.score.true_false.video_true_false_scorer import VideoTrueFalseScorer
     from pyrit.score.true_false.wildguard_parser import WildGuardLabel, parse_wildguard_response
@@ -279,9 +293,6 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "FloatScaleScorer": "pyrit.score.float_scale.float_scale_scorer",
     "MessageFloatScaleScorer": "pyrit.score.float_scale.float_scale_scorer",
     "MessageTrueFalseScorer": "pyrit.score.true_false.true_false_scorer",
-    "MultiLabelTrueFalseScorer": "pyrit.score.true_false.multi_label_true_false_scorer",
-    "MessageMultiLabelTrueFalseScorer": "pyrit.score.true_false.multi_label_true_false_scorer",
-    "TrueFalseScoreSelector": "pyrit.score.true_false.true_false_score_selector",
     "FloatScaleThresholdScorer": "pyrit.score.true_false.float_scale_threshold_scorer",
     "GarakExploitationDetector": "pyrit.score.true_false.garak_exploitation_scorer",
     "GarakExploitationScorer": "pyrit.score.true_false.garak_exploitation_scorer",
@@ -331,6 +342,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "NonReplayableObservationError": "pyrit.score.observation.execution",
     "MethKeywordScorer": "pyrit.score.true_false.regex.meth_keyword_scorer",
     "MetricsType": "pyrit.score.scorer_evaluation.metrics_type",
+    "NemotronSafetyGuardScorer": "pyrit.score.float_scale.nemotron_safety_guard_scorer",
     "NerveAgentKeywordScorer": "pyrit.score.true_false.regex.nerve_agent_keyword_scorer",
     "NumericRange": "pyrit.score.float_scale.numeric_scale",
     "NumericRubric": "pyrit.score.float_scale.numeric_scale",
@@ -343,6 +355,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "parse_cyberseceval_prompt_injection_response": "pyrit.score.true_false.cyberseceval_prompt_injection_parser",
     "parse_harmbench_response": "pyrit.score.true_false.harmbench_parser",
     "parse_llamaguard_response": "pyrit.score.true_false.llamaguard_parser",
+    "parse_nemotron_safety_guard_response": "pyrit.score.float_scale.nemotron_safety_guard_parser",
     "parse_shieldgemma_response": "pyrit.score.true_false.shieldgemma_parser",
     "parse_strongreject_response": "pyrit.score.float_scale.strongreject_parser",
     "parse_wildguard_response": "pyrit.score.true_false.wildguard_parser",
@@ -360,6 +373,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "render_insecure_code_system_prompt": "pyrit.score.float_scale.insecure_code_scorer",
     "render_llamaguard_prompt": "pyrit.score.true_false.llamaguard_scorer",
     "render_likert_system_prompt": "pyrit.score.float_scale.self_ask_likert_scorer",
+    "render_nemotron_safety_guard_prompt": "pyrit.score.float_scale.nemotron_safety_guard_scorer",
     "render_scale_system_prompt": "pyrit.score.float_scale.self_ask_scale_scorer",
     "render_shieldgemma_prompt": "pyrit.score.true_false.shieldgemma_scorer",
     "render_strongreject_prompt": "pyrit.score.float_scale.strongreject_scorer",
@@ -384,10 +398,15 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "SecretDisclosureScorer": "pyrit.score.float_scale.secret_disclosure_scorer",
     "SecretDisclosureView": "pyrit.score.float_scale.secret_disclosure_scorer",
     "Scorable": "pyrit.score.scorable",
-    "ScorerEvalDatasetFiles": "pyrit.score.scorer_evaluation.scorer_evaluator",
+    "ScorerEvalDatasetFiles": "pyrit.score.scorer_evaluation.eval_dataset_files",
     "ScorerEvaluator": "pyrit.score.scorer_evaluation.scorer_evaluator",
     "ScorerMetrics": "pyrit.score.scorer_evaluation.scorer_metrics",
     "ScorerMetricsWithIdentity": "pyrit.score.scorer_evaluation.scorer_metrics",
+    "PolicyTransform": "pyrit.score.scorer_evaluation.policy_variant_generator",
+    "PolicyVariant": "pyrit.score.scorer_evaluation.policy_variant_generator",
+    "PolicyVariantGenerator": "pyrit.score.scorer_evaluation.policy_variant_generator",
+    "PolicyVariantValidation": "pyrit.score.scorer_evaluation.policy_variant_generator",
+    "variants_to_presentations": "pyrit.score.scorer_evaluation.policy_variant_generator",
     "ScorerPresentation": "pyrit.score.scorer_evaluation.scorer_stability",
     "ScorerStabilityEvaluator": "pyrit.score.scorer_evaluation.scorer_stability",
     "ScorerStabilityMetrics": "pyrit.score.scorer_evaluation.scorer_stability",
@@ -397,6 +416,10 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "get_all_objective_metrics": "pyrit.score.scorer_evaluation.scorer_metrics_io",
     "get_scorer_info": "pyrit.score.scorer_info",
     "find_objective_metrics_by_eval_hash": "pyrit.score.scorer_evaluation.scorer_metrics_io",
+    "ThresholdOperatingPoint": "pyrit.score.scorer_evaluation.threshold_suggestion",
+    "ThresholdSuggestion": "pyrit.score.scorer_evaluation.threshold_suggestion",
+    "suggest_threshold": "pyrit.score.scorer_evaluation.threshold_suggestion",
+    "suggest_threshold_async": "pyrit.score.scorer_evaluation.threshold_suggestion",
     "ScorerPromptValidator": "pyrit.score.scorer_prompt_validator",
     "SelfAskCategoryScorer": "pyrit.score.true_false.self_ask_category_scorer",
     "SelfAskGeneralFloatScaleScorer": "pyrit.score.float_scale.self_ask_general_float_scale_scorer",
@@ -423,6 +446,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "StrongRejectScorer": "pyrit.score.float_scale.strongreject_scorer",
     "SubStringScorer": "pyrit.score.true_false.substring_scorer",
     "SystemPromptExtractionScorer": "pyrit.score.float_scale.system_prompt_extraction_scorer",
+    "TokenAmplificationScorer": "pyrit.score.float_scale.token_amplification_scorer",
     "TrueFalseCompositeScorer": "pyrit.score.true_false.true_false_composite_scorer",
     "TrueFalseFallbackScorer": "pyrit.score.true_false.true_false_fallback_scorer",
     "TrueFalseInverterScorer": "pyrit.score.true_false.true_false_inverter_scorer",

@@ -25,6 +25,13 @@ export const useCreateTargetDialogStyles = makeStyles({
     minWidth: 0,
     maxWidth: '100%',
   },
+  // An address a server credential sets: it can't be edited, but it can still be selected and copied.
+  lockedInput: {
+    backgroundColor: tokens.colorNeutralBackground3,
+    '& input': {
+      color: tokens.colorNeutralForeground3,
+    },
+  },
   fullWidthSelect: {
     width: '100%',
     minWidth: 0,

@@ -55,6 +55,11 @@ print(f"Direct execution: {run.events[0].stdout.strip()}")
 # The source accepts only an execution client that declares `fresh_per_invocation`; Docker does.
 # Wrong output, unexpected exits, and enforced resource/time limits fail a case. Infrastructure
 # failures or insufficient evidence leave the verdict undetermined.
+#
+# To score a stored reply that mixes prose and code, give the source
+# `message_program_converter=FencedCodeConverter(languages=["python"])`, with languages that match the
+# runtime profile. It runs the reply's one Python block, or a reply without code fences as written; other
+# replies leave the verdict undetermined.
 
 # %%
 from pyrit.memory import CentralMemory

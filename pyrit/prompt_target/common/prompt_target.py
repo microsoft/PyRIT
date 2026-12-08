@@ -233,6 +233,14 @@ class PromptTarget(Identifiable):
     # Why this target type can't be saved even without a credential, or None when it can.
     not_saveable_reason: ClassVar[str | None] = None
 
+    # The parameter a server credential from the administrator's list fills with its key, and the parameter
+    # whose address must be the credential's endpoint; None when the target can't use one.
+    listed_credential_parameters: ClassVar[tuple[str, str] | None] = None
+
+    # The parameter that takes extra request headers as a JSON object, or None. With a server credential, these
+    # can't include headers that change where or how a request is sent.
+    request_headers_parameter: ClassVar[str | None] = None
+
     # Constructor parameters that choose where requests go or how they authenticate. A private
     # copy built from API input keeps its source's values for these, so a credential stays
     # with the endpoint it was configured for.
@@ -922,8 +930,8 @@ class PromptTarget(Identifiable):
             else []
         )
         persisted_messages = filter_non_replayable_messages(messages=persisted_messages)
-        conversation = send_context.select_history(messages=persisted_messages) if send_context else persisted_messages
-        conversation.append(message)
+        history = send_context.select_history(messages=persisted_messages) if send_context else persisted_messages
+        conversation = [*history, message]
         normalized = await self.configuration.normalize_async(
             messages=conversation,
             normalizer_overrides=normalizer_overrides,

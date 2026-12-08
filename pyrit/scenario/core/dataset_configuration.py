@@ -781,7 +781,12 @@ class DatasetConfiguration:
         stored = set(await self._memory.get_seed_dataset_names_async())
         return [name for name in names if name not in stored]
 
-    async def prepare_async(self, *, fetch: DatasetFetchPolicy | None = None) -> None:
+    async def prepare_async(
+        self,
+        *,
+        fetch: DatasetFetchPolicy | None = None,
+        validate_assembly: Callable[[], Awaitable[object]] | None = None,
+    ) -> None:
         """
         Check all sources, then load or refresh datasets from configured or registered providers.
 
@@ -795,11 +800,13 @@ class DatasetConfiguration:
         Args:
             fetch: Optional policy for this operation only. Source settings remain unchanged.
                 ``NEVER`` is deprecated.
+            validate_assembly (Callable[[], Awaitable[object]] | None): An additional unsampled
+                assembly check against refresh candidates before any dataset write.
 
         Raises:
             DatasetConstraintError: If a source cannot be fetched or provider data is invalid.
         """
-        await prepare_configurations_async(configurations=[self], fetch=fetch)
+        await prepare_configurations_async(configurations=[self], fetch=fetch, validate_assembly=validate_assembly)
 
     async def check_preparation_async(self) -> None:
         """
@@ -1326,8 +1333,7 @@ class DatasetAttackConfiguration(DatasetConfiguration):
         Args:
             apply_sampling (bool): When True (default), apply source and total sampling.
                 Pass False to resolve the full, deterministic dataset with no ``random.sample``
-                draw -- used on resume so the persisted objective subset can be reconstructed
-                exactly rather than intersected against a fresh (divergent) sample.
+                draw, as dataset preparation and compatibility checks do.
 
         Returns:
             list[AttackSeedGroup]: The validated attack groups (sampled when ``apply_sampling``
@@ -1354,8 +1360,7 @@ class DatasetAttackConfiguration(DatasetConfiguration):
         Args:
             apply_sampling (bool): When True (default), apply source and total sampling.
                 Pass False to resolve the full, deterministic dataset with no ``random.sample``
-                draw -- used on resume so the persisted objective subset can be reconstructed
-                exactly rather than intersected against a fresh (divergent) sample.
+                draw, as dataset preparation and compatibility checks do.
 
         Returns:
             dict[str, list[AttackSeedGroup]]: Dataset name -> attack groups (sampled when
@@ -1379,7 +1384,7 @@ class DatasetAttackConfiguration(DatasetConfiguration):
 
         Args:
             groups_by_population (dict[str, list[AttackSeedGroup]]): Assembled groups keyed by population.
-            apply_sampling (bool): When True (default), apply ``max_total``. Resume passes False.
+            apply_sampling (bool): When True (default), apply ``max_total``.
 
         Returns:
             dict[str, list[AttackSeedGroup]]: The validated, limited groups.
@@ -1706,7 +1711,7 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         Args:
             apply_sampling (bool): When True (default), sample both each child and the combined
                 result under ``max_dataset_size``. Pass False to resolve the full, deterministic
-                dataset with no sampling at any level -- used on resume (propagated to children).
+                dataset with no sampling at any level (propagated to children).
 
         Returns:
             list[AttackSeedGroup]: The combined, validated attack groups (capped when
@@ -1727,7 +1732,7 @@ class CompoundDatasetAttackConfiguration(DatasetAttackConfiguration):
         Args:
             apply_sampling (bool): When True (default), sample both each child and the merged
                 union under ``max_dataset_size``. Pass False to resolve the full, deterministic
-                dataset with no sampling at any level -- used on resume (propagated to children).
+                dataset with no sampling at any level (propagated to children).
 
         Returns:
             dict[str, list[AttackSeedGroup]]: Combined groups keyed by dataset name.
