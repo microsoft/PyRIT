@@ -922,8 +922,8 @@ class PromptTarget(Identifiable):
             else []
         )
         persisted_messages = filter_non_replayable_messages(messages=persisted_messages)
-        conversation = send_context.select_history(messages=persisted_messages) if send_context else persisted_messages
-        conversation.append(message)
+        history = send_context.select_history(messages=persisted_messages) if send_context else persisted_messages
+        conversation = [*history, message]
         normalized = await self.configuration.normalize_async(
             messages=conversation,
             normalizer_overrides=normalizer_overrides,
