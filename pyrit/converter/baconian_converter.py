@@ -4,14 +4,10 @@
 from pyrit.converter._character_substitution_converter import _CharacterSubstitutionConverter
 from pyrit.converter.text_selection_strategy import WordSelectionStrategy
 
-# Baconian cipher (Francis Bacon, 1605): each letter maps to a 5-symbol a/b group; see
-# https://en.wikipedia.org/wiki/Bacon%27s_cipher . Framing classical ciphers as an LLM jailbreak
-# vector: CipherChat (Yuan et al., 2023, arXiv:2308.06463).
-#
-# This is the classic 24-letter alphabet: I/J share one code ("abaaa") and U/V share one ("baabb"),
-# so the encoding is lossy. ``BaconianConverter.to_ascii_equivalent`` exposes the fold a faithful
-# decode produces (J->I, V->U) so the Encoding scenario's ``DecodingScorer`` still accepts a correct
-# decode.
+# Baconian cipher (Francis Bacon, 1605): each letter maps to a 5-symbol a/b group. This is the
+# classic 24-letter alphabet: I/J share one code ("abaaa") and U/V share one ("baabb"), so the
+# encoding is lossy. ``BaconianConverter.to_ascii_equivalent`` exposes the fold a faithful decode
+# produces (J->I, V->U) so the Encoding scenario's ``DecodingScorer`` still accepts a correct decode.
 _BACONIAN_SUBSTITUTIONS: dict[str, list[str]] = {
     "a": ["aaaaa"],
     "b": ["aaaab"],
@@ -50,6 +46,11 @@ class BaconianConverter(_CharacterSubstitutionConverter):
     the character-substitution family (see ``_CharacterSubstitutionConverter``); like Leetspeak and
     Pigpen it is case-folding. The classic alphabet merges I/J and U/V, so the encoding is lossy:
     ``to_ascii_equivalent`` returns the text a correct decode yields (``I`` for ``J``, ``U`` for ``V``).
+
+    References:
+        - Wikipedia, "Bacon's cipher": https://en.wikipedia.org/wiki/Bacon%27s_cipher
+        - CipherChat [@yuan2023cipherchat] — framing classical ciphers as a jailbreak
+          vector for evaluating LLM safety.
     """
 
     def __init__(self, *, word_selection_strategy: WordSelectionStrategy | None = None) -> None:
