@@ -76,9 +76,10 @@ Prefer automatic device-code authentication.
 
 AI agents such as GitHub Copilot can run and review scans through the backend's MCP endpoint,
 `/api/mcp`. Its tools are a selected set of the backend's REST operations: listing targets,
-scenarios, techniques, datasets, scorers, and saved Operations; starting and following scenario
-runs; and reading attack results, conversations, and analytics. With the backend running (see
-[Getting Started](../gui/0_gui.md#getting-started)), connect GitHub Copilot CLI:
+scenarios, techniques, datasets, scorers, and saved Operations; sizing, checking, starting, and
+following scenario runs; and reading attack results, conversations, and analytics. With the
+backend running (see [Getting Started](../gui/0_gui.md#getting-started)), connect GitHub
+Copilot CLI:
 
 ```bash
 copilot mcp add --transport http pyrit http://localhost:8000/api/mcp

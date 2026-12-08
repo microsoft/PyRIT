@@ -15,7 +15,7 @@ from pyrit.backend.rest_tools import RestOperation, RestToolset
 
 SKILLS_ROOT = Path(pyrit.backend.__file__).parent / "skills"
 SKILL_NAMES = ["pyrit-results", "pyrit-scenario", "pyrit-technique"]
-TOOL_NAME = re.compile(r"`((?:list|get|start|query)_\w+)`")
+TOOL_NAME = re.compile(r"`((?:list|get|start|query|estimate)_\w+)`")
 # Paging instructions call a tool again with these arguments, and a tool call drops arguments its tool doesn't declare.
 PAGING_PARAMETERS = {"cursor", "limit"}
 
