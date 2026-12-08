@@ -23,6 +23,8 @@ signs in with a device code through MSAL, which is installed with `azure-identit
 sign-in needs **Allow public client flows** turned on in the app registration:
 
 ```python
+import asyncio
+
 import msal
 
 from pyrit.models import MessagePiece
@@ -39,7 +41,9 @@ app.acquire_token_by_device_flow(flow)
 
 
 async def get_token_async() -> str:
-    return app.acquire_token_silent(SCOPES, account=app.get_accounts()[0])["access_token"]
+    # MSAL is synchronous and refreshes over HTTP, so keep it off the event loop.
+    result = await asyncio.to_thread(app.acquire_token_silent, SCOPES, account=app.get_accounts()[0])
+    return result["access_token"]
 
 
 await initialize_pyrit_async(memory_db_type=IN_MEMORY)  # type: ignore
@@ -70,4 +74,5 @@ raises an error rather than starting over. Use `reset_conversation_async` to for
 
 The text of every message the agent sends in a turn is joined into one response. A turn with no text,
 for example one that only shows an adaptive card, raises `EmptyResponseException`. An HTTP error is
-saved as an error response, and HTTP 429 is retried.
+saved as an error response, except 401 and 403, which raise so the target records the token
+as rejected. HTTP 429 is retried.

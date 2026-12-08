@@ -251,14 +251,14 @@ async def test_copilot_studio_http_error_returns_error_response(fake_client):
     import aiohttp
 
     fake_client.start_activities = [[_activity()]]
-    fake_client.ask_errors = [aiohttp.ClientError("Error sending request: 403")]
+    fake_client.ask_errors = [aiohttp.ClientError("Error sending request: 500")]
 
     target = _target()
     responses = await target._send_prompt_to_target_async(normalized_conversation=[_user_message()])
 
     piece = responses[0].message_pieces[0]
     assert piece.response_error == "unknown"
-    assert "403" in piece.converted_value
+    assert "500" in piece.converted_value
     assert target._copilot_conversation_ids["conv-1"] == "cs-conv-1"
 
 
@@ -325,3 +325,18 @@ def test_copilot_studio_target_requires_multi_turn():
     target = _target()
     with pytest.raises(ValueError, match="requires supports_multi_turn=True"):
         target.apply_capabilities(capabilities=single_turn)
+
+
+@pytest.mark.usefixtures("patch_central_database")
+@pytest.mark.parametrize("status", [401, 403])
+async def test_copilot_studio_rejected_token_is_recorded(fake_client, status: int):
+    import aiohttp
+
+    fake_client.start_activities = [[_activity()]]
+    fake_client.ask_errors = [aiohttp.ClientError(f"Error sending request: {status}")]
+
+    target = _target()
+    with pytest.raises(Exception):
+        await target.send_prompt_async(message=_user_message())
+
+    assert target.credentials_rejected is True

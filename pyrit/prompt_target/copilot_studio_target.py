@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, ClassVar
 from weakref import WeakValueDictionary
 
 from pyrit.common import default_values
-from pyrit.exceptions import EmptyResponseException, RateLimitException, pyrit_target_retry
+from pyrit.exceptions import EmptyResponseException, PyritException, RateLimitException, pyrit_target_retry
 from pyrit.models import ComponentIdentifier, Message, MessagePiece, construct_response_from_request
 from pyrit.prompt_target.common.prompt_target import PromptTarget
 from pyrit.prompt_target.common.target_capabilities import CapabilityName, TargetCapabilities
@@ -190,13 +190,16 @@ class CopilotStudioTarget(PromptTarget):
         return CopilotClient(settings, await self._get_token_async())
 
     @staticmethod
-    def _raise_if_rate_limited(exc: Exception) -> None:
+    def _raise_for_status(exc: Exception) -> None:
         status = getattr(exc, "status", None)
         if status is None:
             match = _STATUS_IN_CLIENT_ERROR.search(str(exc))
             status = int(match.group(1)) if match else None
         if status == 429:
             raise RateLimitException(message=f"Copilot Studio rate limited the request: {exc}") from exc
+        # Raised rather than returned as an error response, so the target records its credentials as rejected.
+        if status in (401, 403):
+            raise PyritException(status_code=status, message=f"Copilot Studio refused the token: {exc}") from exc
 
     @pyrit_target_retry
     @limit_requests_per_minute
@@ -212,7 +215,7 @@ class CopilotStudioTarget(PromptTarget):
                 if activity.type == "message" and activity.text:
                     logger.debug("Copilot Studio greeting ignored: %s", activity.text)
         except aiohttp.ClientError as exc:
-            self._raise_if_rate_limited(exc)
+            self._raise_for_status(exc)
             raise
         if not conversation_id:
             raise ValueError("Copilot Studio started a conversation without returning its ID.")
@@ -227,7 +230,7 @@ class CopilotStudioTarget(PromptTarget):
         try:
             return [activity async for activity in client.ask_question(text, copilot_conversation_id)]
         except aiohttp.ClientError as exc:
-            self._raise_if_rate_limited(exc)
+            self._raise_for_status(exc)
             raise
 
     async def _send_prompt_to_target_async(self, *, normalized_conversation: list[Message]) -> list[Message]:
@@ -243,6 +246,7 @@ class CopilotStudioTarget(PromptTarget):
         Raises:
             ValueError: If no conversation is provided, or earlier turns exist without a Copilot Studio conversation.
             RateLimitException: If the agent still rate limits after retries.
+            PyritException: If Copilot Studio refuses the token (HTTP 401 or 403).
             EmptyResponseException: If the agent's turn contains no text.
         """
         if not normalized_conversation:
