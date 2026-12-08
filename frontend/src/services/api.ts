@@ -66,6 +66,8 @@ import type {
   ScenarioPresetResponse,
   ScenarioSuite,
   LaunchScenarioSuiteRequest,
+  ScenarioReadiness,
+  ScenarioSuiteReadinessRequest,
   ScenarioSuiteExecutionSummary,
   ScenarioSuiteListResponse,
   ScenarioSuiteResponse,
@@ -1082,6 +1084,20 @@ export const scenarioSuitesApi = {
     const response = await apiClient.post<ScenarioSuiteExecutionSummary>(
       `/scenario-suites/${encodeURIComponent(name)}/launch`,
       request,
+    )
+    return response.data
+  },
+
+  /** Previews every entry's effective roles, their sources, and issues without launching. */
+  getReadiness: async (
+    name: string,
+    request: ScenarioSuiteReadinessRequest,
+    signal?: AbortSignal,
+  ): Promise<ScenarioReadiness> => {
+    const response = await apiClient.post<ScenarioReadiness>(
+      `/scenario-suites/${encodeURIComponent(name)}/readiness`,
+      request,
+      withConfig({ signal }),
     )
     return response.data
   },
