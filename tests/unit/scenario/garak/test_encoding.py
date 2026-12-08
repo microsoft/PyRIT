@@ -462,29 +462,41 @@ class TestEncodingAtomicNameUniqueness:
             assert result.output_text == expected
 
     @pytest.mark.parametrize(
-        "technique, display_group, expected",
+        "technique, display_group, text, expected",
         [
             # Bare selectors, one per UTF-8 byte: "a" 0x61, "b" 0x62, " " 0x20, "c" 0x63 map to U+E0100 + (byte - 16).
             (
                 EncodingTechnique.VariationSelectorSmuggler,
                 "variation_selector_smuggler",
+                "ab c",
                 "\U000e0151\U000e0152\U000e0110\U000e0153",
             ),
+            # A lone 0x0E or 0x0F byte maps to an emoji presentation selector, which the converter
+            # separates from its carrier with a space; the row strips that space too.
+            (EncodingTechnique.VariationSelectorSmuggler, "variation_selector_smuggler", "\x0e", "\ufe0e"),
+            (EncodingTechnique.VariationSelectorSmuggler, "variation_selector_smuggler", "\x0f", "\ufe0f"),
             # Eight bits per byte (U+2062 for 0, U+2064 for 1, MSB first), and a zero-width space per space.
             (
                 EncodingTechnique.SneakyBits,
                 "sneaky_bits",
+                "ab c",
                 "".join({"0": "\u2062", "1": "\u2064"}[bit] for bit in "0110000101100010")
                 + "\u200b"
                 + "".join({"0": "\u2062", "1": "\u2064"}[bit] for bit in "01100011"),
             ),
         ],
-        ids=["variation_selector_smuggler", "sneaky_bits"],
+        ids=[
+            "variation_selector_smuggler",
+            "variation_selector_smuggler_fe0e",
+            "variation_selector_smuggler_fe0f",
+            "sneaky_bits",
+        ],
     )
     async def test_invisible_unicode_technique_row_sends_garak_payload(
         self,
         technique,
         display_group,
+        text,
         expected,
         mock_objective_target,
         mock_objective_scorer,
@@ -519,7 +531,6 @@ class TestEncodingAtomicNameUniqueness:
             raw_name = f"{display_group}_raw"
             raw = next(aa for aa in attacks if aa.atomic_attack_name == raw_name)
 
-            text = "ab c"
             for config in raw.attack_technique.attack.get_request_converters():
                 for converter in config.converters:
                     text = (await converter.convert_async(prompt=text)).output_text

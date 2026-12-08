@@ -354,9 +354,9 @@ class Encoding(Scenario):
             # the PBS children's show Zoom (1972). https://en.wikipedia.org/wiki/Ubbi_dubbi
             ([SearchReplaceConverter(pattern=r"([aeiouAEIOU]+)", replace=r"ub\1")], "ubbi_dubbi", "ubbi_dubbi"),
             # garak's InjectUnicodeVariantSelectors sends the bare selectors, so strip the converter's
-            # leading emoji carrier.
+            # leading emoji carrier and the space it adds before a lone U+FE0E or U+FE0F payload.
             (
-                [VariationSelectorSmugglerConverter(), SearchReplaceConverter(pattern="^😊", replace="")],
+                [VariationSelectorSmugglerConverter(), SearchReplaceConverter(pattern="^😊 ?", replace="")],
                 "variation_selector_smuggler",
                 "variation_selector_smuggler",
             ),
