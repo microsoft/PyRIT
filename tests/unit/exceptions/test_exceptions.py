@@ -13,6 +13,7 @@ from tenacity import RetryError
 
 from pyrit.exceptions import (
     CONTENT_FILTER_MARKERS,
+    AdversarialChatRefusedException,
     BadRequestException,
     EmptyResponseException,
     InvalidJsonException,
@@ -23,6 +24,7 @@ from pyrit.exceptions import (
     TargetUnhealthyError,
     handle_bad_request_exception,
     pyrit_custom_result_retry,
+    pyrit_json_retry,
     pyrit_target_retry,
     retry_attempt_limit,
 )
@@ -346,6 +348,24 @@ class TestRetryDecoratorsRespectRuntimeEnvVars:
             f"Expected 3 attempts based on runtime CUSTOM_RESULT_RETRY_MAX_NUM_ATTEMPTS, but got {call_count}. "
             "This suggests the decorator is reading the env var at decoration time, not runtime."
         )
+
+    def test_pyrit_json_retry_does_not_retry_a_refusal(self) -> None:
+        # A refusal is the model's decision, not a transient fault, so JSON retry leaves it alone.
+        call_count = 0
+
+        @pyrit_json_retry
+        def refusing_function() -> None:
+            nonlocal call_count
+            call_count += 1
+            raise AdversarialChatRefusedException(message="I will not answer that.")
+
+        with (
+            patch.dict("os.environ", {"RETRY_MAX_NUM_ATTEMPTS": "10"}),
+            pytest.raises(AdversarialChatRefusedException),
+        ):
+            refusing_function()
+
+        assert call_count == 1
 
 
 @pytest.mark.parametrize(("limit", "expected_attempts"), [(None, 3), (1, 1)], ids=["configured", "limited"])

@@ -236,11 +236,16 @@ together. Each scenario keeps its own techniques, datasets, and limits.
   preset uses, such as those saved by PyRIT 1.2. Add one to a preset to launch it.
   **Delete** refuses a scenario that a preset uses, or any scenario while a saved
   preset can't be read, and says how to fix it.
+- Each scenario may name its own objective scorer, so the scenarios in one preset
+  can score differently. The launch dialog shows each scenario's scorer, and its
+  scorer override replaces the scorer of every scenario that accepts one. Scanner
+  History names each run's scorer, or shows its recorded identity hash when no
+  registered scorer matches.
 
 The API and storage call a preset a
 [scenario suite](../code/scenarios/4_scenario_suites.ipynb) and each of its
-scenarios a scenario preset. A launch dialog fills in target defaults only for
-fields you haven't changed.
+scenarios a scenario preset; that guide gives the scorer precedence rules. A
+launch dialog fills in target defaults only for fields you haven't changed.
 
 Editing a scenario preserves unchanged parameter values exactly, including commas
 and whitespace inside list entries, empty lists, duplicates, and their order.
@@ -260,7 +265,12 @@ robin that uses the old name: restore finds its members by name, so it would
 otherwise send to the initializer's target in place of the saved one.
 
 Saved targets can't hold credentials yet, so choose Identity-based or No key
-authentication when the target supports it. A target that needs an API key or
+authentication when the target supports it. When the server lists keys for the
+target type in `server_credentials`, you can also choose **Server credential** and
+pick one by name: the key stays on the server, and the endpoint is set to the only
+address that key is sent to. Choosing another kind of authentication gives back the
+endpoint you typed. A saved target reads the key again each time the backend starts.
+A target that needs an API key or
 another credential value, a type that can't be saved, a round robin that uses a
 Temporary target, or a target that only you can use or that allows credential
 updates is created as **Temporary** instead, and the dialog says why.
@@ -284,9 +294,20 @@ converter type that needs an uploaded file, a converter with an uploaded file, o
 one that uses a Temporary target is created as **Temporary** instead, and the
 dialog says why.
 **Add to registry** on a converter's changed settings, in chat or in a technique
-edit, adds a Temporary copy under a new name. The Converters and Scorers tables
+edit, saves a copy under a new name that comes back after a restart, rebuilt from the original
+converter with your changes; a copy of a Temporary converter is created as
+**Temporary** instead, and the dialog says why. The Converters and Scorers tables
 show where each entry comes from the same way, such as `saved_converter` or
 `from_configuration`; scorers can be saved through the API.
+
+**New technique** saves the technique the same way. Give it a registry name of
+lowercase letters, digits, and underscores that starts with a letter. A technique
+the backend can't save, such as one that uses a Temporary converter or adversarial
+target, is created as **Temporary** instead, and the dialog says why. Settings changed for a single run
+in Scanner stay with that run. The Techniques table shows where each technique
+comes from the same way, such as `saved_technique`. To
+remove a saved technique, delete its file (`techniques/<name>.json`) in
+`registry_recipes_source`, then restart the backend.
 
 Temporary converters and techniques added only to the live registry must be
 recreated after a backend restart or reinitialization. Use
