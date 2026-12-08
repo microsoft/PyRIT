@@ -15,12 +15,14 @@ interface LastAnswer {
 }
 
 export interface SaveOrTemporary {
-  /** Why the current values can't be saved, so they're created as Temporary, or null while they can be saved. */
+  /** Why the current values can't be saved, so they're created as Temporary; null if they can be, or until checked. */
   readonly temporaryReason: string | null
   /** The reason to show: the current one, or the last answer's while edited values are checked again. */
   readonly warningReason: string | null
   /** True while the backend hasn't answered for the current values. */
   readonly checking: boolean
+  /** Whether creating the current values saves them, or null while they're checked, since that isn't known yet. */
+  readonly persist: boolean | null
   /** Keep the backend's refusal of a save, for the values it was refused for, so an edit lets the user try again. */
   readonly recordRefusal: (reason: string) => void
   /** Forget the last answer and any refused save, as when the dialog opens again. */
@@ -43,9 +45,9 @@ interface SaveOrTemporaryOptions<Request> {
  * Decide whether a create dialog saves its values or creates them as Temporary, from the backend's saveability check.
  *
  * Every create dialog uses this, so a change to how a pending check or a refused save is handled reaches them all. A
- * pending check never decides: until the backend answers, the values count as saveable, and a failed check counts as
- * saveable too, so saving reports its own refusal. While edited values are checked again, the last answer stays in
- * view as a pending check, so the warning and the buttons don't move.
+ * pending check doesn't decide: `persist` is null until the backend answers, so the dialog says it's checking and
+ * doesn't create anything, and the last answer only stays in the warning, as a pending check. A failed check counts as
+ * saveable, so saving reports its own refusal.
  */
 export function useSaveOrTemporary<Request>({
   request, check, formKey, scope, knownReason = null,
@@ -64,6 +66,7 @@ export function useSaveOrTemporary<Request>({
     temporaryReason,
     warningReason: temporaryReason ?? (checking ? lastReason : null),
     checking,
+    persist: checking ? null : temporaryReason === null,
     recordRefusal: (reason) => setRefusal({ formKey: formKey(), reason }),
     reset: () => {
       setLast({ scope, reason: null })

@@ -3666,7 +3666,7 @@ describe("CreateTargetDialog saving", () => {
     });
   });
 
-  it("should keep the warning and buttons in place while edited values are checked again", async () => {
+  it("should keep the warning in place and decide nothing while edited values are checked again", async () => {
     const user = userEvent.setup();
     const refusal = "Saved entries can't hold credentials ('auth_token').";
     const answers: Array<(response: { not_saveable_reason: string | null }) => void> = [];
@@ -3691,9 +3691,12 @@ describe("CreateTargetDialog saving", () => {
 
     await user.type(tokenField, "2");
 
-    // The last answer stays in view while the new values are checked, but it doesn't decide how they're saved.
+    // The last answer stays in view while the new values are checked, but it doesn't decide how they're created.
     expect(screen.getByRole("status", { name: "Checking whether this target can be saved..." })).toHaveTextContent(refusal);
-    expect(await screen.findByRole("button", { name: "Save Target" })).toBeEnabled();
+    const checking = screen.getByRole("button", { name: "Checking..." });
+    expect(checking).toHaveAttribute("aria-disabled", "true");
+    await user.click(checking);
+    expect(mockedTargetsApi.createTarget).not.toHaveBeenCalled();
     await waitFor(() => expect(answers).toHaveLength(2));
     await act(async () => { answers[1]({ not_saveable_reason: refusal }); });
     expect(screen.getByRole("status", { name: "This target can't be saved" })).toHaveTextContent(refusal);

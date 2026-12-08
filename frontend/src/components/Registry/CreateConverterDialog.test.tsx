@@ -2108,7 +2108,7 @@ describe('CreateConverterDialog saving', () => {
     })
   })
 
-  it('should keep the warning and buttons in place while edited values are checked again', async () => {
+  it('should keep the warning in place and decide nothing while edited values are checked again', async () => {
     const user = setupFakeTimerUser()
     mockedConvertersApi.listConverterTypes.mockResolvedValue({
       items: [{
@@ -2138,14 +2138,39 @@ describe('CreateConverterDialog saving', () => {
 
     await user.type(screen.getByRole('textbox', { name: /language/i }), 'French')
 
-    // The last answer stays where it was while the new values are checked, but it doesn't decide how they're saved.
+    // The last answer stays where it was while the new values are checked, but it doesn't decide how they're created.
     expect(screen.getByRole('status')).toHaveTextContent(`Checking whether this converter can be saved...${refusal}`)
-    expect(await screen.findByRole('button', { name: 'Save Converter' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Checking...' })).toHaveAttribute('aria-disabled', 'true')
     runPastSaveabilityDebounce()
     expect(answers).toHaveLength(2)
     await answerLast()
     expect(screen.getByRole('status')).toHaveTextContent(`This converter can't be saved${refusal}`)
     expect(screen.getByRole('button', { name: 'Create as Temporary' })).toBeInTheDocument()
+  })
+
+  it('should not create the converter when Enter is pressed while its values are checked', async () => {
+    const user = setupFakeTimerUser()
+    mockedConvertersApi.listConverterTypes.mockResolvedValue({ items: [persuasionType] })
+    mockedTargetsApi.listTargets.mockResolvedValue({
+      items: [chatTarget('launch_chat', 'temporary')], pagination: { limit: 200, has_more: false },
+    })
+    const answers: Array<(response: SaveabilityResponse) => void> = []
+    mockedConvertersApi.checkSaveability.mockImplementation(() => new Promise((resolve) => { answers.push(resolve) }))
+    renderDialog()
+    await selectConverterType('PersuasionConverter', user)
+    await user.selectOptions(screen.getByRole('combobox', { name: /converter_target/i }), 'launch_chat')
+    runPastSaveabilityDebounce()
+    expect(answers).toHaveLength(1)
+
+    // The name is the form's only field, so Enter in it submits the form while the button can't be clicked.
+    await user.type(screen.getByRole('textbox', { name: /registry name/i }), '{Enter}')
+
+    expect(mockedConvertersApi.createConverter).not.toHaveBeenCalled()
+    await act(async () => { answers[0]?.({ not_saveable_reason: null }) })
+    await user.type(screen.getByRole('textbox', { name: /registry name/i }), '{Enter}')
+    expect(mockedConvertersApi.createConverter).toHaveBeenCalledWith({
+      name: 'persuasion_converter', type: 'PersuasionConverter', params: { converter_target: 'launch_chat' }, persist: true,
+    })
   })
 
   it('should stop checking again when a recheck after a refusal fails', async () => {
@@ -2204,7 +2229,7 @@ describe('CreateConverterDialog saving', () => {
       { type: 'CaesarConverter', params: { caesar_offset: 5 } }, expect.any(AbortSignal),
     )
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: 'Save Converter' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Checking...' })).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('should offer a Temporary converter for the values a save was refused for', async () => {

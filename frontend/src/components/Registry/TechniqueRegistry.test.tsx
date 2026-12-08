@@ -469,7 +469,7 @@ describe('TechniqueRegistry', () => {
     })
   })
 
-  it('keeps the warning and buttons in place while edited values are checked again', async () => {
+  it('keeps the warning in place and decides nothing while edited values are checked again', async () => {
     const refusal = "Uses temporary converter 'rot13', which won't exist after a restart."
     const checks = holdTemporaryConverterChecks()
     render(tree())
@@ -477,16 +477,27 @@ describe('TechniqueRegistry', () => {
     await waitFor(() => expect(checks).toHaveLength(1))
     await act(async () => { checks[0].resolve({ not_saveable_reason: refusal }) })
     expect(screen.getByRole('status')).toHaveTextContent(`This technique can't be saved${refusal}`)
+    // A Temporary technique takes a name the saved-name rule refuses.
+    const name = screen.getByRole('textbox', { name: 'Registry name' })
+    await user.clear(name)
+    await user.type(name, 'Encoded')
 
     await user.type(screen.getByRole('spinbutton', { name: 'max_attempts_on_failure' }), '1')
 
-    // The last answer stays in view while the new values are checked, but it doesn't decide how they're saved.
+    // The last answer stays in view while the new values are checked, but it doesn't decide how they're created.
     expect(screen.getByRole('status')).toHaveTextContent(`Checking whether this technique can be saved...${refusal}`)
-    expect(await screen.findByRole('button', { name: 'Save technique' })).toBeEnabled()
+    const checking = screen.getByRole('button', { name: 'Checking...' })
+    expect(checking).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByText(/Use lowercase letters/)).not.toBeInTheDocument()
+    await user.click(checking)
+    expect(techniques.createTechnique).not.toHaveBeenCalled()
     await waitFor(() => expect(checks).toHaveLength(2))
     await act(async () => { checks[1].resolve({ not_saveable_reason: refusal }) })
     expect(screen.getByRole('status')).toHaveTextContent(`This technique can't be saved${refusal}`)
-    expect(screen.getByRole('button', { name: 'Create as Temporary' })).toBeEnabled()
+    expect(screen.queryByText(/Use lowercase letters/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Create as Temporary' }))
+    await waitFor(() => expect(techniques.createTechnique).toHaveBeenCalledTimes(1))
+    expect(techniques.createTechnique.mock.calls[0][0]).toMatchObject({ name: 'Encoded', persist: false })
   })
 
   it('stops checking again when a recheck after a refusal fails, so saving reports its own refusal', async () => {
@@ -520,7 +531,7 @@ describe('TechniqueRegistry', () => {
     await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'RedTeamingAttack')
 
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: 'Save technique' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Checking...' })).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('creates a Temporary technique when its adversarial target is Temporary', async () => {
@@ -625,12 +636,12 @@ describe('TechniqueRegistry', () => {
     await user.type(name, 'First')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Attack type' }), 'PromptSendingAttack')
 
-    // The rule is given once, by the error, then the field's help.
+    // Once the check says it can be saved, the rule is given once, by the error, then the field's help.
+    expect(await screen.findByRole('button', { name: 'Save technique' })).toBeDisabled()
     expect(name).toHaveAccessibleDescription(
       'Use lowercase letters, digits and underscores, starting with a letter (max 64 characters). '
         + 'A unique name used to find and reuse this technique. Adding a technique does not run an attack.',
     )
-    expect(await screen.findByRole('button', { name: 'Save technique' })).toBeDisabled()
     await user.clear(name)
     await user.type(name, 'first')
     await user.click(await screen.findByRole('button', { name: 'Save technique' }))

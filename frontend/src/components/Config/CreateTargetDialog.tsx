@@ -628,8 +628,11 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
     scope: targetType,
     knownReason: typeTemporaryReason ?? choiceTemporaryReason,
   })
-  const { temporaryReason, warningReason } = saveDecision
-  const submitLabel = submitting ? 'Creating...' : (temporaryReason === null ? 'Save Target' : 'Create as Temporary')
+  // persist is null while the values are checked, so the dialog doesn't decide how to create them before the answer.
+  const { temporaryReason, warningReason, persist } = saveDecision
+  const submitLabel = submitting
+    ? 'Creating...'
+    : persist === null ? 'Checking...' : persist ? 'Save Target' : 'Create as Temporary'
 
   // Fetch the available targets when the dialog opens with RoundRobin selected.
   // If the parent already passed targets, derive availableTargets from them
@@ -775,7 +778,6 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
       setNameEdited(true)
       return
     }
-    const persist = temporaryReason === null
 
     // For RoundRobinTarget, validation is different: we need ≥2 selected targets, not endpoint
     if (isRoundRobin) {
@@ -795,6 +797,8 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
         }
         parsedWeights.push(parsed.value)
       }
+      // Enter in a field submits the form while the values are checked too, and nothing is created until the answer.
+      if (persist === null) return
 
       setSubmitting(true)
       setError(null)
@@ -846,6 +850,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
       setError(formParams.error)
       return
     }
+    if (persist === null) return
 
     setSubmitting(true)
     setError(null)
@@ -1380,7 +1385,7 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
             </form>
           </DialogContent>
           {/* Outside the scrolling form, so it shows next to the button it explains without moving the fields. */}
-          {/* While edited values are checked again, the last answer stays as a pending check, so nothing moves. */}
+          {/* While edited values are checked again, the last answer stays here as a pending check. */}
           {warningReason && (
             <MessageBar intent="warning" className={styles.temporaryWarning} role="status">
               <MessageBarBody className={styles.warningMessageBody}>
@@ -1410,7 +1415,9 @@ export default function CreateTargetDialog({ open, onClose, onCreated, existingT
                   || (apiKeyRequired && !apiKey.trim())
                   || requiredMetadataParameterMissing
                   || nameBlocked
+                  || persist === null
               }
+              disabledFocusable={persist === null}
             >
               {submitLabel}
             </Button>
