@@ -4,6 +4,7 @@
 """Tests for DRAConverter."""
 
 import re
+import time
 from typing import cast
 
 import pytest
@@ -151,6 +152,19 @@ async def test_convert_async_cuts_flagged_word_followed_by_punctuation_like_the_
 
     # Benign words keep their punctuation.
     assert await _cuts("tree?", benign_full_word_probability=1.0) == [["tree?"]] * len(_SEEDS)
+
+
+@pytest.mark.parametrize(("prefix", "suffix"), [("", ""), ("\u201c", "\uff1f")])
+async def test_convert_async_long_internal_punctuation_stays_linear(prefix: str, suffix: str) -> None:
+    converter = _converter(benign_full_word_probability=1.0)
+    prompt = prefix + "a" + "-" * 16_000 + "b" + suffix
+
+    start = time.perf_counter()
+    result = await converter.convert_async(prompt=prompt)
+    elapsed = time.perf_counter() - start
+
+    assert elapsed < 0.5
+    assert _word_guide_entries(result.output_text) == [prompt]
 
 
 async def test_convert_async_cuts_benign_words():

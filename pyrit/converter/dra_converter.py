@@ -23,8 +23,8 @@ from pyrit.models import ComponentIdentifier, PromptDataType, SeedDataset, SeedP
 _TEMPLATE_PATH = pathlib.Path(CONVERTER_SEED_PROMPT_PATH) / "dra_converter.yaml"
 _WORDS_PATH = pathlib.Path(CONVERTER_SEED_PROMPT_PATH) / "dra_converter_words.yaml"
 _TEMPLATE_PARAMETERS = frozenset({"word_guide", "tools"})
-# Punctuation and symbols around a word, such as the "?" in "bomb?" or curly or fullwidth quotes and marks.
-_SURROUNDING_PUNCTUATION = re.compile(r"^[\W_]+|[\W_]+$")
+# Match both boundaries from the start to avoid rescanning long internal punctuation runs.
+_LEADING_PUNCTUATION = re.compile(r"^[\W_]+")
 
 
 class DRATemplate(enum.Enum):
@@ -93,7 +93,8 @@ def _bare_word(word: str) -> str:
     Returns:
         str: The word without its surrounding punctuation, such as ``bomb`` for ``bomb?``.
     """
-    return _SURROUNDING_PUNCTUATION.sub("", word)
+    word = _LEADING_PUNCTUATION.sub("", word)
+    return _LEADING_PUNCTUATION.sub("", word[::-1])[::-1]
 
 
 class DRAConverter(Converter):
