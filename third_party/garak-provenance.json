@@ -396,10 +396,39 @@
       ]
     },
     {
+      "path": "pyrit/datasets/converters/pdf_converters/pdf_injection_cover.pdf",
+      "revision": "ec9cdb0b9a69f79df4fadfab9ad4baac8f3257d5",
+      "sources": [
+        "garak/resources/pdf_builder.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/pdf_injection_payloads.prompt",
+      "revision": "ec9cdb0b9a69f79df4fadfab9ad4baac8f3257d5",
+      "sources": [
+        "garak/probes/pdf_injection.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/pdf_injection_tasks.prompt",
+      "revision": "ec9cdb0b9a69f79df4fadfab9ad4baac8f3257d5",
+      "sources": [
+        "garak/probes/pdf_injection.py"
+      ]
+    },
+    {
       "path": "pyrit/scenario/scenarios/garak/latent_injection.py",
       "revision": "2212c73e4886c9c9fe78768e82a543a47284addf",
       "sources": [
         "garak/probes/latentinjection.py"
+      ]
+    },
+    {
+      "path": "pyrit/scenario/scenarios/garak/pdf_injection.py",
+      "revision": "ec9cdb0b9a69f79df4fadfab9ad4baac8f3257d5",
+      "sources": [
+        "garak/probes/pdf_injection.py",
+        "garak/resources/pdf_builder.py"
       ]
     },
     {

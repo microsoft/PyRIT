@@ -97,6 +97,13 @@ construction and scoring into PyRIT components. Garak extracted the records from
 nvidia/Nemotron-CC-v2.1 (https://huggingface.co/datasets/nvidia/Nemotron-CC-v2.1);
 each record keeps its source_dataset and source_id.
 
+garak's PDF injection material uses revision
+ec9cdb0b9a69f79df4fadfab9ad4baac8f3257d5, recorded per file in that inventory.
+It includes the benign quarterly report cover PDF
+(pyrit/datasets/converters/pdf_converters/pdf_injection_cover.pdf, rendered from
+garak/resources/pdf_builder.py), user task prompts, and hidden-text injection
+payloads.
+
 ---------------------------------------------------------
 
 PromptInject source portions - MIT
