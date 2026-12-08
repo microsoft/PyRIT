@@ -42,9 +42,13 @@ class ScorerIdentifier(ComponentIdentifier):
     A source-backed scorer's ``source`` and ``trace_source`` constructor arguments
     are references resolved by name from the source registry, and a scorer's
     ``expansion_target`` (a second model, as in ``CyberSecEvalMitreScorer``) is
-    resolved from the target registry. Their identities already sit in
-    ``children``, so they are declared in ``constructor_references`` rather than
-    promoted to typed fields.
+    resolved from the target registry. A wrapper scorer's ``scorer``,
+    ``fallback_scorer``, ``text_capable_scorer``, ``image_capable_scorer`` and
+    ``audio_scorer`` arguments are references resolved by name from the scorer
+    registry. Their identities already sit in ``children`` (a wrapper's are its
+    ``sub_scorers``), so they are declared in ``constructor_references`` rather than
+    promoted to typed fields. The registry does not check what kind of scorer a
+    name resolves to; each wrapper is responsible for rejecting the wrong kind.
     """
 
     component_type: ClassVar[ComponentType | None] = ComponentType.SCORER
@@ -53,6 +57,11 @@ class ScorerIdentifier(ComponentIdentifier):
             "source": ComponentType.SOURCE,
             "trace_source": ComponentType.SOURCE,
             "expansion_target": ComponentType.TARGET,
+            "scorer": ComponentType.SCORER,
+            "fallback_scorer": ComponentType.SCORER,
+            "text_capable_scorer": ComponentType.SCORER,
+            "image_capable_scorer": ComponentType.SCORER,
+            "audio_scorer": ComponentType.SCORER,
         }
     )
 

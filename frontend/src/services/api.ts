@@ -66,6 +66,8 @@ import type {
   ScenarioPresetResponse,
   ScenarioSuite,
   LaunchScenarioSuiteRequest,
+  ScenarioReadiness,
+  ScenarioSuiteReadinessRequest,
   ScenarioSuiteExecutionSummary,
   ScenarioSuiteListResponse,
   ScenarioSuiteResponse,
@@ -751,6 +753,17 @@ export const scoresApi = {
 }
 
 export const scorersApi = {
+  listTypes: async (signal?: AbortSignal): Promise<{ items: import('@/types').ScorerTypeEntry[] }> => {
+    const response = await apiClient.get<{ items: import('@/types').ScorerTypeEntry[] }>(
+      '/scorers/types',
+      withConfig({ signal })
+    )
+    return response.data
+  },
+  createScorer: async (request: import('@/types').CreateScorerRequest): Promise<import('@/types').ScorerInstance> => {
+    const response = await apiClient.post<import('@/types').ScorerInstance>('/scorers', request)
+    return response.data
+  },
   listScorers: async (limit = 200, cursor?: string): Promise<{
     items: import('@/types').ScorerInstance[]
     pagination: { has_more: boolean; next_cursor: string | null }
@@ -1071,6 +1084,20 @@ export const scenarioSuitesApi = {
     const response = await apiClient.post<ScenarioSuiteExecutionSummary>(
       `/scenario-suites/${encodeURIComponent(name)}/launch`,
       request,
+    )
+    return response.data
+  },
+
+  /** Previews every entry's effective roles, their sources, and issues without launching. */
+  getReadiness: async (
+    name: string,
+    request: ScenarioSuiteReadinessRequest,
+    signal?: AbortSignal,
+  ): Promise<ScenarioReadiness> => {
+    const response = await apiClient.post<ScenarioReadiness>(
+      `/scenario-suites/${encodeURIComponent(name)}/readiness`,
+      request,
+      withConfig({ signal }),
     )
     return response.data
   },
