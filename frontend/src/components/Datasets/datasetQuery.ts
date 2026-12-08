@@ -21,8 +21,8 @@ const DEFAULT_DATASET_SORT: DatasetSort = 'name'
 export const DATASET_SORT_LABELS: Record<DatasetSort, string> = {
   name: 'Name (A-Z)',
   name_desc: 'Name (Z-A)',
-  logical_examples_desc: 'Most examples',
-  logical_examples: 'Fewest examples',
+  logical_examples_desc: 'Most seed groups',
+  logical_examples: 'Fewest seed groups',
 }
 
 export interface DatasetCatalogQuery {
