@@ -106,29 +106,6 @@ class MultiTurnAttackStrategy(AttackStrategy[MultiTurnAttackStrategyContextT, At
             logger=logger,
         )
 
-    async def execute_with_context_async(self, *, context: MultiTurnAttackStrategyContextT) -> AttackStrategyResultT:
-        """
-        Execute the attack, first clearing turn state left on a reused context by an earlier run.
-
-        Setup starts a new conversation session, so turn counters, the last response and score, and
-        conversations tracked for an earlier run would describe a conversation this run no longer
-        uses. The state is cleared before validation, so turn-limit validators see the new run, and
-        before setup, so prepended history can still seed ``executed_turns`` and ``last_score``.
-        A consumed first-message seed becomes available again without replacing caller overrides.
-
-        Args:
-            context (MultiTurnAttackStrategyContextT): The attack execution context.
-
-        Returns:
-            AttackStrategyResultT: The completed and persisted attack result.
-        """
-        context.executed_turns = 0
-        context.last_response = None
-        context.last_score = None
-        context._next_message_consumed = False
-        context.related_conversations = set(getattr(context.params, "source_conversations", ()))
-        return await super().execute_with_context_async(context=context)
-
     async def _rotate_conversation_for_single_turn_target_async(
         self,
         *,

@@ -374,8 +374,6 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         Raises:
             ValueError: If the prepended conversation already uses every turn allowed by max_turns.
         """
-        context.session = ConversationSession()
-
         # A prepended conversation that already uses every turn would leave no turn to send, and the
         # attack would report FAILURE without contacting the objective target. Check it before the
         # prepended messages go through the converters and are written to memory. Count only the
@@ -391,14 +389,8 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
                 f"max_turns={self._max_turns}. Reduce prepended turns or increase max_turns."
             )
 
-        # Drop Crescendo's state from an earlier run; shared turn state is cleared before validation.
-        context.refused_text = None
-        context.backtrack_count = 0
-        context.initial_seed_count = 0
-        context.seed_state_initialized = False
-        context.pending_seed_message = None
-        context.last_accepted_response = None
-        context.last_response_was_refusal = False
+        # Ensure the context has a session
+        context.session = ConversationSession()
 
         # Track the adversarial chat conversation ID using related_conversations
         context.related_conversations.add(
@@ -438,6 +430,9 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
                 conversation_context=adversarial_chat_context
             )
         )
+
+        # Initialize backtrack count in context
+        context.backtrack_count = 0
 
     async def _perform_async(self, *, context: CrescendoAttackContext) -> CrescendoAttackResult:
         """
@@ -648,7 +643,7 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
 
     def _initialize_seed_state(self, *, context: CrescendoAttackContext) -> None:
         """
-        Capture the effective seed once for this execution.
+        Capture the effective seed once and clear the parameter fallback.
 
         Args:
             context (CrescendoAttackContext): Mutable attack execution state.
@@ -656,7 +651,8 @@ class CrescendoAttack(MultiTurnAttackStrategy[CrescendoAttackContext, CrescendoA
         if context.seed_state_initialized:
             return
 
-        context.pending_seed_message = context._consume_next_message()
+        context.pending_seed_message = context.next_message
+        context.next_message = None
         context.initial_seed_count = self._count_seed_media(context.pending_seed_message)
         context.last_accepted_response = context.last_response
         context.seed_state_initialized = True

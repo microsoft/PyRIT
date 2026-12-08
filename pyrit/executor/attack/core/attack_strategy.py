@@ -203,8 +203,10 @@ class AttackContext(StrategyContext, ABC, Generic[AttackParamsT]):
     Attacks that generate certain values internally (e.g., a simulated-conversation
     technique generates next_message and prepended_conversation) can set the mutable
     override fields (_next_message_override, _prepended_conversation_override) during
-    _setup_async. Consuming next_message hides it for the current execution without
-    discarding the configured value.
+    _setup_async.
+
+    A context holds the state of one execution. Executing it again raises ValueError;
+    create a new context, or call execute_async, for each run.
     """
 
     # Immutable parameters from the caller
@@ -218,7 +220,6 @@ class AttackContext(StrategyContext, ABC, Generic[AttackParamsT]):
 
     # Mutable overrides for attacks that generate these values internally
     _next_message_override: Message | None | _NextMessageOverrideState = _NextMessageOverrideState.UNSET
-    _next_message_consumed: bool = field(default=False, repr=False)
     _prepended_conversation_override: list[Message] | None = None
     _memory_labels_override: dict[str, str] | None = None
     _error_result_persistence_error: Exception | None = field(default=None, init=False, repr=False)
@@ -337,8 +338,6 @@ class AttackContext(StrategyContext, ABC, Generic[AttackParamsT]):
     @property
     def next_message(self) -> Message | None:
         """Optional message to send to the objective target."""
-        if self._next_message_consumed:
-            return None
         # Check override first (for attacks that generate internally)
         if not isinstance(self._next_message_override, _NextMessageOverrideState):
             return self._next_message_override
@@ -351,18 +350,6 @@ class AttackContext(StrategyContext, ABC, Generic[AttackParamsT]):
     def next_message(self, value: Message | None) -> None:
         """Set the next message (for attacks that generate internally)."""
         self._next_message_override = value
-        self._next_message_consumed = False
-
-    def _consume_next_message(self) -> Message | None:
-        """
-        Consume the first-message seed for this execution.
-
-        Returns:
-            Message | None: The effective seed, or None when already consumed.
-        """
-        message = self.next_message
-        self._next_message_consumed = True
-        return message
 
     def _record_objective_target_invocation(self, *, conversation_id: str) -> None:
         """
@@ -1138,13 +1125,11 @@ class AttackStrategy(Strategy[AttackStrategyContextT, AttackStrategyResultT], Id
             AttackStrategyResultT: The completed and persisted attack result.
 
         Raises:
+            ValueError: If the context was already executed. Contexts are single-use.
             ExceptionGroup: If attack execution and recording its error result both fail.
         """
-        context._error_result_persistence_error = None
-        context._error_result_metadata.clear()
-        context._persisted_attack_result_id = None
-        context._objective_conversation_ids.clear()
-        context._current_objective_conversation_id = None
+        if context.attack_result_id is not None:
+            raise ValueError(f"{type(context).__name__} is single-use; create a new context for each execution.")
         await self._resolve_operation_async(context=context)
         self._validate_scoring_expectation(context=context)
         context._error_result_identifier_builder = lambda: AtomicAttackIdentifier.build(

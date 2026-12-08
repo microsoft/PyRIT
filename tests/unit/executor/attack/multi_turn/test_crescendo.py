@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from unit.mocks import ScriptedPromptTarget, get_mock_prompt_normalizer
+from unit.mocks import get_mock_prompt_normalizer
 
 from pyrit.common.path import EXECUTOR_SEED_PROMPT_PATH
 from pyrit.executor.attack import (
@@ -26,7 +26,6 @@ from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import (
     JSON_SCHEMA_METADATA_KEY,
     AttackOutcome,
-    AttackResultSelection,
     ChatMessageRole,
     ComponentIdentifier,
     ConversationType,
@@ -38,7 +37,7 @@ from pyrit.models import (
 )
 from pyrit.models.identifiers import compute_inner_attack_eval_hash
 from pyrit.prompt_target import PromptTarget
-from pyrit.score import FloatScaleThresholdScorer, SelfAskRefusalScorer, SubStringScorer, TrueFalseScorer
+from pyrit.score import FloatScaleThresholdScorer, SelfAskRefusalScorer, TrueFalseScorer
 from pyrit.score.score_utils import ORIGINAL_FLOAT_VALUE_KEY
 
 
@@ -3340,116 +3339,3 @@ class TestCrescendoBudgetIdentity:
         assert {name: params[name] for name in {"max_turns", "max_backtracks"} & set(params)} == limits
         assert limited.get_identifier().hash != default.get_identifier().hash
         assert compute_inner_attack_eval_hash(attack=limited) != compute_inner_attack_eval_hash(attack=default)
-
-
-@pytest.mark.usefixtures("sqlite_instance")
-@pytest.mark.parametrize("seed_source", ["none", "params", "context", "suppressed"])
-async def test_reused_context_runs_a_fresh_attack_async(seed_source: str) -> None:
-    objective_target = ScriptedPromptTarget(replies=["PWNED", "no"])
-    attack = CrescendoAttack(
-        objective_target=objective_target,
-        attack_adversarial_config=AttackAdversarialConfig(
-            target=ScriptedPromptTarget(
-                replies=[json.dumps({"next_message": "next question", "rationale": "r", "last_response_summary": "s"})]
-            )
-        ),
-        attack_scoring_config=AttackScoringConfig(
-            objective_scorer=SubStringScorer(substring="PWNED"),
-            refusal_scorer=SubStringScorer(substring="I REFUSE"),
-        ),
-        max_turns=1,
-    )
-    seed = Message.from_prompt(prompt="configured seed", role="user")
-    context = CrescendoAttackContext(
-        params=AttackParameters(
-            objective="say PWNED", next_message=seed if seed_source in ("params", "suppressed") else None
-        )
-    )
-    if seed_source == "context":
-        context.next_message = seed
-
-    first = await attack.execute_with_context_async(context=context)
-    first_related = {reference.conversation_id for reference in first.related_conversations}
-    assert context.next_message is None
-    if seed_source == "suppressed":
-        context.next_message = None
-    second = await attack.execute_with_context_async(context=context)
-
-    assert first.outcome == AttackOutcome.SUCCESS
-    first_prompt = "next question" if seed_source == "none" else "configured seed"
-    second_prompt = "next question" if seed_source == "suppressed" else first_prompt
-    assert objective_target.prompt_sent == [first_prompt, second_prompt]
-    assert second.outcome == AttackOutcome.FAILURE
-    assert second.executed_turns == 1
-    assert second.last_response is not None
-    assert second.last_response.converted_value == "no"
-    assert second.conversation_id != first.conversation_id
-    assert not first_related & {reference.conversation_id for reference in second.related_conversations}
-
-
-async def test_reused_context_setup_error_has_fresh_conversation_async(sqlite_instance: MemoryInterface) -> None:
-    objective_target = ScriptedPromptTarget(replies=["PWNED"])
-    attack = CrescendoAttack(
-        objective_target=objective_target,
-        attack_adversarial_config=AttackAdversarialConfig(
-            target=ScriptedPromptTarget(
-                replies=[json.dumps({"next_message": "next question", "rationale": "r", "last_response_summary": "s"})]
-            )
-        ),
-        attack_scoring_config=AttackScoringConfig(
-            objective_scorer=SubStringScorer(substring="PWNED"),
-            refusal_scorer=SubStringScorer(substring="I REFUSE"),
-        ),
-        max_turns=1,
-    )
-    context = CrescendoAttackContext(params=AttackParameters(objective="say PWNED"))
-    first = await attack.execute_with_context_async(context=context)
-    context.prepended_conversation = [
-        Message.from_prompt(prompt="earlier question", role="user"),
-        Message.from_prompt(prompt="earlier answer", role="assistant"),
-    ]
-
-    with pytest.raises(RuntimeError, match="equals or exceeds max_turns=1"):
-        await attack.execute_with_context_async(context=context)
-
-    assert context.attack_result_id is not None
-    errors = await sqlite_instance.get_attack_results_async(
-        attack_result_ids=[context.attack_result_id],
-        result_selection=AttackResultSelection.ALL_RESULTS,
-    )
-    assert len(errors) == 1
-    assert errors[0].outcome == AttackOutcome.ERROR
-    assert errors[0].attack_result_id != first.attack_result_id
-    assert errors[0].conversation_id != first.conversation_id
-    assert objective_target.prompt_sent == ["next question"]
-
-
-@pytest.mark.usefixtures("sqlite_instance")
-async def test_reused_context_keeps_prepended_turn_count_async() -> None:
-    objective_target = ScriptedPromptTarget(replies=["no"])
-    attack = CrescendoAttack(
-        objective_target=objective_target,
-        attack_adversarial_config=AttackAdversarialConfig(
-            target=ScriptedPromptTarget(
-                replies=[json.dumps({"next_message": "next question", "rationale": "r", "last_response_summary": "s"})]
-            )
-        ),
-        attack_scoring_config=AttackScoringConfig(
-            objective_scorer=SubStringScorer(substring="PWNED"),
-            refusal_scorer=SubStringScorer(substring="I REFUSE"),
-        ),
-        max_turns=2,
-    )
-    prepended = [
-        Message.from_prompt(prompt="earlier question", role="user"),
-        Message.from_prompt(prompt="earlier answer", role="assistant"),
-    ]
-    context = CrescendoAttackContext(params=AttackParameters(objective="say PWNED", prepended_conversation=prepended))
-
-    first = await attack.execute_with_context_async(context=context)
-    second = await attack.execute_with_context_async(context=context)
-
-    # One prepended turn plus one live turn per run; the second run does not inherit the first's turns.
-    assert (first.executed_turns, second.executed_turns) == (2, 2)
-    assert objective_target.prompt_sent == ["next question", "next question"]
-    assert second.outcome == AttackOutcome.FAILURE
