@@ -507,6 +507,29 @@ export interface AgentLookup {
   readonly failed: boolean
 }
 
+/** A scan the agent proposed, which runs only when the conversation's owner starts it. */
+export interface AgentScanProposal {
+  readonly id: string
+  /** The `start_scenario_run` request body the agent proposed. */
+  readonly request: Record<string, unknown>
+}
+
+/** A record of the operator pressing Start on a proposal; a proposal's latest record says how its start went. */
+export interface AgentProposalStart {
+  readonly proposal_id: string
+  /** `starting` until the scan's start is confirmed; a proposal left `starting` may have started a scan. */
+  readonly status: 'starting' | 'started' | 'refused'
+  /** For a started scan, its ID. */
+  readonly scenario_result_id: string | null
+}
+
+/** Why a Start on a proposal failed, and whether the proposal can be started again. */
+export interface AgentProposalStartFailure {
+  readonly detail: string
+  /** A scan may have started, so Start isn't offered again. */
+  readonly final: boolean
+}
+
 /** How an agent turn ended without a reply. */
 export type AgentTurnOutcome = 'stopped' | 'failed' | 'interrupted'
 
@@ -522,6 +545,10 @@ export interface AgentMessageDetails {
   readonly follows_unanswered: boolean
   /** The tool calls the message holds, in order. */
   readonly lookups: AgentLookup[]
+  /** The scans the agent proposed, for the tool results the message holds. */
+  readonly proposals: AgentScanProposal[]
+  /** For the record of the operator pressing Start on a proposal, which shows no text of its own. */
+  readonly proposal_start: AgentProposalStart | null
 }
 
 export interface ActiveAgentTurn {
@@ -561,6 +588,14 @@ export type AgentConversationItem =
       readonly kind: 'lookups'
       readonly key: string
       readonly lookups: readonly AgentLookup[]
+    }
+  | {
+      /** A scan the agent proposed, after its turn. */
+      readonly kind: 'proposal'
+      readonly key: string
+      readonly proposal: AgentScanProposal
+      /** The proposal's latest start record, or null before any Start. */
+      readonly start: AgentProposalStart | null
     }
 
 export interface UserPreferences {

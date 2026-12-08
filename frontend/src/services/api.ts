@@ -8,6 +8,7 @@ import { MAX_SEED_SEARCH_LENGTH } from './seedSearch'
 import type {
   AgentConversationListResponse,
   AgentConversationResponse,
+  AgentProposalStart,
   AgentStatus,
   AgentTurnRequest,
   AgentTurnStarted,
@@ -518,6 +519,14 @@ export const agentApi = {
     await apiClient.post(
       `/agent/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}/stop`,
     )
+  },
+
+  /** Starts the scan the agent proposed, as the caller; the backend starts the request it saved. */
+  startProposal: async (conversationId: string, proposalId: string): Promise<AgentProposalStart> => {
+    const response = await apiClient.post<AgentProposalStart>(
+      `/agent/conversations/${encodeURIComponent(conversationId)}/proposals/${encodeURIComponent(proposalId)}/start`,
+    )
+    return response.data
   },
 }
 

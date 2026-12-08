@@ -47,16 +47,21 @@ narrows while the pane is beside the page, the pane closes, and it returns once
 there's room again. A message you type stays while you move between pages; after a
 refresh, the pane reopens if you left it open and returns to the conversation you had
 open, still following a reply in progress, but unsent text is cleared. Drag the pane's
-edge to resize it, or click the edge to step through three widths; the pane keeps its
+edge to resize it, or double-click the edge to reset its width; the pane keeps its
 width after a refresh.
 
-The **Agent target** list shows only registered targets that can act as the agent.
+The **Agent target** list shows every registered target; one that can't act as the
+agent is listed with the reason and can't be chosen.
 Send a message to get a reply from the agent target; while it replies, **Stop** ends
 only that reply, and the target can't be changed until the reply ends. The agent
-looks up Co-PyRIT data as you, and is instructed to describe a scan and wait for your
-confirmation before starting it; the scan carries the conversation's operator label,
-and each reply shows what it looked up in a summary you can expand. Stopping a reply
-doesn't cancel a scan the agent already started; the conversation shows the scan's ID.
+looks up Co-PyRIT data as you, and each reply shows what it looked up in a summary you
+can expand; a reply that is stopped or fails keeps what it looked up before it ended.
+The agent can't start a scan. It proposes one, shown after its reply as a card that lists
+what the scan will run; select **Start** on the card to run the scan as you, with the
+conversation's operator label, and the card then links to it. If the start can't be
+confirmed, the card points to Scan history instead of offering **Start** again. Only the
+conversation's owner can start a proposal, and not while a reply runs; other operators see
+only its scenario and whether it started.
 
 Above the message box, a chip names the attack, scan, or page you're viewing, which
 your next message shares with the agent; remove it to leave the page out, or select
@@ -64,11 +69,12 @@ your next message shares with the agent; remove it to leave the page out, or sel
 open that page in this tab and keep the conversation and your draft; its other links
 open in a new tab. In narrow windows, the pane closes whenever you open another page.
 
-Select **History** in the pane's header to return to a past conversation or start a
-**New conversation**; the **Operator** filter starts on you, and clearing or changing
-it lists other operators' conversations. With sign-in, another operator's conversation
-opens read only: a banner replaces the message box, so only its owner can send or stop
-a reply.
+Select **New conversation** in the pane's header to start a new conversation, or
+**History** to return to a past one. The **Operator** filter starts on you, and clearing
+or changing it lists other operators' conversations; with the filter cleared or set to
+several operators, each conversation shows its operator. With sign-in, another
+operator's conversation opens read only: a banner replaces the message box, so only its
+owner can send or stop a reply.
 
 ## Chat
 

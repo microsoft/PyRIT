@@ -284,6 +284,14 @@ describe("api service", () => {
       expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations/c%2F1/turns/t%2F1/stop");
     });
 
+    it("should start a proposal by its conversation and ID, without a body", async () => {
+      const started = { proposal_id: "p/1", scenario_result_id: "s1" };
+      (apiClient.post as jest.Mock).mockResolvedValueOnce({ data: started });
+
+      expect(await agentApi.startProposal("c/1", "p/1")).toEqual(started);
+      expect(apiClient.post).toHaveBeenLastCalledWith("/agent/conversations/c%2F1/proposals/p%2F1/start");
+    });
+
     it("should list conversations with one operator parameter per operator", async () => {
       const response = { items: [], pagination: { limit: 50, has_more: false } };
       (apiClient.get as jest.Mock).mockResolvedValueOnce({ data: response });

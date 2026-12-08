@@ -1,5 +1,6 @@
 import type {
-  AgentConversationItem, AgentLookup, AgentMessageDetails, BackendMessage, BackendMessagePiece, TargetInstance,
+  AgentConversationItem, AgentLookup, AgentMessageDetails, AgentScanProposal, BackendMessage, BackendMessagePiece,
+  TargetInstance,
 } from '@/types'
 
 import { agentConversationItems, INTERRUPTED_TURN_TEXT } from './agentConversationItems'
@@ -26,8 +27,10 @@ const REASONING = JSON.stringify({ type: 'reasoning', summary: [{ type: 'summary
 const lookup = (name: string, args: Record<string, unknown> = {}, failed = false): AgentLookup =>
   ({ name, arguments: args, failed })
 
-const details = (sequence: number, overrides: Partial<AgentMessageDetails> = {}): AgentMessageDetails =>
-  ({ sequence, target_registry_name: null, turn_end: null, follows_unanswered: false, lookups: [], ...overrides })
+const details = (sequence: number, overrides: Partial<AgentMessageDetails> = {}): AgentMessageDetails => ({
+  sequence, target_registry_name: null, turn_end: null, follows_unanswered: false, lookups: [], proposals: [],
+  proposal_start: null, ...overrides,
+})
 
 function message(turn: number, role: string, ...pieces: PieceSpec[]): BackendMessage {
   return {
@@ -36,8 +39,13 @@ function message(turn: number, role: string, ...pieces: PieceSpec[]): BackendMes
   }
 }
 
+function shownValue(item: AgentConversationItem): unknown {
+  if (item.kind === 'lookups') return item.lookups
+  return item.kind === 'proposal' ? [item.proposal.id, item.start?.status ?? null] : item.text
+}
+
 const shown = (items: AgentConversationItem[]): Array<[string, unknown]> =>
-  items.map((item: AgentConversationItem): [string, unknown] => [item.kind, item.kind === 'lookups' ? item.lookups : item.text])
+  items.map((item: AgentConversationItem): [string, unknown] => [item.kind, shownValue(item)])
 
 describe('agentConversationItems', () => {
   it("should group each turn's lookups into one item, in order, where the turn's first call is", () => {
@@ -126,6 +134,36 @@ describe('agentConversationItems', () => {
 
     expect(shown(items)).toEqual([
       ['operator', 'Hello'], ['reply', 'Hi.'], ['targetSwitch', 'Switched to claude · claude-4'], ['operator', 'Hello again'],
+    ])
+  })
+})
+
+describe('agentConversationItems with proposals', () => {
+  const proposal = (id: string): AgentScanProposal => ({ id, request: { scenario_name: 'airt.jailbreak' } })
+
+  it("should show each proposal after its turn, with the state of its latest start record", () => {
+    const items = agentConversationItems([
+      message(0, 'user', text('Plan two scans')),
+      message(1, 'assistant', call('c1', 'start_scenario_run'), call('c2', 'start_scenario_run')),
+      message(2, 'tool', output('c1')),
+      message(3, 'tool', output('c2')),
+      message(4, 'assistant', text('Press Start on either.')),
+      message(5, 'assistant', text('You pressed Start on the agent\'s proposal.')),
+      message(6, 'assistant', text('You started scan s1 from the agent\'s proposal.')),
+      message(7, 'user', text('Is it running?')),
+    ], [
+      details(2, { proposals: [proposal('p1')] }),
+      details(3, { proposals: [proposal('p2')] }),
+      details(5, { proposal_start: { proposal_id: 'p1', status: 'starting', scenario_result_id: null } }),
+      details(6, { proposal_start: { proposal_id: 'p1', status: 'started', scenario_result_id: 's1' } }),
+    ], [], [])
+
+    expect(shown(items)).toEqual([
+      ['operator', 'Plan two scans'],
+      ['reply', 'Press Start on either.'],
+      ['proposal', ['p1', 'started']],
+      ['proposal', ['p2', null]],
+      ['operator', 'Is it running?'],
     ])
   })
 })

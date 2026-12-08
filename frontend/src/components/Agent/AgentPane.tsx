@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Button, MessageBar, MessageBarActions, MessageBarBody, MessageBarTitle, mergeClasses, Text, ToggleButton, Tooltip,
 } from '@fluentui/react-components'
-import { HistoryRegular, PanelRightContractRegular, SparkleRegular } from '@fluentui/react-icons'
+import { AddRegular, HistoryRegular, PanelRightContractRegular, SparkleRegular } from '@fluentui/react-icons'
 
 import { HELP_DEFINITIONS } from '@/components/helpDefinitions'
 import ChatTargetPicker from '@/components/Chat/ChatTargetPicker'
@@ -68,16 +68,20 @@ export default function AgentPane({
     next?.focus()
   }, [showHistory])
 
-  const agentTargets = status
-    ? targets.filter((item: TargetInstance) => status.eligible_target_names.includes(item.target_registry_name))
-    : []
+  const eligibleNames = new Set(status?.eligible_target_names)
+  const excludedReasons = new Map(status?.excluded_targets.map(
+    (item: ExcludedAgentTarget): [string, string] => [item.name, item.reason],
+  ))
+  // A target registered after the status was read is left out until the status is read again.
+  const pickerTargets = targets.filter((item: TargetInstance) =>
+    eligibleNames.has(item.target_registry_name) || excludedReasons.has(item.target_registry_name))
+  const agentTargets = pickerTargets.filter((item: TargetInstance) => eligibleNames.has(item.target_registry_name))
+  const excludedCount = pickerTargets.length - agentTargets.length
   const chosenTarget = resolveTargetReference(target, agentTargets)
   const pickerLoading = targetsLoading || (!status && !agent.error)
   const pickerError = targetsError ?? agent.error
   const nothingRegistered = targets.length === 0
   const noAgentTargets = !pickerLoading && !pickerError && agentTargets.length === 0
-  const listedNames = new Set(targets.map((item: TargetInstance) => item.target_registry_name))
-  const excluded = status?.excluded_targets.filter((item: ExcludedAgentTarget) => listedNames.has(item.name)) ?? []
   const opening = conversation.conversationId !== null && conversation.conversation === null
   const owner = conversation.conversation?.operator
   const readOnly = conversation.conversation !== null && !conversation.canContinue
@@ -91,7 +95,7 @@ export default function AgentPane({
     : null
   // The target block or a notice already says what's wrong when the agent can't be used.
   const emptyText = opening || pickerLoading || pickerError || noAgentTargets || agent.error !== null ? null
-    : chosenTarget ? 'Ask about your targets, attacks, and scans, or have the agent start a scan.'
+    : chosenTarget ? 'Ask about your targets, attacks, and scans, or have the agent propose a scan.'
     : 'Choose an agent target, then ask about your targets, attacks, and scans.'
 
   const send = (): void => {
@@ -115,6 +119,8 @@ export default function AgentPane({
 
   const startNewConversation = (): void => {
     conversation.startNew()
+    // From the header with History closed, focus stays on the button.
+    if (!showHistory) return
     focusAfterHistory.current = 'messageBox'
     setShowHistory(false)
   }
@@ -125,12 +131,22 @@ export default function AgentPane({
         <SparkleRegular className={styles.mark} aria-hidden="true" />
         <h2 className={styles.title}>Agent</h2>
         <div className={styles.chip}>
-          <ChatTargetPicker target={chosenTarget} targets={agentTargets} loading={pickerLoading} error={pickerError}
+          <ChatTargetPicker target={chosenTarget} targets={pickerTargets} loading={pickerLoading} error={pickerError}
             disabled={responding} label="Agent target" help={HELP_DEFINITIONS.agentTarget}
             emptyLabel={nothingRegistered ? 'No targets registered' : 'No agent targets'} labelHidden
             tourAnchor={null} showRegistryName
+            disabledReason={(item: TargetInstance) => excludedReasons.get(item.target_registry_name)}
             onSelect={(next: TargetInstance | null) => { setTarget(next ? targetReference(next) : null) }} />
         </div>
+        <Tooltip content="New conversation" relationship="label">
+          <Button
+            appearance="subtle"
+            size="small"
+            icon={<AddRegular />}
+            className={mergeClasses(styles.headerButton, styles.newConversation)}
+            onClick={startNewConversation}
+          />
+        </Tooltip>
         <Tooltip content="History" relationship="label">
           <ToggleButton
             ref={fluentRef(historyButtonRef)}
@@ -138,7 +154,7 @@ export default function AgentPane({
             size="small"
             icon={<HistoryRegular />}
             checked={showHistory}
-            className={mergeClasses(styles.headerButton, styles.history)}
+            className={styles.headerButton}
             onClick={() => { setShowHistory((shown: boolean) => !shown) }}
           />
         </Tooltip>
@@ -170,36 +186,26 @@ export default function AgentPane({
               </MessageBarActions>
             </MessageBar>
           )}
-          {(targetsError || noAgentTargets || excluded.length > 0) && (
+          {(targetsError || noAgentTargets) && (
             <div className={styles.targetBlock}>
               {targetsError ? (
                 <Button className={styles.targetAction} onClick={onRetryTargets}>Retry targets</Button>
               ) : (
                 <>
-                  {excluded.length > 0 && (
-                    <>
-                      <Text as="p" size={200} className={styles.excluded}>
-                        {excluded.length === 1 ? "This target can't" : "These targets can't"} act as the agent:
-                      </Text>
-                      <ul className={styles.excludedList} aria-label="Targets that can't act as the agent">
-                        {excluded.map((item: ExcludedAgentTarget) => (
-                          <li key={item.name}>
-                            <span className={styles.excludedName}>{item.name}</span>: {item.reason}
-                          </li>
-                        ))}
-                      </ul>
-                    </>
+                  {excludedCount > 0 && (
+                    <Text as="p" size={200} className={styles.excluded}>
+                      {excludedCount} {excludedCount === 1 ? "target can't" : "targets can't"} act as the agent.
+                    </Text>
                   )}
-                  {noAgentTargets && (
-                    <Button className={styles.targetAction} onClick={onOpenTargetSetup}>Register a target</Button>
-                  )}
+                  <Button className={styles.targetAction} onClick={onOpenTargetSetup}>Register a target</Button>
                 </>
               )}
             </div>
           )}
           <AgentConversation messages={conversation.messages} messageDetails={conversation.messageDetails}
             activeLookups={activeLookups} responding={responding} interrupted={conversation.interrupted} follow={follow}
-            targets={targets} emptyText={emptyText} />
+            targets={targets} emptyText={emptyText}
+            onStartProposal={conversation.canContinue ? conversation.startProposal : undefined} />
           {conversation.error && (
             <MessageBar intent="error" layout="multiline" className={styles.notice}>
               <MessageBarBody>{conversation.error}</MessageBarBody>

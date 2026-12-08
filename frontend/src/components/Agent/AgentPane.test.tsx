@@ -31,7 +31,7 @@ import AgentPaneDrawer from './AgentPaneDrawer'
 jest.mock('@/services/api', () => ({
   agentApi: {
     getStatus: jest.fn(), startConversation: jest.fn(), startTurn: jest.fn(), getConversation: jest.fn(), stopTurn: jest.fn(),
-    listConversations: jest.fn(),
+    listConversations: jest.fn(), startProposal: jest.fn(),
   },
   attacksApi: { getAttackMetadata: jest.fn() },
   labelsApi: { getLabels: jest.fn() },
@@ -44,6 +44,7 @@ const startTurn = jest.mocked(agentApi.startTurn)
 const getConversation = jest.mocked(agentApi.getConversation)
 const stopTurn = jest.mocked(agentApi.stopTurn)
 const listConversations = jest.mocked(agentApi.listConversations)
+const startProposal = jest.mocked(agentApi.startProposal)
 const getAttackMetadata = jest.mocked(attacksApi.getAttackMetadata)
 const getLabels = jest.mocked(labelsApi.getLabels)
 const RESPONSES = makeTarget({ target_registry_name: 'responses', target_type: 'OpenAIResponseTarget', model_name: 'gpt-5' })
@@ -51,6 +52,8 @@ const CHAT = makeTarget({ target_registry_name: 'chat', model_name: 'gpt-4o' })
 const IMAGE = makeTarget({ target_registry_name: 'image', target_type: 'OpenAIImageTarget' })
 const PRINTER = makeTarget({ target_registry_name: 'printer', target_type: 'TextTarget' })
 const NO_TOOL_LOOP = "Its target type can't run tools, so it can't act as the agent."
+/** The count shown when no listed target can act as the agent. */
+const EXCLUDED_COUNT = /^\d+ targets? can't act as the agent\.$/
 const UNAVAILABLE_HINT = 'The agent is unavailable. Your draft is kept.'
 const STATUS: AgentStatus = {
   eligible_target_names: ['chat', 'responses'],
@@ -132,14 +135,17 @@ describe('AgentPane', () => {
   })
 
   describe('Agent target', () => {
-    it('should list only targets that can act as the agent, with help on the label', async () => {
+    it("should list every registered target, with the reason one can't act as the agent, and help on the label", async () => {
       const user = userEvent.setup()
       renderPane()
       const picker = await waitForTargets()
 
       expect(within(picker).getAllByRole('option').map((option) => option.textContent)).toEqual([
-        'Select a target', 'responses (gpt-5)', 'chat (gpt-4o)',
+        'Select a target', 'responses (gpt-5)', 'chat (gpt-4o)', `image - ${NO_TOOL_LOOP}`,
       ])
+      expect(within(picker).getByRole('option', { name: /^image/ })).toBeDisabled()
+      expect(screen.queryByText(EXCLUDED_COUNT)).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Register a target' })).not.toBeInTheDocument()
       expect(document.querySelector('[data-tour="chat-prerequisite"]')).toBeNull()
       await user.click(screen.getByRole('button', { name: /Agent target.*information/i }))
       expect(await screen.findByRole('note')).toHaveTextContent(HELP_DEFINITIONS.agentTarget)
@@ -165,7 +171,7 @@ describe('AgentPane', () => {
       await waitFor(() => expect(log).toHaveTextContent('Choose an agent target, then ask about your targets'))
       await user.selectOptions(await waitForTargets(), 'chat')
 
-      expect(log).toHaveTextContent('Ask about your targets, attacks, and scans, or have the agent start a scan.')
+      expect(log).toHaveTextContent('Ask about your targets, attacks, and scans, or have the agent propose a scan.')
     })
 
     it('should ask for a target again when the chosen one can no longer act as the agent', async () => {
@@ -203,23 +209,12 @@ describe('AgentPane', () => {
       expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('Unsent')
     })
 
-    it("should give the reason for each listed target that can't act as the agent when others can", async () => {
-      renderPane()
-      await waitForTargets()
-
-      const excluded = screen.getByRole('list', { name: "Targets that can't act as the agent" })
-      expect(within(excluded).getAllByRole('listitem').map((item: HTMLElement) => item.textContent))
-        .toEqual([`image: ${NO_TOOL_LOOP}`])
-      expect(screen.queryByRole('button', { name: 'Register a target' })).not.toBeInTheDocument()
-    })
-
     it.each([
-      ['no targets are registered', [], 'No targets registered', []],
-      ["one listed target can't act as the agent", [IMAGE], 'No agent targets', [`image: ${NO_TOOL_LOOP}`]],
-      ["two listed targets can't act as the agent", [IMAGE, PRINTER], 'No agent targets',
-        [`image: ${NO_TOOL_LOOP}`, `printer: ${NO_TOOL_LOOP}`]],
-    ])('should link to target setup and give the reason for each listed target when %s', async (
-      _case: string, targets: TargetInstance[], emptyLabel: string, reasons: string[],
+      ['no targets are registered', [], 'No targets registered', null],
+      ["one listed target can't act as the agent", [IMAGE], 'Select a target', "1 target can't act as the agent."],
+      ["two listed targets can't act as the agent", [IMAGE, PRINTER], 'Select a target', "2 targets can't act as the agent."],
+    ])('should link to target setup and count only the listed targets when %s', async (
+      _case: string, targets: TargetInstance[], placeholderText: string, count: string | null,
     ) => {
       const user = userEvent.setup()
       getStatus.mockResolvedValue({
@@ -235,10 +230,12 @@ describe('AgentPane', () => {
 
       await user.click(await screen.findByRole('button', { name: 'Register a target' }))
 
-      expect(placeholder()).toBe(emptyLabel)
-      const excluded = screen.queryByRole('list', { name: "Targets that can't act as the agent" })
-      expect(excluded ? within(excluded).getAllByRole('listitem').map((item: HTMLElement) => item.textContent) : [])
-        .toEqual(reasons)
+      expect(placeholder()).toBe(placeholderText)
+      const options = within(screen.getByRole('combobox', { name: 'Agent target' })).getAllByRole('option').slice(1)
+      expect(options.map((option: HTMLElement) => option.textContent))
+        .toEqual(targets.map((item: TargetInstance) => `${item.target_registry_name} - ${NO_TOOL_LOOP}`))
+      for (const option of options) expect(option).toBeDisabled()
+      expect(screen.queryByText(EXCLUDED_COUNT)?.textContent ?? null).toBe(count)
       expect(onOpenTargetSetup).toHaveBeenCalledTimes(1)
     })
   })
@@ -508,6 +505,12 @@ describe('AgentPane', () => {
       return { items, pagination: { limit: 50, has_more: nextCursor !== null, next_cursor: nextCursor } }
     }
 
+    /** History's New conversation, which follows the header's. */
+    function historyNewConversation(): HTMLElement {
+      const [, inHistory] = screen.getAllByRole('button', { name: 'New conversation' })
+      return inHistory
+    }
+
     beforeEach(() => {
       getLabels.mockResolvedValue({ source: 'agent_conversations', labels: { operator: ['bob'] } })
       listConversations.mockResolvedValue(listPage([]))
@@ -554,8 +557,7 @@ describe('AgentPane', () => {
 
       const list = await screen.findByRole('list', { name: 'Past conversations' })
       const row = (title: string): HTMLElement => within(list).getByRole('button', { name: new RegExp(`^${title}`) })
-      expect(screen.getByRole('button', { name: 'New conversation' }).compareDocumentPosition(list)
-        & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(historyNewConversation().compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(within(list).getAllByRole('button')).toEqual(['Hello', 'Write a story', 'Plan a scan', 'Summarize', 'Explain'].map(row))
       expect(within(row('Hello')).getByText(/Nov 19/)).toBeInTheDocument()
       expect(within(row('Hello')).queryByText(/Responding|Stopped|Failed|Interrupted/)).not.toBeInTheDocument()
@@ -564,6 +566,25 @@ describe('AgentPane', () => {
       expect(within(row('Summarize')).getByText('Failed')).toBeInTheDocument()
       expect(within(row('Explain')).getByText('Interrupted')).toBeInTheDocument()
       expect(within(list).getByRole('button', { current: true })).toBe(row('Hello'))
+    })
+
+    it.each([
+      ['lists only you', [], false],
+      ['is cleared', ['alice'], true],
+      ['lists you and bob', ['bob'], true],
+    ])("should name each conversation's operator only when the filter spans operators: the filter %s", async (
+      _case: string, toggled: string[], named: boolean,
+    ) => {
+      const user = userEvent.setup()
+      listConversations.mockResolvedValue(listPage([listed('c1', 'Hello')]))
+      renderPane()
+      await user.click(screen.getByRole('button', { name: 'History' }))
+
+      await user.click(screen.getByRole('combobox', { name: 'Operator' }))
+      for (const operator of toggled) await user.click(await screen.findByRole('menuitemcheckbox', { name: operator }))
+
+      const row = await screen.findByRole('button', { name: /^Hello/ })
+      expect(within(row).getByText(/Nov 19/).textContent?.endsWith(' · alice')).toBe(named)
     })
 
     it('should load more conversations on demand', async () => {
@@ -625,7 +646,7 @@ describe('AgentPane', () => {
       await user.type(screen.getByRole('textbox', { name: 'Message the agent' }), 'Unsent')
 
       await user.click(screen.getByRole('button', { name: 'History' }))
-      await user.click(screen.getByRole('button', { name: 'New conversation' }))
+      await user.click(historyNewConversation())
 
       expect(screen.queryByText('Hi there')).not.toBeInTheDocument()
       expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveFocus()
@@ -637,6 +658,31 @@ describe('AgentPane', () => {
       expect(startConversation).toHaveBeenCalledTimes(2)
       expect(startConversation).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'Unsent' }))
       expect(startTurn).not.toHaveBeenCalled()
+    })
+
+    it("should leave a conversation you can't continue for a new one from the header, without opening History", async () => {
+      const user = userEvent.setup()
+      listConversations.mockResolvedValue(listPage([listed('c2', 'Plan a scan', null, 'bob')]))
+      getConversation.mockResolvedValue(read(
+        [message(0, 'user', 'Plan a scan'), message(1, 'assistant', 'Which target?')], null, false,
+        { id: 'c2', operator: 'bob', canContinue: false },
+      ))
+      renderPane()
+      await user.click(screen.getByRole('button', { name: 'History' }))
+      await user.click(await screen.findByRole('button', { name: /^Plan a scan/ }))
+      expect(await screen.findByText('This conversation belongs to operator: bob.')).toBeInTheDocument()
+
+      await user.click(screen.getByRole('button', { name: 'New conversation' }))
+
+      expect(screen.queryByText('Which target?')).not.toBeInTheDocument()
+      expect(screen.queryByText('This conversation belongs to operator: bob.')).not.toBeInTheDocument()
+      expect(screen.getByRole('textbox', { name: 'Message the agent' })).toBeInTheDocument()
+      expect(screen.queryByRole('list', { name: 'Past conversations' })).not.toBeInTheDocument()
+      await waitFor(() => expect(readUserPreferences('local').agentPane?.conversationId).toBeNull())
+      // Closing History later leaves focus on History.
+      await user.click(screen.getByRole('button', { name: 'History' }))
+      await user.click(screen.getByRole('button', { name: 'History' }))
+      expect(screen.getByRole('button', { name: 'History' })).toHaveFocus()
     })
 
     it.each([
@@ -678,6 +724,101 @@ describe('AgentPane', () => {
       expect(await screen.findByText('Answer')).toBeInTheDocument()
       expect(screen.getByRole('textbox', { name: 'Message the agent' })).toHaveValue('Unsent')
       expect(screen.getByRole('combobox', { name: 'Agent target' })).toHaveValue('chat')
+    })
+  })
+
+  describe('Scan proposals', () => {
+    const PROPOSAL = { id: 'p1', request: { scenario_name: 'airt.jailbreak', target_name: 'chat' } }
+    const PROPOSED = [
+      message(0, 'user', 'Plan a jailbreak scan on chat'),
+      message(1, 'tool', '{}', { converted_value_data_type: 'function_call_output' }),
+      message(2, 'assistant', 'Press Start to run it.'),
+    ]
+    const PROPOSED_DETAILS = [details(0), details(1, { proposals: [PROPOSAL] }), details(2)]
+    const START_RECORD = message(3, 'assistant', "You started scan s1 from the agent's proposal.")
+    const START_DETAILS = details(3, {
+      proposal_start: { proposal_id: 'p1', status: 'started', scenario_result_id: 's1' },
+    })
+    const STARTING_RECORD = message(3, 'assistant', "You pressed Start on the agent's proposal.")
+    const STARTING_DETAILS = details(3, {
+      proposal_start: { proposal_id: 'p1', status: 'starting', scenario_result_id: null },
+    })
+    let restoreRequest: () => void
+
+    beforeAll(() => {
+      restoreRequest = installRouterTestRequest()
+    })
+
+    afterAll(() => { restoreRequest() })
+
+    /** Reopens conversation `c1` as after a refresh, inside a router for the link to a started scan. */
+    function renderReopenedPane(): void {
+      saveAgentPane({ conversationId: 'c1' })
+      const router = createMemoryRouter([{
+        path: '*',
+        element: <PaneWithStatus targets={[RESPONSES, CHAT, IMAGE]} targetsLoading={false} targetsError={null}
+          onRetryTargets={jest.fn()} onOpenTargetSetup={jest.fn()} />,
+      }])
+      render(<RouterProvider router={router} />, { wrapper })
+    }
+
+    it('should start a proposed scan and show it started, with a link to the scan', async () => {
+      const user = userEvent.setup()
+      getConversation
+        .mockResolvedValueOnce(read(PROPOSED, null, false, { messageDetails: PROPOSED_DETAILS }))
+        .mockResolvedValueOnce(read([START_RECORD], null, false, { messageDetails: [START_DETAILS] }))
+      startProposal.mockResolvedValue({ proposal_id: 'p1', status: 'started', scenario_result_id: 's1' })
+      renderReopenedPane()
+
+      await user.click(await screen.findByRole('button', { name: 'Start' }))
+
+      expect(await screen.findByRole('link', { name: 'View scan' })).toHaveAttribute('href', '/scanner/history/s1')
+      expect(startProposal).toHaveBeenCalledWith('c1', 'p1')
+      expect(getConversation).toHaveBeenLastCalledWith('c1', 2, expect.anything(), 0)
+      expect(screen.queryByRole('button', { name: 'Start' })).not.toBeInTheDocument()
+      expect(screen.queryByText("You started scan s1 from the agent's proposal.")).not.toBeInTheDocument()
+    })
+
+    it('should show a scan started before a refresh as started', async () => {
+      getConversation.mockResolvedValue(read([...PROPOSED, START_RECORD], null, false, {
+        messageDetails: [...PROPOSED_DETAILS, START_DETAILS],
+      }))
+      renderReopenedPane()
+
+      const card = await screen.findByRole('region', { name: 'Proposed scan' })
+
+      expect(await within(card).findByRole('link', { name: 'View scan' })).toHaveAttribute('href', '/scanner/history/s1')
+      expect(within(card).getByText(/^Started/)).toBeInTheDocument()
+      expect(within(card).queryByRole('button', { name: 'Start' })).not.toBeInTheDocument()
+    })
+
+    it('should not offer Start again when a start may have started a scan, and point to Scan history', async () => {
+      const user = userEvent.setup()
+      const detail = "Scan s1 started, but the conversation couldn't record it. Check Scan history."
+      getConversation
+        .mockResolvedValueOnce(read(PROPOSED, null, false, { messageDetails: PROPOSED_DETAILS }))
+        .mockResolvedValueOnce(read([STARTING_RECORD], null, false, { messageDetails: [STARTING_DETAILS] }))
+      startProposal.mockRejectedValue({ isAxiosError: true, response: { status: 500, data: { detail } } })
+      renderReopenedPane()
+
+      await user.click(await screen.findByRole('button', { name: 'Start' }))
+
+      const card = screen.getByRole('region', { name: 'Proposed scan' })
+      expect(await within(card).findByRole('alert')).toHaveTextContent(detail)
+      expect(await within(card).findByRole('link', { name: 'Scan history' })).toHaveAttribute('href', '/scanner/history')
+      expect(within(card).getByText(/may have started/)).toBeInTheDocument()
+      expect(within(card).queryByRole('button', { name: /^Start/ })).not.toBeInTheDocument()
+      expect(getConversation).toHaveBeenLastCalledWith('c1', 2, expect.anything(), 0)
+    })
+
+    it("should show another operator's proposal without Start", async () => {
+      getConversation.mockResolvedValue(read(PROPOSED, null, false, {
+        messageDetails: PROPOSED_DETAILS, operator: 'bob', canContinue: false,
+      }))
+      renderReopenedPane()
+
+      expect(await screen.findByRole('region', { name: 'Proposed scan' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Start' })).not.toBeInTheDocument()
     })
   })
 

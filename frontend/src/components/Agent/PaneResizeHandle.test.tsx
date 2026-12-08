@@ -6,7 +6,7 @@ import userEvent from '@testing-library/user-event'
 
 import PaneResizeHandle from './PaneResizeHandle'
 
-const HINT = 'Drag to resize · Click: next width · Double-click: reset · Enter steps, arrows fine-tune'
+const HINT = 'Drag to resize. Double-click to reset.'
 
 interface HarnessProps {
   readonly initialWidth?: number
@@ -28,10 +28,6 @@ function Harness({ initialWidth = 390, max = 600, onPreview = jest.fn(), onResiz
 
 function handle(): HTMLElement {
   return screen.getByRole('separator', { name: 'Agent pane width' })
-}
-
-async function finishClick(): Promise<void> {
-  await act(async () => { jest.advanceTimersByTime(300) })
 }
 
 describe('PaneResizeHandle', () => {
@@ -68,7 +64,7 @@ describe('PaneResizeHandle', () => {
     expect(handle()).toHaveAccessibleDescription(HINT)
   })
 
-  it('should preview a drag within the bounds and save it on release without stepping', async () => {
+  it('should preview a drag within the bounds and save it on release', async () => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     const onPreview = jest.fn()
     const onResize = jest.fn()
@@ -85,71 +81,43 @@ describe('PaneResizeHandle', () => {
       { target: handle(), coords: { clientX: 100 } },
       { keys: '[/MouseLeft]', target: handle() },
     ])
-    await finishClick()
 
     expect(onResize.mock.calls).toEqual([[600]])
     expect(onPreview).toHaveBeenLastCalledWith(null)
     expect(handle()).toHaveAttribute('aria-valuenow', '600')
   })
 
-  it('should treat a press that moves less than 4px as a click', async () => {
+  it('should leave the width alone after a click that moves less than 4px', async () => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     const onPreview = jest.fn()
-    render(<Harness onPreview={onPreview} />)
+    const onResize = jest.fn()
+    render(<Harness onPreview={onPreview} onResize={onResize} />)
 
     await user.pointer([
       { keys: '[MouseLeft>]', target: handle(), coords: { clientX: 500 } },
       { target: handle(), coords: { clientX: 497 } },
       { keys: '[/MouseLeft]', target: handle() },
     ])
-    await finishClick()
+    await act(async () => { jest.advanceTimersByTime(1000) })
 
     expect(onPreview).not.toHaveBeenCalledWith(expect.any(Number))
-    expect(handle()).toHaveAttribute('aria-valuenow', '520')
+    expect(onResize).not.toHaveBeenCalled()
+    expect(handle()).toHaveAttribute('aria-valuenow', '390')
   })
 
-  it.each([
-    [600, 520],
-    [450, 450],
-  ])('should step through Narrow, Default, and Wide on each click, then wrap, within a %ipx limit', async (
-    max: number, wide: number,
-  ) => {
-    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
-    const onResize = jest.fn()
-    render(<Harness max={max} onResize={onResize} />)
-
-    await user.click(handle())
-    expect(handle()).toHaveAttribute('aria-valuenow', '390')
-    await finishClick()
-    expect(onResize).toHaveBeenLastCalledWith(520)
-    expect(handle()).toHaveAttribute('aria-valuenow', String(wide))
-    expect(screen.getByRole('status')).toHaveTextContent(`Wide · ${wide}px`)
-
-    await user.click(handle())
-    await finishClick()
-    expect(handle()).toHaveAttribute('aria-valuenow', '300')
-    expect(screen.getByRole('status')).toHaveTextContent('Narrow · 300px')
-
-    await user.click(handle())
-    await finishClick()
-    expect(handle()).toHaveAttribute('aria-valuenow', '390')
-    expect(screen.getByRole('status')).toHaveTextContent('Default · 390px')
-  })
-
-  it('should reset to Default on a double-click without stepping first', async () => {
+  it('should reset to Default on a double-click', async () => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     const onResize = jest.fn()
     render(<Harness initialWidth={520} onResize={onResize} />)
 
     await user.dblClick(handle())
-    await finishClick()
 
     expect(onResize.mock.calls).toEqual([[390]])
     expect(handle()).toHaveAttribute('aria-valuenow', '390')
     expect(screen.getByRole('status')).toHaveTextContent('Default (reset) · 390px')
   })
 
-  it('should fine-tune with the arrow keys and step with Enter or Space', async () => {
+  it('should fine-tune with the arrow keys, go to the bounds with Home and End, and ignore Enter and Space', async () => {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
     render(<Harness initialWidth={590} />)
     handle().focus()
@@ -163,10 +131,7 @@ describe('PaneResizeHandle', () => {
     await user.keyboard('{End}')
     expect(handle()).toHaveAttribute('aria-valuenow', '600')
 
-    await user.keyboard('{Enter}')
-    expect(handle()).toHaveAttribute('aria-valuenow', '300')
-    expect(screen.getByRole('status')).toHaveTextContent('Narrow · 300px')
-    await user.keyboard(' ')
-    expect(handle()).toHaveAttribute('aria-valuenow', '390')
+    await user.keyboard('{Enter} ')
+    expect(handle()).toHaveAttribute('aria-valuenow', '600')
   })
 })

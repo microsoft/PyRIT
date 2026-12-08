@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import type { KeyboardEvent, MouseEvent, PointerEvent } from 'react'
+import { useRef, useState } from 'react'
+import type { KeyboardEvent, PointerEvent } from 'react'
 
 import { Tooltip } from '@fluentui/react-components'
 
@@ -8,17 +8,10 @@ import { AGENT_PANE_DEFAULT_WIDTH_PX } from '@/utils/agentPaneWidth'
 import { usePaneResizeHandleStyles } from './PaneResizeHandle.styles'
 import { AGENT_PANE_ID } from './agentPaneIds'
 
-const WIDTH_STEPS = [
-  ['Narrow', 300],
-  ['Default', AGENT_PANE_DEFAULT_WIDTH_PX],
-  ['Wide', 520],
-] as const
 const KEY_STEP_PX = 16
-/** A press that moves less than this is a click. */
+/** A press that moves less than this leaves the width alone. */
 const DRAG_THRESHOLD_PX = 4
-/** A click waits this long for a second click, which resets instead of stepping. */
-const DOUBLE_CLICK_WAIT_MS = 300
-const HINT = 'Drag to resize · Click: next width · Double-click: reset · Enter steps, arrows fine-tune'
+const HINT = 'Drag to resize. Double-click to reset.'
 
 interface PaneResizeHandleProps {
   readonly width: number
@@ -37,30 +30,21 @@ interface Drag {
   width: number
 }
 
-/** The Agent pane's leading edge, a window splitter that does what `HINT` says. */
+/** The Agent pane's leading edge, a window splitter that does what `HINT` says and takes the arrow, Home, and End keys. */
 export default function PaneResizeHandle({ width, min, max, onPreview, onResize }: PaneResizeHandleProps) {
   const styles = usePaneResizeHandleStyles()
   const [announcement, setAnnouncement] = useState('')
   const drag = useRef<Drag | null>(null)
-  const dragEnded = useRef(false)
-  const pendingStep = useRef<number | undefined>(undefined)
-
-  useEffect(() => () => { window.clearTimeout(pendingStep.current) }, [])
 
   const clamp = (value: number): number => Math.min(max, Math.max(min, value))
-  const applyStep = (label: string, stepWidth: number): void => {
-    onResize(stepWidth)
-    setAnnouncement(`${label} · ${Math.round(clamp(stepWidth))}px`)
-  }
-  const step = (): void => {
-    const [label, stepWidth] = WIDTH_STEPS.find(([, candidate]) => Math.min(candidate, max) > width + 1) ?? WIDTH_STEPS[0]
-    applyStep(label, stepWidth)
+  const reset = (): void => {
+    onResize(AGENT_PANE_DEFAULT_WIDTH_PX)
+    setAnnouncement(`Default (reset) · ${Math.round(clamp(AGENT_PANE_DEFAULT_WIDTH_PX))}px`)
   }
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0) return
     event.currentTarget.setPointerCapture(event.pointerId)
-    dragEnded.current = false
     drag.current = { pointerId: event.pointerId, startX: event.clientX, startWidth: width, moved: false, width }
   }
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>): void => {
@@ -78,7 +62,6 @@ export default function PaneResizeHandle({ width, min, max, onPreview, onResize 
     if (current?.pointerId !== event.pointerId) return
     drag.current = null
     if (!current.moved) return
-    dragEnded.current = true
     onResize(current.width)
     onPreview(null)
   }
@@ -86,21 +69,8 @@ export default function PaneResizeHandle({ width, min, max, onPreview, onResize 
     drag.current = null
     onPreview(null)
   }
-  const handleClick = (event: MouseEvent<HTMLDivElement>): void => {
-    if (dragEnded.current) {
-      dragEnded.current = false
-      return
-    }
-    window.clearTimeout(pendingStep.current)
-    if (event.detail >= 2) {
-      applyStep('Default (reset)', AGENT_PANE_DEFAULT_WIDTH_PX)
-      return
-    }
-    pendingStep.current = window.setTimeout(step, DOUBLE_CLICK_WAIT_MS)
-  }
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key === 'Enter' || event.key === ' ') step()
-    else if (event.key === 'ArrowLeft') onResize(clamp(width + KEY_STEP_PX))
+    if (event.key === 'ArrowLeft') onResize(clamp(width + KEY_STEP_PX))
     else if (event.key === 'ArrowRight') onResize(clamp(width - KEY_STEP_PX))
     else if (event.key === 'Home') onResize(min)
     else if (event.key === 'End') onResize(max)
@@ -127,7 +97,7 @@ export default function PaneResizeHandle({ width, min, max, onPreview, onResize 
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
-          onClick={handleClick}
+          onDoubleClick={reset}
           onKeyDown={handleKeyDown}
         />
       </Tooltip>

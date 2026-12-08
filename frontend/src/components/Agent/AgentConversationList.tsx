@@ -103,13 +103,15 @@ export default function AgentConversationList({
 
   const renderItem = (item: AgentConversationListItem): ReactNode => {
     const open = item.id === openConversationId
+    // With one operator listed, every row is theirs.
+    const showOperator = operators.length !== 1 && item.operator !== null
     return (
       <li key={item.id}>
         <button type="button" className={mergeClasses(styles.item, open && styles.itemOpen)}
           aria-current={open ? 'true' : undefined} onClick={() => { onOpen(item.id) }}>
           <Text className={styles.title}>{item.title}</Text>
           <Text size={200} className={styles.details}>
-            <span>{formatDate(item.updated_at)}</span>
+            <span>{formatDate(item.updated_at)}{showOperator && ` · ${item.operator}`}</span>
             {item.last_state && <span>{LAST_STATE_LABELS[item.last_state]}</span>}
           </Text>
         </button>

@@ -5,12 +5,15 @@ import { ArrowDownRegular, ChevronDownRegular, ChevronRightRegular } from '@flue
 
 import MarkdownContent from '@/components/Markdown/MarkdownContent'
 import type { FollowLatest } from '@/hooks/useFollowLatest'
-import type { AgentConversationItem, AgentLookup, AgentMessageDetails, BackendMessage, TargetInstance } from '@/types'
+import type {
+  AgentConversationItem, AgentLookup, AgentMessageDetails, AgentProposalStartFailure, BackendMessage, TargetInstance,
+} from '@/types'
 import { agentAppLink } from '@/utils/agentAppLink'
 import { agentConversationItems, INTERRUPTED_TURN_TEXT } from '@/utils/agentConversationItems'
 
 import { useAgentConversationStyles } from './AgentConversation.styles'
 import { AGENT_MESSAGE_BOX_ID } from './agentPaneIds'
+import ScanProposalCard from './ScanProposalCard'
 
 const START_SCAN_TOOL = 'start_scenario_run'
 
@@ -18,16 +21,17 @@ function scans(count: number): string {
   return count === 1 ? 'a scan' : `${count} scans`
 }
 
+/** The agent's scan starts only propose scans, so its tool calls never send anything to a target. */
 function describeLookups(lookups: readonly AgentLookup[]): string {
-  const starts = lookups.filter((lookup: AgentLookup) => lookup.name === START_SCAN_TOOL)
-  const lookedUp = lookups.length - starts.length
-  const failed = starts.filter((lookup: AgentLookup) => lookup.failed).length
-  const started = starts.length - failed
+  const proposals = lookups.filter((lookup: AgentLookup) => lookup.name === START_SCAN_TOOL)
+  const lookedUp = lookups.length - proposals.length
+  const failed = proposals.filter((lookup: AgentLookup) => lookup.failed).length
+  const proposed = proposals.length - failed
   const parts = [
     ...(lookedUp > 0 ? [`Looked up ${lookedUp} ${lookedUp === 1 ? 'thing' : 'things'}`] : []),
-    ...(started > 0 ? [`started ${scans(started)}`] : []),
-    ...(failed > 0 ? [`tried to start ${scans(failed)}`] : []),
-    ...(started === 0 ? ['nothing sent'] : []),
+    ...(proposed > 0 ? [`proposed ${scans(proposed)}`] : []),
+    ...(failed > 0 ? [`tried to propose ${scans(failed)}`] : []),
+    'nothing sent',
   ]
   const summary = parts.join(' · ')
   return summary.charAt(0).toUpperCase() + summary.slice(1)
@@ -92,6 +96,8 @@ interface AgentConversationProps {
   readonly targets: readonly TargetInstance[]
   /** Shown while the conversation has nothing in it; null to show nothing. */
   readonly emptyText: string | null
+  /** Starts a proposed scan, resolving to why it failed or null; left out for a reader who can't start one. */
+  readonly onStartProposal?: ((proposalId: string) => Promise<AgentProposalStartFailure | null>) | undefined
 }
 
 /**
@@ -99,7 +105,7 @@ interface AgentConversationProps {
  * open in a new one.
  */
 export default function AgentConversation({
-  messages, messageDetails, activeLookups, responding, interrupted, follow, targets, emptyText,
+  messages, messageDetails, activeLookups, responding, interrupted, follow, targets, emptyText, onStartProposal,
 }: AgentConversationProps) {
   const styles = useAgentConversationStyles()
   const { ref, onScroll, following, jumpToLatest } = follow
@@ -130,6 +136,11 @@ export default function AgentConversation({
         return <Divider key={item.key} className={styles.targetSwitch}>{item.text}</Divider>
       case 'lookups':
         return <LookupSummary key={item.key} lookups={item.lookups} />
+      case 'proposal':
+        return (
+          <ScanProposalCard key={item.key} proposal={item.proposal} start={item.start} onStart={onStartProposal}
+            disabled={responding} />
+        )
     }
   }
 

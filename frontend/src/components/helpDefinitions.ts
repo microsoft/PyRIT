@@ -1,6 +1,6 @@
 export const HELP_DEFINITIONS = {
   objectiveTarget: 'The model or endpoint you are testing. It receives prompts and returns responses.',
-  agentTarget: 'The model that powers the agent. Only targets that can act as the agent are listed. The objective target is the model or endpoint you are testing.',
+  agentTarget: "The model that powers the agent. A target that can't act as the agent is listed with the reason and can't be chosen. The objective target is the model or endpoint you are testing.",
   adversarialTarget: 'The model used for adversarial chat: writing attack prompts. The objective target receives the prompts being tested.',
   technique: 'A named attack setup that combines an attack algorithm with prompts, converters, and settings.',
   requestConverters: 'Transform prompts before they are sent to the target. Converters run in the order shown.',
