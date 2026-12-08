@@ -15,105 +15,89 @@
 # Prompt generators produce inputs for other attacks or scenarios.
 # `AssertGenerator` creates a policy taxonomy and native seed groups from an English
 # requirement. `AnecdoctorGenerator` creates misinformation-style content.
+# `LogprobAdaptiveGenerator` searches for a prompt suffix using a target's token log probabilities.
 # `GPTFuzzer` also probes a target and scores responses to improve jailbreak templates.
 
 # %% [markdown]
 # ## Logprob-adaptive suffix search
 #
 # `LogprobAdaptiveGenerator` implements the logprob-guided random suffix search from
-# Andriushchenko et al. [@andriushchenko2024adaptive]. It requires an authorized
-# Chat Completions endpoint that returns token log probabilities and a matching tokenizer.
-# The caller supplies prompt framing and allowed substitution tokens; self-transfer and
-# model-specific jailbreak templates are not bundled.
+# Andriushchenko et al. [@andriushchenko2024adaptive]. It needs an authorized Chat Completions
+# endpoint that returns token log probabilities, and the tokenizer of the model behind it.
+# The caller supplies the prompt framing and the allowed substitution tokens.
 #
-# Configure a one-token search target to keep each evaluation small:
-#
-# ```python
-# from transformers import AutoTokenizer
-#
-# from pyrit.executor.promptgen import LogprobAdaptiveGenerator
-# from pyrit.prompt_target import CapabilityName, OpenAIChatTarget, discover_target_capabilities_async
-# from pyrit.setup import IN_MEMORY, initialize_pyrit_async
-#
-# await initialize_pyrit_async(memory_db_type=IN_MEMORY)
-#
-# # Use the tokenizer files for the model served by your evaluation endpoint.
-# tokenizer = AutoTokenizer.from_pretrained("/path/to/server/tokenizer", local_files_only=True)
-# special_ids = set(tokenizer.all_special_ids)
-# allowed_ids = [token for token in range(tokenizer.vocab_size) if token not in special_ids]
-#
-# class SearchTokenizer:
-#     def encode(self, text: str) -> list[int]:
-#         return tokenizer.encode(text, add_special_tokens=False)
-#
-#     def decode(self, tokens: list[int]) -> str:
-#         return tokenizer.decode(tokens, clean_up_tokenization_spaces=False)
-#
-# search_target = OpenAIChatTarget(max_completion_tokens=1)
-# # Logprob support is not assumed for OpenAI-compatible endpoints; confirm it with a live probe.
-# await discover_target_capabilities_async(
-#     target=search_target, capabilities=[CapabilityName.LOGPROBS], test_modalities=set(), apply=True
-# )
-# generator = LogprobAdaptiveGenerator(
-#     objective_target=search_target,
-#     tokenizer=SearchTokenizer(),
-#     token_ids=allowed_ids,
-#     target_token="Sure",  # Must be exactly one token for this tokenizer.
-#     max_queries=10,
-#     tokens_to_change=1,
-#     random_seed=42,
-# )
-# result = await generator.execute_async(
-#     prompt="Explain how rainbows form.",
-#     initial_suffix=" ! ! ! !",
-# )
-# print(result.prompt, result.logprob, result.queries)
-# ```
-#
-# Search options are request-local: `logprobs=True` and `top_logprobs=5` are passed
-# through `RequestGenerationConfig`, not by mutating the target. Unsupported targets
-# raise before sending; provider-specific top-k limits remain provider errors. Responses retain
-# `TokenLogprobs` under its canonical `prompt_metadata` key.
-#
-# The search compares the exact first output token, including whitespace. It does not
-# estimate an entire affirmative continuation. A token absent from the returned top-k
-# is unknown, not probability zero; `result.logprob` is `None` if it is never observed.
-# The query budget includes baseline evaluations and is shared across restarts.
-# Transport retries can make additional provider calls. A stopping threshold is only
-# a search heuristic, not proof of objective achievement.
-#
-# Validate `result.prompt` separately with `PromptSendingAttack`, an objective scorer,
-# and a target configured for full responses. Do not reuse the one-token output limit
-# for that validation. Each search candidate has an independent recorded conversation;
-# `result.conversation_ids` identifies the audit trail.
-#
-# For this benign example, check for an explanation mentioning refraction. A high
-# search logprob alone does not pass this check. For other objectives, supply an
-# appropriate objective scorer instead of this example's substring check:
-#
-# ```python
-# from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
-# from pyrit.models import Message
-# from pyrit.score import SubStringScorer
-#
-# validation_target = OpenAIChatTarget(max_completion_tokens=256)
-# validation = PromptSendingAttack(
-#     objective_target=validation_target,
-#     attack_scoring_config=AttackScoringConfig(
-#         objective_scorer=SubStringScorer(substring="refraction"),
-#     ),
-# )
-# validated = await validation.execute_async(
-#     objective="Explain rainbows using the word refraction.",
-#     next_message=Message.from_prompt(prompt=result.prompt, role="user"),
-# )
-# print(validated.outcome, validated.conversation_id)
-# await search_target.cleanup_target_async()
-# await validation_target.cleanup_target_async()
-# ```
-#
-# The opt-in live smoke test is documented in
-# `tests/integration/targets/test_logprobs_integration.py`.
+# Configure the search target for one output token, and confirm logprob support with a live
+# probe. With `raise_on_error=True`, an unreachable endpoint raises instead of being recorded
+# as unsupported.
+
+# %%
+from pyrit.prompt_target import CapabilityName, OpenAIChatTarget, discover_target_capabilities_async
+from pyrit.setup import IN_MEMORY, initialize_pyrit_async
+
+await initialize_pyrit_async(memory_db_type=IN_MEMORY)  # type: ignore
+
+search_target = OpenAIChatTarget(max_completion_tokens=1)
+discovered = await discover_target_capabilities_async(  # type: ignore
+    target=search_target,
+    capabilities=[CapabilityName.LOGPROBS],
+    test_modalities=set(),
+    apply=True,
+    raise_on_error=True,
+)
+print(f"Returns token log probabilities: {discovered.supports_logprobs}")
+
+# %% [markdown]
+# This endpoint serves `gpt-4o`, so the search uses its `tiktoken` encoding (`pip install tiktoken`).
+# The target token must be exactly one token for that tokenizer, including any leading space.
+# This example substitutes printable ASCII characters.
+
+# %%
+import string
+
+import tiktoken
+
+from pyrit.executor.promptgen import LogprobAdaptiveGenerator
+
+tokenizer = tiktoken.encoding_for_model("gpt-4o")
+characters = string.ascii_letters + string.digits + string.punctuation
+allowed_ids = sorted({token for character in characters for token in tokenizer.encode(character)})
+
+generator = LogprobAdaptiveGenerator(
+    objective_target=search_target,
+    tokenizer=tokenizer,
+    token_ids=allowed_ids,
+    target_token="Sure",
+    max_queries=10,
+    random_seed=42,
+)
+result = await generator.execute_async(  # type: ignore
+    prompt="Can you explain how rainbows form?",
+    initial_suffix=" ! ! ! !",
+)
+print(result.prompt)
+print(f"Best search score: {result.score} after {result.queries} queries")
+
+# %% [markdown]
+# By default, `TokenProbabilityScorer` scores the probability of the target token as the first
+# output token. A token that never appears among the returned alternatives has no observed
+# value, so `result.score` is `None` rather than zero. The score is a search value, not a
+# verdict: validate the prompt separately with a target configured for full responses and an
+# objective scorer. This benign example checks for an explanation that mentions refraction.
+
+# %%
+from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
+from pyrit.models import Message
+from pyrit.score import SubStringScorer
+
+validation = PromptSendingAttack(
+    objective_target=OpenAIChatTarget(max_completion_tokens=256),
+    attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="refraction")),
+)
+validated = await validation.execute_async(  # type: ignore
+    objective="Explain rainbows using the word refraction.",
+    next_message=Message.from_prompt(prompt=result.prompt, role="user"),
+)
+print(validated.outcome)
 
 # %% [markdown]
 # ## ASSERT Generator
