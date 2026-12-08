@@ -149,7 +149,7 @@ export default function ParameterField({
           className={styles.control}
           value={current}
           placeholder={hasDisplayDefault
-            ? showDefaultHint ? `Defaults to ${defaultText}` : String(defaultText)
+            ? showDefaultHint ? `Defaults to ${defaultText}` : defaultText
             : '{"key": "value"}'}
           disabled={disabled}
           resize="vertical"
@@ -179,7 +179,7 @@ export default function ParameterField({
           data-testid={testId}
         >
           <option value="">
-            {defaultHint ? `Use default (${defaultText})` : 'Use default / not set'}
+            {hasDisplayDefault ? `Use default (${defaultText})` : 'Use default / not set'}
           </option>
           <option value="true">True</option>
           <option value="false">False</option>
@@ -251,7 +251,7 @@ export default function ParameterField({
           data-testid={testId}
         >
           <option value="">
-            {defaultHint ? `Use default (${defaultText})` : 'Select a value'}
+            {hasDisplayDefault ? `Use default (${defaultText})` : 'Select a value'}
           </option>
           {(parameter.choices ?? []).map((choice) => (
             <option key={choice} value={choice}>

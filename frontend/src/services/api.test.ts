@@ -30,6 +30,7 @@ import {
   targetsApi,
   techniquesApi,
   convertersApi,
+  scorersApi,
   attacksApi,
   labelsApi,
   scenariosApi,
@@ -1709,5 +1710,22 @@ describe("api service", () => {
         signal: controller.signal,
       });
     });
+  });
+});
+
+describe('scorersApi creation', () => {
+  it('loads type contracts and forwards cancellation', async () => {
+    const signal = new AbortController().signal;
+    const data = { items: [] };
+    (apiClient.get as jest.Mock).mockResolvedValueOnce({ data });
+    expect(await scorersApi.listTypes(signal)).toEqual(data);
+    expect(apiClient.get).toHaveBeenCalledWith('/scorers/types', { signal });
+  });
+  it('posts a named runtime scorer', async () => {
+    const request = { name: 'local', type: 'SubStringScorer', params: { substring: 'yes' }, register: true as const, persist: false as const };
+    const data = { scorer_registry_name: 'local' };
+    (apiClient.post as jest.Mock).mockResolvedValueOnce({ data });
+    expect(await scorersApi.createScorer(request)).toEqual(data);
+    expect(apiClient.post).toHaveBeenCalledWith('/scorers', request);
   });
 });

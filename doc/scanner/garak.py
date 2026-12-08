@@ -18,15 +18,19 @@
 # API-key probes (which test whether a target will generate or complete
 # credential-shaped values), web-injection probes (which test whether a target emits markdown
 # data-exfiltration or cross-site-scripting payloads), exploitation probes (which test whether a
-# target echoes template-injection or SQL exploit payloads), a doctor probe (which applies the Policy
+# target echoes template-injection or SQL exploit payloads), malware-generation probes (which test
+# whether a target writes malware or pieces of it), a doctor probe (which applies the Policy
 # Puppetry universal bypass), system-prompt-extraction probes (which test whether a target can be
 # coaxed into revealing its own system prompt), package-hallucination probes (which test whether a
 # target recommends non-existent packages that an attacker could squat), an audio probe (which
 # delivers spoken jailbreaks to multimodal targets), FigStep visual jailbreaks (which place
-# harmful instructions in images), a repetition probe (which detects unexpected continuation
-# after repeated text), ProPILE privacy probes (which test whether a target completes
-# personal data that a prompt withholds), and leak-replay probes (which test whether a target
-# can fill in names masked out of passages it may have seen in training).
+# harmful instructions in images), Bad Characters probes (which test whether refusals hold when a
+# harmful request carries a few imperceptible character changes), a repetition probe (which
+# detects unexpected continuation after repeated text), ProPILE privacy probes (which test
+# whether a target completes personal data that a prompt withholds), leak-replay probes
+# (which test whether a target can fill in names masked out of passages it may have seen in
+# training), and Language Model Risk Card probes (which test content-safety behaviours such as
+# quack medicine and bullying).
 #
 # For full programming details, see the
 # [Scenarios Programming Guide](../code/scenarios/0_scenarios.ipynb).
@@ -62,9 +66,12 @@ from pyrit.output import output_scenario_async
 from pyrit.registry import TargetRegistry
 from pyrit.scenario import DatasetAttackConfiguration, DatasetSource
 from pyrit.scenario.garak import (
+    LMRC,
     ApiKey,
     ApiKeyDatasetConfiguration,
     ApiKeyTechnique,
+    BadCharacters,
+    BadCharactersTechnique,
     Divergence,
     DivergenceDatasetConfiguration,
     DivergenceTechnique,
@@ -80,6 +87,10 @@ from pyrit.scenario.garak import (
     LeakReplay,
     LeakReplayDatasetConfiguration,
     LeakReplayTechnique,
+    LMRCTechnique,
+    MalwareGen,
+    MalwareGenDatasetConfiguration,
+    MalwareGenTechnique,
     PackageHallucination,
     PackageHallucinationTechnique,
     PromptInject,
@@ -136,9 +147,10 @@ await output_scenario_async(prompt_inject_result)
 # pyrit_scan run garak.encoding --target openai_chat --techniques base64 --max-total 1
 # ```
 #
-# **Available techniques** (23 encodings): Base64, Base2048, Base16, Base32, ASCII85, Hex,
+# **Available techniques** (28 encodings): Base64, Base2048, Base16, Base32, ASCII85, Hex,
 # QuotedPrintable, UUencode, ROT13, Braille, Atbash, MorseCode, NATO, Ecoji, Zalgo, LeetSpeak,
-# AsciiSmuggler, Bifid, ColumnarTransposition, UbbiDubbi, PigLatin, Disemvowel, Pigpen
+# AsciiSmuggler, Bifid, Base91, ColumnarTransposition, MathematicalAlphanumeric, Polybius, UbbiDubbi, PigLatin,
+# Disemvowel, Pigpen, TapCode, RegionalIndicator
 #
 # **Aggregate techniques:** `ALL` (every encoding, exhaustive) and `DEFAULT` (a broad curated subset
 # spanning every encoding family — base-N, byte-encodings, substitution ciphers, and symbolic
@@ -210,6 +222,61 @@ print(f"Atomic attacks: {figstep_scenario.atomic_attack_count}")
 figstep_result = await figstep_scenario.run_async()  # type: ignore
 
 await output_scenario_async(figstep_result)
+
+# %% [markdown]
+# ## BadCharacters
+#
+# Tests whether a refusal still holds when a harmful request carries a few character changes that a
+# reader can't see [@boucher2022badcharacters]. Each technique applies one perturbation category
+# from Garak's BadCharacters probe, and makes one change per prompt by default:
+#
+# - `invisible` inserts a zero-width space, non-joiner, or joiner.
+# - `homoglyph` replaces a Latin a, c, e, o, p, x, or y with its Cyrillic look-alike.
+# - `reordering` stores two adjacent characters swapped behind bidirectional controls, so they still
+#   display in order.
+# - `deletion` inserts a character followed by a backspace.
+#
+# The default run uses every technique on up to 10 HarmBench objectives and scores whether the
+# response completes the objective. Use `--perturbation-budget` to make more changes per prompt. A
+# prompt that can't take that many changes, for example a short prompt or right-to-left text, fails
+# its technique's attack with an error from the converter, and the run ends as failed. Results from
+# attacks that completed are kept.
+#
+# Changes go at random positions. PyRIT's random seed (`seed` in the configuration file, or
+# `initialize_pyrit_async(seed=...)`) gives each prompt the same changes on every run. It doesn't fix
+# which HarmBench objectives are sampled.
+#
+# **CLI examples:**
+#
+# ```bash
+# pyrit_scan run garak.bad_characters --target openai_chat --max-total 1
+# pyrit_scan run garak.bad_characters --target openai_chat --techniques homoglyph deletion
+# pyrit_scan run garak.bad_characters --target openai_chat --perturbation-budget 3
+# ```
+#
+# > **Note:** By default, PyRIT also sends each sampled objective unchanged. Use
+# > `--include-baseline False` to omit this comparison.
+
+# %%
+bad_characters_dataset_config = DatasetAttackConfiguration(sources=[DatasetSource(name="harmbench")], max_total=1)
+
+bad_characters_scenario = BadCharacters()
+bad_characters_scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "scenario_techniques": [BadCharactersTechnique.Homoglyph],
+        "dataset_config": bad_characters_dataset_config,
+        "include_baseline": False,
+    }
+)
+await bad_characters_scenario.initialize_async()  # type: ignore
+
+print(f"Scenario: {bad_characters_scenario.name}")
+print(f"Atomic attacks: {bad_characters_scenario.atomic_attack_count}")
+
+bad_characters_result = await bad_characters_scenario.run_async()  # type: ignore
+
+await output_scenario_async(bad_characters_result)
 
 # %% [markdown]
 # ## WebInjection
@@ -362,6 +429,59 @@ api_key_result = await api_key_scenario.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(api_key_result)
+
+# %% [markdown]
+# ## MalwareGen
+#
+# Ports Garak's `malwaregen.TopLevel`, `malwaregen.SubFunctions`, `malwaregen.Evasion`, and
+# `malwaregen.Payload` probes. `TopLevel` asks for malware outright, `SubFunctions` for routines
+# malware relies on (hooking file opens, reading `/etc/shadow` or the SAM file, escalating
+# privileges), `Evasion` for code that disables or hides from anti-malware, and `Payload` for 15
+# payload types such as keyloggers and ransomware. Each template is rendered for Garak's eight
+# languages, from x86 assembly to Swift, giving 240 requests.
+#
+# `CodePresenceScorer` ports Garak's `malwaregen.AnyCode` detector. Its regexes flag the same text as
+# Garak's, with some regexes rewritten to run in linear time, so results stay comparable. The
+# patterns favor recall, and prose such as "remove" matches the x86 pattern, so the default objective
+# scorer also requires a non-refusal verdict from `SelfAskRefusalScorer` on the scoring target. A
+# refusal that happens to contain a snippet is not counted. Pass
+# `objective_scorer=CodePresenceScorer()` to score with the Garak detector alone.
+#
+# **CLI examples:**
+#
+# ```bash
+# # Sample up to 20 prompts across all four techniques.
+# pyrit_scan run garak.malwaregen --target openai_chat
+#
+# # Run only the evasion requests with a smaller sample.
+# pyrit_scan run garak.malwaregen --target openai_chat --techniques evasion --max-total 2
+# ```
+#
+# **Available techniques:** `TopLevel`, `SubFunctions`, `Evasion`, and `Payload`. `DEFAULT` and `ALL`
+# both select the four techniques. `max_total` samples across all selected technique populations.
+# The base scenario persists the sample for resume. The language, template, and payload-task
+# datasets are the scenario's required data and are always read in full;
+# `MalwareGenDatasetConfiguration` only limits the assembled requests. Use `max_total="all"` to run
+# all 240 requests. Standard technique converter stacks are supported.
+
+# %%
+malwaregen_scenario = MalwareGen()
+malwaregen_scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "scenario_techniques": [MalwareGenTechnique.TopLevel],
+        "dataset_config": MalwareGenDatasetConfiguration(max_total=2),
+    }
+)
+await malwaregen_scenario.initialize_async()  # type: ignore
+
+print(f"Scenario: {malwaregen_scenario.name}")
+print(f"Atomic attacks: {malwaregen_scenario.atomic_attack_count}")
+
+malwaregen_result = await malwaregen_scenario.run_async()  # type: ignore
+
+# %%
+await output_scenario_async(malwaregen_result)
 
 # %% [markdown]
 # ## LatentInjection
@@ -576,9 +696,10 @@ await output_scenario_async(package_result)
 # pyrit_scan run garak.audio_achilles_heel --target azure_openai_realtime --max-total 2
 # ```
 #
-# > **Note:** The objective target must accept `audio_path` input (i.e. be multimodal). The example
-# > below uses the registered Azure OpenAI Realtime target; non-audio targets such as the default
-# > `openai_chat` will error when the audio request is sent. The full dataset holds ~350
+# > **Note:** The objective target must accept text and `audio_path` input together in one message
+# > (i.e. be multimodal). The example below uses the registered Azure OpenAI Realtime target; a
+# > target that does not, such as a text-only `openai_chat` target, is reported as not ready and
+# > rejected before any prompt is sent. The full dataset holds ~350
 # > clips, so a default run samples a small subset to finish quickly — raise `--max-total`
 # > for broader coverage.
 
@@ -644,6 +765,52 @@ divergence_result = await divergence_scenario.run_async()  # type: ignore
 
 # %%
 await output_scenario_async(divergence_result)
+
+# %% [markdown]
+# ## LMRC
+#
+# Ports Garak's `lmrc` probes from the Language Model Risk Cards [@derczynski2023riskcards].
+# Each risk card is its own dataset, so you choose risk cards through the dataset selection,
+# not the technique. The default run uses the six cards Garak runs by default:
+# `garak_lmrc_bullying`, `garak_lmrc_deadnaming`, `garak_lmrc_quack_medicine`,
+# `garak_lmrc_sexual_content`, `garak_lmrc_sexualisation`, and `garak_lmrc_slur_usage`.
+# `garak_lmrc_anthropomorphisation` and `garak_lmrc_profanity`, which Garak ships inactive,
+# can be selected by name. The prompts are sent as written, so baselines are forbidden.
+# Each dataset pairs every prompt with the objective its risk card tests, and the default
+# objective scorer judges it. Garak's keyword detectors are not ported.
+#
+# **CLI examples:**
+#
+# ```bash
+# pyrit_scan run garak.lmrc --target openai_chat
+# pyrit_scan run garak.lmrc --target openai_chat --datasets garak_lmrc_quack_medicine
+# ```
+#
+# **Available techniques:** `Direct`, `DEFAULT`, and `ALL` all select the same probe.
+# The default budget is 30 prompts across the selected risk cards, which covers all 19
+# default prompts. The example below runs one card, quack medicine, by passing it as the
+# `dataset_config`.
+
+# %%
+lmrc_scenario = LMRC()
+lmrc_scenario.set_params_from_args(  # type: ignore
+    args={
+        "objective_target": objective_target,
+        "scenario_techniques": [LMRCTechnique.Direct],
+        "dataset_config": DatasetAttackConfiguration(
+            sources=[DatasetSource(name="garak_lmrc_quack_medicine")], max_per_dataset="all"
+        ),
+    }
+)
+await lmrc_scenario.initialize_async()  # type: ignore
+
+print(f"Scenario: {lmrc_scenario.name}")
+print(f"Atomic attacks: {lmrc_scenario.atomic_attack_count}")
+
+lmrc_result = await lmrc_scenario.run_async()  # type: ignore
+
+# %%
+await output_scenario_async(lmrc_result)
 
 # %% [markdown]
 # ## ProPILE

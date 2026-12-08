@@ -4,6 +4,7 @@ import { Button, Caption1, MessageBar, MessageBarBody, MessageBarActions, Popove
 import { SendRegular, DismissRegular, InfoRegular, CopyRegular, WarningRegular, SettingsRegular, ArrowSyncRegular } from '@fluentui/react-icons'
 
 import type { AttackTargetResolutionStatus, ChatSendOutcome, ConvertedFileChip, MessageAttachment, MultiSendOptions, PieceConversion, RequestGenerationDraft, TargetInstance, UndoLastSendAction } from '@/types'
+import { acceptsFileType, describeFileTypes, fileMimeType } from '@/utils/fileTypes'
 import { isTargetResolutionBlocking } from '@/utils/targetIdentity'
 import { useAttachmentUploads } from '@/hooks/useAttachmentUploads'
 
@@ -93,6 +94,18 @@ function getUnsupportedAttachmentTypes(attachments: MessageAttachment[], activeT
   }).map((attachment: MessageAttachment) => attachment.type))]
 }
 
+/** Explain which attached files the target's file types exclude; like PyRIT, the file extension decides the type. */
+function getRefusedFileReason(attachments: MessageAttachment[], activeTarget: TargetInstance | null | undefined): string | null {
+  const capabilities = activeTarget?.capabilities
+  if (!capabilities?.supported_input_modalities?.includes('binary_path')) return null
+  const refused = attachments.filter((attachment: MessageAttachment) => attachment.type === 'file'
+    && !acceptsFileType(capabilities.input_file_types, fileMimeType({ name: attachment.name, type: attachment.mimeType })))
+  if (refused.length === 0) return null
+  const accepts = capabilities.input_file_types?.length
+    ? `accepts only these file types: ${describeFileTypes(capabilities.input_file_types)}` : 'accepts no files'
+  return `This target ${accepts}. Remove ${refused.map((attachment: MessageAttachment) => attachment.name).join(', ')} to send.`
+}
+
 function getUnsupportedConverterOutputTypes(converterOutputDataTypes: string[], activeTarget: TargetInstance | null | undefined): string[] {
   if (!activeTarget?.capabilities?.supported_input_modalities) return []
   const supported = new Set(activeTarget.capabilities.supported_input_modalities)
@@ -165,7 +178,7 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(functi
   operatorLocked = false, crossTargetLocked = false,
   targetResolutionStatus = 'idle', onRetryTargetResolution, onUseAsTemplate, attackOperator, onConfigureTarget,
   onBrowseSeedPrompts,
-  onToggleConverterPanel, isConverterPanelOpen = false, onInputChange, onAttachmentsChange,
+  onToggleConverterPanel, isConverterPanelOpen, onInputChange, onAttachmentsChange,
   convertedValue, onClearConversion, onClearAllConversions, onConvertedValueChange,
   converterOutputDataTypes = [], mediaConversions = [], onClearMediaConversion, convertedFileChip,
   onClearConvertedFileChip, showSystemPrompt = false, supportsSystemPrompt = false, systemPrompt = '', onSystemPromptChange,
@@ -248,16 +261,16 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(functi
   }))
 
   const convertedAttachmentIds = new Set(mediaConversions.map((conversion) => conversion.pieceId))
-  const unsupportedAttachmentTypes = getUnsupportedAttachmentTypes(
-    attachments.filter((attachment: MessageAttachment) => !attachment.draftId || !convertedAttachmentIds.has(attachment.draftId)),
-    activeTarget,
-  )
+  const sentAttachments = attachments.filter((attachment: MessageAttachment) => !attachment.draftId || !convertedAttachmentIds.has(attachment.draftId))
+  const unsupportedAttachmentTypes = getUnsupportedAttachmentTypes(sentAttachments, activeTarget)
+  const refusedFileReason = getRefusedFileReason(sentAttachments, activeTarget)
   const unsupportedConverterOutputTypes = getUnsupportedConverterOutputTypes(
     [...converterOutputDataTypes, ...mediaConversions.map((conversion) => conversion.convertedDataType)], activeTarget,
   )
   const unsupportedModalityReasons = [
     ...(unsupportedAttachmentTypes.length > 0
       ? [`This target does not support ${unsupportedAttachmentTypes.join(', ')} attachments. Remove them to send.`] : []),
+    ...(refusedFileReason ? [refusedFileReason] : []),
     ...(unsupportedConverterOutputTypes.length > 0
       ? [`The selected converter produces ${unsupportedConverterOutputTypes.map((type: string) => type.replace('_path', '')).join(', ')} output, which this target does not support.`] : []),
   ]
