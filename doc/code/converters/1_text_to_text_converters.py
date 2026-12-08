@@ -615,9 +615,9 @@ print("Image Filter Conversion:", result.output_text)  # type: ignore
 # %% [markdown]
 # ### Custom LLM converters with `LLMGenericTextConverter`
 #
-# When no built-in converter fits, use `LLMGenericTextConverter`, the base class of the converters above,
-# directly with your own template. The template must declare `objective`, which receives the incoming prompt;
-# extra constructor keyword arguments, such as `style` below, fill its other parameters. To parse the
+# When no built-in converter fits, use `LLMGenericTextConverter`, the base class of most of the converters
+# above, directly with your own template. The template must declare `objective`, which receives the incoming
+# prompt; extra constructor keyword arguments, such as `style` below, fill its other parameters. To parse the
 # model's response, subclass it and override `_process_response`.
 
 # %%
