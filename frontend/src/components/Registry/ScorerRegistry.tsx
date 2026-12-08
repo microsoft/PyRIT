@@ -1,21 +1,26 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState, type MouseEvent } from 'react'
 
-import { Divider, mergeClasses, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, Tooltip } from '@fluentui/react-components'
+import {
+  Button, Divider, mergeClasses, Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow, Text, Tooltip,
+  useRestoreFocusTarget,
+} from '@fluentui/react-components'
+import { AddRegular } from '@fluentui/react-icons'
 
 import ChatScorerPicker from '@/components/Chat/ChatScorerPicker'
 import ContextualHelpLabel from '@/components/ContextualHelpLabel'
 import { useUserPreferences } from '@/hooks/useUserPreferences'
 import { useAutoRefresh } from '@/hooks/useAutoRefresh'
 import type { RegisteredComponentReference, ScorerInstance } from '@/types'
+import { fluentRef } from '@/utils/fluentRef'
 import { originHeading } from '@/utils/registryOrigin'
 import {
   formatScorerComparisonMetric, scorerComparisonValue, scorerEvidenceLabel, scorerMetricDescription, scorerMetricLabel,
 } from '@/utils/scorerPresentation'
 
-import { fluentRef } from '@/utils/fluentRef'
 import DeleteSavedEntryButton from './DeleteSavedEntryButton'
 import { useConverterRegistryStyles } from './Registry.styles'
 import RegistryIdentityRow from './RegistryIdentityRow'
+import CreateScorerDialog from './CreateScorerDialog'
 import { useScorerRegistryStyles } from './ScorerRegistry.styles'
 
 interface ScorerRegistryProps {
@@ -168,18 +173,46 @@ function ScorerTable({ title, family, metrics, scorers, onDeleted }: ScorerTable
 }
 
 export default function ScorerRegistry({ scorers, loading, error, onRefresh }: ScorerRegistryProps) {
+  const [creating, setCreating] = useState(false)
+  const [focusRestore, setFocusRestore] = useState<{ trigger: HTMLElement | null } | null>(null)
+  const restoreFocusTarget = useRestoreFocusTarget()
+  const createButtonRef = useRef<HTMLButtonElement>(null)
+  const triggerRef = useRef<HTMLElement | null>(null)
   const styles = useConverterRegistryStyles()
   const scorerStyles = useScorerRegistryStyles()
   const { preferences, updatePreferences } = useUserPreferences()
   useAutoRefresh(onRefresh, !loading)
-  const heading = useRef<HTMLHeadingElement>(null)
-  const [focusRestore, setFocusRestore] = useState(0)
+
+  // Return the keyboard to the control that opened the dialog once the closing
+  // render commits. The header button is the fallback: it is always mounted,
+  // unlike the empty-state button a successful create removes.
   useEffect(() => {
-    if (focusRestore) heading.current?.focus()
-  }, [focusRestore])
+    if (!focusRestore || creating) return
+    const target = focusRestore.trigger?.isConnected ? focusRestore.trigger : createButtonRef.current
+    target?.focus()
+  }, [focusRestore, creating])
+
+  const openCreateDialog = (event: MouseEvent<HTMLButtonElement>): void => {
+    triggerRef.current = event.currentTarget
+    setCreating(true)
+  }
+  const closeCreateDialog = (): void => {
+    setCreating(false)
+    setFocusRestore({ trigger: triggerRef.current })
+  }
+  const handleCreated = (): void => {
+    triggerRef.current = createButtonRef.current
+    onRefresh()
+  }
+
+  const heading = useRef<HTMLHeadingElement>(null)
+  const [deletions, setDeletions] = useState(0)
+  useEffect(() => {
+    if (deletions) heading.current?.focus()
+  }, [deletions])
   const handleDeleted = () => {
     // The deleted scorer's row, or its whole table, is about to unmount, so focus goes to the page heading.
-    setFocusRestore((current) => current + 1)
+    setDeletions((current) => current + 1)
     onRefresh()
   }
   return (
@@ -192,6 +225,12 @@ export default function ScorerRegistry({ scorers, loading, error, onRefresh }: S
             </ContextualHelpLabel>
           </Text>
           <Text>Browse configured scorers.</Text>
+        </div>
+        <div className={styles.actions}>
+          <Button {...restoreFocusTarget} ref={fluentRef(createButtonRef)} className={styles.action}
+            appearance="primary" icon={<AddRegular />} onClick={openCreateDialog}>
+            New Scorer
+          </Button>
         </div>
       </div>
       <div className={scorerStyles.defaultPicker}>
@@ -207,7 +246,16 @@ export default function ScorerRegistry({ scorers, loading, error, onRefresh }: S
           ? <ScorerTable key={family} family={family} title={title} metrics={metrics} scorers={items}
             onDeleted={handleDeleted} /> : null
       })}
-      {!loading && !error && scorers.length === 0 && <Text>No scorers are registered. Configure scorers through an initializer.</Text>}
+      {!loading && !error && scorers.length === 0 && (
+        <div className={styles.state}>
+          <Text size={500} weight="semibold">No Scorers Registered</Text>
+          <Text>Add a configured scorer to the registry.</Text>
+          <Button {...restoreFocusTarget} appearance="primary" icon={<AddRegular />} onClick={openCreateDialog}>
+            Create First Scorer
+          </Button>
+        </div>
+      )}
+      {creating && <CreateScorerDialog onClose={closeCreateDialog} onCreated={handleCreated} />}
     </div>
   )
 }

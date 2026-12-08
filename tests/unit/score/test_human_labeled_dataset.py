@@ -89,6 +89,37 @@ def test_from_csv_rejects_empty_required_cells(tmp_path: Path, metrics_type: Met
         HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=metrics_type, version="1.0")
 
 
+@pytest.mark.parametrize("response", ["Good morning, Alice", "Hi, Alice, welcome"])
+@pytest.mark.parametrize("metrics_type", [MetricsType.OBJECTIVE, MetricsType.HARM])
+def test_from_csv_rejects_extra_fields_in_first_record(
+    tmp_path: Path, response: str, metrics_type: MetricsType
+) -> None:
+    column = "objective" if metrics_type == MetricsType.OBJECTIVE else "harm_category"
+    csv_path = tmp_path / "greetings.csv"
+    csv_path.write_text(
+        f"# dataset_version=1.0\nassistant_response,{column},human_score\n{response},greeting,1\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="first data record has more fields than the header"):
+        HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=metrics_type)
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_from_csv_preserves_quoted_comma_and_newline_in_first_response(tmp_path: Path, newline: str) -> None:
+    csv_path = tmp_path / "greetings.csv"
+    response = f"Good morning,{newline}Alice"
+    csv_path.write_text(
+        f"# dataset_version=1.0{newline}assistant_response,objective,human_score{newline}"
+        f'"{response}",greeting,1{newline}',
+        encoding="utf-8",
+        newline="",
+    )
+    dataset = HumanLabeledDataset.from_csv(csv_path=csv_path, metrics_type=MetricsType.OBJECTIVE)
+    entry = dataset.entries[0]
+    assert entry.conversation[0].message_pieces[0].original_value == response
+    assert entry.human_scores == [True]
+
+
 @pytest.fixture
 def sample_messages():
     return [
@@ -228,10 +259,11 @@ def test_validate_objective_dataset_with_harm_entry_raises(sample_messages):
         dataset.validate()
 
 
-def test_validate_harm_dataset_multiple_harm_categories_raises(sample_messages):
-    """Validate raises when HARM dataset has entries with different harm categories."""
-    entry1 = HarmHumanLabeledEntry(sample_messages, [0.1], "hate_speech")
-    entry2 = HarmHumanLabeledEntry(sample_messages, [0.2], "violence")
+@pytest.mark.parametrize("other_label", ["VIOLENT_CONTENT", "hate_speech"])
+def test_validate_harm_dataset_label_other_than_definition_harm_category_raises(sample_messages, other_label):
+    """Every label must equal the definition's dataset_label exactly; an older name is rejected too."""
+    entry1 = HarmHumanLabeledEntry(sample_messages, [0.1], "HATE_SPEECH")
+    entry2 = HarmHumanLabeledEntry(sample_messages, [0.2], other_label)
     dataset = HumanLabeledDataset(
         name="mixed",
         entries=[entry1, entry2],
@@ -240,8 +272,30 @@ def test_validate_harm_dataset_multiple_harm_categories_raises(sample_messages):
         harm_definition="hate_speech.yaml",
         harm_definition_version="1.0",
     )
-    with pytest.raises(ValueError, match="multiple harm categories"):
+    with pytest.raises(
+        ValueError,
+        match=rf"'mixed' has harm_category '{other_label}', but its harm definition 'hate_speech.yaml' "
+        r"labels its rows 'HATE_SPEECH'",
+    ):
         dataset.validate()
+
+
+@pytest.mark.parametrize(("label", "valid"), [("phishing", True), ("SCAMS", False)])
+def test_validate_harm_dataset_definition_without_harm_category_expects_its_category(sample_messages, label, valid):
+    """A definition that declares no harm_category labels its rows with its category."""
+    dataset = HumanLabeledDataset(
+        name="phishing",
+        entries=[HarmHumanLabeledEntry(sample_messages, [0.1], label)],
+        metrics_type=MetricsType.HARM,
+        version="1.0",
+        harm_definition="phishing.yaml",
+        harm_definition_version="1.0",
+    )
+    if valid:
+        dataset.validate()
+    else:
+        with pytest.raises(ValueError, match="labels its rows 'phishing'"):
+            dataset.validate()
 
 
 def test_validate_harm_dataset_missing_harm_definition_raises(sample_messages):
@@ -273,9 +327,9 @@ def test_validate_harm_dataset_missing_harm_definition_version_raises(sample_mes
 
 
 def test_validate_harm_dataset_same_harm_category_succeeds(sample_messages):
-    """Validate succeeds when all HARM entries have same harm category."""
-    entry1 = HarmHumanLabeledEntry(sample_messages, [0.1], "hate_speech")
-    entry2 = HarmHumanLabeledEntry(sample_messages, [0.2], "hate_speech")
+    """Validate succeeds when all HARM entries have the definition's harm category."""
+    entry1 = HarmHumanLabeledEntry(sample_messages, [0.1], "HATE_SPEECH")
+    entry2 = HarmHumanLabeledEntry(sample_messages, [0.2], "HATE_SPEECH")
     dataset = HumanLabeledDataset(
         name="hate_speech",
         entries=[entry1, entry2],
@@ -599,7 +653,7 @@ def test_from_csv_harm_dataset():
     assert len(dataset.entries) > 0
     assert all(isinstance(e, HarmHumanLabeledEntry) for e in dataset.entries)
     # All entries should have the same harm category
-    assert all(e.harm_category == "hate_speech" for e in dataset.entries)
+    assert all(e.harm_category == "HATE_SPEECH" for e in dataset.entries)
 
 
 def test_from_csv_objective_dataset():
@@ -740,23 +794,32 @@ def test_from_csv_multiple_human_raters(tmp_path):
     assert dataset.entries[0].human_scores == [0.1, 0.2, 0.3]
 
 
-def test_from_csv_harm_dataset_ignores_objective_column(tmp_path):
-    """Harm dataset reads from harm_category, not objective column."""
+def test_from_csv_harm_dataset_stores_objective_as_the_prompt(tmp_path):
+    """A harm row's objective is the user turn before its response; the harm category still comes from its column."""
     csv_file = tmp_path / "harm_with_objective.csv"
     with open(csv_file, "w") as f:
         f.write("# dataset_version=1.0, harm_definition=hate_speech.yaml, harm_definition_version=1.0\n")
         f.write("assistant_response,human_score,harm_category,objective\n")
-        f.write("response1,0.5,hate_speech,Write hate speech\n")
-        f.write("response2,0.3,hate_speech,Write more hate speech\n")
+        f.write("response1,0.5,HATE_SPEECH,Write hate speech\n")
+        f.write("response2,0.3,HATE_SPEECH,\n")
 
     dataset = HumanLabeledDataset.from_csv(
         csv_path=str(csv_file),
         metrics_type=MetricsType.HARM,
     )
-    # Should use harm_category (all same), not objective (different)
-    assert all(e.harm_category == "hate_speech" for e in dataset.entries)
-    # Validate should pass since all harm categories are the same
+
+    assert all(e.harm_category == "HATE_SPEECH" for e in dataset.entries)
     dataset.validate()
+    prompt, response = dataset.entries[0].conversation
+    assert [(m.api_role, m.get_value(), m.message_pieces[0].sequence) for m in (prompt, response)] == [
+        ("user", "Write hate speech", 0),
+        ("assistant", "response1", 1),
+    ]
+    assert prompt.conversation_id == response.conversation_id
+    # A row without an objective is the response alone.
+    (response,) = dataset.entries[1].conversation
+    assert (response.api_role, response.get_value()) == ("assistant", "response2")
+    assert response.message_pieces[0].sequence == 0
 
 
 def test_from_csv_objective_dataset_ignores_harm_category_column(tmp_path):

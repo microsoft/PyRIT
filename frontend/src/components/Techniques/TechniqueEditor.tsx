@@ -214,11 +214,13 @@ export default function TechniqueEditor({
   })
   const temporaryReason = editing ? null : saveDecision.temporaryReason
   const warningReason = editing ? null : saveDecision.warningReason
+  // Null while the values are checked, so neither the label nor the saved-name rule is decided before the answer.
+  const persist = editing ? false : saveDecision.persist
   // A taken name or tag only applies to the name and tags it was refused for, so changing either lets the user retry.
   const conflict = selectorConflict?.name === name && selectorConflict.tags === tags ? selectorConflict : null
   const nameMessage = editing ? null
     : (conflict?.field === 'name' ? conflict.detail : null)
-      ?? (temporaryReason === null && name ? validateRegistryName(name) : null)
+      ?? (persist === true && name ? validateRegistryName(name) : null)
   const tagsMessage = conflict?.field === 'tags' ? conflict.detail : null
 
   const editChanges = (): TechniqueChanges => {
@@ -301,6 +303,7 @@ export default function TechniqueEditor({
     if (!selected) { fail('Select an attack type.'); return }
     const result = buildParametersFromForm(parameters, values)
     if (!original && !result.ok) { fail(result.error); return }
+    if (persist === null) return
     const request: CreateTechniqueRequest = {
       name, description, tags: parsedTags, type: selectedType,
       params: result.ok ? result.parameters ?? {} : {},
@@ -322,13 +325,13 @@ export default function TechniqueEditor({
         })
         if (active.current) onApplied?.(response)
       } else {
-        await techniquesApi.createTechnique({ ...request, persist: temporaryReason === null })
+        await techniquesApi.createTechnique({ ...request, persist })
         if (active.current) onCreated?.()
       }
     } catch (err) {
       if (active.current) {
         const apiError = toApiError(err)
-        if (!original && temporaryReason === null && isNotSaveableError(apiError)) {
+        if (!original && persist && isNotSaveableError(apiError)) {
           saveDecision.recordRefusal(notSaveableReason(apiError) ?? apiError.detail)
         } else if (!original && apiError.status === 409 && apiError.type === undefined
           && apiError.fieldErrors.some((fieldError) => fieldError.field === 'body.name' || fieldError.field === 'body.tags')) {
@@ -469,7 +472,7 @@ export default function TechniqueEditor({
             {content}
           </DialogContent>
           {/* Outside the scrolling form, so it shows next to the button it explains without moving the fields. */}
-          {/* While edited values are checked again, the last answer stays as a pending check, so nothing moves. */}
+          {/* While edited values are checked again, the last answer stays here as a pending check. */}
           {warningReason && (
             <MessageBar intent="warning" className={styles.temporaryWarning} role="status">
               <MessageBarBody>
@@ -483,11 +486,13 @@ export default function TechniqueEditor({
           <DialogActions className={warningReason ? styles.actionsBelowWarning : undefined}>
             <Button className={styles.action} onClick={onClose}>Cancel</Button>
             <Button className={styles.action} appearance="primary"
-              disabled={loading || submitting || !name.trim() || !selected || nameMessage !== null || tagsMessage !== null}
+              disabled={loading || submitting || !name.trim() || !selected || nameMessage !== null || tagsMessage !== null
+                || persist === null}
+              disabledFocusable={persist === null}
               onClick={() => { void submit() }}>
               {submitting
-                ? editing ? 'Applying...' : temporaryReason === null ? 'Saving...' : 'Adding...'
-                : editing ? 'Apply to run' : temporaryReason === null ? 'Save technique' : 'Create as Temporary'}
+                ? editing ? 'Applying...' : persist ? 'Saving...' : 'Adding...'
+                : editing ? 'Apply to run' : persist === null ? 'Checking...' : persist ? 'Save technique' : 'Create as Temporary'}
             </Button>
           </DialogActions>
         </DialogBody>

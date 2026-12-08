@@ -115,6 +115,7 @@ if TYPE_CHECKING:
     from pyrit.converter.prompt_template_converter import PromptTemplateConverter
     from pyrit.converter.puzzled import PuzzledConverter, PuzzleType
     from pyrit.converter.qr_code_converter import QRCodeConverter
+    from pyrit.converter.rail_fence_converter import RailFenceConverter
     from pyrit.converter.random_capital_letters_converter import RandomCapitalLettersConverter
     from pyrit.converter.random_translation_converter import RandomTranslationConverter
     from pyrit.converter.regional_indicator_converter import RegionalIndicatorConverter
@@ -152,6 +153,7 @@ if TYPE_CHECKING:
         WordRegexSelectionStrategy,
         WordSelectionStrategy,
     )
+    from pyrit.converter.text_to_image_converter import TextToImageConverter
     from pyrit.converter.token_smuggling import (
         AsciiSmugglerConverter,
         SneakyBitsSmugglerConverter,
@@ -276,6 +278,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "PuzzleType": "pyrit.converter.puzzled",
     "PuzzledConverter": "pyrit.converter.puzzled",
     "QRCodeConverter": "pyrit.converter.qr_code_converter",
+    "RailFenceConverter": "pyrit.converter.rail_fence_converter",
     "RegionalIndicatorConverter": "pyrit.converter.regional_indicator_converter",
     "ROT13Converter": "pyrit.converter.rot13_converter",
     "RandomCapitalLettersConverter": "pyrit.converter.random_capital_letters_converter",
@@ -300,6 +303,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "TenseConverter": "pyrit.converter.tense_converter",
     "TextJailbreakConverter": "pyrit.converter.text_jailbreak_converter",
     "TextSelectionStrategy": "pyrit.converter.text_selection_strategy",
+    "TextToImageConverter": "pyrit.converter.text_to_image_converter",
     "TokenSelectionStrategy": "pyrit.converter.text_selection_strategy",
     "ToneConverter": "pyrit.converter.tone_converter",
     "ToxicSentenceGeneratorConverter": "pyrit.converter.toxic_sentence_generator_converter",

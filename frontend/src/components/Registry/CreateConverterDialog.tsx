@@ -617,6 +617,8 @@ export default function CreateConverterDialog({
   })
   const temporaryReason = editing ? null : saveDecision.temporaryReason
   const warningReason = editing ? null : saveDecision.warningReason
+  // Null while the values are checked, so the dialog doesn't decide how to create them before the answer.
+  const persist = editing ? false : saveDecision.persist
   const readingFile = Object.keys(readingFiles).length > 0
 
   const forgetFileRead = (parameterName: string): void => {
@@ -778,9 +780,10 @@ export default function CreateConverterDialog({
       return
     }
     const { params } = formParams
+    // Enter in a field submits the form while the values are checked too, and nothing is created until the answer.
+    if (persist === null) return
 
     const epoch = openEpochRef.current
-    const persist = temporaryReason === null
     setSubmitting(true)
     setError(null)
     try {
@@ -826,7 +829,7 @@ export default function CreateConverterDialog({
   // out of the open dialog, and Escape then stops dismissing it because Tabster
   // handles that key on the dialog surface. aria-disabled still blocks a second
   // submit, because Fluent drops the click and key handlers instead.
-  const submitDisabled = loading || submitting || readingFile || converterTypes.length === 0
+  const submitDisabled = loading || submitting || readingFile || converterTypes.length === 0 || persist === null
 
   return (
     <Dialog open={open} onOpenChange={(_, data) => { if (!data.open) close() }}>
@@ -1027,7 +1030,7 @@ export default function CreateConverterDialog({
               {submitting
                 ? editing ? 'Saving...' : 'Adding...'
                 : readingFile ? 'Reading file...'
-                  : editing ? 'Apply Settings' : temporaryReason === null ? 'Save Converter' : 'Create as Temporary'}
+                  : editing ? 'Apply Settings' : persist === null ? 'Checking...' : persist ? 'Save Converter' : 'Create as Temporary'}
             </Button>
           </DialogActions>
         </DialogBody>
