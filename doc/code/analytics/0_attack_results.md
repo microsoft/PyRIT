@@ -134,6 +134,27 @@ separate: an error followed by a successful retry contributes one historical err
 but no latest-unit error. Never derive the decided denominator by subtracting
 historical errors from completed units.
 
+### Objective verdicts for independent trials
+
+`compute_objective_summaries` requires a complete saved plan. It groups each
+trial's latest top-level result by logical seed, technique configuration, and
+objective scorer binding, retaining planned atomic-group IDs and counting missing
+results as `pending`.
+
+Verdicts follow `SequentialAttack`'s exhaustive policy: any success gives SUCCESS;
+all errors gives ERROR; otherwise any undetermined result gives UNDETERMINED;
+otherwise FAILURE. No results means no verdict yet. An objective is complete once
+every planned trial has a result, including errors. Four failures and one error
+give FAILURE, but the errored trial remains independently resumable. These read-time
+summaries do not create parent attacks or change resume eligibility.
+
+Display-group `objective_outcomes` counts objective verdicts; latest-unit
+`outcomes` counts trials. Both use the denominator policies above. Current trial
+errors are `outcomes.errors`; `errors` and `retries` retain execution history after
+recovery. Each summary's `trial_retries` maps atomic-group IDs to retries within
+executions plus re-executions of that trial. These totals cover the saved run,
+not just the loaded page.
+
 ### Compare matched baseline and attack outcomes
 
 For scenarios that saved a normalized run plan with explicit baseline and attack

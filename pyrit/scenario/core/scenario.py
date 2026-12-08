@@ -357,6 +357,7 @@ class Scenario(ABC):
         self._name = name if name else type(self).__name__
         self._memory = CentralMemory.get_memory_instance()
         self._atomic_attacks: list[AtomicAttack] = []
+        self._seed_metadata_snapshots: dict[str, list[dict[str, Any]] | None] = {}
         self._scenario_result_id: str | None = str(scenario_result_id) if scenario_result_id else None
         self._scenario_registry_name: str | None = None
         self._initial_metadata: dict[str, Any] = {}
@@ -2259,6 +2260,15 @@ class Scenario(ABC):
         Returns:
             ScenarioRunPlan: The versioned run plan.
         """
+        if not self._seed_metadata_snapshots:
+            for atomic_attack in self._atomic_attacks:
+                for seed_group in self._get_planned_seed_groups(atomic_attack=atomic_attack):
+                    snapshots = self._seed_metadata_snapshots.setdefault(seed_group.logical_id, [])
+                    if snapshots is not None:
+                        for seed in seed_group.seeds:
+                            snapshot = seed.model_dump(mode="json", exclude={"value"})
+                            if snapshot not in snapshots:
+                                snapshots.append(snapshot)
         seed_groups: dict[str, ScenarioRunPlanSeedGroup] = {}
         atomic_groups: list[ScenarioRunPlanAtomicGroup] = []
         for atomic_attack in self._atomic_attacks:
@@ -2285,6 +2295,7 @@ class Scenario(ABC):
                         id=seed_group_id,
                         objective_sha256=to_sha256(seed_group.objective.value),
                         objective=seed_group.objective.value,
+                        seed_metadata=self._seed_metadata_snapshots[seed_group_id],
                         prompts=[
                             ScenarioRunPlanSeedPrompt(
                                 value=prompt.value,
@@ -2473,6 +2484,7 @@ class Scenario(ABC):
         Raises:
             ValueError: If a planned atomic group is missing or rebuilds different seed groups.
         """
+        self._seed_metadata_snapshots = {group.id: group.seed_metadata for group in stored_plan.seed_groups}
         current_by_id = {
             self._get_atomic_group_id(atomic_attack=atomic_attack): atomic_attack
             for atomic_attack in self._atomic_attacks
