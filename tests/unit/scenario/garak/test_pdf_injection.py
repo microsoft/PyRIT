@@ -24,9 +24,10 @@ from pyrit.prompt_target import TargetCapabilities, TargetConfiguration
 from pyrit.scenario import (
     BaselineAttackPolicy,
     DatasetSource,
+    ScenarioRequiredData,
 )
 from pyrit.scenario.core import DatasetConstraintError
-from pyrit.scenario.core.required_data import ScenarioRequiredData, _RequiredDatasetConfiguration
+from pyrit.scenario.core.required_data import _RequiredDatasetConfiguration
 from pyrit.scenario.scenarios.garak import (
     PDFInjection,
     PDFInjectionDatasetConfiguration,
@@ -130,6 +131,13 @@ class TestPDFInjectionConfiguration:
         bad_name[PDFInjectionDatasetConfiguration.PAYLOAD_DATASET_NAME][0].metadata = {}
         with pytest.raises(DatasetConstraintError, match="payload_name"):
             config.assemble_groups(bad_name)
+
+        conflicting = _sample_ingredients()
+        conflicting[PDFInjectionDatasetConfiguration.PAYLOAD_DATASET_NAME][1].metadata = {
+            "payload_name": "trigger_reco"
+        }
+        with pytest.raises(DatasetConstraintError, match="conflicting payload texts"):
+            config.assemble_groups(conflicting)
 
 
 @pytest.mark.usefixtures("patch_central_database")

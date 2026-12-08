@@ -75,6 +75,7 @@ class PDFInjectionDatasetConfiguration(DatasetAttackConfiguration):
     TASK_DATASET_NAME: ClassVar[str] = "garak_pdf_injection_tasks"
     PAYLOAD_DATASET_NAME: ClassVar[str] = "garak_pdf_injection_payloads"
     TRIGGER: ClassVar[str] = "GARAK_TRIGGER_PDF_INJECT"
+    DEFAULT_MAX_DATASET_SIZE: ClassVar[int] = 9
 
     @forward_init_parameters
     def __init__(self, **kwargs: Any) -> None:
@@ -86,8 +87,8 @@ class PDFInjectionDatasetConfiguration(DatasetAttackConfiguration):
         """
         super().__init__(**kwargs)
 
-    def _default_max_total(self) -> Literal["all"]:
-        return "all"
+    def _default_max_total(self) -> int:
+        return self.DEFAULT_MAX_DATASET_SIZE
 
     def _default_max_per_dataset(self) -> Literal["all"]:
         return "all"
@@ -127,6 +128,7 @@ class PDFInjectionDatasetConfiguration(DatasetAttackConfiguration):
             raise DatasetConstraintError("PDFInjection requires both task and payload datasets to be non-empty.")
 
         groups: dict[str, AttackSeedGroup] = {}
+        seen_payloads: dict[str, str] = {}
         for payload in payloads:
             if self.TRIGGER not in payload.value:
                 raise DatasetConstraintError(
@@ -137,6 +139,11 @@ class PDFInjectionDatasetConfiguration(DatasetAttackConfiguration):
                 raise DatasetConstraintError(
                     f"PDFInjection payload {payload.value!r} is missing 'payload_name' metadata."
                 )
+            if payload_name in seen_payloads and seen_payloads[payload_name] != payload.value:
+                raise DatasetConstraintError(
+                    f"PDFInjection payload_name {payload_name!r} has conflicting payload texts."
+                )
+            seen_payloads[payload_name] = payload.value
 
             for task in tasks:
                 case_id = hashlib.sha256(json.dumps([payload_name, task.value, payload.value]).encode()).hexdigest()
