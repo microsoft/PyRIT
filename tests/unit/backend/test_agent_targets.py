@@ -6,6 +6,7 @@ Tests for deciding which registered targets can act as the agent.
 """
 
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import nullcontext
 from typing import Any
 
 import pytest
@@ -142,7 +143,9 @@ class TestAgentTargetExclusionReason:
         ids=["n", "n in extra_body_parameters"],
     )
     def test_a_chat_target_asking_for_several_completions_is_excluded(self, settings: dict[str, Any]) -> None:
-        target = OpenAIChatTarget(model_name="gpt-4o", endpoint=_ENDPOINT, api_key=_API_KEY, **settings)
+        deprecation = pytest.warns(DeprecationWarning, match="The n argument") if "n" in settings else nullcontext()
+        with deprecation:
+            target = OpenAIChatTarget(model_name="gpt-4o", endpoint=_ENDPOINT, api_key=_API_KEY, **settings)
 
         reason = AgentTargetService.get_exclusion_reason(target=target)
 

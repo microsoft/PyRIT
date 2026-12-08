@@ -208,7 +208,12 @@ async def test_a_target_that_cant_be_copied_for_a_turn_refuses_the_message_and_s
     agent_target: MockAgentTarget, sqlite_instance: MemoryInterface
 ) -> None:
     TargetRegistry.get_registry_singleton().instances.register(
-        OpenAIChatTarget(model_name="gpt-4o", endpoint="https://example.test/v1", api_key="test-only-key", n=2),
+        OpenAIChatTarget(
+            model_name="gpt-4o",
+            endpoint="https://example.test/v1",
+            api_key="test-only-key",
+            extra_body_parameters={"n": 2},
+        ),
         name="several",
     )
     service = AgentService()
