@@ -21,7 +21,11 @@ if TYPE_CHECKING:
         OutcomeRepeatabilityCounts,
         compute_outcome_repeatability,
     )
-    from pyrit.analytics.outcome_statistics import combine_outcome_statistics, compute_outcome_statistics
+    from pyrit.analytics.outcome_statistics import (
+        combine_outcome_statistics,
+        compute_exhaustive_outcome,
+        compute_outcome_statistics,
+    )
     from pyrit.analytics.paired_outcome_statistics import (
         PairedOutcomeChildConversation,
         PairedOutcomeDetail,
@@ -39,6 +43,7 @@ if TYPE_CHECKING:
         get_cached_results_for_technique_async,
     )
     from pyrit.analytics.scenario_statistics import (
+        compute_objective_summaries,
         compute_producer_counts,
         compute_scenario_statistics,
         count_execution_units,
@@ -53,6 +58,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "AttackStats": "pyrit.analytics.result_analysis",
     "ClusteredSuccessRateInterval": "pyrit.analytics.clustered_outcome_statistics",
     "combine_outcome_statistics": "pyrit.analytics.outcome_statistics",
+    "compute_exhaustive_outcome": "pyrit.analytics.outcome_statistics",
     "compute_assert_policy_metrics_async": "pyrit.analytics.assert_policy_metrics",
     "NotAssertPolicyRunError": "pyrit.analytics.assert_policy_metrics",
     "compute_clustered_success_rate_ci": "pyrit.analytics.clustered_outcome_statistics",
@@ -62,6 +68,7 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "get_paired_outcome_details": "pyrit.analytics.paired_outcome_statistics",
     "compute_producer_counts": "pyrit.analytics.scenario_statistics",
     "compute_scenario_statistics": "pyrit.analytics.scenario_statistics",
+    "compute_objective_summaries": "pyrit.analytics.scenario_statistics",
     "compute_technique_stats_async": "pyrit.analytics.technique_analysis",
     "count_execution_units": "pyrit.analytics.scenario_statistics",
     "ConversationAnalytics": "pyrit.analytics.conversation_analytics",
