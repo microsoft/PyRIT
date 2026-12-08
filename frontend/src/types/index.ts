@@ -554,11 +554,13 @@ export interface TargetListResponse {
 }
 
 export interface CreateTargetRequest {
-  /** Registry name; required with `persist`. */
-  name?: string
+  /** Registry name the target is registered under. */
+  name: string
   type: string
   params: Record<string, unknown>
   auth_mode?: TargetAuthMode
+  /** A server credential from the type's list to use as the key, with `auth_mode` 'api_key'. */
+  server_credential?: string
   /** Save the target so it comes back after a restart. */
   persist?: boolean
   /** Makes the target visible to and usable by only its creator. */
@@ -572,6 +574,8 @@ export interface TargetSaveabilityRequest {
   type: string
   params: Record<string, unknown>
   auth_mode?: TargetAuthMode
+  /** A server credential from the type's list to use as the key, with `auth_mode` 'api_key'. */
+  server_credential?: string
 }
 
 /** Whether an entry could be saved as asked, decided by the checks saving it runs. */
@@ -658,12 +662,13 @@ export type CreateConverterRequest = {
 } & ({
   params?: Record<string, unknown>
   source?: never
-  /** Save the converter so it comes back after a restart; a copy made with `source` can't be saved yet. */
+  /** Save the converter so it comes back after a restart. */
   persist?: boolean
 } | {
   source: SourceInstanceSpec
   params?: never
-  persist?: never
+  /** Save the copy as its changes, rebuilt from the converter it copies after a restart. */
+  persist?: boolean
 })
 
 /** A converter to check before saving it, as a create request would give it. */
@@ -710,6 +715,8 @@ export interface TechniqueInstance {
   identifier: ComponentIdentifier
   /** Supplied factory creation inputs, with live component credentials omitted. */
   creation_statement: string
+  /** Whether the technique comes back after a restart. */
+  origin?: RegistryEntryOrigin | null
 }
 
 export interface TechniqueTypeEntry {
@@ -731,6 +738,8 @@ export interface TechniqueTypeResponse {
 
 export interface CreateTechniqueRequest {
   name: string
+  /** Save the technique so it comes back after the backend restarts or is reinitialized. */
+  persist?: boolean
   description?: string
   tags: string[]
   type: string
@@ -741,6 +750,15 @@ export interface CreateTechniqueRequest {
   adversarial_system_prompt?: string
   adversarial_seed_prompt?: string
   adversarial_prompt_template?: string
+}
+
+/** A technique to check before saving it, as a create request would give it. */
+export interface TechniqueSaveabilityRequest {
+  type: string
+  params: Record<string, unknown>
+  request_converters?: string[]
+  response_converters?: string[]
+  adversarial_chat?: string
 }
 
 export interface SimulationSettings {
@@ -888,6 +906,12 @@ export interface ConverterPreviewResponse {
 
 export type TargetAuthMode = 'api_key' | 'identity' | 'none'
 
+/** A key kept on the server that users can pick for a target, and the only address it is sent to. */
+export interface ServerCredentialChoice {
+  name: string
+  endpoint: string
+}
+
 export interface TargetTypeEntry {
   target_type: string
   parameters: Parameter[]
@@ -896,6 +920,8 @@ export interface TargetTypeEntry {
   saveable_auth_modes?: TargetAuthMode[]
   /** Why a target of this type can't be saved. */
   not_saveable_reason?: string | null
+  /** Server credentials a target of this type can use instead of a typed key. */
+  server_credentials?: ServerCredentialChoice[]
   description?: string | null
 }
 
