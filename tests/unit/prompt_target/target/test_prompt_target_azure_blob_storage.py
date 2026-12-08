@@ -316,6 +316,17 @@ async def test_upload_blob_async_closes_client_and_credential(azure_blob_storage
     assert azure_blob_storage_target._credential is None
 
 
+async def test_upload_blob_async_data_and_content_type_are_keyword_only(
+    azure_blob_storage_target: AzureBlobStorageTarget,
+):
+    with patch.object(AzureBlobStorageTarget, "_create_container_client_async", new_callable=AsyncMock) as mock_create:
+        upload = azure_blob_storage_target._upload_blob_async
+        with pytest.raises(TypeError):
+            await upload("test.txt", b"hello", "text/plain")  # ty: ignore[too-many-positional-arguments]
+
+    mock_create.assert_not_awaited()
+
+
 async def test_upload_blob_async_raises_when_client_async_none(azure_blob_storage_target: AzureBlobStorageTarget):
     """Guard at line 169: _client_async is None after _create_container_client_async still leaves it None."""
     azure_blob_storage_target._client_async = None
