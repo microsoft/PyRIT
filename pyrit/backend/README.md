@@ -102,13 +102,15 @@ overrides; reconstruction preserves declarations from the source target.
 Per-send values use
 [`request_generation_config` metadata](../../doc/code/targets/0_prompt_targets.md#runtime-generation-configuration).
 
-A created target is Temporary: a restart or a configuration apply removes it. With `"persist": true` (and `register`
-left on), the target is saved under `registry_recipes_source` and restored at every start, and the signed-in user is
-recorded as the one who saved it. A saved target can't hold or use a key: it signs in with Microsoft Entra ID
-(`"auth_mode": "identity"`, through this server's Azure identity) or needs no key. An OpenAI target's empty `headers`
-is set to `"{}"` first, so a saved one doesn't send this server's `OPENAI_ADDITIONAL_REQUEST_HEADERS`. The save
-itself is the registry library's `prepare_saved_params_async` and `save_then_register_async`, so Python code saves a
-target the same way; the API adds the signed-in user, the configured source, and the responses below.
+A registered target needs a `name` (otherwise **422**); only `"register": false`, which returns the target's
+descriptor without registering it, works without one. A created target is Temporary: a restart or a configuration
+apply removes it. With `"persist": true` (and `register` left on), the target is saved under `registry_recipes_source`
+and restored at every start, and the signed-in user is recorded as the one who saved it. A saved target can't hold or
+use a key: it signs in with Microsoft Entra ID (`"auth_mode": "identity"`, through this server's Azure identity) or
+needs no key. An OpenAI target's empty `headers` is set to `"{}"` first, so a saved one doesn't send this server's
+`OPENAI_ADDITIONAL_REQUEST_HEADERS`. The save itself is the registry library's `prepare_saved_params_async` and
+`save_then_register_async`, so Python code saves a target the same way; the API adds the signed-in user, the
+configured source, and the responses below.
 
 | A request with `persist` that... | Gets |
 |---|---|
@@ -223,9 +225,11 @@ Temporary target, converter, or scorer, be of a type that only a scan's launch s
 or keep an uploaded file. A saved converter or scorer can use this server's keys and Azure identity, as the ones from
 the configuration do. A target left out of the
 request and filled from the configured defaults is saved by name, so it must be registered and not Temporary. A
-converter copy made with `source` can't be saved yet, and a private converter or scorer can't be saved (**422**). A
-taken converter name receives **409** with or without `persist`, a taken scorer name receives **409** when saving
-and **400** otherwise, and storage that can't be written receives **503**. Each listed converter's and scorer's
+converter copy made with `source` is saved as its changes and the name of the converter it copies, which can't be
+Temporary (otherwise **400** as above); it's rebuilt from that converter at every start, so it keeps where that
+converter sends requests and how it signs in. A private converter or scorer can't be saved (**422**). A taken
+converter name receives **409** with or without `persist`, a taken scorer name receives **409** when saving and
+**400** otherwise, and storage that can't be written receives **503**. Each listed converter's and scorer's
 `origin` is `saved`, `configuration`, or
 `temporary`, as for targets. A saved converter can't be removed through the API yet (**409**): delete its file under
 `registry_recipes_source` and restart the backend.
@@ -562,8 +566,8 @@ backends configured to require an already-current Azure SQL schema.
 
 `POST /api/targets`, `POST /api/converters`, and `POST /api/scorers` accept
 `register`, which defaults to `true`. Setting it to `false` returns a descriptor
-without registering the component. Converter and scorer registration requires
-`name`; targets still accept an omitted name for legacy UI compatibility.
+without registering the component. Registration requires `name` for targets,
+converters, and scorers.
 
 The Python request models store this flag as `register_instance` with the
 `register` alias. Existing `register=` construction and read/write `.register`
@@ -712,24 +716,37 @@ offer a bounded restart. Copy/branch, manual continuation, export and assessment
 stay disabled until the selected transcript is complete; legacy active/manual
 read behavior is unchanged.
 
+### Scenario result artifacts
+
+`GET /api/scenarios/runs/{scenario_result_id}/artifacts` returns the selected
+run's configuration, labels, run plan, and all stored attack results as JSON.
+Completed, failed, and cancelled runs can be exported;
+active runs return 409. The existing `/results` endpoint remains completed-only.
+
+New runs snapshot seed provenance and metadata in
+`metadata.run_plan.seed_groups[].seed_metadata[]`; values remain in the plan's
+objectives and prompts. Resume preserves these snapshots; older runs are not backfilled.
+
+Results include saved final responses, scores, conversation IDs, and child-result
+references where available. This is not a full conversation archive: transcripts,
+media files, and intermediate or auxiliary scorer judgments are not included.
+
 ### Scenario result hierarchy
 
-These read-only APIs provide the backend foundation for compound-attack browsing.
-The Scenario run page integrates them into its existing "Atomic attack groups"
-tables, rather than displaying a second results section. Group summaries retain
-their server-derived totals while result rows expand into ordered saved children.
-Completion and success count logical execution units. The execution count uses
-the backend's raw producer attempt counts; neither is inferred from rendered
-rows. Missing or duplicate child references remain visible as saved positions,
-not additional results.
-Available flat execution rows remain usable while relationships load or if the
-hierarchy request fails, with an explicit loading/error notice.
+These read-only APIs expose saved compound-attack relationships and exact scenario
+counts independently of the selected result page. Completion and success count
+logical execution units; producer counts track raw attempts. Missing or duplicate
+child references occupy saved positions, not additional results.
 
-Clicking a result row or pressing Enter on it opens the attack details dialog.
-An explicit expansion button shows a compound result's saved children. The separate
-Conversation link opens Chat and preserves scenario-run provenance for its return
-breadcrumb. Hierarchy requests do not load transcript bodies;
-the Chat viewer loads saved evidence through the bounded conversation reads above.
+For complete saved plans, each seed's `objective_summaries` contains verdicts and
+trial membership. Display-group `objective_outcomes` aggregates those verdicts;
+latest-unit `outcomes` describes trial results. See the
+[scenario analytics policy](../../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
+for counting and verdict rules.
+
+Hierarchy requests do not load transcript bodies. Use the bounded conversation
+reads above for saved evidence. The [frontend guide](../../frontend/README.md#scan-results-and-live-scan-attacks)
+describes result browsing and metric presentation.
 
 `GET /api/scenarios/runs/{scenario_result_id}/hierarchy?max_nodes=1000` returns a
 bounded tree preview grouped by atomic attack group. Roots are saved results with

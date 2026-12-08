@@ -236,11 +236,16 @@ together. Each scenario keeps its own techniques, datasets, and limits.
   preset uses, such as those saved by PyRIT 1.2. Add one to a preset to launch it.
   **Delete** refuses a scenario that a preset uses, or any scenario while a saved
   preset can't be read, and says how to fix it.
+- Each scenario may name its own objective scorer, so the scenarios in one preset
+  can score differently. The launch dialog shows each scenario's scorer, and its
+  scorer override replaces the scorer of every scenario that accepts one. Scanner
+  History names each run's scorer, or shows its recorded identity hash when no
+  registered scorer matches.
 
 The API and storage call a preset a
 [scenario suite](../code/scenarios/4_scenario_suites.ipynb) and each of its
-scenarios a scenario preset. A launch dialog fills in target defaults only for
-fields you haven't changed.
+scenarios a scenario preset; that guide gives the scorer precedence rules. A
+launch dialog fills in target defaults only for fields you haven't changed.
 
 Editing a scenario preserves unchanged parameter values exactly, including commas
 and whitespace inside list entries, empty lists, duplicates, and their order.
@@ -278,7 +283,9 @@ converter type that needs an uploaded file, a converter with an uploaded file, o
 one that uses a Temporary target is created as **Temporary** instead, and the
 dialog says why.
 **Add to registry** on a converter's changed settings, in chat or in a technique
-edit, adds a Temporary copy under a new name. The Converters and Scorers tables
+edit, saves a copy under a new name that comes back after a restart, rebuilt from the original
+converter with your changes; a copy of a Temporary converter is created as
+**Temporary** instead, and the dialog says why. The Converters and Scorers tables
 show where each entry comes from the same way, such as `saved_converter` or
 `from_configuration`; scorers can be saved through the API.
 
