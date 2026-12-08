@@ -3,7 +3,7 @@
 
 import asyncio
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -82,11 +82,15 @@ def failed_reply(*, error: PromptResponseError) -> Message:
 
 def normalizer(respond: Callable[[str], Message] | list[Message]) -> MagicMock:
     """Return a normalizer that stores each reply, as ``PromptNormalizer`` does, so the search scorer can read it."""
-    replies = iter(respond) if isinstance(respond, list) else None
+    replies: Iterator[Message] | None = iter(respond) if isinstance(respond, list) else None
 
     async def send_async(*, message: Message, target: PromptTarget, conversation_id: str) -> Message:
         prompt = message.get_piece().converted_value
-        response = next(replies) if replies is not None else respond(prompt)
+        if replies is not None:
+            response = next(replies)
+        else:
+            assert not isinstance(respond, list)
+            response = respond(prompt)
         for piece in response.message_pieces:
             piece.conversation_id = conversation_id
         await CentralMemory.get_memory_instance().add_message_to_memory_async(request=response)
