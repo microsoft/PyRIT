@@ -7,7 +7,7 @@ Converter-related request and response models.
 This module defines the Instance models and preview functionality.
 """
 
-from typing import Any
+from typing import Any, Self
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -18,7 +18,8 @@ from pyrit.backend.models.common import (
     IdentifierStr,
     RegistrationRequest,
 )
-from pyrit.models import ConverterIdentifier, Parameter, PromptDataType
+from pyrit.models import ConverterIdentifier, Parameter, PromptDataType, validate_registry_name
+from pyrit.models.catalog import RegistryEntryOrigin
 from pyrit.models.component_spec import SourceInstanceSpec
 
 __all__ = [
@@ -53,6 +54,13 @@ class ConverterTypeEntry(BaseModel):
     )
     is_llm_based: bool = Field(False, description="Whether this converter requires an LLM target")
     description: str | None = Field(None, description="Short description of the converter from its docstring")
+    not_saveable_reason: str | None = Field(
+        None,
+        description=(
+            "Why a converter of this type can't be saved, or None when it can be. The values a converter is given "
+            "are checked when it's saved"
+        ),
+    )
 
 
 class ConverterTypeResponse(BaseModel):
@@ -83,6 +91,13 @@ class ConverterInstance(BaseModel):
     parameters: list[Parameter] = Field(
         default_factory=list, description="Editable inputs with source-specific defaults"
     )
+    origin: RegistryEntryOrigin | None = Field(
+        None,
+        description=(
+            "Where the converter comes from: 'saved' (restored at every start), 'configuration' (the server's "
+            "startup scripts), or 'temporary' (gone after a restart or reinitialization)"
+        ),
+    )
 
 
 class ConverterInstanceListResponse(BaseModel):
@@ -91,7 +106,18 @@ class ConverterInstanceListResponse(BaseModel):
     items: list[ConverterInstance] = Field(..., description="List of converter instances")
 
 
-class CreateConverterRequest(RegistrationRequest):
+class ConverterParametersRequest(BaseModel):
+    """The converter type and constructor parameters that a converter is built from."""
+
+    type: IdentifierStr = Field(..., description="Converter type (e.g., 'Base64Converter')")
+    params: dict[IdentifierStr, Any] = Field(
+        default_factory=dict,
+        max_length=MAX_ITEMS,
+        description="Converter constructor parameters",
+    )
+
+
+class CreateConverterRequest(ConverterParametersRequest, RegistrationRequest):
     """Request to create a new converter instance."""
 
     name: str | None = Field(
@@ -100,13 +126,15 @@ class CreateConverterRequest(RegistrationRequest):
         pattern=REGISTRY_INSTANCE_NAME_PATTERN,
         description="Unique registry name for the converter instance",
     )
-    source: SourceInstanceSpec | None = None
-    type: IdentifierStr = Field(..., description="Converter type (e.g., 'Base64Converter')")
-    params: dict[IdentifierStr, Any] = Field(
-        default_factory=dict,
-        max_length=MAX_ITEMS,
-        description="Converter constructor parameters",
+    persist: bool = Field(
+        False,
+        description=(
+            "Save the converter so it comes back after the backend restarts or is reinitialized (true), or keep it "
+            "only until then (false). A saved converter needs a name of lowercase letters, digits, and underscores, "
+            "can't hold a key or use an uploaded file, and can't be a copy made with source or private."
+        ),
     )
+    source: SourceInstanceSpec | None = None
     private: bool | None = Field(
         None,
         description=(
@@ -116,12 +144,32 @@ class CreateConverterRequest(RegistrationRequest):
     )
 
     @model_validator(mode="after")
-    def _validate_registration(self) -> "CreateConverterRequest":
+    def _validate_registration(self) -> Self:
         if self.register_instance and not self.name:
             raise ValueError("name is required when register=true")
         if self.source is not None and self.params:
             raise ValueError("Use source.params for reconstruction overrides")
         return self
+
+    @model_validator(mode="after")
+    def _validate_persist(self) -> Self:
+        if not self.persist:
+            return self
+        if not self.register_instance:
+            raise ValueError("persist requires register=true")
+        if self.name is None:
+            raise ValueError("persist requires a name")
+        validate_registry_name(self.name)
+        if self.source is not None:
+            raise ValueError("persist can't be used with source: a copy of a converter can't be saved yet")
+        # A saved converter is restored with no caller, so it would come back shared.
+        if self.private:
+            raise ValueError("A private converter can't be saved; leave out persist or private")
+        return self
+
+
+class ConverterSaveabilityRequest(ConverterParametersRequest):
+    """A converter to check, as a create request would give it, without building or saving it."""
 
 
 class UnregisteredConverter(BaseModel):
@@ -158,7 +206,7 @@ class ConverterPreviewRequest(BaseModel):
     converter_specs: list[SourceInstanceSpec | None] | None = Field(None, max_length=MAX_ITEMS)
 
     @model_validator(mode="after")
-    def _validate_specs(self) -> "ConverterPreviewRequest":
+    def _validate_specs(self) -> Self:
         if self.converter_specs is not None and len(self.converter_specs) != len(self.converter_ids):
             raise ValueError("converter_specs must match converter_ids in order")
         return self

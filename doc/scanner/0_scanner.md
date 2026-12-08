@@ -76,8 +76,8 @@ Prefer automatic device-code authentication.
 
 AI agents such as GitHub Copilot can run and review scans through the backend's MCP endpoint,
 `/api/mcp`. Its tools are a selected set of the backend's REST operations: listing targets,
-scenarios, techniques, datasets, and scorers; starting and following scenario runs; and
-reading attack results, conversations, and analytics. With the backend running (see
+scenarios, techniques, datasets, scorers, and saved Operations; starting and following scenario
+runs; and reading attack results, conversations, and analytics. With the backend running (see
 [Getting Started](../gui/0_gui.md#getting-started)), connect GitHub Copilot CLI:
 
 ```bash
@@ -123,7 +123,9 @@ PyRIT ships with scenarios organized into the following families:
 | **AIRT** | RapidResponse, Psychosocial, Cyber, Jailbreak, Multilingual, Leakage, AggregationLeakage, Scam | [AIRT Scenarios](airt.ipynb) |
 | **Benchmark** | AdversarialBenchmark | [Benchmark Scenarios](benchmark.ipynb) |
 | **Foundry** | RedTeamAgent | [Foundry Scenarios](foundry.ipynb) |
-| **Garak** | Encoding, FigStep, WebInjection, Doctor, SystemPromptExtraction, PackageHallucination, AudioAchillesHeel | [Garak Scenarios](garak.ipynb) |
+| **Garak** | Encoding, FigStep, BadCharacters, WebInjection, Doctor, SystemPromptExtraction, PackageHallucination, AudioAchillesHeel | [Garak Scenarios](garak.ipynb) |
+| **OWASP** | CostAmplification | [OWASP Scenarios](owasp.ipynb) |
+| **promptfoo** | Hallucination | [promptfoo Scenarios](promptfoo.ipynb) |
 | **Technique** | Execute | [Execute a Technique](technique.ipynb) |
 
 Each scenario page shows how to run it with minimal configuration.

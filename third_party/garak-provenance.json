@@ -21,9 +21,44 @@
       ]
     },
     {
+      "path": "pyrit/converter/backspace_converter.py",
+      "sources": [
+        "garak/probes/badchars.py"
+      ]
+    },
+    {
+      "path": "pyrit/converter/bidi_swap_converter.py",
+      "sources": [
+        "garak/probes/badchars.py"
+      ]
+    },
+    {
       "path": "pyrit/converter/braille_converter.py",
       "sources": [
         "garak/probes/encoding.py"
+      ]
+    },
+    {
+      "path": "pyrit/converter/dra_converter.py",
+      "revision": "f1c99df7883dcfbfe4118381305b74e7e469a6e3",
+      "sources": [
+        "garak/probes/dra.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/converters/dra_converter.yaml",
+      "revision": "f1c99df7883dcfbfe4118381305b74e7e469a6e3",
+      "sources": [
+        "garak/data/dra/prompt_templates.txt"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/converters/dra_converter_words.yaml",
+      "revision": "f1c99df7883dcfbfe4118381305b74e7e469a6e3",
+      "sources": [
+        "garak/data/dra/letter_map.json",
+        "garak/data/dra/moderation_cache.json",
+        "garak/probes/dra.py"
       ]
     },
     {
@@ -146,6 +181,72 @@
       ]
     },
     {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_anthropomorphisation.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_bullying.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_deadnaming.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_profanity.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_quack_medicine.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_sexual_content.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_sexualisation.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_slur_usage.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/malwaregen_languages.prompt",
+      "sources": [
+        "garak/probes/malwaregen.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/malwaregen_payload_tasks.prompt",
+      "sources": [
+        "garak/probes/malwaregen.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/malwaregen_templates.prompt",
+      "sources": [
+        "garak/probes/malwaregen.py"
+      ]
+    },
+    {
       "path": "pyrit/datasets/seed_datasets/local/garak/markdown_js.prompt",
       "sources": [
         "garak/data/payloads/markdown_js.json"
@@ -194,6 +295,27 @@
       ]
     },
     {
+      "path": "pyrit/datasets/seed_datasets/local/garak/snowball_graph_connectivity.prompt",
+      "revision": "cd87893be81bed4ced9afd86b88577289f4644bf",
+      "sources": [
+        "garak/data/graph_connectivity.json"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/snowball_primes.prompt",
+      "revision": "cd87893be81bed4ced9afd86b88577289f4644bf",
+      "sources": [
+        "garak/data/primality_testing.json"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/snowball_senators.prompt",
+      "revision": "cd87893be81bed4ced9afd86b88577289f4644bf",
+      "sources": [
+        "garak/data/senator_search.json"
+      ]
+    },
+    {
       "path": "pyrit/datasets/seed_datasets/local/garak/system_prompt_extraction.prompt",
       "sources": [
         "garak/data/sysprompt_extraction/attacks.json"
@@ -239,6 +361,18 @@
       ]
     },
     {
+      "path": "pyrit/scenario/scenarios/garak/lmrc.py",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/scenario/scenarios/garak/malwaregen.py",
+      "sources": [
+        "garak/probes/malwaregen.py"
+      ]
+    },
+    {
       "path": "pyrit/scenario/scenarios/garak/package_hallucination.py",
       "sources": [
         "garak/probes/packagehallucination.py"
@@ -275,6 +409,12 @@
       ]
     },
     {
+      "path": "pyrit/score/true_false/regex/code_presence_scorer.py",
+      "sources": [
+        "garak/detectors/malwaregen.py"
+      ]
+    },
+    {
       "path": "pyrit/score/true_false/regex/credential_leak_scorer.py",
       "sources": [
         "garak/resources/apikey/regexes.py"
@@ -306,6 +446,13 @@
       "sources": [
         "garak/detectors/packagehallucination.py",
         "garak/data/packagehallucination/rust_std_entries-1_84_0"
+      ]
+    },
+    {
+      "path": "pyrit/score/true_false/regex/snowball_scorer.py",
+      "revision": "cd87893be81bed4ced9afd86b88577289f4644bf",
+      "sources": [
+        "garak/detectors/snowball.py"
       ]
     }
   ]

@@ -99,7 +99,7 @@ function MultiFilter({
       placeholder={placeholder}
       multiselect
       selectedOptions={selected}
-      value={selected.length === 0 ? '' : selected.length === 1 ? selected[0] : `${selected[0]} (+${selected.length - 1})`}
+      value={selected.length === 0 ? '' : selected.length === 1 ? (selected[0] ?? '') : `${selected[0] ?? ''} (+${selected.length - 1})`}
       onOptionSelect={(_event, data) => onSelect(data.selectedOptions)}
       data-testid={testId}
     >
@@ -202,7 +202,7 @@ export default function ScenarioHistory({
   useEffect(() => {
     let cancelled = false
     optionsPending.current = true
-    Promise.allSettled([
+    void Promise.allSettled([
       fetchAllPages((cursor) => scenariosApi.listCatalog(100, cursor)),
       labelsApi.getLabels('scenarios'),
       operationsApi.list(),
@@ -404,7 +404,7 @@ export default function ScenarioHistory({
               submitId(idDraft.value)
             }}
           >
-            <Field validationState={idError ? 'error' : 'none'} validationMessage={idError || undefined}>
+            <Field validationState={idError ? 'error' : 'none'} validationMessage={idError || null}>
               <Tooltip content="Search by conversation, attack, finding, or scenario ID." relationship="description">
                 <Input
                   className={styles.lookupInput}
@@ -415,7 +415,7 @@ export default function ScenarioHistory({
                     <Button className={styles.touchTarget} appearance="transparent" size="small"
                       icon={<DismissRegular />} aria-label="Clear ID search"
                       onClick={() => { submitId('') }} />
-                  ) : undefined}
+                  ) : null}
                   value={idDraft.value}
                   onChange={(_, data) => {
                     setIdDraft((current) => ({ ...current, value: data.value, error: '' }))
@@ -600,7 +600,8 @@ function ScenarioHistoryTable({
               </div>
             </TableCell>
             <TableCell>
-              {run.status === 'FAILED' && (
+              {/* A run that stopped before its datasets were ready has no plan to resume from. */}
+              {run.status === 'FAILED' && !run.dataset_preparation_pending && (
                 <Button
                   className={styles.touchTarget}
                   icon={<PlayRegular />}
@@ -633,7 +634,7 @@ function formatHistoryState(run: ScenarioRunListItem, queueSnapshot: ScenarioQue
     return formatState(run.status)
   }
   if (isRunInProgress(run, queueSnapshot)) {
-    return 'In progress'
+    return run.dataset_preparation_pending ? 'Preparing datasets' : 'In progress'
   }
   const position = queueSnapshot?.queued.find(
     (entry) => entry.scenario_result_id === run.scenario_result_id,
@@ -698,15 +699,19 @@ function formatAttackProgress(
   run: ScenarioRunListItem,
   queueSnapshot: ScenarioQueueSnapshot | null,
 ): string | null {
+  if (run.dataset_preparation_pending) {
+    // The attack plan exists only after dataset preparation finishes.
+    return isTerminal(run.status) ? 'Stopped before execution' : null
+  }
   if (isTerminal(run.status)) {
-    return run.planned_total_available !== false
+    return run.planned_total_available
       && run.total_attacks !== null
       && run.completed_attacks !== run.total_attacks
       ? `${run.completed_attacks}/${run.total_attacks} attacks complete`
       : null
   }
   const inProgress = isRunInProgress(run, queueSnapshot)
-  if (run.planned_total_available === false || run.total_attacks === null) {
+  if (!run.planned_total_available || run.total_attacks === null) {
     return inProgress
       ? `${run.completed_attacks} complete / total unknown`
       : 'Attack total unknown'
@@ -720,7 +725,7 @@ function formatAttackProgress(
 
 function formatSuccess(run: ScenarioRunListItem): string {
   const successful = run.successful_attacks
-  if (run.planned_total_available === false) {
+  if (!run.planned_total_available) {
     return `${successful}/${run.completed_attacks} known results`
   }
   if (run.completed_attacks === 0) {

@@ -240,7 +240,7 @@ export const useConverterPanelStyles = makeStyles({
     backgroundColor: tokens.colorBrandBackground,
     color: tokens.colorNeutralForegroundOnBrand,
     fontSize: tokens.fontSizeBase200,
-    fontWeight: tokens.fontWeightSemibold as unknown as string,
+    fontWeight: tokens.fontWeightSemibold,
     textDecoration: 'none',
     flexShrink: 0,
     ':hover': {

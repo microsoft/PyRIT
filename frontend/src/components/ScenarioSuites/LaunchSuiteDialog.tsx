@@ -39,10 +39,13 @@ import type {
 } from '@/types'
 
 import { useLaunchSuiteDialogStyles } from './LaunchSuiteDialog.styles'
+import { memberLaunchEntry, type SuiteMember } from './suiteMembers'
 import { suiteExecutionRoutePath } from './suiteRoutes'
 
 interface LaunchSuiteDialogProps {
   suite: ScenarioSuiteResponse
+  /** The scenarios as the card showed them; their versions are what the launch runs. */
+  members: SuiteMember[]
   targets: TargetInstance[]
   defaultObjectiveTarget: TargetInstance | null
   defaultAdversarialTarget: TargetInstance | null
@@ -70,6 +73,7 @@ function initialTargetName(
 
 export default function LaunchSuiteDialog({
   suite,
+  members,
   targets,
   defaultObjectiveTarget,
   defaultAdversarialTarget,
@@ -117,12 +121,7 @@ export default function LaunchSuiteDialog({
 
     const request: LaunchScenarioSuiteRequest = {
       expected_version: suite.version,
-      entries: suite.entry_statuses.map((entry) => ({
-        entry_id: entry.entry_id,
-        preset_name: entry.preset_name,
-        origin: entry.origin,
-        preset_version: entry.preset_version,
-      })),
+      entries: members.map(memberLaunchEntry),
       target_name: targetName,
       ...(adversarialTargetName === '' ? {} : { adversarial_target_name: adversarialTargetName }),
       max_concurrency: maxConcurrency,
@@ -136,7 +135,7 @@ export default function LaunchSuiteDialog({
     try {
       const execution = await scenarioSuitesApi.launch(suite.suite.name, request)
       rememberScanTargets(targets, request)
-      navigate(suiteExecutionRoutePath(execution.suite_execution_id))
+      void navigate(suiteExecutionRoutePath(execution.suite_execution_id))
     } catch (err: unknown) {
       const apiError = toApiError(err)
       if (apiError.status === 409) {
@@ -153,7 +152,7 @@ export default function LaunchSuiteDialog({
   return (
     <Dialog open onOpenChange={(_, data) => { if (!data.open) onDismiss() }}>
       <DialogSurface>
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={(event) => { void handleSubmit(event) }}>
           <DialogBody>
             <DialogTitle>Launch {suite.suite.name}</DialogTitle>
             <DialogContent className={styles.body}>
@@ -188,7 +187,7 @@ export default function LaunchSuiteDialog({
                 onChange={(target) => setTargetName(target?.target_registry_name ?? '')}
                 label="Target"
                 help={HELP_DEFINITIONS.objectiveTarget}
-                hint="The registered target every suite entry attacks."
+                hint="The registered target every scenario in this preset attacks."
                 placeholder="Select a target"
                 disabled={submitting}
               />
@@ -198,7 +197,7 @@ export default function LaunchSuiteDialog({
                 onChange={(target) => setAdversarialTargetName(target?.target_registry_name ?? '')}
                 label="Adversarial Target"
                 help={HELP_DEFINITIONS.adversarialTarget}
-                hint="Only used by suite entries whose scenarios require a second target."
+                hint="Only used by scenarios that require a second target."
                 placeholder="Use server default"
                 disabled={submitting}
               />
@@ -235,7 +234,7 @@ export default function LaunchSuiteDialog({
                 disabled={!runtime.ready || targetName === '' || submitting || !defaultsReady}
                 data-testid="confirm-launch-suite"
               >
-                {submitting ? 'Launching...' : 'Launch suite'}
+                {submitting ? 'Launching...' : 'Launch'}
               </Button>
             </DialogActions>
           </DialogBody>

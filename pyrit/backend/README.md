@@ -74,16 +74,18 @@ its database collation.
 - `PUT /api/targets/{id}/credentials` - Update the API key or request headers of a target that allows it
 - `POST /api/targets/{id}/detect-capabilities` - Run live capability checks and
   apply the result to the registered target. Send `{"expected_hash": "<identifier hash>"}`.
-  Detection uses a private target, has a four-minute operation deadline, and
+  Detection probes the registered target with task-local probe settings, so
+  concurrent requests and the target's configuration are unaffected. It has a
+  four-minute operation deadline, releases its probe conversations afterward, and
   returns the updated target. Changes last only for the current backend session.
-  Unsupported reconstruction returns 400, an unknown target 404, a changed or
+  An unsupported composite target returns 400, an unknown target 404, a changed or
   busy target 409, an inconclusive check 502, and an operation timeout 504.
   Checks send provider requests and can incur charges. Request acceptance does
   not verify full feature behavior; features without probes keep declared values.
   Shared target discovery first requires a successful control request with a
   declared input. A failed control request is inconclusive, not evidence that
   features are unsupported, and leaves the target unchanged.
-  For round-robin targets, each child is checked on a private copy. The parent
+  For round-robin targets, each child is checked the same way. The parent
   reports shared input combinations and feature support, and all possible outputs.
   Only the selected parent is updated, after every child check succeeds; child
   configuration and round-robin rotation stay unchanged. The four-minute deadline
@@ -198,6 +200,77 @@ PUT /api/targets/my-claude/credentials
   `--header`, from a prompt, an environment variable, or the `ant` CLI.
 - Like other targets created through the API, private targets are gone after the backend
   restarts or reinitializes.
+
+### Converters and scorers
+
+- `GET /api/converters/types` - List the converter types that can be created, with their parameters, and why a
+  type can't be saved at all (`not_saveable_reason`)
+- `POST /api/converters` - Create a converter
+- `POST /api/converters/saveability` - Say whether a converter could be saved, without building or saving it. Send the
+  create request's `type` and `params`; the answer is `{"not_saveable_reason": ...}`, which gives only the cause, or
+  null when the save checks pass. It runs the checks saving runs before the converter is built, and an unknown type or
+  a parameter those checks refuse gets the same **400** as create. It doesn't check the name, and the converter's own
+  constructor checks don't run, so null doesn't mean the create succeeds.
+- `DELETE /api/converters/{converter_id}` - Remove a converter
+- `POST /api/scorers` - Create a scorer
+
+A created converter or scorer is Temporary unless the request sets `"persist": true`, which works as it does for
+targets: it needs `register` left on and a name of lowercase letters, digits, and underscores (otherwise **422**), the
+entry is saved under `registry_recipes_source` with the signed-in user recorded, and it's restored at every start. A
+request receives **400** with `"type": "/errors/not-saveable"`, and can be sent again without `persist`, if the entry
+would save a key, use a
+Temporary target, converter, or scorer, be of a type that only a scan's launch scripts added, or, for a converter, need
+or keep an uploaded file. A saved converter or scorer can use this server's keys and Azure identity, as the ones from
+the configuration do. A target left out of the
+request and filled from the configured defaults is saved by name, so it must be registered and not Temporary. A
+converter copy made with `source` can't be saved yet, and a private converter or scorer can't be saved (**422**). A
+taken converter name receives **409** with or without `persist`, a taken scorer name receives **409** when saving
+and **400** otherwise, and storage that can't be written receives **503**. Each listed converter's and scorer's
+`origin` is `saved`, `configuration`, or
+`temporary`, as for targets. A saved converter can't be removed through the API yet (**409**): delete its file under
+`registry_recipes_source` and restart the backend.
+
+### Scenario dataset preparation
+
+See [scanner dataset loading](../../doc/code/datasets/0_dataset.md#scanner-dataset-loading) for the shared
+behavior. `POST /api/scenarios/catalog/{name}/datasets/load` accepts the same configuration as an estimate, loads
+only the selected sources that aren't stored yet, and doesn't create a run. The GUI calls it automatically for
+selected datasets that aren't stored and have a provider, once per dataset per page visit. Discovery GETs and
+estimates never fetch or write datasets.
+
+The scan-level `datasets.fetch` is `if_missing` (the GUI's **Cached**) or `always` (**Regenerate**). Under `always`,
+a new run generates each stored dataset that has no configured or registered provider again from its recorded
+generation, through the library's `get_recorded_generation_providers_async`. It uses the name's most recently
+completed `/api/prompt-generations` record, which produced the stored seeds, and the request its newest objective
+records, as `GET /api/prompt-generations/from-dataset` reads it. That request includes a saved ASSERT review. It runs
+with the record's targets through every stage without the review pause, during dataset preparation. That makes model
+calls, can take several minutes, and creates no generation record. A stored dataset keeps its stored copy instead,
+and the backend logs a warning with the reason, when:
+
+- it has no completed generation record, or that record's generator isn't available;
+- its newest objective records no settings of that generator, or unreadable ones, such as data uploaded later under
+  its name or an objective added by hand;
+- a target the remaining stages need isn't registered for the caller, or can't run them.
+
+`GET /api/datasets` reports `regeneration_available` for each stored dataset that `always` would generate again. A
+registered provider takes precedence, and so does one a scenario configures, which only the scan knows. `if_missing`,
+the dataset load endpoint, estimates, and resumed runs never generate. Requests still accept the deprecated `never`
+and per-source `sources[].fetch` from saved presets and older clients, without a server-side warning; both will be
+removed in 1.4.0. The GUI doesn't send them.
+
+`POST /api/scenarios/runs` accepts `prepare_in_background: true` for a fresh run. Configuration, dependency, and
+Operation validation run first, and sources the run could never load, such as a missing `never` source or a missing
+source without a provider, are rejected without fetching. The run is then stored, admitted to the existing queue,
+and reported with `dataset_preparation_pending: true` in its summary and progress header until its datasets are
+prepared; attacks start only after that. Preparation honors the effective `if_missing`, `always`, or deprecated
+`never` policy. If it fails, the run fails without executing attacks and can't be resumed; start a new run instead.
+The GUI sends the flag for scans that use datasets, and `pyrit_scan`, `pyrit_shell`, and scenario suites send it for
+every new run, so a scan launches while its datasets load or generate again, and cancelling the run stops them.
+Without it, the request prepares datasets before it returns, as before, and can't be cancelled meanwhile.
+
+Loads and runs that write the same dataset name in the same memory take turns, and each checks what is stored again
+when its turn comes, so a dataset that finished loading while a run waited isn't fetched twice. This coordination
+covers one backend process.
 
 ### Dataset creation, batch mutation, and deletion
 
@@ -639,24 +712,37 @@ offer a bounded restart. Copy/branch, manual continuation, export and assessment
 stay disabled until the selected transcript is complete; legacy active/manual
 read behavior is unchanged.
 
+### Scenario result artifacts
+
+`GET /api/scenarios/runs/{scenario_result_id}/artifacts` returns the selected
+run's configuration, labels, run plan, and all stored attack results as JSON.
+Completed, failed, and cancelled runs can be exported;
+active runs return 409. The existing `/results` endpoint remains completed-only.
+
+New runs snapshot seed provenance and metadata in
+`metadata.run_plan.seed_groups[].seed_metadata[]`; values remain in the plan's
+objectives and prompts. Resume preserves these snapshots; older runs are not backfilled.
+
+Results include saved final responses, scores, conversation IDs, and child-result
+references where available. This is not a full conversation archive: transcripts,
+media files, and intermediate or auxiliary scorer judgments are not included.
+
 ### Scenario result hierarchy
 
-These read-only APIs provide the backend foundation for compound-attack browsing.
-The Scenario run page integrates them into its existing "Atomic attack groups"
-tables, rather than displaying a second results section. Group summaries retain
-their server-derived totals while result rows expand into ordered saved children.
-Completion and success count logical execution units. The execution count uses
-the backend's raw producer attempt counts; neither is inferred from rendered
-rows. Missing or duplicate child references remain visible as saved positions,
-not additional results.
-Available flat execution rows remain usable while relationships load or if the
-hierarchy request fails, with an explicit loading/error notice.
+These read-only APIs expose saved compound-attack relationships and exact scenario
+counts independently of the selected result page. Completion and success count
+logical execution units; producer counts track raw attempts. Missing or duplicate
+child references occupy saved positions, not additional results.
 
-Clicking a result row or pressing Enter on it opens the attack details dialog.
-An explicit expansion button shows a compound result's saved children. The separate
-Conversation link opens Chat and preserves scenario-run provenance for its return
-breadcrumb. Hierarchy requests do not load transcript bodies;
-the Chat viewer loads saved evidence through the bounded conversation reads above.
+For complete saved plans, each seed's `objective_summaries` contains verdicts and
+trial membership. Display-group `objective_outcomes` aggregates those verdicts;
+latest-unit `outcomes` describes trial results. See the
+[scenario analytics policy](../../doc/code/analytics/0_attack_results.md#objective-verdicts-for-independent-trials)
+for counting and verdict rules.
+
+Hierarchy requests do not load transcript bodies. Use the bounded conversation
+reads above for saved evidence. The [frontend guide](../../frontend/README.md#scan-results-and-live-scan-attacks)
+describes result browsing and metric presentation.
 
 `GET /api/scenarios/runs/{scenario_result_id}/hierarchy?max_nodes=1000` returns a
 bounded tree preview grouped by atomic attack group. Roots are saved results with
@@ -678,7 +764,7 @@ using `children_cursor`; `children_count` is the full reference count and
 `child_offset` locates this page. `child_index` remains the absolute position under
 the immediate parent. Missing, malformed, duplicate, cyclic, or cross-run references
 remain explicit and consume positions, so even a wholly unresolved page can advance.
-Child cursors validate the run, node, timestamp, and saved reference ordering;
+Child cursors validate the run, node, and saved reference ordering;
 restart child paging after those references change.
 
 Tree previews leave conversation metadata deferred: `conversations` is empty,
@@ -1017,9 +1103,8 @@ API callers are trusted operators, so these are intentional exceptions:
   only files from the media folders above.
 - Initializers and custom initializer scripts are trusted Python. Uploading scripts requires
   an administrator and `allow_custom_initializers: true`.
-- `GitHubCopilotTarget.working_directory`, `HuggingFaceChatTarget.model_path`, and
-  `LocalRefusalClassifierScorer.model_id` may name local folders; callers set them like any
-  other operator setting.
+- `GitHubCopilotTarget.working_directory` and `HuggingFaceChatTarget.model_path` may name local
+  folders; callers set them like any other operator setting.
 
 ## Strict Lockstep Compatibility
 
