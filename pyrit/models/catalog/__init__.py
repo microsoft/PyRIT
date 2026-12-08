@@ -58,8 +58,10 @@ if TYPE_CHECKING:
     from pyrit.models.catalog.scenario_preset import (
         PresetEntry,
         PresetIssue,
+        PresetTechnique,
         ResolveScenarioPresetRequest,
         ScenarioPreset,
+        ScenarioPresetLaunchDefaults,
         StoredPreset,
     )
     from pyrit.models.catalog.scenario_suite import (
@@ -78,6 +80,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "IgnoredRecipeFile": "pyrit.models.catalog.registry_recipe",
     "PresetEntry": "pyrit.models.catalog.scenario_preset",
     "PresetIssue": "pyrit.models.catalog.scenario_preset",
+    "PresetTechnique": "pyrit.models.catalog.scenario_preset",
     "RegisteredInitializer": "pyrit.models.catalog.initializer",
     "RegistryRecipeKind": "pyrit.models.catalog.registry_recipe",
     "RegistryEntryOrigin": "pyrit.models.catalog.registry_recipe",
@@ -95,6 +98,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScenarioDatasetSummary": "pyrit.models.catalog.scenario",
     "ScenarioDefaultRunSizeEstimate": "pyrit.models.catalog.scenario",
     "ScenarioPreset": "pyrit.models.catalog.scenario_preset",
+    "ScenarioPresetLaunchDefaults": "pyrit.models.catalog.scenario_preset",
     "ResolveScenarioPresetRequest": "pyrit.models.catalog.scenario_preset",
     "ScenarioSuite": "pyrit.models.catalog.scenario_suite",
     "ScenarioSuiteEntry": "pyrit.models.catalog.scenario_suite",
