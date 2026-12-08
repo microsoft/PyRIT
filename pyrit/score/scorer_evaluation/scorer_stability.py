@@ -560,7 +560,7 @@ class ScorerStabilityEvaluator:
 
         Raises:
             ValueError: If there is no presentation, a name is repeated or is the reference's, a
-                scorer is not a single-verdict true/false scorer, two scorers share a configuration,
+                scorer is not a true/false scorer, two scorers share a configuration,
                 or a presentation's judge model settings differ from the reference's.
         """
         if not presentations:
@@ -569,7 +569,6 @@ class ScorerStabilityEvaluator:
         if _REFERENCE_PRESENTATION in names or len(set(names)) != len(names):
             raise ValueError(f"Presentation names must be unique and must not be '{_REFERENCE_PRESENTATION}'.")
         all_presentations = [ScorerPresentation(name=_REFERENCE_PRESENTATION, scorer=scorer), *presentations]
-        # The evaluator rejects a multi-label scorer that has no label selected.
         self._evaluators = {
             presentation.name: ObjectiveScorerEvaluator(presentation.scorer) for presentation in all_presentations
         }

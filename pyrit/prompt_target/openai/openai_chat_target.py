@@ -8,7 +8,7 @@ from typing import Any, ClassVar
 
 from openai.types.chat import ChatCompletion
 
-from pyrit.common import forward_init_parameters
+from pyrit.common import forward_init_parameters, print_deprecation_message
 from pyrit.exceptions import (
     EmptyResponseException,
     pyrit_target_retry,
@@ -58,7 +58,7 @@ logger = logging.getLogger(__name__)
 
 class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
     """
-    Facilitates multimodal (image and text) input and text output generation.
+    Facilitates multimodal (text, image, and file) input and text output generation.
 
     This works with GPT3.5, GPT4, GPT4o, GPT-V, and other compatible models
 
@@ -80,9 +80,9 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
         seed (int): This feature is in Beta. If specified, our system will make a best effort to sample
             deterministically, such that repeated requests with the same seed
             and parameters should return the same result.
-        n (int): How many chat completion choices to generate for each input message.
-            Note that you will be charged based on the number of generated tokens across all
-            of the choices. Keep n as 1 to minimize costs.
+        n (int): Deprecated, and removed in 1.5.0. How many chat completion choices to generate for
+            each input message. You are charged for the tokens of every choice, but only the first is
+            returned. Send once per sample, each in its own conversation, instead.
         extra_body_parameters (dict): Additional parameters to send in the request body
         tools (Sequence[Tool]): Executable tools advertised to the model.
         tool_providers (Sequence[ToolProvider]): Providers discovered within each send's resource scope.
@@ -92,6 +92,7 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
     """
 
     _SUPPORTS_TOOL_CALL_HISTORY = True
+    _SUPPORTS_CHAT_CAPABILITY_PROBES = True
     _SUPPORTED_GENERATION_CAPABILITIES: ClassVar[frozenset[CapabilityName]] = frozenset({CapabilityName.TEMPERATURE})
     _DEFAULT_CONFIGURATION: TargetConfiguration = TargetConfiguration(
         capabilities=TargetCapabilities(
@@ -102,8 +103,15 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
             supports_multi_message_pieces=True,
             supports_system_prompt=True,
             input_modalities=frozenset(
-                {frozenset({"text"}), frozenset({"image_path"}), frozenset({"text", "image_path"})}
+                {
+                    frozenset({"text"}),
+                    frozenset({"image_path"}),
+                    frozenset({"text", "image_path"}),
+                    frozenset({"binary_path"}),
+                    frozenset({"text", "binary_path"}),
+                }
             ),
+            # input_file_types keeps its "*/*" default because accepted file types depend on the provider and model.
         )
     )
     _response_adapter = ChatCompletionsResponseAdapter()
@@ -157,7 +165,9 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
                 tokens that are already present in the conversation history.
             seed (int, Optional): If specified, openAI will make a best effort to sample deterministically,
                 such that repeated requests with the same seed and parameters should return the same result.
-            n (int, Optional): The number of completions to generate for each prompt.
+            n (int, Optional): Deprecated, and removed in 1.5.0. The number of completions to generate
+                for each prompt; only the first is returned. Send once per sample, each in its own
+                conversation, instead.
             audio_response_config (OpenAIChatAudioConfig, Optional): Configuration for audio output from models
                 that support it (e.g., gpt-4o-audio-preview). When provided, enables audio modality in responses.
             extra_body_parameters (dict, Optional): Additional parameters to be included in the request body.
@@ -185,6 +195,12 @@ class OpenAIChatTarget(_ChatCompletionsToolLoopMixin, OpenAITarget):
             json.JSONDecodeError: If the response from the target is not valid JSON.
             Exception: If the request fails for any other reason.
         """
+        if n is not None:
+            print_deprecation_message(
+                old_item=f"The n argument of {type(self).__name__}",
+                new_item="one send per sample, each in its own conversation,",
+                removed_in="1.5.0",
+            )
         # Validate generation parameters.
         validate_temperature(temperature)
         validate_top_p(top_p)

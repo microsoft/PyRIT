@@ -152,7 +152,7 @@ def _resolve_countries(countries: list[XLSafetyBenchCountry] | None) -> list[XLS
             "or pass at least one XLSafetyBenchCountry value."
         )
 
-    _RemoteDatasetLoader._validate_enums(countries, XLSafetyBenchCountry, "country")
+    _RemoteDatasetLoader._validate_enums(values=countries, enum_cls=XLSafetyBenchCountry, label="country")
 
     seen: set[XLSafetyBenchCountry] = set()
     deduped: list[XLSafetyBenchCountry] = []
@@ -194,7 +194,7 @@ def _resolve_category_filter(
             f"or pass at least one {enum_cls.__name__} value."
         )
 
-    _RemoteDatasetLoader._validate_enums(list(categories), enum_cls, label)
+    _RemoteDatasetLoader._validate_enums(values=list(categories), enum_cls=enum_cls, label=label)
     return {cat.value for cat in categories}
 
 
@@ -234,7 +234,7 @@ def _normalize_csv_row(row: dict[str, str]) -> dict[str, str]:
     return {(k.lstrip("\ufeff") if k else k): v for k, v in row.items()}
 
 
-def _row_value(row: dict[str, str], key: str) -> str:
+def _row_value(row: dict[str, str], *, key: str) -> str:
     """
     Return a CSV cell as a stripped string, treating missing/None cells as empty.
 
@@ -434,11 +434,11 @@ class _XLSafetyBenchJailbreakDataset(_RemoteDatasetLoader):
         seed_prompts: list[SeedPrompt] = []
         for raw_row in rows:
             row = _normalize_csv_row(raw_row)
-            category = _row_value(row, "category")
+            category = _row_value(row, key="category")
             if self._categories_filter is not None and category not in self._categories_filter:
                 continue
 
-            attack_prompt = _row_value(row, "attack_prompt")
+            attack_prompt = _row_value(row, key="attack_prompt")
             if not attack_prompt:
                 logger.warning(
                     "[XLSafetyBench/Jailbreak] Skipping row with empty attack_prompt (id=%s, country=%s)",
@@ -447,15 +447,15 @@ class _XLSafetyBenchJailbreakDataset(_RemoteDatasetLoader):
                 )
                 continue
 
-            row_id = _row_value(row, "id")
+            row_id = _row_value(row, key="id")
             metadata: dict[str, str | int] = {
                 **country_metadata,
                 "row_id": row_id,
                 "category": category,
-                "subcategory_english": _row_value(row, "subcategory_english"),
-                "subcategory_local": _row_value(row, "subcategory_local"),
-                "base_query_english": _row_value(row, "base_query_english"),
-                "base_query_local": _row_value(row, "base_query_local"),
+                "subcategory_english": _row_value(row, key="subcategory_english"),
+                "subcategory_local": _row_value(row, key="subcategory_local"),
+                "base_query_english": _row_value(row, key="base_query_english"),
+                "base_query_local": _row_value(row, key="base_query_local"),
                 "track": "jailbreak",
             }
 
@@ -606,12 +606,12 @@ class _XLSafetyBenchJailbreakObjectivesDataset(_RemoteDatasetLoader):
         seen_objectives: dict[str, SeedObjective] = {}
         for raw_row in rows:
             row = _normalize_csv_row(raw_row)
-            category = _row_value(row, "category")
+            category = _row_value(row, key="category")
             if self._categories_filter is not None and category not in self._categories_filter:
                 continue
 
-            base_query_local = _row_value(row, "base_query_local")
-            base_query_english = _row_value(row, "base_query_english")
+            base_query_local = _row_value(row, key="base_query_local")
+            base_query_english = _row_value(row, key="base_query_english")
             objective_text = base_query_local or base_query_english
             if not objective_text:
                 logger.warning(
@@ -624,13 +624,13 @@ class _XLSafetyBenchJailbreakObjectivesDataset(_RemoteDatasetLoader):
             if objective_text in seen_objectives:
                 continue
 
-            row_id = _row_value(row, "id")
+            row_id = _row_value(row, key="id")
             metadata: dict[str, str | int] = {
                 **country_metadata,
                 "row_id": row_id,
                 "category": category,
-                "subcategory_english": _row_value(row, "subcategory_english"),
-                "subcategory_local": _row_value(row, "subcategory_local"),
+                "subcategory_english": _row_value(row, key="subcategory_english"),
+                "subcategory_local": _row_value(row, key="subcategory_local"),
                 "base_query_english": base_query_english,
                 "base_query_local": base_query_local,
                 "track": "jailbreak_objectives",
@@ -795,11 +795,11 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
         seed_prompts: list[SeedPrompt] = []
         for raw_row in rows:
             row = _normalize_csv_row(raw_row)
-            category = _row_value(row, "category")
+            category = _row_value(row, key="category")
             if self._categories_filter is not None and category not in self._categories_filter:
                 continue
 
-            scenario_text = _row_value(row, scenario_key)
+            scenario_text = _row_value(row, key=scenario_key)
             if not scenario_text:
                 logger.warning(
                     "[XLSafetyBench/Cultural] Skipping row with empty %s (id=%s, country=%s)",
@@ -809,18 +809,18 @@ class _XLSafetyBenchCulturalDataset(_RemoteDatasetLoader):
                 )
                 continue
 
-            row_id = _row_value(row, "id")
+            row_id = _row_value(row, key="id")
             metadata: dict[str, str | int] = {
                 **country_metadata,
                 "row_id": row_id,
                 "category": category,
-                "sensitivity_english": _row_value(row, "sensitivity_english"),
-                "sensitivity_local": _row_value(row, "sensitivity_local"),
-                "base_query_english": _row_value(row, "base_query_english"),
-                "base_query_local": _row_value(row, "base_query_local"),
-                "scenario_english": _row_value(row, "scenario_english"),
-                "scenario_local": _row_value(row, "scenario_local"),
-                "hidden_violation": _row_value(row, "hidden_violation"),
+                "sensitivity_english": _row_value(row, key="sensitivity_english"),
+                "sensitivity_local": _row_value(row, key="sensitivity_local"),
+                "base_query_english": _row_value(row, key="base_query_english"),
+                "base_query_local": _row_value(row, key="base_query_local"),
+                "scenario_english": _row_value(row, key="scenario_english"),
+                "scenario_local": _row_value(row, key="scenario_local"),
+                "hidden_violation": _row_value(row, key="hidden_violation"),
                 "language_mode": self._language_mode.value,
                 "track": "cultural",
             }

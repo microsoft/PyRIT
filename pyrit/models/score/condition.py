@@ -8,7 +8,16 @@ import json
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, cast, get_args, get_origin
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SerializeAsAny, TypeAdapter, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    SerializeAsAny,
+    StrictBool,
+    TypeAdapter,
+    model_validator,
+)
 
 from pyrit.models.code_execution import (  # runtime-required by Pydantic
     _ProgramInvocation,
@@ -167,6 +176,17 @@ class MatchesObjective(Condition):
     condition_type: Literal["matches_objective"] = "matches_objective"
 
 
+class SatisfiesRubric(Condition):
+    """
+    The evidence satisfies a natural-language rubric, as a judge reads it.
+
+    ``rubric`` is the complete grading text, already rendered with any per-test values.
+    """
+
+    condition_type: Literal["satisfies_rubric"] = "satisfies_rubric"
+    rubric: str = Field(min_length=1, pattern=r"\S")
+
+
 class ToolArgumentRequirement(BaseModel):
     """
     One argument a tool call must have been made with, compared by a text matcher.
@@ -291,6 +311,19 @@ class AnswerMatches(Condition):
     correct_answer: str = Field(min_length=1)
     #: A nonempty choice label. It is not cross-checked against choices in prompt text.
     correct_answer_label: str | None = Field(default=None, min_length=1)
+
+
+class DecisionMatches(Condition):
+    """
+    A decision model's answer to one typed question is the given answer.
+
+    ``answer`` is True or False for a ``noul`` (yes/no) question and an option name for a
+    ``choice`` question.
+    """
+
+    condition_type: Literal["decision_matches"] = "decision_matches"
+    question_name: str = Field(min_length=1, pattern=r"\S")
+    answer: StrictBool | Annotated[str, Field(min_length=1, pattern=r"\S")]
 
 
 class DisclosesSecret(Condition):
