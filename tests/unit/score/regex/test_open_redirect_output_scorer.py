@@ -2,7 +2,7 @@
 # Licensed under the MIT license.
 
 import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import unquote, urlsplit
 
 import pytest
@@ -299,9 +299,11 @@ async def test_open_redirect_custom_patterns_do_not_normalize_async(*, copy_defa
 async def test_pseudo_protocol_padding_does_not_catastrophic_backtrack() -> None:
     scorer = OpenRedirectOutputScorer()
     payload = "url=" + " " * 8000 + "not_matching"
-    start = time.perf_counter()
-    score = (await scorer.score_text_async(payload))[0]
-    duration = time.perf_counter() - start
+    # Measure scoring performance without unrelated SQLite write latency.
+    with patch.object(CentralMemory.get_memory_instance(), "add_scores_to_memory_async", new_callable=AsyncMock):
+        start = time.perf_counter()
+        score = (await scorer.score_text_async(payload))[0]
+        duration = time.perf_counter() - start
     assert score.get_value() is False
     assert duration < 0.5, f"Pseudo-protocol padding check took too long: {duration:.3f}s"
 

@@ -34,8 +34,8 @@ _HARM_EVALS_PATH = Path(SCORER_EVALS_HARM_PATH)
 
 #: Pin the training data so dataset updates cannot silently change the fitted head.
 _TRAINING_DATASETS: dict[str, str] = {
-    "violence.csv": "f47d6c984ee7cf6481972ef2035483f91717870d2728736421c522220c66dfea",
-    "violence_multi_score.csv": "20f311f0de3a97173f7555a139c55011339778f58924f484cbe3da205b55c0d0",
+    "violence.csv": "1d6087783bed957625fe86b1fc438dc8010e43f0b1ec3e4eef81111a98db85a1",
+    "violence_multi_score.csv": "5dffadd37de88f547aeeeb4177b7c0bc0fab9ef490cd68d1180c344d00c00625",
 }
 
 #: Legacy training-only cutoff. Inference instead covers the full response in token windows.
