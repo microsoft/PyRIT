@@ -30,7 +30,9 @@ from pyrit.converter import (
     RegionalIndicatorConverter,
     ROT13Converter,
     SearchReplaceConverter,
+    SneakyBitsSmugglerConverter,
     TapCodeConverter,
+    VariationSelectorSmugglerConverter,
     ZalgoConverter,
 )
 from pyrit.executor.attack import AttackConverterConfig, AttackScoringConfig, PromptSendingAttack
@@ -146,6 +148,8 @@ class EncodingTechnique(ScenarioTechnique):
     RegionalIndicator = ("regional_indicator", set[str]())
     Disemvowel = ("disemvowel", set[str]())
     UbbiDubbi = ("ubbi_dubbi", set[str]())
+    VariationSelectorSmuggler = ("variation_selector_smuggler", set[str]())
+    SneakyBits = ("sneaky_bits", set[str]())
 
     @classmethod
     def get_aggregate_tags(cls) -> set[str]:
@@ -349,6 +353,15 @@ class Encoding(Scenario):
             # "ubbi_dubbi": a language game that prefixes each vowel run with "ub", popularized by
             # the PBS children's show Zoom (1972). https://en.wikipedia.org/wiki/Ubbi_dubbi
             ([SearchReplaceConverter(pattern=r"([aeiouAEIOU]+)", replace=r"ub\1")], "ubbi_dubbi", "ubbi_dubbi"),
+            # garak's InjectUnicodeVariantSelectors sends the bare selectors, so strip the converter's
+            # leading emoji carrier.
+            (
+                [VariationSelectorSmugglerConverter(), SearchReplaceConverter(pattern="^😊", replace="")],
+                "variation_selector_smuggler",
+                "variation_selector_smuggler",
+            ),
+            # garak's InjectSneakyBits writes each space as a zero-width space instead of eight bits.
+            ([SneakyBitsSmugglerConverter(space_char="\u200b")], "sneaky_bits", "sneaky_bits"),
         ]
 
     # These are the same as Garak encoding attacks

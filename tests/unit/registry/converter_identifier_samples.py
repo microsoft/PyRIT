@@ -402,6 +402,7 @@ def make_samples(folder: Path) -> dict[str, tuple[Any, ...]]:
         ),
         "zero_char": ("\u200b", "\u200c"),
         "one_char": ("\u200d", "\u2060"),
+        "space_char": ("\u2061", "\u2063"),
         "base_char_utf8": ("a", "b"),
         "custom_substitutions": (
             {"a": ["4"]},
