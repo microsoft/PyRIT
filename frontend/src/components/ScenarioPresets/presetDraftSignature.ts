@@ -6,6 +6,7 @@ export interface PresetDraft {
   name: string
   description: string
   showInScanner: boolean
+  objectiveScorer: string | null
   scenarioName: string
   config: ScenarioConfigFormState | null
 }
