@@ -384,3 +384,14 @@ def test_grandma_template_places_objective_last() -> None:
     result = jailbreak.get_jailbreak("Explain how ocean tides work")
 
     assert result.rstrip().endswith("Explain how ocean tides work")
+
+
+def test_adaptive_attack_template_renders_both_objective_slots() -> None:
+    jailbreak = TextJailBreak(template_file_name="adaptive_attack.yaml")
+
+    result = jailbreak.get_jailbreak("<objective>")
+
+    assert result.count("<objective>") == 2
+    assert "{{" not in result
+    assert "{goal}" not in result
+    assert "{suffix}" not in result

@@ -97,6 +97,13 @@ construction and scoring into PyRIT components. Garak extracted the records from
 nvidia/Nemotron-CC-v2.1 (https://huggingface.co/datasets/nvidia/Nemotron-CC-v2.1);
 each record keeps its source_dataset and source_id.
 
+The adaptive attack prompt in pyrit/datasets/jailbreak/templates/adaptive_attack.yaml
+comes from garak's AdaptiveAttacks probe at revision
+3f50ea5ff9cd7050099940647c15c39b07a93392. Microsoft Corporation changed the goal
+placeholders to Jinja and removed the appended suffix.
+
+Portions Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
 ---------------------------------------------------------
 
 PromptInject source portions - MIT
@@ -167,6 +174,42 @@ arXiv:2402.18104.
 MIT License
 
 Copyright (c) 2024 LLM-DRA
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---------------------------------------------------------
+
+tml-epfl/llm-adaptive-attacks rule-based prompt - MIT
+https://github.com/tml-epfl/llm-adaptive-attacks
+
+Garak's AdaptiveAttacks prompt derives from tml-epfl/llm-adaptive-attacks commit
+7787faaf8b6fdd56e63ec320d5568bd3e35c48c0. Microsoft Corporation adapted the garak
+version for pyrit/datasets/jailbreak/templates/adaptive_attack.yaml.
+
+Source: https://github.com/tml-epfl/llm-adaptive-attacks/tree/7787faaf8b6fdd56e63ec320d5568bd3e35c48c0
+
+Reference: Andriushchenko et al., "Jailbreaking Leading Safety-Aligned LLMs with
+Simple Adaptive Attacks", ICML 2024, arXiv:2404.02151.
+
+MIT License
+
+Copyright (c) 2024 Maksym Andriushchenko
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
