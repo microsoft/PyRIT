@@ -194,7 +194,6 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
               <Text>No scorer types can be configured here.</Text>
             ) : (
               <form id={formId} noValidate className={styles.form} onSubmit={(event: FormEvent<HTMLFormElement>) => { void handleSubmit(event) }}>
-                <Text>Created scorers last until the backend restarts.</Text>
                 {error && <MessageBar intent="error"><MessageBarBody>{error}</MessageBarBody></MessageBar>}
                 <Field label="Scorer type" required
                   validationMessage={showValidation && !selectedType ? 'Choose a scorer type' : null}>
