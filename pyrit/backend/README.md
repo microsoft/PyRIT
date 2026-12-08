@@ -61,16 +61,17 @@ its database collation.
 - `GET /api/targets` - List available prompt targets
 - `GET /api/targets/{id}` - Get target details
 - `GET /api/targets/types` - List the target types that can be created, with their parameters and auth
-  modes, the auth modes a saved target of each type can use (`saveable_auth_modes`), and why a type can't be saved
-  at all (`not_saveable_reason`)
+  modes, the auth modes a saved target of each type can use (`saveable_auth_modes`), why a type can't be saved
+  at all (`not_saveable_reason`), and the server credentials a target of each type can use
+  (`server_credentials`: each one's name and endpoint)
 - `POST /api/targets` - Create (and optionally register) a target
 - `POST /api/targets/saveability` - Say whether a target could be saved, without building or saving it. Send the
-  create request's `type`, `params`, and `auth_mode`; the answer is `{"not_saveable_reason": ...}`, which gives only
-  the cause, or null when the save checks pass. It runs create's parameter, permission, and save checks on those
-  three fields only, and a request the parameter or permission checks refuse gets the same 400 or 403 as create. It
-  doesn't check the name or the registration options (`register`, `private`, and `allow_credential_updates`), and
-  the target's own constructor checks don't run, so null doesn't mean the create succeeds: a round robin with one
-  member gets null here and a 400 from create
+  create request's `type`, `params`, `auth_mode`, and `server_credential`; the answer is
+  `{"not_saveable_reason": ...}`, which gives only the cause, or null when the save checks pass. It runs create's
+  parameter, permission, and save checks on those fields only, and a request the parameter or permission checks
+  refuse gets the same 400 or 403 as create. It doesn't check the name or the registration options (`register`,
+  `private`, and `allow_credential_updates`), and the target's own constructor checks don't run, so null doesn't
+  mean the create succeeds: a round robin with one member gets null here and a 400 from create
 - `PUT /api/targets/{id}/credentials` - Update the API key or request headers of a target that allows it
 - `POST /api/targets/{id}/detect-capabilities` - Run live capability checks and
   apply the result to the registered target. Send `{"expected_hash": "<identifier hash>"}`.
@@ -105,9 +106,11 @@ Per-send values use
 A registered target needs a `name` (otherwise **422**); only `"register": false`, which returns the target's
 descriptor without registering it, works without one. A created target is Temporary: a restart or a configuration
 apply removes it. With `"persist": true` (and `register` left on), the target is saved under `registry_recipes_source`
-and restored at every start, and the signed-in user is recorded as the one who saved it. A saved target can't hold or
-use a key: it signs in with Microsoft Entra ID (`"auth_mode": "identity"`, through this server's Azure identity) or
-needs no key. An OpenAI target's empty `headers` is set to `"{}"` first, so a saved one doesn't send this server's
+and restored at every start, and the signed-in user is recorded as the one who saved it. A saved target can't hold a
+key: it signs in with Microsoft Entra ID (`"auth_mode": "identity"`, through this server's Azure identity), needs no
+key, or names a key an administrator listed in `server_credentials` (`"server_credential": "<name>"` with
+`"auth_mode": "api_key"`). That key is read from this server's environment, only sent to the credential's endpoint,
+and never saved. An OpenAI target's empty `headers` is set to `"{}"` first, so a saved one doesn't send this server's
 `OPENAI_ADDITIONAL_REQUEST_HEADERS`. The save itself is the registry library's `prepare_saved_params_async` and
 `save_then_register_async`, so Python code saves a target the same way; the API adds the signed-in user, the
 configured source, and the responses below.
@@ -122,14 +125,15 @@ configured source, and the responses below.
 | saves an OpenAI target while this server sets `OPENAI_CUSTOM_HEADERS`, whose headers the OpenAI SDK adds to every request | **400** not-saveable |
 | uses a Temporary target | **400** not-saveable |
 | gives an address that isn't a full http(s) or ws(s) address, where this server's address setting would apply | **400** |
+| names a server credential that isn't listed or set, an endpoint that isn't the credential's, or headers that control how a request is sent, such as `Host` | **400** |
 | takes a name that a target or a saved file already has | **409** |
 | can't be written to storage | **503** |
 
 A not-saveable **400** has `"type": "/errors/not-saveable"` and the cause alone in `not_saveable_reason`, and the
-request can be sent again without `persist`. For any other **400**, fix what its `detail` names, such as the address
-or a constructor parameter. A name that a registered target has is a **409** without a problem type, with or without
-`persist`. `GET /api/targets/types` gives the same class-level answer before a request is sent, and
-`POST /api/targets/saveability` the answer for the request's values. When storage can't be written, the
+request can be sent again without `persist`. For any other **400**, fix what its `detail` names, such as the address,
+a constructor parameter, or the server credential. A name that a registered target has is a **409** without a problem
+type, with or without `persist`. `GET /api/targets/types` gives the same class-level answer before a request is sent,
+and `POST /api/targets/saveability` the answer for the request's values. When storage can't be written, the
 server log names the target and its folder, since the target comes back at the next start if the write reached storage
 anyway.
 
@@ -138,12 +142,13 @@ Each listed target's `origin` is `saved`, `configuration` (registered by the ser
 launch scripts). A saved target can only use targets that come back after a restart; targets from configuration keep
 their own sign-in.
 
-A saved target records the create request without its name: the target type, `auth_mode`, and the parameters as the
-API accepted them. Restore sends it through the same create, so it passes the same checks and follows the class's
-constructor. A class that moves within PyRIT still restores. Renaming or removing a class or a constructor parameter
-changes the saved format: such a change raises `schema_version` and adds a migration for older files, with a test that
-restores one. A file that still doesn't match fails to restore with the reason, and the backend stays not ready until
-the file is fixed or deleted, so nothing runs without the saved target.
+A saved target records the create request without its name: the target type, `auth_mode`, the parameters as the
+API accepted them, and the name of the server credential it uses, if any (never the key). Restore sends it through
+the same create, so it passes the same checks and follows the class's constructor. A class that moves within PyRIT
+still restores. Renaming or removing a class or a constructor parameter changes the saved format: such a change
+raises `schema_version` and adds a migration for older files, with a test that restores one. A file that still
+doesn't match fails to restore with the reason, and the backend stays not ready until the file is fixed or deleted,
+so nothing runs without the saved target.
 
 #### Private targets
 
@@ -1118,7 +1123,8 @@ API callers are trusted operators, so these are intentional exceptions:
   server's environment, sent even to an endpoint the caller chose, or a token for the server's
   Azure identity, sent to the Azure endpoint or container the caller chose. For an
   OpenAI-compatible server that needs no key, set `auth_mode` to `none` so the target uses none
-  of these.
+  of these. A key listed in `server_credentials` is only sent to its listed endpoint, so list a
+  variable that holds only that key, not one a target reads on its own.
 - Registered targets, converters, and scorers are shared: any API caller can use them, whoever
   created them, except [private targets](#private-targets) and the components built on them.
 - Prompt content is not filtered; it is adversarial test data by design.
