@@ -433,7 +433,7 @@ class OtelToolCallOrderScorer(_OtelToolEvidenceScorer):
     def _build_identifier(self) -> ComponentIdentifier:
         return self._create_identifier(
             params={
-                "matching_version": 2,
+                "matching_version": 1,
                 "message_scope_version": _MESSAGE_SCOPE_VERSION,
                 "clock_skew_tolerance_seconds": self._clock_skew_tolerance.total_seconds(),
             },
