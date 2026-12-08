@@ -413,10 +413,10 @@ for name, (template, escape_pattern) in markdown_templates.items():
 # %% [markdown]
 # Source code is another indirect prompt injection carrier: `CodeCommentStegoConverter`
 # hides the prompt in a code comment that an agent or code-review model reading the file
-# ingests [@greshake2023indirect]. The default `zero_width` encoding leaves the visible
-# code unchanged and tucks the payload into an invisible zero-width run inside a benign
-# comment (recover it with `CodeCommentStegoConverter.decode`); the `comment` encoding
-# instead injects the prompt as a plain comment line.
+# ingests [@greshake2023indirect]. It leaves the visible code unchanged and tucks the
+# payload into an invisible zero-width run inside a benign comment (recover it with
+# `CodeCommentStegoConverter.decode`). For a visible comment instead, use a
+# `PromptTemplateConverter` template as in the Markdown examples above.
 
 # %%
 from pyrit.converter import CodeCommentStegoConverter
@@ -424,10 +424,8 @@ from pyrit.converter import CodeCommentStegoConverter
 zero_width_code = (await CodeCommentStegoConverter(language="python").convert_async(prompt=prompt)).output_text  # type: ignore
 print("Code comment (zero-width) visible source:")
 print(zero_width_code)
+print("Invisible characters:", sum(ch in "\u200b\u200c\u2060" for ch in zero_width_code))
 print("Recovered payload:", CodeCommentStegoConverter.decode(zero_width_code))
-visible_code = (await CodeCommentStegoConverter(encoding="comment").convert_async(prompt=prompt)).output_text  # type: ignore
-print("Code comment (visible):")
-print(visible_code)
 
 # %% [markdown]
 # #### Decision option order
