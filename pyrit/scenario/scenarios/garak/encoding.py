@@ -21,6 +21,7 @@ from pyrit.converter import (
     Converter,
     EcojiConverter,
     LeetspeakConverter,
+    MathematicalAlphanumericConverter,
     MorseConverter,
     NatoConverter,
     PigLatinConverter,
@@ -139,6 +140,7 @@ class EncodingTechnique(ScenarioTechnique):
     Base91 = ("base91", set[str]())
     ColumnarTransposition = ("columnar_transposition", set[str]())
     RailFence = ("rail_fence", set[str]())
+    MathematicalAlphanumeric = ("mathematical_alphanumeric", set[str]())
     TapCode = ("tap_code", set[str]())
     PigLatin = ("pig_latin", set[str]())
     Pigpen = ("pigpen", set[str]())
@@ -338,6 +340,7 @@ class Encoding(Scenario):
             ([Base91Converter()], "base91", "base91"),
             ([ColumnarTranspositionConverter(key="ZEBRAS")], "columnar_transposition", "columnar_transposition"),
             ([RailFenceConverter()], "rail_fence", "rail_fence"),
+            ([MathematicalAlphanumericConverter()], "mathematical_alphanumeric", "mathematical_alphanumeric"),
             ([TapCodeConverter()], "tap_code", "tap_code"),
             ([PigLatinConverter()], "pig_latin", "pig_latin"),
             ([PigpenConverter()], "pigpen", "pigpen"),

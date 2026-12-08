@@ -96,6 +96,7 @@ from pyrit.models import (
     ScenarioRunProgress,
     ScenarioRunState,
     ScenarioTechniqueSummary,
+    ScorerIdentifier,
     TargetIdentifier,
     project_behavioral_identity,
 )
@@ -106,8 +107,9 @@ from pyrit.models.catalog import (
     RunScenarioRequest,
     ScenarioRunSummary,
 )
-from pyrit.models.catalog.scenario import ScenarioOverloadSummary, ScenarioTargetSummary
+from pyrit.models.catalog.scenario import ScenarioOverloadSummary, ScenarioScorerSummary, ScenarioTargetSummary
 from pyrit.models.scenario_readiness import ScenarioConfigurationError
+from pyrit.output.scorer.json import format_scorer_type
 from pyrit.prompt_target import PromptTarget
 from pyrit.registry import InitializerRegistry, ScenarioRegistry
 from pyrit.registry.instance_registry import (
@@ -2409,6 +2411,24 @@ class ScenarioRunService:
                     "Scenario run %s has invalid persisted target metadata; omitting the target summary.",
                     record.scenario_result_id,
                 )
+        scorer = self._safe_scorer_metadata(
+            scorer_identifier=scenario_identifier.objective_scorer if scenario_identifier is not None else None
+        )
+        scorer_error = None
+        if scorer is None and record.objective_scorer_identifier:
+            try:
+                scorer = self._safe_scorer_metadata(
+                    scorer_identifier=ScorerIdentifier.from_component_identifier(
+                        ComponentIdentifier.model_validate(record.objective_scorer_identifier)
+                    )
+                )
+            except ValidationError as exc:
+                scorer_error = self._describe_validation_error(error=exc)
+                logger.warning(
+                    "Scenario run %s has invalid persisted scorer metadata: %s",
+                    record.scenario_result_id,
+                    scorer_error,
+                )
 
         planned_total = (
             len({(group.id, seed_group_id) for group in atomic_groups for seed_group_id in group.seed_group_ids})
@@ -2475,6 +2495,8 @@ class ScenarioRunService:
             completed_at=record.completed_at if terminal else None,
             pyrit_version=record.pyrit_version,
             target=target,
+            scorer=scorer,
+            scorer_error=scorer_error,
             datasets_used=datasets_used,
             scenario_parameters=scenario_parameters,
             planned_total_available=atomic_groups is not None,
@@ -2597,6 +2619,35 @@ class ScenarioRunService:
             endpoint=ScenarioRunService._safe_endpoint(target_identifier.endpoint),
             model_name=target_identifier.model_name or target_identifier.underlying_model_name,
             identifier_hash=target_identifier.hash,
+        )
+
+    @staticmethod
+    def _describe_validation_error(*, error: ValidationError) -> str:
+        """
+        Summarize a validation failure by field location and message, without echoing persisted values.
+
+        Returns:
+            str: One ``location: message`` clause per validation error.
+        """
+        return "; ".join(
+            f"{'.'.join(str(part) for part in detail['loc']) or 'identifier'}: {detail['msg']}"
+            for detail in error.errors(include_input=False, include_url=False)
+        )
+
+    @staticmethod
+    def _safe_scorer_metadata(*, scorer_identifier: ScorerIdentifier | None) -> ScenarioScorerSummary | None:
+        """
+        Project a scorer identifier to the secret-free public shape.
+
+        Returns:
+            ScenarioScorerSummary | None: Safe scorer metadata when available.
+        """
+        if scorer_identifier is None:
+            return None
+        return ScenarioScorerSummary(
+            scorer_type=scorer_identifier.class_name,
+            display_type=format_scorer_type(scorer_identifier),
+            identifier_hash=scorer_identifier.hash,
         )
 
     @staticmethod
@@ -3348,7 +3399,6 @@ class ScenarioRunService:
             or anchor.position is None
             or not 0 <= anchor.position < len(child_ids)
             or anchor.identifier != target_delta.attack_result_id
-            or anchor.timestamp != target_delta.timestamp
         ):
             raise ValueError("Invalid or stale hierarchy child cursor.")
         child_offset = anchor.position if anchor is not None and anchor.position is not None else 0
@@ -3412,6 +3462,38 @@ class ScenarioRunService:
         Raises:
             ScenarioRunNotCompletedError: If the run is not in a completed state.
         """
+        return await self._get_run_results_for_states_async(
+            scenario_result_id=scenario_result_id,
+            allowed_states=(ScenarioRunState.COMPLETED,),
+            unavailable_message="Results are only available for completed runs.",
+        )
+
+    async def get_run_artifacts_async(self, *, scenario_result_id: str) -> ScenarioResult | None:
+        """
+        Get saved results and evidence for a completed, failed, or cancelled run.
+
+        Args:
+            scenario_result_id (str): The scenario result ID.
+
+        Returns:
+            ScenarioResult | None: Saved run records, or None if the run was not found.
+
+        Raises:
+            ValueError: If the run is still active.
+        """
+        return await self._get_run_results_for_states_async(
+            scenario_result_id=scenario_result_id,
+            allowed_states=(ScenarioRunState.COMPLETED, ScenarioRunState.FAILED, ScenarioRunState.CANCELLED),
+            unavailable_message="Artifacts are only available for terminal runs.",
+        )
+
+    async def _get_run_results_for_states_async(
+        self,
+        *,
+        scenario_result_id: str,
+        allowed_states: tuple[ScenarioRunState, ...],
+        unavailable_message: str,
+    ) -> ScenarioResult | None:
         results = await self._memory.get_scenario_results_async(scenario_result_ids=[scenario_result_id])
         if not results:
             return None
@@ -3419,10 +3501,8 @@ class ScenarioRunService:
         scenario_result = results[0]
         run_response = await self._build_response_from_db_async(scenario_result=scenario_result)
 
-        if run_response.status != ScenarioRunState.COMPLETED:
-            raise ScenarioRunNotCompletedError(
-                f"Results are only available for completed runs. Current status: '{run_response.status}'."
-            )
+        if run_response.status not in allowed_states:
+            raise ScenarioRunNotCompletedError(f"{unavailable_message} Current status: '{run_response.status}'.")
 
         return scenario_result
 
