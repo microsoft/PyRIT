@@ -180,7 +180,7 @@ export default function CreateScorerDialog({ onClose, onCreated }: CreateScorerD
     <Dialog open onOpenChange={(_event, data) => { if (!data.open && !saving.current) onClose() }}>
       <DialogSurface className={styles.surface}>
         <DialogBody>
-          <DialogTitle>Create scorer</DialogTitle>
+          <DialogTitle>Add Scorer</DialogTitle>
           <DialogContent className={styles.content}>
             {loading ? <Spinner label="Loading scorer types" /> : loadError ? (
               <MessageBar intent="error"><MessageBarBody>{loadError}

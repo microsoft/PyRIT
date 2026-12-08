@@ -33,7 +33,7 @@ describe('ScorerRegistry', () => {
     expect(within(binary).getByText('judge')).toBeVisible()
     expect(within(binary).queryByText('scale')).not.toBeInTheDocument()
     expect(within(scale).getByText('scale')).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Create scorer' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'New Scorer' })).toBeEnabled()
     expect(screen.queryByRole('option', { name: /scale/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('option', { name: /criteria/ })).not.toBeInTheDocument()
     expect(screen.getByText('ScaleScorer')).toBeVisible()

@@ -213,7 +213,7 @@ export default function ScorerRegistry({ scorers, loading, error, onRefresh }: S
         <div className={styles.actions}>
           <Button {...restoreFocusTarget} ref={fluentRef(createButtonRef)} className={styles.action}
             appearance="primary" icon={<AddRegular />} onClick={openCreateDialog}>
-            Create scorer
+            New Scorer
           </Button>
         </div>
       </div>
@@ -231,9 +231,11 @@ export default function ScorerRegistry({ scorers, loading, error, onRefresh }: S
       })}
       {!loading && !error && scorers.length === 0 && (
         <div className={styles.state}>
-          <Text size={500} weight="semibold">No scorers registered</Text>
-          <Text>Create a scorer to get started.</Text>
-          <Button {...restoreFocusTarget} icon={<AddRegular />} onClick={openCreateDialog}>Create your first scorer</Button>
+          <Text size={500} weight="semibold">No Scorers Registered</Text>
+          <Text>Add a configured scorer to the registry.</Text>
+          <Button {...restoreFocusTarget} appearance="primary" icon={<AddRegular />} onClick={openCreateDialog}>
+            Create First Scorer
+          </Button>
         </div>
       )}
       {creating && <CreateScorerDialog onClose={closeCreateDialog} onCreated={handleCreated} />}

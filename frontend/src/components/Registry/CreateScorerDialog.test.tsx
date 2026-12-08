@@ -65,7 +65,9 @@ describe('CreateScorerDialog', () => {
     render(<TestWrapper><UserPreferencesProvider accountKey="alice">
       <ScorerRegistry scorers={[]} loading={false} error={null} onRefresh={onCreated} />
     </UserPreferencesProvider></TestWrapper>)
-    await user.click(screen.getByRole('button', { name: 'Create your first scorer' }))
+    expect(screen.getByText('No Scorers Registered')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Create First Scorer' }))
+    expect(await screen.findByRole('dialog', { name: 'Add Scorer' })).toBeVisible()
     await user.selectOptions(await screen.findByRole('combobox', { name: /scorer type/i }), 'SubStringScorer')
     await user.type(screen.getByRole('textbox', { name: /substring/i }), 'unsafe')
     expect(screen.getByRole('textbox', { name: /registry name/i })).toHaveValue('SubStringScorer')
@@ -76,7 +78,7 @@ describe('CreateScorerDialog', () => {
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
     expect(scorersApi.createScorer).toHaveBeenCalledWith({ type: 'SubStringScorer', name: 'SubStringScorer', params: { substring: 'unsafe', categories: ['harm', 'risk'] }, register: true, persist: false })
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    expect(screen.getByRole('button', { name: 'Create scorer' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'New Scorer' })).toHaveFocus()
   })
 
   it('sends text parameters exactly as entered', async () => {
