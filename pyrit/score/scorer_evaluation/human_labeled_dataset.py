@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 
+import csv
 import logging
 import math
 from dataclasses import dataclass
@@ -224,6 +225,41 @@ class HumanLabeledDataset:
             return comments, skiprows
         return [], 0
 
+    @staticmethod
+    def _validate_csv_header(*, csv_path: str | Path, skiprows: int) -> None:
+        """
+        Reject duplicate source headers before pandas renames them.
+
+        Raises:
+            ValueError: If nonblank CSV header names are duplicated.
+        """
+        for encoding in ("utf-8-sig", "latin-1"):
+            try:
+                with open(csv_path, encoding=encoding, newline="") as csv_file:
+                    for _ in range(skiprows):
+                        csv_file.readline()
+                    try:
+                        header = next(csv.reader(csv_file))
+                    except StopIteration:
+                        return
+
+                    seen: set[str] = set()
+                    duplicates: list[str] = []
+                    for column in header:
+                        # Blank headers from trailing commas become distinct "Unnamed: N" columns in pandas.
+                        if not column.strip():
+                            continue
+                        if column in seen and column not in duplicates:
+                            duplicates.append(column)
+                        seen.add(column)
+                    if duplicates:
+                        raise ValueError(
+                            f"Duplicate column names in the CSV header are not allowed. Found duplicates: {duplicates}"
+                        )
+                    return
+            except UnicodeDecodeError:
+                continue
+
     @classmethod
     def from_csv(
         cls,
@@ -275,12 +311,13 @@ class HumanLabeledDataset:
         Raises:
             FileNotFoundError: If the CSV file does not exist.
             ValueError: If version is not provided and not found in the CSV file,
-                required cells are missing, or objective labels are not binary.
+                column names are duplicated, required cells are missing, or objective labels are not binary.
         """
         csv_path = verify_and_resolve_path(csv_path)
         # One scan of the leading block yields both the metadata comments and the number
         # of rows pandas must skip, so the two can never disagree.
         comment_lines, skiprows = cls._read_leading_comment_block(csv_path)
+        cls._validate_csv_header(csv_path=csv_path, skiprows=skiprows)
         parsed_version = None
         parsed_harm_definition = None
         parsed_harm_definition_version = None
