@@ -7,6 +7,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -1201,6 +1202,20 @@ class TestDiscoverTargetCapabilitiesAsync:
 
         normalized = _sent_conversation(target)
         assert len(normalized[-1].message_pieces) == 2
+
+    @pytest.mark.parametrize("capability", list(_CAPABILITY_PROBES))
+    async def test_capability_probes_require_keyword_only_arguments(self, capability: CapabilityName) -> None:
+        target = MockPromptTarget()
+        target._send_prompt_to_target_async = AsyncMock(return_value=_ok_response())  # type: ignore[method-assign]
+        probe = _CAPABILITY_PROBES[capability]
+        positional_probe: Any = probe
+
+        with pytest.raises(TypeError):
+            await positional_probe(target, 5.0, 0)
+
+        target._send_prompt_to_target_async.assert_not_awaited()
+        assert await probe(target=target, timeout_s=5.0, retries=0) is True
+        target._send_prompt_to_target_async.assert_awaited()
 
     async def test_probes_run_under_permissive_configuration(self) -> None:
         """
