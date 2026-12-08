@@ -209,9 +209,10 @@ silent: false
 
 # Target Health Checks
 # --------------------
-# Scenarios and attacks send each target they use one test request first, and stop when the
-# provider rejects its credentials, has no such model or deployment, or can't be reached. The
-# backend API checks a target the same way before creating it, and refuses one that can't be used.
+# Scenarios and attacks check each target they use first, sending a test request unless recent
+# requests already showed whether it works, and stop when the provider rejects its credentials,
+# has no such model or deployment, or can't be reached. The backend API checks a target before
+# creating it, and refuses one that can't be used.
 # Set to false for offline runs, mocked targets, or tests that count requests. Omit it to keep the
 # default (on).
 # target_health_checks: false

@@ -4,7 +4,10 @@
 """Health checks that show, with one test request, whether a target can be used."""
 
 import asyncio
+import gc
 import socket
+import weakref
+from contextvars import ContextVar
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -15,14 +18,20 @@ from unit.mocks import MockPromptTarget
 
 from pyrit.exceptions import PyritException, RateLimitException, TargetUnhealthyError, pyrit_target_retry
 from pyrit.memory import MemoryInterface
-from pyrit.models import Message, MessagePiece, PromptResponseError, TargetHealthStatus
+from pyrit.models import (
+    Message,
+    MessagePiece,
+    PromptResponseError,
+    TargetHealthProblem,
+    TargetHealthSource,
+    TargetHealthStatus,
+)
 from pyrit.prompt_target import (
     OpenAIChatTarget,
     RoundRobinTarget,
     check_target_health_async,
     configure_target_health_checks,
     ensure_targets_healthy_async,
-    get_last_target_health,
     target_health_checks_enabled,
 )
 from pyrit.prompt_target.common import target_health
@@ -123,31 +132,38 @@ class TestCheckTargetHealth:
 
         health = await check_target_health_async(target=target)
 
-        assert health.status is TargetHealthStatus.HEALTHY
+        assert (health.status, health.source) == (TargetHealthStatus.HEALTHY, TargetHealthSource.PROBE)
         assert target.prompt_sent == [target.capability_probe_text]
+        assert target.health == health
 
     @pytest.mark.parametrize(
-        ("error", "status_code"),
+        ("error", "status_code", "problem"),
         [
-            (_status_error(openai.AuthenticationError, 401), 401),
-            (_status_error(openai.PermissionDeniedError, 403), 403),
+            (_status_error(openai.AuthenticationError, 401), 401, TargetHealthProblem.CREDENTIALS_REJECTED),
+            (_status_error(openai.PermissionDeniedError, 403), 403, TargetHealthProblem.CREDENTIALS_REJECTED),
             (
                 _caused_by(
                     error=PyritException(message="Authentication failed"),
                     cause=_status_error(openai.AuthenticationError, 401),
                 ),
                 401,
+                TargetHealthProblem.CREDENTIALS_REJECTED,
             ),
-            (_status_error(openai.NotFoundError, 404), 404),
-            (_http_status_error(404), 404),
+            (_status_error(openai.NotFoundError, 404), 404, TargetHealthProblem.NOT_FOUND),
+            (_http_status_error(404), 404, TargetHealthProblem.NOT_FOUND),
         ],
         ids=["401", "403", "wrapped-401", "404", "httpx-404"],
     )
-    async def test_rejected_or_missing_deployment_is_unhealthy(self, error: Exception, status_code: int) -> None:
+    async def test_rejected_or_missing_deployment_is_unhealthy(
+        self, error: Exception, status_code: int, problem: TargetHealthProblem
+    ) -> None:
         health = await check_target_health_async(target=_ProbedTarget(error=error))
 
-        assert health.status is TargetHealthStatus.UNHEALTHY
-        assert health.status_code == status_code
+        assert (health.status, health.problem, health.status_code) == (
+            TargetHealthStatus.UNHEALTHY,
+            problem,
+            status_code,
+        )
 
     @pytest.mark.parametrize(
         "error",
@@ -170,7 +186,7 @@ class TestCheckTargetHealth:
     async def test_unreachable_endpoint_is_unhealthy(self, error: Exception) -> None:
         health = await check_target_health_async(target=_ProbedTarget(error=error))
 
-        assert health.status is TargetHealthStatus.UNHEALTHY
+        assert (health.status, health.problem) == (TargetHealthStatus.UNHEALTHY, TargetHealthProblem.UNREACHABLE)
         assert "couldn't be reached" in health.reason
 
     @pytest.mark.parametrize(
@@ -255,8 +271,9 @@ class TestCheckTargetHealth:
 
         health = await check_target_health_async(target=target)
 
-        assert health.status is TargetHealthStatus.INCONCLUSIVE
+        assert (health.status, health.source) == (TargetHealthStatus.INCONCLUSIVE, None)
         assert target.conversation_ids == []
+        assert target.health is None
 
     async def test_probe_that_raises_is_inconclusive(self) -> None:
         target = _ProbedTarget()
@@ -265,6 +282,7 @@ class TestCheckTargetHealth:
             health = await check_target_health_async(target=target)
 
         assert health.status is TargetHealthStatus.INCONCLUSIVE
+        assert target.health is None
 
     async def test_probe_leaves_no_conversation_behind(self, sqlite_instance: MemoryInterface) -> None:
         target = _ProbedTarget(error=_status_error(openai.AuthenticationError, 401))
@@ -274,17 +292,24 @@ class TestCheckTargetHealth:
         assert target.released == target.conversation_ids
         assert await sqlite_instance.get_message_pieces_async() == []
 
-    async def test_probe_reports_rejected_credentials_on_the_target(self) -> None:
+    async def test_probe_records_rejected_credentials_on_the_target(self) -> None:
         target = _ProbedTarget(error=_status_error(openai.AuthenticationError, 401))
 
         await check_target_health_async(target=target)
 
-        assert target.credentials_rejected is True
+        assert target.health is not None
+        assert target.health.problem is TargetHealthProblem.CREDENTIALS_REJECTED
+
+
+async def _send_async(target: _ProbedTarget) -> None:
+    """Send the target an ordinary request, as an attack would."""
+    message = MessagePiece(role="user", original_value="Hello", conversation_id="attack").to_message()
+    await target.send_prompt_async(message=message)
 
 
 @pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")
-class TestHealthCheckCache:
-    async def test_recent_result_is_reused(self) -> None:
+class TestRecordedHealth:
+    async def test_recent_health_is_reused(self) -> None:
         target = _ProbedTarget()
 
         first = await check_target_health_async(target=target)
@@ -292,7 +317,29 @@ class TestHealthCheckCache:
 
         assert second == first
         assert len(target.conversation_ids) == 1
-        assert get_last_target_health(target) == first
+
+    async def test_a_request_that_was_answered_means_no_probe(self) -> None:
+        target = _ProbedTarget()
+        await _send_async(target)
+
+        health = await check_target_health_async(target=target)
+
+        assert (health.status, health.source) == (TargetHealthStatus.HEALTHY, TargetHealthSource.REQUEST)
+        assert target.conversation_ids == ["attack"]
+
+    async def test_a_request_with_rejected_credentials_fails_the_check_without_a_probe(self) -> None:
+        target = _ProbedTarget(error=_status_error(openai.AuthenticationError, 401))
+        with pytest.raises(openai.AuthenticationError):
+            await _send_async(target)
+
+        health = await check_target_health_async(target=target)
+
+        assert (health.status, health.problem, health.source) == (
+            TargetHealthStatus.UNHEALTHY,
+            TargetHealthProblem.CREDENTIALS_REJECTED,
+            TargetHealthSource.REQUEST,
+        )
+        assert target.conversation_ids == ["attack"]
 
     async def test_zero_max_age_probes_again(self) -> None:
         target = _ProbedTarget()
@@ -311,7 +358,7 @@ class TestHealthCheckCache:
         ],
         ids=["healthy", "inconclusive", "unhealthy"],
     )
-    async def test_unhealthy_results_are_reused_for_a_shorter_time(self, error: Exception | None, probes: int) -> None:
+    async def test_unhealthy_health_is_reused_for_a_shorter_time(self, error: Exception | None, probes: int) -> None:
         target = _ProbedTarget(error=error)
 
         with patch.object(target_health, "UNHEALTHY_RESULT_MAX_AGE_SECONDS", -1.0):
@@ -320,32 +367,26 @@ class TestHealthCheckCache:
 
         assert len(target.conversation_ids) == probes
 
-    async def test_credential_update_discards_the_result(self) -> None:
+    async def test_credential_update_forgets_the_health(self) -> None:
         target = OpenAIChatTarget(model_name="gpt-4o", endpoint="https://api.example.test/v1", api_key="old-key")
         reply = MessagePiece(role="assistant", original_value="ok").to_message()
         with patch.object(target, "_send_prompt_to_target_async", new_callable=AsyncMock, return_value=[reply]) as send:
             await check_target_health_async(target=target)
             target.update_credentials(api_key="new-key")
-            assert get_last_target_health(target) is None
+            assert target.health is None
             await check_target_health_async(target=target)
 
         assert send.await_count == 2
 
-    async def test_inner_target_credential_update_discards_the_round_robin_result(self) -> None:
-        children = [
-            OpenAIChatTarget(model_name="gpt-4o", endpoint="https://api.example.test/v1", api_key="key")
-            for _ in range(2)
-        ]
-        round_robin = RoundRobinTarget(targets=list(children))
-        reply = MessagePiece(role="assistant", original_value="ok").to_message()
-        with (
-            patch.object(children[0], "_send_prompt_to_target_async", new_callable=AsyncMock, return_value=[reply]),
-            patch.object(children[1], "_send_prompt_to_target_async", new_callable=AsyncMock, return_value=[reply]),
-        ):
-            await check_target_health_async(target=round_robin)
-            children[1].update_credentials(api_key="new-key")
+    async def test_a_copy_shares_the_health_of_its_source(self) -> None:
+        source, copy = _ProbedTarget(), _ProbedTarget()
+        copy.attach_reconstruction_source(source)
+        await _send_async(copy)
 
-            assert get_last_target_health(round_robin) is None
+        health = await check_target_health_async(target=source)
+
+        assert (health.status, health.source) == (TargetHealthStatus.HEALTHY, TargetHealthSource.REQUEST)
+        assert source.conversation_ids == []
 
     async def test_concurrent_checks_share_one_probe(self) -> None:
         target = _HeldTarget()
@@ -377,6 +418,21 @@ class TestHealthCheckCache:
 
         assert health.status is TargetHealthStatus.HEALTHY
         assert cancelled.cancelled()
+
+    async def test_a_finished_probe_keeps_nothing_alive(self) -> None:
+        holder: ContextVar[object | None] = ContextVar("holder", default=None)
+        target = _ProbedTarget()
+        token = holder.set(target)
+        try:
+            await check_target_health_async(target=target)
+        finally:
+            holder.reset(token)
+
+        assert target._health_probe is None
+        reference = weakref.ref(target)
+        del target
+        gc.collect()
+        assert reference() is None
 
 
 @pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")
@@ -436,8 +492,29 @@ class TestRoundRobinHealth:
         self, errors: list[Exception | None], status: TargetHealthStatus
     ) -> None:
         children = [_ProbedTarget(error=error) for error in errors]
+        round_robin = RoundRobinTarget(targets=list(children))
 
-        health = await check_target_health_async(target=RoundRobinTarget(targets=list(children)))
+        health = await check_target_health_async(target=round_robin)
 
         assert health.status is status
         assert all(len(child.conversation_ids) == 1 for child in children)
+        assert round_robin.health is not None
+        assert round_robin.health.status is status
+
+    async def test_round_robin_health_comes_from_its_inner_targets(self) -> None:
+        children = [_ProbedTarget(), _ProbedTarget()]
+        round_robin = RoundRobinTarget(targets=list(children))
+        message = MessagePiece(role="user", original_value="Hello", conversation_id="attack").to_message()
+        await round_robin.send_prompt_async(message=message)
+
+        health = await check_target_health_async(target=round_robin)
+
+        assert health.status is TargetHealthStatus.HEALTHY
+        assert round_robin._health is None
+        assert sorted(child.conversation_ids[0] == "attack" for child in children) == [False, True]
+        assert all(len(child.conversation_ids) == 1 for child in children)
+
+    async def test_round_robin_health_is_unknown_until_an_inner_target_shows_it(self) -> None:
+        round_robin = RoundRobinTarget(targets=[_ProbedTarget(), _ProbedTarget()])
+
+        assert round_robin.health is None

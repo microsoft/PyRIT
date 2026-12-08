@@ -3,9 +3,10 @@
 
 """Scenario runs check their targets before any atomic attack starts, and before each retry."""
 
+import asyncio
 import json
 from typing import Any, ClassVar
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import openai
@@ -101,21 +102,23 @@ class TestScenarioTargetHealth:
         assert stored.error_type == "TargetUnhealthyError"
         assert await sqlite_instance.get_attack_results_async(result_selection=AttackResultSelection.ALL_RESULTS) == []
 
-    async def test_target_that_breaks_during_a_run_stops_its_retries(self, sqlite_instance: MemoryInterface) -> None:
+    async def test_target_whose_key_is_rejected_during_a_run_stops_its_retries(
+        self, sqlite_instance: MemoryInterface
+    ) -> None:
         target = HealthCheckedTarget()
-        target.probe_errors = [None, _auth_error()]
         target.failed_attack_requests = 1
+        target.attack_error = _auth_error()
         scenario = await _initialized_scenario_async(objective_target=target, max_retries=3)
 
         with pytest.raises(TargetUnhealthyError):
             await scenario.run_async()
 
-        assert (target.probes, target.attack_requests) == (2, 1)
+        assert (target.probes, target.attack_requests) == (1, 1)
         [stored] = await sqlite_instance.get_scenario_results_async()
         assert stored.number_tries == 1
         assert stored.error_type == "TargetUnhealthyError"
 
-    async def test_healthy_target_is_checked_again_before_a_retry(self) -> None:
+    async def test_retry_reuses_what_the_failed_attempt_showed(self) -> None:
         target = HealthCheckedTarget()
         target.failed_attack_requests = 1
         scenario = await _initialized_scenario_async(objective_target=target, max_retries=1)
@@ -123,7 +126,30 @@ class TestScenarioTargetHealth:
         result = await scenario.run_async()
 
         assert result.scenario_run_state == ScenarioRunState.COMPLETED
-        assert (target.probes, target.attack_requests) == (2, 2)
+        assert (target.probes, target.attack_requests) == (1, 2)
+
+    @pytest.mark.parametrize("cancelled_check", [1, 2], ids=["before-the-run", "before-a-retry"])
+    async def test_cancelling_a_health_check_marks_the_run_cancelled(
+        self, sqlite_instance: MemoryInterface, cancelled_check: int
+    ) -> None:
+        target = HealthCheckedTarget()
+        target.failed_attack_requests = 1
+        scenario = await _initialized_scenario_async(objective_target=target, max_retries=1)
+        outcomes: list[BaseException | None] = [None] * (cancelled_check - 1) + [asyncio.CancelledError()]
+
+        with (
+            patch(
+                "pyrit.scenario.core.scenario.ensure_targets_healthy_async",
+                new_callable=AsyncMock,
+                side_effect=outcomes,
+            ),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await scenario.run_async()
+
+        [stored] = await sqlite_instance.get_scenario_results_async()
+        assert stored.scenario_run_state == ScenarioRunState.CANCELLED
+        assert stored.number_tries == cancelled_check - 1
 
     async def test_inconclusive_check_does_not_stop_the_run(self) -> None:
         target = HealthCheckedTarget()

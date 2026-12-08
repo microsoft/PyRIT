@@ -2868,8 +2868,8 @@ class Scenario(ABC):
         skipping completed objectives.
 
         Every target the remaining atomic attacks use (their objective, adversarial, and scorer targets) is
-        health checked before any atomic attack starts, reusing a recent result, and checked again before each
-        retry. An unhealthy target fails the run instead of spending its attempts (see
+        health checked before any atomic attack starts and again before each retry, reusing what recent requests
+        showed about it. An unhealthy target fails the run instead of spending its attempts (see
         ``ensure_targets_healthy_async``).
 
         Returns:
@@ -2915,67 +2915,68 @@ class Scenario(ABC):
             Scenario._active_runs.add(scenario_result_id)
 
         try:
-            with override_default_adversarial_target(self._resolved_adversarial_target):
-                await self._prepare_run_async()
-                await self._ensure_targets_healthy_async(scenario_result_id=scenario_result_id, refresh=False)
+            try:
+                with override_default_adversarial_target(self._resolved_adversarial_target):
+                    await self._prepare_run_async()
+                    await self._ensure_targets_healthy_async(scenario_result_id=scenario_result_id)
 
-            # Implement retry logic
-            last_exception = None
-            for retry_attempt in range(self._max_retries + 1):  # +1 for initial attempt
-                try:
-                    with override_default_adversarial_target(self._resolved_adversarial_target):
-                        return await self._execute_scenario_async()
-                except asyncio.CancelledError:
+                # Implement retry logic
+                last_exception = None
+                for retry_attempt in range(self._max_retries + 1):  # +1 for initial attempt
                     try:
-                        (
-                            await self._memory.update_scenario_run_state_async(
-                                scenario_result_id=scenario_result_id,
-                                scenario_run_state=ScenarioRunState.CANCELLED,
-                                error_message="Scenario run was cancelled",
-                                error_type="CancelledError",
-                            )
+                        with override_default_adversarial_target(self._resolved_adversarial_target):
+                            return await self._execute_scenario_async()
+                    except Exception as e:
+                        last_exception = e
+
+                        # Get current scenario to check number of tries
+                        scenario_results = await self._memory.get_scenario_results_async(
+                            scenario_result_ids=[scenario_result_id]
                         )
-                    except Exception:
-                        logger.exception(f"Failed to persist cancellation state for scenario '{self._name}'")
-                    raise
-                except Exception as e:
-                    last_exception = e
+                        current_tries = scenario_results[0].number_tries if scenario_results else retry_attempt + 1
 
-                    # Get current scenario to check number of tries
-                    scenario_results = await self._memory.get_scenario_results_async(
-                        scenario_result_ids=[scenario_result_id]
-                    )
-                    current_tries = scenario_results[0].number_tries if scenario_results else retry_attempt + 1
+                        # Check if we have more retries available
+                        remaining_retries = self._max_retries - retry_attempt
 
-                    # Check if we have more retries available
-                    remaining_retries = self._max_retries - retry_attempt
-
-                    if remaining_retries > 0:
+                        if remaining_retries > 0:
+                            logger.error(
+                                f"Scenario '{self._name}' failed on attempt {current_tries} with error: {str(e)}. "
+                                f"Retrying... ({remaining_retries} retries remaining)",
+                                exc_info=True,
+                            )
+                            # A target that stopped working ends the run here instead of failing every retry. The
+                            # check reuses what the failed attempt's requests showed about each target.
+                            with override_default_adversarial_target(self._resolved_adversarial_target):
+                                await self._ensure_targets_healthy_async(scenario_result_id=scenario_result_id)
+                            # Continue to next iteration for retry
+                            continue
+                        # No more retries, log final failure
                         logger.error(
-                            f"Scenario '{self._name}' failed on attempt {current_tries} with error: {str(e)}. "
-                            f"Retrying... ({remaining_retries} retries remaining)",
+                            f"Scenario '{self._name}' failed after {current_tries} attempts "
+                            f"(initial + {self._max_retries} retries) with error: {str(e)}. Giving up.",
                             exc_info=True,
                         )
-                        # A target that stopped working ends the run here instead of failing every retry.
-                        with override_default_adversarial_target(self._resolved_adversarial_target):
-                            await self._ensure_targets_healthy_async(
-                                scenario_result_id=scenario_result_id, refresh=True
-                            )
-                        # Continue to next iteration for retry
-                        continue
-                    # No more retries, log final failure
-                    logger.error(
-                        f"Scenario '{self._name}' failed after {current_tries} attempts "
-                        f"(initial + {self._max_retries} retries) with error: {str(e)}. Giving up.",
-                        exc_info=True,
-                    )
-                    (await self._mark_scenario_failed_async(scenario_result_id=scenario_result_id, error=e))
-                    raise
+                        (await self._mark_scenario_failed_async(scenario_result_id=scenario_result_id, error=e))
+                        raise
 
-            # This should never be reached, but just in case
-            if last_exception:
-                raise last_exception
-            raise RuntimeError(f"Scenario '{self._name}' completed unexpectedly without result")
+                # This should never be reached, but just in case
+                if last_exception:
+                    raise last_exception
+                raise RuntimeError(f"Scenario '{self._name}' completed unexpectedly without result")
+            except asyncio.CancelledError:
+                # Cancellation can come during an attempt or a health check before one, and either way ends the run.
+                try:
+                    (
+                        await self._memory.update_scenario_run_state_async(
+                            scenario_result_id=scenario_result_id,
+                            scenario_run_state=ScenarioRunState.CANCELLED,
+                            error_message="Scenario run was cancelled",
+                            error_type="CancelledError",
+                        )
+                    )
+                except Exception:
+                    logger.exception(f"Failed to persist cancellation state for scenario '{self._name}'")
+                raise
         finally:
             with Scenario._active_runs_lock:
                 Scenario._active_runs.discard(scenario_result_id)
@@ -2983,15 +2984,15 @@ class Scenario(ABC):
     async def _prepare_run_async(self) -> None:  # noqa: B027
         """Run subclass pre-work while this process owns the run."""
 
-    async def _ensure_targets_healthy_async(self, *, scenario_result_id: str, refresh: bool) -> None:
+    async def _ensure_targets_healthy_async(self, *, scenario_result_id: str) -> None:
         """
         Check every target the remaining atomic attacks use, and fail the run if one can't be used.
 
-        A run with nothing left to do sends nothing.
+        A target's recent health, such as what a failed attempt's requests showed, is reused rather than probed
+        again. A run with nothing left to do sends nothing.
 
         Args:
             scenario_result_id (str): The run to mark failed.
-            refresh (bool): Whether to probe again instead of reusing recent results, as before a retry.
 
         Raises:
             TargetUnhealthyError: If a target is unhealthy. The run is marked failed first.
@@ -3006,7 +3007,7 @@ class Scenario(ABC):
             for target in atomic_attack.get_targets()
         ]
         try:
-            await ensure_targets_healthy_async(targets=targets, max_age_seconds=0 if refresh else None)
+            await ensure_targets_healthy_async(targets=targets)
         except TargetUnhealthyError as error:
             logger.error(f"Scenario '{self._name}' stopped because a target it uses can't be used: {error}")
             await self._mark_scenario_failed_async(scenario_result_id=scenario_result_id, error=error)

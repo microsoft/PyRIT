@@ -149,10 +149,9 @@ class ConfigurationLoader(YamlLoadable):
         registry_recipes_source: Local directory or Azure Blob container URI, optionally
             followed by a blob prefix, used to persist saved targets, converters, scorers, and techniques.
         silent: Whether to suppress initialization messages.
-        target_health_checks: Whether scenarios and attacks check their targets with a test request before
-            using them, and the backend API checks a target before creating it. False turns the checks off, for
-            example for offline runs or mocked targets. Unset leaves the process's setting unchanged; checks are on
-            by default.
+        target_health_checks: Whether scenarios and attacks check their targets before using them, and the
+            backend API checks a target before creating it. False turns the checks off, for example for offline
+            runs or mocked targets. Unset leaves the process's setting unchanged; checks are on by default.
         seed: Optional root seed for deterministic converter operations.
         operator: Name for the current operator, e.g. a team or username.
         operation: Name for the current operation.

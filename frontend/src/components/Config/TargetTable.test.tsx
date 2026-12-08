@@ -5,7 +5,7 @@ import { FluentProvider, webLightTheme } from '@fluentui/react-components'
 import { UserPreferencesProvider } from '@/hooks/useUserPreferences'
 import { useTargetCapabilityDetection } from '@/hooks/useTargetCapabilityDetection'
 import { targetsApi } from '@/services/api'
-import { makeTarget } from '@/test-utils/targetFixtures'
+import { CREDENTIALS_REJECTED, HEALTHY, makeTarget } from '@/test-utils/targetFixtures'
 import type { TargetCapabilities, TargetInstance } from '@/types'
 import {
   DEFAULT_USER_PREFERENCES,
@@ -1290,12 +1290,12 @@ describe('TargetTable', () => {
       + 'Update them through the API (PUT /api/targets/my_rejected/credentials) '
       + 'or with pyrit_scan set-target-credential my_rejected.'
     const acceptedTarget = makeTarget({
-      target_registry_name: 'my_accepted', private: true, credentials_rejected: false,
+      target_registry_name: 'my_accepted', private: true, health: HEALTHY,
     })
     const NOT_UPDATABLE_MESSAGE = 'The last request was rejected. The credentials may be expired or invalid. '
       + "This target doesn't allow credential updates, so ask whoever set it up to update them."
     const rejectedTarget = makeTarget({
-      target_registry_name: 'my_rejected', private: true, credentials_rejected: true, allow_credential_updates: true,
+      target_registry_name: 'my_rejected', private: true, health: CREDENTIALS_REJECTED, allow_credential_updates: true,
     })
     const accountTargets = [sampleTargets[0], acceptedTarget, rejectedTarget]
     const rowFor = (name: string) => within(screen.getByTestId(`target-row-${name}`))
@@ -1325,7 +1325,7 @@ describe('TargetTable', () => {
       const target = makeTarget({
         target_registry_name: 'my_rejected',
         private: isPrivate,
-        credentials_rejected: credentialsRejected,
+        health: credentialsRejected ? CREDENTIALS_REJECTED : HEALTHY,
         allow_credential_updates: updatable,
       })
       render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
@@ -1336,7 +1336,7 @@ describe('TargetTable', () => {
     })
     it('should show a key labeled Credentials accepted once a request succeeded', async () => {
       const user = userEvent.setup()
-      const target = makeTarget({ target_registry_name: 'my_target', private: true, credentials_rejected: false })
+      const target = makeTarget({ target_registry_name: 'my_target', private: true, health: HEALTHY })
       render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
 
       const row = rowFor('my_target')
@@ -1348,11 +1348,9 @@ describe('TargetTable', () => {
     })
 
     it.each([null, undefined])(
-      'should show no credential icon before the target is used (credentials_rejected: %s)',
-      (credentialsRejected: null | undefined) => {
-        const target = makeTarget({
-          target_registry_name: 'my_target', private: true, credentials_rejected: credentialsRejected,
-        })
+      'should show no credential icon before anything checks the target (health: %s)',
+      (health: null | undefined) => {
+        const target = makeTarget({ target_registry_name: 'my_target', private: true, health })
         render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
 
         const row = rowFor('my_target')
@@ -1365,7 +1363,7 @@ describe('TargetTable', () => {
     it('should explain that a target without credential updates needs its owner when the lock is clicked', async () => {
       const user = userEvent.setup()
       const target = makeTarget({
-        target_registry_name: 'team_target', credentials_rejected: true, allow_credential_updates: false,
+        target_registry_name: 'team_target', health: CREDENTIALS_REJECTED, allow_credential_updates: false,
       })
       render(<TestWrapper><TargetTable {...defaultProps} targets={[target]} /></TestWrapper>)
 
@@ -1421,7 +1419,7 @@ describe('TargetTable', () => {
           { target_registry_name: 'inner_shared', target_type: 'OpenAIChatTarget' },
           {
             target_registry_name: 'inner_mine', target_type: 'OpenAIChatTarget',
-            private: true, credentials_rejected: true,
+            private: true, health: CREDENTIALS_REJECTED,
           },
         ],
       })

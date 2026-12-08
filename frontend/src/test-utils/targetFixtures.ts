@@ -1,4 +1,28 @@
-import type { RegistryEntryOrigin, TargetCapabilities, TargetIdentifier, TargetInstance } from '../types'
+import type {
+  RegistryEntryOrigin,
+  TargetCapabilities,
+  TargetHealth,
+  TargetIdentifier,
+  TargetInstance,
+} from '../types'
+
+/** A target that answered a request. */
+export const HEALTHY: TargetHealth = {
+  status: 'healthy',
+  reason: 'The target answered a request.',
+  source: 'request',
+  observed_at: '2026-01-01T00:00:00Z',
+}
+
+/** A target whose provider rejected its credentials. */
+export const CREDENTIALS_REJECTED: TargetHealth = {
+  status: 'unhealthy',
+  problem: 'credentials_rejected',
+  reason: "The provider rejected the target's credentials (HTTP 401).",
+  status_code: 401,
+  source: 'request',
+  observed_at: '2026-01-01T00:00:00Z',
+}
 
 /**
  * Flat description of a target for tests, mirroring the old pre-slimming
@@ -25,7 +49,7 @@ export interface FlatTargetInput {
   origin?: RegistryEntryOrigin | null
   private?: boolean
   allow_credential_updates?: boolean
-  credentials_rejected?: boolean | null
+  health?: TargetHealth | null
 }
 
 export function makeTarget(flat: FlatTargetInput): TargetInstance {
@@ -53,6 +77,6 @@ export function makeTarget(flat: FlatTargetInput): TargetInstance {
     ...(flat.allow_credential_updates !== undefined
       ? { allow_credential_updates: flat.allow_credential_updates }
       : {}),
-    ...(flat.credentials_rejected !== undefined ? { credentials_rejected: flat.credentials_rejected } : {}),
+    ...(flat.health !== undefined ? { health: flat.health } : {}),
   }
 }

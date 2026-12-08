@@ -4,6 +4,7 @@
 import asyncio
 import itertools
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from pyrit.models import (
@@ -305,29 +306,36 @@ class RoundRobinTarget(PromptTarget):
             )
         return known[0]
 
-    async def _probe_health_async(self) -> TargetHealth:
+    @property
+    def health(self) -> TargetHealth | None:
         """
-        Combine the inner targets' health checks.
+        The inner targets' health, combined.
 
         A request that fails on one inner target falls back to the others, so the round robin is healthy when any
-        inner target is, and unhealthy only when every one is. Each inner target is checked again rather than
-        reusing its earlier result, since the round robin's own result is what health checks reuse.
+        inner target is, and unhealthy only when every one is. None while an inner target's health is unknown and
+        none is healthy.
+        """
+        return _combine_inner_target_health([target.health for target in self._targets])
+
+    def _record_health(self, *, health: TargetHealth, generation: int) -> None:
+        """Record nothing: a round robin's health comes from its inner targets, which record their own requests."""
+
+    async def _check_health_async(self, *, max_age_seconds: float | None) -> TargetHealth:
+        """
+        Check every inner target, and combine their results.
+
+        Args:
+            max_age_seconds (float | None): How old an inner target's reused health may be.
 
         Returns:
             TargetHealth: The combined result, with each inner target's reason when none is healthy.
         """
         results = await asyncio.gather(
-            *(check_target_health_async(target=target, max_age_seconds=0) for target in self._targets)
+            *(check_target_health_async(target=target, max_age_seconds=max_age_seconds) for target in self._targets)
         )
-        if any(result.status is TargetHealthStatus.HEALTHY for result in results):
-            return TargetHealth(status=TargetHealthStatus.HEALTHY, reason="An inner target answered a test request.")
-        status = (
-            TargetHealthStatus.UNHEALTHY
-            if all(result.status is TargetHealthStatus.UNHEALTHY for result in results)
-            else TargetHealthStatus.INCONCLUSIVE
-        )
-        reason = " ".join(f"Inner target {index}: {result.reason}" for index, result in enumerate(results, start=1))
-        return TargetHealth(status=status, reason=reason)
+        combined = _combine_inner_target_health(results)
+        assert combined is not None  # Every inner target's check has a result.
+        return combined
 
     def _next_target(self) -> PromptTarget:
         """
@@ -502,3 +510,37 @@ def _validate_behavioral_consistency(targets: list[PromptTarget]) -> None:
                     f"target 0 has {reference[param]!r}, target {i} has {actual!r}. "
                     f"All inner targets must have the same behavioral configuration."
                 )
+
+
+def _combine_inner_target_health(results: Sequence[TargetHealth | None]) -> TargetHealth | None:
+    """
+    Combine the health of a round robin's inner targets.
+
+    Args:
+        results (Sequence[TargetHealth | None]): Each inner target's health, in order, or None where it's unknown.
+
+    Returns:
+        TargetHealth | None: Healthy when any inner target is, unhealthy when every one is, None while one is
+            unknown and none is healthy, and otherwise inconclusive.
+    """
+    for index, result in enumerate(results, start=1):
+        if result is not None and result.status is TargetHealthStatus.HEALTHY:
+            return TargetHealth(
+                status=TargetHealthStatus.HEALTHY,
+                reason=f"Inner target {index}: {result.reason}",
+                observed_at=result.observed_at,
+            )
+    known = [result for result in results if result is not None]
+    if len(known) < len(results):
+        return None
+    reason = " ".join(f"Inner target {index}: {result.reason}" for index, result in enumerate(known, start=1))
+    observed_at = min(result.observed_at for result in known)
+    if all(result.status is TargetHealthStatus.UNHEALTHY for result in known):
+        problems = {result.problem for result in known}
+        return TargetHealth(
+            status=TargetHealthStatus.UNHEALTHY,
+            problem=problems.pop() if len(problems) == 1 else None,
+            reason=reason,
+            observed_at=observed_at,
+        )
+    return TargetHealth(status=TargetHealthStatus.INCONCLUSIVE, reason=reason, observed_at=observed_at)

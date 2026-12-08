@@ -21,7 +21,13 @@ from pyrit.cli._target_credentials import (
     read_target_credential_async,
 )
 from pyrit.cli.api_client import PyRITApiClient
-from pyrit.models import TargetCapabilities, TargetIdentifier
+from pyrit.models import (
+    TargetCapabilities,
+    TargetHealth,
+    TargetHealthProblem,
+    TargetHealthStatus,
+    TargetIdentifier,
+)
 from pyrit.models.catalog import TargetInstance
 
 _SECRET = "fake-secret-marker"
@@ -31,13 +37,24 @@ _ANT = CredentialSource(kind=CredentialSourceKind.ANT, ant_profile="copyrit")
 def _target(
     *, name: str = "shared", private: bool = False, rejected: bool | None = None, allowed: bool = True
 ) -> TargetInstance:
+    health = None
+    if rejected is not None:
+        health = (
+            TargetHealth(
+                status=TargetHealthStatus.UNHEALTHY,
+                problem=TargetHealthProblem.CREDENTIALS_REJECTED,
+                reason="The provider rejected the target's credentials (HTTP 401).",
+            )
+            if rejected
+            else TargetHealth(status=TargetHealthStatus.HEALTHY, reason="The target answered a request.")
+        )
     return TargetInstance(
         target_registry_name=name,
         identifier=TargetIdentifier(class_name="OpenAIChatTarget", class_module="pyrit.prompt_target"),
         capabilities=TargetCapabilities(),
         private=private,
         allow_credential_updates=allowed,
-        credentials_rejected=rejected,
+        health=health,
     )
 
 
@@ -600,8 +617,8 @@ def test_list_targets_shows_who_can_use_each_target(
 @pytest.mark.parametrize(
     ("rejected", "allowed", "expected"),
     [
-        (True, True, "update them with 'pyrit_scan set-target-credential mine'"),
-        (True, False, "doesn't allow credential updates, so ask whoever set it up"),
+        (True, True, "Update its credentials with 'pyrit_scan set-target-credential mine'."),
+        (True, False, "It doesn't allow credential updates, so ask whoever set it up."),
         (False, True, None),
         (None, True, None),
     ],
@@ -616,6 +633,6 @@ def test_list_targets_reports_rejected_credentials(
     output = capsys.readouterr().out
     assert ("Credential updates: allowed" in output) is allowed
     if expected is None:
-        assert "Credentials rejected" not in output
+        assert "set-target-credential" not in output and "ask whoever set it up" not in output
     else:
         assert expected in output

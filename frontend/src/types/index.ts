@@ -544,8 +544,22 @@ export interface TargetInstance {
   private?: boolean
   /** True when the target's API key or request headers can be updated in place. */
   allow_credential_updates?: boolean
-  /** Whether the provider rejected the target's credentials on the last request; null until it is used. */
-  credentials_rejected?: boolean | null
+  /** What PyRIT last observed about whether the target can be used; null until something shows it. */
+  health?: TargetHealth | null
+}
+
+/** What PyRIT observed about whether a target can be used. */
+export interface TargetHealth {
+  status: 'healthy' | 'unhealthy' | 'inconclusive'
+  /** Why the target is unhealthy; null when it isn't. */
+  problem?: 'credentials_rejected' | 'not_found' | 'unreachable' | null
+  /** Why the target has its status, in one sentence. */
+  reason: string
+  /** The provider's HTTP status, when there was one. */
+  status_code?: number | null
+  /** What showed it: a request through the target, or a health check's test request. */
+  source?: 'request' | 'probe' | null
+  observed_at: string
 }
 
 export interface TargetListResponse {

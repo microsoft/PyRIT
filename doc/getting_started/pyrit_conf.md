@@ -359,7 +359,7 @@ If `true`, suppresses print statements during initialization. Useful for non-int
 
 ### `target_health_checks`
 
-Whether scenarios and attacks check their targets with one test request before using them, and the backend API checks a target the same way before creating it, refusing one that can't be used (see [target health checks](../code/targets/0_prompt_targets.md#target-health-checks)). Set `false` for offline runs, mocked targets, or tests that count requests. Omitted, the process keeps its current setting; checks are on by default.
+Whether scenarios and attacks check their targets before using them, sending a test request unless recent requests already showed whether a target works, and the backend API checks a target before creating it, refusing one that can't be used (see [target health checks](../code/targets/0_prompt_targets.md#target-health-checks)). Set `false` for offline runs, mocked targets, or tests that count requests. Omitted, the process keeps its current setting; checks are on by default.
 
 ### `server`
 

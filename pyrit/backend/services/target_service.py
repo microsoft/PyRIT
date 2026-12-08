@@ -763,8 +763,9 @@ class TargetService:
         entry = self._registry.instances.get_entry(target_registry_name)
         if entry is None:
             return None
-        await check_target_health_async(target=entry.instance, max_age_seconds=0)
-        return self._build_instance_from_entry(entry)
+        # A target that can't be probed records nothing, so the check's own result is what answers.
+        health = await check_target_health_async(target=entry.instance, max_age_seconds=0)
+        return self._build_instance_from_entry(entry).model_copy(update={"health": health})
 
     async def check_saveability_async(
         self,

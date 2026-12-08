@@ -28,6 +28,7 @@ from pyrit.models import (
     ScenarioRunState,
     TargetCapabilities,
     TargetHealth,
+    TargetHealthProblem,
     TargetHealthStatus,
     TargetIdentifier,
 )
@@ -421,19 +422,33 @@ def test_print_target_list_shows_health(capsys):
 
 
 @pytest.mark.parametrize(
-    ("rejected", "allowed", "suggests_update"), [(True, True, True), (True, False, False), (None, True, False)]
+    ("problem", "allowed", "hint"),
+    [
+        (
+            TargetHealthProblem.CREDENTIALS_REJECTED,
+            True,
+            "Update its credentials with 'pyrit_scan set-target-credential mine'.",
+        ),
+        (
+            TargetHealthProblem.CREDENTIALS_REJECTED,
+            False,
+            "It doesn't allow credential updates, so ask whoever set it up.",
+        ),
+        (TargetHealthProblem.NOT_FOUND, True, None),
+    ],
 )
-def test_print_target_health_suggests_updating_rejected_credentials(capsys, rejected, allowed, suggests_update):
-    health = TargetHealth(status=TargetHealthStatus.UNHEALTHY, reason="The provider rejected it (HTTP 401).")
-    target = _make_target(
-        target_registry_name="mine", health=health, credentials_rejected=rejected, allow_credential_updates=allowed
-    )
+def test_print_target_health_says_how_to_replace_rejected_credentials(capsys, problem, allowed, hint):
+    health = TargetHealth(status=TargetHealthStatus.UNHEALTHY, problem=problem, reason="The provider refused it.")
+    target = _make_target(target_registry_name="mine", health=health, allow_credential_updates=allowed)
 
     _output.print_target_health(target=target)
 
     out = capsys.readouterr().out
-    assert "Target 'mine' is unhealthy. The provider rejected it (HTTP 401)." in out
-    assert ("pyrit_scan set-target-credential mine" in out) is suggests_update
+    assert "Target 'mine' is unhealthy. The provider refused it." in out
+    if hint is None:
+        assert "credential" not in out
+    else:
+        assert hint in out
 
 
 # ---------------------------------------------------------------------------

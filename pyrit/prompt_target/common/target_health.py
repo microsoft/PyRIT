@@ -4,7 +4,9 @@
 """
 Health checks that show, with one cheap request, whether a target can be used.
 
-A check sends the target a minimal text request and classifies the outcome:
+A target's health is state on the target (``PromptTarget.health``). Every request through it records the target
+healthy when it answers, and unhealthy when the provider rejects the credentials. A check reuses that health while
+it's recent enough, and otherwise sends the target a minimal text request and classifies the outcome:
 
 * healthy: the target answered.
 * unhealthy: the provider rejected the credentials (HTTP 401 or 403), has no such model or deployment
@@ -12,37 +14,45 @@ A check sends the target a minimal text request and classifies the outcome:
 * inconclusive: anything else, such as rate limiting (HTTP 429), a connection that failed after it was made,
   no answer within the probe's deadline, or a target that can't be probed cheaply.
 
-Only an unhealthy result stops a run. Results are cached per target and per generation of its credentials,
-and concurrent checks of one target share one probe. Probes don't go through memory, so they leave no
-conversations or attack results behind.
+Only an unhealthy target stops a run. Concurrent checks of one target share one probe. Probes don't go through
+memory, so they leave no conversations or attack results behind.
 """
 
 import asyncio
 import logging
 import socket
-import time
 import uuid
 from collections.abc import Iterable
-from dataclasses import dataclass
-from typing import cast
-from weakref import WeakKeyDictionary
+from datetime import UTC, datetime
 
 import httpx
 
 from pyrit.exceptions import TargetUnhealthyError, retry_attempt_limit
-from pyrit.models import Message, MessagePiece, TargetHealth, TargetHealthStatus, TargetIdentifier
+from pyrit.models import (
+    Message,
+    MessagePiece,
+    TargetHealth,
+    TargetHealthProblem,
+    TargetHealthSource,
+    TargetHealthStatus,
+    TargetIdentifier,
+)
 from pyrit.prompt_target.common.discover_target_capabilities import (
     _describe_error,
     _reset_probe_conversations_async,
     _status_code,
 )
-from pyrit.prompt_target.common.prompt_target import _CREDENTIAL_REJECTION_STATUS_CODES, PromptTarget
+from pyrit.prompt_target.common.prompt_target import (
+    _ANSWERED_RESPONSE_ERRORS,
+    _CREDENTIAL_REJECTION_STATUS_CODES,
+    PromptTarget,
+)
 
 logger = logging.getLogger(__name__)
 
 # Seconds a probe may take before its result is inconclusive.
 HEALTH_PROBE_TIMEOUT_SECONDS: float = 30.0
-# Seconds a result is reused. An unhealthy result is reused briefly, so a fixed target is soon checked again.
+# Seconds recorded health is reused. Unhealthy health is reused briefly, so a fixed target is soon checked again.
 RESULT_MAX_AGE_SECONDS: float = 300.0
 UNHEALTHY_RESULT_MAX_AGE_SECONDS: float = 30.0
 
@@ -57,24 +67,9 @@ _UNREACHABLE_ERRORS: tuple[type[BaseException], ...] = (
     httpx.ProxyError,
     httpx.UnsupportedProtocol,
 )
-# Reply errors that still show the target answered: a content filter block or a truncated reply.
-_ANSWERED_RESPONSE_ERRORS: frozenset[str] = frozenset({"none", "blocked", "empty"})
 _MAX_REPLY_EXCERPT_LENGTH: int = 200
 
 _checks_enabled: bool = True
-
-
-@dataclass
-class _HealthRecord:
-    """The latest health check of one target, for one version of its credentials."""
-
-    credentials_version: tuple[int, ...]
-    health: TargetHealth | None = None
-    checked_at: float = 0.0
-    probe: asyncio.Task[TargetHealth] | None = None
-
-
-_records: WeakKeyDictionary[PromptTarget, _HealthRecord] = WeakKeyDictionary()
 
 
 def configure_target_health_checks(*, enabled: bool) -> None:
@@ -109,30 +104,22 @@ def target_health_checks_enabled() -> bool:
 
 async def check_target_health_async(*, target: PromptTarget, max_age_seconds: float | None = None) -> TargetHealth:
     """
-    Check whether a target can be used, reusing a recent result.
+    Check whether a target can be used, reusing its recorded health while it's recent enough.
 
-    A result is reused while it is newer than ``max_age_seconds`` and the credentials of the target, and of any
-    inner targets, haven't changed since, so ``update_credentials`` makes the next check probe again. Concurrent
-    checks of the same target share one probe.
+    The target's health (``PromptTarget.health``) is recorded by every request through it, and by every check that
+    sends a test request. When it's unknown or older than ``max_age_seconds``, the check sends one, and concurrent
+    checks of the same target share it. Changing the target's credentials forgets its health.
 
     Args:
         target (PromptTarget): The target to check.
-        max_age_seconds (float | None): How old a reused result may be. None reuses an unhealthy result for
+        max_age_seconds (float | None): How old reused health may be. None reuses unhealthy health for
             ``UNHEALTHY_RESULT_MAX_AGE_SECONDS`` and any other for ``RESULT_MAX_AGE_SECONDS``; 0 always probes,
             unless a probe is already running.
 
     Returns:
         TargetHealth: Whether the target is healthy, unhealthy, or the check couldn't tell.
     """
-    record = _get_record(target)
-    if record.health is not None and _is_fresh(record=record, max_age_seconds=max_age_seconds):
-        return record.health
-    probe = record.probe
-    if probe is None or probe.done() or probe.get_loop() is not asyncio.get_running_loop():
-        probe = asyncio.create_task(_probe_async(target=target, record=record))
-        record.probe = probe
-    # One caller's cancellation must not cancel the probe the others are waiting for.
-    return await asyncio.shield(probe)
+    return await target._check_health_async(max_age_seconds=max_age_seconds)
 
 
 async def ensure_targets_healthy_async(
@@ -142,12 +129,12 @@ async def ensure_targets_healthy_async(
     Check the targets a run will use, and stop the run if any of them can't be used.
 
     Does nothing when health checks are off (see ``configure_target_health_checks``). Each distinct target is
-    checked once, concurrently, reusing a recent result (see ``check_target_health_async``). Inconclusive results
-    never raise.
+    checked once, concurrently, reusing its recorded health while it's recent enough (see
+    ``check_target_health_async``). Inconclusive results never raise.
 
     Args:
         targets (Iterable[PromptTarget]): The targets the run will send to.
-        max_age_seconds (float | None): How old a reused result may be. None uses the defaults; 0 always probes.
+        max_age_seconds (float | None): How old reused health may be. None uses the defaults; 0 always probes.
 
     Raises:
         TargetUnhealthyError: If any target is unhealthy, naming each unhealthy target and why.
@@ -167,21 +154,58 @@ async def ensure_targets_healthy_async(
         raise TargetUnhealthyError(unhealthy_targets=unhealthy)
 
 
-def get_last_target_health(target: PromptTarget) -> TargetHealth | None:
+async def _check_recorded_health_async(*, target: PromptTarget, max_age_seconds: float | None) -> TargetHealth:
     """
-    Get the result of the target's latest health check, without checking it.
+    Check a target that isn't composite, reusing its recorded health while it's recent enough.
 
     Args:
-        target (PromptTarget): The target.
+        target (PromptTarget): The target to check.
+        max_age_seconds (float | None): How old reused health may be.
 
     Returns:
-        TargetHealth | None: The latest result, or None when the target hasn't been checked since its
-            credentials last changed.
+        TargetHealth: The recorded health, or what a new test request showed.
     """
-    record = _records.get(target)
-    if record is None or record.credentials_version != _credentials_version(target):
-        return None
-    return record.health
+    recorded = target.health
+    if recorded is not None and _is_fresh(health=recorded, max_age_seconds=max_age_seconds):
+        return recorded
+    owner = target._health_owner()
+    probe = owner._health_probe
+    if probe is None or probe.done() or probe.get_loop() is not asyncio.get_running_loop():
+        probe = asyncio.create_task(_probe_async(target=target))
+        owner._health_probe = probe
+        # A finished probe is let go, so it can't keep the target, or the context it ran in, alive.
+        probe.add_done_callback(lambda finished: _release_probe(owner=owner, probe=finished))
+    # One caller's cancellation must not cancel the probe the others are waiting for.
+    return await asyncio.shield(probe)
+
+
+def _release_probe(*, owner: PromptTarget, probe: "asyncio.Task[TargetHealth]") -> None:
+    if owner._health_probe is probe:
+        owner._health_probe = None
+
+
+async def _probe_async(*, target: PromptTarget) -> TargetHealth:
+    """
+    Probe a target with its own health check, and record the result when the check sent a request.
+
+    Args:
+        target (PromptTarget): The target to probe.
+
+    Returns:
+        TargetHealth: The result. A probe that raises is inconclusive, so a broken check never stops a run.
+    """
+    generation = target._credential_generation
+    try:
+        health = await target._probe_health_async()
+    except Exception as error:
+        health = TargetHealth(
+            status=TargetHealthStatus.INCONCLUSIVE, reason=f"The health check failed: {_describe_error(error)}."
+        )
+    if health.source is not None:
+        target._record_health(health=health, generation=generation)
+    level = logging.WARNING if health.status is TargetHealthStatus.UNHEALTHY else logging.INFO
+    logger.log(level, "Health check of %s: %s. %s", _describe_target(target), health.status.value, health.reason)
+    return health
 
 
 async def _send_health_probe_async(*, target: PromptTarget) -> TargetHealth:
@@ -196,12 +220,18 @@ async def _send_health_probe_async(*, target: PromptTarget) -> TargetHealth:
         target (PromptTarget): The target to probe.
 
     Returns:
-        TargetHealth: The classified outcome.
+        TargetHealth: The classified outcome, without a ``source`` when the target can't be sent a test request.
     """
     if not target.capabilities.supports_responses:
-        return _inconclusive(f"{type(target).__name__} doesn't reply, so a test request can't show that it works.")
+        return TargetHealth(
+            status=TargetHealthStatus.INCONCLUSIVE,
+            reason=f"{type(target).__name__} doesn't reply, so a test request can't show that it works.",
+        )
     if frozenset({"text"}) not in target.capabilities.input_modalities:
-        return _inconclusive(f"{type(target).__name__} doesn't take text input, so it can't be sent a test request.")
+        return TargetHealth(
+            status=TargetHealthStatus.INCONCLUSIVE,
+            reason=f"{type(target).__name__} doesn't take text input, so it can't be sent a test request.",
+        )
     # Probe settings must not become the target's cached identity on first use.
     target.get_identifier()
     conversation_id = f"health-check-{uuid.uuid4()}"
@@ -219,7 +249,10 @@ async def _send_health_probe_async(*, target: PromptTarget) -> TargetHealth:
                 responses = await target.send_prompt_async(message=message)
     except TimeoutError as error:
         if deadline.expired():
-            return _inconclusive(f"The target didn't answer a test request within {timeout_s:g} seconds.")
+            return _probed(
+                status=TargetHealthStatus.INCONCLUSIVE,
+                reason=f"The target didn't answer a test request within {timeout_s:g} seconds.",
+            )
         return _classify_error(error)
     except Exception as error:
         return _classify_error(error)
@@ -242,19 +275,37 @@ def _classify_error(error: BaseException) -> TargetHealth:
     chain = _error_chain(error)
     status_code = _provider_status_code(chain)
     if status_code in _CREDENTIAL_REJECTION_STATUS_CODES:
-        return _unhealthy(
-            f"The provider rejected the target's credentials (HTTP {status_code}).", status_code=status_code
+        return _probed(
+            status=TargetHealthStatus.UNHEALTHY,
+            problem=TargetHealthProblem.CREDENTIALS_REJECTED,
+            reason=f"The provider rejected the target's credentials (HTTP {status_code}).",
+            status_code=status_code,
         )
     if status_code == 404:
-        return _unhealthy(
-            "The provider has no such model or deployment at the target's endpoint (HTTP 404).", status_code=404
+        return _probed(
+            status=TargetHealthStatus.UNHEALTHY,
+            problem=TargetHealthProblem.NOT_FOUND,
+            reason="The provider has no such model or deployment at the target's endpoint (HTTP 404).",
+            status_code=404,
         )
     if status_code == 429:
-        return _inconclusive("The provider is rate limiting requests (HTTP 429).", status_code=429)
+        return _probed(
+            status=TargetHealthStatus.INCONCLUSIVE,
+            reason="The provider is rate limiting requests (HTTP 429).",
+            status_code=429,
+        )
     unreachable = next((current for current in chain if isinstance(current, _UNREACHABLE_ERRORS)), None)
     if unreachable is not None:
-        return _unhealthy(f"The target's endpoint couldn't be reached: {_describe_error(unreachable)}.")
-    return _inconclusive(f"The test request failed: {_describe_error(error)}.", status_code=status_code)
+        return _probed(
+            status=TargetHealthStatus.UNHEALTHY,
+            problem=TargetHealthProblem.UNREACHABLE,
+            reason=f"The target's endpoint couldn't be reached: {_describe_error(unreachable)}.",
+        )
+    return _probed(
+        status=TargetHealthStatus.INCONCLUSIVE,
+        reason=f"The test request failed: {_describe_error(error)}.",
+        status_code=status_code,
+    )
 
 
 def _provider_status_code(chain: list[BaseException]) -> int | None:
@@ -289,13 +340,16 @@ def _classify_responses(responses: list[Message]) -> TargetHealth:
     """
     pieces = [piece for response in responses for piece in response.message_pieces]
     if not pieces:
-        return _inconclusive("The target returned no reply to a test request.")
+        return _probed(status=TargetHealthStatus.INCONCLUSIVE, reason="The target returned no reply to a test request.")
     failed = next((piece for piece in pieces if piece.response_error not in _ANSWERED_RESPONSE_ERRORS), None)
     if failed is not None:
         lines = str(failed.converted_value).strip().splitlines()
         excerpt = lines[0][:_MAX_REPLY_EXCERPT_LENGTH] if lines else ""
-        return _inconclusive(f"The target answered a test request with a '{failed.response_error}' error: {excerpt}")
-    return TargetHealth(status=TargetHealthStatus.HEALTHY, reason="The target answered a test request.")
+        return _probed(
+            status=TargetHealthStatus.INCONCLUSIVE,
+            reason=f"The target answered a test request with a '{failed.response_error}' error: {excerpt}",
+        )
+    return _probed(status=TargetHealthStatus.HEALTHY, reason="The target answered a test request.")
 
 
 def _error_chain(error: BaseException) -> list[BaseException]:
@@ -328,76 +382,21 @@ def _error_chain(error: BaseException) -> list[BaseException]:
     return chain
 
 
-async def _probe_async(*, target: PromptTarget, record: _HealthRecord) -> TargetHealth:
+def _is_fresh(*, health: TargetHealth, max_age_seconds: float | None) -> bool:
     """
-    Probe a target with its own health check, and record the result.
+    Check whether recorded health is recent enough to reuse.
 
     Args:
-        target (PromptTarget): The target to probe.
-        record (_HealthRecord): The record to store the result in.
+        health (TargetHealth): The recorded health.
+        max_age_seconds (float | None): The largest age to reuse, or None for the default for the health's status.
 
     Returns:
-        TargetHealth: The result. A probe that raises is inconclusive, so a broken check never stops a run.
-    """
-    try:
-        health = await target._probe_health_async()
-    except Exception as error:
-        health = _inconclusive(f"The health check failed: {_describe_error(error)}.")
-    record.health = health
-    record.checked_at = time.monotonic()
-    level = logging.WARNING if health.status is TargetHealthStatus.UNHEALTHY else logging.INFO
-    logger.log(level, "Health check of %s: %s. %s", _describe_target(target), health.status.value, health.reason)
-    return health
-
-
-def _get_record(target: PromptTarget) -> _HealthRecord:
-    """
-    Get the target's health record for its current credentials, starting a new one when they changed.
-
-    Args:
-        target (PromptTarget): The target.
-
-    Returns:
-        _HealthRecord: The record.
-    """
-    version = _credentials_version(target)
-    record = _records.get(target)
-    if record is None or record.credentials_version != version:
-        record = _HealthRecord(credentials_version=version)
-        _records[target] = record
-    return record
-
-
-def _credentials_version(target: PromptTarget) -> tuple[int, ...]:
-    """
-    Get a version of the credentials a target uses, which changes whenever they, or an inner target's, are replaced.
-
-    Args:
-        target (PromptTarget): The target.
-
-    Returns:
-        tuple[int, ...]: The credential generation of the target, then of each inner target of a composite.
-    """
-    inner_targets = cast("list[PromptTarget]", getattr(target, "inner_targets", None) or [])
-    own = target._credential_status_owner()._credential_generation
-    return (own, *(generation for inner in inner_targets for generation in _credentials_version(inner)))
-
-
-def _is_fresh(*, record: _HealthRecord, max_age_seconds: float | None) -> bool:
-    """
-    Check whether a recorded result is recent enough to reuse.
-
-    Args:
-        record (_HealthRecord): The record, with a result.
-        max_age_seconds (float | None): The largest age to reuse, or None for the default for the result's status.
-
-    Returns:
-        bool: Whether the result is recent enough.
+        bool: Whether the health is recent enough.
     """
     if max_age_seconds is None:
-        unhealthy = record.health is not None and record.health.status is TargetHealthStatus.UNHEALTHY
+        unhealthy = health.status is TargetHealthStatus.UNHEALTHY
         max_age_seconds = UNHEALTHY_RESULT_MAX_AGE_SECONDS if unhealthy else RESULT_MAX_AGE_SECONDS
-    return time.monotonic() - record.checked_at <= max_age_seconds
+    return (datetime.now(tz=UTC) - health.observed_at).total_seconds() < max_age_seconds
 
 
 def _describe_target(target: PromptTarget) -> str:
@@ -419,9 +418,13 @@ def _describe_target(target: PromptTarget) -> str:
     return f"{identifier.class_name} ({', '.join(details)})" if details else identifier.class_name
 
 
-def _unhealthy(reason: str, *, status_code: int | None = None) -> TargetHealth:
-    return TargetHealth(status=TargetHealthStatus.UNHEALTHY, reason=reason, status_code=status_code)
-
-
-def _inconclusive(reason: str, *, status_code: int | None = None) -> TargetHealth:
-    return TargetHealth(status=TargetHealthStatus.INCONCLUSIVE, reason=reason, status_code=status_code)
+def _probed(
+    *,
+    status: TargetHealthStatus,
+    reason: str,
+    problem: TargetHealthProblem | None = None,
+    status_code: int | None = None,
+) -> TargetHealth:
+    return TargetHealth(
+        status=status, problem=problem, reason=reason, status_code=status_code, source=TargetHealthSource.PROBE
+    )

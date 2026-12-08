@@ -549,7 +549,7 @@ class LiteLLMChatTarget(_ChatCompletionsToolLoopMixin, PromptTarget):
 
     def attach_reconstruction_source(self, source: object) -> None:
         """
-        Share request pacing and credential status, not behavioral configuration.
+        Share request pacing and health, not behavioral configuration.
 
         Args:
             source (object): The registered target this copy was built from.

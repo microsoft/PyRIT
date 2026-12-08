@@ -12,7 +12,7 @@ import copy
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime
 from typing import (
     TYPE_CHECKING,
@@ -29,7 +29,13 @@ from pyrit.executor.attack.core.attack_strategy import (
     AttackStrategyContextT,
     AttackStrategyResultT,
 )
-from pyrit.models import AtomicAttackIdentifier, AttackSeedGroup
+from pyrit.models import (
+    AtomicAttackIdentifier,
+    AttackSeedGroup,
+    SeedSimulatedConversation,
+    SimulatedConversationMode,
+)
+from pyrit.prompt_target import ensure_targets_healthy_async, target_health_checks_enabled
 
 if TYPE_CHECKING:
     from pyrit.prompt_target import PromptTarget
@@ -239,6 +245,53 @@ class AttackExecutor:
             self._semaphore_loop = loop
         return self._semaphore
 
+    @staticmethod
+    def get_seed_group_targets(
+        *,
+        attack: AttackStrategy[Any, Any],
+        seed_groups: Sequence[AttackSeedGroup],
+        adversarial_chat: "PromptTarget | None" = None,
+        objective_scorer: "TrueFalseScorer | None" = None,
+        overrides: Mapping[str, Any] | None = None,
+    ) -> "list[PromptTarget]":
+        """
+        Get every target that executing an attack on seed groups sends to.
+
+        These are the attack's targets for each seed group's scoring expectation (see
+        ``AttackStrategy.get_targets``) and, for a seed group with a simulated conversation, the adversarial chat
+        that writes it and plays the simulated target, plus the objective scorer's targets when the conversation is
+        generated turn by turn.
+
+        Args:
+            attack: The attack to execute.
+            seed_groups: The seed groups to execute it on.
+            adversarial_chat: The chat target that generates simulated conversations.
+            objective_scorer: The scorer that judges turn-by-turn simulated conversations.
+            overrides: Fields applied to every seed group, as ``execute_attack_from_seed_groups_async`` takes them.
+
+        Returns:
+            list[PromptTarget]: The distinct targets, the attack's objective target first.
+        """
+        takes_expectation = "expectation" in {param.name for param in fields(attack.params_type)}
+        targets: list[PromptTarget] = []
+        simulations: list[SeedSimulatedConversation] = []
+        for seed_group in seed_groups:
+            expectation = (
+                AttackParameters._resolve_seed_expectation(seed_group=seed_group, overrides=dict(overrides or {}))
+                if takes_expectation
+                else None
+            )
+            targets.extend(attack.get_targets(expectation=expectation))
+            if seed_group.simulated_conversation_config is not None:
+                simulations.append(seed_group.simulated_conversation_config)
+        if simulations and adversarial_chat is not None:
+            targets.append(adversarial_chat)
+        if objective_scorer is not None and any(
+            simulation.mode is SimulatedConversationMode.TURN_BY_TURN for simulation in simulations
+        ):
+            targets.extend(objective_scorer.get_chat_targets())
+        return list({id(target): target for target in targets}.values())
+
     async def execute_attack_from_seed_groups_async(
         self,
         *,
@@ -331,10 +384,21 @@ class AttackExecutor:
         semaphore = self._get_semaphore()
 
         async def build_params_async(*, i: int, sg: AttackSeedGroup) -> AttackParameters:
+            combined_overrides = dict(broadcast_fields)
+            if field_overrides is not None:
+                combined_overrides.update(field_overrides[i])
+            # A target that can't be used fails this seed group before its simulated conversation is generated.
+            if target_health_checks_enabled():
+                await ensure_targets_healthy_async(
+                    targets=self.get_seed_group_targets(
+                        attack=attack,
+                        seed_groups=[sg],
+                        adversarial_chat=adversarial_chat,
+                        objective_scorer=objective_scorer,
+                        overrides=combined_overrides,
+                    )
+                )
             async with semaphore:
-                combined_overrides = dict(broadcast_fields)
-                if field_overrides is not None:
-                    combined_overrides.update(field_overrides[i])
                 return await params_type.from_seed_group_async(
                     seed_group=sg,
                     adversarial_chat=adversarial_chat,

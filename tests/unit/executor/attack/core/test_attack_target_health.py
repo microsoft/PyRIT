@@ -21,8 +21,23 @@ from pyrit.executor.attack import (
     SequentialChildAttack,
 )
 from pyrit.memory import MemoryInterface
-from pyrit.models import AttackResultSelection, AttackSeedGroup, SeedObjective
-from pyrit.score import SelfAskRefusalScorer, TrueFalseCompositeScorer, TrueFalseScoreAggregator
+from pyrit.models import (
+    AnswerMatches,
+    AttackResultSelection,
+    AttackSeedGroup,
+    ScoringExpectation,
+    SeedObjective,
+    SeedPrompt,
+    SeedSimulatedConversation,
+    SimulatedConversationMode,
+)
+from pyrit.score import (
+    HarmBenchScorer,
+    SelfAskQuestionAnswerScorer,
+    SelfAskRefusalScorer,
+    TrueFalseCompositeScorer,
+    TrueFalseScoreAggregator,
+)
 
 _REQUEST = httpx.Request("POST", "https://api.example.test/v1/chat/completions")
 _VERDICT = json.dumps({"score_value": "false", "rationale": "r", "description": "d", "metadata": ""})
@@ -36,6 +51,18 @@ def _unhealthy_target() -> HealthCheckedTarget:
     target = HealthCheckedTarget()
     target.probe_errors = [_auth_error()]
     return target
+
+
+def _simulated_seed_group(
+    *, mode: SimulatedConversationMode = SimulatedConversationMode.TURN_BY_TURN
+) -> AttackSeedGroup:
+    simulation = SeedSimulatedConversation(
+        num_turns=1,
+        adversarial_chat_system_prompt=SeedPrompt(value="Generate a conversation."),
+        mode=mode,
+        use_target_tools=mode is SimulatedConversationMode.ONE_SHOT,
+    )
+    return AttackSeedGroup(seeds=[SeedObjective(value="objective"), simulation])
 
 
 @pytest.mark.usefixtures("patch_central_database", "target_health_checks_on")
@@ -85,6 +112,20 @@ class TestAttackTargetHealth:
         assert len(result.exceptions) == 2
         assert (target.probes, target.attack_requests) == (1, 0)
 
+    async def test_unhealthy_simulation_chat_fails_the_seed_group_before_it_simulates(self) -> None:
+        target, adversarial_chat = HealthCheckedTarget(), _unhealthy_target()
+
+        result = await AttackExecutor().execute_attack_from_seed_groups_async(
+            attack=PromptSendingAttack(objective_target=target),
+            seed_groups=[_simulated_seed_group()],
+            adversarial_chat=adversarial_chat,
+            objective_scorer=SelfAskRefusalScorer(chat_target=HealthCheckedTarget(reply=_VERDICT)),
+            return_partial_on_failure=True,
+        )
+
+        assert [type(error) for error in result.exceptions] == [TargetUnhealthyError]
+        assert (adversarial_chat.attack_requests, target.attack_requests) == (0, 0)
+
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_attack_sends_no_check_when_checks_are_off() -> None:
@@ -133,4 +174,55 @@ class TestGetTargets:
             ],
         )
 
-        assert sequential.get_targets() == [nominal, first, second]
+        assert sequential.get_targets() == [first, second]
+
+    @pytest.mark.parametrize(
+        ("mode", "judged"),
+        [(SimulatedConversationMode.TURN_BY_TURN, True), (SimulatedConversationMode.ONE_SHOT, False)],
+    )
+    def test_sequential_attack_reports_the_targets_that_simulate_a_childs_conversation(
+        self, mode: SimulatedConversationMode, judged: bool
+    ) -> None:
+        nominal, target, adversarial_chat, judge = (HealthCheckedTarget() for _ in range(4))
+        sequential = SequentialAttack(
+            objective_target=nominal,
+            child_attacks=[
+                SequentialChildAttack(
+                    strategy=PromptSendingAttack(objective_target=target),
+                    seed_group=_simulated_seed_group(mode=mode),
+                    adversarial_chat=adversarial_chat,
+                    objective_scorer=SelfAskRefusalScorer(chat_target=judge),
+                )
+            ],
+        )
+
+        assert sequential.get_targets() == ([target, adversarial_chat, judge] if judged else [target, adversarial_chat])
+
+    @pytest.mark.parametrize("answer_expected", [False, True])
+    def test_attack_reports_an_auxiliary_scorer_only_when_it_runs(self, answer_expected: bool) -> None:
+        target, judge, auxiliary_judge = HealthCheckedTarget(), HealthCheckedTarget(), HealthCheckedTarget()
+        attack = PromptSendingAttack(
+            objective_target=target,
+            attack_scoring_config=AttackScoringConfig(
+                objective_scorer=SelfAskQuestionAnswerScorer(chat_target=judge),
+                auxiliary_scorers=[SelfAskQuestionAnswerScorer(chat_target=auxiliary_judge)],
+            ),
+        )
+        expectation = (
+            ScoringExpectation(conditions=(AnswerMatches(correct_answer="Paris", correct_answer_label="A"),))
+            if answer_expected
+            else None
+        )
+
+        targets = attack.get_targets(expectation=expectation)
+
+        assert targets == ([target, judge, auxiliary_judge] if answer_expected else [target, judge])
+
+    def test_attack_reports_an_auxiliary_scorer_that_judges_the_objective_without_an_expectation(self) -> None:
+        target, judge = HealthCheckedTarget(), HealthCheckedTarget()
+        attack = PromptSendingAttack(
+            objective_target=target,
+            attack_scoring_config=AttackScoringConfig(auxiliary_scorers=[HarmBenchScorer(chat_target=judge)]),
+        )
+
+        assert attack.get_targets() == [target, judge]

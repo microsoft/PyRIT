@@ -58,17 +58,33 @@ def prepare_attack_scoring(
     )
     prepared = PreparedAttackScoring(objective_expectation=objective_expectation)
     for scorer in auxiliary_scorers or []:
-        selected = scorer.select_expectation(expectation=expectation)
-        conditions = selected.conditions if selected is not None else ()
-        if not all(
-            any(isinstance(condition, condition_type) for condition in conditions)
-            for condition_type in scorer.get_condition_types()
-        ):
+        if not auxiliary_scorer_applies(scorer=scorer, expectation=expectation):
             logger.debug("Skipping auxiliary scorer %s: a required condition is absent.", type(scorer).__name__)
             continue
         prepared.auxiliary_scorers.append(scorer)
-        prepared.auxiliary_expectations.append(scorer.prepare_expectation(expectation=selected))
+        prepared.auxiliary_expectations.append(
+            scorer.prepare_expectation(expectation=scorer.select_expectation(expectation=expectation))
+        )
     return prepared
+
+
+def auxiliary_scorer_applies(*, scorer: Scorer, expectation: ScoringExpectation | None) -> bool:
+    """
+    Check whether an auxiliary scorer runs for a scoring input.
+
+    Args:
+        scorer (Scorer): The auxiliary scorer.
+        expectation (ScoringExpectation | None): The scoring input.
+
+    Returns:
+        bool: True when the input has every condition the scorer requires.
+    """
+    selected = scorer.select_expectation(expectation=expectation)
+    conditions = selected.conditions if selected is not None else ()
+    return all(
+        any(isinstance(condition, condition_type) for condition in conditions)
+        for condition_type in scorer.get_condition_types()
+    )
 
 
 async def score_attack_response_async(

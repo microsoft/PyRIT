@@ -338,7 +338,7 @@ MyCustomScenario()
 # %% [markdown]
 # ## Checking a Target
 #
-# Before a scan uses its targets, the backend sends each one a test request. If the provider rejects a target's credentials, has no such model or deployment, or can't be reached, the scan fails with `TargetUnhealthyError` before it starts any attack, and the error names the target. `check-target` runs the same check on request, prints the result, and exits with 1 when the target is unhealthy. `list-targets` shows each target's latest result.
+# Before a scan uses its targets, the backend checks each one, sending a test request unless a recent request already showed whether it works. If the provider rejects a target's credentials, has no such model or deployment, or can't be reached, the scan fails with `TargetUnhealthyError` before it starts any attack, and the error names the target. `check-target` runs the same check on request, prints the result, and exits with 1 when the target is unhealthy. `list-targets` shows each target's latest result.
 #
 # ```shell
 # pyrit_scan check-target openai_chat

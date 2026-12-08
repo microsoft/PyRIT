@@ -187,6 +187,23 @@ async def test_check_health_async_checks_even_when_checks_are_off(service: Targe
     assert checked.health.status is TargetHealthStatus.UNHEALTHY
 
 
+class _UnprobedTarget(MockPromptTarget):
+    """A target whose test request could be expensive, so it isn't probed."""
+
+    _SUPPORTS_HEALTH_PROBE = False
+
+
+async def test_check_health_async_reports_why_a_target_isnt_probed(service: TargetService) -> None:
+    service._registry.instances.register(_UnprobedTarget(), name="unprobed")
+
+    checked = await service.check_health_async(target_registry_name="unprobed")
+
+    assert checked is not None
+    assert checked.health is not None
+    assert checked.health.status is TargetHealthStatus.INCONCLUSIVE
+    assert "isn't health checked" in checked.health.reason
+
+
 async def test_check_health_async_returns_none_for_an_unknown_target(service: TargetService) -> None:
     assert await service.check_health_async(target_registry_name="missing") is None
 

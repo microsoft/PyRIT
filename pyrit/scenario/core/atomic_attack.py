@@ -370,22 +370,20 @@ class AtomicAttack:
         """
         Get every target this atomic attack sends to.
 
-        These are its attack's targets and, when a remaining seed group has a simulated conversation, the
-        adversarial chat and scorer that generate it.
+        These are its attack's targets for each remaining seed group and, when a remaining seed group has a
+        simulated conversation, the adversarial chat and scorer that generate it (see
+        ``AttackExecutor.get_seed_group_targets``).
 
         Returns:
             list[PromptTarget]: The distinct targets, the objective target first.
         """
-        targets = self._attack_technique.attack.get_targets()
-        if any(
-            self._prepared_seed_groups[group.logical_id].seed_group.has_simulated_conversation
-            for group in self._seed_groups
-        ):
-            if self._adversarial_chat is not None:
-                targets.append(self._adversarial_chat)
-            if self._objective_scorer is not None:
-                targets.extend(self._objective_scorer.get_chat_targets())
-        return list({id(target): target for target in targets}.values())
+        return AttackExecutor.get_seed_group_targets(
+            attack=self._attack_technique.attack,
+            seed_groups=[self._prepared_seed_groups[group.logical_id].seed_group for group in self._seed_groups],
+            adversarial_chat=self._adversarial_chat,
+            objective_scorer=self._objective_scorer,
+            overrides=self._attack_execute_params,
+        )
 
     def drop_seed_groups_with_hashes(self, *, hashes: set[str]) -> None:
         """

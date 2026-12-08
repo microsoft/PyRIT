@@ -512,7 +512,7 @@ class OpenAITarget(PromptTarget):
 
     def attach_reconstruction_source(self, source: object) -> None:
         """
-        Share request pacing and credential status, not clients or behavioral configuration.
+        Share request pacing and health, not clients or behavioral configuration.
 
         Args:
             source (object): The registered target this copy was built from.

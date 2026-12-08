@@ -16,7 +16,7 @@ from typing import Any
 
 from pyrit.models import CapabilityName, TargetIdentifier
 from pyrit.models.catalog import RegistryEntryOrigin, TargetInstance
-from pyrit.prompt_target import PromptTarget, get_last_target_health
+from pyrit.prompt_target import PromptTarget
 
 # Capability flag names that should never be surfaced as identifier-level params:
 # they are sourced from `target_obj.capabilities` instead.
@@ -95,8 +95,7 @@ def target_object_to_instance(
         inner_targets=_build_inner_targets(target_obj),
         private=private,
         allow_credential_updates=allow_credential_updates,
-        credentials_rejected=target_obj.credentials_rejected,
-        health=get_last_target_health(target_obj),
+        health=target_obj.health,
         origin=origin,
     )
 

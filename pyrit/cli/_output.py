@@ -239,18 +239,10 @@ def print_target_list(*, items: list[TargetInstance]) -> None:
         print(f"    Account: {'Yours' if tgt.private else 'Shared'}")
         if tgt.allow_credential_updates:
             print("    Credential updates: allowed")
-        if tgt.credentials_rejected and tgt.allow_credential_updates:
-            print(
-                "    Credentials rejected by the provider on the last request; update them with "
-                f"'pyrit_scan set-target-credential {tgt.target_registry_name}'"
-            )
-        elif tgt.credentials_rejected:
-            print(
-                "    Credentials rejected by the provider on the last request; this target doesn't allow "
-                "credential updates, so ask whoever set it up"
-            )
         if tgt.health is not None:
             print(f"    Health: {tgt.health.status.value}. {tgt.health.reason}")
+            if _credentials_rejected(target=tgt):
+                print(f"    {_rejected_credentials_hint(target=tgt)}")
     print("\n" + "=" * 80)
     print(f"\nTotal targets: {len(items)}")
 
@@ -267,8 +259,38 @@ def print_target_health(*, target: TargetInstance) -> None:
         print(f"Target '{name}' has no health check result.")
         return
     print(f"Target '{name}' is {target.health.status.value}. {target.health.reason}")
-    if target.credentials_rejected and target.allow_credential_updates:
-        print(f"Update its credentials with 'pyrit_scan set-target-credential {name}'.")
+    if _credentials_rejected(target=target):
+        print(_rejected_credentials_hint(target=target))
+
+
+def _credentials_rejected(*, target: TargetInstance) -> bool:
+    """
+    Check whether the provider rejected the target's credentials.
+
+    Args:
+        target: The target.
+
+    Returns:
+        bool: True when the target is unhealthy because its credentials were rejected.
+    """
+    from pyrit.models import TargetHealthProblem
+
+    return target.health is not None and target.health.problem is TargetHealthProblem.CREDENTIALS_REJECTED
+
+
+def _rejected_credentials_hint(*, target: TargetInstance) -> str:
+    """
+    Say how to replace a target's rejected credentials.
+
+    Args:
+        target: The target.
+
+    Returns:
+        str: The command that updates them, or who to ask when the target doesn't allow updates.
+    """
+    if target.allow_credential_updates:
+        return f"Update its credentials with 'pyrit_scan set-target-credential {target.target_registry_name}'."
+    return "It doesn't allow credential updates, so ask whoever set it up."
 
 
 # ---------------------------------------------------------------------------

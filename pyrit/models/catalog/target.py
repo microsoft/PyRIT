@@ -84,19 +84,12 @@ class TargetInstance(BaseModel):
             "shared"
         ),
     )
-    credentials_rejected: bool | None = Field(
-        None,
-        description=(
-            "Whether the provider rejected the target's credentials (HTTP 401 or 403) on the last request "
-            "through it; null until a request completes or fails authentication, and after the credentials change"
-        ),
-    )
     health: TargetHealth | None = Field(
         None,
         description=(
-            "The result of the target's latest health check: one test request that shows whether the provider "
-            "rejects its credentials, has no such model or deployment, or can't be reached. Null until the target "
-            "is checked, and after its credentials change"
+            "What PyRIT last observed about whether the target can be used: from a request through it, or through "
+            "a copy of it, or from a health check's test request. Null until something shows it, and after the "
+            "target's credentials change"
         ),
     )
     origin: RegistryEntryOrigin | None = Field(

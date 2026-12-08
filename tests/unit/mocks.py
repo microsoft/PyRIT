@@ -579,7 +579,7 @@ class HealthCheckedTarget(MockPromptTarget):
 
     A health check is a request with the target's ``capability_probe_text``. ``probe_errors`` holds the outcome of
     each health check in turn (an error to raise, or None to answer), and ``failed_attack_requests`` is how many of
-    the first attack requests fail.
+    the first attack requests fail, each with ``attack_error``.
     """
 
     def __init__(self, *, reply: str = "default") -> None:
@@ -587,6 +587,7 @@ class HealthCheckedTarget(MockPromptTarget):
         self.reply = reply
         self.probe_errors: list[Exception | None] = []
         self.failed_attack_requests = 0
+        self.attack_error: Exception = RuntimeError("Transient failure")
         self.probes = 0
         self.attack_requests = 0
 
@@ -597,7 +598,7 @@ class HealthCheckedTarget(MockPromptTarget):
             error = self.probe_errors.pop(0) if self.probe_errors else None
         else:
             self.attack_requests += 1
-            error = RuntimeError("Transient failure") if self.attack_requests <= self.failed_attack_requests else None
+            error = self.attack_error if self.attack_requests <= self.failed_attack_requests else None
         if error is not None:
             raise error
         conversation_id = request.get_piece().conversation_id

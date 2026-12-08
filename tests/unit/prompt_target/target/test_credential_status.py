@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT license.
 
-"""Whether the provider rejected a target's credentials on the last request through it."""
+"""What requests through a target record about its health, and whether the provider rejected its credentials."""
 
 import asyncio
 
@@ -12,7 +12,7 @@ from unit.async_utils import TEST_WATCHDOG_SECONDS
 from unit.mocks import MockPromptTarget
 
 from pyrit.exceptions import PyritException
-from pyrit.models import Message, MessagePiece
+from pyrit.models import Message, MessagePiece, TargetHealthProblem, TargetHealthSource, TargetHealthStatus
 
 
 class _FailingTarget(MockPromptTarget):
@@ -52,6 +52,14 @@ async def _send_async(target: _FailingTarget, error: Exception | None) -> None:
             await target.send_prompt_async(message=_message())
 
 
+def _status(target: _FailingTarget) -> TargetHealthStatus | None:
+    return target.health.status if target.health is not None else None
+
+
+def _credentials_rejected(target: _FailingTarget) -> bool:
+    return target.health is not None and target.health.problem is TargetHealthProblem.CREDENTIALS_REJECTED
+
+
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
     "error",
@@ -62,29 +70,35 @@ async def _send_async(target: _FailingTarget, error: Exception | None) -> None:
         _translated_auth_error(),
     ],
 )
-async def test_an_authentication_failure_marks_credentials_rejected_until_a_request_succeeds(error: Exception) -> None:
+async def test_an_authentication_failure_marks_the_target_unhealthy_until_a_request_succeeds(error: Exception) -> None:
     target = _FailingTarget()
-    before = target.credentials_rejected
+    before = target.health
 
     await _send_async(target, error)
-    after_rejection = target.credentials_rejected
+    after_rejection = target.health
 
     await _send_async(target, None)
-    after_success = target.credentials_rejected
-    assert (before, after_rejection, after_success) == (None, True, False)
+    assert before is None
+    assert after_rejection is not None
+    assert (after_rejection.status, after_rejection.problem, after_rejection.source) == (
+        TargetHealthStatus.UNHEALTHY,
+        TargetHealthProblem.CREDENTIALS_REJECTED,
+        TargetHealthSource.REQUEST,
+    )
+    assert _status(target) is TargetHealthStatus.HEALTHY
 
 
 @pytest.mark.usefixtures("patch_central_database")
 @pytest.mark.parametrize(
     "error", [_status_error(openai.InternalServerError, 500), PyritException(status_code=429), ValueError("bad")]
 )
-async def test_other_failures_leave_the_credential_status_unchanged(error: Exception) -> None:
+async def test_other_failures_leave_the_health_unchanged(error: Exception) -> None:
     target = _FailingTarget()
     await _send_async(target, _status_error(openai.AuthenticationError, 401))
 
     await _send_async(target, error)
 
-    assert target.credentials_rejected
+    assert _credentials_rejected(target)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -95,7 +109,7 @@ async def test_a_copy_reports_into_its_source() -> None:
 
     await _send_async(copy, _status_error(openai.AuthenticationError, 401))
 
-    assert source.credentials_rejected
+    assert _credentials_rejected(source)
 
 
 def _http_status_error(status_code: int) -> httpx.HTTPStatusError:
@@ -110,19 +124,21 @@ async def test_an_http_status_error_from_the_provider_marks_credentials_rejected
 
     await _send_async(target, _http_status_error(status_code))
 
-    assert target.credentials_rejected is True
+    assert _credentials_rejected(target)
+    assert target.health is not None
+    assert target.health.status_code == status_code
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_the_credential_status_is_unknown_until_a_request_completes() -> None:
+async def test_the_health_is_unknown_until_a_request_is_answered() -> None:
     target = _FailingTarget()
-    assert target.credentials_rejected is None
+    assert target.health is None
 
     await _send_async(target, ValueError("bad"))
-    assert target.credentials_rejected is None
+    assert target.health is None
 
     await _send_async(target, None)
-    assert target.credentials_rejected is False
+    assert _status(target) is TargetHealthStatus.HEALTHY
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -144,7 +160,7 @@ async def test_a_request_in_flight_at_rotation_does_not_report_status_for_the_ne
         target._reset_credential_status()
         finish.set()
 
-    assert target.credentials_rejected is None
+    assert target.health is None
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -155,9 +171,9 @@ async def test_a_copy_made_before_rotation_does_not_report_status_for_the_new_ke
     source._reset_credential_status()
 
     await _send_async(old_copy, _http_status_error(401))
-    after_old_copy = source.credentials_rejected
+    after_old_copy = source.health
     new_copy = _FailingTarget()
     new_copy.attach_reconstruction_source(source)
     await _send_async(new_copy, None)
 
-    assert (after_old_copy, source.credentials_rejected) == (None, False)
+    assert (after_old_copy, _status(source)) == (None, TargetHealthStatus.HEALTHY)

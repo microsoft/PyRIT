@@ -230,11 +230,11 @@ function RejectedCredentialsButton({ name, canUpdate }: { name: string; canUpdat
 
 /**
  * Whether the provider accepted the target's credentials; the icon's shape carries that, not only its color.
- * A target that hasn't been used shows no icon, because nothing has checked its credentials yet.
+ * A target with no health shows no icon, because nothing has checked its credentials yet.
  */
 function CredentialsStatus({ target }: { target: TargetInstance }) {
   const styles = useTargetTableStyles()
-  if (target.credentials_rejected === true) {
+  if (target.health?.problem === 'credentials_rejected') {
     return (
       <RejectedCredentialsButton
         name={target.target_registry_name}
@@ -242,7 +242,7 @@ function CredentialsStatus({ target }: { target: TargetInstance }) {
       />
     )
   }
-  if (target.credentials_rejected !== false) {
+  if (target.health?.status !== 'healthy') {
     return null
   }
   return (

@@ -153,14 +153,20 @@ the reason, and nothing is registered or saved, since every request to the targe
 that allows credential updates, because every target is created with the credentials it uses until they're updated:
 the key or headers sent, or else the server's own. Any other result, such as a rate limit, doesn't refuse the target,
 and the response reports it in `health`. Saved targets restored at startup and targets from configuration aren't
-checked then. `health` has a `status` (`healthy`; `unhealthy` when the provider rejected the credentials, has no such
-model or deployment, or couldn't be reached; or `inconclusive`), a one-sentence `reason`, the provider's `status_code`
-when there was one, and `checked_at`. Target responses report the latest result for the target's current credentials,
-or `null`. `POST /api/targets/{id}/check-health` checks again on request, for example after
-`PUT /api/targets/{id}/credentials`.
+checked then.
 
-A scenario run checks the targets its remaining attacks use before any attack starts, and again before each retry. An
-unhealthy target fails the run with `error_type` `TargetUnhealthyError` instead of spending its retries. Set
+Target responses report in `health` what PyRIT last observed about whether the target can be used, for its current
+credentials, or `null`. Every request through the target, or through a chat copy of it, records it `healthy` when the
+target answers, and `unhealthy` when the provider rejects the credentials (HTTP 401 or 403); other failures leave
+`health` unchanged. A test request records its own result. `health` has a `status` (`healthy`, `unhealthy`, or
+`inconclusive`), a `problem` when it's unhealthy (`credentials_rejected`, `not_found` for a missing model or
+deployment, or `unreachable`), a one-sentence `reason`, the provider's `status_code` when there was one, its `source`
+(`request` or `probe`), and `observed_at`. Updating the credentials clears it. `POST /api/targets/{id}/check-health`
+sends a test request on request, for example after `PUT /api/targets/{id}/credentials`.
+
+A scenario run checks the targets its remaining attacks use before any attack starts, and again before each retry,
+reusing what recent requests showed and sending a test request only when nothing recent is known. An unhealthy target
+fails the run with `error_type` `TargetUnhealthyError` instead of spending its retries. Set
 `target_health_checks: false` in the server's configuration to turn these automatic checks off, including the one
 before creating a target, for example for offline runs; `check-health` still sends its request.
 
@@ -214,9 +220,10 @@ PUT /api/targets/my-claude/credentials
 - Keys, sensitive parameters, and header values must be ASCII. When a target is created or updated,
   surrounding whitespace is trimmed and remaining control characters are refused (400), except for
   tabs inside header values. The error names only the parameter or header.
-- Target responses report `private` and `credentials_rejected`: whether the provider answered the
-  last request through the target, or a chat copy of it, with 401 or 403. It is `null` until a
-  request using the current credentials completes or fails authentication.
+- Target responses report `private`, and in `health` whether the provider rejected the target's
+  credentials (`"problem": "credentials_rejected"`) on the latest request through the target, or a
+  chat copy of it (see Target health). It is `null` until a request using the current credentials
+  is answered or fails authentication.
 - `pyrit_scan set-target-credential` updates a target's `api_key`, or a request header with
   `--header`, from a prompt, an environment variable, or the `ant` CLI.
 - Like other targets created through the API, private targets are gone after the backend
