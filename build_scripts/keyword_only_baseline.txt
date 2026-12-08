@@ -10,7 +10,6 @@ pyrit.analytics.conversation_analytics:cosine_similarity
 pyrit.auth.azure_auth:AzureAuth.__init__
 pyrit.auth.azure_auth:get_speech_config
 pyrit.auth.azure_auth:get_speech_config_from_default_azure_credential
-pyrit.auth.copilot_authenticator:CopilotAuthenticator._create_persistent_cache
 pyrit.backend.main:SPAStaticFiles.get_response
 pyrit.backend.mappers.target_mappers:target_object_to_instance
 pyrit.backend.middleware.error_handlers:register_error_handlers.<locals>.analytics_exception_handler_async

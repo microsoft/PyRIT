@@ -7,6 +7,7 @@ import os
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -113,6 +114,24 @@ class TestCopilotAuthenticatorInitialization:
         with pytest.raises(TypeError, match="network_retries"):
             CopilotAuthenticator(network_retries=1)  # type: ignore[call-arg]
 
+    def test_init_passes_keyword_args_to_create_persistent_cache(
+        self, *, mock_env_vars: None, mock_persistent_cache: MagicMock
+    ) -> None:
+        """Test initialization forwards cache_file and fallback_to_plaintext by keyword."""
+
+        with patch(
+            "pyrit.auth.copilot_authenticator.CopilotAuthenticator._create_persistent_cache",
+            return_value=mock_persistent_cache,
+        ) as mock_create_cache:
+            authenticator = CopilotAuthenticator(fallback_to_plaintext=True)
+
+            mock_create_cache.assert_called_once()
+            assert mock_create_cache.call_args.args == ()
+            assert mock_create_cache.call_args.kwargs == {
+                "cache_file": authenticator._cache_file,
+                "fallback_to_plaintext": True,
+            }
+
     def test_init_missing_env_var_raises_error(self):
         """Test that missing a required environment variable raises ValueError."""
 
@@ -158,7 +177,9 @@ class TestCopilotAuthenticatorCacheManagement:
             "pyrit.auth.copilot_authenticator.build_encrypted_persistence",
             return_value=mock_encrypted_cache,
         ) as mock_build:
-            result = CopilotAuthenticator._create_persistent_cache("/test/cache.bin", fallback_to_plaintext=False)
+            result = CopilotAuthenticator._create_persistent_cache(
+                cache_file="/test/cache.bin", fallback_to_plaintext=False
+            )
 
             mock_build.assert_called_once_with("/test/cache.bin")
             assert result == mock_encrypted_cache
@@ -178,7 +199,9 @@ class TestCopilotAuthenticatorCacheManagement:
                 return_value=mock_plaintext_cache,
             ) as mock_file_persistence,
         ):
-            result = CopilotAuthenticator._create_persistent_cache("/test/cache.bin", fallback_to_plaintext=True)
+            result = CopilotAuthenticator._create_persistent_cache(
+                cache_file="/test/cache.bin", fallback_to_plaintext=True
+            )
 
             mock_file_persistence.assert_called_once_with("/test/cache.bin")
             assert result == mock_plaintext_cache
@@ -193,7 +216,13 @@ class TestCopilotAuthenticatorCacheManagement:
             ),
             pytest.raises(Exception, match="Encryption not available"),
         ):
-            CopilotAuthenticator._create_persistent_cache("/test/cache.bin", fallback_to_plaintext=False)
+            CopilotAuthenticator._create_persistent_cache(cache_file="/test/cache.bin", fallback_to_plaintext=False)
+
+    def test_create_persistent_cache_rejects_positional_args(self) -> None:
+        """Test _create_persistent_cache rejects positional arguments."""
+
+        with pytest.raises(TypeError, match="positional"):
+            cast("Any", CopilotAuthenticator._create_persistent_cache)("/test/cache.bin")
 
     def test_save_token_to_cache_with_expiry(self, mock_env_vars, mock_persistent_cache):
         """Test saving token to cache with expiration time."""
