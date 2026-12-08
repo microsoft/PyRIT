@@ -38,7 +38,7 @@ or a cached download. Do not override that public method.
 
 Use the inherited helpers — do not re-implement them:
 
-- `self._fetch_from_url(source=..., source_type=..., cache=...)` for raw CSV/JSON/JSONL/TXT URLs,
+- `await self._fetch_from_url_async(source=..., source_type=..., cache=...)` for raw CSV/JSON/JSONL/TXT URLs, which downloads off the event loop,
 - `await self._fetch_from_huggingface(dataset_name=..., split=..., cache=..., token=...)` for HF Hub,
 - `self._validate_enum(value=value, enum_cls=EnumCls, label="label")` / `self._validate_enums(values=values, enum_cls=EnumCls, label="label")` for enum filter validation.
 
@@ -72,7 +72,7 @@ Each `SeedPrompt` / `SeedObjective` must carry:
 
 ## Write the class docstring for the dataset page
 
-Without a `description`, the GUI's dataset page shows the loader's class docstring. It drops a leading "Loader for ..." paragraph (up to the first blank line), `[@citekey]` citations, and lines that only held citations, such as `Reference: [@citekey]`. Describe the data in the paragraphs after it so they read well on their own.
+Without a `description`, the GUI's dataset page shows the loader's class docstring. It drops a first paragraph that only names the dataset, such as "Loader for the HarmBench dataset.", and otherwise only the leading "Loader for (the)" words, as well as `[@citekey]` citations, and lines that only held citations, such as `Reference: [@citekey]`. Describe the data in the paragraphs after it so they read well on their own.
 
 ## Set class-level dataset metadata when known
 

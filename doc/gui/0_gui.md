@@ -48,7 +48,7 @@ and branch or edit conversations to try another approach. The Clippy helper belo
 when sending is disabled, including for a saved conversation. Browsing does not download providers, create an attack, or send a prompt.
 When you open a dataset from Chat, **Return to Chat** takes you back to the originating draft or saved conversation,
 including unsaved edits, media, and converter work. Unsaved edits still require saving or confirming discard.
-Filters, pagination, and the selected example survive the round trip; paging history stays with its dataset.
+Filters, pagination, and the selected seed group survive the round trip; paging history stays with its dataset.
 While viewing dataset detail, the sidebar's **Datasets** action returns to the catalog with its previous filters.
 Opening Datasets from another workspace does not select an unrelated Chat destination.
 Add an objective and
@@ -306,7 +306,7 @@ or a remote provider.
 Open a dataset to see its description, source, modalities, size, and harm categories
 above its rows. Each row is one seed group: its objective, or else its first prompt,
 tagged **Objective** or **Prompt**, with up to 500 characters of text and any images,
-audio, or video sent with that prompt. **Show full text** expands a long row, and the
+audio, or video sent with that prompt. **Show more** expands a long row, and the
 row's **>** arrow lists the other prompts stored with it, turn by turn. Search highlights
 its matches and ignores case.
 Filter by seed type, harm category, or modality; selecting a harm

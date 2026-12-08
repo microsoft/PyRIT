@@ -42,8 +42,8 @@ export default function DatasetNotLoaded({ dataset, onLoaded }: DatasetNotLoaded
         </p>
       ) : null}
       {error ? (
-        <MessageBar intent="error" data-testid="dataset-load-error">
-          <MessageBarBody>{`Couldn't load ${dataset.name}. ${error.detail}`}</MessageBarBody>
+        <MessageBar intent="error" layout="multiline" data-testid="dataset-load-error">
+          <MessageBarBody className={styles.errorBody}>{`Couldn't load ${dataset.name}. ${error.detail}`}</MessageBarBody>
         </MessageBar>
       ) : null}
       {/* The button stays mounted while loading so keyboard focus stays on it. */}

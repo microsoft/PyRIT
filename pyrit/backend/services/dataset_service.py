@@ -49,6 +49,7 @@ from pyrit.models import (
     SeedType,
 )
 from pyrit.scenario import DatasetConfiguration, DatasetSource
+from pyrit.scenario.core import DatasetFetchError
 
 logger = logging.getLogger(__name__)
 
@@ -218,8 +219,8 @@ class DatasetService:
             DatasetInfo: The dataset as listed after loading.
 
         Raises:
-            DatasetAPIException: If the selection is the unnamed population, the provider could not supply
-                the dataset (502, naming the provider's error), or the dataset is still missing from memory
+            DatasetAPIException: If the selection is the unnamed population, the provider failed to fetch
+                the dataset (502, stating the provider's error), or the dataset is still missing from memory
                 after the load.
             ValueError: If the selection key is not valid, no registered provider supplies the dataset,
                 or the provider's data is empty or invalid.
@@ -230,13 +231,12 @@ class DatasetService:
         configuration = DatasetConfiguration(sources=[DatasetSource(name=name)])
         try:
             await configuration.prepare_async(fetch=DatasetFetchPolicy.IF_MISSING)
-        except (ValueError, DatasetAPIException):
-            raise
-        except Exception as error:
+        except DatasetFetchError as error:
             logger.exception("Couldn't fetch dataset '%s' from its provider", name)
+            # The page already names the dataset, so the detail states only the provider's error.
+            cause = error.__cause__
             raise DatasetAPIException(
-                status_code=502,
-                message=f"Couldn't fetch '{name}' from its provider: {type(error).__name__}: {error}",
+                status_code=502, message=f"Its provider failed: {type(cause).__name__}: {cause}"
             ) from error
         listing = await self.list_datasets_async(loaded_only=True, selection_key=selection_key)
         loaded = next(iter(listing.items), None)
@@ -563,6 +563,7 @@ class DatasetService:
             preview=preview,
             preview_truncated=truncated,
             preview_seed_id=main.id if main else None,
+            preview_seed_type=main.seed_type if main else None,
             preview_media=preview_media,
             modalities=sorted({seed.data_type for seed in seeds}),
             seed_types=sorted({seed.seed_type for seed in seeds}),

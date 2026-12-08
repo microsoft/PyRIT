@@ -223,17 +223,34 @@ async def test_docstring_description_drops_loader_wording_and_citation_keys_asyn
 @pytest.mark.parametrize(
     ("docstring", "expected"),
     [
-        ("Loader for X.\n\nAbout X.\n\nReference: [@a2024x]", "About X."),
-        ("Loader for X, a set of prompts\nfrom the Y lab.\n\nAbout X.", "About X."),
+        ("Loader for the X dataset.\n\nAbout X.\n\nReference: [@a2024x]", "About X."),
+        ("Loader for the X-Bench Prompts dataset from HuggingFace.\n\nAbout X.", "About X."),
+        (
+            "Loader for X, a set of prompts\nfrom the Y lab.\n\nAbout X.",
+            "X, a set of prompts\nfrom the Y lab.\n\nAbout X.",
+        ),
+        (
+            "Loader for the human-translated prompts in the X dataset.\n\nAbout X.",
+            "Human-translated prompts in the X dataset.\n\nAbout X.",
+        ),
         ("About X.\nReference: [@a2024x; @b2024x].\nPaper: [@c2024x]", "About X."),
         (
             "About X.\n\nReferences:\n    - https://example.com/x\n    - [@a2024x], [@b2024x]",
             "About X.\n\nReferences:\n    - https://example.com/x",
         ),
         ("Questions come from the X paper [@a2024x].", "Questions come from the X paper."),
-        ("Loader for X.", None),
+        ("Loader for the X dataset.", None),
     ],
-    ids=["loader-line", "wrapped-loader-sentence", "marker-lines", "reference-list", "inline-citation", "nothing-left"],
+    ids=[
+        "name-only-loader-line",
+        "name-only-loader-line-from-huggingface",
+        "describing-loader-sentence",
+        "describing-loader-sentence-with-the",
+        "marker-lines",
+        "reference-list",
+        "inline-citation",
+        "nothing-left",
+    ],
 )
 async def test_description_cleaning_keeps_only_reader_text_async(docstring: str, expected: str | None) -> None:
     class _Described(_HarmBenchDataset):

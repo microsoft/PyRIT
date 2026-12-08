@@ -188,7 +188,7 @@ async def list_datasets(  # pyrit-async-suffix-exempt
         },
         502: {
             "model": ProblemDetail,
-            "description": "The provider could not supply the dataset, or it was missing from memory after loading",
+            "description": "The provider failed to fetch the dataset, or it was missing from memory after loading",
         },
     },
 )

@@ -55,6 +55,7 @@ const DETAIL: SeedExampleDetailResponse = {
   preview: 'short',
   preview_truncated: true,
   preview_seed_id: 'prompt-1',
+  preview_seed_type: 'prompt',
   preview_media: [],
   modalities: ['text', 'image_path'],
   seed_types: ['prompt', 'simulated_conversation'],
@@ -135,7 +136,6 @@ describe('SeedExampleDetail', () => {
     expect(document.querySelector('img')).toBeNull()
     expect(document.querySelector('audio')).toBeNull()
     expect(document.querySelector('video')).toBeNull()
-    expect(screen.getAllByText('Template status is not stored.').length).toBeGreaterThan(0)
     expect(screen.queryByText(/this is a template/i)).not.toBeInTheDocument()
     expect(screen.queryByText('Safe')).not.toBeInTheDocument()
     expect(screen.queryByText('License')).not.toBeInTheDocument()
@@ -185,7 +185,7 @@ describe('SeedExampleDetail', () => {
 
     mappedMediaUrl.mockClear()
     writeText.mockRejectedValueOnce(new Error('denied'))
-    await user.click(screen.getByRole('button', { name: 'Copy example ID' }))
+    await user.click(screen.getByRole('button', { name: 'Copy seed group ID' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not copy to the clipboard.')
     expect(screen.queryByRole('button', { name: 'Copied ID' })).not.toBeInTheDocument()
     expect(renderedMembers()).toEqual([CONFIG_VALUE])

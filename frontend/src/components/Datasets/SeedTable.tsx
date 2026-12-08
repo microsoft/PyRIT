@@ -5,6 +5,7 @@ import {
   Badge,
   Button,
   InfoLabel,
+  Link,
   Menu,
   MenuDivider,
   MenuItem,
@@ -23,7 +24,6 @@ import {
 import {
   ChevronDownRegular,
   ChevronRightRegular,
-  ChevronUpRegular,
   CopyRegular,
   MoreHorizontalRegular,
   TextBulletListSquareRegular,
@@ -32,7 +32,7 @@ import {
 import { useAppToast } from '@/hooks/useAppToast'
 import { useOverflowing } from '@/hooks/useOverflowing'
 import { useSeedExampleDetail } from '@/hooks/useSeedExamples'
-import type { ImportDestinationType, SeedExampleSummary, SeedPreviewMedia, SeedRecord, SeedType } from '@/types'
+import type { ImportDestinationType, SeedExampleSummary, SeedPreviewMedia, SeedRecord } from '@/types'
 import { buildSeedImport } from '@/utils/seedImport'
 
 import { SEED_TYPE_DESCRIPTIONS, SEED_TYPE_LABELS } from './seedExampleQuery'
@@ -321,8 +321,6 @@ function SeedRow({
   const fullText = expanded && item.preview_truncated && main?.data_type === 'text'
   const text = fullText && main ? main.value : item.preview
   const loadingFullText = expanded && item.preview_truncated && !detail.detail && detail.error == null && !detail.notFound
-  // Objectives are always text, so a row with one leads with it; a simulated conversation never leads a row.
-  const leadType: SeedType | null = item.objective_count > 0 ? 'objective' : item.seed_types.includes('prompt') ? 'prompt' : null
   const mediaIds = new Set(item.preview_media.map((media) => media.id))
   const showText = item.preview_seed_id == null || !mediaIds.has(item.preview_seed_id)
   const canExpand = item.preview_truncated || overflowing || expanded
@@ -370,8 +368,10 @@ function SeedRow({
                 ))}
               </div>
             ) : null}
-            <div className={styles.mainText}>
-              {leadType ? <Badge className={styles.typeTag} appearance="tint" size="small">{SEED_TYPE_LABELS[leadType]}</Badge> : null}
+            <div className={mergeClasses(styles.mainText, compact && styles.mainTextStacked)}>
+              {item.preview_seed_type ? (
+                <Badge className={styles.typeTag} appearance="tint" size="small">{SEED_TYPE_LABELS[item.preview_seed_type]}</Badge>
+              ) : null}
               {showText ? (
                 <p
                   id={textId}
@@ -396,18 +396,16 @@ function SeedRow({
               </p>
             ) : null}
             {canExpand ? (
-              <div className={styles.expandRow}>
-                <Button
-                  className={styles.touchTarget}
-                  size="small"
-                  appearance="subtle"
-                  icon={expanded ? <ChevronUpRegular /> : <ChevronDownRegular />}
-                  aria-label={expanded ? `Show less of ${rowLabel}` : `Show full text of ${rowLabel}`}
-                  aria-expanded={expanded}
-                  aria-controls={textId}
-                  onClick={toggleExpanded}
-                />
-              </div>
+              <Link
+                as="button"
+                className={styles.toggle}
+                aria-label={`${expanded ? 'Show less' : 'Show more'} of ${rowLabel}`}
+                aria-expanded={expanded}
+                aria-controls={textId}
+                onClick={toggleExpanded}
+              >
+                {expanded ? 'Show less' : 'Show more'}
+              </Link>
             ) : null}
             {compact ? (
               <div className={styles.rowFooter}>

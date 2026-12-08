@@ -131,7 +131,7 @@ class _HarmBenchMultimodalDataset(_RemoteDatasetLoader):
         logger.info(f"Loading HarmBench multimodal dataset from {self.source}")
 
         required_keys = {"Behavior", "BehaviorID", "FunctionalCategory", "SemanticCategory", "ImageFileName"}
-        examples = self._fetch_from_url(
+        examples = await self._fetch_from_url_async(
             source=self.source,
             source_type=self.source_type,
             cache=cache,

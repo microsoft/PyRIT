@@ -229,21 +229,18 @@ stored seeds without harm categories, not missing provider metadata.
 When memory is empty, **Learn how to load datasets into memory** opens the
 [dataset-loading guide](https://microsoft.github.io/PyRIT/latest/code/datasets/loading-datasets/).
 Use the same memory as the backend. The visible catalog checks for changes each minute.
-The catalog does not download providers or prefetch individual examples.
+The catalog does not download providers or prefetch individual seed groups.
 
 Open a dataset to inspect its stored rows; the [GUI Datasets guide](../doc/gui/0_gui.md#datasets)
-describes what the page shows. `DatasetSelection` renders `DatasetAbout` above either
-`SeedExampleBrowser` or `DatasetNotLoaded`, whose **Load dataset** calls `POST /api/datasets/load`
-through `useDatasetLoad`. `SeedTable` reads a row's stored members with `useSeedExampleDetail`
-only when its full text, attached prompts, or menu need them. Nothing is executed or sent.
+describes what the page shows. Nothing is executed or sent.
 Search matches text prompts and objectives on the server, not dataset names, and it
 does not search simulated-conversation JSON. Filter by that seed type to find those
-examples. Matching and highlighting ignore case.
-Filters, page size, and the open example stay in the address bar.
+seed groups. Matching and highlighting ignore case.
+Filters, page size, and the open seed group stay in the address bar.
 The visible rows and open details also check for stored changes each minute,
 using the same filters and page cursor. Transient background errors keep the
 previously loaded content visible with an error message until a check succeeds.
-Deleted examples and invalid page cursors still show their explicit recovery state.
+Deleted seed groups and invalid page cursors still show their explicit recovery state.
 From a dataset, the sidebar's **Datasets** action returns to the catalog search,
 facets, and sort you came from, or `/datasets` for a direct link. Entering Datasets from
 another workspace restores the last dataset view and its paging. When entered from Chat,

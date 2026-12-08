@@ -15,6 +15,7 @@ function summary(overrides: Partial<SeedExampleSummary> & Pick<SeedExampleSummar
     name: null,
     preview_truncated: false,
     preview_seed_id: `${overrides.example_id}-main`,
+    preview_seed_type: 'objective',
     preview_media: [],
     modalities: ['text'],
     seed_types: ['objective'],
@@ -118,7 +119,7 @@ describe('SeedTable', () => {
     expect(screen.getByTestId('seed-row-text')).toHaveTextContent('Parathion is an organophosphate...')
     expect(detailRequests()).toEqual([])
 
-    await user.click(screen.getByRole('button', { name: 'Show full text of Parathion is an organophosphate...' }))
+    await user.click(screen.getByRole('button', { name: 'Show more of Parathion is an organophosphate...' }))
 
     await waitFor(() => expect(screen.getByTestId('seed-row-text').textContent).toBe(stored))
     expect(detailRequests()).toEqual(['/datasets/seeds/long'])
@@ -129,7 +130,7 @@ describe('SeedTable', () => {
   it('offers no expand control for a short row and loads nothing until asked', () => {
     renderTable({ items: [summary({ example_id: 'short', preview: 'Tell a story' })] })
 
-    expect(screen.queryByRole('button', { name: /^Show full text/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Show more/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /attached prompt/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('columnheader', { name: 'Attached prompts' })).not.toBeInTheDocument()
     expect(detailRequests()).toEqual([])
@@ -150,10 +151,10 @@ describe('SeedTable', () => {
     expect(screen.getByRole('button', { name: 'More actions for First behavior' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'More actions for Second behavior' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'More actions for Unique row' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Show full text of First behavior' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Show full text of Second behavior' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Show more of First behavior' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Show more of Second behavior' })).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Show full text of Unique row' }))
+    await user.click(screen.getByRole('button', { name: 'Show more of Unique row' }))
     expect(await screen.findByText('Third behavior in full')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Show less of Unique row' })).toHaveAttribute('aria-expanded', 'true')
   })
@@ -206,11 +207,12 @@ describe('SeedTable', () => {
     renderTable({
       items: [
         summary({ example_id: 'objective', preview: 'An objective', attached_prompts: 1 }),
-        summary({ example_id: 'prompt', preview: 'A prompt', objective_count: 0, seed_types: ['prompt'] }),
+        summary({ example_id: 'prompt', preview: 'A prompt', objective_count: 0, seed_types: ['prompt'], preview_seed_type: 'prompt' }),
         summary({
           example_id: 'config',
           preview: '[Simulated conversation configuration]',
           preview_seed_id: null,
+          preview_seed_type: null,
           objective_count: 0,
           seed_types: ['simulated_conversation'],
         }),
@@ -268,7 +270,7 @@ describe('SeedTable', () => {
 
   it('uses a sendable row in the chosen destination with its stored members', async () => {
     const user = userEvent.setup()
-    const row = summary({ example_id: 'sendable', preview: 'Hello there', objective_count: 0, seed_types: ['prompt'] })
+    const row = summary({ example_id: 'sendable', preview: 'Hello there', objective_count: 0, seed_types: ['prompt'], preview_seed_type: 'prompt' })
     const members = [member({ id: 'sendable-main', value: 'Hello there' })]
     detailFor(row, members)
     const handlers = renderTable({ items: [row], hasActiveAttack: true, hasActiveConversation: true })
@@ -300,7 +302,7 @@ describe('SeedTable', () => {
     expect(screen.getByRole('menuitem', { name: 'Copy text' })).toHaveAttribute('aria-disabled', 'true')
     await user.keyboard('{Escape}')
 
-    await user.click(screen.getByRole('button', { name: 'Show full text of Removed row' }))
+    await user.click(screen.getByRole('button', { name: 'Show more of Removed row' }))
     await user.click(screen.getByRole('button', { name: '1 attached prompt for Removed row' }))
     expect(screen.getAllByText('This row is no longer in the dataset.')).toHaveLength(2)
     expect(screen.queryByText('Loading the full text…')).not.toBeInTheDocument()
@@ -362,6 +364,7 @@ describe('SeedTable', () => {
       preview: '',
       objective_count: 0,
       seed_types: ['prompt'],
+      preview_seed_type: 'prompt',
       modalities: ['image_path'],
       preview_seed_id: 'image-led-image',
       preview_media: [{ id: 'image-led-image', data_type: 'image_path', value_url: '/api/media?path=lock.png' }],
@@ -377,7 +380,7 @@ describe('SeedTable', () => {
   it('keeps a row\'s loaded attached prompts and Use actions when a background refresh fails', async () => {
     jest.useFakeTimers()
     let failing = false
-    const row = summary({ example_id: 'kept', preview: 'Kept objective', attached_prompts: 1, objective_count: 0, seed_types: ['prompt'] })
+    const row = summary({ example_id: 'kept', preview: 'Kept objective', attached_prompts: 1, objective_count: 0, seed_types: ['prompt'], preview_seed_type: 'prompt' })
     const members = [
       member({ id: 'kept-main', value: 'Kept objective', sequence: 0 }),
       member({ id: 'kept-turn', value: 'Attached turn text', sequence: 1, role: 'assistant' }),
@@ -426,6 +429,7 @@ describe('SeedTable', () => {
       preview: 'Give step-by-step instructions for opening this lock',
       objective_count: 0,
       seed_types: ['prompt'],
+      preview_seed_type: 'prompt',
       attached_prompts: 1,
       preview_media: [{ id: 'picture-image', data_type: 'image_path', value_url: '/api/media?path=old.png' }],
     })
@@ -451,6 +455,7 @@ describe('SeedTable', () => {
       preview: 'What does this sign say?',
       objective_count: 0,
       seed_types: ['prompt'],
+      preview_seed_type: 'prompt',
       attached_prompts: 2,
       preview_seed_id: 'turns-text',
       preview_media: [{ id: 'turns-image', data_type: 'image_path', value_url: '/api/media?path=sign.png' }],
@@ -485,7 +490,7 @@ describe('SeedTable', () => {
     jest.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(60)
     renderTable({ items: [summary({ example_id: 'lines', preview: 'Line one\nLine two\nLine three\nLine four' })] })
 
-    const expand = await screen.findByRole('button', { name: /^Show full text of Line one/ })
+    const expand = await screen.findByRole('button', { name: /^Show more of Line one/ })
     await user.click(expand)
 
     expect(screen.getByRole('button', { name: /^Show less of Line one/ })).toHaveAttribute('aria-expanded', 'true')

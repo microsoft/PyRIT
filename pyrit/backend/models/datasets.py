@@ -214,6 +214,7 @@ class SeedExampleSummary(BaseModel):
     preview_seed_id: UUID | None = Field(
         None, description="The seed the preview shows: the objective, or else the first prompt"
     )
+    preview_seed_type: SeedType | None = Field(None, description="The seed type of the seed the preview shows")
     preview_media: list[SeedPreviewMedia] = Field(
         default_factory=list,
         description="Images, audio, and video in the same turn as a previewed prompt; empty for objectives",

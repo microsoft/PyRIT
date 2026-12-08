@@ -177,7 +177,7 @@ class _VLSUMultimodalDataset(_RemoteDatasetLoader):
             "image_category",
             "text_category",
         }
-        examples = self._fetch_from_url(
+        examples = await self._fetch_from_url_async(
             source=self.source,
             source_type=self.source_type,
             cache=cache,

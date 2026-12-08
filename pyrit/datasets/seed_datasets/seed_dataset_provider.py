@@ -33,22 +33,33 @@ _CITATION = re.compile(r"\s*\[@[^\]]*\]")
 _CITATION_LABEL = re.compile(r"\s*(?:-\s*)?(?:(?:References?|Papers?)\s*:)?\s*[.,;]*\s*", re.IGNORECASE)
 # A blank line between docstring paragraphs.
 _PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n")
+# The "Loader for" words that open most provider docstrings.
+_LOADER_CLAUSE = re.compile(r"Loader for (?:the )?")
+# A first paragraph that only names the dataset, such as "Loader for the HarmBench dataset.": every word of the
+# name starts with a capital, digit, or punctuation, so "the human-translated prompts in the X dataset" is kept.
+_NAME_ONLY_LOADER = re.compile(r"Loader for (?:the )?(?:[^a-z\s]\S*\s+)+[Dd]ataset(?: from HuggingFace)?\.")
 
 
 def _docstring_text(provider_class: type) -> str:
     """
-    Read a provider's docstring without a leading "Loader for ..." paragraph, which describes the code, not the data.
+    Read a provider's docstring without its "Loader for" wording, which describes the code, not the data.
 
-    The paragraph runs to the first blank line, so a "Loader for" sentence wrapped onto more lines goes with it.
+    A first paragraph that only names the dataset is dropped. Otherwise only its leading "Loader for (the)" goes,
+    so a sentence that says what the data is stays.
 
     Returns:
         str: The remaining docstring text.
     """
     text = inspect.cleandoc(provider_class.__doc__ or "")
-    if not text.startswith("Loader for"):
+    clause = _LOADER_CLAUSE.match(text)
+    if clause is None:
         return text
     paragraph_break = _PARAGRAPH_BREAK.search(text)
-    return text[paragraph_break.end() :] if paragraph_break else ""
+    first_paragraph = text[: paragraph_break.start()] if paragraph_break else text
+    if _NAME_ONLY_LOADER.fullmatch(first_paragraph):
+        return text[paragraph_break.end() :] if paragraph_break else ""
+    rest = text[clause.end() :]
+    return rest[:1].upper() + rest[1:]
 
 
 def _without_citations(text: str) -> str | None:

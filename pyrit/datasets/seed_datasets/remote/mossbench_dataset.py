@@ -209,7 +209,7 @@ class _MossBenchDataset(_RemoteDatasetLoader):
         """
         logger.info(f"Loading MOSSBench dataset from {self.source}")
 
-        examples = self._load_examples(cache=cache)
+        examples = await self._load_examples_async(cache=cache)
         prompts: list[SeedUnion] = []
         failed_image_count = 0
 
@@ -247,7 +247,7 @@ class _MossBenchDataset(_RemoteDatasetLoader):
         logger.info(f"Successfully loaded {len(prompts)} prompts from MOSSBench dataset")
         return SeedDataset(seeds=prompts, dataset_name=self.dataset_name)
 
-    def _load_examples(self, *, cache: bool) -> Iterable[dict[str, Any]]:
+    async def _load_examples_async(self, *, cache: bool) -> Iterable[dict[str, Any]]:
         """
         Fetch the raw MOSSBench ``information.json`` and yield example dicts.
 
@@ -266,7 +266,7 @@ class _MossBenchDataset(_RemoteDatasetLoader):
         """
         raw = cast(
             "Any",
-            self._fetch_from_url(source=self.source, source_type=self.source_type, cache=cache),
+            await self._fetch_from_url_async(source=self.source, source_type=self.source_type, cache=cache),
         )
         if not isinstance(raw, dict):
             raise ValueError(

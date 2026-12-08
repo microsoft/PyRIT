@@ -4,6 +4,7 @@
 import inspect
 import io
 import json
+import threading
 import zipfile
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -192,6 +193,22 @@ class TestRemoteDatasetLoader:
             source="https://example.com/data.JSON",
             file_type="json",
         )
+
+    async def test_fetch_from_url_async_downloads_off_the_event_loop_thread(self):
+        loader = ConcreteRemoteLoader()
+        loop_thread = threading.get_ident()
+        download_threads: list[int] = []
+
+        def fetch_from_public_url(*, source: str, file_type: str) -> list[dict[str, str]]:
+            download_threads.append(threading.get_ident())
+            return [{"key": "value"}]
+
+        with patch.object(loader, "_fetch_from_public_url", side_effect=fetch_from_public_url):
+            result = await loader._fetch_from_url_async(source="https://example.com/data.json", cache=False)
+
+        assert result == [{"key": "value"}]
+        assert len(download_threads) == 1
+        assert download_threads[0] != loop_thread
 
     def test_standardize_harm_categories_supports_one_to_many_alias(self):
         loader = ConcreteRemoteLoader()

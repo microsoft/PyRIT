@@ -11,7 +11,7 @@ import { useOverflowing } from '@/hooks/useOverflowing'
 import type { DatasetInfo } from '@/types'
 
 import { useDatasetAboutStyles } from './DatasetAbout.styles'
-import { counted, httpsUrl, shortUrl, storedModalities } from './datasetFacts'
+import { httpsUrl, shortUrl, storedModalities, storedSize } from './datasetFacts'
 
 interface DatasetAboutProps {
   readonly dataset: DatasetInfo
@@ -37,17 +37,11 @@ function SizeFact({ dataset }: { dataset: DatasetInfo }) {
     if (size.length === 0) return null
     return <Fact term="Size">{`${size.join(', ')} (not loaded)`}</Fact>
   }
-  const objectives = dataset.objective_rows ?? 0
-  const prompts = dataset.prompt_rows ?? 0
-  const rows = [
-    ...(objectives > 0 ? [counted(objectives, 'objective')] : []),
-    ...(prompts > 0 || objectives === 0 ? [counted(prompts, 'prompt')] : []),
-  ]
-  const attached = dataset.attached_prompts ?? 0
+  const { rows, attached } = storedSize(dataset)
   return (
     <Fact term="Size">
-      <span>{rows.join(', ')}</span>
-      {attached > 0 ? <span className={styles.secondary}>{counted(attached, 'attached prompt')}</span> : null}
+      <span>{rows}</span>
+      {attached ? <span className={styles.secondary}>{attached}</span> : null}
     </Fact>
   )
 }

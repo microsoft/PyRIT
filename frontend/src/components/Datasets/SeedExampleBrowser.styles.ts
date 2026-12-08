@@ -28,7 +28,9 @@ export const useSeedExampleBrowserStyles = makeStyles({
     paddingTop: tokens.spacingVerticalS,
     paddingBottom: tokens.spacingVerticalS,
     backgroundColor: WORKSPACE_CANVAS_BACKGROUND,
+    // On a narrow screen the stacked search and filters would cover much of the rows, so they scroll away.
     [NARROW_VIEWPORT_QUERY]: {
+      position: 'static',
       alignItems: 'stretch',
     },
   },

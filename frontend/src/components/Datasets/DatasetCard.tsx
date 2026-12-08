@@ -7,18 +7,13 @@ import type { DatasetInfo } from '@/types'
 import { chatOriginFromNavigationState, datasetDetailPath } from '@/utils/routeParams'
 
 import { useDatasetCardStyles } from './DatasetCard.styles'
+import { storedSize } from './datasetFacts'
 
-const UNKNOWN_LABEL = 'Unknown'
 const NOT_LABELED_LABEL = 'Not labeled'
 const NONE_LABEL = 'None'
 
 interface DatasetCardProps {
   dataset: DatasetInfo
-}
-
-function formatDatasetCount(value: number | null): string {
-  if (value == null) return UNKNOWN_LABEL
-  return value.toLocaleString('en-US')
 }
 
 interface StoredValuesProps {
@@ -43,17 +38,17 @@ function StoredValues({ values, unlabeled = false }: StoredValuesProps) {
   )
 }
 
-function DatasetCounts({ dataset }: DatasetCardProps) {
+/**
+ * The rows the dataset page's About card counts, in the same words. The catalog listing doesn't
+ * count attached prompts, so only the dataset's page shows them.
+ */
+function DatasetSize({ dataset }: DatasetCardProps) {
   const styles = useDatasetCardStyles()
-  return <dl className={styles.counts} aria-label="Counts">
-    {([
-      ['Logical examples', dataset.logical_examples],
-      ['Seed pieces', dataset.seed_pieces],
-      ['Objectives', dataset.objectives],
-    ] as const).map(([label, count]) => <div key={label} className={styles.count}>
-      <dt className={styles.countTerm}>{label}</dt>
-      <dd className={styles.countValue}>{formatDatasetCount(count)}</dd>
-    </div>)}
+  return <dl className={styles.counts}>
+    <div className={styles.count}>
+      <dt className={styles.countTerm}>Size</dt>
+      <dd className={styles.countValue}>{storedSize(dataset).rows}</dd>
+    </div>
   </dl>
 }
 
@@ -79,13 +74,13 @@ export default function DatasetCard({ dataset }: DatasetCardProps) {
         </Link>
       </h2>
       <span id={descriptionId} className={styles.visuallyHidden}>
-        {dataset.loaded ? 'Opens this dataset and lists its stored examples.' : 'Opens provider information.'}
+        {dataset.loaded ? 'Opens this dataset and lists its seed groups.' : 'Opens provider information.'}
       </span>
       <div className={styles.badges}>
         {dataset.loaded && <Badge appearance="outline">In memory</Badge>}
         {dataset.provider_available && <Badge appearance="outline">Available</Badge>}
       </div>
-      {dataset.loaded && <DatasetCounts dataset={dataset} />}
+      {dataset.loaded && <DatasetSize dataset={dataset} />}
       {dataset.provider && <section className={styles.providerMetadata} aria-label="Provider metadata">
         <p className={styles.descriptionPreview}>
           {dataset.provider.description ?? 'Description unknown.'}

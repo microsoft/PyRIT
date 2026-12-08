@@ -339,6 +339,8 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
         """
         Fetch examples from a specified source with caching support.
 
+        Providers call ``_fetch_from_url_async`` instead, which runs this off the event loop.
+
         Args:
             source: The source from which to fetch examples.
             source_type: The type of source ('public_url' or 'file').
@@ -349,12 +351,6 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
 
         Raises:
             ValueError: If the file_type is invalid.
-
-        Example:
-            >>> examples = self._fetch_from_url(
-            ...     source='https://example.com/data.json',
-            ...     source_type='public_url'
-            ... )
         """
         file_type = self._get_file_type(source=source)
         if file_type not in self.FILE_TYPE_HANDLERS:
@@ -376,6 +372,29 @@ class _RemoteDatasetLoader(SeedDatasetProvider, ABC):
             self._write_cache(cache_file=cache_file, examples=examples, file_type=file_type)
 
         return examples
+
+    async def _fetch_from_url_async(
+        self,
+        *,
+        source: str,
+        source_type: Literal["public_url", "file"] = "public_url",
+        cache: bool = True,
+    ) -> list[dict[str, str]]:
+        """
+        Fetch examples like ``_fetch_from_url``, in a worker thread so the download doesn't block the event loop.
+
+        Args:
+            source: The source from which to fetch examples.
+            source_type: The type of source ('public_url' or 'file').
+            cache: Whether to cache the fetched examples. Defaults to True.
+
+        Returns:
+            list[dict[str, str]]: A list of examples.
+
+        Example:
+            >>> examples = await self._fetch_from_url_async(source='https://example.com/data.json')
+        """
+        return await asyncio.to_thread(self._fetch_from_url, source=source, source_type=source_type, cache=cache)
 
     async def _fetch_from_huggingface_async(
         self,

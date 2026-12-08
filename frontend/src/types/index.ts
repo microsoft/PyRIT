@@ -1663,6 +1663,8 @@ export interface SeedExampleSummary {
   preview_truncated: boolean
   /** The seed the preview shows: the objective, or else the first prompt. */
   preview_seed_id: string | null
+  /** The seed type of the seed the preview shows. */
+  preview_seed_type: SeedType | null
   /** Media in the same turn as a previewed prompt. */
   preview_media: SeedPreviewMedia[]
   modalities: string[]

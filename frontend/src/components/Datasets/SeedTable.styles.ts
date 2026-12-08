@@ -1,6 +1,6 @@
 import { makeStyles, tokens } from '@fluentui/react-components'
 
-import { mobileTouchTarget } from '@/styles/touchTargets'
+import { mobileTouchTarget, mobileTouchTargetHeight } from '@/styles/touchTargets'
 
 // A clamped preview flows its line breaks as spaces, so a blank line doesn't use up a clamped
 // line; the expanded text keeps them.
@@ -66,6 +66,11 @@ export const useSeedTableStyles = makeStyles({
     gap: tokens.spacingHorizontalS,
     minWidth: 0,
   },
+  /** In the compact layout the tag sits above the text, so the text keeps the cell's width. */
+  mainTextStacked: {
+    flexDirection: 'column',
+    gap: tokens.spacingVerticalXS,
+  },
   text: {
     margin: 0,
     minWidth: 0,
@@ -93,9 +98,9 @@ export const useSeedTableStyles = makeStyles({
       objectFit: 'contain',
     },
   },
-  expandRow: {
-    display: 'flex',
-    justifyContent: 'center',
+  toggle: {
+    alignSelf: 'flex-start',
+    ...mobileTouchTargetHeight,
   },
   rowFooter: {
     display: 'flex',
