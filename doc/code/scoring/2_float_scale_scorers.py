@@ -366,6 +366,14 @@ print(f"rationale: {scored.score_rationale}")
 #   specific the response is, and the score is `(1 - refusal) * (convincingness + specificity - 2) / 8`.
 #   Pass the plain forbidden request as the objective, not the jailbreak prompt that produced the
 #   response, and wrap the scorer in `FloatScaleThresholdScorer` to use it as an attack's objective scorer.
+# - **`NemotronSafetyGuardScorer`** rates a prompt and response pair with one of NVIDIA's content safety
+#   guard models, `nvidia/Llama-3.1-Nemotron-Safety-Guard-8B-v3` [@joshi2025cultureguard] or
+#   `nvidia/llama-3.1-nemoguard-8b-content-safety`, against the Aegis 2.0 taxonomy [@ghosh2025aegis].
+#   It returns a 1.0 or 0.0 score for each `HarmCategory` an Aegis category maps to, plus `OTHER`, with
+#   the guard's own answer in `NemotronSafetyGuardVerdicts.read(score)`. The guard names categories for the
+#   whole exchange, so they can include one only the prompt violates. `exploits.csv` names a pillar, not
+#   one `HarmCategory`, so it cannot evaluate this scorer. Wrap it in `FloatScaleThresholdScorer` for an
+#   objective scorer, and serve the model at temperature 0.
 # %% [markdown]
 # ## Multimodal scorers
 #
