@@ -251,7 +251,9 @@ from starting can be deleted.
 - `PUT /api/saved-entries/{kind}/{name}` - Change a saved entry: send back the `recipe` GET returned, changed, as
   `{"expected_version": "<version>", "recipe": {...}}`. A target changes its `params` and `auth_mode`, and a converter
   or scorer its `params`; a technique changes anything its create request takes except its name, attack type, and
-  `persist`. Its name, class or attack type, and who saved it stay the same, and it stays saved (**422** otherwise).
+  `persist`. A converter copy's `params` are its changes, and it stays a copy of the converter its `source` names,
+  rebuilt from that converter as it is now (**400** while that converter isn't registered). Its name, class or attack
+  type, and who saved it stay the same, and it stays saved (**422** otherwise).
   The entry is rebuilt through the API that creates one, so the same checks and codes apply, such as the typed **400**
   for settings that can't be saved. The running entry is replaced; registered entries that hold it keep its old
   settings until the next apply or restart, and the response lists them in `still_using_old`. An entry that wasn't

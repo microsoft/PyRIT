@@ -30,6 +30,7 @@ from pyrit.backend.models.techniques import CreateTechniqueRequest
 from pyrit.backend.services import get_converter_service, get_target_service
 from pyrit.backend.services.component_lifecycle import release_component_async
 from pyrit.backend.services.saved_entries import REGISTRIES_BY_KIND, hold_saved_entry_lock_async
+from pyrit.backend.services.saved_entry_restore import saved_copy_source
 from pyrit.backend.services.scorer_service import get_scorer_service
 from pyrit.backend.services.technique_service import get_technique_service
 from pyrit.models import ComponentIdentifier, Identifiable
@@ -45,7 +46,7 @@ from pyrit.models.catalog import (
 from pyrit.registry import SavedEntryReplacement, SavedEntryStorageError, is_visible_to_caller
 from pyrit.registry.file_document_storage import DocumentConflictError, DocumentStorageUnavailableError
 from pyrit.registry.instance_registry import registry_entry_origin
-from pyrit.registry.registry_recipe_restore import RegistryRecipeRestorer
+from pyrit.registry.registry_recipe_restore import RecipeRejectedError, RegistryRecipeRestorer
 from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
 
 if TYPE_CHECKING:
@@ -128,7 +129,8 @@ class SavedEntryService:
 
         The running entry is removed while it's rebuilt and put back if the edit fails. Registered entries that hold
         it keep the old object until the next apply or restart. An entry that hadn't been restored is only saved; the
-        next apply or restart restores it. The name, the class or attack type, and who saved it stay the same.
+        next apply or restart restores it. The name, the class or attack type, the converter a copy copies, and who
+        saved it stay the same.
 
         Args:
             kind (RegistryRecipeKind): The kind of entry.
@@ -151,7 +153,8 @@ class SavedEntryService:
             SavedEntryConflictError: If the new settings conflict with another entry, as for a new entry.
             SavedEntryStorageError: If storage can't be read or written.
             PermissionError: If the new settings need an administrator, as for a new entry.
-            ValueError: If the new settings aren't valid, as for a new entry.
+            ValueError: If the new settings aren't valid, as for a new entry, or the converter a saved copy copies
+                isn't registered.
         """
         singular = _singular(kind)
         storage = RegistryRecipeStorage(kind=kind, source=recipes_source)
@@ -332,8 +335,9 @@ async def _rebuild_async(
     Build an edited entry through the API that creates one, overwriting its recipe and registering it.
 
     Raises:
-        SavedEntryRequestError: If the recipe changes the name, class, attack type, or who saved the entry, or holds
-            fields a saved entry of the kind doesn't have.
+        SavedEntryRequestError: If the recipe changes the name, class, attack type, the converter a copy copies, or
+            who saved the entry, or holds fields a saved entry of the kind doesn't have.
+        ValueError: If the converter a saved copy copies isn't registered, so the copy can't be rebuilt.
     """
     singular = _singular(kind)
     owner = stored.owner
@@ -361,6 +365,11 @@ async def _rebuild_async(
                 raise SavedEntryRequestError(
                     f"A saved {singular}'s class can't change. Delete it and save a new one instead."
                 )
+        # A copy is rebuilt from the converter it copies, so that stays the same, as the class does.
+        if kind is RegistryRecipeKind.CONVERTERS and changes.pop("source", stored.source) != stored.source:
+            raise SavedEntryRequestError(
+                "A saved converter's source can't change. Delete it and save a new one instead."
+            )
         params = changes.pop("params", {})
         # A target's auth mode sits beside its params, as in the create request; one left out stays as saved.
         auth_mode = changes.pop("auth_mode", stored.auth_mode) if kind is RegistryRecipeKind.TARGETS else None
@@ -387,9 +396,20 @@ async def _rebuild_async(
                 replacing=replacing,
             )
         elif kind is RegistryRecipeKind.CONVERTERS:
-            converter = CreateConverterRequest(name=name, type=stored.class_name, params=params, persist=True)
+            fields: dict[str, Any] = {"name": name, "type": stored.class_name, "params": params, "persist": True}
+            if stored.source is not None:
+                try:
+                    source = saved_copy_source(name=stored.source, params=params)
+                except RecipeRejectedError as error:
+                    # A missing converter is refused as a new copy of it would be.
+                    raise ValueError(str(error)) from error
+                # A copy holds only its changes, so it's rebuilt from the converter it copies, as restore rebuilds it.
+                fields |= {"params": {}, "source": source}
             await get_converter_service().create_converter_async(
-                request=converter, owner=owner, recipes_source=recipes_source, replacing=replacing
+                request=CreateConverterRequest.model_validate(fields),
+                owner=owner,
+                recipes_source=recipes_source,
+                replacing=replacing,
             )
         else:
             scorer = CreateScorerRequest(name=name, type=stored.class_name, params=params, persist=True)

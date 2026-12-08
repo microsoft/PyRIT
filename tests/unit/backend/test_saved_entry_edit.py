@@ -40,6 +40,7 @@ from pyrit.models.catalog import (
     RestoreFailureReason,
     SavedEntryOwner,
 )
+from pyrit.models.component_spec import SourceInstanceSpec
 from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.registry import (
     AttackTechniqueRegistry,
@@ -114,6 +115,29 @@ async def _save_replace(root: Path) -> None:
     await ConverterService().create_converter_async(
         request=CreateConverterRequest(
             name="cat_replace", type="SearchReplaceConverter", params={"pattern": "cat", "replace": "dog"}, persist=True
+        ),
+        owner=ADA,
+        recipes_source=str(root),
+    )
+
+
+def _register_startup_replace() -> SearchReplaceConverter:
+    startup = SearchReplaceConverter(pattern="cat", replace="dog")
+    with registration_origin(RegistryEntryOrigin.CONFIGURATION):
+        ConverterRegistry.get_registry_singleton().instances.register(startup, name="startup_replace")
+    return startup
+
+
+async def _save_copy(root: Path) -> None:
+    startup = _register_startup_replace()
+    await ConverterService().create_converter_async(
+        request=CreateConverterRequest(
+            name="bird_replace",
+            type="SearchReplaceConverter",
+            persist=True,
+            source=SourceInstanceSpec(
+                source_name="startup_replace", source_hash=startup.get_identifier().hash, params={"replace": "bird"}
+            ),
         ),
         owner=ADA,
         recipes_source=str(root),
@@ -204,6 +228,90 @@ async def test_an_administrator_changes_a_saved_target_and_who_saved_it_stays_in
     assert saved["owner"] == {"oid": ADA.oid, "name": "Ada"}
     target = TargetRegistry.get_registry_singleton().instances.get("saved_chat")
     assert target._model_name == "gpt-4o-mini"  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("send_source", [True, False])
+async def test_an_administrator_changes_a_saved_copy_and_a_restart_rebuilds_it_from_its_source(
+    tmp_path: Path, send_source: bool
+) -> None:
+    await _save_copy(tmp_path)
+    details = await _read(tmp_path, CONVERTERS, "bird_replace")
+    assert details.recipe == {
+        "schema_version": 1,
+        "class_module": "pyrit.converter.search_replace_converter",
+        "class_name": "SearchReplaceConverter",
+        "params": {"replace": "bird"},
+        "source": "startup_replace",
+    }
+    recipe = {**details.recipe, "params": {"replace": "fish"}}
+    if not send_source:
+        del recipe["source"]
+
+    edited = await _edit(tmp_path, CONVERTERS, "bird_replace", version=details.version, recipe=recipe)
+
+    assert json.loads(_file(tmp_path, CONVERTERS, "bird_replace").read_text()) == {
+        "schema_version": 1,
+        "class_module": "pyrit.converter.search_replace_converter",
+        "class_name": "SearchReplaceConverter",
+        "params": {"replace": "fish"},
+        "source": "startup_replace",
+        "owner": {"oid": ADA.oid, "name": "Ada"},
+    }
+    assert (edited.running, edited.still_using_old) == (True, [])
+    copy = ConverterRegistry.get_registry_singleton().instances.get("bird_replace")
+    assert (copy.get_identifier().params["pattern"], copy.get_identifier().params["replace_list"]) == ("cat", ["fish"])
+    ConverterRegistry.reset_registry_singleton()
+    _register_startup_replace()
+    assert (await _restore(tmp_path)).failures == []
+    restored = ConverterRegistry.get_registry_singleton().instances.get("bird_replace")
+    assert restored.get_identifier().params["replace_list"] == ["fish"]
+
+
+@pytest.mark.parametrize("source", ["other_replace", None])
+async def test_a_saved_copy_keeps_the_converter_it_copies(tmp_path: Path, source: str | None) -> None:
+    await _save_copy(tmp_path)
+    instances = ConverterRegistry.get_registry_singleton().instances
+    with registration_origin(RegistryEntryOrigin.CONFIGURATION):
+        instances.register(SearchReplaceConverter(pattern="dog", replace="cat"), name="other_replace")
+    old = instances.get("bird_replace")
+    details = await _read(tmp_path, CONVERTERS, "bird_replace")
+    before = _file(tmp_path, CONVERTERS, "bird_replace").read_bytes()
+
+    with pytest.raises(SavedEntryRequestError) as refusal:
+        await _edit(
+            tmp_path,
+            CONVERTERS,
+            "bird_replace",
+            version=details.version,
+            recipe={**details.recipe, "source": source, "params": {"pattern": "cat", "replace": "fish"}},
+        )
+
+    assert str(refusal.value) == "A saved converter's source can't change. Delete it and save a new one instead."
+    assert _file(tmp_path, CONVERTERS, "bird_replace").read_bytes() == before
+    assert instances.get("bird_replace") is old
+
+
+async def test_a_saved_copy_whose_converter_isnt_registered_cant_change(tmp_path: Path) -> None:
+    await _save_copy(tmp_path)
+    ConverterRegistry.reset_registry_singleton()
+    failures = (await _restore(tmp_path)).failures
+    assert [(failure.name, failure.reason) for failure in failures] == [
+        ("bird_replace", RestoreFailureReason.MISSING_DEPENDENCY)
+    ]
+    details = await _read(tmp_path, CONVERTERS, "bird_replace")
+    before = _file(tmp_path, CONVERTERS, "bird_replace").read_bytes()
+
+    with pytest.raises(ValueError, match="^Copies converter 'startup_replace', which doesn't exist.$"):
+        await _edit(
+            tmp_path,
+            CONVERTERS,
+            "bird_replace",
+            version=details.version,
+            recipe={**details.recipe, "params": {"replace": "fish"}},
+        )
+
+    assert _file(tmp_path, CONVERTERS, "bird_replace").read_bytes() == before
+    assert ConverterRegistry.get_registry_singleton().instances.get("bird_replace") is None
 
 
 async def test_a_saved_scorer_and_technique_change_through_their_create_checks(tmp_path: Path) -> None:
@@ -324,7 +432,7 @@ async def test_an_edit_needs_the_version_it_read_and_an_administrator(tmp_path: 
     [
         ({"class_name": "ROT13Converter"}, "A saved converter's class can't change."),
         ({"owner": {"oid": BEN_OID, "name": "Ben"}}, "Who saved a saved converter can't change"),
-        ({"source": "other"}, "Only the params of a saved converter"),
+        ({"source": "other"}, "A saved converter's source can't change."),
         ({"auth_mode": "identity"}, "Only the params of a saved converter"),
         ({"params": None}, "A saved converter's params must be an object."),
     ],

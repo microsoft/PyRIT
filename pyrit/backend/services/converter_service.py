@@ -498,6 +498,7 @@ class ConverterService:
                 private_references=private_references,
                 owner=owner,
                 recipes_source=recipes_source,
+                replacing=replacing,
             )
         converter_cls, params = await self._prepare_saved_params_async(
             converter_type=request.type, params=request.params
@@ -536,6 +537,7 @@ class ConverterService:
         private_references: dict[str, str],
         owner: SavedEntryOwner | None,
         recipes_source: str | None,
+        replacing: SavedEntryReplacement | None = None,
     ) -> ConverterInstance:
         """
         Build a copy of a registered converter with the requested changes, save it, then register it as saved.
@@ -595,6 +597,7 @@ class ConverterService:
             register=lambda metadata: self._registry.instances.register(
                 converter_obj, name=name, metadata={**creator, **metadata}
             ),
+            replacing=replacing,
         )
         return converter
 

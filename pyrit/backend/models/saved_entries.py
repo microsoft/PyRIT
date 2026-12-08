@@ -54,8 +54,9 @@ class UpdateSavedEntryRequest(BaseModel):
     recipe: dict[str, Any] = Field(
         ...,
         description=(
-            "The recipe GET returned, changed. A target, converter, or scorer changes its params; a technique changes "
-            "anything its create request takes except its name, attack type, and persist."
+            "The recipe GET returned, changed. A target, converter, or scorer changes its params, and a converter copy "
+            "keeps its source; a technique changes anything its create request takes except its name, attack type, "
+            "and persist."
         ),
     )
 
