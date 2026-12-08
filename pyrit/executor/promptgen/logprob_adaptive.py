@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 
-class AdaptiveTokenizer(Protocol):
+class LogprobAdaptiveTokenizer(Protocol):
     """Minimal tokenizer contract; callers supply the tokenizer matching their endpoint."""
 
     def encode(self, text: str) -> list[int]:
@@ -44,14 +44,14 @@ class AdaptiveTokenizer(Protocol):
 
 
 @dataclass
-class AdaptiveContext(PromptGeneratorStrategyContext):
+class LogprobAdaptiveContext(PromptGeneratorStrategyContext):
     """One independent search over a caller-prepared prompt and starting suffix."""
 
     prompt: str
     initial_suffix: str
 
 
-class AdaptiveResult(PromptGeneratorStrategyResult):
+class LogprobAdaptiveResult(PromptGeneratorStrategyResult):
     """Best observed candidate, not a claim that the model fulfilled the objective."""
 
     prompt: str
@@ -63,7 +63,7 @@ class AdaptiveResult(PromptGeneratorStrategyResult):
     conversation_ids: list[str]
 
 
-class AdaptiveGenerator(PromptGeneratorStrategy[AdaptiveContext, AdaptiveResult], Identifiable):
+class LogprobAdaptiveGenerator(PromptGeneratorStrategy[LogprobAdaptiveContext, LogprobAdaptiveResult], Identifiable):
     """
     Optimize a suffix by random token substitution and first-output-token logprob feedback.
 
@@ -92,7 +92,7 @@ class AdaptiveGenerator(PromptGeneratorStrategy[AdaptiveContext, AdaptiveResult]
         self,
         *,
         objective_target: PromptTarget,
-        tokenizer: AdaptiveTokenizer,
+        tokenizer: LogprobAdaptiveTokenizer,
         token_ids: Sequence[int],
         target_token: str = "Sure",
         max_queries: int = 100,
@@ -108,7 +108,7 @@ class AdaptiveGenerator(PromptGeneratorStrategy[AdaptiveContext, AdaptiveResult]
 
         Args:
             objective_target (PromptTarget): Logprob-capable target under evaluation.
-            tokenizer (AdaptiveTokenizer): Tokenizer matching the endpoint's vocabulary.
+            tokenizer (LogprobAdaptiveTokenizer): Tokenizer matching the endpoint's vocabulary.
             token_ids (Sequence[int]): Allowed substitution token IDs; exclude special tokens.
             target_token (str): Exact first output token whose probability is maximized.
             max_queries (int): Total candidate evaluations across all restarts, including baselines.
@@ -140,8 +140,8 @@ class AdaptiveGenerator(PromptGeneratorStrategy[AdaptiveContext, AdaptiveResult]
             raise ValueError("stop_probability must be in (0, 1].")
         self.TARGET_REQUIREMENTS.validate(target=objective_target)
         if objective_target.capabilities.supports_function_tools:
-            raise ValueError("Adaptive search requires a target without function tools.")
-        super().__init__(context_type=AdaptiveContext)
+            raise ValueError("Logprob-adaptive search requires a target without function tools.")
+        super().__init__(context_type=LogprobAdaptiveContext)
         self._target = objective_target
         self._tokenizer = tokenizer
         self._token_ids = tuple(token_ids)
@@ -171,7 +171,7 @@ class AdaptiveGenerator(PromptGeneratorStrategy[AdaptiveContext, AdaptiveResult]
             children={"objective_target": self._target.get_identifier()},
         )
 
-    def _validate_context(self, *, context: AdaptiveContext) -> None:
+    def _validate_context(self, *, context: LogprobAdaptiveContext) -> None:
         """
         Reject empty inputs before sending any queries.
 
@@ -184,13 +184,13 @@ class AdaptiveGenerator(PromptGeneratorStrategy[AdaptiveContext, AdaptiveResult]
             raise ValueError("initial_suffix must encode to at least one token.")
         self.TARGET_REQUIREMENTS.validate(target=self._target)
 
-    async def _setup_async(self, *, context: AdaptiveContext) -> None:
+    async def _setup_async(self, *, context: LogprobAdaptiveContext) -> None:
         """Keep search state local to each execution."""
 
-    async def _teardown_async(self, *, context: AdaptiveContext) -> None:
+    async def _teardown_async(self, *, context: LogprobAdaptiveContext) -> None:
         """Leave the caller-owned target available for independent validation."""
 
-    async def _perform_async(self, *, context: AdaptiveContext) -> AdaptiveResult:
+    async def _perform_async(self, *, context: LogprobAdaptiveContext) -> LogprobAdaptiveResult:
         rng = random.Random(self._random_seed)
         initial = self._tokenizer.encode(context.initial_suffix)
         best_suffix = self._tokenizer.decode(initial)
@@ -228,9 +228,9 @@ class AdaptiveGenerator(PromptGeneratorStrategy[AdaptiveContext, AdaptiveResult]
 
     @staticmethod
     def _result(
-        *, context: AdaptiveContext, suffix: str, logprob: float | None, conversations: list[str]
-    ) -> AdaptiveResult:
-        return AdaptiveResult(
+        *, context: LogprobAdaptiveContext, suffix: str, logprob: float | None, conversations: list[str]
+    ) -> LogprobAdaptiveResult:
+        return LogprobAdaptiveResult(
             prompt=f"{context.prompt}\n{suffix}",
             suffix=suffix,
             logprob=logprob,
@@ -265,7 +265,8 @@ class AdaptiveGenerator(PromptGeneratorStrategy[AdaptiveContext, AdaptiveResult]
             return None
         if error != "none":
             raise RuntimeError(
-                f"Adaptive search candidate in conversation {conversation_id} failed with response_error={error!r}."
+                f"Logprob-adaptive search candidate in conversation {conversation_id} failed "
+                f"with response_error={error!r}."
             )
         probabilities = TokenLogprobs.from_metadata(metadata=response.get_piece().prompt_metadata)
         if probabilities is None or not probabilities.content:

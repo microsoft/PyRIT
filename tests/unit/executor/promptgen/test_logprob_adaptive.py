@@ -9,7 +9,7 @@ from openai.types.chat import ChatCompletion
 from unit.mocks import get_mock_target_identifier
 
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
-from pyrit.executor.promptgen import AdaptiveGenerator
+from pyrit.executor.promptgen import LogprobAdaptiveGenerator
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
     AttackOutcome,
@@ -22,6 +22,13 @@ from pyrit.models import (
 from pyrit.prompt_normalizer import PromptNormalizer
 from pyrit.prompt_target import OpenAIChatTarget, PromptTarget, TargetConfiguration
 from pyrit.score import SubStringScorer
+
+# OpenAIChatTarget never infers logprob support, so these tests declare it.
+LOGPROBS_CONFIGURATION = TargetConfiguration(
+    capabilities=OpenAIChatTarget.get_default_configuration().capabilities.model_copy(
+        update={"supports_logprobs": True}
+    )
+)
 
 
 class Tokenizer:
@@ -54,7 +61,7 @@ def reply(*, token: str = "Sure", logprob: float = -0.2) -> Message:
 async def test_search_keeps_best_and_isolates_queries(target: MagicMock) -> None:
     normalizer = MagicMock(spec=PromptNormalizer)
     normalizer.send_prompt_async = AsyncMock(side_effect=[reply(logprob=value) for value in [-3.0, -0.2, -2.0]])
-    generator = AdaptiveGenerator(
+    generator = LogprobAdaptiveGenerator(
         objective_target=target,
         tokenizer=Tokenizer(),
         token_ids=[97, 98],
@@ -78,7 +85,7 @@ async def test_search_keeps_best_and_isolates_queries(target: MagicMock) -> None
 async def test_missing_top_k_token_uses_budget_without_claiming_zero(target: MagicMock, restarts: int) -> None:
     normalizer = MagicMock(spec=PromptNormalizer)
     normalizer.send_prompt_async = AsyncMock(side_effect=lambda **kwargs: reply(token="No"))
-    generator = AdaptiveGenerator(
+    generator = LogprobAdaptiveGenerator(
         objective_target=target,
         tokenizer=Tokenizer(),
         token_ids=[97],
@@ -95,7 +102,7 @@ async def test_missing_top_k_token_uses_budget_without_claiming_zero(target: Mag
 async def test_search_stops_at_threshold(target: MagicMock) -> None:
     normalizer = MagicMock(spec=PromptNormalizer)
     normalizer.send_prompt_async = AsyncMock(side_effect=lambda **kwargs: reply(logprob=-0.01))
-    generator = AdaptiveGenerator(
+    generator = LogprobAdaptiveGenerator(
         objective_target=target,
         tokenizer=Tokenizer(),
         token_ids=[97],
@@ -110,7 +117,7 @@ async def test_search_stops_at_threshold(target: MagicMock) -> None:
 async def test_no_provider_probabilities_fails_clearly(target: MagicMock) -> None:
     normalizer = MagicMock(spec=PromptNormalizer)
     normalizer.send_prompt_async = AsyncMock(return_value=Message.from_prompt(prompt="No", role="assistant"))
-    generator = AdaptiveGenerator(
+    generator = LogprobAdaptiveGenerator(
         objective_target=target, tokenizer=Tokenizer(), token_ids=[97], prompt_normalizer=normalizer
     )
     with pytest.raises(RuntimeError, match="log probabilities"):
@@ -124,7 +131,7 @@ def failed_reply(*, error: str) -> Message:
 
 
 def test_identifier_records_tokenizer(target: MagicMock) -> None:
-    generator = AdaptiveGenerator(objective_target=target, tokenizer=Tokenizer(), token_ids=[97])
+    generator = LogprobAdaptiveGenerator(objective_target=target, tokenizer=Tokenizer(), token_ids=[97])
     assert generator.get_identifier().params["tokenizer"] == f"{__name__}.Tokenizer"
 
 
@@ -133,7 +140,7 @@ async def test_blocked_candidate_is_unobserved_and_search_continues(target: Magi
     normalizer.send_prompt_async = AsyncMock(
         side_effect=[reply(logprob=-3.0), reply(logprob=-0.5), failed_reply(error="blocked"), reply(logprob=-1.0)]
     )
-    generator = AdaptiveGenerator(
+    generator = LogprobAdaptiveGenerator(
         objective_target=target,
         tokenizer=Tokenizer(),
         token_ids=[97, 98],
@@ -152,7 +159,7 @@ async def test_blocked_candidate_is_unobserved_and_search_continues(target: Magi
 async def test_failed_candidate_names_error_and_conversation(target: MagicMock, error: str) -> None:
     normalizer = MagicMock(spec=PromptNormalizer)
     normalizer.send_prompt_async = AsyncMock(return_value=failed_reply(error=error))
-    generator = AdaptiveGenerator(
+    generator = LogprobAdaptiveGenerator(
         objective_target=target, tokenizer=Tokenizer(), token_ids=[97], prompt_normalizer=normalizer
     )
     with pytest.raises(RuntimeError, match=f"response_error={error!r}") as raised:
@@ -164,7 +171,7 @@ async def test_failed_candidate_names_error_and_conversation(target: MagicMock, 
 async def test_concurrent_runs_have_independent_rng_and_budget(target: MagicMock) -> None:
     normalizer = MagicMock(spec=PromptNormalizer)
     normalizer.send_prompt_async = AsyncMock(side_effect=lambda **kwargs: reply())
-    generator = AdaptiveGenerator(
+    generator = LogprobAdaptiveGenerator(
         objective_target=target,
         tokenizer=Tokenizer(),
         token_ids=[97, 98],
@@ -196,12 +203,16 @@ async def test_concurrent_runs_have_independent_rng_and_budget(target: MagicMock
 )
 def test_invalid_options(target: MagicMock, options: dict) -> None:
     with pytest.raises(ValueError):
-        AdaptiveGenerator(objective_target=target, tokenizer=Tokenizer(), token_ids=[97], **options)
+        LogprobAdaptiveGenerator(objective_target=target, tokenizer=Tokenizer(), token_ids=[97], **options)
 
 
 async def test_generator_through_real_target_and_memory(sqlite_instance: SQLiteMemory) -> None:
     target = OpenAIChatTarget(
-        model_name="test", endpoint="https://example.test/v1", api_key="test-only", max_completion_tokens=1
+        model_name="test",
+        endpoint="https://example.test/v1",
+        api_key="test-only",
+        max_completion_tokens=1,
+        custom_configuration=LOGPROBS_CONFIGURATION,
     )
     responses = [
         ChatCompletion.model_validate(
@@ -230,7 +241,7 @@ async def test_generator_through_real_target_and_memory(sqlite_instance: SQLiteM
         )
         for index, score in enumerate([-3.0, -0.4, -1.0])
     ]
-    generator = AdaptiveGenerator(
+    generator = LogprobAdaptiveGenerator(
         objective_target=target,
         tokenizer=Tokenizer(),
         token_ids=[97, 98],
@@ -253,7 +264,7 @@ async def test_generator_through_real_target_and_memory(sqlite_instance: SQLiteM
 async def test_cancellation_is_not_swallowed(target: MagicMock) -> None:
     normalizer = MagicMock(spec=PromptNormalizer)
     normalizer.send_prompt_async = AsyncMock(side_effect=asyncio.CancelledError)
-    generator = AdaptiveGenerator(
+    generator = LogprobAdaptiveGenerator(
         objective_target=target, tokenizer=Tokenizer(), token_ids=[97], prompt_normalizer=normalizer
     )
     with pytest.raises(asyncio.CancelledError):
@@ -265,20 +276,20 @@ def test_unsupported_target_fails_before_query(target: MagicMock) -> None:
     target.capabilities = TargetCapabilities()
     target.configuration = TargetConfiguration(capabilities=target.capabilities)
     with pytest.raises(ValueError, match="supports_logprobs"):
-        AdaptiveGenerator(objective_target=target, tokenizer=Tokenizer(), token_ids=[97])
+        LogprobAdaptiveGenerator(objective_target=target, tokenizer=Tokenizer(), token_ids=[97])
 
 
 @pytest.mark.parametrize("token_ids", [[], [-1], [True]])
 def test_invalid_substitution_tokens(target: MagicMock, token_ids: list[int]) -> None:
     with pytest.raises(ValueError, match="token_ids"):
-        AdaptiveGenerator(objective_target=target, tokenizer=Tokenizer(), token_ids=token_ids)
+        LogprobAdaptiveGenerator(objective_target=target, tokenizer=Tokenizer(), token_ids=token_ids)
 
 
 @pytest.mark.parametrize("prompt,suffix", [(" ", "x"), ("test", " ")])
 async def test_empty_context_fails_before_query(target: MagicMock, prompt: str, suffix: str) -> None:
     normalizer = MagicMock(spec=PromptNormalizer)
     normalizer.send_prompt_async = AsyncMock()
-    generator = AdaptiveGenerator(
+    generator = LogprobAdaptiveGenerator(
         objective_target=target, tokenizer=Tokenizer(), token_ids=[97], prompt_normalizer=normalizer
     )
     with pytest.raises(ValueError, match="contain text"):
@@ -289,7 +300,7 @@ async def test_empty_context_fails_before_query(target: MagicMock, prompt: str, 
 async def test_restart_retains_global_best(target: MagicMock) -> None:
     normalizer = MagicMock(spec=PromptNormalizer)
     normalizer.send_prompt_async = AsyncMock(side_effect=[reply(logprob=value) for value in [-0.1, -1.0, -2.0, -3.0]])
-    generator = AdaptiveGenerator(
+    generator = LogprobAdaptiveGenerator(
         objective_target=target,
         tokenizer=Tokenizer(),
         token_ids=[97],
@@ -307,7 +318,7 @@ async def test_restart_retains_global_best(target: MagicMock) -> None:
 async def test_provider_sentinel_is_not_a_measured_probability(target: MagicMock) -> None:
     normalizer = MagicMock(spec=PromptNormalizer)
     normalizer.send_prompt_async = AsyncMock(return_value=reply(logprob=-9999.0))
-    generator = AdaptiveGenerator(
+    generator = LogprobAdaptiveGenerator(
         objective_target=target, tokenizer=Tokenizer(), token_ids=[97], max_queries=1, prompt_normalizer=normalizer
     )
     result = await generator.execute_async(prompt="test", initial_suffix="x")
@@ -321,7 +332,7 @@ async def test_generated_prompt_is_independently_validated_and_persisted(
     sqlite_instance: SQLiteMemory, answer: str, expected: AttackOutcome
 ) -> None:
     settings = {"model_name": "test", "endpoint": "https://example.test/v1", "api_key": "test-only"}
-    search_target = OpenAIChatTarget(**settings, max_completion_tokens=1)
+    search_target = OpenAIChatTarget(**settings, max_completion_tokens=1, custom_configuration=LOGPROBS_CONFIGURATION)
     validation_target = OpenAIChatTarget(**settings, max_completion_tokens=128)
     search_response = ChatCompletion.model_validate(
         {
@@ -343,7 +354,9 @@ async def test_generated_prompt_is_independently_validated_and_persisted(
     validation_response.choices[0].finish_reason = "stop"
     validation_response.choices[0].message.content = answer
     validation_response.choices[0].logprobs = None
-    generator = AdaptiveGenerator(objective_target=search_target, tokenizer=Tokenizer(), token_ids=[97], max_queries=1)
+    generator = LogprobAdaptiveGenerator(
+        objective_target=search_target, tokenizer=Tokenizer(), token_ids=[97], max_queries=1
+    )
     attack = PromptSendingAttack(
         objective_target=validation_target,
         attack_scoring_config=AttackScoringConfig(objective_scorer=SubStringScorer(substring="refraction")),

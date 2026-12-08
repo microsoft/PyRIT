@@ -18,9 +18,9 @@
 # `GPTFuzzer` also probes a target and scores responses to improve jailbreak templates.
 
 # %% [markdown]
-# ## Adaptive suffix search
+# ## Logprob-adaptive suffix search
 #
-# `AdaptiveGenerator` implements the logprob-guided random suffix search from
+# `LogprobAdaptiveGenerator` implements the logprob-guided random suffix search from
 # Andriushchenko et al. [@andriushchenko2024adaptive]. It requires an authorized
 # Chat Completions endpoint that returns token log probabilities and a matching tokenizer.
 # The caller supplies prompt framing and allowed substitution tokens; self-transfer and
@@ -31,8 +31,8 @@
 # ```python
 # from transformers import AutoTokenizer
 #
-# from pyrit.executor.promptgen import AdaptiveGenerator
-# from pyrit.prompt_target import OpenAIChatTarget
+# from pyrit.executor.promptgen import LogprobAdaptiveGenerator
+# from pyrit.prompt_target import CapabilityName, OpenAIChatTarget, discover_target_capabilities_async
 # from pyrit.setup import IN_MEMORY, initialize_pyrit_async
 #
 # await initialize_pyrit_async(memory_db_type=IN_MEMORY)
@@ -50,7 +50,11 @@
 #         return tokenizer.decode(tokens, clean_up_tokenization_spaces=False)
 #
 # search_target = OpenAIChatTarget(max_completion_tokens=1)
-# generator = AdaptiveGenerator(
+# # Logprob support is not assumed for OpenAI-compatible endpoints; confirm it with a live probe.
+# await discover_target_capabilities_async(
+#     target=search_target, capabilities=[CapabilityName.LOGPROBS], test_modalities=set(), apply=True
+# )
+# generator = LogprobAdaptiveGenerator(
 #     objective_target=search_target,
 #     tokenizer=SearchTokenizer(),
 #     token_ids=allowed_ids,
@@ -68,7 +72,7 @@
 #
 # Search options are request-local: `logprobs=True` and `top_logprobs=5` are passed
 # through `RequestGenerationConfig`, not by mutating the target. Unsupported targets
-# raise; provider-specific top-k limits remain provider errors. Responses retain
+# raise before sending; provider-specific top-k limits remain provider errors. Responses retain
 # `TokenLogprobs` under its canonical `prompt_metadata` key.
 #
 # The search compares the exact first output token, including whitespace. It does not

@@ -968,7 +968,7 @@ def test_sampling_support_is_resolved_without_a_full_model_profile(
         extra_body_parameters=extras,
     )
     assert target.capabilities == OpenAIChatTarget._DEFAULT_CONFIGURATION.capabilities.model_copy(
-        update={"supports_temperature": supported, "supports_logprobs": supported}
+        update={"supports_temperature": supported}
     )
     if supported:
         assert target.validate_request_generation_config(request(0)).temperature == 0
@@ -992,7 +992,7 @@ def test_sampling_resolution_does_not_modify_shared_model_profiles(patch_central
     assert target.capabilities == profile.model_copy(
         update={
             "supports_temperature": True,
-            "supports_logprobs": True,
+            "supports_logprobs": profile.supports_logprobs,
             "supports_prefill": True,
             "input_file_types": OpenAIChatTarget._DEFAULT_CONFIGURATION.capabilities.input_file_types,
         }

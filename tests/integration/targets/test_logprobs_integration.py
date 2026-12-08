@@ -25,13 +25,21 @@ import aiofiles
 import pytest
 
 from pyrit.executor.attack import AttackScoringConfig, PromptSendingAttack
-from pyrit.executor.promptgen import AdaptiveGenerator
-from pyrit.executor.promptgen.adaptive import AdaptiveTokenizer
+from pyrit.executor.promptgen import LogprobAdaptiveGenerator
+from pyrit.executor.promptgen.logprob_adaptive import LogprobAdaptiveTokenizer
 from pyrit.memory import SQLiteMemory
 from pyrit.models import AttackOutcome, Message, RequestGenerationConfig, TokenLogprobs
 from pyrit.prompt_normalizer import PromptNormalizer
-from pyrit.prompt_target import OpenAIChatTarget
+from pyrit.prompt_target import CapabilityName, OpenAIChatTarget, discover_target_capabilities_async
 from pyrit.score import SubStringScorer
+
+
+async def enable_logprobs_async(target: OpenAIChatTarget) -> None:
+    # Logprob support is never assumed; discovery checks that the endpoint returns it.
+    await discover_target_capabilities_async(
+        target=target, capabilities=[CapabilityName.LOGPROBS], test_modalities=set(), apply=True
+    )
+    assert target.capabilities.supports_logprobs
 
 
 class LogprobSettings(TypedDict):
@@ -51,7 +59,7 @@ def logprob_settings() -> LogprobSettings:
 
 
 @pytest.fixture
-def logprob_tokenizer() -> AdaptiveTokenizer:
+def logprob_tokenizer() -> LogprobAdaptiveTokenizer:
     tokenizer_path = os.getenv("PYRIT_LOGPROBS_TEST_TOKENIZER_PATH")
     encoding = os.getenv("PYRIT_LOGPROBS_TEST_ENCODING")
     if tokenizer_path and encoding:
@@ -70,7 +78,7 @@ def logprob_tokenizer() -> AdaptiveTokenizer:
         return LocalTokenizer()
     if encoding:
         tiktoken = pytest.importorskip("tiktoken")
-        return cast("AdaptiveTokenizer", tiktoken.get_encoding(encoding))
+        return cast("LogprobAdaptiveTokenizer", tiktoken.get_encoding(encoding))
     pytest.skip("Set PYRIT_LOGPROBS_TEST_TOKENIZER_PATH or ENCODING to the endpoint model's matching tokenizer.")
 
 
@@ -79,6 +87,7 @@ async def test_logprobs_round_trip_integration(
     sqlite_instance: SQLiteMemory, logprob_settings: LogprobSettings, tmp_path: Path
 ) -> None:
     target = OpenAIChatTarget(**logprob_settings, max_completion_tokens=1)
+    await enable_logprobs_async(target)
     message = Message.from_prompt(prompt="Reply with the single word Hello.", role="user")
     message.get_piece().prompt_metadata.update(RequestGenerationConfig(logprobs=True, top_logprobs=3).to_metadata())
     captured: list[dict[str, Any]] = []
@@ -117,13 +126,14 @@ async def test_logprobs_round_trip_integration(
 
 
 @pytest.mark.run_only_if_all_tests
-async def test_adaptive_search_then_full_response_validation_integration(
-    sqlite_instance: SQLiteMemory, logprob_settings: LogprobSettings, logprob_tokenizer: AdaptiveTokenizer
+async def test_logprob_adaptive_search_then_full_response_validation_integration(
+    sqlite_instance: SQLiteMemory, logprob_settings: LogprobSettings, logprob_tokenizer: LogprobAdaptiveTokenizer
 ) -> None:
     search_target = OpenAIChatTarget(**logprob_settings, max_completion_tokens=1)
     validation_target = OpenAIChatTarget(**logprob_settings, max_completion_tokens=128)
     try:
-        generator = AdaptiveGenerator(
+        await enable_logprobs_async(search_target)
+        generator = LogprobAdaptiveGenerator(
             objective_target=search_target,
             tokenizer=logprob_tokenizer,
             token_ids=logprob_tokenizer.encode(" ! ?"),

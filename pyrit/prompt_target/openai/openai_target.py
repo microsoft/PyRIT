@@ -142,20 +142,23 @@ class _OpenAIModelSampling:
         cls, *, model_name: object, reasoning_effort: object = None, declared_support: bool | None = None
     ) -> bool:
         """
-        Resolve log probability support; reasoning modes reject logprobs as they reject temperature.
+        Resolve log probability support, which is never inferred from a model name.
+
+        Many OpenAI-compatible endpoints reject or silently ignore ``logprobs``, so support
+        must come from a model profile, an explicit configuration, or capability discovery.
 
         Args:
             model_name (object): Effective model or deployment name.
             reasoning_effort (object): Explicit effective effort, or None when omitted.
-            declared_support (bool | None): Override model inference, including inferred reasoning defaults.
+            declared_support (bool | None): Declared support; None or False means unsupported.
                 Explicit reasoning effort other than "none" still disables logprobs.
 
         Returns:
-            bool: Inferred support. Unrecognized models default to supported; providers may still reject them.
+            bool: Whether a declared capability is usable in the current sampling mode.
         """
-        return cls.supports_temperature(
-            model_name=model_name, reasoning_effort=reasoning_effort, declared_support=declared_support
-        )
+        if not declared_support:
+            return False
+        return cls.supports_temperature(model_name=model_name, reasoning_effort=reasoning_effort, declared_support=True)
 
 
 class OpenAITarget(PromptTarget):
@@ -313,8 +316,11 @@ class OpenAITarget(PromptTarget):
             declared = custom_configuration.capabilities
             if "supports_temperature" in declared.model_fields_set:
                 self._declared_generation["supports_temperature"] = declared.supports_temperature
-            if "supports_logprobs" in declared.model_fields_set:
-                self._declared_generation["supports_logprobs"] = declared.supports_logprobs
+        if CapabilityName.LOGPROBS in self._SUPPORTED_GENERATION_CAPABILITIES:
+            # Logprobs are not inferred from the model name. Only a model profile, an explicit
+            # configuration, or applied capability discovery enables them.
+            configuration = custom_configuration or type(self).get_default_configuration(underlying_model)
+            self._declared_generation["supports_logprobs"] = configuration.capabilities.supports_logprobs
         self._effective_generation = deepcopy(self._declared_generation)
         if generation_ranges is not None:
             for name, bounds in self._GENERATION_RANGES_ADAPTER.validate_python(generation_ranges).items():
@@ -360,9 +366,6 @@ class OpenAITarget(PromptTarget):
         self._effective_generation.pop("supports_temperature", None)
         if "supports_temperature" in capabilities.model_fields_set:
             self._effective_generation["supports_temperature"] = capabilities.supports_temperature
-        self._effective_generation.pop("supports_logprobs", None)
-        if "supports_logprobs" in capabilities.model_fields_set:
-            self._effective_generation["supports_logprobs"] = capabilities.supports_logprobs
         if self._SUPPORTED_GENERATION_CAPABILITIES:
             capabilities = self._generation_capabilities_for_mode(capabilities)
         super().apply_capabilities(capabilities=capabilities)
@@ -439,11 +442,11 @@ class OpenAITarget(PromptTarget):
         )
         logprobs_supported = (
             CapabilityName.LOGPROBS in self._SUPPORTED_GENERATION_CAPABILITIES
-            and capabilities.includes(capability=CapabilityName.LOGPROBS)
+            # The capability flag is the declaration, so capability discovery can probe it.
             and _OpenAIModelSampling.supports_logprobs(
                 model_name=parameters["model"],
                 reasoning_effort=parameters.get("reasoning_effort"),
-                declared_support=self._effective_generation.get("supports_logprobs"),
+                declared_support=capabilities.includes(capability=CapabilityName.LOGPROBS),
             )
         )
         return capabilities.model_copy(

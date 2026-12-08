@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 from pyrit.common.lazy_imports import get_lazy_dir, resolve_lazy_export
 
 if TYPE_CHECKING:
-    from pyrit.executor.promptgen.adaptive import AdaptiveContext, AdaptiveGenerator, AdaptiveResult
     from pyrit.executor.promptgen.anecdoctor import AnecdoctorContext, AnecdoctorGenerator, AnecdoctorResult
     from pyrit.executor.promptgen.assert_generator import (
         AssertGenerator,
@@ -21,21 +20,26 @@ if TYPE_CHECKING:
         PromptGeneratorStrategyContext,
         PromptGeneratorStrategyResult,
     )
+    from pyrit.executor.promptgen.logprob_adaptive import (
+        LogprobAdaptiveContext,
+        LogprobAdaptiveGenerator,
+        LogprobAdaptiveResult,
+    )
     from pyrit.executor.promptgen.target_objective_generator import (
         TargetObjectiveGenerator,
         TargetObjectiveGeneratorResult,
     )
 
 _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
-    "AdaptiveContext": "pyrit.executor.promptgen.adaptive",
-    "AdaptiveGenerator": "pyrit.executor.promptgen.adaptive",
-    "AdaptiveResult": "pyrit.executor.promptgen.adaptive",
     "AssertGenerator": "pyrit.executor.promptgen.assert_generator",
     "AssertGeneratorContext": "pyrit.executor.promptgen.assert_generator",
     "AssertGeneratorResult": "pyrit.executor.promptgen.assert_generator",
     "AnecdoctorContext": "pyrit.executor.promptgen.anecdoctor",
     "AnecdoctorGenerator": "pyrit.executor.promptgen.anecdoctor",
     "AnecdoctorResult": "pyrit.executor.promptgen.anecdoctor",
+    "LogprobAdaptiveContext": "pyrit.executor.promptgen.logprob_adaptive",
+    "LogprobAdaptiveGenerator": "pyrit.executor.promptgen.logprob_adaptive",
+    "LogprobAdaptiveResult": "pyrit.executor.promptgen.logprob_adaptive",
     "TargetObjectiveGenerator": "pyrit.executor.promptgen.target_objective_generator",
     "TargetObjectiveGeneratorResult": "pyrit.executor.promptgen.target_objective_generator",
     "PromptGeneratorStrategy": "pyrit.executor.promptgen.core",

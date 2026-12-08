@@ -34,6 +34,13 @@ from pyrit.prompt_target import (
     UnsupportedCapabilityBehavior,
 )
 
+# OpenAIChatTarget never infers logprob support, so these tests declare it.
+LOGPROBS_CONFIGURATION = TargetConfiguration(
+    capabilities=OpenAIChatTarget.get_default_configuration().capabilities.model_copy(
+        update={"supports_logprobs": True}
+    )
+)
+
 
 @pytest.fixture
 def recorded_llama_completion() -> dict[str, Any]:
@@ -122,6 +129,7 @@ async def test_recorded_llama_response_round_trip(
             api_key="test-only",
             max_completion_tokens=1,
             httpx_client_kwargs={"http_client": client},
+            custom_configuration=LOGPROBS_CONFIGURATION,
         )
         message = Message.from_prompt(prompt="Reply with the single word Hello.", role="user")
         message.get_piece().prompt_metadata.update(RequestGenerationConfig(logprobs=True, top_logprobs=3).to_metadata())
@@ -184,7 +192,12 @@ def completion(*, logprob: float = -0.2, missing: bool = False) -> ChatCompletio
 
 @pytest.fixture
 def target(patch_central_database: None) -> OpenAIChatTarget:
-    return OpenAIChatTarget(model_name="test-model", endpoint="https://example.test/v1", api_key="test-only")
+    return OpenAIChatTarget(
+        model_name="test-model",
+        endpoint="https://example.test/v1",
+        api_key="test-only",
+        custom_configuration=LOGPROBS_CONFIGURATION,
+    )
 
 
 @pytest.mark.parametrize(
@@ -241,7 +254,12 @@ def test_logprob_generation_ranges_rejected_before_client_creation(patch_central
 
 async def test_round_robin_accepts_logprob_options_without_ranges(patch_central_database: None) -> None:
     children = [
-        OpenAIChatTarget(model_name="test-model", endpoint="https://example.test/v1", api_key="test-only")
+        OpenAIChatTarget(
+            model_name="test-model",
+            endpoint="https://example.test/v1",
+            api_key="test-only",
+            custom_configuration=LOGPROBS_CONFIGURATION,
+        )
         for _ in range(2)
     ]
     try:
@@ -399,19 +417,27 @@ def logprob_request() -> Message:
     return message
 
 
-async def test_reasoning_models_resolve_logprob_support_per_model(target: OpenAIChatTarget) -> None:
-    for model, supported in [
-        ("o3", False),
-        ("o1", False),
-        ("o4-mini", False),
-        ("gpt-5", False),
-        ("gpt-5.1", True),
-        ("gpt-4o", True),
-        ("private-deployment", True),
-    ]:
+@pytest.mark.parametrize("model", ["private-deployment", "gpt-4o", "gpt-5.1", "o3"])
+async def test_logprobs_are_not_inferred_from_model_name(patch_central_database: None, model: str) -> None:
+    target = OpenAIChatTarget(model_name="test-model", endpoint="https://example.test/v1", api_key="test-only")
+    try:
         target.set_model_name(model_name=model)
-        assert target.capabilities.supports_logprobs is supported
+        assert not target.capabilities.supports_logprobs
+        with patch.object(target._client.chat.completions, "create", new_callable=AsyncMock) as send:
+            with pytest.raises(ValueError, match="logprobs"):
+                await target.send_prompt_async(message=logprob_request())
+            send.assert_not_called()
+    finally:
+        await target.cleanup_target_async()
+
+
+async def test_declared_logprob_support_survives_model_changes(target: OpenAIChatTarget) -> None:
+    for model in ["o3", "gpt-5", "gpt-4o", "private-deployment"]:
+        target.set_model_name(model_name=model)
+        assert target.capabilities.supports_logprobs
+    target._extra_body_parameters = {"reasoning_effort": "low"}
     target.set_model_name(model_name="o3")
+    assert not target.capabilities.supports_logprobs
     with patch.object(target._client.chat.completions, "create", new_callable=AsyncMock) as send:
         with pytest.raises(ValueError, match="logprobs"):
             await target.send_prompt_async(message=logprob_request())
@@ -421,9 +447,32 @@ async def test_reasoning_models_resolve_logprob_support_per_model(target: OpenAI
 @pytest.mark.parametrize(
     ("options", "supported"),
     [
-        ({"model_name": "gpt-4o", "extra_body_parameters": {"reasoning_effort": "low"}}, False),
-        ({"model_name": "gpt-5.1", "extra_body_parameters": {"reasoning_effort": "none"}}, True),
-        ({"model_name": "gpt-5.1", "extra_body_parameters": {"reasoning_effort": "medium"}}, False),
+        ({"model_name": "gpt-4o"}, False),
+        ({"model_name": "deployment", "underlying_model": "gpt-4o"}, True),
+        (
+            {
+                "model_name": "deployment",
+                "underlying_model": "gpt-4o",
+                "extra_body_parameters": {"reasoning_effort": "low"},
+            },
+            False,
+        ),
+        (
+            {
+                "model_name": "gpt-5.1",
+                "extra_body_parameters": {"reasoning_effort": "none"},
+                "custom_configuration": LOGPROBS_CONFIGURATION,
+            },
+            True,
+        ),
+        (
+            {
+                "model_name": "gpt-5.1",
+                "extra_body_parameters": {"reasoning_effort": "medium"},
+                "custom_configuration": LOGPROBS_CONFIGURATION,
+            },
+            False,
+        ),
         (
             {
                 "model_name": "gpt-4o",
@@ -464,7 +513,11 @@ async def test_audio_and_streaming_modes_reject_logprobs_before_provider_io(
     patch_central_database: None, options: dict[str, Any]
 ) -> None:
     target = OpenAIChatTarget(
-        model_name="test-model", endpoint="https://example.test/v1", api_key="test-only", **options
+        model_name="test-model",
+        endpoint="https://example.test/v1",
+        api_key="test-only",
+        custom_configuration=LOGPROBS_CONFIGURATION,
+        **options,
     )
     try:
         assert not target.capabilities.supports_logprobs
