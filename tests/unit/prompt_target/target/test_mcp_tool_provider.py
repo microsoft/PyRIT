@@ -353,6 +353,19 @@ def test_from_config_resolves_references_of_selected_server_only() -> None:
     assert provider.server_config == MCPStdioServerConfig(command="python")
 
 
+def test_from_config_identifier_does_not_change_when_referenced_secret_rotates() -> None:
+    config = {"servers": {"search": {"type": "stdio", "command": "npx", "args": ["--api-key=${SEARCH_KEY}"]}}}
+
+    with patch.dict("os.environ", {"SEARCH_KEY": "first-secret"}, clear=True):
+        first = MCPToolProvider.from_config(config=config, server_name="search")
+    with patch.dict("os.environ", {"SEARCH_KEY": "rotated-secret"}, clear=True):
+        rotated = MCPToolProvider.from_config(config=config, server_name="search")
+
+    assert first.server_config == MCPStdioServerConfig(command="npx", args=["--api-key=first-secret"])
+    assert rotated.server_config == MCPStdioServerConfig(command="npx", args=["--api-key=rotated-secret"])
+    assert first.identifier == rotated.identifier
+
+
 @pytest.mark.parametrize("stream_state", ["normal", "captured", "missing", "closed"])
 async def test_create_session_async_uses_stdio_transport(stream_state: str) -> None:
     provider = MCPToolProvider(

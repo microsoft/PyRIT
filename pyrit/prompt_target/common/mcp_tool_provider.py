@@ -161,6 +161,9 @@ class MCPToolProvider:
 
         self._server_name = server_name
         self._server_config = server_config
+        # The configuration the identifier fingerprints. from_config sets it to the entry as written,
+        # so a secret that a reference supplies stays out of the identifier.
+        self._fingerprinted_config = server_config
         self._tools: list[MCPToolDefinition] | None = None
         self._active_session: ContextVar[ClientSession | None] = ContextVar(
             f"{self.__class__.__name__}.{server_name}.active_session",
@@ -228,7 +231,9 @@ class MCPToolProvider:
             raise ValueError(f"MCP server '{server_name}' was not found. Available servers: {available}")
 
         resolved_server = cls._resolve_references(server=server, server_name=server_name)
-        return cls(server_name=server_name, server_config=resolved_server)
+        provider = cls(server_name=server_name, server_config=resolved_server)
+        provider._fingerprinted_config = server
+        return provider
 
     @property
     def server_name(self) -> str:
@@ -259,17 +264,18 @@ class MCPToolProvider:
 
     @property
     def _configuration_fingerprint(self) -> str:
-        if isinstance(self._server_config, MCPStreamableHTTPServerConfig):
+        server_config = self._fingerprinted_config
+        if isinstance(server_config, MCPStreamableHTTPServerConfig):
             configuration: dict[str, object] = {
-                "type": self._server_config.type,
-                "url": self._server_config.url,
+                "type": server_config.type,
+                "url": server_config.url,
             }
         else:
             configuration = {
-                "type": self._server_config.type,
-                "command": self._server_config.command,
-                "args": self._server_config.args,
-                "cwd": str(self._server_config.cwd) if self._server_config.cwd is not None else None,
+                "type": server_config.type,
+                "command": server_config.command,
+                "args": server_config.args,
+                "cwd": str(server_config.cwd) if server_config.cwd is not None else None,
             }
         serialized = json.dumps(configuration, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
