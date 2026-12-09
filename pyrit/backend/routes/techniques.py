@@ -20,9 +20,18 @@ from pyrit.backend.models.techniques import (
     TechniqueSaveabilityRequest,
     TechniqueTypeResponse,
 )
-from pyrit.backend.routes.common import NOT_SAVEABLE_PROBLEM_TYPE, not_saveable_response, saved_entry_owner_from_request
+from pyrit.backend.routes.common import (
+    DELETE_ENTRY_RESPONSES,
+    NOT_SAVEABLE_PROBLEM_TYPE,
+    ExpectedHash,
+    delete_refusals_as_http,
+    not_saveable_response,
+    saved_entry_owner_from_request,
+)
+from pyrit.backend.services.saved_entries import delete_entry_async
 from pyrit.backend.services.technique_edit_service import TechniqueEditService
 from pyrit.backend.services.technique_service import get_technique_service
+from pyrit.models.catalog import RegistryRecipeKind
 from pyrit.models.technique_edit import TechniqueOverride
 from pyrit.registry import NotSaveableError, SavedEntryConflictError, SavedEntryStorageError
 
@@ -92,6 +101,29 @@ async def get_technique_async(name: IdentifierStr) -> TechniqueInstance:
     if item is None:
         raise HTTPException(status_code=404, detail=f"Technique '{name}' was not found")
     return item
+
+
+@router.delete("/{name}", status_code=status.HTTP_204_NO_CONTENT, responses=DELETE_ENTRY_RESPONSES)
+async def delete_technique_async(*, name: IdentifierStr, request: Request, expected_hash: ExpectedHash = None) -> None:
+    """
+    Delete a technique for everyone, with its saved file if it was saved.
+
+    A startup technique comes back when the configuration is applied again or the backend restarts.
+
+    Raises:
+        HTTPException: 404 if no technique you can see has the name, 409 if it changed or something uses it, or 503
+            if saved entries can't be read or written.
+    """
+    with delete_refusals_as_http():
+        removed = await delete_entry_async(
+            kind=RegistryRecipeKind.TECHNIQUES,
+            name=name,
+            expected_hash=expected_hash,
+            recipes_source=getattr(request.app.state, "registry_recipes_source", None),
+            runtime=getattr(request.app.state, "runtime_lifecycle", None),
+        )
+    if removed is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Technique '{name}' not found")
 
 
 @router.get("/{name}/configuration", response_model=TechniqueConfiguration)

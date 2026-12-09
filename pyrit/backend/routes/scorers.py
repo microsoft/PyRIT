@@ -17,12 +17,16 @@ from pyrit.backend.models.scorers import (
     UnregisteredScorer,
 )
 from pyrit.backend.routes.common import (
+    DELETE_ENTRY_RESPONSES,
     NOT_SAVEABLE_PROBLEM_TYPE,
+    ExpectedHash,
+    delete_refusals_as_http,
     not_saveable_response,
     saved_entry_owner_from_request,
 )
+from pyrit.backend.services.saved_entries import delete_entry_async
 from pyrit.backend.services.scorer_service import get_scorer_service
-from pyrit.models.catalog import ScorerInstance
+from pyrit.models.catalog import RegistryRecipeKind, ScorerInstance
 from pyrit.registry import NotSaveableError, SavedEntryConflictError, SavedEntryStorageError
 
 router = APIRouter(prefix="/scorers", tags=["scorers"])
@@ -123,3 +127,28 @@ async def get_scorer(scorer_registry_name: IdentifierStr) -> ScorerInstance:  # 
             detail=f"Scorer '{scorer_registry_name}' not found",
         )
     return scorer
+
+
+@router.delete("/{scorer_registry_name}", status_code=status.HTTP_204_NO_CONTENT, responses=DELETE_ENTRY_RESPONSES)
+async def delete_scorer(  # pyrit-async-suffix-exempt
+    *, scorer_registry_name: IdentifierStr, request: Request, expected_hash: ExpectedHash = None
+) -> None:
+    """
+    Delete a scorer for everyone, with its saved file if it was saved.
+
+    A startup scorer comes back when the configuration is applied again or the backend restarts.
+
+    Raises:
+        HTTPException: 404 if no scorer you can see has the name, 409 if it changed or something uses it, or 503
+            if saved entries can't be read or written.
+    """
+    with delete_refusals_as_http():
+        removed = await delete_entry_async(
+            kind=RegistryRecipeKind.SCORERS,
+            name=scorer_registry_name,
+            expected_hash=expected_hash,
+            recipes_source=getattr(request.app.state, "registry_recipes_source", None),
+            runtime=getattr(request.app.state, "runtime_lifecycle", None),
+        )
+    if removed is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Scorer '{scorer_registry_name}' not found")

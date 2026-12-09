@@ -17,7 +17,6 @@ from pyrit.backend.models.techniques import (
     TechniqueTypeEntry,
     TechniqueTypeResponse,
 )
-from pyrit.backend.services.saved_entries import save_then_register_locked_async
 from pyrit.models.catalog import (
     RegistryEntryOrigin,
     RegistryRecipeKind,
@@ -32,6 +31,7 @@ from pyrit.registry import (
     check_saved_technique_async,
     creator_metadata,
     record_private_references,
+    save_then_register_async,
 )
 from pyrit.registry.components.attack_technique_registry import TechniqueSelectorConflictError
 from pyrit.registry.instance_registry import registry_entry_origin
@@ -205,7 +205,7 @@ class TechniqueService:
         creator = creator_metadata(
             name=request.name, requested_private=request.private, private_references=private_references
         )
-        await save_then_register_locked_async(
+        await save_then_register_async(
             kind=RegistryRecipeKind.TECHNIQUES,
             name=request.name,
             recipe=recipe,
