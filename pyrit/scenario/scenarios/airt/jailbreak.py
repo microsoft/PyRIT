@@ -501,14 +501,14 @@ class Jailbreak(Scenario):
         )
         planned_count = sum(component.count for component in components)
         baseline_explanation = (
-            f" Baseline adds one unit per selected seed group ({seed_group_count} units)."
+            f" Baseline adds one unit per selected seed group ({seed_group_count} per trial)."
             if self._include_baseline
             else " Baseline is disabled."
         )
         formula = (
             f"{template_count} template(s) x {seed_group_count} selected logical seed group(s) x "
             f"{converter_count} selected target-agnostic technique(s) "
-            f"= {seed_group_count * template_count * converter_count} planned unit(s)."
+            f"= {seed_group_count * template_count * converter_count} planned unit(s) per trial."
         )
         estimated_attack_count = (
             None
@@ -537,7 +537,7 @@ class Jailbreak(Scenario):
                     )
                 )
                 capability_note = (
-                    f" Budget: up to {target_agnostic_count} planned units for target-agnostic delivery; "
+                    f" Budget per trial: up to {target_agnostic_count} planned units for target-agnostic delivery; "
                     f"{planned_count} when {gated_delivery}."
                 )
         elif system_delivery_selected and system_delivery_supported is True:

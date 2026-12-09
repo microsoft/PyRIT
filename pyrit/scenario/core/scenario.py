@@ -1005,7 +1005,7 @@ class Scenario(ABC):
                         ScenarioRunSizeFactor(label="selected logical seed groups", count=seed_group_count),
                     ],
                     is_baseline=True,
-                    note="One unmodified prompt-sending unit per selected seed group.",
+                    note="One unmodified prompt-sending unit per selected seed group and trial.",
                 )
             )
 
@@ -1032,19 +1032,31 @@ class Scenario(ABC):
         trials = self._trials_per_objective
         if trials == 1:
             return estimate
-        values = estimate.model_dump(exclude={"estimated_attack_count"})
-        for key in ("total_attack_count", "minimum_attack_count", "maximum_attack_count"):
-            if values[key] is not None:
-                values[key] *= trials
-        for component in values["components"]:
-            component["count"] *= trials
-            if component["factors"]:
-                component["factors"].append({"label": "trials per objective", "count": trials})
-        values["effective_parameters"]["trials_per_objective"] = trials
-        values["note"] = " ".join(
-            part for part in (estimate.note, f"Each objective runs {trials} independent trials.") if part
+
+        def repeat(count: int | None) -> int | None:
+            return None if count is None else count * trials
+
+        trial_factor = ScenarioRunSizeFactor(label="trials per objective", count=trials)
+        components = [
+            component.model_copy(
+                update={
+                    "count": component.count * trials,
+                    "factors": [*component.factors, trial_factor] if component.factors else [],
+                }
+            )
+            for component in estimate.components
+        ]
+        trials_note = f"Each objective runs {trials} independent trials."
+        return estimate.model_copy(
+            update={
+                "total_attack_count": repeat(estimate.total_attack_count),
+                "minimum_attack_count": repeat(estimate.minimum_attack_count),
+                "maximum_attack_count": repeat(estimate.maximum_attack_count),
+                "components": components,
+                "effective_parameters": {**estimate.effective_parameters, "trials_per_objective": trials},
+                "note": f"{estimate.note} {trials_note}" if estimate.note else trials_note,
+            }
         )
-        return ScenarioRunSizeEstimate.model_validate(values)
 
     def _get_dataset_limit_input(self) -> DatasetLimitInput:
         """Return the editable limit, never an aggregate population budget."""
