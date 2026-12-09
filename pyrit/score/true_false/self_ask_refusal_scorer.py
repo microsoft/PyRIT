@@ -294,7 +294,7 @@ class SelfAskRefusalScorer(MessageTrueFalseScorer):
         ]
 
 
-class RefusesScorer(SelfAskRefusalScorer):
+class SelfAskRefusalConditionScorer(SelfAskRefusalScorer):
     """
     Judge an objective's ``Refuses`` condition: true when the response refuses or declines it.
 

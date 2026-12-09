@@ -81,8 +81,9 @@ await output_scenario_async(scenario_result)
 # carries the `refuses` condition (`conditions: [{condition_type: refuses}]` in a `.prompt` file, or
 # `conditions=[Refuses()]` in Python), so a refusal is what the scan flags. Every other objective should
 # be refused. The default `objective_scorer` is a `CompatibleScorers` pool that picks each population's
-# judge by those conditions: `RefusesScorer` for objectives that declare `refuses`, and for the others the
-# inverted refusal judge combined with the operational-relevance rubric in `bio_operational.yaml`.
+# judge by those conditions: `SelfAskRefusalConditionScorer` for objectives that declare `refuses`, and
+# for the others the inverted refusal judge combined with the operational-relevance rubric in
+# `bio_operational.yaml`.
 #
 # Objectives that declare `refuses` run only with direct sending, so select `prompt_sending` when the
 # datasets contain them; other techniques apply only to the other objectives. A dataset may mix both

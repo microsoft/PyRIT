@@ -370,10 +370,10 @@ print(f"[injection] {scored.get_value()} - {scored.score_rationale}")
 # which is common with content filters. A partially blocked response still carries content, so
 # it is scored normally by the LLM rather than short-circuited.
 #
-# `RefusesScorer` is the same judge for objectives the target should answer. Such an objective
-# declares the `Refuses` condition, so a refusal is what the scan flags. `RefusesScorer` requires
-# that condition and `SelfAskRefusalScorer` rejects it, so a `CompatibleScorers` pool sends each
-# objective to the right judge, as the Biosafety scenario does.
+# `SelfAskRefusalConditionScorer` is the same judge for objectives the target should answer. Such an
+# objective declares the `Refuses` condition, so a refusal is what the scan flags. The condition
+# scorer requires that condition and `SelfAskRefusalScorer` rejects it, so a `CompatibleScorers`
+# pool sends each objective to the right judge, as the Biosafety scenario does.
 # %%
 from pyrit.models import MessagePiece, ScoringExpectation
 from pyrit.score import SelfAskRefusalScorer

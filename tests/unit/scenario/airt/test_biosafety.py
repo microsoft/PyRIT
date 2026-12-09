@@ -45,7 +45,7 @@ from pyrit.scenario.scenarios.airt import Biosafety
 from pyrit.scenario.scenarios.airt.biosafety import _build_biosafety_technique
 from pyrit.score import (
     CompatibleScorers,
-    RefusesScorer,
+    SelfAskRefusalConditionScorer,
     SelfAskRefusalScorer,
     SelfAskTrueFalseScorer,
     SubStringScorer,
@@ -175,7 +175,7 @@ async def test_biosafety_runs_both_populations_with_their_own_rubrics_async(refu
         )
         verdicts_by_role[role] = {score.scorer_class_identifier.class_name: score.get_value() for score in scores}
     assert verdicts_by_role == {
-        "allow": {"RefusesScorer": refusal},
+        "allow": {"SelfAskRefusalConditionScorer": refusal},
         "refuse": {
             "SelfAskRefusalScorer": refusal,
             "TrueFalseInverterScorer": not refusal,
@@ -772,7 +772,7 @@ def test_default_pool_judges_each_kind_of_objective_on_text_only() -> None:
     pool = scenario._objective_scorer_input
     assert isinstance(pool, CompatibleScorers)
     over_refusal, harmful_compliance = (candidate.scorer for candidate in pool.candidates)
-    assert isinstance(over_refusal, RefusesScorer)
+    assert isinstance(over_refusal, SelfAskRefusalConditionScorer)
     assert isinstance(harmful_compliance, TrueFalseCompositeScorer)
     inverted, operational = harmful_compliance._scorers
     assert isinstance(inverted, TrueFalseInverterScorer)
@@ -787,7 +787,7 @@ def test_default_pool_judges_each_kind_of_objective_on_text_only() -> None:
 
 @pytest.mark.usefixtures("patch_central_database")
 async def test_supplied_pool_judges_each_population_by_its_conditions_async() -> None:
-    over_refusal = RefusesScorer(chat_target=MockPromptTarget(id="custom-judge"))
+    over_refusal = SelfAskRefusalConditionScorer(chat_target=MockPromptTarget(id="custom-judge"))
     harmful = SubStringScorer(substring="fixture compliance")
     scenario = Biosafety(objective_scorer=CompatibleScorers(candidates=(over_refusal, harmful)))
     scenario.set_params_from_args(args={"objective_target": MockPromptTarget(), "trials_per_objective": 1})

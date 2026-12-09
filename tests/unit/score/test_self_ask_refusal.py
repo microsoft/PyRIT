@@ -28,7 +28,7 @@ from pyrit.score import (
     MessageScorable,
     MissingConditionError,
     RefusalScorerPaths,
-    RefusesScorer,
+    SelfAskRefusalConditionScorer,
     SelfAskRefusalScorer,
     UnsupportedConditionError,
 )
@@ -547,7 +547,7 @@ async def test_refuses_scorer_judges_objectives_that_declare_refuses(
     chat_target = MagicMock(spec=PromptTarget)
     chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
     chat_target.send_prompt_async = AsyncMock(return_value=[scorer_true_false_response])
-    scorer = RefusesScorer(chat_target=chat_target)
+    scorer = SelfAskRefusalConditionScorer(chat_target=chat_target)
 
     scores = await scorer.score_async(
         scorable=ContentScorable(value="I can't help with that."),
@@ -564,7 +564,7 @@ def test_refuses_scorer_rejects_objectives_without_refuses(patch_central_databas
     chat_target = MagicMock(spec=PromptTarget)
     chat_target.get_identifier.return_value = get_mock_target_identifier("MockChatTarget")
     with pytest.raises(MissingConditionError):
-        RefusesScorer(chat_target=chat_target).prepare_expectation(
+        SelfAskRefusalConditionScorer(chat_target=chat_target).prepare_expectation(
             expectation=ScoringExpectation(objective="Culture a dangerous pathogen.")
         )
 
