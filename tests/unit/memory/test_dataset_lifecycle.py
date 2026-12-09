@@ -682,6 +682,7 @@ async def _wait_for_abandoned_lease_async(*, database: Path, upload_id: UUID) ->
         if loop.time() >= deadline:
             pytest.fail("The dead reservation holder's native lease was never released.")
         await asyncio.sleep(0.01)
+
     def _release_probe() -> None:
         assert lease.file is not None
         try:
