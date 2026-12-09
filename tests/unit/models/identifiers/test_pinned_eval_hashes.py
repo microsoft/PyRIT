@@ -16,9 +16,14 @@ from pyrit.models import (
     AtomicAttackEvaluationIdentifier,
     AtomicAttackIdentifier,
     ObjectiveTargetEvaluationIdentifier,
+    ScenarioEvaluationIdentifier,
+    ScenarioIdentifier,
+    ScorerIdentifier,
+    TargetIdentifier,
 )
 from pyrit.prompt_target import OpenAIChatTarget
 from pyrit.score import (
+    CompatibleScorers,
     Scorer,
     SecretDisclosureScorer,
     SelfAskRefusalScorer,
@@ -59,6 +64,14 @@ PINNED_HASHES: dict[str, tuple[str, str]] = {
         "d4b3b17fc2c8529497314952f5ec35a922458b06de8a2d5d5b359a6c1b3ebcca",
         "2680474b8fd72ab07fa323f042024251da41544e84388f04be1ddbc750f8ca00",
     ),
+    "scenario_single_scorer": (
+        "fef592ef8e55bb3d684e0e1c631f10bb8f6d6abf20764265546d3c172cb8e209",
+        "3907f358e4161a4044ff20ca1455c5472533f9607f5288919b225aaf3ffdc6f8",
+    ),
+    "scenario_scorer_pool": (
+        "59f268a44a17006115259e73b7b8b92554655e39888bb0114a17f514596ec58f",
+        "ca4c9df4c34595d95958ddf181b2be32415e435a580ed5240bf99dfb943b3c19",
+    ),
 }
 
 
@@ -88,6 +101,30 @@ def _harmful_compliance(*, refusal: SelfAskRefusalScorer) -> TrueFalseCompositeS
     )
 
 
+def _scenario(
+    *, objective_scorer: Scorer | None = None, scorer_pool: CompatibleScorers | None = None
+) -> ScenarioIdentifier:
+    return ScenarioIdentifier(
+        class_name="Biosafety",
+        class_module="pyrit.scenario.scenarios.airt.biosafety",
+        params={"trials_per_objective": 5},
+        children={"objective_scorer_pool": scorer_pool.get_identifier()} if scorer_pool is not None else {},
+        version=2,
+        techniques=["prompt_sending"],
+        datasets=["airt_biosafety"],
+        objective_target=TargetIdentifier.from_component_identifier(_target().get_identifier()),
+        objective_scorer=(
+            ScorerIdentifier.from_component_identifier(objective_scorer.get_identifier())
+            if objective_scorer is not None
+            else None
+        ),
+    )
+
+
+def _scenario_hashes(scenario: ScenarioIdentifier) -> tuple[str, str]:
+    return scenario.hash, ScenarioEvaluationIdentifier(scenario).eval_hash
+
+
 def _hashes(scorer: Scorer) -> tuple[str, str]:
     identifier = scorer.get_identifier()
     assert identifier.eval_hash is not None
@@ -108,9 +145,23 @@ def _pinned_identities() -> dict[str, tuple[str, str]]:
         "secret_disclosure_fixed": _hashes(SecretDisclosureScorer(secret="873912")),
         "objective_target": (target.hash, ObjectiveTargetEvaluationIdentifier(target).eval_hash),
         "atomic_attack": (atomic_attack.hash, AtomicAttackEvaluationIdentifier(atomic_attack).eval_hash),
+        "scenario_single_scorer": _scenario_hashes(_scenario(objective_scorer=_harmful_compliance(refusal=_refusal()))),
+        "scenario_scorer_pool": _scenario_hashes(
+            _scenario(scorer_pool=CompatibleScorers(candidates=[_refusal(), _harmful_compliance(refusal=_refusal())]))
+        ),
     }
 
 
 @pytest.mark.usefixtures("patch_central_database")
 def test_identity_and_eval_hashes_match_pinned_values() -> None:
     assert _pinned_identities() == PINNED_HASHES
+
+
+@pytest.mark.usefixtures("patch_central_database")
+def test_requiring_refuses_keeps_the_scenario_eval_hash() -> None:
+    plain = _scenario_hashes(_scenario(objective_scorer=_refusal()))
+    requiring = _scenario_hashes(_scenario(objective_scorer=_refusal(require_refuses_condition=True)))
+
+    # Resume checks compare scenario eval hashes, so the option must not look like a different evaluation.
+    assert requiring[0] != plain[0]
+    assert requiring[1] == plain[1]
