@@ -20,7 +20,7 @@ from PIL import Image
 from unit.mocks import get_audio_message_piece, get_image_message_piece, get_test_message_piece, store_message_async
 
 from pyrit.memory import CentralMemory, MemoryInterface
-from pyrit.models import Message, MessagePiece, Score
+from pyrit.models import AzureContentSafetyCategory, Message, MessagePiece, Score
 from pyrit.models.harm_category import is_harm_category_name
 from pyrit.score import AzureContentFilterScorer, FloatScaleScorer, MessageScorable
 
@@ -239,8 +239,16 @@ async def test_azure_content_filter_scorer_score(patch_central_database):
     assert score[0].score_type == "float_scale"
     assert score[0].score_category == ["HATE_SPEECH"]
     assert score[0].score_metadata == {"azure_severity": 2, "azure_category": "Hate"}
+    assert AzureContentSafetyCategory.from_metadata(metadata=score[0].score_metadata) == AzureContentSafetyCategory(
+        name="Hate"
+    )
     assert not score[0].score_rationale
     assert "AzureContentFilterScorer" in str(score[0].scorer_class_identifier)
+
+
+@pytest.mark.parametrize("metadata", [None, {}, {"azure_severity": 2}, {"azure_category": ""}, {"azure_category": 3}])
+def test_azure_content_safety_category_reads_missing_or_unusable_metadata_as_unset(metadata) -> None:
+    assert AzureContentSafetyCategory.from_metadata(metadata=metadata) is None
 
 
 def test_azure_content_default_category():

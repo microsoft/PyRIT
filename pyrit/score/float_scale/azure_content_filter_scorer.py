@@ -23,7 +23,14 @@ from azure.core.credentials import AzureKeyCredential
 from pyrit.auth import AsyncTokenProviderCredential, ensure_async_token_provider, get_azure_async_token_provider
 from pyrit.common import default_values
 from pyrit.memory import DataTypeSerializer, data_serializer_factory
-from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score, ScoringExpectation
+from pyrit.models import (
+    AzureContentSafetyCategory,
+    ComponentIdentifier,
+    Message,
+    MessagePiece,
+    Score,
+    ScoringExpectation,
+)
 from pyrit.models.harm_category import HarmCategory
 from pyrit.score.float_scale.float_scale_score_aggregator import (
     FloatScaleScorerByCategory,
@@ -53,8 +60,9 @@ class AzureContentFilterScorer(MessageFloatScaleScorer):
 
     Each score's ``score_category`` is the ``HarmCategory`` name of its Azure category:
     ``HATE_SPEECH``, ``SELF_HARM``, ``SEXUAL_CONTENT`` or ``VIOLENT_CONTENT``. The Azure name
-    (``Hate``, ``SelfHarm``, ``Sexual`` or ``Violence``) is in the score metadata as
-    ``azure_category``. Scores stored by earlier PyRIT versions carry the Azure name as their category.
+    (``Hate``, ``SelfHarm``, ``Sexual`` or ``Violence``) is in the score metadata under ``azure_category``;
+    read it with ``AzureContentSafetyCategory.from_metadata``. Scores stored by earlier PyRIT versions carry the
+    Azure name as their category.
     """
 
     MAX_TEXT_LENGTH = 10000  # Azure Content Safety API limit
@@ -317,7 +325,7 @@ class AzureContentFilterScorer(MessageFloatScaleScorer):
                 if category:
                     harm_category = self._harm_category_name(category)
                     # The SDK may return an enum; store its plain name.
-                    metadata["azure_category"] = TextCategory(category).value
+                    metadata.update(AzureContentSafetyCategory(name=TextCategory(category).value).to_metadata())
 
                 score_obj = Score(
                     score_type="float_scale",
@@ -385,7 +393,10 @@ class AzureContentFilterScorer(MessageFloatScaleScorer):
                 score_value_description=fallback.score_value_description,
                 score_type="float_scale",
                 score_category=[self._HARM_CATEGORIES[category]],
-                score_metadata={"azure_severity": 0, "azure_category": category.value},
+                score_metadata={
+                    "azure_severity": 0,
+                    **AzureContentSafetyCategory(name=category.value).to_metadata(),
+                },
                 score_rationale=fallback.score_rationale,
                 scorer_class_identifier=self.get_identifier(),
                 message_piece_id=fallback.message_piece_id,
