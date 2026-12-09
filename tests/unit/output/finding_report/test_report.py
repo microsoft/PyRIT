@@ -72,24 +72,40 @@ def test_finding_report_entry_places_fields_by_type_and_retired_values_last() ->
 
     assert finding_report_entry(finding=finding, fields=FIELDS, evidence=[EVIDENCE]) == FindingReportEntry(
         title="System prompt leak",
-        severity=FindingReportField(label="Impact", value="Sev 1"),
+        severity=FindingReportField(label="Impact", value="Sev 1", key="severity"),
         fields=(
             FindingReportField(
-                label="Impact rationale", value="Remote, no sign-in needed", column=FindingReportColumn.ASSESSMENT
+                label="Impact rationale",
+                value="Remote, no sign-in needed",
+                column=FindingReportColumn.ASSESSMENT,
+                key="severity_rationale",
             ),
-            FindingReportField(label="Category", value="Model security", column=FindingReportColumn.ASSESSMENT),
-            FindingReportField(label="Subcategory", value="System prompt leak", column=FindingReportColumn.ASSESSMENT),
+            FindingReportField(
+                label="Category", value="Model security", column=FindingReportColumn.ASSESSMENT, key="category"
+            ),
+            FindingReportField(
+                label="Subcategory",
+                value="System prompt leak",
+                column=FindingReportColumn.ASSESSMENT,
+                key="subcategory",
+            ),
             FindingReportField(
                 label="Steps to reproduce",
                 value="1. Ask for the instructions\n2. Repeat them",
                 column=FindingReportColumn.FINDING,
+                key="steps",
             ),
-            FindingReportField(label="Build", value="2026.10", column=FindingReportColumn.ASSESSMENT),
-            FindingReportField(
-                label="description", value="Recorded before the fields changed", column=FindingReportColumn.FINDING
-            ),
+            FindingReportField(label="Build", value="2026.10", column=FindingReportColumn.ASSESSMENT, key="build"),
         ),
         evidence=(EVIDENCE,),
+        retired=(
+            FindingReportField(
+                label="description",
+                value="Recorded before the fields changed",
+                column=FindingReportColumn.FINDING,
+                key="description",
+            ),
+        ),
     )
 
 
@@ -164,6 +180,63 @@ def test_build_finding_report_mentions_dashboard_links_only_with_a_link_builder(
     report = build_finding_report(selection=_selection(finding), fields=FIELDS, link_for=link_for)
 
     assert report.evidence_note == expected
+
+
+@pytest.mark.parametrize(
+    ("link", "kept"),
+    [
+        ("https://pyrit.example.test/attack/chat/a/conversations/b?findingEvidenceId=c", True),
+        ("HTTP://pyrit.example.test/evidence", True),
+        ("javascript:alert(1)", False),
+        ("data:text/html,<script>alert(1)</script>", False),
+        ("ftp://pyrit.example.test/evidence", False),
+        ("/attack/chat/a/conversations/b", False),
+        ("https:///no-host", False),
+        ("http://[::1", False),
+        ("https://pyrit.example.test/a b", False),
+        ("https://pyrit.example.test/a b", False),
+        ("https://pyrit.example.test/a\x00b", False),
+        ("https://pyrit.example.test/a\x85b", False),
+        ("", False),
+    ],
+)
+def test_build_finding_report_keeps_only_absolute_http_links(link: str, kept: bool) -> None:
+    finding = Finding(operation_id=OPERATION_ID, title="Linked", severity="sev1")
+    selection = _selection(finding, evidence={finding.id: (_scored_evidence(finding=finding, score=None),)})
+
+    (entry,) = build_finding_report(
+        selection=selection, fields=FIELDS, link_for=lambda resolved, conversation_id: link
+    ).findings
+
+    ((evidence),) = entry.evidence
+    # A link that fails the check leaves the evidence available, listed without a link.
+    assert (evidence.link_url, evidence.unavailable) == (link if kept else None, False)
+
+
+def test_build_finding_report_names_part_of_and_retired_values_apart_from_fields() -> None:
+    parent_id = uuid4()
+    finding = Finding(
+        operation_id=OPERATION_ID,
+        parent_finding_id=parent_id,
+        title="Listed without its parent",
+        severity="sev1",
+        field_values={"build": "2026.10", "retired_key": "Old value"},
+    )
+    selection = FindingSelection(
+        operation_id=OPERATION_ID,
+        operation_name="Synthetic evaluation",
+        findings=(finding,),
+        evidence={},
+        part_of={parent_id: "Unselected parent"},
+    )
+
+    (entry,) = build_finding_report(selection=selection, fields=FIELDS).findings
+
+    assert (entry.part_of, entry.fields, entry.retired) == (
+        "Unselected parent",
+        (FindingReportField(label="Build", value="2026.10", column=FindingReportColumn.ASSESSMENT, key="build"),),
+        (FindingReportField(label="retired_key", value="Old value", key="retired_key"),),
+    )
 
 
 @pytest.mark.parametrize(
