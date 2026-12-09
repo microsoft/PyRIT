@@ -7,9 +7,10 @@ import { MemoryRouter, useLocation } from 'react-router'
 
 import { AUTO_REFRESH_INTERVAL_MS } from '@/hooks/useAutoRefresh'
 import { scenarioPresetsApi, scenarioSuitesApi, scenariosApi } from '@/services/api'
+import { advanceAutoRefresh, installAutoRefreshTimers } from '@/test-utils/autoRefresh'
 import { makeScenario } from '@/test-utils/scenarioFixtures'
 import { makePresetResponse, makeRunSize, makeSuite } from '@/test-utils/scenarioSuiteFixtures'
-import type { ScenarioSuite } from '@/types'
+import type { ScenarioSuite, ScenarioSuiteResponse } from '@/types'
 
 import ScenarioPresetRegistry from './ScenarioPresetRegistry'
 
@@ -168,6 +169,28 @@ describe('ScenarioPresetRegistry', () => {
     expect(screen.queryByTestId('suite-member-release_gate-entry-1')).not.toBeInTheDocument()
   })
 
+  it('flags an empty preset like any other that cannot launch, and says how to fix it', async () => {
+    const user = userEvent.setup()
+    const emptyBuiltin = makeSuite('empty_builtin', [], { origin: 'registered' })
+    mockListSuites.mockResolvedValue({ source: 'suites', items: [RELEASE, makeSuite('emptied', []), emptyBuiltin] })
+    renderRegistry()
+
+    const banner = await screen.findByTestId('attention-banner')
+    expect(banner).toHaveTextContent("2 presets need attention and won't show in the Scanner until fixed.")
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual([
+      'emptied 0 scenarios',
+      'empty_builtin 0 scenarios',
+      'release_gate 2 scenarios · ateam',
+    ])
+    expect(within(card('emptied')).getByText('Needs attention')).toBeInTheDocument()
+    await user.click(within(banner).getByRole('button', { name: 'Show' }))
+
+    expect(within(card('emptied')).getByText('This preset has no scenarios. Add one to launch it from the Scanner.'))
+      .toBeInTheDocument()
+    expect(within(card('empty_builtin')).getByText("This preset has no scenarios, so the Scanner can't launch it."))
+      .toBeInTheDocument()
+  })
+
   it('lists each scenario led by what it runs, with sharing and named row actions', async () => {
     const user = userEvent.setup()
     renderRegistry()
@@ -175,12 +198,15 @@ describe('ScenarioPresetRegistry', () => {
     const release = await openCard(user, 'release_gate')
     const row = within(release).getByTestId('suite-member-release_gate-entry-1')
     expect(within(row).getByText('airt.jailbreak')).toBeInTheDocument()
-    expect(within(row).getByText('Saved as weekly_smoke')).toBeInTheDocument()
+    expect(within(row).getByText('Configuration: weekly_smoke')).toBeInTheDocument()
     expect(within(row).getByText('Jailbreak templates.')).toBeInTheDocument()
     expect(within(row).getByText('Also in 1 other preset')).toBeInTheDocument()
     expect(within(row).getByRole('button', { name: 'Edit weekly_smoke' })).toBeInTheDocument()
     expect(within(row).getByRole('button', { name: 'Remove weekly_smoke from release_gate' })).toBeInTheDocument()
     expect(await within(row).findByText('90 attacks')).toBeInTheDocument()
+    expect(within(release).getAllByRole('columnheader').map((header) => header.textContent)).toEqual([
+      'Scenario / purpose', 'Datasets', 'Techniques', 'Run size', 'Actions',
+    ])
   })
 
   it('shows a preset defined in code without actions', async () => {
@@ -319,6 +345,44 @@ describe('ScenarioPresetRegistry', () => {
     ])
   })
 
+  it('adds a saved scenario configuration as it is, so a removed scenario can be added back', async () => {
+    const user = userEvent.setup()
+    renderRegistry()
+
+    await user.click(await screen.findByRole('button', { name: 'Add scenario to release_gate' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add a scenario to release_gate' })
+    await user.click(within(dialog).getByRole('radio', { name: 'A saved scenario configuration' }))
+    await user.click(within(dialog).getByRole('combobox', { name: /Scenario configuration/ }))
+    await user.click(await screen.findByRole('option', { name: 'code_scenario (airt.jailbreak)' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Add' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(mockCreatePreset).not.toHaveBeenCalled()
+    expect(updatedSuite().entries.map((entry) => entry.preset_name)).toEqual([
+      'weekly_smoke', 'leak_check', 'code_scenario',
+    ])
+  })
+
+  it("reports a taken scenario name as a name conflict, not as the preset changing", async () => {
+    const user = userEvent.setup()
+    mockCreatePreset.mockRejectedValueOnce(
+      apiError(409, "Scenario preset 'release_gate_garak_system_prompt_extraction' already exists"),
+    )
+    renderRegistry()
+
+    await user.click(await screen.findByRole('button', { name: 'Add scenario to release_gate' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add a scenario to release_gate' })
+    await chooseScenario(user, dialog, 'garak.system_prompt_extraction')
+    await user.click(within(dialog).getByRole('button', { name: 'Add' }))
+
+    expect(await within(dialog).findByText(
+      "Couldn't save the scenario because the name 'release_gate_garak_system_prompt_extraction' is already taken. "
+      + 'Try again to save it under another name.',
+    )).toBeInTheDocument()
+    expect(dialog).not.toHaveTextContent('changed since it was loaded')
+    expect(mockUpdateSuite).not.toHaveBeenCalled()
+  })
+
   it('keeps Add scenario open with Retry when the second write fails', async () => {
     const user = userEvent.setup()
     mockUpdateSuite.mockRejectedValueOnce(apiError(409, 'Version mismatch.'))
@@ -345,6 +409,141 @@ describe('ScenarioPresetRegistry', () => {
     ])
   })
 
+  it('locks both scenario sources while Retry is pending', async () => {
+    const user = userEvent.setup()
+    mockUpdateSuite.mockRejectedValueOnce(apiError(502, 'Bad gateway.'))
+    renderRegistry()
+
+    await user.click(await screen.findByRole('button', { name: 'Add scenario to release_gate' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add a scenario to release_gate' })
+    await chooseScenario(user, dialog, 'airt.jailbreak')
+    await user.click(within(dialog).getByRole('button', { name: 'Add' }))
+
+    await within(dialog).findByTestId('partial-save-notice')
+    expect(within(dialog).getByRole('radio', { name: 'A new scenario with its defaults' })).toBeDisabled()
+    expect(within(dialog).getByRole('radio', { name: 'A saved scenario configuration' })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: 'Retry' })).toBeEnabled()
+  })
+
+  it('locks both scenario sources while a new preset is saving', async () => {
+    const user = userEvent.setup()
+    let finishSave: () => void = () => {}
+    mockCreatePreset.mockReturnValueOnce(new Promise((resolve) => {
+      finishSave = () => resolve(makePresetResponse({ name: 'nightly_airt_jailbreak', scenario_name: 'airt.jailbreak' }))
+    }))
+    renderRegistry()
+
+    await user.click(await screen.findByRole('button', { name: 'New preset' }))
+    const dialog = screen.getByRole('dialog', { name: 'New preset' })
+    await user.type(within(dialog).getByRole('textbox', { name: /Name/ }), 'nightly')
+    await chooseScenario(user, dialog, 'airt.jailbreak')
+    await user.click(within(dialog).getByRole('button', { name: 'Create' }))
+
+    expect(within(dialog).getByRole('button', { name: 'Creating...' })).toBeDisabled()
+    expect(within(dialog).getByRole('radio', { name: 'A new scenario with its defaults' })).toBeDisabled()
+    expect(within(dialog).getByRole('radio', { name: 'A saved scenario configuration' })).toBeDisabled()
+    await act(async () => { finishSave() })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it.each([
+    ['Add scenario to release_gate', 'Add a scenario to release_gate', 'Add'],
+    ['New preset', 'New preset', 'Create'],
+  ])('does not let %s add a saved scenario configuration that has issues', async (opener, title, submit) => {
+    const user = userEvent.setup()
+    const broken = makePresetResponse(
+      { name: 'old_standalone', scenario_name: 'garak.system_prompt_extraction' },
+      { issues: [{ field: 'techniques', message: "Scenario 'garak.system_prompt_extraction' does not define: base64." }] },
+    )
+    mockListPresets.mockResolvedValue({ source: 'presets', items: [...PRESETS, broken] })
+    renderRegistry()
+
+    await user.click(await screen.findByRole('button', { name: opener }))
+    const dialog = screen.getByRole('dialog', { name: title })
+    if (submit === 'Create') await user.type(within(dialog).getByRole('textbox', { name: /Name/ }), 'nightly')
+    await user.click(within(dialog).getByRole('radio', { name: 'A saved scenario configuration' }))
+    await user.click(within(dialog).getByRole('combobox', { name: /Scenario configuration/ }))
+    const option = await screen.findByRole('option', { name: /^old_standalone \(garak\.system_prompt_extraction\)/ })
+    expect(option).toHaveAttribute('aria-disabled', 'true')
+    expect(option).toHaveTextContent('It has issues. Fix it with Edit in the Registry first.')
+    await user.click(option)
+
+    expect(within(dialog).getByRole('button', { name: submit })).toBeDisabled()
+    expect(mockUpdateSuite).not.toHaveBeenCalled()
+    expect(mockCreateSuite).not.toHaveBeenCalled()
+  })
+
+  it('creates a preset from a saved scenario configuration without saving a copy', async () => {
+    const user = userEvent.setup()
+    renderRegistry()
+
+    await user.click(await screen.findByRole('button', { name: 'New preset' }))
+    const dialog = screen.getByRole('dialog', { name: 'New preset' })
+    await user.type(within(dialog).getByRole('textbox', { name: /Name/ }), 'nightly')
+    await user.click(within(dialog).getByRole('radio', { name: 'A saved scenario configuration' }))
+    await user.click(within(dialog).getByRole('combobox', { name: /Scenario configuration/ }))
+    await user.click(await screen.findByRole('option', { name: 'leak_check (garak.system_prompt_extraction)' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Create' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(mockCreatePreset).not.toHaveBeenCalled()
+    expect(mockCreateSuite).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'nightly',
+      entries: [expect.objectContaining({ preset_name: 'leak_check' })],
+    }))
+  })
+
+  it('says a name exists when Retry renames a new preset to one already loaded', async () => {
+    const user = userEvent.setup()
+    mockCreateSuite.mockRejectedValueOnce(apiError(502, 'Bad gateway.'))
+    renderRegistry()
+
+    await user.click(await screen.findByRole('button', { name: 'New preset' }))
+    const dialog = screen.getByRole('dialog', { name: 'New preset' })
+    const name = within(dialog).getByRole('textbox', { name: /Name/ })
+    await user.type(name, 'nightly')
+    await chooseScenario(user, dialog, 'airt.jailbreak')
+    await user.click(within(dialog).getByRole('button', { name: 'Create' }))
+    await within(dialog).findByTestId('partial-save-notice')
+    await user.clear(name)
+    await user.type(name, 'release_gate')
+    await user.click(within(dialog).getByRole('button', { name: 'Retry' }))
+
+    expect(await within(dialog).findByText("A preset named 'release_gate' already exists.")).toBeInTheDocument()
+    expect(dialog).not.toHaveTextContent('just created by someone else')
+    expect(mockGetSuite).not.toHaveBeenCalled()
+    expect(mockCreateSuite).toHaveBeenCalledTimes(1)
+  })
+
+  it('finishes a new preset whose response was lost when Retry keeps the name', async () => {
+    const user = userEvent.setup()
+    // The lost create landed, so the reload lists the new preset and reading it finds the scenario.
+    const landed = (): ScenarioSuiteResponse => ({
+      ...makeSuite('nightly', []),
+      suite: mockCreateSuite.mock.calls[0][0] as ScenarioSuite,
+    })
+    mockListSuites.mockImplementation(async () => ({
+      source: 'suites',
+      items: mockCreateSuite.mock.calls.length > 0 ? [RELEASE, landed()] : [RELEASE],
+    }))
+    mockGetSuite.mockImplementation(async () => landed())
+    mockCreateSuite.mockRejectedValueOnce(apiError(502, 'Bad gateway.'))
+    renderRegistry()
+
+    await user.click(await screen.findByRole('button', { name: 'New preset' }))
+    const dialog = screen.getByRole('dialog', { name: 'New preset' })
+    await user.type(within(dialog).getByRole('textbox', { name: /Name/ }), 'nightly')
+    await chooseScenario(user, dialog, 'airt.jailbreak')
+    await user.click(within(dialog).getByRole('button', { name: 'Create' }))
+    await within(dialog).findByTestId('partial-save-notice')
+    await user.click(within(dialog).getByRole('button', { name: 'Retry' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(mockGetSuite).toHaveBeenCalledWith('nightly')
+    expect(mockCreatePreset).toHaveBeenCalledTimes(1)
+    expect(mockCreateSuite).toHaveBeenCalledTimes(1)
+  })
+
   it("saves a description again with the version reloaded after a conflict", async () => {
     const user = userEvent.setup()
     const reloaded = { ...RELEASE, version: 'release_gate-v2' }
@@ -365,6 +564,33 @@ describe('ScenarioPresetRegistry', () => {
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(mockUpdateSuite).toHaveBeenLastCalledWith('release_gate', expect.anything(), 'release_gate-v2')
+  })
+
+  describe('while the page refreshes itself', () => {
+    installAutoRefreshTimers()
+
+    it('saves a description against the version it opened with, not a newer one', async () => {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+      const concurrent = {
+        ...makeSuite('release_gate', ['weekly_smoke'], { description: 'Another operator changed this.' }),
+        version: 'release_gate-v2',
+      }
+      mockListSuites
+        .mockResolvedValueOnce({ source: 'suites', items: [RELEASE] })
+        .mockResolvedValue({ source: 'suites', items: [concurrent] })
+      renderRegistry()
+
+      await user.click(await screen.findByRole('button', { name: 'Edit release_gate' }))
+      const dialog = screen.getByRole('dialog', { name: 'Edit release_gate' })
+      await user.type(within(dialog).getByRole('textbox', { name: 'Description' }), 'My draft based on v1.')
+      await advanceAutoRefresh()
+      await waitFor(() => expect(mockListSuites).toHaveBeenCalledTimes(2))
+      await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+      await waitFor(() => expect(mockUpdateSuite).toHaveBeenCalledWith(
+        'release_gate', expect.objectContaining({ description: 'My draft based on v1.' }), 'release_gate-v1',
+      ))
+    })
   })
 
   it.each([
@@ -404,7 +630,7 @@ describe('ScenarioPresetRegistry', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Delete release_gate' }))
     const dialog = screen.getByRole('dialog', { name: 'Delete release_gate?' })
-    expect(dialog).toHaveTextContent('Its scenarios stay saved')
+    expect(dialog).toHaveTextContent('Its scenario configurations stay saved, so you can add them to another preset')
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
     expect(mockRemoveSuite).toHaveBeenCalledWith('release_gate', 'release_gate-v1')
@@ -456,8 +682,8 @@ describe('ScenarioPresetRegistry', () => {
 
     const release = await openCard(user, 'release_gate')
     await user.click(within(release).getByRole('button', { name: 'Edit weekly_smoke' }))
-    const warning = screen.getByRole('dialog', { name: 'airt.jailbreak is shared' })
-    expect(warning).toHaveTextContent('This scenario is also used in quarterly_comparison.')
+    const warning = screen.getByRole('dialog', { name: 'weekly_smoke is shared' })
+    expect(warning).toHaveTextContent('This scenario configuration is also used in quarterly_comparison.')
     expect(warning).toHaveTextContent('Your changes will apply to every preset that uses it.')
     await user.click(within(warning).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
@@ -488,10 +714,11 @@ describe('ScenarioPresetRegistry', () => {
 
     const unused = await openUnused(user, 'Not in any preset 1 scenario')
     const row = within(unused).getByTestId('unused-scenario-old_standalone')
-    expect(row).toHaveTextContent('Saved as old_standalone')
+    expect(row).toHaveTextContent('Configuration: old_standalone')
     expect(row).toHaveTextContent('Prompt leakage.')
     // Scenarios a preset uses, and scenarios defined in code, are not listed here.
-    expect(within(unused).getAllByRole('listitem')).toHaveLength(1)
+    // Each row lists its techniques as a nested list, so rows are counted by their test id.
+    expect(within(unused).getAllByTestId(/^unused-scenario-[a-z0-9_]+$/)).toHaveLength(1)
     expect(within(unused).queryByTestId('unused-scenario-unused_code_scenario')).not.toBeInTheDocument()
 
     await user.click(within(row).getByRole('button', { name: 'Add old_standalone to a preset' }))

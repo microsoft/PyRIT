@@ -25,6 +25,7 @@ from pyrit.executor.attack.component.prepended_history_send_context import (
 )
 from pyrit.message_normalizer import HistorySquashNormalizer, MessageStringNormalizer
 from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score
+from pyrit.models.identifiers import compute_inner_attack_eval_hash
 from pyrit.prompt_target import (
     CapabilityName,
     PromptTarget,
@@ -371,3 +372,29 @@ class TestChunkedRequestAttackExecution:
 
         assert objective_task is not None
         assert objective_task.cancelled()
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestChunkedRequestBudgetIdentity:
+    """Tests for the chunk size and total length in the ChunkedRequest attack identity."""
+
+    def test_default_request_count_settings_are_omitted(self):
+        target = _make_mock_target()
+        default = ChunkedRequestAttack(objective_target=target)
+        explicit = ChunkedRequestAttack(objective_target=target, chunk_size=50, total_length=200)
+
+        assert not {"chunk_size", "total_length"} & set(default.get_identifier().params)
+        assert explicit.get_identifier().hash == default.get_identifier().hash
+
+    @pytest.mark.parametrize(
+        "settings", [{"chunk_size": 10}, {"total_length": 1000}, {"chunk_size": 10, "total_length": 1000}]
+    )
+    def test_request_count_settings_change_full_and_eval_hash(self, settings):
+        target = _make_mock_target()
+        default = ChunkedRequestAttack(objective_target=target)
+        configured = ChunkedRequestAttack(objective_target=target, **settings)
+
+        params = configured.get_identifier().params
+        assert {name: params[name] for name in {"chunk_size", "total_length"} & set(params)} == settings
+        assert configured.get_identifier().hash != default.get_identifier().hash
+        assert compute_inner_attack_eval_hash(attack=configured) != compute_inner_attack_eval_hash(attack=default)

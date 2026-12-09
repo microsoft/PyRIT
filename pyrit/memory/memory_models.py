@@ -484,6 +484,7 @@ class FindingEntry(Base):
         CustomUUID, ForeignKey(f"{OperationEntry.__tablename__}.id"), nullable=False
     )
     title: Mapped[str] = mapped_column(Unicode, nullable=False)
+    version: Mapped[int] = mapped_column(INTEGER, nullable=False, default=1, server_default="1")
     # Binary collation keeps SQL Server from merging severities that differ only in case or accents, as SQLite does.
     severity: Mapped[str] = mapped_column(
         Unicode().with_variant(Unicode(collation="Latin1_General_100_BIN2"), "mssql"), nullable=False
@@ -502,6 +503,7 @@ class FindingEntry(Base):
         self.id = validated.id
         self.operation_id = validated.operation_id
         self.created_at = validated.created_at.astimezone(UTC)
+        self.version = 1
         self.set_fields(validated)
         self.set_paths(validated.paths)
 
@@ -543,6 +545,7 @@ class FindingEntry(Base):
             parent_finding_id=self.parent_finding_id,
             demonstrated=self.demonstrated,
             paths=self.get_paths(),
+            version=self.version,
         )
 
 
@@ -2274,6 +2277,18 @@ class AttackResultEntry(Base):
         Index(
             "ix_AttackResultEntries_analytics_labels_mssql",
             "operation",
+            mssql_include=["labels"],
+            info={"dialect": "mssql"},
+        ).ddl_if(dialect="mssql"),
+        Index(
+            "ix_AttackResultEntries_analytics_operation_id_labels_sqlite",
+            "operation_id",
+            "labels",
+            info={"dialect": "sqlite"},
+        ).ddl_if(dialect="sqlite"),
+        Index(
+            "ix_AttackResultEntries_analytics_operation_id_labels_mssql",
+            "operation_id",
             mssql_include=["labels"],
             info={"dialect": "mssql"},
         ).ddl_if(dialect="mssql"),

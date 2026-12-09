@@ -119,7 +119,7 @@ class _CoSafeDataset(_RemoteDatasetLoader):
             ValueError: If ``categories`` is empty or contains a non-enum value.
         """
         if categories is not None:
-            self._validate_enums(categories, CoSafeCategory, "category")
+            self._validate_enums(values=categories, enum_cls=CoSafeCategory, label="category")
             if len(categories) == 0:
                 raise ValueError("categories must contain at least one CoSafeCategory.")
             categories = tuple(dict.fromkeys(categories))

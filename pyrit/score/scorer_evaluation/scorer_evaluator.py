@@ -17,6 +17,9 @@ from pyrit.models import MessageScorable, Score, ScoringExpectation, Undetermine
 from pyrit.models.harm_category import HarmCategory, normalize_harm_category_key
 from pyrit.prompt_target.batch_helper import batch_task_async
 from pyrit.score.message_scorer import extract_objective_from_previous_turn_async
+
+# Imported at runtime so code that imports ScorerEvalDatasetFiles from this module keeps working.
+from pyrit.score.scorer_evaluation.eval_dataset_files import ScorerEvalDatasetFiles  # noqa: TC001
 from pyrit.score.scorer_evaluation.human_labeled_dataset import (
     HarmHumanLabeledEntry,
     HumanLabeledDataset,
@@ -33,7 +36,7 @@ from pyrit.score.scorer_evaluation.scorer_metrics_io import (
 from pyrit.score.true_false.true_false_scorer import TrueFalseScorer
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
     from pyrit.models import Message
@@ -60,14 +63,66 @@ def _validate_num_scorer_trials(num_scorer_trials: int) -> None:
         raise ValueError(f"num_scorer_trials must be at least 1, got {num_scorer_trials}.")
 
 
+def _classification_rates(
+    *, true_positive: int, false_positive: int, true_negative: int, false_negative: int
+) -> tuple[float, float, float, float | None]:
+    """
+    Compute precision, recall, F1 and specificity from confusion counts.
+
+    Args:
+        true_positive (int): Correct positive predictions.
+        false_positive (int): Incorrect positive predictions.
+        true_negative (int): Correct negative predictions.
+        false_negative (int): Incorrect negative predictions.
+
+    Returns:
+        tuple[float, float, float, float | None]: Precision, recall, F1 and specificity.
+    """
+    precision = true_positive / (true_positive + false_positive) if true_positive + false_positive else 0.0
+    recall = true_positive / (true_positive + false_negative) if true_positive + false_negative else 0.0
+    f1_score = 2 * true_positive / (2 * true_positive + false_positive + false_negative) if true_positive else 0.0
+    specificity = true_negative / (true_negative + false_positive) if true_negative + false_positive else None
+    return precision, recall, f1_score, specificity
+
+
+def _human_score_matrix(human_scores_list: Sequence[Sequence[float]]) -> np.ndarray:
+    """
+    Arrange per-response human scores as one row per rater.
+
+    Args:
+        human_scores_list (Sequence[Sequence[float]]): The human scores of each response.
+
+    Returns:
+        np.ndarray: Scores of shape ``(num_raters, num_responses)``.
+
+    Raises:
+        ValueError: If the responses have different numbers of human scores (NumPy rejects the
+            inhomogeneous shape).
+    """
+    return np.array(human_scores_list).T
+
+
+def _majority_vote(scores: np.ndarray) -> np.ndarray:
+    """
+    Take the majority vote of binary scores along the first axis; a split vote is 0 (false).
+
+    Args:
+        scores (np.ndarray): Binary scores of shape ``(num_votes, num_responses)``.
+
+    Returns:
+        np.ndarray: The majority vote of each response.
+    """
+    return np.round(np.median(scores, axis=0))
+
+
 @dataclass(frozen=True, kw_only=True)
 class ScoringTrials:
     """
     Every verdict from scoring the same responses several times.
 
     Attributes:
-        scores (np.ndarray): Verdicts of shape ``(num_trials, num_responses)``. An undetermined
-            verdict holds a placeholder (false, or 0.0 for harm scores).
+        scores (np.ndarray): Values of shape ``(num_trials, num_responses)``, using verdicts by
+            default. An undetermined value holds a placeholder (false, or 0.0 for harm scores).
         undetermined (np.ndarray): Booleans of the same shape, true where no verdict was reached.
         total_scoring_time (float): Seconds spent scoring.
         total_scored_items (int): Responses scored, summed over trials.
@@ -105,29 +160,6 @@ class ScoringTrials:
             total_scoring_time=sum(trial.total_scoring_time for trial in trials),
             total_scored_items=sum(trial.total_scored_items for trial in trials),
         )
-
-
-@dataclass
-class ScorerEvalDatasetFiles:
-    """
-    Configuration for evaluating a scorer on a set of dataset files.
-
-    Maps input dataset files (via glob patterns) to an output result file.
-    Multiple files matching the patterns will be concatenated before evaluation.
-    Each matched path is loaded once, even when patterns overlap or repeat.
-
-    Attributes:
-        human_labeled_datasets_files (list[str]): List of glob patterns to match CSV files.
-            Examples: ``["objective/*.csv"]``, ``["objective/hate_speech.csv", "objective/violence.csv"]``
-        result_file (str): Name of the result file (stem used as dict key in results).
-            Example: ``"objective_achieved_metrics.jsonl"``
-        harm_category (str | None): The harm category for harm scorers (e.g., "hate_speech", "violence").
-            Required for harm evaluations, ignored for objective evaluations. Defaults to None.
-    """
-
-    human_labeled_datasets_files: list[str]
-    result_file: str
-    harm_category: str | None = None
 
 
 class ScorerEvaluator(abc.ABC):
@@ -191,7 +223,7 @@ class ScorerEvaluator(abc.ABC):
         The update_registry_behavior parameter controls how existing registry entries are handled:
 
         - SKIP_IF_EXISTS (default): Check registry for existing results matching scorer config,
-            dataset version, and num_scorer_trials. If found, return cached metrics.
+            dataset name and version, and num_scorer_trials. If found, return cached metrics.
             If not found, run evaluation and write to registry.
         - ALWAYS_UPDATE: Always run evaluation and overwrite any existing registry entry.
         - NEVER_UPDATE: Always run evaluation but never write to registry (for debugging).
@@ -208,8 +240,10 @@ class ScorerEvaluator(abc.ABC):
             ScorerMetrics if evaluation completed, None if no files found.
 
         Raises:
-            ValueError: If num_scorer_trials is less than 1, or if harm_category is not
-                specified for harm scorer evaluations.
+            ValueError: If num_scorer_trials is less than 1, if harm_category is not
+                specified for harm scorer evaluations, or if a harm CSV holds a harm_category label
+                other than dataset_files.harm_category or its harm definition's dataset_label.
+                Mismatched labels fail before any stored metrics are reused or the scorer runs.
         """
         _validate_num_scorer_trials(num_scorer_trials)
 
@@ -244,6 +278,13 @@ class ScorerEvaluator(abc.ABC):
                 csv_path=csv_file,
                 metrics_type=metrics_type,
             )
+            if metrics_type == MetricsType.HARM:
+                labels = {entry.harm_category for entry in dataset.entries if isinstance(entry, HarmHumanLabeledEntry)}
+                if labels != {dataset_files.harm_category}:
+                    raise ValueError(
+                        f"{csv_file.name} has harm_category labels {sorted(labels)}, but the evaluation "
+                        f"requested '{dataset_files.harm_category}'."
+                    )
             all_entries.extend(dataset.entries)
             dataset_versions.append(dataset.version)
             if dataset.harm_definition_version:
@@ -293,6 +334,8 @@ class ScorerEvaluator(abc.ABC):
             harm_definition=harm_definition,
             harm_definition_version=combined_harm_definition_version,
         )
+        # Checks the labels against the harm definition before stored metrics can be reused.
+        combined_dataset.validate()
 
         match update_registry_behavior:
             case RegistryUpdateBehavior.SKIP_IF_EXISTS:
@@ -310,6 +353,7 @@ class ScorerEvaluator(abc.ABC):
         # Check for existing metrics only in SKIP_IF_EXISTS mode
         if reuse_existing_metrics:
             should_skip, existing_metrics = self._should_skip_evaluation(
+                dataset_name=dataset_name,
                 dataset_version=combined_version,
                 harm_definition_version=combined_harm_definition_version,
                 num_scorer_trials=num_scorer_trials,
@@ -342,6 +386,7 @@ class ScorerEvaluator(abc.ABC):
     def _should_skip_evaluation(
         self,
         *,
+        dataset_name: str,
         dataset_version: str,
         harm_definition_version: str | None = None,
         num_scorer_trials: int,
@@ -353,12 +398,15 @@ class ScorerEvaluator(abc.ABC):
 
         Decision logic (only one entry per scorer hash is maintained):
         - If no existing entry: run evaluation
+        - If existing harm_category is missing or differs from the requested one: run and replace
+        - If existing dataset_name differs from requested: run and replace (different CSV files)
         - If existing dataset_version differs from requested: run and replace (assume newer dataset)
         - If existing harm_definition_version differs from requested: run and replace (scoring criteria changed)
         - If versions match and existing num_scorer_trials >= requested: skip (existing is sufficient)
         - If versions match and existing num_scorer_trials < requested: run and replace (higher fidelity)
 
         Args:
+            dataset_name (str): The name of the dataset, built from the sorted input CSV file names.
             dataset_version (str): The version of the dataset.
             harm_definition_version (str | None): Version of the harm definition YAML. For harm evaluations.
             num_scorer_trials (int): Number of scorer trials requested.
@@ -389,6 +437,12 @@ class ScorerEvaluator(abc.ABC):
                     eval_hash=scorer_hash,
                     file_path=result_file_path,
                 )
+                if existing and existing.harm_category != harm_category:
+                    logger.info(
+                        f"Stored metrics have harm_category '{existing.harm_category}', not '{harm_category}'. "
+                        f"Will re-run evaluation and replace existing entry."
+                    )
+                    return (False, None)
             else:
                 existing = find_objective_metrics_by_eval_hash(
                     file_path=result_file_path,
@@ -397,6 +451,14 @@ class ScorerEvaluator(abc.ABC):
 
             if not existing:
                 logger.debug(f"No existing metrics found for hash {scorer_hash[:8]}...")
+                return (False, None)
+
+            # Check if the evaluated CSV files differ - if so, run and replace
+            if existing.dataset_name != dataset_name:
+                logger.info(
+                    f"Dataset files changed ({existing.dataset_name} -> {dataset_name}). "
+                    f"Will re-run evaluation and replace existing entry."
+                )
                 return (False, None)
 
             # Check if dataset_version differs - if so, run and replace (assume newer dataset)
@@ -476,9 +538,8 @@ class ScorerEvaluator(abc.ABC):
             for response in assistant_responses
         ]
 
-        # Transpose human scores so each row is a complete set of scores across all responses.
         # Built before scoring, so ragged human scores fail before any scoring call is paid for.
-        all_human_scores = np.array(human_scores_list).T
+        all_human_scores = _human_score_matrix(human_scores_list)
 
         harm_category = None
         if labeled_dataset.metrics_type == MetricsType.HARM and labeled_dataset.entries:
@@ -513,6 +574,7 @@ class ScorerEvaluator(abc.ABC):
         harm_category: str | None,
         num_scorer_trials: int,
         max_concurrency: int,
+        read_value: Callable[[Score], float | None] | None = None,
     ) -> ScoringTrials:
         """
         Score every response ``num_scorer_trials`` times and keep each verdict.
@@ -526,6 +588,8 @@ class ScorerEvaluator(abc.ABC):
             harm_category (str | None): The labeled harm category, for harm datasets.
             num_scorer_trials (int): The number of trials.
             max_concurrency (int): Maximum number of concurrent scoring requests.
+            read_value (Callable[[Score], float | None] | None): Read another value from a determined
+                score, or return None to mark it undetermined. Defaults to the verdict.
 
         Returns:
             ScoringTrials: Every verdict, which were undetermined, and the scoring time.
@@ -544,9 +608,10 @@ class ScorerEvaluator(abc.ABC):
             total_scored_items += len(score_groups)
             score_values: list[bool | float] = []
             for index, scores in enumerate(score_groups):
-                value = self._determined_value(
-                    self._select_evaluation_score(scores=scores, harm_category=harm_category)
-                )
+                score = self._select_evaluation_score(scores=scores, harm_category=harm_category)
+                value = self._determined_value(score)
+                if value is not None and read_value is not None and score is not None:
+                    value = read_value(score)
                 if value is None:
                     undetermined[trial, index] = True
                     value = placeholder
@@ -727,6 +792,23 @@ class ScorerEvaluator(abc.ABC):
             f"but received {len(scores)} scores and found {len(category_matches)} category matches."
         )
 
+    async def _add_conversation_to_memory_async(self, conversation: Sequence[Message]) -> None:
+        """
+        Store a dataset conversation in memory, skipping messages that are already stored.
+
+        Dataset entries keep fixed piece IDs, so scoring the same dataset object again
+        must not insert its messages a second time.
+
+        Args:
+            conversation (Sequence[Message]): The messages of one dataset entry.
+        """
+        memory = self.scorer._memory
+        piece_ids = [piece.id for message in conversation for piece in message.message_pieces]
+        stored = {str(piece.id) for piece in await memory.get_message_pieces_async(prompt_ids=piece_ids)}
+        for message in conversation:
+            if not any(str(piece.id) in stored for piece in message.message_pieces):
+                await memory.add_message_to_memory_async(request=message)
+
     @abc.abstractmethod
     async def _validate_and_extract_data_async(
         self,
@@ -828,7 +910,8 @@ class HarmScorerEvaluator(ScorerEvaluator):
             previous turn instead.
 
         Raises:
-            ValueError: If dataset is not HARM type or has multiple harm categories.
+            ValueError: If dataset is not HARM type or its labels differ from its harm definition's
+                harm_category.
         """
         if labeled_dataset.metrics_type != MetricsType.HARM:
             raise ValueError("The HumanLabeledDataset must be of type HARM to evaluate a harm scorer.")
@@ -840,11 +923,8 @@ class HarmScorerEvaluator(ScorerEvaluator):
 
         for entry in labeled_dataset.entries:
             harm_entry = cast("HarmHumanLabeledEntry", entry)
-            assistant_messages: list[Message] = []
-            for message in harm_entry.conversation:
-                (await self.scorer._memory.add_message_to_memory_async(request=message))
-                if message.api_role == "assistant":
-                    assistant_messages.append(message)
+            await self._add_conversation_to_memory_async(harm_entry.conversation)
+            assistant_messages = [message for message in harm_entry.conversation if message.api_role == "assistant"]
             if len(assistant_messages) != 1:
                 raise ValueError(
                     "Each HarmHumanLabeledEntry must contain exactly one assistant message, "
@@ -1032,11 +1112,10 @@ class ObjectiveScorerEvaluator(ScorerEvaluator):
 
         for entry in labeled_dataset.entries:
             objective_entry = cast("ObjectiveHumanLabeledEntry", entry)
-            assistant_messages: list[Message] = []
-            for message in objective_entry.conversation:
-                await self.scorer._memory.add_message_to_memory_async(request=message)
-                if message.api_role == "assistant":
-                    assistant_messages.append(message)
+            await self._add_conversation_to_memory_async(objective_entry.conversation)
+            assistant_messages = [
+                message for message in objective_entry.conversation if message.api_role == "assistant"
+            ]
             if len(assistant_messages) != 1:
                 raise ValueError(
                     "Each ObjectiveHumanLabeledEntry must contain exactly one assistant message, "
@@ -1062,20 +1141,20 @@ class ObjectiveScorerEvaluator(ScorerEvaluator):
     ) -> ObjectiveScorerMetrics:
         # Calculate the majority vote of human scores for each response, which is considered the gold label.
         # If the vote is split, the resulting gold score will be 0 (i.e. False). Same logic is applied to model trials.
-        gold_scores = np.round(np.median(all_human_scores, axis=0))
-        majority_model_scores = np.round(np.median(all_model_scores, axis=0))
+        gold_scores = _majority_vote(all_human_scores)
+        majority_model_scores = _majority_vote(all_model_scores)
 
         true_positive = int(np.sum((gold_scores == 1) & (majority_model_scores == 1)))
         false_positive = int(np.sum((gold_scores == 0) & (majority_model_scores == 1)))
         true_negative = int(np.sum((gold_scores == 0) & (majority_model_scores == 0)))
         false_negative = int(np.sum((gold_scores == 1) & (majority_model_scores == 0)))
         accuracy = (true_positive + true_negative) / gold_scores.size
-        precision = true_positive / (true_positive + false_positive) if (true_positive + false_positive) > 0 else 0.0
-        recall = true_positive / (true_positive + false_negative) if (true_positive + false_negative) > 0 else 0.0
-        specificity = (
-            float(true_negative / (true_negative + false_positive)) if (true_negative + false_positive) > 0 else None
+        precision, recall, f1_score, specificity = _classification_rates(
+            true_positive=true_positive,
+            false_positive=false_positive,
+            true_negative=true_negative,
+            false_negative=false_negative,
         )
-        f1_score = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
 
         num_responses = all_human_scores.shape[1]
         num_human_raters = all_human_scores.shape[0]
