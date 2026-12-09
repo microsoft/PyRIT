@@ -255,7 +255,7 @@ def test_workload_does_not_create_or_dispose_fixture_resources(measurements: Ana
 
 
 def test_shared_support_imports_without_test_tiers() -> None:
-    # Only the tests directory is on the path, as pytest's pythonpath sets it; no tier is imported.
+    # Put tests on the path as pytest's pythonpath does; no tier is imported.
     script = """
 import sys
 from pathlib import Path

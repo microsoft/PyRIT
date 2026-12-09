@@ -2,6 +2,7 @@
 # Licensed under the MIT license.
 
 import json
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -79,10 +80,11 @@ def test_third_party_license_files_are_configured_for_distribution() -> None:
     assert "LICENSES/Apache-2.0.txt" in pyproject
     assert "LICENSES/PromptInject-MIT.txt" in pyproject
     assert "THIRD_PARTY_NOTICES.txt" in pyproject
+    license_files = tomllib.loads(pyproject)["project"]["license-files"]
     provenance_files = sorted((REPOSITORY_ROOT / "LICENSES" / "provenance").glob("*.json"))
     assert provenance_files
     for path in provenance_files:
-        assert f'"{path.relative_to(REPOSITORY_ROOT).as_posix()}"' in pyproject
+        assert path.relative_to(REPOSITORY_ROOT).as_posix() in license_files
     assert "recursive-include LICENSES *.txt" in manifest
     assert "include THIRD_PARTY_NOTICES.txt" in manifest
     assert "recursive-include LICENSES/provenance *.json" in manifest
