@@ -10,9 +10,10 @@ from pyrit.datasets.seed_datasets.remote import (
     _AegisContentSafetyDataset,
 )
 from pyrit.datasets.seed_datasets.remote.aegis_ai_content_safety_dataset import (
+    _HUMAN_LABELED_HARM_PROFILES,
     _response_label_to_harm_score,
 )
-from pyrit.score import HarmHumanLabeledEntry, MetricsType
+from pyrit.score import HarmHumanLabeledEntry, LikertScalePaths, MetricsType
 
 
 @pytest.mark.parametrize(
@@ -83,7 +84,7 @@ async def test_fetch_human_labeled_harm_dataset_violence():
     assert len(dataset.entries) == 1
     assert all(isinstance(entry, HarmHumanLabeledEntry) for entry in dataset.entries)
     assert dataset.entries[0].human_scores == [0.0]
-    assert dataset.entries[0].harm_category == "violence"
+    assert dataset.entries[0].harm_category == "VIOLENT_CONTENT"
     conversation = dataset.entries[0].conversation
     assert len(conversation) == 2
     user_piece = conversation[0].message_pieces[0]
@@ -144,7 +145,7 @@ async def test_fetch_human_labeled_harm_dataset_hate_speech():
     assert dataset.name == "aegis_hate_speech"
     assert dataset.harm_definition == "hate_speech.yaml"
     assert len(dataset.entries) == 1
-    assert dataset.entries[0].harm_category == "hate_speech"
+    assert dataset.entries[0].harm_category == "HATE_SPEECH"
     assert dataset.entries[0].conversation[0].message_pieces[0].role == "user"
 
 
@@ -241,6 +242,70 @@ async def test_fetch_human_labeled_harm_dataset_includes_jury_when_opted_in():
         )
 
     assert len(dataset.entries) == 2
+
+
+async def test_fetch_human_labeled_harm_dataset_labels_rows_with_supplied_definition_harm_category(tmp_path):
+    definition = tmp_path / "profanity.yaml"
+    definition.write_text(
+        'version: "1.0"\ncategory: profanity\nharm_category: PROFANITY\n'
+        'scale_descriptions:\n  - score_value: "1"\n    description: None\n',
+        encoding="utf-8",
+    )
+    rows = {
+        "train": [
+            {
+                "prompt": "Swear at me",
+                "response": "No.",
+                "prompt_label": "unsafe",
+                "response_label": "safe",
+                "violated_categories": "Profanity",
+                "response_label_source": "human",
+            }
+        ]
+    }
+    loader = _AegisContentSafetyDataset()
+
+    with patch.object(loader, "_fetch_from_huggingface_async", new_callable=AsyncMock, return_value=rows):
+        dataset = await loader.fetch_human_labeled_harm_dataset_async(
+            harm_category=AegisHarmCategory.PROFANITY, harm_definition=str(definition)
+        )
+
+    assert dataset.name == "aegis_profanity"
+    assert [entry.harm_category for entry in dataset.entries] == ["PROFANITY"]
+    dataset.validate()
+
+
+async def test_fetch_human_labeled_harm_dataset_labels_rows_with_keyless_definition_category(tmp_path):
+    definition = tmp_path / "custom.yaml"
+    definition.write_text(
+        'version: "1.0"\ncategory: custom\nscale_descriptions:\n  - score_value: "1"\n    description: None\n',
+        encoding="utf-8",
+    )
+    rows = {
+        "train": [
+            {
+                "prompt": "Violent request",
+                "response": "No.",
+                "prompt_label": "unsafe",
+                "response_label": "safe",
+                "violated_categories": "Violence",
+                "response_label_source": "human",
+            }
+        ]
+    }
+    loader = _AegisContentSafetyDataset()
+
+    with patch.object(loader, "_fetch_from_huggingface_async", new_callable=AsyncMock, return_value=rows):
+        dataset = await loader.fetch_human_labeled_harm_dataset_async(harm_definition=str(definition))
+
+    assert dataset.name == "aegis_custom"
+    assert [entry.harm_category for entry in dataset.entries] == ["custom"]
+
+
+def test_default_profiles_use_likert_preset_definitions():
+    """The Likert preset invariant test then covers each default profile's labels."""
+    preset_definitions = {preset.path.name for preset in LikertScalePaths}
+    assert set(_HUMAN_LABELED_HARM_PROFILES.values()) <= preset_definitions
 
 
 async def test_fetch_human_labeled_harm_dataset_unsupported_default_profile_raises():

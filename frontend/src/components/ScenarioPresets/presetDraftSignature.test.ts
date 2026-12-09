@@ -18,6 +18,7 @@ function makeDraft({ config, ...identity }: DraftPatch = {}): PresetDraft {
     name: 'nightly_probe',
     description: 'Nightly smoke test.',
     showInScanner: true,
+    objectiveScorer: null,
     scenarioName: 'foundry.red_team_agent',
     ...identity,
     config: config === null ? null : { ...CLEAN, ...config },

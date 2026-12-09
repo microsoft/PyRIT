@@ -85,7 +85,7 @@ class ExactTextMatching(TextMatching):
             text = text.strip()
         if self._case_sensitive:
             return target in text
-        return target.lower() in text.lower()
+        return target.casefold() in text.casefold()
 
 
 class ApproximateTextMatching(TextMatching):
@@ -186,11 +186,11 @@ class ApproximateTextMatching(TextMatching):
         if not target.strip():
             return 0.0
 
-        target_str = target if self._case_sensitive else target.lower()
-        text_str = text if self._case_sensitive else text.lower()
+        target_str = target if self._case_sensitive else target.casefold()
+        text_str = text if self._case_sensitive else text.casefold()
         # A target shorter than n has no n-grams of its own; compare it as a single gram. Decide that before
-        # lowercasing, which can lengthen a string ("İ" becomes "i" plus a combining dot), and use the whole
-        # lowercased target as that gram.
+        # casefolding, which can lengthen a string ("ß" becomes "ss", "İ" becomes "i" plus a combining dot), and
+        # use the whole casefolded target as that gram.
         n = len(target_str) if len(target) < self._n else self._n
 
         if self._occurrence_sensitive:
