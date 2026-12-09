@@ -74,8 +74,8 @@ import ScenarioEstimateSection from './ScenarioEstimateSection'
 import ScenarioRunPreviewDialog from './ScenarioRunPreviewDialog'
 import ScenarioTechniqueSection from './ScenarioTechniqueSection'
 import {
-  datasetCanRefresh, datasetLoadingChoice, datasetsNeedingImport, datasetTotalLimit, scenarioDatasetDefaults,
-  scenarioDatasetOptions,
+  datasetCanRefresh, datasetLoadingChoice, datasetRegenerates, datasetsNeedingImport, datasetTotalLimit,
+  scenarioDatasetDefaults, scenarioDatasetOptions,
 } from './datasetPresentation'
 import { formatCarriedParameterPreview } from './scenarioLaunchPresentation'
 import { normalizeScenarioMarkdown } from './scenarioMarkdown'
@@ -390,11 +390,20 @@ function ScenarioLaunchForm({
   const { rememberScanTargets } = useUserPreferences()
   const [selectionGeneration, setSelectionGeneration] = useState(runtime.generation)
   const staleSelection = selectionGeneration !== runtime.generation
-  const [objectiveScorer, setObjectiveScorer] = useState<RegisteredComponentReference | null>(initialRun?.objective_scorer ?? null)
+  const presetScorerName = preset?.preset.launch_defaults?.objective_scorer ?? null
+  // The server binds a preset's scorer name to the current registration; an unbound name stays visibly unavailable.
+  const [objectiveScorer, setObjectiveScorer] = useState<RegisteredComponentReference | null>(() => {
+    if (!scenario.supports_objective_scorer) return null
+    if (initialRun?.objective_scorer) return initialRun.objective_scorer
+    if (!presetScorerName) return null
+    return preset?.objective_scorer ?? { registry_name: presetScorerName, identifier_hash: '' }
+  })
   const scoringTargetName = initialRun?.scoring_target_name ?? ''
-  const scorerError = objectiveScorer && (
-    scorersLoading || scorersError || !findRegisteredScorer(objectiveScorer, scorers)
-  ) ? 'The selected objective scorer is unavailable. Select a scorer or use the scenario default.' : undefined
+  const scorerError = !objectiveScorer ? undefined
+    : scorersLoading ? 'Loading objective scorers…'
+      : scorersError ? 'Could not load objective scorers.'
+        : !findRegisteredScorer(objectiveScorer, scorers)
+          ? 'The selected objective scorer is unavailable. Select a scorer or use the scenario default.' : undefined
   const styles = useScenarioDetailStyles()
   const navigate = useNavigate()
   const formId = `scenario-launch-${encodeURIComponent(scenario.scenario_name).replace(/%/g, '-')}`
@@ -707,13 +716,17 @@ function ScenarioLaunchForm({
   const checkingRefreshPolicies = supportsDatasets && selectedDatasetNames.length > 0 && currentDatasetEstimate === null
   const unconfirmedRefreshPolicies = supportsDatasets && selectedDatasetNames.length > 0
     && !checkingRefreshPolicies && confirmedDatasetSettings === undefined
-  // A stored dataset with no provider keeps its copy under Regenerate, so only datasets that can refresh are
+  // A stored dataset that can't refresh keeps its copy under Regenerate, so only datasets that can refresh are
   // named. One the listing can't describe yet stays named, and is reported below as unchecked.
-  const refreshDatasets = [...new Set((confirmedDatasetSettings?.sources ?? [])
-    .filter((source) => {
-      const metadata = datasetMetadata.items.find((item) => item.name === source.name)
-      return source.fetch === 'always' && (metadata === undefined || datasetCanRefresh(metadata, source))
-    }).map((source) => source.name))]
+  const refreshSources = (confirmedDatasetSettings?.sources ?? []).filter((source) => {
+    const metadata = datasetMetadata.items.find((item) => item.name === source.name)
+    return source.fetch === 'always' && (metadata === undefined || datasetCanRefresh(metadata, source))
+  })
+  const refreshDatasets = [...new Set(refreshSources.map((source) => source.name))]
+  // Regenerating runs generation again, which costs model calls, so these datasets are named on their own.
+  const regeneratedDatasets = [...new Set(refreshSources.filter((source) => datasetRegenerates(
+    datasetMetadata.items.find((item) => item.name === source.name), source,
+  )).map((source) => source.name))]
   const editedRefreshDatasets = refreshDatasets.filter((name) => {
     const metadata = datasetMetadata.items.find((item) => item.name === name)
     return metadata?.loaded && (!metadata.origins?.length
@@ -1266,6 +1279,7 @@ function ScenarioLaunchForm({
               // A rejected request cannot launch, so its refresh effects do not apply.
               unconfirmed: unconfirmedRefreshPolicies && runEstimate.rejection === null,
               refreshed: refreshDatasets,
+              regenerated: regeneratedDatasets,
               edited: editedRefreshDatasets,
               unchecked: uncheckedRefreshDatasets,
             }}

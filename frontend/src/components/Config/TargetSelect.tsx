@@ -17,6 +17,8 @@ interface TargetSelectProps {
   readonly help?: string
   placeholder?: string
   disabled?: boolean
+  required?: boolean
+  validationMessage?: string | undefined
 }
 
 /** A controlled registry selector; the caller owns selection and persistence. */
@@ -29,10 +31,12 @@ export default function TargetSelect({
   help,
   placeholder = 'Select a target',
   disabled = false,
+  required = false,
+  validationMessage,
 }: TargetSelectProps) {
   const styles = useTargetSelectStyles()
   return (
-    <HelpField label={label} hint={hint} help={help}>
+    <HelpField label={label} hint={hint} help={help} required={required} validationMessage={validationMessage}>
       <Select
         className={styles.select}
         value={value}

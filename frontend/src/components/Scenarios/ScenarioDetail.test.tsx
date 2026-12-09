@@ -284,6 +284,51 @@ function renderDetail(
 }
 
 describe('ScenarioDetail', () => {
+  it('uses one primary refusal scorer for Biosafety and can return to the scenario default', async () => {
+    const user = userEvent.setup()
+    mockGetScenario.mockResolvedValue(makeScenario({
+      scenario_name: 'airt.biosafety', supports_objective_scorer: true,
+      baseline_policy: 'forbidden', uses_default_adversarial_target: false,
+      supported_parameters: [{ name: 'num_trials', type_name: 'int', required: false, default: 5 }],
+    }))
+    renderDetail('/scanner/launch/airt.biosafety', { scorers: [
+      { scorer_registry_name: 'refusal', identifier: {
+        class_name: 'SelfAskRefusalScorer', hash: 'refusal-hash', scorer_type: 'true_false',
+      } },
+      { scorer_registry_name: 'inverted', identifier: {
+        class_name: 'TrueFalseInverterScorer', hash: 'inverted-hash', scorer_type: 'true_false',
+      } },
+      { scorer_registry_name: 'substring', identifier: {
+        class_name: 'SubStringScorer', hash: 'substring-hash', scorer_type: 'true_false',
+      } },
+      { scorer_registry_name: 'float-only', identifier: {
+        class_name: 'SelfAskLikertScorer', hash: 'float-hash', scorer_type: 'float_scale',
+      } },
+    ] })
+    const picker = await screen.findByRole('combobox', { name: 'Objective scorer' })
+    expect(picker).toHaveValue('')
+    expect(screen.queryByRole('combobox', { name: 'allow_scorer' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'refuse_scorer' })).not.toBeInTheDocument()
+    expect(within(picker).queryByRole('option', { name: /float-only/ })).not.toBeInTheDocument()
+    expect(within(picker).getByRole('option', { name: /refusal - SelfAskRefusalScorer/ })).toBeInTheDocument()
+    await user.selectOptions(picker, 'registered:refusal')
+    const reference = { registry_name: 'refusal', identifier_hash: 'refusal-hash' }
+    await waitFor(() => {
+      expect(mockEstimateRun.mock.calls.at(-1)?.[1].objective_scorer).toEqual(reference)
+    })
+    await user.selectOptions(picker, '')
+    await waitFor(() => {
+      expect(mockEstimateRun.mock.calls.at(-1)?.[1]).not.toHaveProperty('objective_scorer')
+    })
+    await user.selectOptions(picker, 'registered:refusal')
+    await confirmRunPreview(user)
+    expect(mockStartRun.mock.calls[0][0]).toMatchObject({
+      scenario_name: 'airt.biosafety',
+      objective_scorer: reference,
+      scenario_params: { num_trials: 5 },
+    })
+  })
+
   it('keeps the existing component selectors without inline creation or readiness fields', async () => {
     const user = userEvent.setup()
     mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
@@ -2617,9 +2662,8 @@ describe('ScenarioDetail', () => {
     await user.click(screen.getByRole('button', { name: 'Launch scan' }))
     const preview = await screen.findByRole('dialog', { name: 'Run preview' })
     await waitFor(() => expect(within(preview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
-    expect(within(preview).getByRole('alert')).toHaveTextContent('full stored datasets: harmbench')
-    expect(within(preview).getByRole('alert')).toHaveTextContent('User or unknown-origin data will be replaced: harmbench')
-    expect(within(preview).getByRole('alert')).toHaveTextContent('already started keep the seeds they planned')
+    expect(within(preview).getByRole('alert')).toHaveTextContent('in full, including manual edits: harmbench')
+    expect(within(preview).getByRole('alert')).toHaveTextContent('Includes user or unknown-origin data: harmbench')
     await user.click(within(preview).getByRole('button', { name: 'Cancel' }))
     expect(mockStartRun).not.toHaveBeenCalled()
     await user.click(await screen.findByRole('button', { name: 'Launch scan' }))
@@ -2645,7 +2689,7 @@ describe('ScenarioDetail', () => {
     await user.click(screen.getByRole('button', { name: 'Launch scan' }))
     const preview = await screen.findByRole('dialog', { name: 'Run preview' })
     await waitFor(() => expect(within(preview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
-    expect(within(preview).getByRole('alert')).toHaveTextContent('Existing data could not be checked for: harmbench')
+    expect(within(preview).getByRole('alert')).toHaveTextContent('Could not check existing data for: harmbench')
     expect(mockStartRun).not.toHaveBeenCalled()
   })
 
@@ -2665,7 +2709,7 @@ describe('ScenarioDetail', () => {
     const preview = await openRunPreview(user)
     await waitFor(() => expect(within(preview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
     const warning = within(preview).getByRole('alert')
-    expect(warning).toHaveTextContent('full stored datasets: remote.')
+    expect(warning).toHaveTextContent('including manual edits: remote.')
     expect(warning).not.toHaveTextContent('harmbench')
   })
 
@@ -2701,8 +2745,48 @@ describe('ScenarioDetail', () => {
     const preview = await openRunPreview(user)
     await waitFor(() => expect(within(preview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
     const warning = within(preview).getByRole('alert')
-    expect(warning).toHaveTextContent('Regenerate will replace the full stored datasets: remote.')
+    expect(warning).toHaveTextContent('Regenerate replaces these datasets in full, including manual edits: remote.')
     expect(warning).not.toHaveTextContent('generated')
+  })
+
+  it('warns that Regenerate runs generation again only for datasets with saved generation settings', async () => {
+    const user = userEvent.setup()
+    const regenerable = { ...MISSING_HARMBENCH, name: 'regenerable', selection_key: 'dataset:named:regenerable', loaded: true,
+      provider_available: false, regeneration_available: true, logical_examples: 4, origins: ['generated'] }
+    const imported = { ...regenerable, name: 'imported', selection_key: 'dataset:named:imported', regeneration_available: false }
+    const remote = { ...MISSING_HARMBENCH, name: 'remote', selection_key: 'dataset:named:remote', loaded: true,
+      logical_examples: 4, origins: ['remote'] }
+    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValue({ items: [regenerable, imported, remote] })
+    mockEstimateRun.mockImplementation(async (_name: string, request: ScenarioRunSizeEstimateRequest) => ({
+      ...makeEstimate(8), effective_datasets: {
+        sources: (request.datasets?.sources ?? [{ name: 'harmbench' }]).map((source) => ({
+          name: source.name, max_size: 5, fetch: request.datasets?.fetch === 'always' ? 'always' : 'if_missing',
+          configured_provider: false,
+        })),
+        max_per_dataset: 5, max_total: 'all', fetch: request.datasets?.fetch === 'always' ? 'always' : 'if_missing', filters: {},
+      },
+    }))
+    renderDetail('/scanner/launch/foundry.red_team_agent')
+    const datasets = await screen.findByRole('region', { name: 'Datasets' })
+    for (const option of ['regenerable (Generated)', 'imported (Generated)', 'remote (Remote provider)']) {
+      await user.click(within(datasets).getByRole('combobox', { name: 'Add dataset' }))
+      await user.click(await screen.findByRole('option', { name: option }))
+    }
+    await user.click(within(datasets).getByRole('button', { name: 'Remove harmbench' }))
+    await user.click(within(datasets).getByRole('radio', { name: 'Regenerate' }))
+    expect(within(within(datasets).getByRole('row', { name: /regenerable \(Generated\)/ }))
+      .getByText('Regenerates with saved settings')).toBeInTheDocument()
+    expect(within(within(datasets).getByRole('row', { name: /imported \(Generated\)/ }))
+      .getByText('Uses stored copy')).toBeInTheDocument()
+    const preview = await openRunPreview(user)
+    await waitFor(() => expect(within(preview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+    const warning = within(preview).getByRole('alert')
+    expect(warning).toHaveTextContent('Regenerate replaces these datasets in full, including manual edits: regenerable, remote.')
+    const regenerated = within(warning).getByText(/^Generating /)
+    expect(regenerated).toHaveTextContent(
+      'Generating regenerable again makes model calls and can take minutes.',
+    )
+    expect(warning).not.toHaveTextContent('imported')
   })
 
   it('waits for the current projection after removing and re-adding a default source', async () => {
@@ -2735,7 +2819,7 @@ describe('ScenarioDetail', () => {
       },
     }))
     expect(confirm).toBeEnabled()
-    expect(within(preview).getByRole('alert')).toHaveTextContent('full stored datasets: ds_a, ds_b.')
+    expect(within(preview).getByRole('alert')).toHaveTextContent('including manual edits: ds_a, ds_b.')
     await user.click(confirm)
     expect(mockStartRun).toHaveBeenCalledTimes(1)
     expect(mockStartRun.mock.calls[0][0].datasets).toEqual({
@@ -2765,7 +2849,7 @@ describe('ScenarioDetail', () => {
     ))
     const failedPreview = await openRunPreview(user)
     await waitFor(() => expect(within(failedPreview).getByRole('button', { name: 'Launch scan' })).toBeEnabled())
-    expect(within(failedPreview).getByRole('alert')).toHaveTextContent('Cannot confirm which datasets will refresh')
+    expect(within(failedPreview).getByRole('alert')).toHaveTextContent('Could not check which datasets Regenerate replaces')
     await user.click(within(failedPreview).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Run preview' })).not.toBeInTheDocument())
     expect(screen.getByRole('radio', { name: 'Regenerate' })).toBeChecked()
@@ -2777,7 +2861,7 @@ describe('ScenarioDetail', () => {
     const preview = await openRunPreview(user)
     const confirm = within(preview).getByRole('button', { name: 'Launch scan' })
     await waitFor(() => expect(confirm).toBeEnabled())
-    expect(within(preview).getByRole('alert')).toHaveTextContent('Cannot confirm which datasets will refresh')
+    expect(within(preview).getByRole('alert')).toHaveTextContent('Could not check which datasets Regenerate replaces')
     expect(within(preview).queryByRole('status')).not.toBeInTheDocument()
     await user.click(confirm)
     expect(mockStartRun.mock.calls[0][0].datasets).toEqual({ fetch: policy })
@@ -3176,6 +3260,98 @@ describe('ScenarioDetail', () => {
     beforeEach(() => {
       mockGetPreset.mockReset()
       mockGetPreset.mockResolvedValue(makePresetResponse())
+    })
+
+    it('should seed the objective scorer from the server binding of the preset scorer', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
+      mockGetPreset.mockResolvedValue(makePresetResponse(
+        { launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        { objective_scorer: { registry_name: 'inverted_refusal', identifier_hash: 'refusal-hash' } },
+      ))
+      renderDetail(PRESET_PATH, { scorers: [{
+        scorer_registry_name: 'inverted_refusal',
+        identifier: { class_name: 'TrueFalseInverterScorer', hash: 'refusal-hash', scorer_type: 'true_false' },
+      }] })
+
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Objective scorer' }))
+        .toHaveValue('registered:inverted_refusal'))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await confirmRunPreview(user)
+
+      await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
+      expect(mockStartRun.mock.calls[0][0]).toHaveProperty(
+        'objective_scorer', { registry_name: 'inverted_refusal', identifier_hash: 'refusal-hash' },
+      )
+    })
+
+    it('should keep an unbound preset scorer unavailable rather than binding it by name', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
+      mockGetPreset.mockResolvedValue(makePresetResponse(
+        { launch_defaults: { objective_scorer: 'inverted_refusal' } }, { objective_scorer: null },
+      ))
+      renderDetail(PRESET_PATH, { scorers: [{
+        scorer_registry_name: 'inverted_refusal',
+        identifier: { class_name: 'TrueFalseInverterScorer', hash: 'refusal-hash', scorer_type: 'true_false' },
+      }] })
+
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+      expect(await screen.findAllByText(/selected objective scorer is unavailable/i)).not.toHaveLength(0)
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('should report a preset scorer as loading while scorers load', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
+      mockGetPreset.mockResolvedValue(makePresetResponse(
+        { launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        { objective_scorer: { registry_name: 'inverted_refusal', identifier_hash: 'refusal-hash' } },
+      ))
+      renderDetail(PRESET_PATH, { scorers: [], scorersLoading: true })
+
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+      expect(await screen.findByText('Loading objective scorers…')).toBeInTheDocument()
+      expect(screen.queryByText(/selected objective scorer is unavailable/i)).not.toBeInTheDocument()
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('should report a failed scorer lookup, not an unavailable preset scorer', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
+      mockGetPreset.mockResolvedValue(makePresetResponse(
+        { launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        { objective_scorer: { registry_name: 'inverted_refusal', identifier_hash: 'refusal-hash' } },
+      ))
+      renderDetail(PRESET_PATH, { scorers: [], scorersError: 'Service Unavailable' })
+
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await user.click(screen.getByRole('button', { name: 'Launch scan' }))
+
+      expect(await screen.findAllByText('Could not load objective scorers.')).not.toHaveLength(0)
+      expect(screen.queryByText(/unavailable\. Select a scorer/i)).not.toBeInTheDocument()
+      expect(mockStartRun).not.toHaveBeenCalled()
+    })
+
+    it('should not seed a preset scorer the scenario cannot use', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: false }))
+      mockGetPreset.mockResolvedValue(makePresetResponse({
+        launch_defaults: { objective_scorer: 'deleted_scorer' },
+      }))
+      renderDetail(PRESET_PATH)
+
+      await waitFor(() => expect(mockGetPreset).toHaveBeenCalledWith('spanish_probe'))
+      expect(screen.queryByRole('combobox', { name: 'Objective scorer' })).not.toBeInTheDocument()
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Launch scan' })).toBeEnabled())
+      await confirmRunPreview(user)
+
+      await waitFor(() => expect(mockStartRun).toHaveBeenCalledTimes(1))
+      expect(mockStartRun.mock.calls[0][0]).not.toHaveProperty('objective_scorer')
     })
 
     it.each([
@@ -3746,7 +3922,7 @@ describe('ScenarioDetail', () => {
       const dialog = await openRunPreview(user)
       await waitFor(() => expect(dialog).toHaveTextContent('max_turns must be at least 1.'))
       expect(dialog).toHaveTextContent('Fix the configuration to request an estimate.')
-      expect(dialog).not.toHaveTextContent('Cannot confirm which datasets will refresh')
+      expect(dialog).not.toHaveTextContent('Could not check which datasets Regenerate replaces')
       expect(screen.getByTestId('confirm-launch-scenario-btn')).toBeDisabled()
       expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeEnabled()
     })

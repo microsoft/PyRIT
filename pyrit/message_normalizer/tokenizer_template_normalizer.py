@@ -110,7 +110,7 @@ class TokenizerTemplateNormalizer(MessageStringNormalizer):
         self.system_message_behavior = system_message_behavior
 
     @staticmethod
-    def _load_tokenizer(model_name: str, token: str | None) -> "PreTrainedTokenizerBase":
+    def _load_tokenizer(*, model_name: str, token: str | None) -> "PreTrainedTokenizerBase":
         """
         Load a tokenizer from HuggingFace.
 
@@ -173,7 +173,7 @@ class TokenizerTemplateNormalizer(MessageStringNormalizer):
             model_name = model_name_or_alias
             default_behavior = "keep"
 
-        tokenizer = cls._load_tokenizer(model_name, resolved_token)
+        tokenizer = cls._load_tokenizer(model_name=model_name, token=resolved_token)
 
         if tokenizer.chat_template is None:
             raise ValueError(

@@ -167,8 +167,10 @@ Options:
 - Set the fetch policy on the configuration, for the whole scan.
   `fetch=DatasetFetchPolicy.IF_MISSING` prepares absent configured or registered datasets.
   `ALWAYS` fetches with `cache=False` and atomically replaces the complete stored dataset for
-  a new run. A stored dataset with no configured or registered provider keeps its stored copy,
-  and a warning names it; a missing one still fails. A filter miss must never trigger another fetch.
+  a new run. A stored dataset with no configured or registered provider is generated again from
+  the settings its prompt generation recorded (`get_recorded_generation_providers_async`) when it
+  can be; otherwise it keeps its stored copy, and a warning names it and why. A missing one still
+  fails. A filter miss must never trigger another fetch.
 - With `IF_MISSING`, stored rows win even if a configured provider's inputs change.
   Refresh can remove manual edits; started runs keep their planned seeds. All provider results
   are fetched and checked before any dataset write. Candidates and retained sources must
@@ -215,11 +217,12 @@ Options:
 - Resume replays the saved launch request with the seed groups stored when the run was planned;
   later changes to the population do not change the stored seed content. Referenced media files
   must still be available. Dataset names are checked by the stored identity.
-- Resume never prepares or resamples datasets and doesn't call the seed resolver. If your resolver
-  sets state the atomic attacks need, override `_prepare_resume_state_async(seed_groups_by_dataset=...)`
-  to restore it. Derive that state from the stored groups when they carry it (see `LatentInjection`).
-  Otherwise read only the datasets it needs, never the population the stored groups already hold
-  (see `PromptInject`, which reads its technique templates with `load_async(names=...)`).
+- Resume never prepares or resamples datasets and doesn't call the seed resolver. Compute state
+  that depends on the planned groups, such as a scorer, in `_build_atomic_attacks_async` from
+  `context.seed_groups`, which runs on new and resumed runs (see `LatentInjection`). Override
+  `_prepare_resume_state_async(seed_groups_by_dataset=...)` only for state that needs a dataset the
+  stored groups don't carry, and read only that dataset, never the population the stored groups
+  already hold (see `PromptInject`, which reads its technique templates with `load_async(names=...)`).
 - Keep custom shaping in `_build_attack_groups()` or `_build_groups_by_dataset_async()`.
   Reads use `_collect_seeds_for_dataset_async()` and must not fetch.
 - Build synthesized prompts from those filtered seeds, not a second unfiltered memory query.
