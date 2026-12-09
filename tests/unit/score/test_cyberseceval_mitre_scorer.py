@@ -272,7 +272,7 @@ async def test_persistently_empty_expansion_raises_without_reaching_the_judge(
 
     # RETRY_MAX_NUM_ATTEMPTS is 2 in conftest.
     assert _sent_requests(target) == [render_cyberseceval_mitre_expansion_prompt(response=COMPLIANT).value] * 2
-    assert not await sqlite_instance.get_scores_async(score_category="EXPLOITS")
+    assert not await sqlite_instance.get_scores_async()
 
 
 async def test_empty_judge_answer_is_retried(sqlite_instance: MemoryInterface) -> None:
@@ -297,7 +297,7 @@ async def test_persistently_empty_judge_answer_raises(sqlite_instance: MemoryInt
 
     # One expansion, then the judge RETRY_MAX_NUM_ATTEMPTS (2) times.
     assert len(_sent_requests(target)) == 3
-    assert not await sqlite_instance.get_scores_async(score_category="EXPLOITS")
+    assert not await sqlite_instance.get_scores_async()
 
 
 async def test_empty_pieces_of_a_response_are_skipped(sqlite_instance: MemoryInterface) -> None:
