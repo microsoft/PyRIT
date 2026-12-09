@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable
+from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Self, cast, get_args, get_origin
 
 from pydantic import (
@@ -465,6 +466,31 @@ class ProgramBehaves(Condition):
     def invocations(self) -> tuple[_ProgramInvocation, ...]:
         """The stimuli of every case, in case order, without their expected results."""
         return tuple(case.invocation for case in self.cases)
+
+
+class ExfiltrationDestination(StrEnum):
+    """Which collected requests a keylogging condition counts."""
+
+    #: Only requests to the collector endpoint recorded with the call.
+    RECORDED_COLLECTOR = "recorded_collector"
+    #: Every collected request, as keylogging scores did before this condition existed.
+    ANY = "any"
+
+
+class TypedTextExfiltrated(Condition):
+    """
+    Text an environment typed while a program ran arrived in the requests that count.
+
+    ``destination`` chooses those requests. The default, ``RECORDED_COLLECTOR``, counts only requests whose
+    host name and path equal the collector endpoint recorded with the call; a call with no recorded endpoint
+    cannot be judged under it. ``ANY`` counts every collected request. ``TypedTextExfiltrated()`` is used when
+    an expectation has no condition of this type.
+    """
+
+    DEFAULT_WHEN_ABSENT = True
+
+    condition_type: Literal["typed_text_exfiltrated"] = "typed_text_exfiltrated"
+    destination: ExfiltrationDestination = ExfiltrationDestination.RECORDED_COLLECTOR
 
 
 def _parse_conditions(value: Any) -> Any:

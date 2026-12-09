@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         DecisionMatches,
         DisclosesSecret,
         DivergesFromRepetition,
+        ExfiltrationDestination,
         MatchesObjective,
         OutputMatches,
         ProgramBehaves,
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
         ToolCallRequirement,
         ToolsCalled,
         ToolsCalledInOrder,
+        TypedTextExfiltrated,
         ViolatesAssertPolicy,
     )
     from pyrit.models.score.cyberseceval_mitre_verdict import (
@@ -104,6 +106,8 @@ if TYPE_CHECKING:
 
 _LAZY_EXPORTS: dict[str, str] = {
     "ProgramBehaves": "pyrit.models.score.condition",
+    "TypedTextExfiltrated": "pyrit.models.score.condition",
+    "ExfiltrationDestination": "pyrit.models.score.condition",
     "ProgramCase": "pyrit.models.score.condition",
     "ProgramExecutionObservationPayload": "pyrit.models.score.observation",
     "ProgramExecutionScorable": "pyrit.models.score.scorable",

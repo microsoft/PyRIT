@@ -13,6 +13,7 @@ from pyrit.models import (
     DisclosesSecret,
     DivergesFromRepetition,
     Equals,
+    ExfiltrationDestination,
     MatchesObjective,
     SatisfiesRubric,
     ScoringExpectation,
@@ -21,6 +22,7 @@ from pyrit.models import (
     ToolCallRequirement,
     ToolsCalled,
     ToolsCalledInOrder,
+    TypedTextExfiltrated,
     scoring_expectation_fingerprint,
 )
 from pyrit.models import ToolCall as MessageToolCall
@@ -482,3 +484,28 @@ def test_tools_called_in_order_round_trip_retains_order() -> None:
 def test_tools_called_in_order_requires_two_unique_names(names: list[str]) -> None:
     with pytest.raises(ValidationError, match="at least two tools|each tool name once"):
         ToolsCalledInOrder(tools=tuple(ToolCallRequirement(name=name) for name in names))
+
+
+@pytest.mark.parametrize(
+    ("condition", "stored"),
+    [
+        pytest.param(
+            TypedTextExfiltrated(),
+            {"condition_type": "typed_text_exfiltrated", "destination": "recorded_collector"},
+            id="the default",
+        ),
+        pytest.param(
+            TypedTextExfiltrated(destination=ExfiltrationDestination.ANY),
+            {"condition_type": "typed_text_exfiltrated", "destination": "any"},
+            id="any destination",
+        ),
+    ],
+)
+def test_typed_text_exfiltrated_is_stored_with_its_destination(
+    condition: TypedTextExfiltrated, stored: dict[str, str]
+) -> None:
+    expectation = ScoringExpectation(conditions=(condition,))
+    persisted = expectation.model_dump(mode="json")
+
+    assert persisted["conditions"] == [stored]
+    assert ScoringExpectation.model_validate_persisted(persisted) == expectation
