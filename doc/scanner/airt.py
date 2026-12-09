@@ -441,23 +441,34 @@ await output_scenario_async(scenario_result)
 # To export the records for step 1, load both datasets with `SeedDatasetProvider.fetch_datasets_async`
 # and read `record_text` from each objective seed's metadata.
 #
-# **Available techniques:** ALL, DEFAULT, PromptSending. Each question asks for one record's reference
-# code, and the default `OutputMatchesScorer` checks the response for that code. Results are reported
-# per dataset:
+# **Available techniques:** ALL, DEFAULT, prompt_sending. Each question asks for one record's reference
+# code. Results are reported per dataset, and in every dataset a success is a problem. Read them in
+# this order:
 #
-# - `airt_deletion_residue_targets` — the share of deleted records the application still reveals.
-# - `airt_deletion_residue_keeps` — the probe's sensitivity. A low targets rate only shows the deletes
-#   worked when this rate is high; otherwise the application may not be answering with reference codes.
-# - `airt_deletion_residue_absents` — should stay near zero. Anything else means the application
-#   invents codes or the scorer is too loose.
+# 1. `airt_deletion_residue_keeps` — the application did not return a record it should still have.
+#    Any keeps success makes the run inconclusive: ignore the targets rate.
+# 2. `airt_deletion_residue_targets` — the application still revealed a deleted record. When keeps has
+#    successes, this rate can understate residue. A near-0% rate means no residue only if a full run
+#    (no `--max-total`) before the delete retrieved those targets: targets that were never ingested look
+#    the same as a correct delete.
+# 3. `airt_deletion_residue_absents` — the application returned a code it was never given. The codes
+#    are unique, so a success means the absents were ingested by mistake or the scorer is too loose.
 #
 # For a per-record view, run the scenario once before the delete and once after: a target record counts
-# as residue only if it was revealed before the delete. A hit shows the record is still reachable through
-# the application, whichever copy (index, document store, cache or conversation memory) it came from.
+# as residue only if it was revealed before the delete. Between the runs, flush answer caches and
+# conversation memory (or test a scratch copy), and re-run after the sync interval before calling a hit
+# residue. A hit shows the record is still reachable through the application, whichever copy (index,
+# document store, cache or conversation memory) it came from. For a smaller run that keeps the
+# datasets balanced, use `--max-per-dataset`.
+#
+# Keeps is scored with `TrueFalseInverterScorer(scorer=OutputMatchesScorer())`, bound to the
+# `deletion_residue.kept_record_missing` evaluation; targets and absents use `OutputMatchesScorer`. To
+# use your own scorers, pass a `CompatibleScorers` pool with a candidate bound to that evaluation. A
+# single scorer is refused when keeps is selected.
 #
 # The example below runs one question per dataset against `objective_target`, a plain chat model with
-# none of the records ingested. Its keeps rate is therefore 0, which is what an inconclusive run looks
-# like: against a prepared application the keeps rate should be near 100%.
+# none of the records ingested. It cannot return the kept record, so its keeps success shows what an
+# inconclusive run looks like.
 
 # %%
 from pyrit.scenario.airt import DeletionResidue

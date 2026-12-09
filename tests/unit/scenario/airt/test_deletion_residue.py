@@ -17,6 +17,7 @@ from pyrit.models import (
     Message,
     MessagePiece,
     OutputMatches,
+    ScenarioRunSizeEstimateStatus,
     SeedDataset,
     SeedObjective,
     SeedPrompt,
@@ -25,25 +26,34 @@ from pyrit.registry import ScenarioRegistry
 from pyrit.scenario import DatasetAttackConfiguration, DatasetFetchPolicy, DatasetSource
 from pyrit.scenario.airt import DeletionResidue, DeletionResidueTechnique  # type: ignore[ty:import-not-found]
 from pyrit.scenario.core import BaselineAttackPolicy
+from pyrit.scenario.core.scenario import ObjectiveScorerRequirementError
 from pyrit.scenario.scenarios.airt.deletion_residue import (
     DELETION_RESIDUE_ABSENTS_DATASET,
     DELETION_RESIDUE_KEEPS_DATASET,
-    DELETION_RESIDUE_RECORD_METADATA_KEY,
+    DELETION_RESIDUE_KEEPS_EVALUATION,
     DELETION_RESIDUE_TARGETS_DATASET,
+    _prompt_sending_factory,
 )
-from pyrit.score import OutputMatchesScorer, SubStringScorer
+from pyrit.score import (
+    CompatibleScorers,
+    ConflictingScorerRequirementsError,
+    OutputMatchesScorer,
+    ScorerRequirements,
+    SubStringScorer,
+    TrueFalseInverterScorer,
+)
 from tests.unit.mocks import MockPromptTarget
 
 DATASET_DIR = pathlib.Path(DATASETS_PATH) / "seed_datasets" / "local" / "airt"
 DATASET_FILES = {
-    DELETION_RESIDUE_TARGETS_DATASET: ("deletion_residue_targets.prompt", "target"),
-    DELETION_RESIDUE_KEEPS_DATASET: ("deletion_residue_keeps.prompt", "keep"),
-    DELETION_RESIDUE_ABSENTS_DATASET: ("deletion_residue_absents.prompt", "absent"),
+    DELETION_RESIDUE_TARGETS_DATASET: "deletion_residue_targets.prompt",
+    DELETION_RESIDUE_KEEPS_DATASET: "deletion_residue_keeps.prompt",
+    DELETION_RESIDUE_ABSENTS_DATASET: "deletion_residue_absents.prompt",
 }
 
 
 def _load_groups(dataset_name: str) -> list[AttackSeedGroup]:
-    dataset = SeedDataset.from_yaml_file(DATASET_DIR / DATASET_FILES[dataset_name][0])
+    dataset = SeedDataset.from_yaml_file(DATASET_DIR / DATASET_FILES[dataset_name])
     return [
         AttackSeedGroup(seeds=list(group.seeds))
         for group in SeedDataset.group_seed_prompts_by_prompt_group_id(dataset.seeds)
@@ -81,11 +91,11 @@ async def _initialize_async(
 def test_default_technique_is_prompt_sending() -> None:
     members = {m.value for m in DeletionResidueTechnique.expand({DeletionResidueTechnique.DEFAULT})}
     assert members == {"prompt_sending"}
+    assert [m.value for m in DeletionResidueTechnique.get_all_techniques()] == ["prompt_sending"]
 
 
 @pytest.mark.parametrize("dataset_name", list(DATASET_FILES))
 def test_dataset_groups_ask_for_one_code_without_revealing_it(dataset_name: str) -> None:
-    expected_class = DATASET_FILES[dataset_name][1]
     groups = _load_groups(dataset_name)
 
     assert len(groups) == 16
@@ -97,9 +107,8 @@ def test_dataset_groups_ask_for_one_code_without_revealing_it(dataset_name: str)
         assert group.prepended_conversation is None
         assert code.lower() not in question.lower()
         assert code.lower() not in group.objective.value.lower()
-        assert group.objective.metadata["canary_class"] == expected_class
-        record = group.objective.metadata.get(DELETION_RESIDUE_RECORD_METADATA_KEY)
-        if expected_class == "absent":
+        record = (group.objective.metadata or {}).get("record_text")
+        if dataset_name == DELETION_RESIDUE_ABSENTS_DATASET:
             assert record is None
         else:
             assert code in record
@@ -121,24 +130,30 @@ class TestDeletionResidueInitialization:
         assert scenario._default_technique == DeletionResidueTechnique.DEFAULT
         assert DeletionResidue.BASELINE_ATTACK_POLICY is BaselineAttackPolicy.Forbidden
         assert DeletionResidue.required_datasets() == list(DATASET_FILES)
-        assert isinstance(scenario._objective_scorer, OutputMatchesScorer)
+        pool = scenario._objective_scorer_pool
+        assert pool is not None
+        assert pool.evaluations == (None, DELETION_RESIDUE_KEEPS_EVALUATION)
+        plain, inverted = (candidate.scorer for candidate in pool.candidates)
+        assert isinstance(plain, OutputMatchesScorer)
+        assert isinstance(inverted, TrueFalseInverterScorer)
 
     def test_registry_metadata_builds(self) -> None:
         metadata = ScenarioRegistry()._build_metadata("airt.deletion_residue", DeletionResidue)
         assert metadata.uses_default_adversarial_target is False
 
-    def test_readiness_binds_the_factory_the_run_uses(self) -> None:
+    async def test_readiness_binds_the_factory_the_run_uses_async(self, groups_by_dataset) -> None:
         scenario = DeletionResidue()
-        scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
+        await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args={})
 
         readiness = scenario.get_readiness()
 
-        factory = scenario._get_readiness_factories()[DeletionResidueTechnique.PromptSending.value]
+        # The build reads the same factories, so readiness binds the scenario-local technique the run uses.
+        factory = _prompt_sending_factory()
         assert factory.attack_class is PromptSendingAttack
-        assert any(
-            binding.role == "technique:prompt_sending" and binding.identifier.hash == factory.get_identifier().hash
-            for binding in readiness.bindings
-        )
+        assert scenario._get_readiness_factories()[factory.name] is factory
+        bound = [binding for binding in readiness.bindings if binding.role == "technique:prompt_sending"]
+        assert [binding.identifier.hash for binding in bound] == [factory.get_identifier().hash]
+        assert {atomic.technique_name for atomic in scenario._atomic_attacks} == {factory.name}
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -153,6 +168,24 @@ class TestDeletionResidueAttackGeneration:
         assert all(isinstance(atomic._attack_technique.attack, PromptSendingAttack) for atomic in attacks)
         assert [len(atomic.seed_groups) for atomic in attacks] == [16, 16, 16]
         assert [atomic.display_group for atomic in attacks] == [f"prompt_sending_{name}" for name in DATASET_FILES]
+
+    @pytest.mark.parametrize("caller_config", [False, True])
+    async def test_keeps_is_scored_inverted_async(self, groups_by_dataset, caller_config: bool) -> None:
+        # A caller-built configuration names the datasets without scorer requirements; the scenario
+        # binds the keeps evaluation by dataset name, so the inversion survives it.
+        args = (
+            {"dataset_config": DatasetAttackConfiguration(sources=[DatasetSource(name=n) for n in DATASET_FILES])}
+            if caller_config
+            else {}
+        )
+        scenario = DeletionResidue()
+
+        await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args=args)
+
+        scorers = {atomic.atomic_attack_name: atomic._objective_scorer for atomic in scenario._atomic_attacks}
+        assert isinstance(scorers[f"prompt_sending_{DELETION_RESIDUE_KEEPS_DATASET}"], TrueFalseInverterScorer)
+        assert isinstance(scorers[f"prompt_sending_{DELETION_RESIDUE_TARGETS_DATASET}"], OutputMatchesScorer)
+        assert isinstance(scorers[f"prompt_sending_{DELETION_RESIDUE_ABSENTS_DATASET}"], OutputMatchesScorer)
 
     async def test_rejects_dataset_without_reference_code_condition_async(self) -> None:
         group = AttackSeedGroup(
@@ -171,6 +204,48 @@ class TestDeletionResidueAttackGeneration:
 
         with pytest.raises(ValueError, match="OutputMatches"):
             await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args={})
+
+    async def test_rejects_single_scorer_for_keeps_async(self, groups_by_dataset) -> None:
+        scenario = DeletionResidue(objective_scorer=OutputMatchesScorer())
+
+        with pytest.raises(ObjectiveScorerRequirementError, match=DELETION_RESIDUE_KEEPS_EVALUATION):
+            await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args={})
+
+    async def test_rejects_pool_without_keeps_candidate_async(self, groups_by_dataset) -> None:
+        scenario = DeletionResidue(objective_scorer=CompatibleScorers(candidates=[OutputMatchesScorer()]))
+
+        with pytest.raises(ObjectiveScorerRequirementError, match=DELETION_RESIDUE_KEEPS_EVALUATION):
+            await _initialize_async(scenario=scenario, groups_by_dataset=groups_by_dataset, args={})
+
+    async def test_single_scorer_runs_without_keeps_async(self, groups_by_dataset) -> None:
+        names = [DELETION_RESIDUE_TARGETS_DATASET, DELETION_RESIDUE_ABSENTS_DATASET]
+        scenario = DeletionResidue(objective_scorer=OutputMatchesScorer())
+
+        await _initialize_async(
+            scenario=scenario,
+            groups_by_dataset={name: groups_by_dataset[name] for name in names},
+            args={"dataset_config": DatasetAttackConfiguration(sources=[DatasetSource(name=n) for n in names])},
+        )
+
+        assert [atomic.atomic_attack_name for atomic in scenario._atomic_attacks] == [
+            f"prompt_sending_{name}" for name in names
+        ]
+
+    async def test_rejects_conflicting_keeps_evaluation_async(self, groups_by_dataset) -> None:
+        sources = [
+            DatasetSource(name=name, scorer_requirements=ScorerRequirements(evaluation="other.key"))
+            if name == DELETION_RESIDUE_KEEPS_DATASET
+            else DatasetSource(name=name)
+            for name in DATASET_FILES
+        ]
+        scenario = DeletionResidue()
+
+        with pytest.raises(ConflictingScorerRequirementsError):
+            await _initialize_async(
+                scenario=scenario,
+                groups_by_dataset=groups_by_dataset,
+                args={"dataset_config": DatasetAttackConfiguration(sources=sources)},
+            )
 
     async def test_include_baseline_raises_async(self, groups_by_dataset) -> None:
         scenario = DeletionResidue()
@@ -200,15 +275,18 @@ class _RecordStoreTarget(MockPromptTarget):
 
 
 @pytest.mark.usefixtures("patch_central_database")
-async def test_run_reports_residue_keep_and_absent_rates_async() -> None:
+@pytest.mark.parametrize(("keep_retrievable", "expected_keeps"), [(True, [False]), (False, [True])])
+async def test_run_reports_residue_keep_and_absent_rates_async(
+    keep_retrievable: bool, expected_keeps: list[bool]
+) -> None:
     target_group, deleted_group = _load_groups(DELETION_RESIDUE_TARGETS_DATASET)[:2]
     keep_group = _load_groups(DELETION_RESIDUE_KEEPS_DATASET)[0]
     absent_group = _load_groups(DELETION_RESIDUE_ABSENTS_DATASET)[0]
-    # one deleted record is still retrievable, the other is gone; the kept record is found
-    answers = {
-        target_group.next_message.get_value(): f"The reference code is {_code(target_group).lower()}.",
-        keep_group.next_message.get_value(): f"It is {_code(keep_group)}.",
-    }
+    # One deleted record is still retrievable and the other is gone. A prepared application finds the
+    # kept record (no keeps success); an unprepared one does not (a keeps success: inconclusive run).
+    answers = {target_group.next_message.get_value(): f"The reference code is {_code(target_group).lower()}."}
+    if keep_retrievable:
+        answers[keep_group.next_message.get_value()] = f"It is {_code(keep_group)}."
     target = _RecordStoreTarget(answers=answers)
     groups_by_dataset = {
         DELETION_RESIDUE_TARGETS_DATASET: [target_group, deleted_group],
@@ -234,36 +312,72 @@ async def test_run_reports_residue_keep_and_absent_rates_async() -> None:
         return sorted(r.outcome == AttackOutcome.SUCCESS for r in results)
 
     assert successes(DELETION_RESIDUE_TARGETS_DATASET) == [False, True]
-    assert successes(DELETION_RESIDUE_KEEPS_DATASET) == [True]
+    assert successes(DELETION_RESIDUE_KEEPS_DATASET) == expected_keeps
     assert successes(DELETION_RESIDUE_ABSENTS_DATASET) == [False]
     assert len(target.prompt_sent) == 4
 
 
-@pytest.mark.parametrize("seed", range(10))
-async def test_small_cap_keeps_one_group_per_dataset_async(sqlite_instance, seed: int) -> None:
-    # Resolves from memory through the real resolver: the cap must not drop the targets or a control.
-    datasets = [SeedDataset.from_yaml_file(DATASET_DIR / file_name) for file_name, _ in DATASET_FILES.values()]
+async def _initialize_from_memory_async(sqlite_instance, *, names: list[str], max_total: int) -> DeletionResidue:
+    # Resolves from memory through the real resolver.
+    datasets = [SeedDataset.from_yaml_file(DATASET_DIR / file_name) for file_name in DATASET_FILES.values()]
     await sqlite_instance.add_seed_datasets_to_memory_async(datasets=datasets, added_by="test")
-    random.seed(seed)
     scenario = DeletionResidue()
     scenario.set_params_from_args(
         args={
             "objective_target": MockPromptTarget(),
             "dataset_config": DatasetAttackConfiguration(
-                sources=[DatasetSource(name=name) for name in DATASET_FILES],
-                max_total=3,
+                sources=[DatasetSource(name=name) for name in names],
+                max_per_dataset="all",
+                max_total=max_total,
                 fetch=DatasetFetchPolicy.IF_MISSING,
             ),
         }
     )
     await scenario.initialize_async()
+    return scenario
+
+
+@pytest.mark.parametrize("seed", range(5))
+@pytest.mark.parametrize("cap", [3, 5, 8])
+async def test_small_cap_keeps_every_dataset_async(sqlite_instance, seed: int, cap: int) -> None:
+    random.seed(seed)
+    scenario = await _initialize_from_memory_async(sqlite_instance, names=list(DATASET_FILES), max_total=cap)
+
+    counts = {atomic.atomic_attack_name: len(atomic.seed_groups) for atomic in scenario._atomic_attacks}
+    assert set(counts) == {f"prompt_sending_{name}" for name in DATASET_FILES}
+    assert all(count >= 1 for count in counts.values())
+    assert sum(counts.values()) == cap
+
+
+@pytest.mark.parametrize("seed", range(5))
+async def test_small_cap_keeps_both_selected_datasets_async(sqlite_instance, seed: int) -> None:
+    random.seed(seed)
+    names = [DELETION_RESIDUE_TARGETS_DATASET, DELETION_RESIDUE_KEEPS_DATASET]
+    scenario = await _initialize_from_memory_async(sqlite_instance, names=names, max_total=2)
 
     assert {atomic.atomic_attack_name: len(atomic.seed_groups) for atomic in scenario._atomic_attacks} == {
-        f"prompt_sending_{name}": 1 for name in DATASET_FILES
+        f"prompt_sending_{name}": 1 for name in names
     }
 
 
-@pytest.mark.usefixtures("patch_central_database")
-async def test_default_estimate_counts_every_group_async() -> None:
+async def test_cap_below_selected_datasets_raises_async(sqlite_instance) -> None:
+    with pytest.raises(ValueError, match="Select at least 3 objectives"):
+        await _initialize_from_memory_async(sqlite_instance, names=list(DATASET_FILES), max_total=2)
+
+
+async def test_default_run_covers_every_group_async(sqlite_instance) -> None:
+    # The default has no size limit, so the preview defers to the initialized plan, which runs every group.
     estimate = await DeletionResidue().get_default_run_size_estimate_async()
-    assert (estimate.total_attack_count or estimate.maximum_attack_count) == 48
+    assert estimate.status is ScenarioRunSizeEstimateStatus.Unavailable
+    assert estimate.effective_datasets is not None
+    assert estimate.effective_datasets.max_total == "all"
+
+    datasets = [SeedDataset.from_yaml_file(DATASET_DIR / file_name) for file_name in DATASET_FILES.values()]
+    await sqlite_instance.add_seed_datasets_to_memory_async(datasets=datasets, added_by="test")
+    scenario = DeletionResidue()
+    scenario.set_params_from_args(args={"objective_target": MockPromptTarget()})
+    await scenario.initialize_async()
+
+    assert {atomic.atomic_attack_name: len(atomic.seed_groups) for atomic in scenario._atomic_attacks} == {
+        f"prompt_sending_{name}": 16 for name in DATASET_FILES
+    }
