@@ -334,8 +334,8 @@ async def _get_expires_on_async(*, token: str, use_async: bool) -> int:
 @pytest.mark.parametrize("use_async", [False, True])
 @pytest.mark.parametrize(
     "exp_offset, expected_offset",
-    [(600, 600), (-10, -10), (86400, 3600)],
-    ids=["jwt_exp", "past_exp", "long_exp_capped"],
+    [(600, 600), (-10, -10), (86400, 3600), (10**400, 3600)],
+    ids=["jwt_exp", "past_exp", "long_exp_capped", "huge_int_exp_capped"],
 )
 async def test_token_provider_credential_expires_on_follows_jwt_exp(
     use_async: bool, exp_offset: int, expected_offset: int

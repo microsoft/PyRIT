@@ -109,7 +109,9 @@ def _get_token_expiry(token: str) -> int:
         expires_on = jwt.decode(token, options={"verify_signature": False}).get("exp")
     except jwt.PyJWTError:
         return latest
-    if isinstance(expires_on, bool) or not isinstance(expires_on, (int, float)) or not math.isfinite(expires_on):
+    if isinstance(expires_on, bool) or not isinstance(expires_on, (int, float)):
+        return latest
+    if isinstance(expires_on, float) and not math.isfinite(expires_on):
         return latest
     return int(min(latest, expires_on))
 
