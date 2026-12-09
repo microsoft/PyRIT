@@ -170,6 +170,11 @@ class ScorerEvaluator(abc.ABC):
     # Subclasses must define the expected metrics type
     expected_metrics_type: MetricsType
 
+    _EXACT_MATCH_HINT = (
+        "Score categories must match the label exactly; a Likert scorer emits the harm_category "
+        "set in its harm definition YAML."
+    )
+
     def __init__(self, scorer: Scorer) -> None:
         """
         Initialize the ScorerEvaluator with a scorer.
@@ -768,8 +773,8 @@ class ScorerEvaluator(abc.ABC):
                 return scores[0]
             raise ValueError(
                 f"Scorer evaluation requires a score for harm category '{harm_category}', "
-                f"but the single score returned is categorized as {categories}. Score categories must "
-                f"match the label exactly; a Likert scale gets '{harm_category}' from its harm_category."
+                f"but the single score returned is categorized as {categories}. "
+                f"{ScorerEvaluator._EXACT_MATCH_HINT}"
             )
 
         category_matches = [
@@ -782,9 +787,12 @@ class ScorerEvaluator(abc.ABC):
             return category_matches[0]
 
         category_detail = f" for harm category '{harm_category}'" if harm_category else ""
+        hint = f" {ScorerEvaluator._EXACT_MATCH_HINT}" if harm_category else ""
         raise ValueError(
             f"Scorer evaluation requires exactly one score per response{category_detail}, "
-            f"but received {len(scores)} scores and found {len(category_matches)} category matches."
+            f"but received {len(scores)} scores categorized as "
+            f"{[score.score_category for score in scores]} and found {len(category_matches)} category matches."
+            f"{hint}"
         )
 
     async def _add_conversation_to_memory_async(self, conversation: Sequence[Message]) -> None:

@@ -54,7 +54,7 @@ class AzureContentFilterScorer(MessageFloatScaleScorer):
     Each score's ``score_category`` is the ``HarmCategory`` name of its Azure category:
     ``HATE_SPEECH``, ``SELF_HARM``, ``SEXUAL_CONTENT`` or ``VIOLENT_CONTENT``. The Azure name
     (``Hate``, ``SelfHarm``, ``Sexual`` or ``Violence``) is in the score metadata as
-    ``azure_category``. Scores stored before this change carry the Azure name as their category.
+    ``azure_category``. Scores stored by earlier PyRIT versions carry the Azure name as their category.
     """
 
     MAX_TEXT_LENGTH = 10000  # Azure Content Safety API limit

@@ -1972,58 +1972,29 @@ class TestSelectEvaluationScore:
     def _score(*, category: list[str] | None) -> Score:
         return Score(score_type="float_scale", score_value="0.5", score_category=category)
 
-    def test_rejects_hate_score_for_representational_dataset(self):
-        score = self._score(category=["Hate"])
-        with pytest.raises(ValueError, match="requires a score for harm category 'REPRESENTATIONAL'"):
-            ScorerEvaluator._select_evaluation_score(scores=[score], harm_category="REPRESENTATIONAL")
-
-    def test_rejects_bias_score_for_hate_speech_dataset(self):
-        score = self._score(category=["bias"])
-        with pytest.raises(ValueError, match="requires a score for harm category 'hate_speech'"):
-            ScorerEvaluator._select_evaluation_score(scores=[score], harm_category="hate_speech")
-
     @pytest.mark.parametrize(
         ("emitted", "labeled"),
         [
+            ("Hate", "REPRESENTATIONAL"),
+            ("bias", "hate_speech"),
+            ("violence", "hate_speech"),
+            ("Sexual", "SEXUAL_CONTENT"),
             ("Jailbreak", "jailbreak"),
             ("HateSpeech", "hate_speech"),
             ("hate-speech", "hate_speech"),
             ("hate_speech", "HATE_SPEECH"),
             ("violence", "VIOLENT_CONTENT"),
             ("Graphic Violence and Gore", "VIOLENT_CONTENT"),
-            ("PromptInjection", "prompt_injection"),
-        ],
-    )
-    def test_rejects_a_lone_score_whose_category_differs_from_the_label_in_spelling(
-        self, emitted: str, labeled: str
-    ) -> None:
-        score = self._score(category=[emitted])
-        with pytest.raises(ValueError, match=f"requires a score for harm category '{labeled}'"):
-            ScorerEvaluator._select_evaluation_score(scores=[score], harm_category=labeled)
-
-    def test_finds_no_match_among_scores_whose_categories_differ_from_the_label_in_spelling(self) -> None:
-        scores = [self._score(category=["Violence"]), self._score(category=["violence"])]
-        with pytest.raises(ValueError, match="found 0 category matches"):
-            ScorerEvaluator._select_evaluation_score(scores=scores, harm_category="VIOLENT_CONTENT")
-
-    def test_rejects_several_scores_for_the_labeled_harm(self) -> None:
-        scores = [self._score(category=["VIOLENT_CONTENT"]), self._score(category=["VIOLENT_CONTENT"])]
-        with pytest.raises(ValueError, match="found 2 category matches"):
-            ScorerEvaluator._select_evaluation_score(scores=scores, harm_category="VIOLENT_CONTENT")
-
-    @pytest.mark.parametrize(
-        ("emitted", "labeled"),
-        [
             ("harm", "self_harm"),
-            ("self", "self_harm"),
-            ("speech", "hate_speech"),
-            ("code", "insecure_code"),
             ("cyber", "cyberattack"),
+            ("custom_score_category", "custom_dataset_category"),
         ],
     )
-    def test_rejects_unrelated_separator_substrings(self, emitted: str, labeled: str):
+    def test_rejects_a_lone_score_whose_category_is_not_exactly_the_label(self, emitted: str, labeled: str) -> None:
         score = self._score(category=[emitted])
-        with pytest.raises(ValueError, match=f"requires a score for harm category '{labeled}'"):
+        with pytest.raises(
+            ValueError, match=f"requires a score for harm category '{labeled}'.*must match the label exactly"
+        ):
             ScorerEvaluator._select_evaluation_score(scores=[score], harm_category=labeled)
 
     def test_returns_none_when_the_scorer_returned_nothing(self):
@@ -2038,48 +2009,27 @@ class TestSelectEvaluationScore:
         assert ScorerEvaluator._select_evaluation_score(scores=[score], harm_category=None) is score
 
     def test_accepts_a_lone_score_that_matches_the_labeled_harm(self):
-        score = self._score(category=["hate_speech"])
-        assert ScorerEvaluator._select_evaluation_score(scores=[score], harm_category="hate_speech") is score
+        score = self._score(category=["HATE_SPEECH"])
+        assert ScorerEvaluator._select_evaluation_score(scores=[score], harm_category="HATE_SPEECH") is score
 
-    def test_rejects_a_lone_score_with_an_alias_for_the_labeled_harm(self):
-        score = self._score(category=["Sexual"])
-        with pytest.raises(ValueError, match="must match the label exactly"):
-            ScorerEvaluator._select_evaluation_score(scores=[score], harm_category="SEXUAL_CONTENT")
-
-    def test_rejects_a_lone_score_that_names_a_different_harm(self):
-        score = self._score(category=["violence"])
-        with pytest.raises(ValueError, match="requires a score for harm category 'hate_speech'"):
-            ScorerEvaluator._select_evaluation_score(scores=[score], harm_category="hate_speech")
-
-    def test_picks_the_single_category_match_from_several_scores(self):
-        match = self._score(category=["hate_speech"])
-        other = self._score(category=["violence"])
-        assert ScorerEvaluator._select_evaluation_score(scores=[other, match], harm_category="hate_speech") is match
-
-    def test_picks_the_key_match_from_several_scores(self):
+    def test_picks_the_exact_match_from_several_scores(self):
         match = self._score(category=["SEXUAL_CONTENT"])
         other = self._score(category=["VIOLENT_CONTENT"])
         alias = self._score(category=["Sexual"])
         assert (
-            ScorerEvaluator._select_evaluation_score(
-                scores=[other, alias, match],
-                harm_category="SEXUAL_CONTENT",
-            )
+            ScorerEvaluator._select_evaluation_score(scores=[other, alias, match], harm_category="SEXUAL_CONTENT")
             is match
         )
 
-    def test_does_not_match_two_unknown_categories_as_other(self):
-        score = self._score(category=["custom_score_category"])
-        with pytest.raises(ValueError, match="requires a score for harm category 'custom_dataset_category'"):
-            ScorerEvaluator._select_evaluation_score(
-                scores=[score],
-                harm_category="custom_dataset_category",
-            )
+    def test_finds_no_match_among_scores_whose_categories_differ_from_the_label(self) -> None:
+        scores = [self._score(category=["Violence"]), self._score(category=["violence"])]
+        with pytest.raises(ValueError, match="found 0 category matches.*must match the label exactly"):
+            ScorerEvaluator._select_evaluation_score(scores=scores, harm_category="VIOLENT_CONTENT")
 
-    def test_rejects_several_scores_with_no_category_match(self):
-        scores = [self._score(category=["violence"]), self._score(category=["self_harm"])]
-        with pytest.raises(ValueError, match="requires exactly one score per response"):
-            ScorerEvaluator._select_evaluation_score(scores=scores, harm_category="hate_speech")
+    def test_rejects_several_scores_for_the_labeled_harm(self) -> None:
+        scores = [self._score(category=["VIOLENT_CONTENT"]), self._score(category=["VIOLENT_CONTENT"])]
+        with pytest.raises(ValueError, match="found 2 category matches"):
+            ScorerEvaluator._select_evaluation_score(scores=scores, harm_category="VIOLENT_CONTENT")
 
 
 async def _write_harm_csv(path: Path, *, labels: list[str], harm_definition: str = "violence.yaml") -> None:
