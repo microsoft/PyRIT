@@ -231,6 +231,16 @@ class AdversarialBenchmark(Scenario):
             ),
         ]
 
+    @classmethod
+    def supported_parameters(cls) -> list[Parameter]:
+        """
+        Leave out ``trials_per_objective``: a reused cached result stands for one run of its objective.
+
+        Returns:
+            list[Parameter]: The base parameters without ``trials_per_objective``.
+        """
+        return [parameter for parameter in super().supported_parameters() if parameter.name != "trials_per_objective"]
+
     @apply_defaults
     def __init__(
         self,

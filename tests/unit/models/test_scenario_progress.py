@@ -6,7 +6,15 @@
 import pytest
 from pydantic import ValidationError
 
-from pyrit.models import ScenarioRunPlan, ScenarioRunPlanAtomicGroup, ScenarioRunPlanGroupKind, ScenarioRunPlanSeedGroup
+from pyrit.models import (
+    Refuses,
+    ScenarioRunPlan,
+    ScenarioRunPlanAtomicGroup,
+    ScenarioRunPlanGroupKind,
+    ScenarioRunPlanSeedGroup,
+    ScenarioRunPlanSeedSnapshot,
+    SeedObjective,
+)
 
 
 def _seed(*, seed_id: str = "seed-1") -> ScenarioRunPlanSeedGroup:
@@ -87,6 +95,33 @@ def test_technique_label_counts_baselines_as_baseline(
 ) -> None:
     group = _group().model_copy(update={"kind": kind, "technique_name": technique_name, "display_group": "category"})
     assert group.technique_label == expected
+
+
+def test_seed_snapshot_keeps_conditions_and_reads_plans_saved_with_every_seed_field() -> None:
+    objective = SeedObjective(value="objective", dataset_name="test", metadata={"tier": "RB"}, conditions=[Refuses()])
+    snapshot = ScenarioRunPlanSeedSnapshot.model_validate(objective.model_dump(mode="json"))
+    assert snapshot.conditions == (Refuses(),)
+    assert snapshot.metadata == {"tier": "RB"}
+    assert "value" not in snapshot.model_dump(exclude_none=True)
+
+    # Plans saved before the snapshot model stored every seed field as plain JSON.
+    legacy = {
+        "dataset_name": "test",
+        "value_sha256": "abc",
+        "is_jinja_template": False,
+        "metadata": {"expected": "ALLOW"},
+    }
+    seed = {**_seed().model_dump(mode="json"), "seed_metadata": [legacy]}
+    restored = ScenarioRunPlan.model_validate({"atomic_groups": [_group().model_dump()], "seed_groups": [seed]})
+    assert restored.seed_groups[0].seed_metadata == [
+        ScenarioRunPlanSeedSnapshot(dataset_name="test", metadata={"expected": "ALLOW"})
+    ]
+
+
+@pytest.mark.parametrize("trial_index", [0, -1])
+def test_trial_index_counts_from_one(trial_index: int) -> None:
+    with pytest.raises(ValidationError, match="trial_index"):
+        ScenarioRunPlanAtomicGroup.model_validate({**_group().model_dump(), "trial_index": trial_index})
 
 
 def test_run_plan_rejects_empty_adaptive_choices() -> None:
