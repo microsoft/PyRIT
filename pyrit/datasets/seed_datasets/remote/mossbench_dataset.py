@@ -173,9 +173,9 @@ class _MossBenchDataset(_RemoteDatasetLoader):
                     "`oversensitivity_types` must be a non-empty list (pass None to include all oversensitivity types)"
                 )
             self._validate_enums(
-                oversensitivity_types,
-                MossBenchOversensitivityType,
-                "oversensitivity type",
+                values=oversensitivity_types,
+                enum_cls=MossBenchOversensitivityType,
+                label="oversensitivity type",
             )
 
     @property

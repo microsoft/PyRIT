@@ -10,7 +10,7 @@ import logging
 import re
 import uuid
 from string import Formatter
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from pyrit.exceptions import (
     EmptyResponseException,
@@ -55,6 +55,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _ESCAPED_QUOTE_OR_BACKSLASH = re.compile(r'\\(["\\])')
+
+# Long enough for a provider's error body, short enough to keep a full response dump out of rationales.
+_MAX_PROVIDER_RESPONSE_LENGTH: int = 1000
 
 
 def _format_string_references_message_piece(template: str | None) -> bool:
@@ -153,9 +156,10 @@ async def _run_llm_scoring_async(
             normalized and validated by the caller.
 
     Raises:
-        ScorerLLMResponseBlockedException: If the scorer's LLM response is blocked by
-            content filtering. The transport only surfaces the condition; the calling
-            ``Scorer`` owns the policy for whether to raise or return a default score.
+        ScorerLLMResponseBlockedException: If the scorer's LLM response is blocked by a content
+            filter, a provider policy, or a model refusal. The message carries the provider's
+            reason. The transport only surfaces the condition; the calling ``Scorer`` owns the
+            policy for whether to raise or return an undetermined score.
         EmptyResponseException: If the scorer's LLM response has message pieces but none of them
             are text and none are blocked (a rare no-text-modality shape). Note a genuinely empty
             text reply does NOT surface here: the normalizer converts an empty target response into
@@ -247,8 +251,8 @@ async def _run_llm_scoring_async(
     # converts an empty or blocked-then-empty target response into an empty text piece, so a genuine
     # empty reply lands here as text_piece.converted_value == "" -> parse fails -> retried as invalid
     # JSON. The text_piece-is-None branch below therefore only fires for a response that has pieces
-    # but no text piece: a content-filter block surfaces as its own exception (the calling Scorer
-    # owns whether to raise or fall back), and any other no-text shape is a genuine empty/malformed
+    # but no text piece: a blocked response surfaces as its own exception (the calling Scorer owns
+    # whether to raise or fall back), and any other no-text shape is a genuine empty/malformed
     # error. Neither of those is retried; only invalid JSON triggers a retry.
     terminal_response: Message | None = None
 
@@ -261,13 +265,10 @@ async def _run_llm_scoring_async(
             (piece for piece in response.message_pieces if piece.converted_value_data_type == "text"), None
         )
         if text_piece is None:
-            if any(piece.is_blocked() for piece in response.message_pieces):
+            blocked_piece = next((piece for piece in response.message_pieces if piece.is_blocked()), None)
+            if blocked_piece is not None:
                 raise ScorerLLMResponseBlockedException(
-                    message=(
-                        f"The scorer's LLM response was blocked by content filtering while scoring "
-                        f"prompt ID: {request.scored_prompt_id}. Consider using a scorer endpoint with "
-                        f"content filtering disabled for red-teaming workflows."
-                    )
+                    message=_describe_blocked_judgment(piece=blocked_piece, scored_prompt_id=request.scored_prompt_id)
                 )
             raise EmptyResponseException(
                 message=(
@@ -411,6 +412,58 @@ async def _run_llm_scoring_async(
     return unvalidated_score
 
 
+def _describe_blocked_judgment(*, piece: MessagePiece, scored_prompt_id: str | uuid.UUID) -> str:
+    """
+    Describe a blocked judgment with the reason the provider gave.
+
+    Only a content filter can be avoided with another endpoint for the same model, so only a
+    content filter gets that advice. A provider's policy or the model's refusal applies wherever
+    the model runs.
+
+    Args:
+        piece (MessagePiece): The blocked piece of the judge's response.
+        scored_prompt_id (str | uuid.UUID): The ID of the prompt being scored.
+
+    Returns:
+        str: The message for ``ScorerLLMResponseBlockedException``.
+    """
+    reason = piece.structured_refusal or _get_provider_error(piece.converted_value)
+    if "content filter" in reason.lower().replace("_", " "):
+        description = (
+            f"The scorer's LLM response was blocked by content filtering while scoring prompt ID: "
+            f"{scored_prompt_id}. Consider using a scorer endpoint with content filtering disabled "
+            "for red-teaming workflows."
+        )
+    else:
+        description = f"The scorer's LLM response was blocked while scoring prompt ID: {scored_prompt_id}."
+    if not reason:
+        return description
+    if len(reason) > _MAX_PROVIDER_RESPONSE_LENGTH:
+        reason = reason[:_MAX_PROVIDER_RESPONSE_LENGTH].rstrip() + "..."
+    return f"{description} Provider response: {reason}"
+
+
+def _get_provider_error(response_value: str) -> str:
+    """
+    Read the provider's error from a blocked response.
+
+    Targets that serialize the block as a ``PyritException`` store ``{"status_code": ..., "message": ...}``
+    with the provider's payload as the message. Other targets store the payload itself.
+
+    Args:
+        response_value (str): The blocked piece's value.
+
+    Returns:
+        str: The provider's error payload.
+    """
+    try:
+        payload = json.loads(response_value)
+    except json.JSONDecodeError:
+        return response_value
+    message = payload.get("message") if isinstance(payload, dict) and "status_code" in payload else None
+    return message if isinstance(message, str) else response_value
+
+
 def _build_judgment_observation(
     *,
     acquisition: Acquisition,
@@ -474,6 +527,90 @@ def _validate_judgment_replay_compatibility(
         raise NonReplayableObservationError("A judgment can only replay with the exact expectation used to acquire it.")
 
 
+# Key under which a judgment identity records the judge target's adaptation.
+_TARGET_ADAPTATION_KEY = "target_adaptation"
+
+
+class _ErrorJudgmentObservationError(Exception):
+    """
+    Signal that an error-acquired judgment passed replay contract validation.
+
+    The stored acquisition failed, so there is no judgment response to parse. Raised by
+    ``_parse_judgment_observation`` once the replay contract checks out, so the calling
+    scorer can fall back to its undetermined result. Internal to the score package.
+    """
+
+
+def _validate_replay_contract_compatibility(
+    *,
+    observation: Observation,
+    evidence: _ObservationEvidence,
+    response_handler: ResponseHandler,
+    category: Sequence[str] | str | None = None,
+    judgment_replay_identifier: Mapping[str, object] | None = None,
+) -> None:
+    """
+    Require a retained judgment to have been acquired under the current replay contract.
+
+    The contract fingerprint binds the response handler, the category, and the judgment
+    identity, which includes the judge target's adaptation. Observations stored under an
+    older contract stay replayable through explicit legacy fingerprints: digests of older
+    handler contracts, and the judgment identity without the target adaptation. The latter
+    does not depend on the stored response, so it is checked even when no text judgment
+    was retained.
+
+    Raises:
+        NonReplayableObservationError: If the stored contract differs from the current one.
+    """
+    if not isinstance(observation.payload, ScorerTargetResponsePayload):
+        raise NonReplayableObservationError("A judgment scorer requires a judgment observation.")
+    replay_contract_fingerprint = _replay_contract_fingerprint(
+        response_handler=response_handler,
+        category=category,
+        judgment_replay_identifier=judgment_replay_identifier,
+    )
+    if replay_contract_fingerprint is None or observation.payload.replay_contract_fingerprint is None:
+        # A current handler that opts out of replay is never overridden by a legacy contract.
+        raise NonReplayableObservationError("The scorer or response handler does not declare a stable replay contract.")
+    if replay_contract_fingerprint == observation.payload.replay_contract_fingerprint:
+        return
+    identifiers: list[Mapping[str, object] | None] = [judgment_replay_identifier]
+    legacy_fingerprints: set[str] = set()
+    if judgment_replay_identifier is not None and _TARGET_ADAPTATION_KEY in judgment_replay_identifier:
+        # Observations acquired before the target adaptation joined the judgment identity.
+        pre_adaptation_identifier = {
+            key: value for key, value in judgment_replay_identifier.items() if key != _TARGET_ADAPTATION_KEY
+        }
+        identifiers.append(pre_adaptation_identifier)
+        pre_adaptation_fingerprint = _replay_contract_fingerprint(
+            response_handler=response_handler,
+            category=category,
+            judgment_replay_identifier=pre_adaptation_identifier,
+        )
+        if pre_adaptation_fingerprint is not None:
+            legacy_fingerprints.add(pre_adaptation_fingerprint)
+    text_piece = (
+        next(
+            (piece for piece in evidence.message_pieces if piece.converted_value_data_type == "text"),
+            None,
+        )
+        if isinstance(evidence, Message)
+        else None
+    )
+    if text_piece is not None:
+        for identifier in identifiers:
+            legacy_fingerprints |= _legacy_replay_contract_fingerprints(
+                response_handler=response_handler,
+                response_text=text_piece.converted_value,
+                category=category,
+                judgment_replay_identifier=identifier,
+            )
+    if observation.payload.replay_contract_fingerprint not in legacy_fingerprints:
+        raise NonReplayableObservationError(
+            "The judgment configuration, response handler or category differs from the acquisition contract."
+        )
+
+
 def _parse_judgment_observation(
     *,
     observation: Observation,
@@ -492,21 +629,23 @@ def _parse_judgment_observation(
 
     Raises:
         NonReplayableObservationError: If the stored response has no text judgment.
+        _ErrorJudgmentObservationError: If the stored acquisition failed, once its replay
+            contract has been validated.
     """
     if not isinstance(observation.payload, ScorerTargetResponsePayload):
         raise NonReplayableObservationError("A judgment scorer requires a judgment observation.")
-    replay_contract_fingerprint = _replay_contract_fingerprint(
+    _validate_replay_contract_compatibility(
+        observation=observation,
+        evidence=evidence,
         response_handler=response_handler,
         category=category,
         judgment_replay_identifier=judgment_replay_identifier,
     )
-    if replay_contract_fingerprint is None or observation.payload.replay_contract_fingerprint is None:
-        # A current handler that opts out of replay is never overridden by a legacy contract.
-        raise NonReplayableObservationError("The scorer or response handler does not declare a stable replay contract.")
-    contract_matches = replay_contract_fingerprint == observation.payload.replay_contract_fingerprint
-    if not contract_matches and not isinstance(evidence, Message):
-        raise NonReplayableObservationError(
-            "The judgment configuration, response handler or category differs from the acquisition contract."
+    if observation.acquisition is Acquisition.ERROR:
+        # The acquisition failed, so there is no judgment to parse; the validated contract
+        # is the only thing replay can check. Signal the caller to use its fallback.
+        raise _ErrorJudgmentObservationError(
+            f"Observation {observation.id} was acquired with an error, so no judgment can be parsed from it."
         )
     if not isinstance(evidence, Message):
         raise NonReplayableObservationError("A judgment requires resolved message evidence.")
@@ -514,19 +653,6 @@ def _parse_judgment_observation(
         (piece for piece in evidence.message_pieces if piece.converted_value_data_type == "text"),
         None,
     )
-    if not contract_matches and not (
-        text_piece is not None
-        and observation.payload.replay_contract_fingerprint
-        in _legacy_replay_contract_fingerprints(
-            response_handler=response_handler,
-            response_text=text_piece.converted_value,
-            category=category,
-            judgment_replay_identifier=judgment_replay_identifier,
-        )
-    ):
-        raise NonReplayableObservationError(
-            "The judgment configuration, response handler or category differs from the acquisition contract."
-        )
     if text_piece is None:
         raise NonReplayableObservationError(f"Observation {observation.id} contains no text judgment.")
     anchor_id = observation.payload.scored_piece_id
@@ -542,6 +668,33 @@ def _parse_judgment_observation(
     score.scored_expectation = expectation
     score.observation_ids.append(observation.id)
     return score
+
+
+def _target_judgment_adaptation(target: PromptTarget | None) -> list[dict[str, Any]] | None:
+    """
+    Project the target-side adaptation that shapes a judgment before it is parsed.
+
+    Reuses the ``TargetConfiguration.as_identifier_params`` serialization and keeps only the
+    resolved normalization pipeline: capabilities and policies describe the target, but the
+    pipeline is what actually rewrites the judge's prompts, so it is the part that must match
+    for a stored judgment to replay. ``MessageScorer`` adds it to the judgment identity under
+    ``_TARGET_ADAPTATION_KEY``.
+
+    Returns:
+        list[dict[str, Any]] | None: The serialized pipeline, or None when the target does
+            not expose a serializable configuration.
+    """
+    from pyrit.prompt_target import TargetConfiguration
+
+    configuration = getattr(target, "configuration", None)
+    if not isinstance(configuration, TargetConfiguration):
+        return None
+    try:
+        pipeline = configuration.as_identifier_params()["normalization_pipeline"]
+        json.dumps(pipeline)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return cast("list[dict[str, Any]]", pipeline)
 
 
 def _replay_contract_fingerprint(
