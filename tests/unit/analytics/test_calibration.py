@@ -77,10 +77,6 @@ def _make_scorer_metrics(
             num_scorer_trials=num_scorer_trials,
             dataset_name=dataset_name,
             dataset_version=dataset_version,
-            # Supply bounds explicitly so ObjectiveScorerMetrics.__post_init__ does not
-            # convert huge cohort totals (e.g. 10**5000) to float64 via round(accuracy * n).
-            accuracy_ci_lower=0.0 if total > 0 else None,
-            accuracy_ci_upper=1.0 if total > 0 else None,
         ),
     )
 

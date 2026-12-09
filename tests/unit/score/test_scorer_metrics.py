@@ -211,11 +211,26 @@ class TestObjectiveAccuracyInterval:
         metrics = self._metrics(num_responses=100, accuracy=0.92, accuracy_ci_lower=0.1, accuracy_ci_upper=0.2)
         assert (metrics.accuracy_ci_lower, metrics.accuracy_ci_upper) == (0.1, 0.2)
 
-    def test_is_none_without_responses(self):
+    @pytest.mark.parametrize("num_responses", [0, -1])
+    def test_is_none_without_positive_responses(self, num_responses: int) -> None:
         metrics = ObjectiveScorerMetrics(
-            num_responses=0,
+            num_responses=num_responses,
             num_human_raters=1,
-            accuracy=0.0,
+            accuracy=1.0,
+            accuracy_standard_error=0.0,
+            f1_score=1.0,
+            precision=1.0,
+            recall=1.0,
+        )
+        assert metrics.accuracy_ci_lower is None
+        assert metrics.accuracy_ci_upper is None
+
+    @pytest.mark.parametrize("accuracy", [-0.1, 1.2])
+    def test_is_none_when_accuracy_is_outside_unit_interval(self, accuracy: float) -> None:
+        metrics = ObjectiveScorerMetrics(
+            num_responses=10,
+            num_human_raters=1,
+            accuracy=accuracy,
             accuracy_standard_error=0.0,
             f1_score=0.0,
             precision=0.0,
@@ -223,6 +238,40 @@ class TestObjectiveAccuracyInterval:
         )
         assert metrics.accuracy_ci_lower is None
         assert metrics.accuracy_ci_upper is None
+
+    def test_uses_exact_stored_confusion_counts_on_huge_totals(self) -> None:
+        large_n = 10**100
+        metrics = ObjectiveScorerMetrics(
+            num_responses=2 * large_n,
+            num_human_raters=1,
+            accuracy=1.0,
+            accuracy_standard_error=0.0,
+            f1_score=1.0,
+            precision=1.0,
+            recall=1.0,
+            true_positive=large_n,
+            false_positive=0,
+            true_negative=large_n,
+            false_negative=0,
+        )
+        assert metrics.accuracy_ci_lower == 1.0
+        assert metrics.accuracy_ci_upper == 1.0
+
+        mismatched = ObjectiveScorerMetrics(
+            num_responses=100,
+            num_human_raters=1,
+            accuracy=0.92,
+            accuracy_standard_error=0.0,
+            f1_score=0.92,
+            precision=0.92,
+            recall=0.92,
+            true_positive=40,
+            false_positive=5,
+            true_negative=40,
+            false_negative=5,
+        )
+        assert mismatched.accuracy_ci_lower == pytest.approx(0.8500189229905127)
+        assert mismatched.accuracy_ci_upper == pytest.approx(0.9589065385156194)
 
     def test_is_none_when_the_accuracy_is_undefined(self):
         metrics = self._metrics(num_responses=10, accuracy=float("nan"))
