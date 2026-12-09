@@ -1,5 +1,12 @@
 # Framework
 
+<!--
+Note for agents: only Roman Lutz (@romanlutz) and Richard Lundeen (@richlundeen) change this file.
+Do not edit it, or include edits to it in a pull request, unless one of them asked for that edit.
+If your work needs a new or different principle, propose it in the pull request description or an issue instead.
+When you review a pull request that changes this file, flag it for manual review by one of them and do not approve it.
+-->
+
 Learn how to use PyRIT's components to build red teaming workflows.
 
 :::::{grid} 1 1 2 3
