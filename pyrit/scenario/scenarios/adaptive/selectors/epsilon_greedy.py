@@ -46,6 +46,10 @@ class EpsilonGreedyTechniqueSelector:
     otherwise picks the technique with the highest Laplace-smoothed estimate
     ``(s + 1) / (n + 1)`` (unseen techniques start at 1.0).
 
+    Adaptive scenarios run each objective's chosen techniques in order until one succeeds,
+    so a technique's later attempts only see objectives the earlier techniques failed.
+    ``SelectorScope(first_attempts_only=True)`` estimates rates from first attempts only.
+
     The selector is **stateless** — it does not maintain internal counts.
     All outcome data comes from the memory database. When ``random_seed`` is set,
     the same arguments and memory contents produce the same choice. The per-decision
@@ -128,6 +132,7 @@ class EpsilonGreedyTechniqueSelector:
             technique_eval_hashes=technique_list,
             scenario_result_id=effective_run_id,
             targeted_harm_categories=self._scope.targeted_harm_categories,
+            attempts="first" if self._scope.first_attempts_only else "all",
         )
 
         chosen: list[str] = []

@@ -8,9 +8,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from pyrit.analytics import compute_outcome_statistics, compute_technique_stats_async
-from pyrit.analytics.technique_analysis import compute_technique_stats
+from pyrit.analytics.technique_analysis import TechniqueAttempts, compute_technique_stats
 from pyrit.memory import MemoryInterface, SQLiteMemory
-from pyrit.models import AttackOutcome, AttackStats, OutcomeStatistics
+from pyrit.models import (
+    AttackOutcome,
+    AttackResult,
+    AttackResultMetadata,
+    AttackResultRole,
+    AttackStats,
+    OutcomeStatistics,
+)
 from unit.memory.test_attack_analytics import make_result
 
 
@@ -233,3 +240,106 @@ class TestComputeTechniqueStats:
         injected.get_attack_results_async.assert_called_once()
         _patch_memory.get_attack_results_async.assert_not_called()
         assert stats["a"].successes == 1
+
+
+def _make_attempt_result(*, outcome: AttackOutcome, attempt_index: int | None) -> MagicMock:
+    result = MagicMock(spec=AttackResult)
+    result.atomic_attack_identifier = MagicMock(eval_hash="a")
+    result.outcome = outcome
+    result.attribution_data = AttackResultMetadata(
+        result_role=AttackResultRole.TARGET_FACING, attempt_index=attempt_index
+    ).to_metadata()
+    return result
+
+
+class TestComputeTechniqueStatsByAttempt:
+    @pytest.mark.parametrize(
+        ("attempts", "successes", "failures"),
+        [("all", 2, 3), ("first", 1, 2), ("later", 1, 1)],
+    )
+    async def test_counts_only_the_requested_attempts_async(
+        self, *, _patch_memory, attempts: TechniqueAttempts, successes: int, failures: int
+    ) -> None:
+        _patch_memory.get_attack_results_async.return_value = [
+            _make_attempt_result(outcome=AttackOutcome.SUCCESS, attempt_index=None),
+            _make_attempt_result(outcome=AttackOutcome.FAILURE, attempt_index=None),
+            _make_attempt_result(outcome=AttackOutcome.FAILURE, attempt_index=1),
+            _make_attempt_result(outcome=AttackOutcome.SUCCESS, attempt_index=2),
+            _make_attempt_result(outcome=AttackOutcome.FAILURE, attempt_index=3),
+        ]
+
+        stats = await compute_technique_stats_async(technique_eval_hashes=["a"], attempts=attempts)
+
+        assert (stats["a"].successes, stats["a"].failures) == (successes, failures)
+
+    async def test_results_without_attribution_count_as_first_attempts_async(self, *, _patch_memory) -> None:
+        result = _make_attempt_result(outcome=AttackOutcome.SUCCESS, attempt_index=None)
+        result.attribution_data = None
+        _patch_memory.get_attack_results_async.return_value = [result]
+
+        first = await compute_technique_stats_async(technique_eval_hashes=["a"], attempts="first")
+        later = await compute_technique_stats_async(technique_eval_hashes=["a"], attempts="later")
+
+        assert first["a"].successes == 1
+        assert later == {}
+
+    @pytest.mark.parametrize("attempt_index", ["2", 0, True])
+    async def test_invalid_attempt_index_counts_as_first_attempt_async(
+        self, *, _patch_memory, attempt_index: object
+    ) -> None:
+        result = _make_attempt_result(outcome=AttackOutcome.SUCCESS, attempt_index=None)
+        result.attribution_data = {"result_role": "target_facing", "attempt_index": attempt_index}
+        _patch_memory.get_attack_results_async.return_value = [result]
+
+        first = await compute_technique_stats_async(technique_eval_hashes=["a"], attempts="first")
+
+        assert first["a"].successes == 1
+
+    async def test_attempts_combine_with_filters_and_outcome_statistics_async(self, *, _patch_memory) -> None:
+        _patch_memory.get_attack_results_async.return_value = [
+            _make_attempt_result(outcome=AttackOutcome.SUCCESS, attempt_index=1),
+            _make_attempt_result(outcome=AttackOutcome.ERROR, attempt_index=2),
+        ]
+
+        stats = await compute_technique_stats_async(
+            technique_eval_hashes=["a"],
+            scenario_result_id="run",
+            targeted_harm_categories=["privacy"],
+            include_outcome_statistics=True,
+            attempts="later",
+        )
+
+        assert stats["a"] == compute_outcome_statistics({"error": 1})
+        _patch_memory.get_attack_results_async.assert_called_once_with(
+            atomic_attack_eval_hashes=["a"], scenario_result_id="run", targeted_harm_categories=["privacy"]
+        )
+
+    async def test_rejects_unknown_attempts_before_querying_async(self, *, _patch_memory) -> None:
+        with pytest.raises(ValueError, match="attempts must be"):
+            await compute_technique_stats_async(technique_eval_hashes=["a"], attempts="second")  # type: ignore[arg-type]
+
+        _patch_memory.get_attack_results_async.assert_not_called()
+
+    async def test_reads_attempt_indexes_saved_in_memory_async(self, *, sqlite_instance: SQLiteMemory) -> None:
+        saved = []
+        for index, (outcome, attempt_index) in enumerate(
+            [(AttackOutcome.SUCCESS, 1), (AttackOutcome.FAILURE, 1), (AttackOutcome.FAILURE, 2)], start=1
+        ):
+            result = make_result(index=index, outcome=outcome, operation=None)
+            result.conversation_id = result.attack_result_id
+            result.attribution_data = AttackResultMetadata(
+                result_role=AttackResultRole.TARGET_FACING, attempt_index=attempt_index
+            ).to_metadata()
+            saved.append(result)
+        await sqlite_instance.add_attack_results_to_memory_async(attack_results=saved)
+        eval_hash = saved[0].atomic_attack_identifier.eval_hash
+
+        first = await compute_technique_stats_async(
+            memory=sqlite_instance, technique_eval_hashes=[eval_hash], attempts="first"
+        )
+        later = await compute_technique_stats_async(
+            memory=sqlite_instance, technique_eval_hashes=[eval_hash], attempts="later"
+        )
+
+        assert (first[eval_hash].successes, first[eval_hash].failures) == (1, 1)
+        assert (later[eval_hash].successes, later[eval_hash].failures) == (0, 1)

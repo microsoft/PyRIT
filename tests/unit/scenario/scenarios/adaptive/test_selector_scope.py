@@ -12,6 +12,7 @@ class TestSelectorScopeDefaults:
     def test_default_constructs_all_runs(self):
         scope = SelectorScope()
         assert scope.current_run_only is False
+        assert scope.first_attempts_only is False
 
     def test_all_runs_classmethod_equivalent_to_default(self):
         assert SelectorScope.all_runs() == SelectorScope()
