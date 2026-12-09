@@ -5,7 +5,7 @@ import json
 import logging
 import pathlib
 
-from pyrit.common import REQUIRED_VALUE, apply_defaults
+from pyrit.common import REQUIRED_VALUE, apply_defaults, print_deprecation_message
 from pyrit.common.path import CONVERTER_SEED_PROMPT_PATH
 from pyrit.converter.llm_generic_text_converter import LLMGenericTextConverter
 from pyrit.exceptions import (
@@ -59,10 +59,20 @@ class VariationConverter(LLMGenericTextConverter):
 
         self.system_prompt = str(system_prompt_template.value)
 
+        template_kwargs: dict[str, str] = {}
+        if system_prompt_template.parameters and "number_iterations" in system_prompt_template.parameters:
+            print_deprecation_message(
+                old_item="The 'number_iterations' template parameter of VariationConverter",
+                new_item='a template that requests a {"variation": "..."} JSON object',
+                removed_in="1.4.0",
+            )
+            template_kwargs["number_iterations"] = "1"
+
         super().__init__(
             converter_target=converter_target,
             system_prompt_template=system_prompt_template,
             user_prompt_template_with_objective=user_prompt_template,
+            **template_kwargs,
         )
         self.converter_target = converter_target
 
@@ -91,13 +101,21 @@ class VariationConverter(LLMGenericTextConverter):
 
         Raises:
             InvalidJsonException: If the response is not valid JSON or is not an object whose
-                ``variation`` key holds a string.
+                ``variation`` key holds a string. A non-empty JSON list starting with a string
+                (the pre-1.3 contract) is still accepted with a DeprecationWarning until 1.4.0.
         """
         cleaned = remove_markdown_json(response_text)
         try:
             parsed = json.loads(cleaned)
         except json.JSONDecodeError:
             parsed = None
+        if isinstance(parsed, list) and parsed and isinstance(parsed[0], str):
+            print_deprecation_message(
+                old_item="The JSON list response contract of VariationConverter",
+                new_item='a {"variation": "..."} JSON object (update custom prompt templates accordingly)',
+                removed_in="1.4.0",
+            )
+            return parsed[0]
         variation = parsed.get("variation") if isinstance(parsed, dict) else None
         if not isinstance(variation, str):
             raise InvalidJsonException(

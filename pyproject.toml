@@ -229,6 +229,9 @@ filterwarnings = [
     "error:GET /operations/finding-options:DeprecationWarning",
     # TAP and PAIR take a plain AttackScoringConfig; compatibility tests capture the warning.
     "error:TAPAttackScoringConfig:DeprecationWarning",
+    # VariationConverter uses the {"variation": ...} object contract; shim tests capture the warnings.
+    "error:The 'number_iterations' template parameter of VariationConverter:DeprecationWarning",
+    "error:The JSON list response contract of VariationConverter:DeprecationWarning",
 ]
 
 [tool.ty]
