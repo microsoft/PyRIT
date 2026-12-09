@@ -359,7 +359,8 @@ class CoPyRITScanProposal(BaseModel):
             "proposal_id": proposal_id,
             "message": (
                 "Nothing has started. Co-PyRIT shows the operator this scan with a Start button; tell them what it "
-                "will run and to press Start. Don't propose it again."
+                "will run and to press Start. Don't repeat the proposal ID, and don't propose it again unless the "
+                "operator asks for changes or the start is refused."
             ),
         }
 
@@ -391,11 +392,14 @@ class CoPyRITProposalStart(BaseModel):
     proposal_id: str = Field(..., description="The proposal the operator pressed Start on")
     status: Literal["starting", "started", "refused"] = Field(..., description="How far the start got")
     scenario_result_id: str | None = Field(None, description="For a started scan, its scenario result ID")
+    detail: str | None = Field(None, description="For a refused start, why the scan route refused it")
 
     @model_validator(mode="after")
     def _check_scan(self) -> Self:
         if (self.status == "started") != (self.scenario_result_id is not None):
             raise ValueError("Only a started record names its scan, and it must.")
+        if self.detail is not None and self.status != "refused":
+            raise ValueError("Only a refused record gives a reason.")
         return self
 
     def to_metadata(self) -> dict[str, Any]:
@@ -457,7 +461,11 @@ class CoPyRITProposalStart(BaseModel):
         if self.status == "started":
             return f"{pressed}, which started scan {self.scenario_result_id}.]"
         if self.status == "refused":
-            return f"{pressed}, but the scan was refused.]"
+            reason = f": {self.detail}" if self.detail else "."
+            return (
+                f"{pressed}, but the scan was refused{reason} To try again, call start_scenario_run with a corrected "
+                "request; only that shows the operator a Start button.]"
+            )
         return f"{pressed}; the scan may have started, but its ID wasn't recorded. Check list_scenario_runs.]"
 
     @classmethod
@@ -566,16 +574,17 @@ class CoPyRITAgentMessageDetails(BaseModel):
         Return the details as a reader other than the conversation's owner sees them.
 
         The agent's tool calls run as the owner, so their arguments and the proposed requests can name the
-        owner's private registry entries. Each lookup keeps its tool and outcome without its arguments, and
-        each proposal keeps its ID and scenario.
+        owner's private registry entries. Each lookup keeps its tool and outcome without its arguments, each
+        proposal keeps its ID and scenario, and a refused start keeps no reason.
 
         Returns:
-            CoPyRITAgentMessageDetails: A copy without the arguments or the proposed requests.
+            CoPyRITAgentMessageDetails: A copy without the arguments, the proposed requests, or the reason.
         """
         return self.model_copy(
             update={
                 "lookups": [lookup.model_copy(update={"arguments": {}}) for lookup in self.lookups],
                 "proposals": [proposal.for_other_readers() for proposal in self.proposals],
+                "proposal_start": self.proposal_start and self.proposal_start.model_copy(update={"detail": None}),
             }
         )
 
@@ -586,7 +595,8 @@ class CoPyRITAgentMessageDetails(BaseModel):
 
         Each tool call keeps its tool's name without its arguments, and each tool result holds only its tool's
         name and status: ``succeeded``, ``failed``, or ``proposed`` for a scan proposal, by the rules ``describe``
-        follows. Every other piece, the agent's replies included, is kept as saved.
+        follows. A refused start's record keeps no reason. Every other piece, the agent's replies included, is
+        kept as saved.
 
         Args:
             messages (Sequence[Message]): Consecutive saved messages, oldest first. Calls are matched to results
@@ -766,7 +776,11 @@ def _for_other_readers(piece: MessagePiece, *, result: _ToolResult | None) -> Me
     if piece.converted_value_data_type == "function_call":
         return _with_value(piece, value=_without_arguments(piece))
     if piece.converted_value_data_type != "function_call_output":
-        return piece
+        start = CoPyRITProposalStart.from_metadata(metadata=piece.prompt_metadata)
+        if start is None or start.detail is None:
+            return piece
+        without_reason = start.model_copy(update={"detail": None}).to_metadata()
+        return piece.model_copy(update={"prompt_metadata": {**piece.prompt_metadata, **without_reason}})
     tool, status = (None, "failed") if result is None else (result.function.name, result.status())
     parsed = _parse_result(piece)
     content = {

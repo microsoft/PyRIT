@@ -236,7 +236,9 @@ async def test_another_reader_gets_tool_calls_without_arguments_and_results_as_t
 ) -> None:
     private = {"target_registry_name": "alice-private", "endpoint": "https://alice.example.invalid/v1"}
     proposed = {"scenario_name": "airt.jailbreak", "target_name": "alice-private"}
-    toolset = MockRestToolset(results={"list_targets": {"items": [private]}, "start_scenario_run": {}})
+    toolset = MockRestToolset(
+        results={"list_targets": {"items": [private]}, "start_scenario_run": {}, "estimate_scenario_run_size": {}}
+    )
     agent_target.calls = [("list_targets", {"name": "alice-private"}), ("start_scenario_run", {"body": proposed})]
     agent_target.hold = asyncio.Event()
     with patch.object(agent, "RestToolset", return_value=toolset):
@@ -326,7 +328,10 @@ async def test_another_operator_cannot_save_an_attack_under_an_agent_conversatio
 async def test_only_the_owner_starts_a_proposed_scan_and_only_once(agent_target: MockAgentTarget) -> None:
     proposed = {"scenario_name": "airt.jailbreak", "target_name": "chat"}
     toolset = MockRestToolset(
-        results={"start_scenario_run": {"status": 400, "error": {"detail": "Target 'chat' isn't registered."}}},
+        results={
+            "start_scenario_run": {"status": 400, "error": {"detail": "Target 'chat' isn't registered."}},
+            "estimate_scenario_run_size": {},
+        },
         failing={"start_scenario_run"},
     )
     agent_target.calls = [("start_scenario_run", {"body": proposed})]
@@ -349,10 +354,19 @@ async def test_only_the_owner_starts_a_proposed_scan_and_only_once(agent_target:
     assert by_another.status_code == status.HTTP_403_FORBIDDEN
     assert (refused.status_code, refused.json()["detail"]) == (400, "Target 'chat' isn't registered.")
     assert first.status_code == status.HTTP_202_ACCEPTED
-    assert first.json() == {"proposal_id": proposal["id"], "status": "started", "scenario_result_id": "s1"}
+    assert first.json() == {
+        "proposal_id": proposal["id"],
+        "status": "started",
+        "scenario_result_id": "s1",
+        "detail": None,
+    }
     assert again.status_code == status.HTTP_409_CONFLICT
     assert unknown.status_code == status.HTTP_404_NOT_FOUND
-    assert [call[0] for call in toolset.calls] == ["start_scenario_run", "start_scenario_run"]
+    assert [call[0] for call in toolset.calls] == [
+        "estimate_scenario_run_size",
+        "start_scenario_run",
+        "start_scenario_run",
+    ]
     assert [detail["proposal_start"] for detail in others["message_details"] if detail["proposal_start"]][-1] == (
         first.json()
     )

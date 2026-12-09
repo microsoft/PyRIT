@@ -654,7 +654,7 @@ class AgentService:
                     "Check Scan history."
                 ) from error
             # The route refused the start, so no scan started and the proposal can be started again.
-            refused = CoPyRITProposalStart(proposal_id=proposal_id, status="refused")
+            refused = CoPyRITProposalStart(proposal_id=proposal_id, status="refused", detail=error.detail)
             await _record_start_async(conversation_id=conversation_id, start=refused)
             raise
         if scan_id is None:

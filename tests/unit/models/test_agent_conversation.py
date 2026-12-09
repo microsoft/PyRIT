@@ -178,6 +178,22 @@ def test_only_a_start_left_unfinished_or_refused_tells_the_agent_so() -> None:
     ]
 
 
+def test_a_refused_start_tells_the_agent_why_and_to_propose_again_but_other_readers_get_no_reason() -> None:
+    refused = CoPyRITProposalStart(proposal_id="p1", status="refused", detail="Target 'private' isn't registered.")
+    message = refused.build_message(conversation_id=CONVERSATION_ID)
+    without_reason = refused.model_copy(update={"detail": None})
+
+    (details,) = CoPyRITAgentMessageDetails.describe([_sequenced(message, 0)])
+    (other,) = CoPyRITAgentMessageDetails.messages_for_other_readers([message])
+
+    assert "Target 'private' isn't registered." in refused.note()
+    assert "call start_scenario_run with a corrected request" in refused.note()
+    assert details.proposal_start == refused
+    assert details.for_other_readers().proposal_start == without_reason
+    assert CoPyRITProposalStart.from_message(other) == without_reason
+    assert "private" not in other.get_value()
+
+
 def _call(call_id: str, name: str) -> Message:
     content = {"type": "function_call", "call_id": call_id, "name": name, "arguments": json.dumps({"id": call_id})}
     return MessagePiece(

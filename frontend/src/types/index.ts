@@ -521,6 +521,8 @@ export interface AgentProposalStart {
   readonly status: 'starting' | 'started' | 'refused'
   /** For a started scan, its ID. */
   readonly scenario_result_id: string | null
+  /** For a refused start, why the scan route refused it; null for readers other than the owner. */
+  readonly detail?: string | null
 }
 
 /** Why a Start on a proposal failed, and whether the proposal can be started again. */

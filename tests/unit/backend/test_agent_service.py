@@ -5,6 +5,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import Callable, Sequence
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -458,6 +459,7 @@ def test_the_system_prompt_includes_the_tool_guide_and_its_scan_proposal_rule() 
     assert RestToolset.GUIDE in prompt
     assert "start_scenario_run doesn't start a scan; it proposes one" in prompt
     assert "propose it, and tell them to press Start" in prompt
+    assert "Never tell the operator to press Start unless start_scenario_run returned a proposal" in prompt
 
 
 @pytest.mark.parametrize(
@@ -846,7 +848,16 @@ async def _propose_scan_async(
 @pytest.fixture
 def scan_tools() -> MockRestToolset:
     """This backend's REST tools, with a scan start that succeeds."""
-    return MockRestToolset(results={"start_scenario_run": {"scenario_result_id": "s1", "status": "pending"}})
+    return MockRestToolset(
+        results={
+            "start_scenario_run": {"scenario_result_id": "s1", "status": "pending"},
+            "estimate_scenario_run_size": {},
+        }
+    )
+
+
+def _scan_starts(toolset: MockRestToolset) -> list[tuple[str, dict[str, Any], str | None]]:
+    return [call for call in toolset.calls if call[0] == "start_scenario_run"]
 
 
 async def test_a_start_scenario_run_call_without_approval_starts_no_scan(
@@ -856,7 +867,7 @@ async def test_a_start_scenario_run_call_without_approval_starts_no_scan(
 
     conversation, proposal_id = await _propose_scan_async(service, agent_target, scan_tools)
 
-    assert scan_tools.calls == []
+    assert [call[0] for call in scan_tools.calls] == ["estimate_scenario_run_size"]
     read = await service.get_conversation_async(conversation_id=conversation.id, caller_principal=None)
     assert read is not None
     assert [proposal.request for detail in read.message_details for proposal in detail.proposals] == [_PROPOSED_SCAN]
@@ -864,6 +875,7 @@ async def test_a_start_scenario_run_call_without_approval_starts_no_scan(
     saved = await _saved_async(sqlite_instance, conversation.id)
     told = json.loads(json.loads(json.loads(saved[2].get_value())["output"])["content"][0]["text"])
     assert (told["status"], told["proposal_id"]) == ("proposed", proposal_id)
+    assert "unless the operator asks for changes or the start is refused" in told["message"]
 
 
 @pytest.mark.parametrize(
@@ -896,7 +908,7 @@ async def test_start_starts_the_saved_request_once_as_the_caller_labeled_with_th
 
     assert started == CoPyRITProposalStart(proposal_id=proposal_id, status="started", scenario_result_id="s1")
     sent = {"body": {**_PROPOSED_SCAN, "labels": labels}, RestToolset.RESPONSE_FIELDS: ["scenario_result_id"]}
-    assert scan_tools.calls == [("start_scenario_run", sent, "Bearer later")]
+    assert _scan_starts(scan_tools) == [("start_scenario_run", sent, "Bearer later")]
     read = await service.get_conversation_async(conversation_id=conversation.id, caller_principal=None)
     assert read is not None
     assert [detail.proposal_start for detail in read.message_details if detail.proposal_start] == [
@@ -940,7 +952,7 @@ async def test_start_is_refused_for_another_owner_an_unknown_proposal_or_while_a
         agent_target.hold.set()
         await _finish_turn_async(service, conversation.id)
 
-    assert scan_tools.calls == []
+    assert _scan_starts(scan_tools) == []
 
 
 async def test_a_start_the_backend_refuses_is_recorded_as_refused_and_can_be_retried(
@@ -963,18 +975,24 @@ async def test_a_start_the_backend_refuses_is_recorded_as_refused_and_can_be_ret
 
     with pytest.raises(AgentScanStartError) as refused:
         await start_async()
+    await _continue_async(service, conversation.id, "Why didn't it start?")
+    await _finish_turn_async(service, conversation.id)
     scan_tools.results["start_scenario_run"], scan_tools.failing = started, set()
     retried = await start_async()
 
     assert (refused.value.status_code, refused.value.detail) == (400, "Target 'chat' isn't registered.")
     assert retried.scenario_result_id == "s1"
+    told = agent_target.received[-1][-2].get_value()
+    assert "Target 'chat' isn't registered." in told
+    assert "call start_scenario_run with a corrected request" in told
     read = await service.get_conversation_async(conversation_id=conversation.id, caller_principal=None)
     assert read is not None
-    assert [detail.proposal_start.status for detail in read.message_details if detail.proposal_start] == [
-        "starting",
-        "refused",
-        "starting",
-        "started",
+    starts = [detail.proposal_start for detail in read.message_details if detail.proposal_start]
+    assert [(start.status, start.detail) for start in starts] == [
+        ("starting", None),
+        ("refused", "Target 'chat' isn't registered."),
+        ("starting", None),
+        ("started", None),
     ]
 
 
@@ -1016,7 +1034,7 @@ async def test_a_scan_that_may_have_started_without_a_recorded_start_is_not_star
     await _continue_async(service, conversation.id, "Is it running?")
     await _finish_turn_async(service, conversation.id)
 
-    assert len(scan_tools.calls) == 1
+    assert len(_scan_starts(scan_tools)) == 1
     read = await service.get_conversation_async(conversation_id=conversation.id, caller_principal=None)
     assert read is not None
     unfinished = CoPyRITProposalStart(proposal_id=proposal_id, status="starting")
