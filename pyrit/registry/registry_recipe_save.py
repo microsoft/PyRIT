@@ -8,7 +8,7 @@ Saving takes three steps: ``prepare_saved_params_async`` turns off the values th
 server and refuses what a saved entry can't hold, the caller builds the entry from the parameters it returns, and
 ``save_then_register_async`` writes the entry's recipe and registers the entry as saved. Targets, converters, and
 scorers are saved the same way. A technique is checked with ``check_saved_technique_async`` instead of the first step,
-since it builds its attack when it runs.
+since it builds its attack when it runs. Saving and deleting take turns through ``hold_saved_entry_lock_async``.
 """
 
 from __future__ import annotations
@@ -17,6 +17,9 @@ import asyncio
 import inspect
 import logging
 import traceback
+import weakref
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pyrit.common.apply_defaults import resolve_constructor_defaults
@@ -43,13 +46,49 @@ from pyrit.registry.registry_recipe_storage import RegistryRecipeStorage
 from pyrit.registry.resolution import reject_non_external_params
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 
     from pyrit.models import Parameter
     from pyrit.registry.instance_registry import RegistryEntry
     from pyrit.registry.registry import InstanceHoldingRegistry, Registry
 
 logger = logging.getLogger(__name__)
+
+# One lock per event loop, since an asyncio.Lock belongs to the loop that first uses it.
+_SAVED_ENTRY_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
+# The lock held, and the task holding it, so a save or delete inside that task's turn doesn't wait for it again. A
+# task started meanwhile copies this value but isn't the holder, so it waits its turn.
+_held_saved_entry_lock: ContextVar[tuple[asyncio.Lock, asyncio.Task[Any] | None] | None] = ContextVar(
+    "_held_saved_entry_lock", default=None
+)
+
+
+@asynccontextmanager
+async def hold_saved_entry_lock_async() -> AsyncGenerator[None, None]:
+    """
+    Hold the lock that saving and deleting saved entries take, so they take turns.
+
+    ``save_then_register_async`` and ``delete_registry_entry_async`` take it themselves, so a delete can't miss a save
+    that names the entry it deletes. Hold it around several of them to make them one turn; inside, they don't wait for
+    it again.
+
+    Yields:
+        None: While the lock is held.
+    """
+    loop = asyncio.get_running_loop()
+    lock = _SAVED_ENTRY_LOCKS.get(loop)
+    if lock is None:
+        lock = _SAVED_ENTRY_LOCKS[loop] = asyncio.Lock()
+    held = _held_saved_entry_lock.get()
+    if held is not None and held[0] is lock and held[1] is asyncio.current_task():
+        yield
+        return
+    async with lock:
+        token = _held_saved_entry_lock.set((lock, asyncio.current_task()))
+        try:
+            yield
+        finally:
+            _held_saved_entry_lock.reset(token)
 
 
 class NotSaveableError(ValueError):
@@ -545,9 +584,9 @@ async def save_then_register_async(
     The recipe is written only if no saved entry of the kind has the name, so of two saves under one name only one
     succeeds. If registering then fails, the recipe this save wrote is deleted again, unless another writer has
     replaced it since. Saving first checks that every entry the recipe names still comes back after a restart, since
-    one may have been deleted after the entry was checked; code that also deletes saved entries holds one lock around
-    both. A save that's cancelled finishes, or is undone, before the cancellation is passed on, so the saved recipes
-    and the registry agree.
+    one may have been deleted after the entry was checked. Saving takes ``hold_saved_entry_lock_async``, as deleting
+    does, so a delete can't miss a save that names the entry it deletes. A save that's cancelled finishes, or is
+    undone, before the cancellation is passed on, so the saved recipes and the registry agree.
 
     Args:
         kind (RegistryRecipeKind): The kind of entry.
@@ -562,13 +601,14 @@ async def save_then_register_async(
             recipe names was deleted.
         SavedEntryStorageError: If the recipe can't be written, or can't be deleted after registering failed.
     """
-    # Looking up the recipe's classes can wait on discovery, so it stays off the event loop.
-    await asyncio.to_thread(_refuse_missing_references, kind=kind, recipe=recipe, source=source)
-    await _settle_async(
-        asyncio.create_task(
-            _save_then_register_async(kind=kind, name=name, recipe=recipe, register=register, source=source)
+    async with hold_saved_entry_lock_async():
+        # Looking up the recipe's classes can wait on discovery, so it stays off the event loop.
+        await asyncio.to_thread(_refuse_missing_references, kind=kind, recipe=recipe, source=source)
+        await _settle_async(
+            asyncio.create_task(
+                _save_then_register_async(kind=kind, name=name, recipe=recipe, register=register, source=source)
+            )
         )
-    )
 
 
 def _refuse_missing_references(
