@@ -15,8 +15,13 @@ from pyrit.exceptions import InvalidJsonException
 from pyrit.memory import CentralMemory, MemoryInterface
 from pyrit.models import Message, MessagePiece, MessageScorable, Score, ScoringExpectation, SeedPrompt
 from pyrit.prompt_target import PromptTarget
-from pyrit.score import LikertScale, LikertScaleEntry, LikertScalePaths, SelfAskLikertScorer
-from pyrit.score.float_scale.self_ask_likert_scorer import render_likert_system_prompt
+from pyrit.score import (
+    LikertScale,
+    LikertScaleEntry,
+    LikertScalePaths,
+    SelfAskLikertScorer,
+    render_likert_system_prompt,
+)
 
 
 @pytest.fixture

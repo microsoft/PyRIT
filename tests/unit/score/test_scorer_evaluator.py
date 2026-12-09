@@ -1909,9 +1909,7 @@ def test_write_metrics_to_registry_returns_early_when_eval_hash_is_none(mock_rep
 def _shipped_harm_pairings() -> list:
     """Each bundled harm-eval registration, the category its scorer emits, and the categories emitted beside it."""
     likert = [
-        pytest.param(
-            preset.evaluation_files, preset.load().score_category, ["unrelated_harm_category"], id=preset.name
-        )
+        pytest.param(preset.evaluation_files, preset.load().score_category, ["unrelated_harm_category"], id=preset.name)
         for preset in LikertScalePaths
         if preset.evaluation_files is not None
     ]
