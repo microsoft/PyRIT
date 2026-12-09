@@ -119,9 +119,15 @@ class DiskStorageIO(StorageIO):
             async for chunk in chunks:
                 await run_legacy_sync_async(file.write, chunk)
             await run_legacy_sync_async(file.close)
-        except BaseException:
+        except BaseException as error:
             # Close before unlinking on Windows, including when flushing the last bytes fails.
-            await run_legacy_sync_async(rollback.close)
+            try:
+                await run_legacy_sync_async(rollback.close)
+            except Exception as rollback_error:
+                # Cancellation wins over a rollback failure, as in run_legacy_sync_async.
+                if isinstance(error, asyncio.CancelledError):
+                    raise error from rollback_error
+                raise
             raise
 
     async def read_file_async(self, path: Path | str) -> bytes:

@@ -73,6 +73,45 @@ async def test_disk_stream_can_retry_after_interruption_async(tmp_path: Path, ca
     assert await storage.read_file_async(path) == b"complete"
 
 
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_disk_stream_cancellation_wins_over_rollback_failure_async(tmp_path: Path, cancel: bool) -> None:
+    storage = DiskStorageIO()
+    path = tmp_path / "upload.bin"
+    started = asyncio.Event()
+    release = asyncio.Event()
+    real_unlink = Path.unlink
+
+    def failing_unlink(self: Path, *args: object, **kwargs: object) -> None:
+        if self == path:
+            raise PermissionError("partial upload is locked")
+        real_unlink(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    async def interrupted_async() -> AsyncIterator[bytes]:
+        yield b"partial"
+        started.set()
+        await release.wait()
+        raise OSError("upload interrupted")
+
+    with patch.object(Path, "unlink", failing_unlink):
+        writing = asyncio.create_task(storage.write_stream_async(path=path, chunks=interrupted_async()))
+        try:
+            await wait_for_event_async(event=started, tasks=[writing])
+            if cancel:
+                writing.cancel()
+            release.set()
+            if cancel:
+                with pytest.raises(asyncio.CancelledError) as raised:
+                    await writing
+                assert isinstance(raised.value.__cause__, PermissionError)
+                assert writing.cancelled()
+            else:
+                with pytest.raises(PermissionError):
+                    await writing
+        finally:
+            release.set()
+            await asyncio.gather(writing, return_exceptions=True)
+
+
 def test_disk_stream_can_retry_after_shutdown_during_open(tmp_path: Path) -> None:
     storage = DiskStorageIO()
     path = tmp_path / "upload.bin"
