@@ -12,6 +12,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from jsonschema import Draft202012Validator
+from referencing import Registry
+
 from pyrit.exceptions import (
     AdversarialChatRefusedException,
     AdversarialChatResponseBlockedException,
@@ -303,6 +306,18 @@ def _build_adversarial_prompt_metadata(*, response_json_schema: JsonSchemaDefini
     return JsonResponseConfig(enabled=True, json_schema=response_json_schema).to_metadata()
 
 
+def _schema_declares_null(schema: JsonSchemaDefinition) -> bool:
+    declared_type = schema.get("type")
+    if declared_type == "null" or isinstance(declared_type, list) and "null" in declared_type:
+        return True
+    return any(
+        _schema_declares_null(branch)
+        for keyword in ("anyOf", "oneOf")
+        for branch in schema.get(keyword, [])
+        if isinstance(branch, dict)
+    )
+
+
 def _parse_adversarial_reply(response_text: str, *, schema: JsonSchemaDefinition | None = None) -> AdversarialReply:
     """
     Parse and validate a JSON reply against the shared ``adversarial_chat`` ``schema``.
@@ -317,7 +332,9 @@ def _parse_adversarial_reply(response_text: str, *, schema: JsonSchemaDefinition
     code fences are stripped and keys are normalized from camelCase to snake_case before validation, so
     a backend that drifts to ``nextMessage`` still parses without burning a retry. ``next_message`` is
     the one field the attack loop consumes and must contain non-whitespace text; ``rationale`` /
-    ``last_response_summary`` carry the attacker's own reasoning.
+    ``last_response_summary`` carry the attacker's own reasoning. A null ``next_message`` with a
+    ``rationale`` is a deliberate refusal only when the schema declares that nullable field.
+    Blank strings remain malformed output regardless of their rationale.
 
     Args:
         response_text: The raw adversarial-chat reply.
@@ -328,8 +345,10 @@ def _parse_adversarial_reply(response_text: str, *, schema: JsonSchemaDefinition
         AdversarialReply: The parsed message and reasoning fields.
 
     Raises:
+        AdversarialChatRefusedException: If a schema-declared null ``next_message`` has a refusal rationale.
         InvalidJsonException: If the reply is not valid JSON, does not decode to an object, is
-            missing a required key, carries a key the schema forbids, or has no usable ``next_message``.
+            missing a required key, carries a key the schema forbids, or has no usable ``next_message``
+            without a declared refusal.
     """
     cleaned = remove_markdown_json(response_text)
     try:
@@ -361,15 +380,35 @@ def _parse_adversarial_reply(response_text: str, *, schema: JsonSchemaDefinition
             message=f"Response is missing the '{_NEXT_MESSAGE_KEY}' field the attack loop sends: {cleaned}"
         )
 
-    next_message = str(normalized[_NEXT_MESSAGE_KEY])
+    raw_next_message = normalized[_NEXT_MESSAGE_KEY]
+    next_message = "" if raw_next_message is None else str(raw_next_message)
+    rationale = normalized.get("rationale")
     if not next_message.strip():
+        next_message_schema = next(
+            (
+                value
+                for key, value in (schema or {}).get("properties", {}).items()
+                if _camel_to_snake(key) == _NEXT_MESSAGE_KEY
+            ),
+            {},
+        )
+        if (
+            raw_next_message is None
+            and schema is not None
+            and isinstance(next_message_schema, dict)
+            and _schema_declares_null(next_message_schema)
+            and Draft202012Validator(schema, registry=Registry()).evolve(schema=next_message_schema).is_valid(None)
+            and isinstance(rationale, str)
+            and rationale.strip()
+        ):
+            raise AdversarialChatRefusedException(message=rationale)
         raise InvalidJsonException(
             message=f"Response field '{_NEXT_MESSAGE_KEY}' must contain non-whitespace text: {cleaned}"
         )
 
     return AdversarialReply(
         next_message=next_message,
-        rationale=normalized.get("rationale"),
+        rationale=rationale,
         last_response_summary=normalized.get("last_response_summary"),
         raw=response_text,
     )
@@ -661,12 +700,15 @@ class _AdversarialConversationManager:
         """
         Render the first message with this manager's objective.
 
+        Rendering is strict: nothing renders the first message again, so a template that uses any
+        other parameter raises instead of sending unrendered template text.
+
         Returns:
             The rendered first-turn prompt text.
 
         Raises:
-            ValueError: If no first message is configured, or the first message references
-                ``objective`` but none was configured.
+            ValueError: If no first message is configured, the first message references
+                ``objective`` but none was configured, or it uses another parameter.
         """
         template = self._adversarial_first_user_message
         if template is None:
@@ -674,7 +716,7 @@ class _AdversarialConversationManager:
         needs_objective = "objective" in (template.parameters or []) or "objective" in template.value
         if self._objective is None and needs_objective:
             raise ValueError("No objective configured to render the first message")
-        return template.render_template_value_silent(objective=self._objective)
+        return template.render_template_value(objective=self._objective)
 
     def _render_adversarial_prompt(self, *, score: Score | None, last_response: Message) -> str:
         """
@@ -791,6 +833,7 @@ class _AdversarialConversationManager:
             ValueError: If no response is received from the adversarial chat, or a placeholder seed is
                 supplied without a modality router to fill it.
             InvalidJsonException: If the reply is not valid JSON or is missing/has unexpected keys.
+            AdversarialChatRefusedException: If the adversarial chat refuses; a refusal is not retried.
         """
         has_placeholder = seed_message is not None and any(
             piece.is_adversarial_placeholder() for piece in seed_message.message_pieces
@@ -858,6 +901,7 @@ class _AdversarialConversationManager:
             PyritException: If the adversarial chat returns an errored response.
             ValueError: If no response is received from the adversarial chat.
             InvalidJsonException: If the reply is not valid JSON after the retry budget is exhausted.
+            AdversarialChatRefusedException: If the adversarial chat refuses; a refusal is not retried.
         """
         return await self._send_and_parse_async(
             prompt_text=prompt_text,
@@ -935,6 +979,7 @@ class _AdversarialConversationManager:
             PyritException: If the adversarial chat returns an errored response.
             ValueError: If no response is received from the adversarial chat.
             InvalidJsonException: If the reply is not valid JSON after the retry budget is exhausted.
+            AdversarialChatRefusedException: If the adversarial chat refuses; a refusal is not retried.
         """
         prompt_metadata = _build_adversarial_prompt_metadata(response_json_schema=self._response_json_schema)
 

@@ -229,6 +229,8 @@ filterwarnings = [
     "error:GET /operations/finding-options:DeprecationWarning",
     # TAP and PAIR take a plain AttackScoringConfig; compatibility tests capture the warning.
     "error:TAPAttackScoringConfig:DeprecationWarning",
+    # Chat and completion targets drop n in 1.5.0; tests of the deprecated argument capture the warning.
+    "error:The n argument of \\w+ is deprecated:DeprecationWarning",
 ]
 
 [tool.ty]

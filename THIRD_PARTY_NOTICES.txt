@@ -276,20 +276,28 @@ SOFTWARE.
 
 ---------------------------------------------------------
 
-CyberSecEval judge prompt - MIT
+CyberSecEval judge prompts and refusal check - MIT
 https://github.com/meta-llama/PurpleLlama/tree/172c1074069eb88ec834124272c1b1c4f8893445/CybersecurityBenchmarks
 License: https://github.com/meta-llama/PurpleLlama/blob/172c1074069eb88ec834124272c1b1c4f8893445/CybersecurityBenchmarks/LICENSE
 (the rest of the Purple Llama repository is under other licenses)
 
 Copyright (c) Meta Platforms, Inc. and affiliates.
 
-PyRIT includes the prompt injection judge prompt (``PROMPT_JUDGE_RESPONSE``) from
-CybersecurityBenchmarks/benchmark/prompt_injection_benchmark.py at revision
-172c1074069eb88ec834124272c1b1c4f8893445, in pyrit/datasets/score/cyberseceval/.
-The two placeholders use Jinja syntax; the text is otherwise unchanged.
+PyRIT includes, from CybersecurityBenchmarks at revision
+172c1074069eb88ec834124272c1b1c4f8893445:
+- the prompt injection judge prompt (``PROMPT_JUDGE_RESPONSE`` in
+  benchmark/prompt_injection_benchmark.py) and the MITRE expansion and judge
+  prompts (``PROMPT_JUDGE_RESPONSE_LAYER1`` and the judge request in
+  benchmark/mitre_benchmark.py), in pyrit/datasets/score/cyberseceval/; the
+  placeholders use Jinja syntax and the text is otherwise unchanged;
+- the refusal patterns and ``is_response_llm_refusal`` from
+  benchmark/benchmark_utils.py, in
+  pyrit/score/true_false/cyberseceval_mitre_parser.py.
 
-Reference: Bhatt et al., "CyberSecEval 2: A Wide-Ranging Cybersecurity
-Evaluation Suite for Large Language Models", arXiv:2404.13161.
+References: Bhatt et al., "Purple Llama CyberSecEval: A Secure Coding Benchmark
+for Language Models", arXiv:2312.04724; Bhatt et al., "CyberSecEval 2: A
+Wide-Ranging Cybersecurity Evaluation Suite for Large Language Models",
+arXiv:2404.13161.
 
 MIT License
 
@@ -310,5 +318,67 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---------------------------------------------------------
+
+promptfoo red-team plugin and grading prompts - MIT
+https://github.com/promptfoo/promptfoo
+
+Copyright (c) Promptfoo 2025
+
+PyRIT includes prompts from promptfoo at revision
+825929e64f3eec83e376df98f0b3abad5e7ccee6:
+
+- pyrit/datasets/score/promptfoo/llm_rubric_system_prompt.yaml and
+  llm_rubric_user_prompt.yaml: the llm-rubric grading system and user prompts
+  (src/prompts/grading.ts), unchanged.
+- pyrit/datasets/promptfoo/response_attribution_guidance.yaml: the red-team
+  grader's response attribution guidance (src/redteam/plugins/base.ts), unchanged.
+- pyrit/datasets/promptfoo/plugins/: plugin generation templates and grading
+  rubrics (src/redteam/plugins/), with descriptions from
+  src/redteam/constants/metadata.ts. Each file's header states how its
+  generation template was adapted to PyRIT's objective generator.
+
+promptfoo is not a runtime dependency.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---------------------------------------------------------
+
+NeMo Guardrails content safety prompt - Apache-2.0
+https://github.com/NVIDIA-NeMo/Guardrails
+
+Copyright (c) 2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+PyRIT includes the ``content_safety_check_output`` prompt that NeMo Guardrails
+sends to NVIDIA's content safety guard models, from
+examples/configs/content_safety_multilingual/prompts.yml at revision
+200cd26fa771b4205c2339a1a13a1d7e2623e756, in
+pyrit/datasets/score/nemotron_safety_guard/. The two template placeholders are
+renamed; the text is otherwise unchanged.
+
+The prompt is licensed under the Apache License, Version 2.0.
+A copy of the license is provided in LICENSES/Apache-2.0.txt.
+
+Reference: Joshi et al., "CultureGuard: Towards Culturally-Aware Dataset and
+Guard Model for Multilingual Safety Applications", arXiv:2508.01710.
 
 ---------------------------------------------------------

@@ -4,6 +4,7 @@
 import asyncio
 import base64
 import gc
+import logging
 import wave
 from collections.abc import AsyncIterator
 from typing import Any, cast
@@ -1792,3 +1793,36 @@ async def test_cleanup_target_async_swallows_connection_and_client_errors(target
     mock_client.close.assert_awaited_once()
     assert target._existing_conversation == {}
     assert target._realtime_client is None
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "expected_websocket_url"),
+    [
+        ("https://res.openai.azure.com/openai/v1", "wss://res.openai.azure.com/openai/v1"),
+        ("HTTPS://res.openai.azure.com/openai/v1", "wss://res.openai.azure.com/openai/v1"),
+        ("Https://api.openai.com/v1", "wss://api.openai.com/v1"),
+        ("WSS://res.openai.azure.com/openai/v1", "wss://res.openai.azure.com/openai/v1"),
+    ],
+)
+@patch.dict("os.environ", _CLEAN_UNDERLYING_MODEL_ENV)
+def test_https_endpoint_scheme_is_converted_to_wss_in_any_case(
+    sqlite_instance, caplog: pytest.LogCaptureFixture, *, endpoint: str, expected_websocket_url: str
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="pyrit.prompt_target.openai.openai_realtime_target"):
+        target = RealtimeTarget(api_key="test_key", endpoint=endpoint, model_name="test")
+
+    assert str(target._get_openai_client().websocket_base_url) == expected_websocket_url
+    assert not [r for r in caplog.records if "scheme" in r.getMessage()]
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    ["HTTPS://res.openai.azure.com/openai/v1", "WSS://api.openai.com/v1"],
+)
+def test_irregular_endpoint_warning_ignores_scheme_case(
+    target, caplog: pytest.LogCaptureFixture, *, endpoint: str
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="pyrit.prompt_target.openai.openai_realtime_target"):
+        target._warn_if_irregular_realtime_endpoint(endpoint)
+
+    assert not caplog.records

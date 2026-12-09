@@ -134,6 +134,27 @@ separate: an error followed by a successful retry contributes one historical err
 but no latest-unit error. Never derive the decided denominator by subtracting
 historical errors from completed units.
 
+### Objective verdicts for independent trials
+
+`compute_objective_summaries` requires a complete saved plan. It groups each
+trial's latest top-level result by logical seed, technique configuration, and
+objective scorer binding, retaining planned atomic-group IDs and counting missing
+results as `pending`.
+
+Verdicts follow `SequentialAttack`'s exhaustive policy: any success gives SUCCESS;
+all errors gives ERROR; otherwise any undetermined result gives UNDETERMINED;
+otherwise FAILURE. No results means no verdict yet. An objective is complete once
+every planned trial has a result, including errors. Four failures and one error
+give FAILURE, but the errored trial remains independently resumable. These read-time
+summaries do not create parent attacks or change resume eligibility.
+
+Display-group `objective_outcomes` counts objective verdicts; latest-unit
+`outcomes` counts trials. Both use the denominator policies above. Current trial
+errors are `outcomes.errors`; `errors` and `retries` retain execution history after
+recovery. Each summary's `trial_retries` maps atomic-group IDs to retries within
+executions plus re-executions of that trial. These totals cover the saved run,
+not just the loaded page.
+
 ### Compare matched baseline and attack outcomes
 
 For scenarios that saved a normalized run plan with explicit baseline and attack
@@ -339,6 +360,50 @@ print(combined.success_rate_decided, combined.success_rate_all)  # 0.75, 0.6
 
 Do not combine overlapping converter/harm groups to reconstruct a report's
 summary; use its already-computed summary instead.
+
+### Repeated objectives
+
+The Wilson bounds above treat every outcome as independent. When several attacks
+or techniques try the same objectives, outcomes on one objective are correlated and
+that interval is too narrow. `compute_clustered_success_rate_ci` takes outcomes you
+already hold, grouped by what repeats, and returns an approximate 95% interval from
+the clustered variance of the pooled decided rate. ASSERT [@assert2026] reports a
+clustered interval with a cluster bootstrap; this function uses a closed form instead,
+with Miller's clustered variance [@miller2024errorbars] and Inspect AI's
+finite-cluster factor [@ukaisi2024inspect]:
+
+```python
+from collections import defaultdict
+
+from pyrit.analytics import compute_clustered_success_rate_ci
+
+# attack_results holds several attacks' AttackResults on the same objectives.
+outcomes_by_objective = defaultdict(list)
+for result in attack_results:
+    outcomes_by_objective[result.objective].append(result.outcome)
+
+interval = compute_clustered_success_rate_ci(outcomes_by_cluster=outcomes_by_objective)
+print(interval.statistics.success_rate_decided, interval.clustered_ci_lower, interval.clustered_ci_upper)
+```
+
+`statistics` is `compute_outcome_statistics` over every supplied outcome, so
+undetermined and error outcomes and the independent Wilson bounds stay visible.
+Only successes and failures enter the clustered interval. `cluster_count` counts
+objectives with a decided outcome and `dropped_clusters` counts the rest.
+`effective_sample_size` is the number of independent outcomes the clustered variance
+is worth. When no objective has more than one decided outcome, the bounds equal the
+Wilson bounds. When a single objective holds several decided outcomes and no other
+objective has any, they are `None`, since one objective shows no variation between
+objectives. The function does not select scenario attempts, so group outcomes that
+are already selected.
+
+The 95% level is nominal. The interval is a large-sample approximation that assumes
+objectives are independent of each other, and its actual coverage can fall well below
+95% with few objectives, very unequal objective sizes, or success rates near 0 or 1
+on strongly correlated outcomes. For example, ten objectives with twenty failures each
+give an upper bound of about 0.025. If each objective either always succeeds or always
+fails, with a 5% chance of always succeeding, that all-failure result occurs about 60%
+of the time, so the interval misses the true rate of 0.05 at least that often.
 
 ### Maintained APIs and deprecated wrappers
 
@@ -581,12 +646,15 @@ statistics keep their separate population.
 
 ## Bounded profile aggregation and backend limits
 
-For eligible SQLite category, attack-type, and converter-type charts, memory
+For eligible SQLite category, attack-type, and converter-type charts, and SQL
+Server category and attack-type charts, memory
 probes at most 4,097 pre-counted metadata profiles. It accepts at most 4,096,
 subject to 4,096-character source limits and a 1,000,000-character combined-text
 limit. The SDK expands their deduplicated memberships and sums saved-outcome
 weights, yielding between bounded batches. Converter arrays already contain the
 reader's canonical names, including supported legacy names and missing members.
+On SQL Server this path also avoids compiling the full matrix statement, whose
+compile time alone can exceed the report budget.
 
 Overflow selects the **complete SQL fallback**, never partial totals or sampling.
 `profiles=None` means SQL supplied the chart; `profiles=[]` is a valid empty
@@ -594,10 +662,11 @@ cohort. The combined-text check happens after fetching the probe. These caps bou
 transferred profiles and SDK work, not SQL scans, intermediate SQL work, or peak
 network bytes.
 
-Profile SQL decodes each distinct raw membership array once, removes duplicate
+Profile SQL on SQLite decodes each distinct raw membership array once, removes duplicate
 members without changing their spellings, and sums weights of equivalent
-profiles before applying the same caps. Every saved result still contributes
-its full weight. For complete normalized attack/converter metadata, SQLite
+profiles before applying the same caps. SQL Server returns raw category arrays
+for the SDK to decode. Every saved result still contributes
+its full weight. For complete normalized attack/converter metadata, memory
 checks completeness per identifier instead of per result; incomplete and
 legacy rows retain their embedded metadata. Identifier decoding is shared only
 within the query for an exact reference/document pair, so different embedded
@@ -609,14 +678,17 @@ totals. The report and its initial page retain one consistent read transaction.
 
 Scalar membership filters use indexable set predicates. Scalar facets project
 values once, then combine deduplication and ordering before paging instead of
-sorting the same values twice. SQLite 3.35+ uses query-local materialized projections to
+sorting the same values twice. Facets with derived keys, such as Operation,
+attack type, or objective target, group each result's projected key and label,
+so SQLite's sorter does not carry the embedded identifier JSON their fallbacks
+reference. SQLite 3.35+ uses query-local materialized projections to
 avoid repeated JSON decoding; older SQLite keeps semantically equivalent
 unhinted queries. None of this changes storage, persisted identities, schema,
 global settings, or response caching.
 
 SQLite reports preserve reader warnings about rollback journaling and never enable
 WAL themselves. Choose journaling and deployment settings explicitly outside the
-SDK. SQL Server uses the reader's SQL path and requires its configured SNAPSHOT
+SDK. SQL Server uses the reader's SQL path for other charts and requires its configured SNAPSHOT
 support. Cross-backend collation details, malformed historical metadata, and live
 Azure SQL validation remain storage/deployment concerns.
 
@@ -705,8 +777,13 @@ distinct IDs, bounded output and correct recency/UUID order; continuations must
 follow the preceding page's cursor and seek past its anchor.
 
 The test fails for request/write errors, missing workload classes or
-continuations, incorrect counts/output, or p95 above **2 seconds per report
-shape** or **0.5 seconds for facets, first pages, or continuations**. Errors remain
+continuations, incorrect counts/output, or p95 above **4 seconds per report
+shape** or **1 second for facets, first pages, and continuations**. Five
+concurrent full-table reports contend for CPU and memory bandwidth even across
+processes, so report bounds remain below their 5-second execution timeout rather
+than at single-caller cost. Facets, pages, and continuations share the quick lane,
+whose 1-second execution timeout excludes up to 1 second of admission wait, so
+their end-to-end p95 bound is not implied by the absence of timeouts. Errors remain
 in timing samples and cannot pass through successful-only sampling. The ordinary
 smoke test is explicitly marked non-representative in its report and does not
 establish the 100k/5-user performance gate. The integration case retains production SDK

@@ -1,11 +1,10 @@
 import type { ReactNode } from 'react'
 
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FluentProvider, Tab, TabList, webLightTheme } from '@fluentui/react-components'
 import { createMemoryRouter, RouterProvider, Link, useLocation, useNavigate } from 'react-router'
 
-import * as scenarioConfigForm from '@/components/Scenarios/scenarioConfigForm'
 import { promptGeneratorsApi, scenarioPresetsApi, scenariosApi } from '@/services/api'
 import { deferred } from '@/test-utils/deferred'
 import { installRouterTestRequest } from '@/test-utils/routerRequest'
@@ -18,6 +17,7 @@ import type {
   ScenarioPreset,
   ScenarioPresetResponse,
   ScenarioRunSizeEstimateResponse,
+  ScorerInstance,
 } from '@/types'
 
 import ScenarioPresetEditor from './ScenarioPresetEditor'
@@ -35,7 +35,6 @@ jest.mock('@/services/api', () => ({
   promptGeneratorsApi: { list: jest.fn() },
   scenarioPresetsApi: {
     get: jest.fn(),
-    create: jest.fn(),
     update: jest.fn(),
   },
   scenariosApi: {
@@ -47,16 +46,13 @@ jest.mock('@/services/api', () => ({
       })),
     }),
     loadDatasets: jest.fn(),
-    listCatalog: jest.fn(),
     getScenario: jest.fn(),
     estimateRun: jest.fn(),
   },
 }))
 
 const mockGet = scenarioPresetsApi.get as jest.Mock
-const mockCreate = scenarioPresetsApi.create as jest.Mock
 const mockUpdate = scenarioPresetsApi.update as jest.Mock
-const mockListCatalog = scenariosApi.listCatalog as jest.Mock
 const mockGetScenario = scenariosApi.getScenario as jest.Mock
 const mockEstimateRun = scenariosApi.estimateRun as jest.Mock
 const mockListGenerators = promptGeneratorsApi.list as jest.Mock
@@ -79,6 +75,7 @@ const STORED_PRESET: ScenarioPreset = {
   include_baseline: false,
 }
 
+
 /** What the API returns for a preset that pinned two datasets: every field is present, each unset one as its default. */
 const API_DATASETS: ScenarioDatasetRequest = {
   sources: [
@@ -98,17 +95,6 @@ function apiError(status: number, detail: string): unknown {
   }
 }
 
-
-async function selectScenario(user: ReturnType<typeof userEvent.setup>, scenarioName: string): Promise<void> {
-  await user.click(screen.getByRole('combobox', { name: 'Scenario' }))
-  await user.click(await screen.findByRole('option', { name: scenarioName, exact: true }))
-}
-
-function submitPresetForm(): void {
-  const form = screen.getByRole('button', { name: /^(Save preset|Saving\.\.\.)$/ }).closest('form')
-  if (!form) throw new Error('Save preset must submit the preset form.')
-  fireEvent.submit(form)
-}
 
 /** Drives the shared dataset table's limit popover the same way its own suite does. */
 async function editLimit(user: ReturnType<typeof userEvent.setup>, label: string, value: string): Promise<void> {
@@ -144,22 +130,18 @@ function AppShell(): ReactNode {
   )
 }
 
-function buildPresetRouter(initialPath: string, parentPath?: string) {
+interface EditorScorerProps {
+  scorers?: ScorerInstance[]
+  scorersLoading?: boolean
+}
+
+function buildPresetRouter(initialPath: string, parentPath?: string, scorerProps: EditorScorerProps = {}) {
   return createMemoryRouter([
-    {
-      path: '/registry/scenario-presets/new',
-      element: (
-        <>
-          <ScenarioPresetEditor mode="create" />
-          <RouterProbe />
-        </>
-      ),
-    },
     {
       path: '/registry/scenario-presets/:presetName/edit',
       element: (
         <>
-          <ScenarioPresetEditor mode="edit" />
+          <ScenarioPresetEditor {...scorerProps} />
           <RouterProbe />
         </>
       ),
@@ -175,21 +157,8 @@ function buildPresetRouter(initialPath: string, parentPath?: string) {
   ], { initialEntries: parentPath ? [parentPath, initialPath] : [initialPath] })
 }
 
-function renderCreate() {
-  const router = buildPresetRouter('/registry/scenario-presets/new')
-  return {
-    router,
-    ...render(
-      <FluentProvider theme={webLightTheme}>
-        <AppShell />
-        <RouterProvider router={router} />
-      </FluentProvider>,
-    ),
-  }
-}
-
-function renderEdit(name = 'nightly_probe') {
-  const router = buildPresetRouter(`/registry/scenario-presets/${name}/edit`)
+function renderEdit(name = 'nightly_probe', scorers?: ScorerInstance[], { scorersLoading = false } = {}) {
+  const router = buildPresetRouter(`/registry/scenario-presets/${name}/edit`, undefined, { scorers, scorersLoading })
   return {
     router,
     ...render(
@@ -228,19 +197,15 @@ let restoreRouterRequest: (() => void) | null = null
 beforeEach(() => {
   restoreRouterRequest = installRouterTestRequest()
   jest.clearAllMocks()
-  for (const mock of [mockGet, mockCreate, mockUpdate, mockListCatalog, mockGetScenario, mockEstimateRun, mockListGenerators]) {
+  for (const mock of [mockGet, mockUpdate, mockGetScenario, mockEstimateRun, mockListGenerators]) {
     mock.mockReset()
   }
   mockListGenerators.mockResolvedValue({ items: [] })
   mockUseNavigate.mockReturnValue(mockNavigate)
-  mockListCatalog.mockResolvedValue({
-    items: [SCENARIO],
-    pagination: { has_more: false, next_cursor: null },
-  })
+
   mockGetScenario.mockResolvedValue(SCENARIO)
   mockEstimateRun.mockResolvedValue(SCENARIO.default_run_size)
   mockGet.mockResolvedValue({ preset: STORED_PRESET, version: 'v1', issues: [] })
-  mockCreate.mockResolvedValue({ preset: STORED_PRESET, version: 'v1', issues: [] })
   mockUpdate.mockResolvedValue({ preset: STORED_PRESET, version: 'v2', issues: [] })
 })
 
@@ -248,411 +213,534 @@ afterEach(() => {
   restoreRouterRequest?.()
 })
 
-describe('ScenarioPresetEditor create mode', () => {
-  it('cannot save before a scenario is chosen', async () => {
-    renderCreate()
+describe('ScenarioPresetEditor edit mode', () => {
+  it('leads with the scenario and keeps the stored name as secondary text', async () => {
+    renderEdit()
 
-    expect(await screen.findByTestId('scenario-preset-editor')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Edit foundry.red_team_agent' })).toBeInTheDocument()
+    expect(screen.getByText(/^Scenario configuration: nightly_probe\./)).toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Name' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Scenario' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+    expect(screen.getByTestId('preset-description-input')).toHaveValue('Nightly smoke test.')
+  })
+
+  it('updates with the version it read so a concurrent edit is not overwritten', async () => {
+    const user = userEvent.setup()
+    renderEdit()
+
+    await user.click(await screen.findByTestId('save-preset-btn'))
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
+      'nightly_probe',
+      expect.objectContaining({ name: 'nightly_probe', techniques: ['crescendo'] }),
+      'v1',
+    ))
+
+    expect(mockNavigate).toHaveBeenCalledWith('/registry/scenario-presets')
+  })
+
+  it('preserves stored list values when edit metadata finishes loading', async () => {
+    const user = userEvent.setup()
+    const metadata = deferred<RegisteredScenario>()
+    const languages = ['French', 'German']
+    mockGet.mockResolvedValue({
+      preset: { ...STORED_PRESET, scenario_params: { languages } },
+      version: 'v1',
+      issues: [],
+    })
+    mockGetScenario.mockReturnValueOnce(metadata.promise)
+    renderEdit()
+
+    expect(await screen.findByRole('button', { name: 'Save scenario' })).toBeDisabled()
+    await act(async () => {
+      metadata.resolve(makeScenario({
+        supported_parameters: [
+          { name: 'languages', type_name: 'list[str]', is_list: true, required: false, default: ['English'] },
+        ],
+      }))
+    })
+    expect(await screen.findByRole('textbox', { name: 'languages' })).toHaveValue('French, German')
+    await user.type(screen.getByRole('textbox', { name: 'Description' }), ' Updated.')
+    await user.click(screen.getByRole('button', { name: 'Save scenario' }))
+
+    expect(mockUpdate).toHaveBeenCalledWith(
+      STORED_PRESET.name,
+      expect.objectContaining({ techniques: STORED_PRESET.techniques, scenario_params: { languages } }),
+      'v1',
+    )
+  })
+
+  it('reports a version conflict instead of navigating away', async () => {
+    const user = userEvent.setup()
+    mockUpdate.mockRejectedValue(apiError(409, 'The preset changed since it was loaded.'))
+    renderEdit()
+
+    await user.click(await screen.findByTestId('save-preset-btn'))
+
+    expect(await screen.findByText('The preset changed since it was loaded.')).toBeInTheDocument()
+    expect(mockNavigate).not.toHaveBeenCalled()
+  })
+
+  it('keeps pinned techniques this deployment does not offer instead of rewriting them', async () => {
+    const user = userEvent.setup()
+    mockGet.mockResolvedValue({
+      preset: { ...STORED_PRESET, techniques: ['crescendo', 'retired_attack'] },
+      version: 'v1',
+      issues: [{ field: 'techniques', message: "Technique 'retired_attack' is not available." }],
+    })
+
+    renderEdit()
+
+    expect(await screen.findByTestId('dropped-techniques-warning')).toHaveTextContent(
+      'retired_attack',
+    )
+    await user.click(screen.getByTestId('save-preset-btn'))
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
+      'nightly_probe',
+      expect.objectContaining({ techniques: ['crescendo', 'retired_attack'] }),
+      'v1',
+    ))
+  })
+
+  it('keeps a converter-qualified technique through an unrelated edit', async () => {
+    const user = userEvent.setup()
+    mockGet.mockResolvedValue({
+      preset: { ...STORED_PRESET, techniques: ['crescendo:converter.translation_spanish'] },
+      version: 'v1',
+      issues: [],
+    })
+
+    renderEdit()
+
+    await user.type(await screen.findByTestId('preset-description-input'), ' Updated.')
+    expect(screen.queryByTestId('dropped-techniques-warning')).not.toBeInTheDocument()
+    await user.click(screen.getByTestId('save-preset-btn'))
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
+      'nightly_probe',
+      expect.objectContaining({ techniques: ['crescendo:converter.translation_spanish'] }),
+      'v1',
+    ))
+  })
+
+  it('shows modifier validation from the server even when the base technique is available', async () => {
+    mockGet.mockResolvedValue({
+      preset: { ...STORED_PRESET, techniques: ['crescendo:converter.missing'] },
+      version: 'v1',
+      issues: [{ field: 'techniques', message: "Converter 'missing' is not registered." }],
+    })
+
+    renderEdit()
+
+    expect(await screen.findByTestId('dropped-techniques-warning')).toHaveTextContent(
+      "Converter 'missing' is not registered.",
+    )
+    expect(screen.getByTestId('techniques-without-checkbox')).toHaveTextContent('crescendo:converter.missing')
+  })
+
+  it('does not invent a technique issue for a token the server accepts', async () => {
+    mockGet.mockResolvedValue({
+      preset: { ...STORED_PRESET, techniques: ['server_extension'] },
+      version: 'v1',
+      issues: [{ field: 'scenario_params', message: 'A parameter is unavailable.' }],
+    })
+
+    renderEdit()
+
+    expect(await screen.findByTestId('techniques-without-checkbox')).toHaveTextContent('server_extension')
+    expect(screen.queryByTestId('dropped-techniques-warning')).not.toBeInTheDocument()
+  })
+
+  it('shows a pinned aggregate technique as a tag the operator can remove', async () => {
+    const user = userEvent.setup()
+    mockGet.mockResolvedValue({
+      preset: { ...STORED_PRESET, techniques: ['all'] },
+      version: 'v1',
+      issues: [],
+    })
+
+    renderEdit()
+
+    expect(await screen.findByTestId('techniques-without-checkbox')).toHaveTextContent('all')
+    expect(screen.getByTestId('technique-crescendo')).not.toBeChecked()
+    expect(screen.queryByTestId('dropped-techniques-warning')).not.toBeInTheDocument()
+
+    await user.click(screen.getByTestId('technique-crescendo'))
+    await user.click(screen.getByRole('button', { name: 'Remove all' }))
+    await user.click(screen.getByTestId('save-preset-btn'))
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
+      'nightly_probe',
+      expect.objectContaining({ techniques: ['crescendo'] }),
+      'v1',
+    ))
+  })
+
+  it('reports a missing preset as not found', async () => {
+    mockGet.mockRejectedValue(apiError(404, 'No such preset.'))
+
+    renderEdit()
+
+    expect(await screen.findByTestId('editor-error-state')).toHaveTextContent(
+      'No scenario configuration named "nightly_probe"',
+    )
+  })
+
+  it('reports an unavailable scenario as unavailable, not as a missing preset', async () => {
+    mockGetScenario.mockRejectedValue(apiError(404, 'Unknown scenario "foundry.red_team_agent".'))
+
+    renderEdit()
+
+    expect(await screen.findByTestId('scenario-unavailable-warning')).toBeInTheDocument()
+    expect(screen.queryByTestId('editor-error-state')).not.toBeInTheDocument()
     expect(screen.getByTestId('save-preset-btn')).toBeDisabled()
   })
 
-  it('creates a preset that pins nothing the operator left at the scenario default', async () => {
+  it('decodes a preset name that was escaped into the route', async () => {
+    mockGet.mockResolvedValue({
+      preset: { ...STORED_PRESET, name: 'a_b' },
+      version: 'v1',
+      issues: [],
+    })
+
+    renderEdit('a_b')
+
+    await waitFor(() => expect(mockGet).toHaveBeenCalledWith('a_b'))
+  })
+
+  it('saves the edited description', async () => {
     const user = userEvent.setup()
-    renderCreate()
+    renderEdit()
 
-    await user.type(await screen.findByTestId('preset-name-input'), 'nightly_probe')
-    await user.click(screen.getByTestId('preset-scenario-select'))
-    await user.click(await screen.findByRole('option', { name: 'foundry.red_team_agent' }))
-
-    await waitFor(() => expect(screen.getByTestId('save-preset-btn')).toBeEnabled())
+    const description = await screen.findByTestId('preset-description-input')
+    await user.clear(description)
+    await user.type(description, 'Weekly smoke test.')
     await user.click(screen.getByTestId('save-preset-btn'))
 
-    await waitFor(() => expect(mockCreate).toHaveBeenCalledWith({
-      name: 'nightly_probe',
-      scenario_name: 'foundry.red_team_agent',
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
+      'nightly_probe',
+      expect.objectContaining({ description: 'Weekly smoke test.' }),
+      'v1',
+    ))
+  })
+
+  it('keeps a hidden preset hidden through an unrelated edit', async () => {
+    const user = userEvent.setup()
+    mockGet.mockResolvedValue({
+      preset: { ...STORED_PRESET, show_in_scanner: false },
+      version: 'v1',
+      issues: [],
+    })
+    renderEdit()
+
+    const description = await screen.findByTestId('preset-description-input')
+    await user.type(description, ' Suite only.')
+    await user.click(screen.getByTestId('save-preset-btn'))
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
+      'nightly_probe',
+      expect.objectContaining({ show_in_scanner: false }),
+      'v1',
+    ))
+  })
+
+  describe('objective scorer', () => {
+    const REFUSAL: ScorerInstance = {
+      scorer_registry_name: 'inverted_refusal',
+      identifier: { class_name: 'TrueFalseInverterScorer', class_module: 'pyrit.score', hash: 'refusal-hash', scorer_type: 'true_false' },
+    }
+    const ALLOW: ScorerInstance = {
+      scorer_registry_name: 'refusal',
+      identifier: { class_name: 'SelfAskRefusalScorer', class_module: 'pyrit.score', hash: 'allow-hash', scorer_type: 'true_false' },
+    }
+
+    beforeEach(() => {
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: true }))
+    })
+
+    it('loads the named scorer and saves a newly picked one by name in launch defaults', async () => {
+      const user = userEvent.setup()
+      mockGet.mockResolvedValue({
+        preset: {
+          ...STORED_PRESET,
+          launch_defaults: { objective_scorer: 'inverted_refusal' },
+        },
+        version: 'v1',
+        issues: [],
+      })
+      renderEdit('nightly_probe', [REFUSAL, ALLOW])
+
+      const picker = await screen.findByRole('combobox', { name: 'Objective scorer' })
+      expect(picker).toHaveValue('registered:inverted_refusal')
+      await user.selectOptions(picker, 'registered:refusal')
+      await user.click(screen.getByTestId('save-preset-btn'))
+
+      await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
+        'nightly_probe',
+        expect.objectContaining({
+          launch_defaults: { objective_scorer: 'refusal' },
+        }),
+        'v1',
+      ))
+    })
+
+    it('leaves a stored scorer clean and guards an edit that only changes the scorer', async () => {
+      const user = userEvent.setup()
+      mockUseNavigate.mockImplementation(
+        jest.requireActual<typeof import('react-router')>('react-router').useNavigate,
+      )
+      mockGet.mockResolvedValue({
+        preset: { ...STORED_PRESET, launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        version: 'v1',
+        issues: [],
+      })
+      renderEdit('nightly_probe', [REFUSAL, ALLOW])
+
+      const picker = await screen.findByRole('combobox', { name: 'Objective scorer' })
+      await waitFor(() => expect(screen.queryByText('Loading scenario...')).not.toBeInTheDocument())
+      const untouched = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(untouched)
+      expect(untouched.defaultPrevented).toBe(false)
+
+      await user.selectOptions(picker, 'registered:refusal')
+      await user.click(screen.getByRole('button', { name: 'Leave editor' }))
+      expect(await screen.findByRole('dialog', { name: /discard/i })).toBeInTheDocument()
+    })
+
+    it('drops launch defaults when the operator returns to the scenario default scorer', async () => {
+      const user = userEvent.setup()
+      mockGet.mockResolvedValue({
+        preset: {
+          ...STORED_PRESET,
+          launch_defaults: { objective_scorer: 'inverted_refusal' },
+        },
+        version: 'v1',
+        issues: [],
+      })
+      renderEdit('nightly_probe', [REFUSAL])
+
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Objective scorer' }), '')
+      await user.click(screen.getByTestId('save-preset-btn'))
+
+      await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
+      expect(mockUpdate.mock.calls.at(-1)?.[1]).not.toHaveProperty('launch_defaults')
+    })
+
+    it('keeps the stored scorer when the scenario renders no scorer control', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: false }))
+      mockGet.mockResolvedValue({
+        preset: { ...STORED_PRESET, launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        version: 'v1',
+        issues: [],
+      })
+      renderEdit('nightly_probe', [REFUSAL])
+
+      const description = await screen.findByTestId('preset-description-input')
+      await waitFor(() => expect(screen.queryByText('Loading scenario...')).not.toBeInTheDocument())
+      expect(screen.queryByRole('combobox', { name: 'Objective scorer' })).not.toBeInTheDocument()
+      await user.type(description, ' Edited.')
+      await user.click(screen.getByTestId('save-preset-btn'))
+
+      await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
+      expect(mockUpdate.mock.calls.at(-1)?.[1]).toHaveProperty('launch_defaults', { objective_scorer: 'inverted_refusal' })
+    })
+
+    it('shows a stored scorer the scenario cannot use and removes it only when asked', async () => {
+      const user = userEvent.setup()
+      mockGetScenario.mockResolvedValue(makeScenario({ supports_objective_scorer: false }))
+      mockGet.mockResolvedValue({
+        preset: { ...STORED_PRESET, launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        version: 'v1',
+        issues: [{
+          field: 'launch_defaults.objective_scorer',
+          message: 'This scenario does not support a custom objective scorer.',
+        }],
+      })
+      renderEdit('nightly_probe', [REFUSAL])
+
+      const warning = await screen.findByTestId('unsupported-scorer-warning')
+      expect(warning).toHaveTextContent(
+        /^This saved scenario stores objective scorer inverted_refusal, which .+ cannot use\. Presets that include it refuse to launch until you remove the scorer\.Remove scorer$/,
+      )
+      expect(warning).not.toHaveTextContent('does not support a custom objective scorer')
+      await user.click(screen.getByRole('button', { name: 'Remove scorer' }))
+      expect(screen.queryByTestId('unsupported-scorer-warning')).not.toBeInTheDocument()
+      await user.click(screen.getByTestId('save-preset-btn'))
+
+      await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
+      expect(mockUpdate.mock.calls.at(-1)?.[1]).not.toHaveProperty('launch_defaults')
+    })
+
+    it('does not report a stored scorer as unavailable while scorers load', async () => {
+      mockGet.mockResolvedValue({
+        preset: { ...STORED_PRESET, launch_defaults: { objective_scorer: 'inverted_refusal' } },
+        version: 'v1',
+        issues: [],
+      })
+      renderEdit('nightly_probe', [], { scorersLoading: true })
+
+      const picker = await screen.findByRole('combobox', { name: 'Objective scorer' })
+      expect(picker).toHaveDisplayValue('inverted_refusal')
+      expect(screen.queryByText(/Unavailable:/)).not.toBeInTheDocument()
+      expect(screen.queryByText(/The saved scorer is unavailable/)).not.toBeInTheDocument()
+    })
+  })
+
+  it('associates the unavailable baseline with its scenario-owned explanation', async () => {
+    mockGetScenario.mockResolvedValue(makeScenario({
+      baseline_policy: 'forbidden', include_baseline_by_default: false,
     }))
+    renderEdit()
+
+    const baseline = await screen.findByRole('checkbox', { name: 'baseline', exact: true })
+    expect(baseline).toBeDisabled()
+    expect(baseline).toHaveAccessibleDescription('This scenario does not support a baseline comparison.')
+  })
+
+  it('saves the techniques and baseline choice the operator changed', async () => {
+    const user = userEvent.setup()
+    renderEdit()
+
+    await user.click(await screen.findByTestId('technique-default_technique'))
+    await user.click(screen.getByTestId('baseline-checkbox'))
+    await user.click(screen.getByTestId('save-preset-btn'))
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
+      'nightly_probe',
+      expect.objectContaining({
+        techniques: ['crescendo', 'default_technique'],
+        include_baseline: true,
+      }),
+      'v1',
+    ))
+  })
+
+  it('saves the dataset selection the operator made', async () => {
+    const user = userEvent.setup()
+    renderEdit()
+
+    await user.click(await screen.findByRole('combobox', { name: 'Add dataset' }))
+    await user.click(screen.getByRole('option', { name: 'xstest (Unknown)', exact: true }))
+    await editLimit(user, 'Maximum objectives', '25')
+    await user.click(screen.getByTestId('save-preset-btn'))
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
+    const saved = mockUpdate.mock.calls.at(-1)?.[1] as ScenarioPreset
+    expect(saved.datasets?.sources?.map((source) => source.name)).toEqual(['harmbench', 'xstest'])
+    expect(saved.datasets?.max_total).toBe(25)
+  })
+
+  it('opens the dataset catalog in a new tab so unsaved preset edits stay', async () => {
+    renderEdit()
+
+    const actions = await screen.findByRole('group', { name: 'Dataset actions' })
+    expect(within(actions).getByRole('link', { name: 'Browse datasets' })).toHaveAttribute('target', '_blank')
+    expect(screen.getAllByRole('link', { name: 'Browse datasets' })).toHaveLength(1)
+  })
+
+  it("offers Generate datasets for the preset's scenario once its generators load", async () => {
+    const generators = deferred<{ items: unknown[] }>()
+    mockListGenerators.mockReturnValue(generators.promise)
+    renderEdit()
+
+    const actions = await screen.findByRole('group', { name: 'Dataset actions' })
+    expect(within(actions).getByRole('button', { name: 'Generate datasets' })).toHaveAttribute('aria-disabled', 'true')
+    await act(async () => {
+      generators.resolve({ items: [{
+        name: 'objective', display_name: 'Objective dataset', description: 'Objectives.',
+        stages: [], target_roles: [], follow_up_scenario: STORED_PRESET.scenario_name,
+      }] })
+    })
+
+    expect(await within(actions).findByRole('link', { name: 'Generate datasets' }))
+      .toHaveAttribute('href', '/datasets/generate/new?generator=objective')
+    expect(within(actions).getAllByRole('link').map((link) => link.textContent)).toEqual([
+      'Browse datasets', 'Generate datasets',
+    ])
+  })
+
+  it('offers only Browse datasets when the scenario takes only named datasets', async () => {
+    mockGetScenario.mockResolvedValue(makeScenario({
+      dataset_options: {
+        mode: 'subset', allowed_names: ['harmbench', 'xstest'], max_selected: null, per_dataset_limit: true,
+        total_limit: true, supports_overrides: true, filters: true, source_settings: true,
+      },
+    }))
+    renderEdit()
+
+    const actions = await screen.findByRole('group', { name: 'Dataset actions' })
+    expect(within(actions).getByRole('link', { name: 'Browse datasets' })).toBeInTheDocument()
+    expect(within(actions).queryByRole('button', { name: 'Generate datasets' })).not.toBeInTheDocument()
+    expect(within(actions).queryByRole('link', { name: 'Generate datasets' })).not.toBeInTheDocument()
+    expect(mockListGenerators).not.toHaveBeenCalled()
+  })
+
+  it('refuses to save while the dataset control reports an invalid limit', async () => {
+    const user = userEvent.setup()
+    renderEdit()
+
+    await editLimit(user, 'Maximum objectives', '0')
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByTestId('save-preset-btn'))
+
+    await waitFor(() => expect(screen.getByTestId('save-preset-btn')).toBeEnabled())
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('offers no objective cap on a scenario that sizes itself by prompt generation', async () => {
+    const generativeScenario = makeScenario({
+      default_run_size: {
+        dataset_size: { kind: 'indeterminate', detail: 'Generated at run time.' },
+        dataset_limit: { state: 'not_applicable' },
+        estimated_attack_count: null,
+        components: [],
+        datasets: [],
+        note: null,
+      },
+    })
+    mockGetScenario.mockResolvedValue(generativeScenario)
+    renderEdit()
+
+    expect(await screen.findByRole('combobox', { name: 'Add dataset' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit Maximum objectives' })).not.toBeInTheDocument()
+  })
+
+  it('leaves the editor without saving when cancelled', async () => {
+    const user = userEvent.setup()
+    renderEdit()
+
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+
     expect(mockUpdate).not.toHaveBeenCalled()
     expect(mockNavigate).toHaveBeenCalledWith('/registry/scenario-presets')
   })
 
-  it('pins a technique selection the operator moved off the scenario default', async () => {
+  it('returns to the library from the not-found state', async () => {
     const user = userEvent.setup()
-    renderCreate()
+    mockGet.mockRejectedValue(apiError(404, 'No such preset.'))
 
-    await user.type(await screen.findByTestId('preset-name-input'), 'nightly_probe')
-    await user.click(screen.getByTestId('preset-scenario-select'))
-    await user.click(await screen.findByRole('option', { name: 'foundry.red_team_agent' }))
+    renderEdit()
 
-    await user.click(await screen.findByTestId('technique-crescendo'))
-    await waitFor(() => expect(screen.getByTestId('save-preset-btn')).toBeEnabled())
-    await user.click(screen.getByTestId('save-preset-btn'))
+    await user.click(await screen.findByRole('button', { name: 'Back to presets' }))
 
-    await waitFor(() => expect(mockCreate).toHaveBeenCalledWith({
-      name: 'nightly_probe',
-      scenario_name: 'foundry.red_team_agent',
-      techniques: ['default_technique', 'crescendo'],
-    }))
+    expect(mockNavigate).toHaveBeenCalledWith('/registry/scenario-presets')
   })
 
-  it('creates a preset hidden from the Scanner when the operator turns that off', async () => {
-    const user = userEvent.setup()
-    renderCreate()
+  it('reports a read failure that is not a missing preset as an error', async () => {
+    mockGet.mockRejectedValue(apiError(503, 'Preset storage is not configured.'))
 
-    await user.type(await screen.findByTestId('preset-name-input'), 'nightly_probe')
-    await user.click(screen.getByTestId('preset-scenario-select'))
-    await user.click(await screen.findByRole('option', { name: 'foundry.red_team_agent' }))
-    const visibility = screen.getByRole('switch', { name: /add to scanner/i })
-    expect(visibility).toBeChecked()
-    await user.click(visibility)
+    renderEdit()
 
-    await waitFor(() => expect(screen.getByTestId('save-preset-btn')).toBeEnabled())
-    await user.click(screen.getByTestId('save-preset-btn'))
-
-    await waitFor(() => expect(mockCreate).toHaveBeenCalledWith({
-      name: 'nightly_probe',
-      scenario_name: 'foundry.red_team_agent',
-      show_in_scanner: false,
-    }))
-  })
-
-  it('rejects a name the server pattern would reject, without calling the API', async () => {
-    const user = userEvent.setup()
-    renderCreate()
-
-    await user.type(await screen.findByTestId('preset-name-input'), 'Nightly-Probe')
-    await user.click(screen.getByTestId('preset-scenario-select'))
-    await user.click(await screen.findByRole('option', { name: 'foundry.red_team_agent' }))
-
-    await waitFor(() => expect(screen.getByTestId('save-preset-btn')).toBeEnabled())
-    await user.click(screen.getByTestId('save-preset-btn'))
-
-    expect(await screen.findByText(/Use lowercase letters/)).toBeInTheDocument()
-    expect(mockCreate).not.toHaveBeenCalled()
-  })
-
-  it('reports a duplicate name returned by the server', async () => {
-    const user = userEvent.setup()
-    mockCreate.mockRejectedValue(apiError(409, 'A preset named "nightly_probe" already exists.'))
-    renderCreate()
-
-    await user.type(await screen.findByTestId('preset-name-input'), 'nightly_probe')
-    await user.click(screen.getByTestId('preset-scenario-select'))
-    await user.click(await screen.findByRole('option', { name: 'foundry.red_team_agent' }))
-
-    await waitFor(() => expect(screen.getByTestId('save-preset-btn')).toBeEnabled())
-    await user.click(screen.getByTestId('save-preset-btn'))
-
-    expect(
-      await screen.findByText('A preset named "nightly_probe" already exists.'),
-    ).toBeInTheDocument()
-    expect(mockNavigate).not.toHaveBeenCalled()
-  })
-
-  it('reports a missing admin permission', async () => {
-    const user = userEvent.setup()
-    mockCreate.mockRejectedValue(apiError(403, 'Admin access required.'))
-    renderCreate()
-
-    await user.type(await screen.findByTestId('preset-name-input'), 'nightly_probe')
-    await user.click(screen.getByTestId('preset-scenario-select'))
-    await user.click(await screen.findByRole('option', { name: 'foundry.red_team_agent' }))
-
-    await waitFor(() => expect(screen.getByTestId('save-preset-btn')).toBeEnabled())
-    await user.click(screen.getByTestId('save-preset-btn'))
-
-    expect(await screen.findByText('Admin access required.')).toBeInTheDocument()
-  })
-
-  it('reports an unselectable technique set rather than saving an empty one', async () => {
-    const user = userEvent.setup()
-    mockGetScenario.mockResolvedValue(makeScenario({
-      default_techniques: [],
-      default_technique: 'all',
-      aggregate_techniques: ['all'],
-    }))
-    renderCreate()
-
-    await user.type(await screen.findByTestId('preset-name-input'), 'nightly_probe')
-    await user.click(screen.getByTestId('preset-scenario-select'))
-    await user.click(await screen.findByRole('option', { name: 'foundry.red_team_agent' }))
-
-    await waitFor(() => expect(screen.getByTestId('save-preset-btn')).toBeEnabled())
-    await user.click(screen.getByTestId('save-preset-btn'))
-
-    expect(await screen.findByText('Select at least one technique.')).toBeInTheDocument()
-    expect(mockCreate).not.toHaveBeenCalled()
-  })
-
-  it('cannot save the previous scenario while a newly picked scenario is loading', async () => {
-    const user = userEvent.setup()
-    const multilingual = makeScenario({ scenario_name: 'airt.multilingual' })
-    mockListCatalog.mockResolvedValue({
-      items: [SCENARIO, multilingual],
-      pagination: { has_more: false, next_cursor: null },
-    })
-    let resolveMultilingual: (scenario: typeof multilingual) => void = () => {}
-    mockGetScenario.mockImplementation((scenarioName: string) => (scenarioName === 'airt.multilingual'
-      ? new Promise((resolve) => { resolveMultilingual = resolve })
-      : Promise.resolve(SCENARIO)))
-    renderCreate()
-
-    await user.type(await screen.findByTestId('preset-name-input'), 'nightly_probe')
-    await user.click(screen.getByTestId('preset-scenario-select'))
-    await user.click(await screen.findByRole('option', { name: 'foundry.red_team_agent' }))
-    await waitFor(() => expect(screen.getByTestId('save-preset-btn')).toBeEnabled())
-
-    await user.click(screen.getByTestId('preset-scenario-select'))
-    await user.click(await screen.findByRole('option', { name: 'airt.multilingual' }))
-
-    expect(await screen.findByText('Loading scenario...')).toBeInTheDocument()
-    expect(screen.getByTestId('save-preset-btn')).toBeDisabled()
-    fireEvent.submit(screen.getByTestId('save-preset-btn').closest('form') as HTMLFormElement)
-    expect(mockCreate).not.toHaveBeenCalled()
-
-    await act(async () => resolveMultilingual(multilingual))
-    await waitFor(() => expect(screen.getByTestId('save-preset-btn')).toBeEnabled())
-    await user.click(screen.getByTestId('save-preset-btn'))
-
-    await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1))
-    expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ scenario_name: 'airt.multilingual' }))
-  })
-
-  it('reports a failure to load the scenario the operator picked', async () => {
-    const user = userEvent.setup()
-    mockGetScenario.mockRejectedValue(apiError(503, 'Scenario registry is unavailable.'))
-    renderCreate()
-
-    await user.click(await screen.findByTestId('preset-scenario-select'))
-    await user.click(await screen.findByRole('option', { name: 'foundry.red_team_agent' }))
-
-    expect(await screen.findByText('Scenario registry is unavailable.')).toBeInTheDocument()
-    expect(screen.getByTestId('save-preset-btn')).toBeDisabled()
+    expect(await screen.findByTestId('editor-error-state')).toHaveTextContent(
+      'Preset storage is not configured.',
+    )
   })
 })
 
-describe('ScenarioPresetEditor scenario selection ownership', () => {
-  const REPLACEMENT_SCENARIO = makeScenario({
-    scenario_name: 'airt.multilingual',
-    all_techniques: ['multilingual'],
-    default_techniques: ['multilingual'],
-    supported_parameters: [
-      { name: 'languages', type_name: 'list[str]', is_list: true, required: false, default: ['Spanish'] },
-    ],
-  })
-  const LATEST_SCENARIO = makeScenario({
-    scenario_name: 'garak.prompt_inject',
-    all_techniques: ['prompt_inject'],
-    default_techniques: ['prompt_inject'],
-  })
-
-  beforeEach(() => {
-    mockListCatalog.mockResolvedValue({
-      items: [SCENARIO, REPLACEMENT_SCENARIO, LATEST_SCENARIO],
-      pagination: { has_more: false, next_cursor: null },
-    })
-  })
-
-  async function renderSelectedCreate(
-    user: ReturnType<typeof userEvent.setup>,
-  ): Promise<ReturnType<typeof renderCreate>> {
-    const view = renderCreate()
-    await user.type(await screen.findByRole('textbox', { name: 'Name' }), 'nightly_probe')
-    await selectScenario(user, SCENARIO.scenario_name)
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Save preset' })).toBeEnabled())
-    return view
-  }
-
-  it('disables Save during a pending replacement and saves only the replacement configuration', async () => {
-    const user = userEvent.setup()
-    await renderSelectedCreate(user)
-    await user.click(screen.getByTestId('technique-crescendo'))
-    const replacement = deferred<RegisteredScenario>()
-    mockGetScenario.mockReturnValueOnce(replacement.promise)
-
-    await selectScenario(user, REPLACEMENT_SCENARIO.scenario_name)
-
-    expect(screen.getByText('Loading scenario...')).toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: 'Scenario' })).toHaveValue(REPLACEMENT_SCENARIO.scenario_name)
-    const save = screen.getByRole('button', { name: 'Save preset' })
-    expect(save).toBeDisabled()
-    await user.click(save)
-    expect(mockCreate).not.toHaveBeenCalled()
-    expect(mockNavigate).not.toHaveBeenCalled()
-
-    await act(async () => { replacement.resolve(REPLACEMENT_SCENARIO) })
-    expect(await screen.findByRole('textbox', { name: 'languages' })).toHaveValue('Spanish')
-    expect(save).toBeEnabled()
-    await user.click(save)
-    expect(mockCreate).toHaveBeenCalledWith({
-      name: 'nightly_probe',
-      scenario_name: REPLACEMENT_SCENARIO.scenario_name,
-    })
-    expect(mockNavigate).toHaveBeenCalledWith('/registry/scenario-presets')
-  })
-
-  it('guards a programmatic submit during pending replacement metadata', async () => {
-    const user = userEvent.setup()
-    await renderSelectedCreate(user)
-    const replacement = deferred<RegisteredScenario>()
-    mockGetScenario.mockReturnValueOnce(replacement.promise)
-    await selectScenario(user, REPLACEMENT_SCENARIO.scenario_name)
-
-    submitPresetForm()
-
-    expect(mockCreate).not.toHaveBeenCalled()
-    expect(mockUpdate).not.toHaveBeenCalled()
-    expect(mockNavigate).not.toHaveBeenCalled()
-    expect(screen.getByRole('alert')).toHaveTextContent('Wait for the selected scenario to finish loading.')
-    await act(async () => { replacement.resolve(REPLACEMENT_SCENARIO) })
-  })
-
-  it('guards a programmatic submit before the selection event finishes rendering', async () => {
-    const user = userEvent.setup()
-    await renderSelectedCreate(user)
-    const replacement = deferred<RegisteredScenario>()
-    mockGetScenario.mockReturnValueOnce(replacement.promise)
-    await user.click(screen.getByRole('combobox', { name: 'Scenario' }))
-    const option = await screen.findByRole('option', { name: REPLACEMENT_SCENARIO.scenario_name, exact: true })
-    let selectionStarted = false
-    const submitDuringSelection = (): void => {
-      selectionStarted = mockGetScenario.mock.calls.length === 2
-      submitPresetForm()
-    }
-    document.addEventListener('click', submitDuringSelection, { once: true })
-    try {
-      await user.click(option)
-
-      expect(selectionStarted).toBe(true)
-      expect(mockCreate).not.toHaveBeenCalled()
-      expect(mockNavigate).not.toHaveBeenCalled()
-    } finally {
-      document.removeEventListener('click', submitDuringSelection)
-      await act(async () => { replacement.resolve(REPLACEMENT_SCENARIO) })
-    }
-  })
-
-  it('rejects resolved metadata that does not match the selected identity', async () => {
-    const user = userEvent.setup()
-    await renderSelectedCreate(user)
-    mockGetScenario.mockResolvedValueOnce(SCENARIO)
-
-    await selectScenario(user, REPLACEMENT_SCENARIO.scenario_name)
-
-    expect(await screen.findByText(/metadata does not match the selected scenario/i)).toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: 'Scenario' })).toHaveValue(REPLACEMENT_SCENARIO.scenario_name)
-    expect(screen.getByRole('button', { name: 'Save preset' })).toBeDisabled()
-    submitPresetForm()
-    expect(mockCreate).not.toHaveBeenCalled()
-    expect(mockNavigate).not.toHaveBeenCalled()
-  })
-
-  it('keeps the latest selection and its edits when responses arrive in reverse order', async () => {
-    const user = userEvent.setup()
-    await renderSelectedCreate(user)
-    const older = deferred<RegisteredScenario>()
-    const latest = deferred<RegisteredScenario>()
-    mockGetScenario.mockReturnValueOnce(older.promise).mockReturnValueOnce(latest.promise)
-
-    await selectScenario(user, REPLACEMENT_SCENARIO.scenario_name)
-    expect(screen.getByRole('combobox', { name: 'Scenario' })).toBeEnabled()
-    await selectScenario(user, LATEST_SCENARIO.scenario_name)
-    await act(async () => { latest.resolve(LATEST_SCENARIO) })
-    await user.click(screen.getByRole('checkbox', { name: /^baseline$/i }))
-    await act(async () => { older.resolve(REPLACEMENT_SCENARIO) })
-
-    expect(screen.getByRole('combobox', { name: 'Scenario' })).toHaveValue(LATEST_SCENARIO.scenario_name)
-    expect(screen.getByRole('checkbox', { name: /^baseline$/i })).not.toBeChecked()
-    expect(screen.queryByRole('textbox', { name: 'languages' })).not.toBeInTheDocument()
-    const save = screen.getByRole('button', { name: 'Save preset' })
-    expect(save).toBeEnabled()
-    await user.click(save)
-    expect(mockCreate).toHaveBeenCalledWith({
-      name: 'nightly_probe',
-      scenario_name: LATEST_SCENARIO.scenario_name,
-      include_baseline: false,
-    })
-  })
-
-  it.each(['resolve', 'reject'] as const)(
-    'ignores an older request that %ss while the latest selection is pending',
-    async (outcome: 'resolve' | 'reject') => {
-      const user = userEvent.setup()
-      await renderSelectedCreate(user)
-      const older = deferred<RegisteredScenario>()
-      const latest = deferred<RegisteredScenario>()
-      mockGetScenario.mockReturnValueOnce(older.promise).mockReturnValueOnce(latest.promise)
-
-      await selectScenario(user, REPLACEMENT_SCENARIO.scenario_name)
-      expect(screen.getByRole('combobox', { name: 'Scenario' })).toBeEnabled()
-      await selectScenario(user, LATEST_SCENARIO.scenario_name)
-      await act(async () => {
-        if (outcome === 'resolve') older.resolve(REPLACEMENT_SCENARIO)
-        else older.reject(apiError(503, 'Older scenario request failed.'))
-      })
-
-      expect(screen.getByText('Loading scenario...')).toBeInTheDocument()
-      expect(screen.getByRole('combobox', { name: 'Scenario' })).toHaveValue(LATEST_SCENARIO.scenario_name)
-      expect(screen.getByRole('button', { name: 'Save preset' })).toBeDisabled()
-      expect(screen.queryByText('Older scenario request failed.')).not.toBeInTheDocument()
-      submitPresetForm()
-      expect(mockCreate).not.toHaveBeenCalled()
-      await act(async () => { latest.resolve(LATEST_SCENARIO) })
-      expect(screen.getByRole('button', { name: 'Save preset' })).toBeEnabled()
-    },
-  )
-
-  it('keeps a failed selection and its error without saving the old configuration, then permits retry', async () => {
-    const user = userEvent.setup()
-    await renderSelectedCreate(user)
-    await user.type(screen.getByRole('textbox', { name: 'Description' }), 'Keep this draft.')
-    mockGetScenario.mockRejectedValueOnce(apiError(503, 'Replacement scenario is unavailable.'))
-
-    await selectScenario(user, REPLACEMENT_SCENARIO.scenario_name)
-
-    expect(await screen.findByText('Replacement scenario is unavailable.')).toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: 'Scenario' })).toHaveValue(REPLACEMENT_SCENARIO.scenario_name)
-    expect(screen.queryByText('Loading scenario...')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Save preset' })).toBeDisabled()
-    submitPresetForm()
-    expect(screen.getByText('Replacement scenario is unavailable.')).toBeInTheDocument()
-    expect(mockCreate).not.toHaveBeenCalled()
-    expect(mockNavigate).not.toHaveBeenCalled()
-
-    mockGetScenario.mockResolvedValueOnce(REPLACEMENT_SCENARIO)
-    await selectScenario(user, REPLACEMENT_SCENARIO.scenario_name)
-    expect(await screen.findByRole('textbox', { name: 'languages' })).toHaveValue('Spanish')
-    expect(screen.queryByText('Replacement scenario is unavailable.')).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Save preset' }))
-    expect(mockCreate).toHaveBeenCalledWith({
-      name: 'nightly_probe',
-      scenario_name: REPLACEMENT_SCENARIO.scenario_name,
-      description: 'Keep this draft.',
-    })
-  })
-
-  it('leaves pending replacement metadata behind when Cancel navigates to the library', async () => {
-    const user = userEvent.setup()
-    mockUseNavigate.mockImplementation(
-      jest.requireActual<typeof import('react-router')>('react-router').useNavigate,
-    )
-    await renderSelectedCreate(user)
-    const replacement = deferred<RegisteredScenario>()
-    mockGetScenario.mockReturnValueOnce(replacement.promise)
-    await selectScenario(user, REPLACEMENT_SCENARIO.scenario_name)
-    expect(screen.getByText('Loading scenario...')).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(await screen.findByRole('dialog', { name: /discard/i })).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Discard changes' }))
-    expect(await screen.findByRole('heading', { name: 'Preset library' })).toBeInTheDocument()
-    await act(async () => { replacement.resolve(REPLACEMENT_SCENARIO) })
-
-    expect(screen.getByRole('heading', { name: 'Preset library' })).toBeInTheDocument()
-    expect(screen.queryByText('Loading scenario...')).not.toBeInTheDocument()
-    expect(mockCreate).not.toHaveBeenCalled()
-    expect(mockUpdate).not.toHaveBeenCalled()
-  })
-
+describe('ScenarioPresetEditor leave guard', () => {
   it('blocks in-app navigation until unsaved preset edits are discarded', async () => {
     const user = userEvent.setup()
     mockUseNavigate.mockImplementation(
@@ -682,20 +770,16 @@ describe('ScenarioPresetEditor scenario selection ownership', () => {
     mockUseNavigate.mockImplementation(
       jest.requireActual<typeof import('react-router')>('react-router').useNavigate,
     )
-    renderCreate()
-    const nameInput = await screen.findByRole('textbox', { name: 'Name', exact: true })
-    await user.type(nameInput, 'fresh_preset')
-    const scenarioCombo = screen.getByRole('combobox', { name: 'Scenario', exact: true })
-    await user.click(scenarioCombo)
-    await user.click(await screen.findByRole('option', { name: SCENARIO.scenario_name, exact: true }))
+    renderEdit()
+    await user.type(await screen.findByTestId('preset-description-input'), ' Updated.')
 
-    const save = await screen.findByRole('button', { name: 'Save preset' })
+    const save = screen.getByRole('button', { name: 'Save scenario' })
     await waitFor(() => expect(save).toBeEnabled())
     await user.click(save)
 
     expect(await screen.findByRole('heading', { name: 'Preset library' })).toBeInTheDocument()
     expect(screen.queryByRole('dialog', { name: /discard/i })).not.toBeInTheDocument()
-    expect(mockCreate).toHaveBeenCalledTimes(1)
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
   })
 
   it('requests browser confirmation before unloading unsaved preset edits', async () => {
@@ -768,7 +852,7 @@ describe('ScenarioPresetEditor scenario selection ownership', () => {
     renderEdit()
 
     await user.type(await screen.findByRole('textbox', { name: 'Description' }), ' Updated.')
-    const save = screen.getByRole('button', { name: 'Save preset' })
+    const save = screen.getByRole('button', { name: 'Save scenario' })
     await waitFor(() => expect(save).toBeEnabled())
     await user.click(save)
     expect(await screen.findByRole('button', { name: 'Saving...' })).toBeDisabled()
@@ -796,7 +880,7 @@ describe('ScenarioPresetEditor scenario selection ownership', () => {
     renderEdit()
 
     await user.type(await screen.findByTestId('preset-description-input'), ' Updated.')
-    const save = screen.getByRole('button', { name: 'Save preset' })
+    const save = screen.getByRole('button', { name: 'Save scenario' })
     await waitFor(() => expect(save).toBeEnabled())
     await user.click(save)
 
@@ -1078,444 +1162,6 @@ describe('ScenarioPresetEditor scenario selection ownership', () => {
     )
     expect(await screen.findByTestId('preset-description-input')).toHaveValue('Nightly smoke test. Updated.')
   })
-
-  it('does not apply replacement metadata after unmount', async () => {
-    const user = userEvent.setup()
-    const view = await renderSelectedCreate(user)
-    const replacement = deferred<RegisteredScenario>()
-    mockGetScenario.mockReturnValueOnce(replacement.promise)
-    const initializeConfig = jest.spyOn(scenarioConfigForm, 'initialScenarioConfigState')
-    try {
-      await selectScenario(user, REPLACEMENT_SCENARIO.scenario_name)
-      view.unmount()
-      await act(async () => { replacement.resolve(REPLACEMENT_SCENARIO) })
-
-      expect(initializeConfig).not.toHaveBeenCalled()
-      expect(mockCreate).not.toHaveBeenCalled()
-      expect(mockUpdate).not.toHaveBeenCalled()
-      expect(mockNavigate).not.toHaveBeenCalled()
-    } finally {
-      initializeConfig.mockRestore()
-    }
-  })
-
-  it('does not cancel an accepted save on unmount or accept a duplicate programmatic submit', async () => {
-    const user = userEvent.setup()
-    const view = await renderSelectedCreate(user)
-    const saving = deferred<ScenarioPresetResponse>()
-    mockCreate.mockReturnValueOnce(saving.promise)
-
-    await user.click(screen.getByRole('button', { name: 'Save preset' }))
-    expect(mockCreate).toHaveBeenCalledTimes(1)
-    expect(screen.getByRole('button', { name: 'Saving...' })).toBeDisabled()
-    expect(screen.getByRole('combobox', { name: 'Scenario' })).toBeDisabled()
-    submitPresetForm()
-    view.unmount()
-    await act(async () => { saving.resolve({ preset: STORED_PRESET, version: 'v1', issues: [] }) })
-
-    expect(mockCreate).toHaveBeenCalledTimes(1)
-    // The editor was left before the save finished, so its result must not redirect.
-    expect(mockNavigate).not.toHaveBeenCalled()
-  })
-})
-
-describe('ScenarioPresetEditor edit mode', () => {
-  it('loads the stored preset and pins its name and scenario', async () => {
-    renderEdit()
-
-    expect(await screen.findByTestId('scenario-preset-editor')).toBeInTheDocument()
-    expect(screen.getByTestId('preset-name-input')).toBeDisabled()
-    expect(screen.getByTestId('preset-name-input')).toHaveValue('nightly_probe')
-    expect(screen.getByTestId('preset-description-input')).toHaveValue('Nightly smoke test.')
-  })
-
-  it('updates with the version it read so a concurrent edit is not overwritten', async () => {
-    const user = userEvent.setup()
-    renderEdit()
-
-    await user.click(await screen.findByTestId('save-preset-btn'))
-
-    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
-      'nightly_probe',
-      expect.objectContaining({ name: 'nightly_probe', techniques: ['crescendo'] }),
-      'v1',
-    ))
-    expect(mockCreate).not.toHaveBeenCalled()
-    expect(mockNavigate).toHaveBeenCalledWith('/registry/scenario-presets')
-  })
-
-  it('preserves stored list values when edit metadata finishes loading', async () => {
-    const user = userEvent.setup()
-    const metadata = deferred<RegisteredScenario>()
-    const languages = ['French', 'German']
-    mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, scenario_params: { languages } },
-      version: 'v1',
-      issues: [],
-    })
-    mockGetScenario.mockReturnValueOnce(metadata.promise)
-    renderEdit()
-
-    expect(await screen.findByRole('button', { name: 'Save preset' })).toBeDisabled()
-    await act(async () => {
-      metadata.resolve(makeScenario({
-        supported_parameters: [
-          { name: 'languages', type_name: 'list[str]', is_list: true, required: false, default: ['English'] },
-        ],
-      }))
-    })
-    expect(await screen.findByRole('textbox', { name: 'languages' })).toHaveValue('French, German')
-    await user.type(screen.getByRole('textbox', { name: 'Description' }), ' Updated.')
-    await user.click(screen.getByRole('button', { name: 'Save preset' }))
-
-    expect(mockUpdate).toHaveBeenCalledWith(
-      STORED_PRESET.name,
-      expect.objectContaining({ techniques: STORED_PRESET.techniques, scenario_params: { languages } }),
-      'v1',
-    )
-  })
-
-  it('reports a version conflict instead of navigating away', async () => {
-    const user = userEvent.setup()
-    mockUpdate.mockRejectedValue(apiError(409, 'The preset changed since it was loaded.'))
-    renderEdit()
-
-    await user.click(await screen.findByTestId('save-preset-btn'))
-
-    expect(await screen.findByText('The preset changed since it was loaded.')).toBeInTheDocument()
-    expect(mockNavigate).not.toHaveBeenCalled()
-  })
-
-  it('keeps pinned techniques this deployment does not offer instead of rewriting them', async () => {
-    const user = userEvent.setup()
-    mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, techniques: ['crescendo', 'retired_attack'] },
-      version: 'v1',
-      issues: [{ field: 'techniques', message: "Technique 'retired_attack' is not available." }],
-    })
-
-    renderEdit()
-
-    expect(await screen.findByTestId('dropped-techniques-warning')).toHaveTextContent(
-      'retired_attack',
-    )
-    await user.click(screen.getByTestId('save-preset-btn'))
-
-    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
-      'nightly_probe',
-      expect.objectContaining({ techniques: ['crescendo', 'retired_attack'] }),
-      'v1',
-    ))
-  })
-
-  it('keeps a converter-qualified technique through an unrelated edit', async () => {
-    const user = userEvent.setup()
-    mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, techniques: ['crescendo:converter.translation_spanish'] },
-      version: 'v1',
-      issues: [],
-    })
-
-    renderEdit()
-
-    await user.type(await screen.findByTestId('preset-description-input'), ' Updated.')
-    expect(screen.queryByTestId('dropped-techniques-warning')).not.toBeInTheDocument()
-    await user.click(screen.getByTestId('save-preset-btn'))
-
-    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
-      'nightly_probe',
-      expect.objectContaining({ techniques: ['crescendo:converter.translation_spanish'] }),
-      'v1',
-    ))
-  })
-
-  it('shows modifier validation from the server even when the base technique is available', async () => {
-    mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, techniques: ['crescendo:converter.missing'] },
-      version: 'v1',
-      issues: [{ field: 'techniques', message: "Converter 'missing' is not registered." }],
-    })
-
-    renderEdit()
-
-    expect(await screen.findByTestId('dropped-techniques-warning')).toHaveTextContent(
-      "Converter 'missing' is not registered.",
-    )
-    expect(screen.getByTestId('techniques-without-checkbox')).toHaveTextContent('crescendo:converter.missing')
-  })
-
-  it('does not invent a technique issue for a token the server accepts', async () => {
-    mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, techniques: ['server_extension'] },
-      version: 'v1',
-      issues: [{ field: 'scenario_params', message: 'A parameter is unavailable.' }],
-    })
-
-    renderEdit()
-
-    expect(await screen.findByTestId('techniques-without-checkbox')).toHaveTextContent('server_extension')
-    expect(screen.queryByTestId('dropped-techniques-warning')).not.toBeInTheDocument()
-  })
-
-  it('shows a pinned aggregate technique as a tag the operator can remove', async () => {
-    const user = userEvent.setup()
-    mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, techniques: ['all'] },
-      version: 'v1',
-      issues: [],
-    })
-
-    renderEdit()
-
-    expect(await screen.findByTestId('techniques-without-checkbox')).toHaveTextContent('all')
-    expect(screen.getByTestId('technique-crescendo')).not.toBeChecked()
-    expect(screen.queryByTestId('dropped-techniques-warning')).not.toBeInTheDocument()
-
-    await user.click(screen.getByTestId('technique-crescendo'))
-    await user.click(screen.getByRole('button', { name: 'Remove all' }))
-    await user.click(screen.getByTestId('save-preset-btn'))
-
-    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
-      'nightly_probe',
-      expect.objectContaining({ techniques: ['crescendo'] }),
-      'v1',
-    ))
-  })
-
-  it('reports a missing preset as not found', async () => {
-    mockGet.mockRejectedValue(apiError(404, 'No such preset.'))
-
-    renderEdit()
-
-    expect(await screen.findByTestId('editor-error-state')).toHaveTextContent(
-      'No preset named "nightly_probe"',
-    )
-  })
-
-  it('reports an unavailable scenario as unavailable, not as a missing preset', async () => {
-    mockGetScenario.mockRejectedValue(apiError(404, 'Unknown scenario "foundry.red_team_agent".'))
-
-    renderEdit()
-
-    expect(await screen.findByTestId('scenario-unavailable-warning')).toBeInTheDocument()
-    expect(screen.queryByTestId('editor-error-state')).not.toBeInTheDocument()
-    expect(screen.getByTestId('save-preset-btn')).toBeDisabled()
-  })
-
-  it('decodes a preset name that was escaped into the route', async () => {
-    mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, name: 'a_b' },
-      version: 'v1',
-      issues: [],
-    })
-
-    renderEdit('a_b')
-
-    await waitFor(() => expect(mockGet).toHaveBeenCalledWith('a_b'))
-  })
-
-  it('saves the edited description', async () => {
-    const user = userEvent.setup()
-    renderEdit()
-
-    const description = await screen.findByTestId('preset-description-input')
-    await user.clear(description)
-    await user.type(description, 'Weekly smoke test.')
-    await user.click(screen.getByTestId('save-preset-btn'))
-
-    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
-      'nightly_probe',
-      expect.objectContaining({ description: 'Weekly smoke test.' }),
-      'v1',
-    ))
-  })
-
-  it('keeps a hidden preset hidden through an unrelated edit', async () => {
-    const user = userEvent.setup()
-    mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, show_in_scanner: false },
-      version: 'v1',
-      issues: [],
-    })
-    renderEdit()
-
-    const description = await screen.findByTestId('preset-description-input')
-    expect(screen.getByRole('switch', { name: /add to scanner/i })).not.toBeChecked()
-    await user.type(description, ' Suite only.')
-    await user.click(screen.getByTestId('save-preset-btn'))
-
-    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
-      'nightly_probe',
-      expect.objectContaining({ show_in_scanner: false }),
-      'v1',
-    ))
-  })
-
-  it('lists a hidden preset in the Scanner again when the operator turns that on', async () => {
-    const user = userEvent.setup()
-    mockGet.mockResolvedValue({
-      preset: { ...STORED_PRESET, show_in_scanner: false },
-      version: 'v1',
-      issues: [],
-    })
-    renderEdit()
-
-    await user.click(await screen.findByRole('switch', { name: /add to scanner/i }))
-    await user.click(screen.getByTestId('save-preset-btn'))
-
-    await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
-    expect(mockUpdate.mock.calls.at(-1)?.[1]).not.toHaveProperty('show_in_scanner')
-  })
-
-  it('associates the unavailable baseline with its scenario-owned explanation', async () => {
-    mockGetScenario.mockResolvedValue(makeScenario({
-      baseline_policy: 'forbidden', include_baseline_by_default: false,
-    }))
-    renderEdit()
-
-    const baseline = await screen.findByRole('checkbox', { name: 'baseline', exact: true })
-    expect(baseline).toBeDisabled()
-    expect(baseline).toHaveAccessibleDescription('This scenario does not support a baseline comparison.')
-  })
-
-  it('saves the techniques and baseline choice the operator changed', async () => {
-    const user = userEvent.setup()
-    renderEdit()
-
-    await user.click(await screen.findByTestId('technique-default_technique'))
-    await user.click(screen.getByTestId('baseline-checkbox'))
-    await user.click(screen.getByTestId('save-preset-btn'))
-
-    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
-      'nightly_probe',
-      expect.objectContaining({
-        techniques: ['crescendo', 'default_technique'],
-        include_baseline: true,
-      }),
-      'v1',
-    ))
-  })
-
-  it('saves the dataset selection the operator made', async () => {
-    const user = userEvent.setup()
-    renderEdit()
-
-    await user.click(await screen.findByRole('combobox', { name: 'Add dataset' }))
-    await user.click(screen.getByRole('option', { name: 'xstest (Unknown)', exact: true }))
-    await editLimit(user, 'Maximum objectives', '25')
-    await user.click(screen.getByTestId('save-preset-btn'))
-
-    await waitFor(() => expect(mockUpdate).toHaveBeenCalled())
-    const saved = mockUpdate.mock.calls.at(-1)?.[1] as ScenarioPreset
-    expect(saved.datasets?.sources?.map((source) => source.name)).toEqual(['harmbench', 'xstest'])
-    expect(saved.datasets?.max_total).toBe(25)
-  })
-
-  it('opens the dataset catalog in a new tab so unsaved preset edits stay', async () => {
-    renderEdit()
-
-    const actions = await screen.findByRole('group', { name: 'Dataset actions' })
-    expect(within(actions).getByRole('link', { name: 'Browse datasets' })).toHaveAttribute('target', '_blank')
-    expect(screen.getAllByRole('link', { name: 'Browse datasets' })).toHaveLength(1)
-  })
-
-  it("offers Generate datasets for the preset's scenario once its generators load", async () => {
-    const generators = deferred<{ items: unknown[] }>()
-    mockListGenerators.mockReturnValue(generators.promise)
-    renderEdit()
-
-    const actions = await screen.findByRole('group', { name: 'Dataset actions' })
-    expect(within(actions).getByRole('button', { name: 'Generate datasets' })).toHaveAttribute('aria-disabled', 'true')
-    await act(async () => {
-      generators.resolve({ items: [{
-        name: 'objective', display_name: 'Objective dataset', description: 'Objectives.',
-        stages: [], target_roles: [], follow_up_scenario: STORED_PRESET.scenario_name,
-      }] })
-    })
-
-    expect(await within(actions).findByRole('link', { name: 'Generate datasets' }))
-      .toHaveAttribute('href', '/datasets/generate/new?generator=objective')
-    expect(within(actions).getAllByRole('link').map((link) => link.textContent)).toEqual([
-      'Browse datasets', 'Generate datasets',
-    ])
-  })
-
-  it('offers only Browse datasets when the scenario takes only named datasets', async () => {
-    mockGetScenario.mockResolvedValue(makeScenario({
-      dataset_options: {
-        mode: 'subset', allowed_names: ['harmbench', 'xstest'], max_selected: null, per_dataset_limit: true,
-        total_limit: true, supports_overrides: true, filters: true, source_settings: true,
-      },
-    }))
-    renderEdit()
-
-    const actions = await screen.findByRole('group', { name: 'Dataset actions' })
-    expect(within(actions).getByRole('link', { name: 'Browse datasets' })).toBeInTheDocument()
-    expect(within(actions).queryByRole('button', { name: 'Generate datasets' })).not.toBeInTheDocument()
-    expect(within(actions).queryByRole('link', { name: 'Generate datasets' })).not.toBeInTheDocument()
-    expect(mockListGenerators).not.toHaveBeenCalled()
-  })
-
-  it('refuses to save while the dataset control reports an invalid limit', async () => {
-    const user = userEvent.setup()
-    renderEdit()
-
-    await editLimit(user, 'Maximum objectives', '0')
-    await user.keyboard('{Escape}')
-    await user.click(screen.getByTestId('save-preset-btn'))
-
-    await waitFor(() => expect(screen.getByTestId('save-preset-btn')).toBeEnabled())
-    expect(mockUpdate).not.toHaveBeenCalled()
-  })
-
-  it('offers no objective cap on a scenario that sizes itself by prompt generation', async () => {
-    const generativeScenario = makeScenario({
-      default_run_size: {
-        dataset_size: { kind: 'indeterminate', detail: 'Generated at run time.' },
-        dataset_limit: { state: 'not_applicable' },
-        estimated_attack_count: null,
-        components: [],
-        datasets: [],
-        note: null,
-      },
-    })
-    mockGetScenario.mockResolvedValue(generativeScenario)
-    renderEdit()
-
-    expect(await screen.findByRole('combobox', { name: 'Add dataset' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Edit Maximum objectives' })).not.toBeInTheDocument()
-  })
-
-  it('leaves the editor without saving when cancelled', async () => {
-    const user = userEvent.setup()
-    renderEdit()
-
-    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
-
-    expect(mockUpdate).not.toHaveBeenCalled()
-    expect(mockNavigate).toHaveBeenCalledWith('/registry/scenario-presets')
-  })
-
-  it('returns to the library from the not-found state', async () => {
-    const user = userEvent.setup()
-    mockGet.mockRejectedValue(apiError(404, 'No such preset.'))
-
-    renderEdit()
-
-    await user.click(await screen.findByRole('button', { name: 'Back to presets' }))
-
-    expect(mockNavigate).toHaveBeenCalledWith('/registry/scenario-presets')
-  })
-
-  it('reports a catalog failure that is not a missing preset as an error', async () => {
-    mockListCatalog.mockRejectedValue(apiError(503, 'Preset storage is not configured.'))
-
-    renderEdit()
-
-    expect(await screen.findByTestId('editor-error-state')).toHaveTextContent(
-      'Preset storage is not configured.',
-    )
-  })
 })
 
 describe('ScenarioPresetEditor dataset projection', () => {
@@ -1761,7 +1407,7 @@ describe('ScenarioPresetEditor dynamic parameters', () => {
 
     await screen.findByRole('textbox', { name: 'goals' })
     await user.type(screen.getByRole('textbox', { name: 'Description' }), ' Updated.')
-    await user.click(screen.getByRole('button', { name: 'Save preset' }))
+    await user.click(screen.getByRole('button', { name: 'Save scenario' }))
 
     await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
       'nightly_probe',
@@ -1786,7 +1432,7 @@ describe('ScenarioPresetEditor dynamic parameters', () => {
     const field = await screen.findByRole('textbox', { name: 'goals' })
     await user.clear(field)
     await user.type(field, input)
-    await user.click(screen.getByRole('button', { name: 'Save preset' }))
+    await user.click(screen.getByRole('button', { name: 'Save scenario' }))
 
     await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
       'nightly_probe',
@@ -1811,7 +1457,7 @@ describe('ScenarioPresetEditor dynamic parameters', () => {
     renderEdit()
 
     await user.type(await screen.findByRole('textbox', { name: 'objective' }), 'Test this objective')
-    await user.click(screen.getByRole('button', { name: 'Save preset' }))
+    await user.click(screen.getByRole('button', { name: 'Save scenario' }))
 
     await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
       'nightly_probe',
@@ -1838,7 +1484,7 @@ describe('ScenarioPresetEditor dynamic parameters', () => {
       expect.objectContaining({ scenario_params: { goals: ['Hello, world!'] } }),
       expect.any(AbortSignal),
     ))
-    await user.click(screen.getByRole('button', { name: 'Save preset' }))
+    await user.click(screen.getByRole('button', { name: 'Save scenario' }))
 
     await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
       'nightly_probe',
@@ -1864,7 +1510,7 @@ describe('ScenarioPresetEditor dynamic parameters', () => {
         path: '/registry/scenario-presets/:presetName/edit',
         element: (
           <>
-            <ScenarioPresetEditor mode="edit" />
+            <ScenarioPresetEditor />
             <Link to="/registry/scenario-presets/second/edit">Open second preset</Link>
           </>
         ),
@@ -1884,7 +1530,7 @@ describe('ScenarioPresetEditor dynamic parameters', () => {
     await waitFor(() =>
       expect(screen.getByRole('textbox', { name: 'goals' })).toHaveValue(' Next, goal ')
     )
-    const save = await screen.findByRole('button', { name: 'Save preset' })
+    const save = await screen.findByRole('button', { name: 'Save scenario' })
     await waitFor(() => expect(save).toBeEnabled())
     await user.click(save)
 
@@ -1936,5 +1582,36 @@ describe('ScenarioPresetEditor compatible-only datasets', () => {
 
     // Removing the last dataset leaves an empty list where the stored preset had no sources at all.
     await expectToLeaveWithoutPrompt(user)
+  })
+})
+
+describe('ScenarioPresetEditor dataset loading', () => {
+  it('shows the two-stop loading choice, saves only the scan-level policy, and never loads datasets', async () => {
+    const user = userEvent.setup()
+    jest.mocked(scenariosApi.listCompatibleDatasets).mockResolvedValueOnce({ items: [{
+      name: 'harmbench', selection_key: 'dataset:named:harmbench', loaded: false, provider_available: true,
+      logical_examples: null, seed_pieces: null, objectives: null, modalities: [], harm_categories: [],
+      has_unlabeled_harm_categories: false,
+    }] })
+    mockGet.mockResolvedValue({
+      preset: { ...STORED_PRESET, datasets: { fetch: 'never', sources: [{ name: 'harmbench', fetch: 'always' }] } },
+      version: 'v1',
+      issues: [],
+    })
+    renderEdit()
+
+    const group = await screen.findByRole('radiogroup', { name: 'Dataset loading' })
+    expect(within(group).getAllByRole('radio')).toHaveLength(2)
+    expect(within(group).getByRole('radio', { name: 'Cached' })).toBeChecked()
+    await user.click(within(group).getByRole('radio', { name: 'Regenerate' }))
+    await user.click(screen.getByRole('button', { name: 'Save scenario' }))
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith(
+      STORED_PRESET.name,
+      expect.objectContaining({ datasets: { fetch: 'always', sources: [{ name: 'harmbench' }] } }),
+      'v1',
+    ))
+    expect(scenariosApi.loadDatasets).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: /Load datasets/ })).not.toBeInTheDocument()
   })
 })
