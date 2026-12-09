@@ -682,14 +682,19 @@ async def _wait_for_abandoned_lease_async(*, database: Path, upload_id: UUID) ->
         if loop.time() >= deadline:
             pytest.fail("The dead reservation holder's native lease was never released.")
         await asyncio.sleep(0.01)
-    assert lease.file is not None
-    # Unlock explicitly: closing a handle with an outstanding lock may also release it asynchronously.
-    if os.name == "nt":
-        import msvcrt
+    def _release_probe() -> None:
+        assert lease.file is not None
+        try:
+            # Unlock explicitly: closing an outstanding lock may release it asynchronously.
+            if os.name == "nt":
+                import msvcrt
 
-        lease.file.seek(0)
-        msvcrt.locking(lease.file.fileno(), msvcrt.LK_UNLCK, 1)
-    lease.file.close()
+                lease.file.seek(0)
+                msvcrt.locking(lease.file.fileno(), msvcrt.LK_UNLCK, 1)
+        finally:
+            lease.file.close()
+
+    await asyncio.to_thread(_release_probe)
 
 
 async def test_recovery_proves_process_abandonment_before_reclaiming(
