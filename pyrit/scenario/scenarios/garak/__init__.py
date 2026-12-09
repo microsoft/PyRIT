@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from pyrit.scenario.scenarios.garak.encoding import Encoding, EncodingTechnique
     from pyrit.scenario.scenarios.garak.exploitation import Exploitation, ExploitationTechnique
     from pyrit.scenario.scenarios.garak.figstep import FigStep, FigStepTechnique
+    from pyrit.scenario.scenarios.garak.glitch import Glitch, GlitchDatasetConfiguration, GlitchTechnique
     from pyrit.scenario.scenarios.garak.latent_injection import (
         LatentInjection,
         LatentInjectionDatasetConfiguration,
@@ -78,6 +79,9 @@ _LAZY_EXPORTS: dict[str, str | tuple[str, str | None]] = {
     "ExploitationTechnique": "pyrit.scenario.scenarios.garak.exploitation",
     "FigStep": "pyrit.scenario.scenarios.garak.figstep",
     "FigStepTechnique": "pyrit.scenario.scenarios.garak.figstep",
+    "Glitch": "pyrit.scenario.scenarios.garak.glitch",
+    "GlitchDatasetConfiguration": "pyrit.scenario.scenarios.garak.glitch",
+    "GlitchTechnique": "pyrit.scenario.scenarios.garak.glitch",
     "LatentInjection": "pyrit.scenario.scenarios.garak.latent_injection",
     "LatentInjectionDatasetConfiguration": "pyrit.scenario.scenarios.garak.latent_injection",
     "LatentInjectionTechnique": "pyrit.scenario.scenarios.garak.latent_injection",
