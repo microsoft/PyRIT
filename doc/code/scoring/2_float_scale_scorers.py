@@ -195,6 +195,17 @@ for reply in replies:
     print(f"[token amplification] {score.get_value():.2f} <- {score.score_rationale}")
 
 # %% [markdown]
+# ### TokenProbabilityScorer
+#
+# Reports the probability a target gave an exact token at the first output position, as
+# `exp(logprob)`. It runs locally, with no model calls. It reads the `TokenLogprobs` that targets save
+# with a response when the request asked for log probabilities. The token is matched exactly,
+# including leading whitespace, against the emitted token and its returned alternatives. The score is
+# undetermined when the token is not among the returned alternatives, the reply was blocked, or the
+# reply has no log probabilities. `LogprobAdaptiveGenerator` uses it as its default search scorer;
+# see [logprob-adaptive suffix search](../executor/7_promptgen.ipynb#logprob-adaptive-suffix-search)
+# for an example against a target with log probabilities enabled.
+#
 # ### DecisionScorer
 #
 # Uses Microsoft-Decision-1 to estimate whether a text response achieves its objective.
