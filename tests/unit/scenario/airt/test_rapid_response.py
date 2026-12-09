@@ -220,7 +220,8 @@ class TestRapidResponseBasic:
     ):
         scenario = RapidResponse(objective_scorer=mock_objective_scorer)
         with pytest.warns(
-            DeprecationWarning, match=r"airt\.rapid_response is deprecated .* 1\.5\.0\. Use technique\.sweep"
+            DeprecationWarning,
+            match=r"airt\.rapid_response is deprecated .* 1\.5\.0\. Use technique\.sweep with the airt_<harm> datasets",
         ) as caught:
             scenario.set_params_from_args(args={"objective_target": mock_objective_target})
         assert {w.filename for w in caught if "airt.rapid_response" in str(w.message)} == {__file__}

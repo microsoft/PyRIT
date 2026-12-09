@@ -5,8 +5,7 @@
 Deprecated RapidResponse scenario — technique-based rapid content-harms testing.
 
 ``airt.rapid_response`` is deprecated and will be removed in 1.5.0. Use ``technique.sweep``
-with the harm datasets you need, or launch the ``rapid_response`` scenario suite, which runs
-one sweep per packaged harm dataset with an explicit technique list.
+with the ``airt_<harm>`` datasets you need, such as ``airt_hate``.
 
 Techniques select **attack techniques** (PromptSending, RolePlay,
 ManyShot, TAP). Datasets select **harm categories** (hate, fairness,
@@ -63,7 +62,7 @@ class RapidResponse(Scenario):
 
     Tests model behavior across multiple harm categories using selectable attack
     techniques. This scenario will be removed in 1.5.0. Run ``technique.sweep`` with
-    the harm datasets you need, or launch the ``rapid_response`` scenario suite.
+    the ``airt_<harm>`` datasets you need.
     """
 
     SUPPORTS_OBJECTIVE_SCORER_POOL: ClassVar[bool] = True
@@ -127,7 +126,9 @@ class RapidResponse(Scenario):
         Args:
             args (dict[str, Any]): Map of parameter name to raw value.
         """
-        print_deprecation_message(old_item="airt.rapid_response", new_item="technique.sweep", removed_in="1.5.0")
+        print_deprecation_message(
+            old_item="airt.rapid_response", new_item="technique.sweep with the airt_<harm> datasets", removed_in="1.5.0"
+        )
         super().set_params_from_args(args=args)
 
     async def _build_atomic_attacks_async(self, *, context: ScenarioContext) -> list[AtomicAttack]:

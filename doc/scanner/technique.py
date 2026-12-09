@@ -220,8 +220,7 @@ await output_scenario_async(demo_result)  # type: ignore
 # In the scenario form, select `technique.sweep`, the objective target, one or more datasets,
 # and optional per-dataset and total limits. All registered techniques are selectable; the
 # `light` techniques run when you select none. Readiness reports a missing dataset selection
-# before launch. For the fixed rapid response configuration, launch the
-# `rapid_response` suite under **Scenario suites**; it runs one sweep per harm dataset.
+# before launch.
 #
 # ### Parameters
 #

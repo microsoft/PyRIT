@@ -12,13 +12,17 @@ from unittest.mock import patch
 import pytest
 from unit.mocks import MockPromptTarget
 
+from pyrit.backend.services import ScenarioRunService
 from pyrit.executor.attack import PromptSendingAttack
 from pyrit.memory import SQLiteMemory
 from pyrit.models import (
     AttackSeedGroup,
     DatasetFetchPolicy,
+    DatasetSourceInput,
+    ScenarioDatasetRequest,
     SeedObjective,
 )
+from pyrit.models.catalog import RunScenarioRequest
 from pyrit.registry import AttackTechniqueRegistry, Registry, ScenarioRegistry, ScorerRegistry, TargetRegistry
 from pyrit.scenario import AttackTechnique, AttackTechniqueFactory, DatasetAttackConfiguration, DatasetSource, Scenario
 from pyrit.scenario.scenarios import technique
@@ -186,6 +190,49 @@ async def test_named_populations_share_sampling_with_baseline_and_build_off_loop
     }
     await scenario.run_async()
     assert Counter(target.prompt_sent) == Counter({group.objective.value: 2 for group in baseline.seed_groups})
+
+
+@pytest.mark.usefixtures("block_dataset_provider_lookup")
+async def test_launch_request_prepares_and_resumes_through_the_run_service_async(
+    *, sqlite_instance: SQLiteMemory
+) -> None:
+    TargetRegistry.get_registry_singleton().instances.register(MockPromptTarget(), name="objective")
+    scorer = SubStringScorer(substring="default")
+    ScorerRegistry.get_registry_singleton().instances.register(
+        scorer, name="configured", tags=[ScorerInitializerTags.DEFAULT_OBJECTIVE_SCORER]
+    )
+    await sqlite_instance.add_seeds_to_memory_async(
+        seeds=[SeedObjective(value=f"accuracy example {index}", dataset_name="accuracy") for index in range(2)],
+        added_by="test",
+    )
+    request = RunScenarioRequest(
+        scenario_name="technique.sweep",
+        target_name="objective",
+        techniques=["light_probe", "heavy_probe"],
+        datasets=ScenarioDatasetRequest(sources=[DatasetSourceInput(name="accuracy")]),
+    )
+    service = ScenarioRunService()
+    try:
+        scenario = (await service._prepare_run_async(request=request)).scenario
+        assert isinstance(scenario, Sweep)
+        assert scenario._objective_scorer.get_identifier().hash == scorer.get_identifier().hash
+        baseline, *attacks = scenario._atomic_attacks
+        assert baseline.atomic_attack_name == "baseline"
+        assert sorted(group.objective.value for group in baseline.seed_groups) == [
+            f"accuracy example {index}" for index in range(2)
+        ]
+        assert sorted(attack.technique_name for attack in attacks) == ["heavy_probe", "light_probe"]
+        assert {attack.display_group for attack in attacks} == {"accuracy"}
+
+        result_ids = [scenario._scenario_result_id]
+        stored = (await sqlite_instance.get_scenario_results_async(scenario_result_ids=result_ids))[0]
+        resumed = (await service._prepare_run_async(request=service._restore_launch_request(stored=stored))).scenario
+        assert resumed._scenario_result_id == scenario._scenario_result_id
+        assert [attack.atomic_attack_name for attack in resumed._atomic_attacks] == [
+            attack.atomic_attack_name for attack in scenario._atomic_attacks
+        ]
+    finally:
+        await service.close_async()
 
 
 def test_dynamic_export_refreshes_after_setup_reset() -> None:
