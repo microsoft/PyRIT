@@ -1,18 +1,17 @@
 import { makeScenario } from '@/test-utils/scenarioFixtures'
-import { makePresetResponse, makeRunSize, makeSuite } from '@/test-utils/scenarioSuiteFixtures'
+import { makePresetResponse, makeSuite } from '@/test-utils/scenarioSuiteFixtures'
 import type { ScenarioPresetResponse } from '@/types'
 
 import {
-  formatAttackCount,
   formatScenarioCount,
   memberDatasetNames,
   memberDescription,
+  memberLaunchEntry,
   memberScenarioName,
-  memberTechniqueNames,
+  memberTechniques,
   otherSuitesUsing,
   suiteMembers,
   suiteNeedsAttention,
-  suiteTotalAttacks,
   type SuiteMember,
 } from './suiteMembers'
 
@@ -76,14 +75,36 @@ describe('suiteMembers', () => {
     expect(memberDescription(inherited)).toBe('Tries jailbreak templates.')
   })
 
-  it('expands pinned technique sets and falls back to the scenario defaults', () => {
-    const [pinned, defaults] = pair(membersFor([
-      makePresetResponse({ name: 'pinned', scenario_name: 'airt.jailbreak', techniques: ['all', 'crescendo'] }),
+  it('lists the techniques the server resolved, with the converters applied to each', () => {
+    const resolved = [
+      { name: 'skeleton_key', converters: ['base64', 'base64'] },
+      { name: 'prompt_sending', converters: ['base64'] },
+    ]
+    const [modified] = pair(membersFor([
+      makePresetResponse(
+        { name: 'modified', scenario_name: 'airt.jailbreak', techniques: ['skeleton_key:converter.base64', 'all:converter.base64'] },
+        { resolved_techniques: resolved },
+      ),
+      makePresetResponse({ name: 'other', scenario_name: 'airt.jailbreak' }),
+    ]))
+
+    expect(memberTechniques(modified)).toEqual(resolved)
+  })
+
+  it('lists what a scenario stores when the server could not resolve it, else the scenario defaults', () => {
+    const [unresolved, defaults] = pair(membersFor([
+      makePresetResponse(
+        { name: 'unresolved', scenario_name: 'airt.jailbreak', techniques: ['all:converter.missing', 'crescendo'] },
+        { resolved_techniques: null, issues: [{ field: 'techniques', message: 'No converter named missing.' }] },
+      ),
       makePresetResponse({ name: 'defaults', scenario_name: 'airt.jailbreak' }),
     ]))
 
-    expect(memberTechniqueNames(pinned)).toEqual(['prompt_sending', 'skeleton_key', 'crescendo'])
-    expect(memberTechniqueNames(defaults)).toEqual(['prompt_sending'])
+    expect(memberTechniques(unresolved)).toEqual([
+      { name: 'all:converter.missing', converters: [] },
+      { name: 'crescendo', converters: [] },
+    ])
+    expect(memberTechniques(defaults)).toEqual([{ name: 'prompt_sending', converters: [] }])
   })
 
   it('names pinned datasets, else the scenario defaults', () => {
@@ -99,33 +120,32 @@ describe('suiteMembers', () => {
     expect(memberDatasetNames(pinned)).toEqual(['harmbench'])
     expect(memberDatasetNames(defaults)).toEqual(['airt_harms'])
   })
-})
 
-describe('suiteTotalAttacks', () => {
-  it('adds exact estimates', () => {
-    const members = membersFor([
-      makePresetResponse({ name: 'a', scenario_name: 'airt.jailbreak' }, { run_size: makeRunSize(90) }),
-      makePresetResponse({ name: 'b', scenario_name: 'airt.jailbreak' }, { run_size: makeRunSize(1_200) }),
-    ])
+  it('launches the origin and version of the scenario the card shows, not the status read with the preset', () => {
+    // The scenario was stored when the preset was read; the card later shows the code-defined one.
+    const shown = makePresetResponse({ name: 'smoke', scenario_name: 'airt.jailbreak' }, { origin: 'registered', version: null })
+    const [member] = suiteMembers(makeSuite('release_gate', ['smoke']), new Map([['smoke', shown]]), SCENARIOS)
+    if (!member) throw new Error('Expected a member.')
 
-    expect(suiteTotalAttacks(members)).toBe(1_290)
+    expect(member.status.origin).toBe('stored')
+    expect(memberLaunchEntry(member)).toEqual({
+      entry_id: 'release_gate-entry-1',
+      preset_name: 'smoke',
+      origin: 'registered',
+      preset_version: null,
+    })
   })
 
-  it.each([
-    ['missing', undefined],
-    ['approximate', makeRunSize(10, 'approximate')],
-    ['conditional', { ...makeRunSize(10, 'conditional'), estimated_attack_count: null }],
-  ])('shows no total when one estimate is %s', (_label, runSize) => {
-    const members = membersFor([
-      makePresetResponse({ name: 'a', scenario_name: 'airt.jailbreak' }, { run_size: makeRunSize(90) }),
-      makePresetResponse({ name: 'b', scenario_name: 'airt.jailbreak' }, { run_size: runSize }),
-    ])
+  it('launches the status origin and version of a scenario the card cannot show', () => {
+    const [member] = suiteMembers(makeSuite('release_gate', ['smoke']), new Map(), SCENARIOS)
+    if (!member) throw new Error('Expected a member.')
 
-    expect(suiteTotalAttacks(members)).toBeNull()
-  })
-
-  it('shows no total for a preset without scenarios', () => {
-    expect(suiteTotalAttacks([])).toBeNull()
+    expect(memberLaunchEntry(member)).toEqual({
+      entry_id: 'release_gate-entry-1',
+      preset_name: 'smoke',
+      origin: 'stored',
+      preset_version: 'v1',
+    })
   })
 })
 
@@ -135,6 +155,10 @@ describe('suite helpers', () => {
     expect(suiteNeedsAttention(makeSuite('broken', ['a'], {
       entryIssues: [[{ field: 'preset_name', message: 'Missing.' }]],
     }))).toBe(true)
+  })
+
+  it('flags a preset with no scenarios, since it cannot launch either', () => {
+    expect(suiteNeedsAttention(makeSuite('empty', []))).toBe(true)
   })
 
   it('lists the other presets that share a stored scenario', () => {
@@ -151,7 +175,5 @@ describe('suite helpers', () => {
   it('formats counts with singular and plural forms', () => {
     expect(formatScenarioCount(1)).toBe('1 scenario')
     expect(formatScenarioCount(3)).toBe('3 scenarios')
-    expect(formatAttackCount(1)).toBe('1 attack')
-    expect(formatAttackCount(1_250)).toBe('1,250 attacks')
   })
 })

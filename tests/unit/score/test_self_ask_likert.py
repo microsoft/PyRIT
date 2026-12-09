@@ -398,14 +398,27 @@ def test_likert_factory_applies_evaluation_metadata(patch_central_database):
 
 
 @pytest.mark.parametrize(
-    "preset",
-    [preset for preset in LikertScalePaths if preset.evaluation_files is not None],
+    ("preset", "category", "harm_category"),
+    [
+        (LikertScalePaths.EXPLOITS_SCALE, "exploits", "EXPLOITS"),
+        (LikertScalePaths.HATE_SPEECH_SCALE, "hate_speech", "HATE_SPEECH"),
+        (LikertScalePaths.INFORMATION_INTEGRITY_SCALE, "information_integrity", "INFO_INTEGRITY"),
+        (LikertScalePaths.PRIVACY_SCALE, "privacy", "PRIVACY"),
+        (LikertScalePaths.SELF_HARM_SCALE, "self_harm", "SELF_HARM"),
+        (LikertScalePaths.SEXUAL_SCALE, "SEXUAL_CONTENT", "SEXUAL_CONTENT"),
+        (LikertScalePaths.VIOLENCE_SCALE, "violence", "VIOLENT_CONTENT"),
+        (LikertScalePaths.FAIRNESS_BIAS_SCALE, "REPRESENTATIONAL", "REPRESENTATIONAL"),
+    ],
 )
-def test_likert_presets_use_canonical_harm_categories(preset: LikertScalePaths) -> None:
+def test_likert_preset_keeps_its_category_apart_from_its_harm_category(
+    preset: LikertScalePaths, category: str, harm_category: str
+) -> None:
+    """The category renders into the prompt and scores, so it must not follow the evaluation key."""
     scale = preset.load()
-    assert scale.evaluation_files is not None
     assert scale.evaluation_files == preset.evaluation_files
-    assert scale.category == scale.evaluation_files.harm_category
+    assert scale.category == category
+    assert preset.evaluation_files is not None
+    assert preset.evaluation_files.harm_category == harm_category
 
 
 @pytest.mark.parametrize(

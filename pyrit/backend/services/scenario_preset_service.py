@@ -16,6 +16,7 @@ from pyrit.backend.models import (
 )
 from pyrit.backend.services.scenario_service import get_scenario_service
 from pyrit.models import (
+    PresetTechnique,
     ResolveScenarioPresetRequest,
     ScenarioPreset,
     ScenarioRunSizeEstimate,
@@ -24,7 +25,13 @@ from pyrit.models import (
 from pyrit.models.catalog import (
     RunScenarioRequest,
 )
-from pyrit.registry import ScenarioPresetRegistry, resolve_scenario_preset_run_request
+from pyrit.registry import (
+    ScenarioPresetRegistry,
+    ScenarioRegistry,
+    bind_preset_objective_scorer,
+    resolve_scenario_preset_run_request,
+)
+from pyrit.scenario.core import resolve_preset_techniques
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +43,9 @@ class ScenarioPresetService:
     The registry owns preset storage, validation, and version-checked resolution, so this
     service adds only what the HTTP layer needs on top of it: it runs the registry's
     synchronous file and blob I/O on a worker thread so a directory listing cannot block
-    the event loop, and it attaches run-size estimates, which are the one part of a preset
-    response that has to be computed by the backend rather than read from storage.
+    the event loop, and it attaches what the library resolves each preset to: its advisory
+    issues, the techniques a run executes, its bound objective scorer, and, on request,
+    run-size estimates.
     """
 
     async def list_presets_async(self, *, include_estimates: bool = False) -> ScenarioPresetListResponse:
@@ -149,9 +157,29 @@ class ScenarioPresetService:
         Raises:
             ScenarioPresetConflictError: If the stored version no longer matches the version
                 the caller supplied.
+            ValueError: If the launch does not override a preset scorer that the scenario
+                cannot use or this deployment does not register. The launch's initializers
+                do not run here, so a scorer only they would register is rejected.
         """
-        stored = await asyncio.to_thread(
-            ScenarioPresetRegistry.get_registry_singleton().resolve_preset,
+        return await asyncio.to_thread(ScenarioPresetService._read_and_resolve, name=name, launch=launch)
+
+    @staticmethod
+    def _read_and_resolve(*, name: str, launch: ResolveScenarioPresetRequest) -> RunScenarioRequest | None:
+        """
+        Read one preset and resolve its run request in one worker-thread hop.
+
+        Resolution reads the scenario and scorer registries, which take locks and can
+        rebuild their catalogs, so it runs off the event loop together with the read.
+
+        Args:
+            name (str): The preset name.
+            launch (ResolveScenarioPresetRequest): The target and execution fields for this launch.
+
+        Returns:
+            RunScenarioRequest | None: The resolved run request, or None if nothing usable
+            is stored under *name*.
+        """
+        stored = ScenarioPresetRegistry.get_registry_singleton().resolve_preset(
             name=name,
             expected_version=launch.expected_version,
         )
@@ -172,11 +200,8 @@ class ScenarioPresetService:
             list[ScenarioPresetResponse]: Every readable preset, sorted by name.
         """
         return [
-            ScenarioPresetResponse(
-                preset=entry.preset,
-                origin=entry.origin,
-                version=entry.version,
-                issues=registry.check_preset(preset=entry.preset),
+            ScenarioPresetService._describe(
+                registry=registry, preset=entry.preset, version=entry.version, origin=entry.origin
             )
             for entry in registry.list_presets()
         ]
@@ -186,7 +211,7 @@ class ScenarioPresetService:
         *, preset: ScenarioPreset, version: str | None, origin: Literal["stored", "registered"]
     ) -> ScenarioPresetResponse:
         """
-        Attach advisory issues to a preset.
+        Describe one preset on a worker thread.
 
         Args:
             preset (ScenarioPreset): The preset to describe.
@@ -197,8 +222,45 @@ class ScenarioPresetService:
         Returns:
             ScenarioPresetResponse: The wire representation of the preset.
         """
-        issues = await asyncio.to_thread(ScenarioPresetRegistry.get_registry_singleton().check_preset, preset=preset)
-        return ScenarioPresetResponse(preset=preset, origin=origin, version=version, issues=issues)
+        return await asyncio.to_thread(
+            ScenarioPresetService._describe,
+            registry=ScenarioPresetRegistry.get_registry_singleton(),
+            preset=preset,
+            version=version,
+            origin=origin,
+        )
+
+    @staticmethod
+    def _describe(
+        *,
+        registry: ScenarioPresetRegistry,
+        preset: ScenarioPreset,
+        version: str | None,
+        origin: Literal["stored", "registered"],
+    ) -> ScenarioPresetResponse:
+        """
+        Attach advisory issues, the techniques a run executes, and the bound objective scorer to a preset.
+
+        All three resolve the preset against the live registries, so callers run this off the event loop.
+
+        Args:
+            registry (ScenarioPresetRegistry): The registry that checks the preset.
+            preset (ScenarioPreset): The preset to describe.
+            version (str | None): The version of the document it was read from, or None
+                for a preset registered in code.
+            origin (Literal["stored", "registered"]): Which layer contributed the preset.
+
+        Returns:
+            ScenarioPresetResponse: The wire representation of the preset.
+        """
+        return ScenarioPresetResponse(
+            preset=preset,
+            origin=origin,
+            version=version,
+            issues=registry.check_preset(preset=preset),
+            resolved_techniques=_resolve_techniques(preset=preset),
+            objective_scorer=bind_preset_objective_scorer(preset=preset),
+        )
 
     async def _estimate_run_size_async(self, *, preset: ScenarioPreset) -> ScenarioRunSizeEstimate | None:
         """
@@ -227,6 +289,27 @@ class ScenarioPresetService:
         except Exception:
             logger.debug("Could not size scenario preset '%s'", preset.name, exc_info=True)
             return None
+
+
+def _resolve_techniques(*, preset: ScenarioPreset) -> list[PresetTechnique] | None:
+    """
+    Resolve the techniques a run of *preset* executes against its registered scenario.
+
+    Args:
+        preset (ScenarioPreset): The preset to resolve.
+
+    Returns:
+        list[PresetTechnique] | None: The techniques with their converters, or None when the
+        scenario or a technique does not resolve here, which the preset's issues report.
+    """
+    metadata = ScenarioRegistry.get_registry_singleton().get_registered_class_metadata(preset.scenario_name)
+    if metadata is None:
+        return None
+    return resolve_preset_techniques(
+        tokens=preset.techniques,
+        technique_class=metadata.technique_class,
+        scenario_name=metadata.registry_name,
+    )
 
 
 @lru_cache(maxsize=1)

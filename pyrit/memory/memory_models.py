@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Literal, Self, TypeVar, assert_never, get_args, get_origin
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, TypeAdapter
 from sqlalchemy import (
     ARRAY,
     INTEGER,
@@ -105,6 +105,7 @@ LEGACY_PYRIT_VERSION = "<0.10.0"
 #: ``conversation_id`` validator checks it on every assignment, including updates.
 CONVERSATION_ID_MAX_LENGTH = 128
 _LEGACY_UNSUPPORTED_ATTACK_IDENTIFIER_KEY = "__pyrit_legacy_unsupported_identifier__"
+_DISPLAY_GROUP_MAP_ADAPTER: TypeAdapter[dict[str, str] | None] = TypeAdapter(dict[str, str] | None)
 
 
 def _bounded_conversation_id(  # pyrit-keyword-only-exempt SQLAlchemy @validates callback
@@ -483,6 +484,7 @@ class FindingEntry(Base):
         CustomUUID, ForeignKey(f"{OperationEntry.__tablename__}.id"), nullable=False
     )
     title: Mapped[str] = mapped_column(Unicode, nullable=False)
+    version: Mapped[int] = mapped_column(INTEGER, nullable=False, default=1, server_default="1")
     # Binary collation keeps SQL Server from merging severities that differ only in case or accents, as SQLite does.
     severity: Mapped[str] = mapped_column(
         Unicode().with_variant(Unicode(collation="Latin1_General_100_BIN2"), "mssql"), nullable=False
@@ -501,6 +503,7 @@ class FindingEntry(Base):
         self.id = validated.id
         self.operation_id = validated.operation_id
         self.created_at = validated.created_at.astimezone(UTC)
+        self.version = 1
         self.set_fields(validated)
         self.set_paths(validated.paths)
 
@@ -542,6 +545,7 @@ class FindingEntry(Base):
             parent_finding_id=self.parent_finding_id,
             demonstrated=self.demonstrated,
             paths=self.get_paths(),
+            version=self.version,
         )
 
 
@@ -2276,6 +2280,18 @@ class AttackResultEntry(Base):
             mssql_include=["labels"],
             info={"dialect": "mssql"},
         ).ddl_if(dialect="mssql"),
+        Index(
+            "ix_AttackResultEntries_analytics_operation_id_labels_sqlite",
+            "operation_id",
+            "labels",
+            info={"dialect": "sqlite"},
+        ).ddl_if(dialect="sqlite"),
+        Index(
+            "ix_AttackResultEntries_analytics_operation_id_labels_mssql",
+            "operation_id",
+            mssql_include=["labels"],
+            info={"dialect": "mssql"},
+        ).ddl_if(dialect="mssql"),
         # Serves the PARTITION BY conversation_id dedup window in _query_paginated_attack_results.
         Index(
             "ix_AttackResultEntries_conversation_timestamp_id",
@@ -2813,7 +2829,7 @@ class ScenarioResultEntry(Base):
         # Deserialize display_group_map if stored
         display_group_map: dict[str, str] | None = None
         if self.display_group_map_json:
-            display_group_map = json.loads(self.display_group_map_json)
+            display_group_map = _DISPLAY_GROUP_MAP_ADAPTER.validate_json(self.display_group_map_json)
 
         return ScenarioResult(
             id=self.id,

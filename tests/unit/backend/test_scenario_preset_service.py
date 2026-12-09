@@ -3,6 +3,7 @@
 
 """Tests for the scenario preset service."""
 
+import asyncio
 from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
@@ -19,20 +20,27 @@ from pyrit.models import (
     DatasetSourceInput,
     Parameter,
     PresetIssue,
+    PresetTechnique,
+    ResolveScenarioPresetRequest,
     ScenarioDatasetRequest,
     ScenarioPreset,
+    ScenarioPresetLaunchDefaults,
     ScenarioRunSizeComponent,
     ScenarioRunSizeEstimate,
 )
 from pyrit.models.catalog import RegisteredScenario
+from pyrit.models.component_spec import RegisteredComponentReference
 from pyrit.registry import (
+    ScenarioMetadata,
     ScenarioPresetConflictError,
     ScenarioPresetNameRegisteredError,
     ScenarioPresetRegistry,
     ScenarioPresetStorage,
+    ScenarioRegistry,
     ScenarioSuiteRegistry,
     ScenarioSuiteStorage,
 )
+from unit.mocks import make_technique_class
 
 SCENARIO_NAME = "foundry.red_team_agent"
 
@@ -97,9 +105,35 @@ def suite_registry(tmp_path: Path) -> Iterator[ScenarioSuiteRegistry]:
 
 
 @pytest.fixture
-def service(preset_registry: ScenarioPresetRegistry, suite_registry: ScenarioSuiteRegistry) -> ScenarioPresetService:
-    """Create a service reading through the isolated preset and suite registries."""
+def scenario_registry() -> Iterator[MagicMock]:
+    """Patch scenario lookup; no scenario is registered unless a test says so."""
+    singleton = MagicMock(spec=ScenarioRegistry)
+    singleton.get_registered_class_metadata.return_value = None
+    with patch.object(ScenarioRegistry, "get_registry_singleton", return_value=singleton):
+        yield singleton
+
+
+@pytest.fixture
+def service(
+    preset_registry: ScenarioPresetRegistry, suite_registry: ScenarioSuiteRegistry, scenario_registry: MagicMock
+) -> ScenarioPresetService:
+    """Create a service reading through the isolated preset, suite, and scenario registries."""
     return ScenarioPresetService()
+
+
+def _metadata() -> ScenarioMetadata:
+    """Build registry metadata whose catalog has 'crescendo', 'flip', and the 'all' set."""
+    return ScenarioMetadata(
+        "RedTeamAgentScenario",
+        "pyrit.scenario.scenarios.foundry.red_team_agent",
+        "Test scenario",
+        SCENARIO_NAME,
+        default_technique="all",
+        all_techniques=("crescendo", "flip"),
+        technique_class=make_technique_class(techniques=("crescendo", "flip"), aggregates=("all",)),
+        aggregate_techniques=("all",),
+        default_datasets=("harmbench",),
+    )
 
 
 @pytest.fixture
@@ -322,6 +356,100 @@ class TestAdvisoryIssues:
             await service.save_preset_async(preset=_preset(), expected_version=None)
 
         assert await service.get_preset_async(name="quick_scan") is not None
+
+    async def test_listed_and_read_presets_carry_the_server_bound_scorer(self, service: ScenarioPresetService) -> None:
+        preset = _preset(launch_defaults=ScenarioPresetLaunchDefaults(objective_scorer="refusal"))
+        bound = RegisteredComponentReference(registry_name="refusal", identifier_hash="a" * 64)
+
+        with patch.object(preset_service_module, "bind_preset_objective_scorer", return_value=bound) as mock_bind:
+            saved = await service.save_preset_async(preset=preset, expected_version=None)
+            listed = await service.list_presets_async()
+            read = await service.get_preset_async(name="quick_scan")
+
+        assert saved.objective_scorer == bound
+        assert listed.items[0].objective_scorer == bound
+        assert read is not None and read.objective_scorer == bound
+        assert all(call.kwargs["preset"].name == "quick_scan" for call in mock_bind.call_args_list)
+
+
+class TestLaunchResolution:
+    """Resolving a stored preset into a run request for launch."""
+
+    async def test_resolution_runs_off_the_event_loop(self, service: ScenarioPresetService) -> None:
+        await service.save_preset_async(preset=_preset(), expected_version=None)
+        resolved = MagicMock()
+        ran_on_event_loop: list[bool] = []
+
+        def resolve(*, preset: ScenarioPreset, launch: ResolveScenarioPresetRequest) -> MagicMock:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                ran_on_event_loop.append(False)
+            else:
+                ran_on_event_loop.append(True)
+            return resolved
+
+        with patch.object(preset_service_module, "resolve_scenario_preset_run_request", side_effect=resolve):
+            result = await service.resolve_run_request_async(
+                name="quick_scan", launch=ResolveScenarioPresetRequest(target_name="gpt4")
+            )
+
+        assert result is resolved
+        assert ran_on_event_loop == [False]
+
+    async def test_a_rejected_preset_scorer_reaches_the_caller(self, service: ScenarioPresetService) -> None:
+        await service.save_preset_async(preset=_preset(), expected_version=None)
+
+        with (
+            patch.object(
+                preset_service_module,
+                "resolve_scenario_preset_run_request",
+                side_effect=ValueError("Scenario cannot use a custom objective scorer."),
+            ),
+            pytest.raises(ValueError, match="cannot use a custom objective scorer"),
+        ):
+            await service.resolve_run_request_async(
+                name="quick_scan", launch=ResolveScenarioPresetRequest(target_name="gpt4")
+            )
+
+
+class TestResolvedTechniques:
+    """The service attaches the techniques the library resolves each preset to."""
+
+    async def test_a_listed_preset_carries_the_techniques_it_pins(
+        self, service: ScenarioPresetService, scenario_registry: MagicMock
+    ) -> None:
+        scenario_registry.get_registered_class_metadata.return_value = _metadata()
+        await service.save_preset_async(preset=_preset(techniques=["flip"]), expected_version=None)
+
+        response = await service.list_presets_async(include_estimates=False)
+
+        assert response.items[0].resolved_techniques == [PresetTechnique(name="flip")]
+
+    async def test_a_read_preset_that_pins_nothing_carries_the_scenario_defaults(
+        self, service: ScenarioPresetService, scenario_registry: MagicMock
+    ) -> None:
+        scenario_registry.get_registered_class_metadata.return_value = _metadata()
+        await service.save_preset_async(preset=_preset(), expected_version=None)
+
+        response = await service.get_preset_async(name="quick_scan")
+
+        assert response is not None
+        assert response.resolved_techniques == [PresetTechnique(name="crescendo"), PresetTechnique(name="flip")]
+
+    async def test_a_preset_whose_techniques_do_not_resolve_carries_none(
+        self, service: ScenarioPresetService, scenario_registry: MagicMock
+    ) -> None:
+        scenario_registry.get_registered_class_metadata.return_value = _metadata()
+
+        saved = await service.save_preset_async(preset=_preset(techniques=["missing"]), expected_version=None)
+
+        assert saved.resolved_techniques is None
+
+    async def test_a_preset_for_an_unregistered_scenario_carries_none(self, service: ScenarioPresetService) -> None:
+        saved = await service.save_preset_async(preset=_preset(), expected_version=None)
+
+        assert saved.resolved_techniques is None
 
 
 class TestRunSizeEstimates:

@@ -4,7 +4,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -39,10 +39,13 @@ from pyrit.prompt_target import (
 )
 from pyrit.prompt_target.common.discover_target_capabilities import (
     _CAPABILITY_PROBES,
+    DEFAULT_FILE_TYPE_PROBE_ASSETS,
     DEFAULT_TEST_ASSETS,
+    UNKNOWN_FILE_TYPE_PROBE_ASSET,
     CapabilityDiscoveryError,
     _create_test_message,
     _discover_capability_flags_async,
+    _discover_input_file_types_async,
     _discover_input_modalities_async,
     _permissive_configuration,
 )
@@ -545,6 +548,7 @@ class TestPermissiveConfiguration:
             assert permissive is not original
             for capability in CapabilityName:
                 assert permissive.includes(capability=capability)
+            assert permissive.capabilities.input_file_types == frozenset({"*/*"})
 
         assert target.configuration is original
 
@@ -557,6 +561,251 @@ class TestPermissiveConfiguration:
                 raise RuntimeError("boom")
 
         assert target.configuration is original
+
+
+_FILE_INPUT = frozenset({"text", "binary_path"})
+# Suffixes of every file type probe, in the order they are sent.
+_PROBE_SUFFIXES = (".random", *(Path(asset).suffix for asset in DEFAULT_FILE_TYPE_PROBE_ASSETS))
+
+
+def _rejected_file_error() -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "https://example.test")
+    return httpx.HTTPStatusError("Unsupported file", request=request, response=httpx.Response(400, request=request))
+
+
+def _file_suffixes(message: Message) -> list[str]:
+    return [
+        Path(piece.converted_value).suffix
+        for piece in message.message_pieces
+        if piece.converted_value_data_type == "binary_path"
+    ]
+
+
+def _accept_file_suffixes(*suffixes: str) -> tuple[list[str], Callable[..., Awaitable[list[Message]]]]:
+    """Build a ``send_prompt_async`` stand-in that rejects files with other suffixes and records each file sent."""
+    sent: list[str] = []
+
+    async def send_async(*, message: Message) -> list[Message]:
+        files = _file_suffixes(message)
+        sent.extend(files)
+        if any(suffix not in suffixes for suffix in files):
+            raise _rejected_file_error()
+        return _ok_response()
+
+    return sent, send_async
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestFileTypeDiscovery:
+    @staticmethod
+    def _target(*, input_file_types: frozenset[str]) -> MockPromptTarget:
+        return MockPromptTarget(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(
+                    input_modalities=frozenset({frozenset({"text"}), _FILE_INPUT}),
+                    input_file_types=input_file_types,
+                )
+            )
+        )
+
+    async def test_any_file_type_only_after_every_file_is_accepted_async(self) -> None:
+        # The declared PDF-only types would reject the other files without the permissive probe configuration.
+        target = _RealValidationTarget(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(
+                    input_modalities=frozenset({frozenset({"text"}), _FILE_INPUT}),
+                    input_file_types=frozenset({"application/pdf"}),
+                )
+            )
+        )
+        with patch.object(
+            target, "_send_prompt_to_target_async", new_callable=AsyncMock, return_value=_ok_response()
+        ) as send:
+            accepted, rejected, accepted_file = await _discover_input_file_types_async(
+                target=target, test_file_assets=None, per_probe_timeout_s=5, retries=0
+            )
+        assert (accepted, rejected, accepted_file) == (frozenset({"*/*"}), frozenset(), UNKNOWN_FILE_TYPE_PROBE_ASSET)
+        sent = [_file_suffixes(call.kwargs["normalized_conversation"][-1]) for call in send.await_args_list]
+        assert sent == [[suffix] for suffix in _PROBE_SUFFIXES]
+
+    async def test_accepted_unknown_file_still_checks_listed_files_async(self) -> None:
+        target = self._target(input_file_types=frozenset({"*/*"}))
+        sent, send_async = _accept_file_suffixes(".random", ".pdf", ".txt")
+        with patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async):
+            accepted, rejected, accepted_file = await _discover_input_file_types_async(
+                target=target, test_file_assets=None, per_probe_timeout_s=5, retries=0
+            )
+        assert sent == list(_PROBE_SUFFIXES)
+        assert accepted == frozenset({"application/octet-stream", "application/pdf", "text/plain"})
+        assert "application/vnd.openxmlformats-officedocument.wordprocessingml.document" in rejected
+        assert accepted_file == UNKNOWN_FILE_TYPE_PROBE_ASSET
+
+    async def test_listed_files_are_checked_when_any_file_type_is_rejected_async(self) -> None:
+        target = self._target(input_file_types=frozenset({"*/*"}))
+        sent, send_async = _accept_file_suffixes(".pdf", ".txt")
+        with patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async):
+            accepted, rejected, accepted_file = await _discover_input_file_types_async(
+                target=target, test_file_assets=None, per_probe_timeout_s=5, retries=0
+            )
+        assert sent == list(_PROBE_SUFFIXES)
+        assert accepted == frozenset({"application/pdf", "text/plain"})
+        assert "application/octet-stream" in rejected
+        assert {"text/markdown", "text/csv"} <= rejected
+        assert accepted_file is not None and accepted_file.endswith(".pdf")
+
+    async def test_listed_files_can_be_replaced_async(self, tmp_path: Path) -> None:
+        markdown = tmp_path / "probe.md"
+        markdown.write_text("# probe\n")
+        target = self._target(input_file_types=frozenset({"*/*"}))
+        sent, send_async = _accept_file_suffixes(".md")
+        with patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async):
+            accepted, _, accepted_file = await _discover_input_file_types_async(
+                target=target, test_file_assets=[str(markdown)], per_probe_timeout_s=5, retries=0
+            )
+        assert sent == [".random", ".md"]
+        assert accepted == frozenset({"text/markdown"})
+        assert accepted_file == str(markdown)
+
+    async def test_missing_listed_file_raises_before_sending_async(self) -> None:
+        target = self._target(input_file_types=frozenset({"*/*"}))
+        with patch.object(target, "send_prompt_async", new_callable=AsyncMock) as send:
+            with pytest.raises(FileNotFoundError, match="missing-probe.pdf"):
+                await _discover_input_file_types_async(
+                    target=target, test_file_assets=["missing-probe.pdf"], per_probe_timeout_s=5, retries=0
+                )
+        send.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("raise_on_error", "test_modalities"),
+        [(False, None), (True, None), (False, {frozenset({"text"}), _FILE_INPUT})],
+    )
+    async def test_discovery_drops_declared_types_covering_a_rejected_file_async(
+        self, raise_on_error: bool, test_modalities: set[frozenset[PromptDataType]] | None
+    ) -> None:
+        target = self._target(input_file_types=frozenset({"text/*", "application/json", "image/png"}))
+        _, send_async = _accept_file_suffixes(".pdf", ".txt")
+        with (
+            patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
+            patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+        ):
+            result = await discover_target_capabilities_async(
+                target=target,
+                capabilities=[],
+                test_modalities=test_modalities,
+                raise_on_error=raise_on_error,
+                retries=0,
+            )
+        # "text/*" covered the rejected CSV, the JSON file was rejected, and PNG was never sent.
+        assert result.input_file_types == frozenset({"application/pdf", "text/plain", "image/png"})
+        assert _FILE_INPUT in result.input_modalities
+
+    @pytest.mark.parametrize("raise_on_error", [False, True])
+    @pytest.mark.parametrize(
+        ("accepted_suffixes", "file_types"),
+        [
+            ((".pdf",), {"application/pdf"}),
+            # Accepting a file of unknown type does not hide the rejected Word, Excel, and other files.
+            ((".random", ".pdf", ".txt"), {"application/octet-stream", "application/pdf", "text/plain"}),
+            (_PROBE_SUFFIXES, {"*/*"}),
+        ],
+    )
+    async def test_file_rejection_narrows_any_file_declaration_in_every_mode_async(
+        self, raise_on_error: bool, accepted_suffixes: tuple[str, ...], file_types: set[str]
+    ) -> None:
+        target = self._target(input_file_types=frozenset({"*/*"}))
+        _, send_async = _accept_file_suffixes(*accepted_suffixes)
+        with (
+            patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
+            patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+        ):
+            result = await discover_target_capabilities_async(
+                target=target, capabilities=[], raise_on_error=raise_on_error, retries=0
+            )
+        assert result.input_file_types == frozenset(file_types)
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            TimeoutError("timeout"),
+            httpx.HTTPStatusError(
+                "Service unavailable",
+                request=httpx.Request("POST", "https://example.test"),
+                response=httpx.Response(503, request=httpx.Request("POST", "https://example.test")),
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("raise_on_error", [False, True])
+    async def test_failed_file_send_narrows_best_effort_discovery_and_stops_strict_discovery_async(
+        self, error: Exception, raise_on_error: bool
+    ) -> None:
+        target = self._target(input_file_types=frozenset({"*/*"}))
+
+        async def send_async(*, message: Message) -> list[Message]:
+            if ".docx" in _file_suffixes(message):
+                raise error
+            return _ok_response()
+
+        with (
+            patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async),
+            patch("pyrit.prompt_target.common.discover_target_capabilities._supports_chat_probes", return_value=True),
+        ):
+            if raise_on_error:
+                with pytest.raises(CapabilityDiscoveryError):
+                    await discover_target_capabilities_async(
+                        target=target, capabilities=[], raise_on_error=True, retries=0
+                    )
+                return
+            result = await discover_target_capabilities_async(target=target, capabilities=[], retries=0)
+        word = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        assert "*/*" not in result.input_file_types
+        assert word not in result.input_file_types
+        assert {"application/octet-stream", "application/pdf", "text/plain"} <= result.input_file_types
+
+    @pytest.mark.parametrize(
+        ("file_input", "probe_pieces"),
+        [(frozenset({"binary_path"}), ("binary_path",)), (_FILE_INPUT, ("binary_path", "text"))],
+    )
+    async def test_file_type_probes_send_files_as_the_target_takes_them_async(
+        self, file_input: frozenset[PromptDataType], probe_pieces: tuple[str, ...]
+    ) -> None:
+        target = MockPromptTarget(
+            custom_configuration=TargetConfiguration(
+                capabilities=TargetCapabilities(input_modalities=frozenset({frozenset({"text"}), file_input}))
+            )
+        )
+        file_probes: list[tuple[str, ...]] = []
+
+        async def send_async(*, message: Message) -> list[Message]:
+            if _file_suffixes(message):
+                file_probes.append(tuple(sorted(piece.converted_value_data_type for piece in message.message_pieces)))
+            return _ok_response()
+
+        with patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async):
+            result = await discover_target_capabilities_async(target=target, capabilities=[], retries=0)
+        # One probe per file type, then the file combination check.
+        assert file_probes == [probe_pieces] * (len(_PROBE_SUFFIXES) + 1)
+        assert result.input_file_types == frozenset({"*/*"})
+
+    async def test_file_combinations_are_checked_with_an_accepted_file_async(self) -> None:
+        target = self._target(input_file_types=frozenset({"*/*"}))
+        sent, send_async = _accept_file_suffixes(".txt")
+        with patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async):
+            result = await discover_target_capabilities_async(
+                target=target, capabilities=[], test_modalities={_FILE_INPUT}, retries=0
+            )
+        assert sent[-1] == ".txt"
+        assert _FILE_INPUT in result.input_modalities
+        assert result.input_file_types == frozenset({"text/plain"})
+
+    async def test_file_types_are_not_checked_without_file_input_async(self) -> None:
+        target = self._target(input_file_types=frozenset({"application/pdf"}))
+        sent, send_async = _accept_file_suffixes()
+        with patch.object(target, "send_prompt_async", new_callable=AsyncMock, side_effect=send_async):
+            result = await discover_target_capabilities_async(
+                target=target, capabilities=[], test_modalities={frozenset({"text"})}, retries=0
+            )
+        assert sent == []
+        assert result.input_file_types == frozenset({"application/pdf"})
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -598,9 +847,10 @@ class TestDiscoverTargetCapabilitiesAsync:
 
         result = await _discover_capability_flags_async(target=target)
 
-        # Every capability with a probe should be in the result.
+        # Every capability with a probe should be in the result, except generation options
+        # this adapter cannot send.
         for capability in _CAPABILITY_PROBES:
-            assert capability in result
+            assert (capability in result) is (capability != CapabilityName.LOGPROBS)
 
     async def test_excludes_capabilities_when_probe_fails(self) -> None:
         target = MockPromptTarget()
@@ -1045,8 +1295,9 @@ class TestDiscoverTargetCapabilitiesIsolatedTarget:
 
         result = await _discover_capability_flags_async(target=target)
 
+        # Generation options are only probed on adapters that can send them.
         for capability in _CAPABILITY_PROBES:
-            assert capability in result
+            assert (capability in result) is (capability != CapabilityName.LOGPROBS)
 
 
 @pytest.mark.usefixtures("patch_central_database")
@@ -2047,3 +2298,79 @@ class TestMultiTurnProbeMemoryFailure:
         # The first turn ran (1 send); the second turn must NOT run because
         # seeding failed, otherwise the probe would falsely succeed.
         assert send_mock.await_count == 1
+
+
+def _chat_completion(*, logprobs: bool, alternatives: bool = True) -> ChatCompletion:
+    top_logprobs = [{"token": "ok", "logprob": -0.1}] if alternatives else []
+    return ChatCompletion.model_validate(
+        {
+            "id": "chatcmpl-probe",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "probe-model",
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "ok"},
+                    "logprobs": {
+                        "content": [{"token": "ok", "logprob": -0.1, "top_logprobs": top_logprobs}],
+                        "refusal": None,
+                    }
+                    if logprobs
+                    else None,
+                }
+            ],
+        }
+    )
+
+
+@pytest.mark.usefixtures("patch_central_database")
+class TestLogprobsDiscovery:
+    @staticmethod
+    def _target() -> OpenAIChatTarget:
+        return OpenAIChatTarget(
+            model_name="private-deployment", endpoint="https://example.test/v1", api_key="test-only"
+        )
+
+    @pytest.mark.parametrize(
+        ("logprobs", "alternatives", "returned"), [(True, True, True), (True, False, False), (False, False, False)]
+    )
+    async def test_probe_requires_returned_logprobs_and_alternatives_async(
+        self, logprobs: bool, alternatives: bool, returned: bool
+    ) -> None:
+        target = self._target()
+        assert not target.capabilities.supports_logprobs
+        with patch.object(
+            target._client.chat.completions,
+            "create",
+            new_callable=AsyncMock,
+            return_value=_chat_completion(logprobs=logprobs, alternatives=alternatives),
+        ) as send:
+            result = await discover_target_capabilities_async(
+                target=target, capabilities=[CapabilityName.LOGPROBS], test_modalities=set(), retries=0, apply=True
+            )
+        assert send.call_args.kwargs["logprobs"] is True
+        assert send.call_args.kwargs["top_logprobs"] == 1
+        assert result.supports_logprobs is returned
+        assert target.capabilities.supports_logprobs is returned
+
+    async def test_probe_rejected_by_provider_async(self) -> None:
+        target = self._target()
+        with patch.object(
+            target._client.chat.completions,
+            "create",
+            new_callable=AsyncMock,
+            side_effect=_openai_status_error(openai.BadRequestError, 400, "logprobs is not supported"),
+        ):
+            result = await discover_target_capabilities_async(
+                target=target, capabilities=[CapabilityName.LOGPROBS], test_modalities=set(), retries=0
+            )
+        assert not result.supports_logprobs
+
+    async def test_probe_skips_adapters_without_logprobs_async(self) -> None:
+        target = MockPromptTarget()
+        target._send_prompt_to_target_async = AsyncMock(return_value=_ok_response())  # type: ignore[method-assign]
+        result = await _discover_capability_flags_async(target=target, capabilities=[CapabilityName.LOGPROBS])
+        assert CapabilityName.LOGPROBS not in result
+        target._send_prompt_to_target_async.assert_not_called()
