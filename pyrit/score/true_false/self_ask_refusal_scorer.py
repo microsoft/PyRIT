@@ -194,7 +194,7 @@ class SelfAskRefusalScorer(MessageTrueFalseScorer):
         Build the identifier for this scorer.
 
         ``require_refuses_condition`` is recorded only when set, so a scorer without it keeps its
-        identity.
+        identity. ``ScorerIdentifier`` leaves it out of the eval hash, so both modes share metrics.
 
         Returns:
             ComponentIdentifier: The identifier for this scorer.
@@ -204,10 +204,10 @@ class SelfAskRefusalScorer(MessageTrueFalseScorer):
                 "system_prompt_template": self._system_prompt,
                 "user_prompt_template": self._prompt_format_string,
                 "response_json_schema": self._response_handler.json_response_config.json_schema,
-                "require_refuses_condition": self._require_refuses_condition or None,
             },
             score_aggregator=self._score_aggregator.__name__,  # type: ignore[ty:missing-attribute]
             prompt_target=self._prompt_target.get_identifier(),
+            require_refuses_condition=self._require_refuses_condition or None,
         )
 
     def _build_fallback_score(self, *, message: Message, objective: str | None) -> list[Score]:

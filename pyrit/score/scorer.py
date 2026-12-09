@@ -677,6 +677,7 @@ class Scorer(Identifiable, abc.ABC):
         prompt_target: ComponentIdentifier | None = None,
         sub_scorers: list[ComponentIdentifier] | None = None,
         children: dict[str, ComponentIdentifier] | None = None,
+        require_refuses_condition: bool | None = None,
     ) -> ComponentIdentifier:
         """
         Construct the scorer identifier.
@@ -701,6 +702,8 @@ class Scorer(Identifiable, abc.ABC):
                 composite wraps, promoted to ``ScorerIdentifier.sub_scorers``.
             children (dict[str, ComponentIdentifier] | None): Additional component
                 dependencies not covered by the promoted child slots.
+            require_refuses_condition (bool | None): Whether a refusal scorer judges only objectives
+                that declare ``Refuses``, promoted to ``ScorerIdentifier.require_refuses_condition``.
 
         Returns:
             ComponentIdentifier: The identifier for this scorer.
@@ -713,6 +716,7 @@ class Scorer(Identifiable, abc.ABC):
             prompt_target=prompt_target,
             sub_scorers=sub_scorers,
             children=children,
+            require_refuses_condition=require_refuses_condition,
         )
 
     async def score_async(
