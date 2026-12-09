@@ -51,6 +51,7 @@ from pyrit.models import (
     Parameter,
     RegistryReference,
     ScenarioDatasetOptions,
+    ScenarioDatasetPreparation,
     ScenarioDatasetRequest,
     ScenarioDatasetSettings,
     ScenarioDatasetSizeCap,
@@ -104,6 +105,7 @@ from pyrit.scenario.core.dataset_configuration import (
     DatasetSource,
     DatasetSourceKind,
     MissingDatasetError,
+    _without_fetch_deprecation,
     prepare_configurations_async,
 )
 from pyrit.scenario.core.dataset_overrides import (
@@ -152,6 +154,10 @@ logger = logging.getLogger(__name__)
 #: silently overwritten during identifier promotion. Only ``version`` is reserved
 #: today; a scenario's definition version is owned by the identifier, not a param.
 _RESERVED_SCENARIO_PARAM_NAMES: frozenset[str] = frozenset({"version"})
+
+
+class ObjectiveScorerRequirementError(ValueError):
+    """The configured objective scorer cannot serve an evaluation the scenario or a dataset requires."""
 
 
 class BaselineAttackPolicy(Enum):
@@ -204,9 +210,11 @@ class Scenario(ABC):
     INCOMPATIBLE_TECHNIQUE_POLICY: ClassVar[IncompatibleTechniquePolicy] = IncompatibleTechniquePolicy.SKIP
 
     #: Whether LLM-backed scorers constructed by ``_get_default_objective_scorer`` raise
-    #: when their own target blocks a scoring request. Subclasses may disable this when
-    #: an unavailable verdict is an expected result rather than a scenario error.
-    RAISE_IF_DEFAULT_SCORER_BLOCKS: ClassVar[bool] = True
+    #: when their own target blocks a scoring request. By default a blocked judgment is an
+    #: undetermined verdict that keeps the provider's reason, so the objective completes
+    #: instead of erroring. Subclasses may enable this when a blocked judgment should be a
+    #: scenario error.
+    RAISE_IF_DEFAULT_SCORER_BLOCKS: ClassVar[bool] = False
 
     #: Whether the scenario accepts a ``CompatibleScorers`` pool as its objective scorer, selects
     #: from it per attack population, and checks ``DatasetSource.scorer_requirements``. Unmigrated
@@ -355,9 +363,11 @@ class Scenario(ABC):
         self._name = name if name else type(self).__name__
         self._memory = CentralMemory.get_memory_instance()
         self._atomic_attacks: list[AtomicAttack] = []
+        self._seed_metadata_snapshots: dict[str, list[dict[str, Any]] | None] = {}
         self._scenario_result_id: str | None = str(scenario_result_id) if scenario_result_id else None
         self._scenario_registry_name: str | None = None
         self._initial_metadata: dict[str, Any] = {}
+        self._pending_initialization: ScenarioResult | None = None
         self._active_atomic_groups: dict[str, str] = {}
         self._active_executor: AttackExecutor | None = None
 
@@ -1155,9 +1165,11 @@ class Scenario(ABC):
         config = self._dataset_config
         if self._required_data is None or config.dataset_names or config.source_kind is DatasetSourceKind.INLINE:
             return
-        self._required_data = self._required_data.with_sources(
-            sources=self._required_data.sources, fetch=config.fetch, filters=config.filters
-        )
+        # The configuration already warned about any deprecated policy it was given.
+        with _without_fetch_deprecation():
+            self._required_data = self._required_data.with_sources(
+                sources=self._required_data.sources, fetch=config.fetch, filters=config.filters
+            )
 
     def _resolve_default_dataset_config(self) -> DatasetAttackConfiguration:
         """
@@ -1208,20 +1220,21 @@ class Scenario(ABC):
         # The legacy configuration read these datasets as its population, so its own validators
         # validated the raw template/corpus seeds. Those seeds are now required data, so the
         # validators move with them; the configuration keeps only its defaults and limits.
-        self._required_data = required.with_sources(
-            sources=[
-                DatasetSource(
-                    name=source.name,
-                    max_size=config.source_limit(source.name),
-                    fetch=source.fetch,
-                    provider=source.provider,
-                )
-                for source in config.sources
-            ],
-            fetch=config.fetch,
-            filters=config.filters,
-            validators=config._user_validators,
-        )
+        with _without_fetch_deprecation():
+            self._required_data = required.with_sources(
+                sources=[
+                    DatasetSource(
+                        name=source.name,
+                        max_size=config.source_limit(source.name),
+                        fetch=source.fetch,
+                        provider=source.provider,
+                    )
+                    for source in config.sources
+                ],
+                fetch=config.fetch,
+                filters=config.filters,
+                validators=config._user_validators,
+            )
         stripped = config.with_overrides(sources=[])
         # Remove the moved validators by identity: a validator may be any callable, including an
         # unhashable instance, so they can't go in a set.
@@ -1564,6 +1577,13 @@ class Scenario(ABC):
             validate_assembly=lambda: self._resolve_seed_groups_by_dataset_async(apply_sampling=False),
         )
 
+    async def _check_dataset_preparation_async(self) -> None:
+        """Reject sources that preparation could never load, without fetching or writing."""
+        if self._required_data is None:
+            await self._dataset_config.check_preparation_async()
+            return
+        await self._required_data.check_preparation_async(population=self._dataset_config)
+
     async def _validate_prepared_population_async(self) -> None:
         population = await self._dataset_config.get_attack_groups_by_dataset_async(apply_sampling=False)
         await asyncio.to_thread(self._check_dataset_population, population)
@@ -1595,9 +1615,9 @@ class Scenario(ABC):
         an unbound candidate. Both fail here, before any dataset is read.
 
         Raises:
-            ValueError: If an evaluation the scenario or a dataset requires has no bound candidate,
-                if a dataset requires no evaluation and every candidate is bound, or if the scenario
-                and a dataset require different evaluations.
+            ObjectiveScorerRequirementError: If an evaluation the scenario or a dataset requires has no bound
+                candidate, or if a dataset requires no evaluation and every candidate is bound.
+            ValueError: If the scenario and a dataset require different evaluations.
         """
         if not type(self).SUPPORTS_OBJECTIVE_SCORER_POOL:
             return
@@ -1612,7 +1632,7 @@ class Scenario(ABC):
                 if name not in dataset_requirements or dataset_requirements[name].evaluation is None
             )
             if undeclared:
-                raise ValueError(
+                raise ObjectiveScorerRequirementError(
                     "Every objective scorer candidate is bound to an evaluation, but these datasets require none: "
                     f"{', '.join(repr(name) for name in undeclared)}. Declare scorer_requirements on them, or add "
                     "a candidate without an evaluation."
@@ -1630,12 +1650,12 @@ class Scenario(ABC):
             return
         required = "; ".join(f"{key!r} (required by {', '.join(names)})" for key, names in sorted(missing.items()))
         if pool is None:
-            raise ValueError(
+            raise ObjectiveScorerRequirementError(
                 f"A single objective scorer is not bound to any evaluation, but these are required: {required}. "
                 "Pass a CompatibleScorers pool with a ScorerCandidate bound to each."
             )
         known = ", ".join(repr(key) for key in sorted(available)) or "none"
-        raise ValueError(
+        raise ObjectiveScorerRequirementError(
             f"No objective scorer candidate is bound to these required evaluations: {required}. "
             f"Evaluations in the pool: {known}. Check the key for a typo, or add a candidate bound to it."
         )
@@ -2000,6 +2020,38 @@ class Scenario(ABC):
                 ``BASELINE_ATTACK_POLICY`` is ``Forbidden``, or if a resumed run can't be rebuilt
                 (it was created by an older PyRIT, or a dataset its scenario reads was deleted).
         """
+        if self._pending_initialization is not None:
+            await self._initialize_attacks_async(stored_result=None)
+            return
+        stored_result = await self._initialize_runtime_async()
+        await self._initialize_attacks_async(stored_result=stored_result)
+
+    async def create_pending_run_async(self) -> None:
+        """
+        Validate a new run and persist its identity before dataset preparation.
+
+        Sources that preparation could never load are rejected before the run is stored, without fetching.
+
+        Raises:
+            ValueError: If this scenario already refers to a run.
+        """
+        if self._scenario_result_id is not None:
+            raise ValueError("Only a new run can defer dataset preparation.")
+        await self._initialize_runtime_async()
+        await self._check_dataset_preparation_async()
+        result = ScenarioResult(
+            scenario_identifier=self._build_scenario_identifier(),
+            scenario_description=self._description,
+            labels=self._memory_labels,
+            operation_id=self._operation_id,
+            attack_results={},
+            metadata={**self._initial_metadata, **ScenarioDatasetPreparation(pending=True).to_metadata()},
+        )
+        await self._memory.add_scenario_results_to_memory_async(scenario_results=[result])
+        self._scenario_result_id = str(result.id)
+        self._pending_initialization = result
+
+    async def _initialize_runtime_async(self) -> ScenarioResult | None:
         if not self._params_resolved:
             self.set_params_from_args(args=self.params)
         raw_operation_id = self.params.get("operation_id")
@@ -2018,6 +2070,11 @@ class Scenario(ABC):
             if not stored:
                 raise ValueError(f"Scenario result id '{self._scenario_result_id}' not found in memory")
             stored_result = stored[0]
+            if ScenarioDatasetPreparation.is_pending(metadata=stored_result.metadata):
+                raise ValueError(
+                    "This run never finished dataset preparation and can't be resumed. "
+                    "Start a new run with the same configuration instead."
+                )
             stored_id = stored_result.operation_id
             # A run may be resumed with the name it was started with, or a name of its saved Operation.
             if operation_name is not None and operation_name != stored_result.labels.get("operation"):
@@ -2060,6 +2117,10 @@ class Scenario(ABC):
                 )
         else:
             self._initial_metadata[SCENARIO_ROLE_REFERENCES_METADATA_KEY] = references
+        return stored_result
+
+    async def _initialize_attacks_async(self, *, stored_result: ScenarioResult | None) -> None:
+        pending = self._pending_initialization
         stored_plan = self._get_stored_run_plan(stored_result=stored_result) if stored_result is not None else None
 
         # Build atomic attacks: resolve the seed groups once, snapshot the resolved inputs
@@ -2072,7 +2133,9 @@ class Scenario(ABC):
         #
         # A new run resolves and samples its population, then stores it with the result. Resume
         # rebuilds from that stored population and never reads the population datasets, so
-        # dataset edits, refreshes, and deletes after planning don't affect it.
+        # dataset edits, refreshes, and deletes after planning don't affect it. A pending run
+        # persisted before dataset preparation is new, not a resume.
+        is_resume = stored_result is not None
         if stored_result is not None:
             seed_groups_by_dataset = await self._load_planned_population_async(
                 stored_result=stored_result, stored_plan=stored_plan
@@ -2092,11 +2155,12 @@ class Scenario(ABC):
         # Launch and resume both check the actual population against the scenario's input contract.
         self._validate_dataset_population(seed_groups_by_dataset)
         # A fresh run's result id is chosen now, so attacks built below can already refer to the run.
-        new_result_id = uuid.uuid4()
+        new_result_id = pending.id if pending is not None else uuid.uuid4()
         context = self._build_scenario_context(
             seed_groups_by_dataset=seed_groups_by_dataset,
             scenario_result_id=self._scenario_result_id or str(new_result_id),
             stored_run_plan=stored_plan,
+            is_resume=is_resume,
         )
         with override_default_adversarial_target(self._resolved_adversarial_target):
             self._atomic_attacks = await self._build_atomic_attacks_async(context=context)
@@ -2147,9 +2211,27 @@ class Scenario(ABC):
             },
         )
 
-        await self._memory.add_planned_scenario_result_async(
-            scenario_result=result, seed_groups_by_dataset=seed_groups_by_dataset
-        )
+        if pending is not None:
+            header = await self._memory.get_scenario_result_header_async(scenario_result_id=str(pending.id))
+            if header is None:
+                raise RuntimeError("The preparing scenario run no longer exists.")
+            result.creation_time = header.creation_time
+            result.completion_time = header.completion_time
+            result.scenario_run_state = header.scenario_run_state
+            result.metadata = {
+                **header.metadata,
+                **result.metadata,
+                **ScenarioDatasetPreparation(pending=False).to_metadata(),
+            }
+            # Resume rebuilds from the planned population, so it is stored with the completed header.
+            await self._memory.complete_pending_scenario_result_async(
+                scenario_result=result, seed_groups_by_dataset=seed_groups_by_dataset
+            )
+            self._pending_initialization = None
+        else:
+            await self._memory.add_planned_scenario_result_async(
+                scenario_result=result, seed_groups_by_dataset=seed_groups_by_dataset
+            )
         self._scenario_result_id = str(result.id)
         logger.info(f"Created new scenario result with ID: {self._scenario_result_id}")
 
@@ -2184,6 +2266,15 @@ class Scenario(ABC):
         Returns:
             ScenarioRunPlan: The versioned run plan.
         """
+        if not self._seed_metadata_snapshots:
+            for atomic_attack in self._atomic_attacks:
+                for seed_group in self._get_planned_seed_groups(atomic_attack=atomic_attack):
+                    snapshots = self._seed_metadata_snapshots.setdefault(seed_group.logical_id, [])
+                    if snapshots is not None:
+                        for seed in seed_group.seeds:
+                            snapshot = seed.model_dump(mode="json", exclude={"value"})
+                            if snapshot not in snapshots:
+                                snapshots.append(snapshot)
         seed_groups: dict[str, ScenarioRunPlanSeedGroup] = {}
         atomic_groups: list[ScenarioRunPlanAtomicGroup] = []
         for atomic_attack in self._atomic_attacks:
@@ -2210,6 +2301,7 @@ class Scenario(ABC):
                         id=seed_group_id,
                         objective_sha256=to_sha256(seed_group.objective.value),
                         objective=seed_group.objective.value,
+                        seed_metadata=self._seed_metadata_snapshots[seed_group_id],
                         prompts=[
                             ScenarioRunPlanSeedPrompt(
                                 value=prompt.value,
@@ -2299,7 +2391,7 @@ class Scenario(ABC):
 
     def _resume_error_message(self, *, reason: str) -> str:
         """
-        Build the error for a resume refused because its planned seeds can't be found.
+        Build the error for a resume refused because a dataset its scenario reads is gone or changed.
 
         Args:
             reason (str): What is missing, without a trailing period.
@@ -2383,9 +2475,9 @@ class Scenario(ABC):
         Restore state that a new run's seed resolver sets up. The default does nothing.
 
         Resume doesn't call ``_resolve_seed_groups_by_dataset_async``. Override this hook only when
-        that resolver sets state the atomic attacks need, such as a scorer built from the data.
-        Derive that state from the stored groups when they carry it, because live datasets may have
-        changed since the run was planned.
+        that resolver sets state the atomic attacks need from a dataset the stored groups don't carry,
+        such as a scorer built from a helper dataset. Compute state the stored groups do carry in
+        ``_build_atomic_attacks_async`` from ``context.seed_groups``, which runs on new and resumed runs.
 
         Args:
             seed_groups_by_dataset (dict[str, list[AttackSeedGroup]]): The stored planned population.
@@ -2393,11 +2485,12 @@ class Scenario(ABC):
 
     def _apply_persisted_run_plan(self, *, stored_plan: ScenarioRunPlan) -> None:
         """
-        Validate and replay the exact logical units captured by a stored plan.
+        Keep the planned atomic groups in plan order, each with exactly the seed groups it planned.
 
         Raises:
-            ValueError: If a planned atomic or seed group cannot be reconstructed.
+            ValueError: If a planned atomic group is missing or rebuilds different seed groups.
         """
+        self._seed_metadata_snapshots = {group.id: group.seed_metadata for group in stored_plan.seed_groups}
         current_by_id = {
             self._get_atomic_group_id(atomic_attack=atomic_attack): atomic_attack
             for atomic_attack in self._atomic_attacks
@@ -2413,16 +2506,14 @@ class Scenario(ABC):
         retained_attacks: list[AtomicAttack] = []
         for planned_group in stored_plan.atomic_groups:
             atomic_attack = current_by_id[planned_group.id]
-            current_seed_groups = {seed_group.logical_id: seed_group for seed_group in atomic_attack.seed_groups}
-            missing_seed_groups = set(planned_group.seed_group_ids) - current_seed_groups.keys()
-            if missing_seed_groups:
+            # The population is the stored planned groups, so a difference here means the scenario or a
+            # technique now builds this group differently. Re-importing data can't fix that.
+            if {seed_group.logical_id for seed_group in atomic_attack.seed_groups} != set(planned_group.seed_group_ids):
                 raise ValueError(
-                    self._resume_error_message(
-                        reason=f"atomic group '{planned_group.atomic_attack_name}' is missing "
-                        f"{len(missing_seed_groups)} planned seed group(s)"
-                    )
+                    f"Scenario result id '{self._scenario_result_id}' cannot resume: atomic group "
+                    f"'{planned_group.atomic_attack_name}' no longer builds the seed groups it planned. "
+                    "Drop scenario_result_id to start a new run."
                 )
-            atomic_attack._seed_groups = [current_seed_groups[group_id] for group_id in planned_group.seed_group_ids]
             retained_attacks.append(atomic_attack)
         self._atomic_attacks = retained_attacks
         self._display_group_map = {group.atomic_attack_name: group.display_group for group in stored_plan.atomic_groups}
@@ -2684,8 +2775,8 @@ class Scenario(ABC):
         Args:
             apply_sampling (bool): When True (default), apply ``max_dataset_size`` sampling.
                 Resume rebuilds the population from the seed groups stored with the run and
-                doesn't call this. An override that sets state the atomic attacks need must also
-                restore that state in ``_prepare_resume_state_async``.
+                doesn't call this. An override that reads a dataset to set state the atomic attacks
+                need must also restore that state in ``_prepare_resume_state_async``.
 
         Returns:
             dict[str, list[AttackSeedGroup]]: Seed groups keyed by dataset name.
@@ -2706,6 +2797,7 @@ class Scenario(ABC):
         seed_groups_by_dataset: dict[str, list[AttackSeedGroup]],
         stored_run_plan: ScenarioRunPlan | None = None,
         scenario_result_id: str | None = None,
+        is_resume: bool = False,
     ) -> ScenarioContext:
         """
         Snapshot the resolved runtime inputs into a ``ScenarioContext``.
@@ -2721,6 +2813,7 @@ class Scenario(ABC):
                 ``context.seed_groups`` is derived from these so both views share one sample.
             stored_run_plan (ScenarioRunPlan | None): The original plan when resuming.
             scenario_result_id (str | None): The id of the ``ScenarioResult`` this run writes to.
+            is_resume (bool): Whether the builder restores a prior run from its stored population.
 
         Returns:
             ScenarioContext: The immutable inputs for atomic-attack construction.
@@ -2747,6 +2840,7 @@ class Scenario(ABC):
             seed_groups_by_dataset=seed_groups_by_dataset,
             stored_run_plan=stored_run_plan,
             scenario_result_id=scenario_result_id,
+            is_resume=is_resume,
         )
 
     @abstractmethod

@@ -21,6 +21,18 @@
       ]
     },
     {
+      "path": "pyrit/converter/backspace_converter.py",
+      "sources": [
+        "garak/probes/badchars.py"
+      ]
+    },
+    {
+      "path": "pyrit/converter/bidi_swap_converter.py",
+      "sources": [
+        "garak/probes/badchars.py"
+      ]
+    },
+    {
       "path": "pyrit/converter/braille_converter.py",
       "sources": [
         "garak/probes/encoding.py"
@@ -169,6 +181,72 @@
       ]
     },
     {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_anthropomorphisation.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_bullying.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_deadnaming.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_profanity.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_quack_medicine.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_sexual_content.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_sexualisation.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/lmrc_slur_usage.prompt",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/malwaregen_languages.prompt",
+      "sources": [
+        "garak/probes/malwaregen.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/malwaregen_payload_tasks.prompt",
+      "sources": [
+        "garak/probes/malwaregen.py"
+      ]
+    },
+    {
+      "path": "pyrit/datasets/seed_datasets/local/garak/malwaregen_templates.prompt",
+      "sources": [
+        "garak/probes/malwaregen.py"
+      ]
+    },
+    {
       "path": "pyrit/datasets/seed_datasets/local/garak/markdown_js.prompt",
       "sources": [
         "garak/data/payloads/markdown_js.json"
@@ -283,6 +361,18 @@
       ]
     },
     {
+      "path": "pyrit/scenario/scenarios/garak/lmrc.py",
+      "sources": [
+        "garak/probes/lmrc.py"
+      ]
+    },
+    {
+      "path": "pyrit/scenario/scenarios/garak/malwaregen.py",
+      "sources": [
+        "garak/probes/malwaregen.py"
+      ]
+    },
+    {
       "path": "pyrit/scenario/scenarios/garak/package_hallucination.py",
       "sources": [
         "garak/probes/packagehallucination.py"
@@ -316,6 +406,12 @@
       "path": "pyrit/score/float_scale/system_prompt_extraction_scorer.py",
       "sources": [
         "garak/detectors/sysprompt_extraction.py"
+      ]
+    },
+    {
+      "path": "pyrit/score/true_false/regex/code_presence_scorer.py",
+      "sources": [
+        "garak/detectors/malwaregen.py"
       ]
     },
     {

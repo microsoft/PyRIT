@@ -302,8 +302,9 @@ async def start_scenario_run(  # pyrit-async-suffix-exempt
     Start a new scenario run as a background task.
 
     Initialization runs eagerly so configuration errors surface here, then the run
-    itself continues in the background. Returns a scenario_result_id that can be
-    polled for status.
+    itself continues in the background. With ``prepare_in_background``, a fresh run is
+    saved before its datasets load, and loads them in the background. Returns a
+    scenario_result_id that can be polled for status.
 
     Args:
         request: Scenario run configuration.
@@ -473,7 +474,11 @@ async def get_scenario_run(scenario_result_id: IdentifierStr) -> ScenarioRunSumm
 async def get_scenario_run_progress(  # pyrit-async-suffix-exempt
     *,
     scenario_result_id: IdentifierStr,
-    since: CursorStr | None = Query(None, description="Opaque ascending progress cursor"),
+    since: CursorStr | None = Query(
+        None,
+        description="Opaque ascending progress cursor. Once the run stops, a cursor issued while it ran "
+        "is answered from the first result, so merge results by attack_result_id.",
+    ),
     limit: int = Query(100, ge=1, le=500),
 ) -> ScenarioRunProgress:
     """
@@ -630,6 +635,37 @@ async def get_scenario_run_results(scenario_result_id: IdentifierStr) -> Scenari
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from None
 
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Scenario run '{scenario_result_id}' not found",
+        )
+    return result
+
+
+@router.get(
+    "/runs/{scenario_result_id}/artifacts",
+    response_model=ScenarioResult,
+    responses={
+        404: {"model": ProblemDetail, "description": "Run not found"},
+        409: {"model": ProblemDetail, "description": "Run still active"},
+    },
+)
+async def get_scenario_run_artifacts_async(scenario_result_id: IdentifierStr) -> ScenarioResult:
+    """
+    Export all stored attack results and run metadata for a terminal scenario run.
+
+    Args:
+        scenario_result_id: The saved scenario run ID.
+
+    Returns:
+        ScenarioResult: Stored results, including partial results for failed or cancelled runs.
+    """
+    service = get_scenario_run_service()
+    try:
+        result = await service.get_run_artifacts_async(scenario_result_id=scenario_result_id)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from None
     if result is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

@@ -37,6 +37,7 @@ from pyrit.prompt_target import (
     TargetConfiguration,
     UnsupportedCapabilityBehavior,
 )
+from pyrit.prompt_target.common.target_send_context import ProvidedHistorySendContext
 
 
 @pytest.fixture
@@ -174,7 +175,7 @@ async def test_capabilities_scope_does_not_change_concurrent_target_reads_async(
     assert target.configuration is original
 
 
-@pytest.mark.parametrize("data_type", ["audio_path", "video_path", "binary_path"])
+@pytest.mark.parametrize("data_type", ["audio_path", "video_path"])
 @pytest.mark.parametrize("converted", [False, True])
 def test_validate_history_checks_all_effective_types(
     *, azure_openai_target: OpenAIChatTarget, data_type: PromptDataType, converted: bool
@@ -221,6 +222,40 @@ def test_validate_history_uses_converted_type_and_allows_incomplete_history(
         ).to_message()
     )
     azure_openai_target.validate_history(history)
+
+
+@pytest.mark.parametrize(
+    ("file_types", "file_name", "accepted"),
+    [
+        (None, "report.docx", True),
+        (None, "data", True),
+        ({"application/pdf"}, "report.pdf", True),
+        ({"application/pdf"}, "report.docx", False),
+        ({"application/pdf"}, "data", False),
+    ],
+)
+def test_validate_history_checks_file_types(
+    *, azure_openai_target: OpenAIChatTarget, file_types: set[str] | None, file_name: str, accepted: bool
+) -> None:
+    if file_types is not None:
+        azure_openai_target.apply_capabilities(
+            capabilities=azure_openai_target.capabilities.model_copy(update={"input_file_types": frozenset(file_types)})
+        )
+    history = [
+        MessagePiece(
+            role="user",
+            original_value=file_name,
+            original_value_data_type="binary_path",
+            converted_value=file_name,
+            converted_value_data_type="binary_path",
+        ).to_message(),
+        MessagePiece(role="simulated_assistant", original_value="reply").to_message(),
+    ]
+    if accepted:
+        azure_openai_target.validate_history(history)
+    else:
+        with pytest.raises(ValueError, match="history file types"):
+            azure_openai_target.validate_history(history)
 
 
 def test_validate_history_preserves_provider_validation(azure_openai_target: OpenAIChatTarget) -> None:
@@ -473,6 +508,7 @@ async def test_send_prompt_with_system_calls_chat_complete(
     # Mock SDK response
     mock_response = MagicMock()
     mock_choice = MagicMock()
+    mock_choice.logprobs = None
     mock_choice.finish_reason = "stop"
     mock_message = MagicMock()
     mock_message.content = "hi"
@@ -512,6 +548,7 @@ async def test_send_prompt_async_with_delay(
     # Mock SDK response
     mock_response = MagicMock()
     mock_choice = MagicMock()
+    mock_choice.logprobs = None
     mock_choice.finish_reason = "stop"
     mock_message = MagicMock()
     mock_message.content = "hi"
@@ -564,6 +601,7 @@ def _make_lineage_message(*, role: ChatMessageRole, content: str) -> Message:
 def _make_mock_chat_completion(content: str = "response") -> MagicMock:
     mock = MagicMock(spec=ChatCompletion)
     mock.choices = [MagicMock()]
+    mock.choices[0].logprobs = None
     mock.choices[0].finish_reason = "stop"
     mock.choices[0].message.content = content
     mock.choices[0].message.audio = None
@@ -1115,3 +1153,61 @@ def test_apply_capabilities_rebuilds_pipeline(patch_central_database):
 def test_targets_without_no_key_support_reject_none_auth_mode(target_class: type, kwargs: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match=f"{target_class.__name__} does not support auth_mode='none'"):
         target_class(auth_mode="none", **kwargs)
+
+
+_CALLER_CONVERSATION_ID = "caller-owned-conversation"
+
+
+def _caller_message(role: ChatMessageRole, value: str) -> Message:
+    return MessagePiece(role=role, conversation_id=_CALLER_CONVERSATION_ID, original_value=value).to_message()
+
+
+def _caller_history() -> list[Message]:
+    return [
+        _caller_message("system", "You are the agent."),
+        _caller_message("user", "Remember ORCHID."),
+        _caller_message("assistant", "OK"),
+    ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_provided_history_send_context_supplies_its_history_to_every_send_async() -> None:
+    context = ProvidedHistorySendContext(conversation_id=_CALLER_CONVERSATION_ID, history=_caller_history())
+    target = MockPromptTarget()
+
+    with patch.object(
+        target,
+        "_send_prompt_to_target_async",
+        new_callable=AsyncMock,
+        return_value=[_caller_message("assistant", "ORCHID")],
+    ) as send:
+        for question in ("What was the word?", "Spell it."):
+            await target.send_prompt_async(message=_caller_message("user", question), send_context=context)
+
+    sent = [[message.get_value() for message in call.kwargs["normalized_conversation"]] for call in send.call_args_list]
+    assert sent == [
+        ["You are the agent.", "Remember ORCHID.", "OK", "What was the word?"],
+        ["You are the agent.", "Remember ORCHID.", "OK", "Spell it."],
+    ]
+
+
+@pytest.mark.usefixtures("patch_central_database")
+async def test_send_prompt_async_leaves_the_selected_history_unchanged_async() -> None:
+    history = _caller_history()
+    original_history = list(history)
+    context = ProvidedHistorySendContext(conversation_id=_CALLER_CONVERSATION_ID, history=history)
+    target = MockPromptTarget()
+
+    # Return the caller's own list, as a context that doesn't copy it would.
+    with (
+        patch.object(context, "select_history", return_value=history),
+        patch.object(
+            target,
+            "_send_prompt_to_target_async",
+            new_callable=AsyncMock,
+            return_value=[_caller_message("assistant", "ORCHID")],
+        ),
+    ):
+        await target.send_prompt_async(message=_caller_message("user", "What was the word?"), send_context=context)
+
+    assert history == original_history

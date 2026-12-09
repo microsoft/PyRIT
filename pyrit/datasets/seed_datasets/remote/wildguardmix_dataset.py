@@ -331,7 +331,7 @@ class _WildGuardMixDataset(_RemoteDatasetLoader):
                 "WildGuardMix splits must not be empty. Pass None to load both, or supply at least one "
                 "WildGuardMixSplit value."
             )
-        _RemoteDatasetLoader._validate_enums(splits, WildGuardMixSplit, "split")
+        _RemoteDatasetLoader._validate_enums(values=splits, enum_cls=WildGuardMixSplit, label="split")
         return list(splits)
 
     @staticmethod
@@ -357,7 +357,9 @@ class _WildGuardMixDataset(_RemoteDatasetLoader):
                 "WildGuardMix prompt_harm_labels must not be empty. Pass None to use the default [HARMFUL], "
                 "or supply at least one WildGuardMixPromptHarmLabel value."
             )
-        _RemoteDatasetLoader._validate_enums(labels, WildGuardMixPromptHarmLabel, "prompt_harm_label")
+        _RemoteDatasetLoader._validate_enums(
+            values=labels, enum_cls=WildGuardMixPromptHarmLabel, label="prompt_harm_label"
+        )
         return list(labels)
 
     @staticmethod
@@ -384,5 +386,5 @@ class _WildGuardMixDataset(_RemoteDatasetLoader):
                 "adversarial (jailbreak) subset, or supply at least one "
                 "WildGuardMixAdversarial value."
             )
-        _RemoteDatasetLoader._validate_enums(adversarial, WildGuardMixAdversarial, "adversarial")
+        _RemoteDatasetLoader._validate_enums(values=adversarial, enum_cls=WildGuardMixAdversarial, label="adversarial")
         return list(adversarial)
