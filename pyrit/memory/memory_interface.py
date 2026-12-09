@@ -468,6 +468,7 @@ class ScenarioHistoryRunRecord:
     plan_seed_id_map: str | list[dict[str, str]] | None
     started_at: datetime | None = None
     operation_id: uuid.UUID | None = None
+    objective_scorer_identifier: dict[str, Any] | None = None
     dataset_preparation: str | dict[str, Any] | None = None
     dataset_preparation_present: bool = False
 
@@ -1536,7 +1537,7 @@ class MemoryInterface(abc.ABC):
             raise
 
     async def update_finding_async(
-        self, *, operation_id: uuid.UUID, finding_id: uuid.UUID, request: FindingCreate
+        self, *, operation_id: uuid.UUID, finding_id: uuid.UUID, request: FindingCreate, expected_version: int
     ) -> Finding:
         """
         Replace a finding's editable fields, including its parent, without changing identity, creation time, or paths.
@@ -1548,6 +1549,7 @@ class MemoryInterface(abc.ABC):
 
         Raises:
             LookupError: If the finding does not belong to the operation.
+            StaleDataError: If the finding has changed since the caller read it.
             FindingHierarchyError: If the finding would move while it is a step of its parent's paths, or under a
                 parent that is outside the operation, the finding itself, or one of its sub-findings.
         """
@@ -1557,9 +1559,14 @@ class MemoryInterface(abc.ABC):
             entry = await self._get_finding_entry_async(
                 session=session, operation_id=operation_id, finding_id=finding_id
             )
+            if entry.version != expected_version:
+                raise StaleDataError(
+                    f"Finding {finding_id} is at version {entry.version}, not the expected {expected_version}."
+                )
             if validated.parent_finding_id != entry.parent_finding_id:
                 await validate_move_async(session, entry=entry, parent_id=validated.parent_finding_id)
             entry.set_fields(validated)
+            entry.version += 1
             await session.flush()
             return entry.get_finding()
 
@@ -9746,6 +9753,21 @@ class MemoryInterface(abc.ABC):
             partial_message_sequences=tuple(sorted(partial_sequences)),
         )
 
+    def _execute_get_latest_message(self, *, conversation_id: str, role: str) -> Message | None:
+        """
+        Read the pieces of the highest sequence that ``role`` has in the conversation.
+
+        Returns:
+            Message | None: The message, or None when the conversation has no message from ``role``.
+        """
+        conditions = [PromptMemoryEntry.conversation_id == conversation_id, PromptMemoryEntry.role == role]
+        latest = select(func.max(PromptMemoryEntry.sequence)).where(*conditions).scalar_subquery()
+        entries = self._query_entries(
+            PromptMemoryEntry, conditions=and_(*conditions, PromptMemoryEntry.sequence == latest)
+        )
+        pieces = sort_message_pieces(message_pieces=[entry.get_message_piece() for entry in entries])
+        return Message(message_pieces=pieces) if pieces else None
+
     def _execute_get_attack_conversation_page(
         self, *, attack_result_id: str, offset: int = 0, limit: int = 50, conversation_id: str | None = None
     ) -> AttackConversationPage | None:
@@ -13785,6 +13807,17 @@ class MemoryInterface(abc.ABC):
             conversation_id=conversation_id,
             cursor=cursor,
             limit=limit,
+        )
+
+    async def get_latest_message_async(self, *, conversation_id: str, role: str) -> Message | None:
+        """
+        Read every piece of a conversation's latest message from ``role`` without loading earlier turns.
+
+        Returns:
+            Message | None: The message, or None when the conversation has no message from ``role``.
+        """
+        return await self._run_database_operation_async(
+            self._execute_get_latest_message, conversation_id=conversation_id, role=role
         )
 
     def get_scenario_results(
