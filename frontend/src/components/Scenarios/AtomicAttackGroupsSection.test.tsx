@@ -213,7 +213,7 @@ describe('AtomicAttackGroupsSection', () => {
     expect(within(row).getByRole('cell', { name: 'Attack outcome' })).toHaveTextContent('False')
     const errors = within(within(row).getByRole('cell', { name: 'Errors' }))
     expect(errors.getByText('1 error')).toHaveStyle({ display: 'block' })
-    expect(errors.getByText('Target returned HTTP 429')).toHaveStyle({ display: 'block' })
+    expect(errors.getByText('Target returned HTTP 429')).toHaveAttribute('title', 'Target returned HTTP 429')
   })
 
   it("counts every trial's errored executions on its row and leaves them off the objective's row", async () => {
@@ -467,13 +467,11 @@ describe('AtomicAttackGroupsSection', () => {
     ['a result no objective covers', {
       ...SUMMARY, seed_groups: SUMMARY.seed_groups.map((seed) => ({ ...seed, objective_summaries: [] })),
     }],
-  ])('puts the error message of %s on one line below the error count, in full on hover', (_, summary) => {
+  ])('puts the error message of %s below the error count, in full on hover', (_, summary) => {
     render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={summary} results={[ATTEMPT]}
       hierarchy={makeHierarchy('loading')} /></TestWrapper>)
     const errors = within(screen.getByRole('cell', { name: 'Errors' }))
     expect(errors.getByText('1 error')).toHaveStyle({ display: 'block' })
-    const message = errors.getByText('Latest error')
-    expect(message).toHaveStyle({ display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' })
-    expect(message).toHaveAttribute('title', 'Latest error')
+    expect(errors.getByText('Latest error')).toHaveAttribute('title', 'Latest error')
   })
 })

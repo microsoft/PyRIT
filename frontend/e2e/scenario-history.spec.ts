@@ -1149,11 +1149,14 @@ test.describe("Scenario run objectives", () => {
       ...plan,
       atomic_groups: trialIds.map((id) => ({ ...plan.atomic_groups[0], id, atomic_attack_name: `prompt_sending_${id}` })),
     };
+    // Long enough that the trial row shows only part of it.
+    const timeout = "Target timed out after 120 seconds waiting for the model deployment to respond. The request was "
+      + "retried three times with exponential backoff before the attack recorded an error and the scenario moved on.";
     const execution = (id: string, trial: string, outcome: ScenarioProgressResult["outcome"], second: number) => ({
       ...progressAttempt, attack_result_id: id, conversation_id: `conversation-${id}`, atomic_group_id: trial,
       atomic_attack_name: `prompt_sending_${trial}`, outcome, total_retries: 0,
       timestamp: `2026-08-07T00:00:${String(second).padStart(2, "0")}Z`,
-      error_message: outcome === "error" ? "Target timed out" : null,
+      error_message: outcome === "error" ? timeout : null,
     });
     // Trial 1 errored, then succeeded when the run resumed; trial 2 failed; trial 3 never ran.
     const results = [
@@ -1197,7 +1200,7 @@ test.describe("Scenario run objectives", () => {
                 atomic_group_ids: trialIds, display_group: "Prompt sending", outcome: "success", planned: 3, pending: 1,
                 outcomes: outcomes(1, 1), retries: 1, trial_retries: { "trial-1": 1, "trial-2": 0, "trial-3": 0 },
                 errors: 1, trial_errors: { "trial-1": 1, "trial-2": 0, "trial-3": 0 },
-                trial_error_messages: { "trial-1": "Target timed out" },
+                trial_error_messages: { "trial-1": timeout },
                 latest_result_ids: { "trial-1": "latest-1", "trial-2": "latest-2" },
               }],
             }],
@@ -1256,12 +1259,16 @@ test.describe("Scenario run objectives", () => {
     const trial = (index: number) => table.getByRole("row", { name: `View attack details for Trial ${index}: ${objective}`, exact: true });
     await expect(trial(1).getByRole("cell", { name: "Retries", exact: true })).toHaveText("1 retry");
     await expect(trial(1).getByRole("cell", { name: "Attack outcome", exact: true })).toHaveText("True");
-    // Trial 1 shows its latest execution once, with the error it recovered from under its error count.
-    await expect(trial(1).getByRole("cell", { name: "Errors", exact: true })).toHaveText("1 errorTarget timed out");
-    const message = trial(1).getByText("Target timed out", { exact: true });
-    await expect(message).toHaveAttribute("title", "Target timed out");
-    await expect(message).toHaveCSS("white-space", "nowrap");
-    await expect(message).toHaveCSS("text-overflow", "ellipsis");
+    // Trial 1 shows its latest execution once, with the error it recovered from under its error count: one line of
+    // the message, cut short, and all of it on hover.
+    await expect(trial(1).getByRole("cell", { name: "Errors", exact: true })).toHaveText(`1 error${timeout}`);
+    const message = trial(1).getByText(timeout, { exact: true });
+    await expect(message).toHaveAttribute("title", timeout);
+    const countBox = await trial(1).getByText("1 error", { exact: true }).boundingBox();
+    const messageBox = await message.boundingBox();
+    expect(messageBox?.height).toBeLessThanOrEqual(countBox?.height ?? 0);
+    expect(await message.evaluate((element) => element.scrollHeight > element.clientHeight
+      || element.scrollWidth > element.clientWidth)).toBe(true);
     await expect(table.getByRole("row", { name: /^View attack details for Trial 1/ })).toHaveCount(1);
     await expect(table.getByRole("button", { name: /^Expand/ })).toHaveCount(0);
     await expect(trial(2).getByRole("cell", { name: "Attack outcome", exact: true })).toHaveText("False");

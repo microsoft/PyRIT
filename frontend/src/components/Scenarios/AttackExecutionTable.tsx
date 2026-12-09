@@ -528,7 +528,7 @@ function ErrorsCell({ count, message }: ErrorsCellProps) {
     <TableCell aria-label="Errors">
       {count > 0 && <Text block>{count} {count === 1 ? 'error' : 'errors'}</Text>}
       {count > 0 && message && (
-        <Text block size={200} className={mergeClasses(styles.hint, styles.errorMessage)} title={message}>{message}</Text>
+        <Text size={200} className={mergeClasses(styles.hint, styles.errorMessage)} title={message}>{message}</Text>
       )}
     </TableCell>
   )
