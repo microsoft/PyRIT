@@ -19,6 +19,7 @@ import AttackExecutionTable from './AttackExecutionTable'
 import { useScenarioRunPageStyles } from './ScenarioRunPage.styles'
 import ScenarioResultHierarchy from './ScenarioResultHierarchy'
 import { hierarchyDisplayGroups, runExecutionCount } from './scenarioHierarchy'
+import { repeatsObjectives } from './scenarioRunLayout'
 
 const AUTO_EXPAND_GROUP_LIMIT = 20
 
@@ -73,7 +74,7 @@ export default function AtomicAttackGroupsSection({
   const executions = runExecutionCount(summary, results.length)
   const defaultExpanded = displayGroups.length <= AUTO_EXPAND_GROUP_LIMIT
   const sectionExpanded = sectionExpandedChoice ?? defaultExpanded
-  const hasTrials = objectiveSummaries.some((objective) => objective.planned > 1)
+  const hasTrials = repeatsObjectives(summary)
 
   const toggleDisplayGroup = (groupId: string): void => {
     setExpandedGroupChoices((current) => new Map(current).set(groupId, !(current.get(groupId) ?? defaultExpanded)))

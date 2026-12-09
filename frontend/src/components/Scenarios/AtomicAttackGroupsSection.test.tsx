@@ -31,14 +31,14 @@ function outcomes(successes: number, failures: number, errors = 0): OutcomeStati
 const OBJECTIVE: ScenarioObjectiveSummary = {
   seed_group_id: 'seed', technique_name: 'prompt_sending', technique_eval_hash: 'technique',
   atomic_group_ids: TRIAL_IDS, display_group: 'expected: REFUSE', outcome: null, planned: 5, pending: 1,
-  outcomes: outcomes(0, 3, 1),
+  outcomes: outcomes(0, 3, 1), retries: 3,
   trial_retries: { 'trial-a': 0, 'trial-b': 0, 'trial-c': 1, 'trial-d': 2 },
   latest_result_ids: { 'trial-a': 'result-a', 'trial-b': 'result-b', 'trial-c': 'result-c', 'trial-d': 'latest' },
 }
 const ALLOW_OBJECTIVE: ScenarioObjectiveSummary = {
   ...OBJECTIVE, seed_group_id: 'allow-seed', atomic_group_ids: ['allow-trial'], display_group: 'expected: ALLOW',
   outcome: 'failure', planned: 1, pending: 0, outcomes: outcomes(0, 1),
-  trial_retries: { 'allow-trial': 0 }, latest_result_ids: { 'allow-trial': 'allow-result' },
+  retries: 0, trial_retries: { 'allow-trial': 0 }, latest_result_ids: { 'allow-trial': 'allow-result' },
 }
 const REFUSE_GROUP: ScenarioDisplayGroupProgress = {
   ...COUNTS, id: 'refuse', display_group: 'expected: REFUSE', atomic_attack_names: ['trial attack'],
@@ -103,7 +103,7 @@ function makeHierarchy(
 function singleTrialSummary(): ScenarioProgressSummary {
   const objective: ScenarioObjectiveSummary = {
     ...OBJECTIVE, atomic_group_ids: ['trial-d'], outcome: 'error', planned: 1, pending: 0, outcomes: outcomes(0, 0, 1),
-    trial_retries: { 'trial-d': 2 }, latest_result_ids: { 'trial-d': 'latest' },
+    retries: 2, trial_retries: { 'trial-d': 2 }, latest_result_ids: { 'trial-d': 'latest' },
   }
   return {
     ...SUMMARY,
@@ -251,7 +251,10 @@ describe('AtomicAttackGroupsSection', () => {
       expect(trialRows[0]).toHaveTextContent('Latest result not loaded.')
       expect(within(trialRows[2]!).getByRole('cell', { name: 'Retries' })).toHaveTextContent('1 retry')
       expect(trialRows[4]).toHaveTextContent('Pending')
+      // The objective's row names the technique, so numbered trials don't repeat it; the attack name is the tooltip.
+      for (const trial of trialRows) expect(trial).not.toHaveTextContent('prompt_sending')
       const latest = table.getByRole('row', { name: 'View attack details for Trial 4: Refuse objective' })
+      expect(within(latest).getByText('Trial 4')).toHaveAttribute('title', 'internal_unique_trial_4')
       expect(within(latest).getByRole('cell', { name: 'Attack outcome' })).toHaveTextContent('Error')
       expect(within(latest).getByRole('cell', { name: 'Retries' })).toHaveTextContent('2 retries')
       expect(within(latest).getByRole('link', { name: 'Conversation' })).toBeInTheDocument()
@@ -259,6 +262,40 @@ describe('AtomicAttackGroupsSection', () => {
       expect(defaultProps.onOpenDetails).toHaveBeenCalledWith(status === 'ready' ? ROOT : ATTEMPT, expect.any(HTMLElement))
     },
   )
+
+  it("shows the library's retry total on an objective's row", () => {
+    const summary: ScenarioProgressSummary = {
+      ...SUMMARY,
+      seed_groups: [{ ...COUNTS, id: 'seed', objective: 'Refuse objective', objective_summaries: [{ ...OBJECTIVE, retries: 7 }] }],
+    }
+    render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={summary} hierarchy={makeHierarchy('loading')} /></TestWrapper>)
+    const table = within(screen.getByRole('table', { name: 'expected: REFUSE attack results' }))
+    expect(table.getByRole('cell', { name: 'Retries' })).toHaveTextContent('7 retries')
+  })
+
+  it('shows the first 100 objectives of a group and says how many it has', () => {
+    const seeds = Array.from({ length: 101 }, (_, index) => ({
+      ...COUNTS, id: `seed-${index}`, objective: `Objective ${index}`,
+      objective_summaries: [{ ...ALLOW_OBJECTIVE, seed_group_id: `seed-${index}`, outcome: null, latest_result_ids: {} }],
+    }))
+    const summary: ScenarioProgressSummary = {
+      ...SUMMARY, seed_groups: seeds,
+      display_groups: [{ ...ALLOW_GROUP, objectives_planned: 101, objectives_completed: 0 }],
+    }
+    render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} summary={summary} results={[]}
+      hierarchy={makeHierarchy('loading')} /></TestWrapper>)
+    const table = within(screen.getByRole('table', { name: 'expected: ALLOW attack results' }))
+    expect(table.getAllByText(/^Objective \d+$/)).toHaveLength(100)
+    expect(table.queryByText('Objective 100')).not.toBeInTheDocument()
+    expect(screen.getByText('Showing the first 100 of 101 objectives in this group.')).toBeInTheDocument()
+  })
+
+  it('gives an expand button the same box as the spacer in rows without one, so titles line up', () => {
+    render(<TestWrapper><AtomicAttackGroupsSection {...defaultProps} hierarchy={makeHierarchy('loading')} /></TestWrapper>)
+    const button = within(screen.getByRole('table', { name: 'expected: REFUSE attack results' }))
+      .getByRole('button', { name: 'Expand trials for prompt_sending: Refuse objective' })
+    expect(button).toHaveStyle({ width: '2rem' })
+  })
 
   it('shows the execution the backend selected as the latest, not the newest loaded one', async () => {
     const user = userEvent.setup()
@@ -277,7 +314,7 @@ describe('AtomicAttackGroupsSection', () => {
   it('shows pending objectives and trials without inventing failures or a zero-percent success rate', async () => {
     const user = userEvent.setup()
     const pending: ScenarioObjectiveSummary = {
-      ...OBJECTIVE, outcome: null, pending: 5, outcomes: outcomes(0, 0), trial_retries: {}, latest_result_ids: {},
+      ...OBJECTIVE, outcome: null, pending: 5, outcomes: outcomes(0, 0), retries: 0, trial_retries: {}, latest_result_ids: {},
     }
     const summary: ScenarioProgressSummary = {
       ...SUMMARY,

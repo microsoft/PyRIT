@@ -2637,6 +2637,8 @@ export interface ScenarioObjectiveSummary {
   planned: number
   pending: number
   outcomes: OutcomeStatistics
+  /** Library-computed retry pressure across every trial, including scenario re-executions. */
+  retries: number
   /** Library-computed retry pressure per trial, including scenario re-executions. */
   trial_retries?: Record<string, number>
   /** Library-selected latest top-level result per trial; pending trials have none. */

@@ -1195,7 +1195,7 @@ test.describe("Scenario run objectives", () => {
               objective_summaries: [{
                 seed_group_id: "seed-1", technique_name: "prompt_sending", technique_eval_hash: "eval-1",
                 atomic_group_ids: trialIds, display_group: "Prompt sending", outcome: "success", planned: 3, pending: 1,
-                outcomes: outcomes(1, 1), trial_retries: { "trial-1": 1, "trial-2": 0, "trial-3": 0 },
+                outcomes: outcomes(1, 1), retries: 1, trial_retries: { "trial-1": 1, "trial-2": 0, "trial-3": 0 },
                 latest_result_ids: { "trial-1": "latest-1", "trial-2": "latest-2" },
               }],
             }],

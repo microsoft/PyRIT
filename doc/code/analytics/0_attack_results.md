@@ -159,7 +159,8 @@ not just the loaded page.
 Each summary also names the result its verdict read for every finished trial in
 `latest_result_ids` (the latest timestamp, then the larger result ID), so clients
 show those results rather than choosing from whatever they have loaded. Its
-`display_group` is set when every trial shares one, and None otherwise. The
+`retries` totals retries across every trial the way `trial_retries` counts each
+one. Its `display_group` is set when every trial shares one, and None otherwise. The
 backend counts a display group's objectives from the summaries with that display
 group; an objective is complete once it has a verdict.
 

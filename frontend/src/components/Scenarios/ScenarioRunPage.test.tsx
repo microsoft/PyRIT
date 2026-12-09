@@ -652,6 +652,8 @@ describe('ScenarioRunPage', () => {
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     expect(screen.getByText('50%', { exact: true })).toBeInTheDocument()
     const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
+    expect(objectives.getAllByRole('columnheader').map((header) => header.textContent))
+      .toEqual(['Dataset', 'Objective', 'Attack success', 'Completed'])
     expect(objectives.getByRole('row', { name: /First objective/ })).toHaveTextContent('100%')
     expect(within(objectives.getByRole('row', { name: /First objective/ })).getByText('100%'))
       .toHaveAttribute('title', '1 success / 1 all results')
@@ -671,7 +673,7 @@ describe('ScenarioRunPage', () => {
           ...SUMMARY.seed_groups[0],
           completed: 5, planned: 5, succeeded: 3,
           objective_summaries: [{
-            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct',
+            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct', retries: 0,
             atomic_group_ids: ['trial-1'], display_group: 'Direct', outcome: 'success', planned: 5, pending: 0,
             latest_result_ids: {},
             outcomes: { successes: 3, failures: 2, errors: 0, undetermined: 0, total_results: 5,
@@ -712,7 +714,7 @@ describe('ScenarioRunPage', () => {
           ...SUMMARY.seed_groups[0],
           outcomes: trialOutcomes,
           objective_summaries: [{
-            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct',
+            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct', retries: 0,
             atomic_group_ids: ['trial-1'], display_group: 'Direct', outcome: 'success', planned: 5, pending: 0,
             outcomes: trialOutcomes, latest_result_ids: {},
           }],
@@ -724,8 +726,9 @@ describe('ScenarioRunPage', () => {
     expect(objectives.getByText('50%', { exact: true })).toBeInTheDocument()
     expect(objectives.getByText('50%', { exact: true })).toHaveAttribute('title', '1 success / 2 decided')
     expect(objectives.queryByText(/decided/)).not.toBeInTheDocument()
-    expect(objectives.getByRole('columnheader', { name: 'Attack success', exact: true })).toBeInTheDocument()
-    expect(objectives.queryByRole('button', { name: 'Attack success', exact: true })).not.toBeInTheDocument()
+    // The rate counts trials, so the column uses the atomic attack groups' name for it.
+    expect(objectives.getByRole('columnheader', { name: 'Trial ASR', exact: true })).toBeInTheDocument()
+    expect(objectives.queryByRole('button', { name: 'Trial ASR', exact: true })).not.toBeInTheDocument()
     const attacks = within(screen.getByRole('table', { name: 'Direct attack results' }))
     for (const cell of attacks.getAllByRole('cell', { name: 'Errors' })) expect(cell).toBeEmptyDOMElement()
   })
@@ -753,7 +756,7 @@ describe('ScenarioRunPage', () => {
       results: [...latest].reverse().concat(earlier),
       summary: { ...SUMMARY, seed_groups: [{
         ...SUMMARY.seed_groups[0], outcomes, objective_summaries: [{
-          seed_group_id: 'seed-1', technique_name: 'direct', technique_eval_hash: 'direct',
+          seed_group_id: 'seed-1', technique_name: 'direct', technique_eval_hash: 'direct', retries: 2,
           atomic_group_ids: trialIds, display_group: 'Direct', outcome: 'success', planned: 5, pending: 0, outcomes,
           trial_retries: Object.fromEntries(trialIds.map((id, index) => [id, index === 0 ? 2 : 0])),
           latest_result_ids: Object.fromEntries(trialIds.map((id) => [id, `latest-${id}`])),
@@ -803,14 +806,14 @@ describe('ScenarioRunPage', () => {
         seed_groups: [{
           ...SUMMARY.seed_groups[0],
           objective_summaries: [{
-            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct',
+            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'direct', technique_eval_hash: 'direct', retries: 0,
             atomic_group_ids: ['trial-1'], display_group: 'Direct', outcome: null, planned: 5, pending: 1,
             latest_result_ids: {},
             outcomes: { successes: 0, failures: 3, errors: 1, undetermined: 0, total_results: 4,
               total_decided: 3, decided_share: 0.75, success_rate: 0, success_rate_decided: 0, success_rate_all: 0,
               outcome_shares: { success: 0, failure: 0.75, error: 0.25, undetermined: 0 } },
           }, {
-            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'other', technique_eval_hash: 'other',
+            seed_group_id: SUMMARY.seed_groups[0].id, technique_name: 'other', technique_eval_hash: 'other', retries: 0,
             atomic_group_ids: ['other-trial-1'], display_group: 'Direct', outcome: null, planned: 5, pending: 5,
             latest_result_ids: {},
             outcomes: { successes: 0, failures: 0, errors: 0, undetermined: 0, total_results: 0,
@@ -823,7 +826,7 @@ describe('ScenarioRunPage', () => {
     render(<Wrapper path={scenarioRunRoutePath(RUN_ID)} />)
     const objectives = within(screen.getByRole('table', { name: 'Datasets and objectives' }))
     expect(objectives.getAllByRole('columnheader').map((header) => header.textContent))
-      .toEqual(['Dataset', 'Objective', 'Attack success', 'Completed'])
+      .toEqual(['Dataset', 'Objective', 'Trial ASR', 'Completed trials'])
     expect(objectives.queryByText('direct: Pending (1 pending)')).not.toBeInTheDocument()
     expect(objectives.queryByText('other: Pending (5 pending)')).not.toBeInTheDocument()
     expect(objectives.getByRole('row', { name: /First objective/ })).toHaveTextContent('1 / 1')

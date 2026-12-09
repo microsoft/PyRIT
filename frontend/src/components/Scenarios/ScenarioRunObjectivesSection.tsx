@@ -13,6 +13,7 @@ import type {
 } from '@/types'
 
 import { useScenarioRunPageStyles } from './ScenarioRunPage.styles'
+import { repeatsObjectives } from './scenarioRunLayout'
 
 interface ScenarioRunObjectivesSectionProps {
   readonly summary: ScenarioProgressSummary
@@ -47,13 +48,17 @@ export default function ScenarioRunObjectivesSection({
     return new Map([...identities].map(([id, seeds]) => [id, seedDatasetNames(seeds)]))
   }, [results, activeConversations])
 
+  // Each row counts trials; when the run repeats objectives, name them as the atomic attack groups do.
+  const trials = repeatsObjectives(summary)
+
   return (
     <section className={styles.section} aria-labelledby="objectives-heading">
       <Text as="h2" id="objectives-heading" size={500} weight="semibold">Datasets &amp; objectives</Text>
       <div className={styles.tableScroll}><Table size="small" aria-label="Datasets and objectives">
         <TableHeader><TableRow>
           <TableHeaderCell>Dataset</TableHeaderCell><TableHeaderCell>Objective</TableHeaderCell>
-          <TableHeaderCell>Attack success</TableHeaderCell><TableHeaderCell>Completed</TableHeaderCell>
+          <TableHeaderCell>{trials ? 'Trial ASR' : 'Attack success'}</TableHeaderCell>
+          <TableHeaderCell>{trials ? 'Completed trials' : 'Completed'}</TableHeaderCell>
         </TableRow></TableHeader>
         <TableBody>{summary.seed_groups.map((seed) => (
           <TableRow key={seed.id}>

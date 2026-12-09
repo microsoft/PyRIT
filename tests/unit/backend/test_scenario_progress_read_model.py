@@ -1356,6 +1356,7 @@ async def test_trial_asr_uses_latest_executions_across_progress_pages_async(
         assert direct.outcomes.successes == 3
         assert direct.outcomes.errors == int(non_decided is AttackOutcome.ERROR)
         assert direct.trial_retries == {f"direct_trial_{index}": 1 for index in range(5)}
+        assert direct.retries == 5
         # Latest results come from the whole saved run, not the one result on this progress page.
         assert direct.latest_result_ids == {
             f"direct_trial_{index}": rows[5 + index].attack_result_id for index in range(5)
