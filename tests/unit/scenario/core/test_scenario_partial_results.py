@@ -8,7 +8,13 @@ from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
-from unit.async_utils import TEST_WATCHDOG_SECONDS, get_defined_tasks, wait_for_completion_async, wait_for_event_async
+from unit.async_utils import (
+    TEST_WATCHDOG_SECONDS,
+    drain_tasks_async,
+    get_defined_tasks,
+    wait_for_completion_async,
+    wait_for_event_async,
+)
 from unit.mocks import MockPromptTarget
 
 from pyrit.exceptions import ScenarioPartialFailureException
@@ -1169,12 +1175,7 @@ class TestScenarioPartialAttackCompletion:
                 all_started.set()
                 attack_a_finished.set()
                 attack_b_finished.set()
-                for run in get_defined_tasks(first_run, resume_run):
-                    if not run.done() and not run.cancelling():
-                        run.cancel()
-                await wait_for_completion_async(
-                    future=asyncio.gather(*get_defined_tasks(first_run, resume_run), return_exceptions=True)
-                )
+                await drain_tasks_async(*get_defined_tasks(first_run, resume_run))
 
         assert final_result.scenario_run_state == ScenarioRunState.COMPLETED
         assert final_result.number_tries == 2
