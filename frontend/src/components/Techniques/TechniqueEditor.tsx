@@ -518,7 +518,8 @@ export default function TechniqueEditor({
                                 promptInputs.current[field]?.focus()
                               }}>Reset to default</Button>
                           </div>}
-                          <Textarea resize="vertical" value={value} textarea={{ className: styles.adversarialPrompt }}
+                          <Textarea className={styles.prompt} resize="vertical" value={value}
+                            textarea={{ className: template ? styles.adversarialPrompt : undefined }}
                             ref={(element) => { promptInputs.current[field] = element }}
                             disabled={inputsDisabled} onChange={(_, data) => update(setter, data.value)} />
                         </HelpField>
