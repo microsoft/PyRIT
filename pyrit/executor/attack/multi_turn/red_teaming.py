@@ -54,6 +54,7 @@ from pyrit.score.score_utils import score_is_true
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from pyrit.models import ComponentIdentifier
     from pyrit.prompt_target import PromptTarget
 
 logger = logging.getLogger(__name__)
@@ -216,6 +217,17 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
         super().validate_constructor_parameters(params)
         if "max_turns" in params and params["max_turns"] <= 0:
             raise ValueError("Maximum turns must be a positive integer.")
+
+    def _build_identifier(self) -> ComponentIdentifier:
+        """
+        Build the red teaming identifier with its turn limit and last-turn scoring mode.
+
+        Returns:
+            ComponentIdentifier: The red teaming identifier.
+        """
+        return self._create_identifier(
+            params=self._non_default_params(max_turns=self._max_turns, score_last_turn_only=self._score_last_turn_only)
+        )
 
     def get_attack_scoring_config(self) -> AttackScoringConfig | None:
         """
@@ -404,8 +416,9 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
                 # executed the target has already been probed under this conversation id, so a
                 # mid-run block is a truncated run rather than a preparation failure: marking it
                 # would re-run the objective under fresh conversation ids and orphan the turns
-                # that did land.
-                if context.executed_turns:
+                # that did land. Prepended turns count toward executed_turns but never reached the
+                # objective target, so a live response is what marks the target as reached.
+                if context.last_response is not None:
                     return self._create_attack_result(
                         context=context,
                         outcome=AttackOutcome.UNDETERMINED,
@@ -479,7 +492,7 @@ class RedTeamingAttack(MultiTurnAttackStrategy[MultiTurnAttackContext[Any], Atta
             outcome_reason=outcome_reason,
             executed_turns=context.executed_turns,
             last_response=context.last_response.get_piece() if context.last_response else None,
-            automated_score=context.last_score,
+            automated_score=context.last_score if context.last_response else None,
             related_conversations=context.related_conversations,
             metadata=metadata or {},
             labels=context.memory_labels,
